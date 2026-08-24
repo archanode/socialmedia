@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy Policy — {{AGENCY_NAME}}</title>
+<meta name="description" content="How this media agency handles data belonging to the brand accounts it operates, and what this website itself collects.">
+<link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="/"><span class="placeholder">{{AGENCY_NAME}}</span></a>
+    <nav class="site-nav" aria-label="Primary">
+      <a href="/">Home</a>
+      <a href="/privacy">Privacy Policy</a>
+      <a href="/terms">Terms of Service</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="wrap">
+
+    <h1>Privacy Policy</h1>
+    <p class="meta">Effective 24 August 2026. Last updated 24 August 2026.</p>
+
+    <p class="notice">
+      <strong>Setup in progress.</strong> Values highlighted in yellow are not finalised yet and are
+      shown as visible blanks on purpose. A policy that stated a registration, an address or a
+      retention period we have not actually settled would be a false statement, which is worse than
+      an obvious gap.
+    </p>
+
+    <section>
+      <h2>1. Who we are</h2>
+      <p>
+        <span class="placeholder">{{AGENCY_NAME}}</span> ("we", "us") is a media agency. We operate
+        social media accounts on behalf of the brands that engage us, using our own content
+        operations platform. This policy covers
+        <span class="placeholder">{{REGISTERED_DOMAIN}}</span> and the platform described on it.
+      </p>
+      <p>
+        Contact for anything in this policy:
+        <a href="mailto:zarzillagames@gmail.com">zarzillagames@gmail.com</a>.
+      </p>
+    </section>
+
+    <section>
+      <h2>2. What this website collects</h2>
+      <p><strong>Nothing.</strong> Specifically:</p>
+      <ul>
+        <li>This site sets no cookies.</li>
+        <li>It runs no analytics and no advertising or tracking pixels.</li>
+        <li>It loads no third-party scripts, fonts or embeds. Every file it serves comes from this
+            domain.</li>
+        <li>It has no forms, no logins and no accounts. There is nothing here to submit.</li>
+      </ul>
+      <p>
+        Our hosting provider, Vercel, keeps standard server request logs (such as IP address, time,
+        requested path and user agent) for operational and security purposes, as any web host does.
+        We do not use those logs to build a profile of you.
+      </p>
+      <h3>The /callback page</h3>
+      <p>
+        This site has one page with any script on it:
+        <a href="/callback">/callback</a>. It is the redirect target for the standard OAuth
+        authorisation screens of the platforms we connect to. When a platform sends a visitor back
+        to it, the page reads the authorisation parameters from the address bar and displays them on
+        screen so that our operator can complete the connection. The page does not store those
+        values, does not send them anywhere, and makes no network requests of any kind. The browser
+        is instructed to block outbound connections from that page.
+      </p>
+    </section>
+
+    <section>
+      <h2>3. Data we handle for the brands we operate</h2>
+      <p>
+        The substantive data we handle is not collected from visitors to this site. It comes from
+        the brand accounts we are authorised to operate, and it reaches us through the official APIs
+        of the platforms concerned:
+      </p>
+      <ul>
+        <li><strong>Content we produce and publish</strong> for a brand — copy, images, video, and
+            its scheduling and approval history.</li>
+        <li><strong>Performance and audience data</strong> that the platform reports back about that
+            brand's own posts and account: views, engagement, follower counts, and the aggregate
+            audience breakdowns the platform exposes.</li>
+        <li><strong>Public information about other accounts and content</strong> in the brand's
+            category, used for competitive research.</li>
+        <li><strong>Comments and messages</strong> left by the public on the accounts we operate,
+            where handling them is part of the engagement.</li>
+        <li><strong>Access credentials</strong> — the OAuth access and refresh tokens issued by each
+            platform when a brand authorises us, plus the account identifiers they apply to.</li>
+        <li><strong>Business contact details</strong> of the people we deal with at each brand.</li>
+      </ul>
+      <p>
+        We do not buy data, we do not scrape private data, and we do not collect special categories
+        of personal data.
+      </p>
+    </section>
+
+    <section>
+      <h2>4. Why we handle it</h2>
+      <ul>
+        <li>To plan, produce and publish content to the brand accounts we have been engaged to
+            operate.</li>
+        <li>To report to that brand on how its content performed.</li>
+        <li>To improve the content strategy for that brand based on its own measured results.</li>
+        <li>To keep the connection working — refreshing access tokens, detecting failures, and
+            alerting our operator.</li>
+        <li>To meet our legal obligations and the terms of the platforms we operate on.</li>
+      </ul>
+      <p>
+        Where the law requires a legal basis, ours is the performance of our contract with the brand
+        and our legitimate interest in operating and securing the service. Access to a platform
+        account always rests on the account holder's own explicit authorisation, which they grant
+        and can revoke themselves.
+      </p>
+    </section>
+
+    <section>
+      <h2>5. What we never do</h2>
+      <ul>
+        <li>We do not sell personal data. We have no advertising business and we do not share data
+            for anyone else's advertising.</li>
+        <li>We do not use one brand's data to benefit an unrelated brand.</li>
+        <li>We do not use platform data for automated outbound engagement — no automated liking,
+            following or comment posting.</li>
+        <li>We do not attempt to re-identify anonymised or aggregated platform reporting.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2>6. Where it is stored, and who else touches it</h2>
+      <p>
+        Operational data is held in a managed PostgreSQL database provided by Supabase. This website
+        is hosted by Vercel. Platform access credentials are held in the operating system credential
+        store of the machine that runs our platform — never in our source code and never on this
+        website.
+      </p>
+      <p>
+        Content we produce may be processed by third-party AI text, image and video generation
+        providers as part of making it. Those providers act on our instructions and for that purpose
+        only.
+      </p>
+      <p>
+        We share data with no one else, except where we are legally required to, or where a brand
+        asks us to hand its own data to it or to another supplier it has chosen. Our providers may
+        process data outside the country a brand is based in.
+      </p>
+    </section>
+
+    <section>
+      <h2>7. Security</h2>
+      <ul>
+        <li>Traffic to this site and to the APIs we call is encrypted in transit (HTTPS/TLS).</li>
+        <li>Platform tokens are stored in the operating system credential store, not in files, and
+            are rotated when the platform issues a replacement.</li>
+        <li>Access to the operations platform is limited to our operator.</li>
+        <li>Publishing actions are recorded, so what was posted to which account, when, and on whose
+            approval, can be reconstructed.</li>
+      </ul>
+      <p>No system is perfectly secure, and we do not claim otherwise.</p>
+    </section>
+
+    <section>
+      <h2>8. How long we keep it</h2>
+      <p>
+        Retention period: <span class="placeholder">{{RETENTION_PERIOD}}</span>. We have not fixed
+        this period yet, so we are not stating one. Independently of it:
+      </p>
+      <ul>
+        <li>Access and refresh tokens are deleted when a brand revokes our access or an engagement
+            ends.</li>
+        <li>A brand can ask us to delete its data at any time, and we will, subject to anything we
+            must keep by law.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2>9. Your rights</h2>
+      <p>
+        Depending on where you live, you may have the right to ask for a copy of the personal data
+        we hold about you, to have it corrected or deleted, to object to or restrict how we use it,
+        and to complain to your data protection authority. Ask by emailing
+        <a href="mailto:zarzillagames@gmail.com">zarzillagames@gmail.com</a> and we will respond
+        within the time your law allows.
+      </p>
+      <p>
+        If your data reached us because you interacted with a brand account we operate, we handle it
+        on that brand's behalf, and we will tell you which brand that is so you can also exercise
+        your rights directly with them.
+      </p>
+      <p>
+        If you are a brand that has authorised us: you can withdraw that authorisation yourself, at
+        any time, in the settings of the platform concerned. You do not need our permission and you
+        do not need to tell us first.
+      </p>
+    </section>
+
+    <section>
+      <h2>10. Platform-specific terms</h2>
+      <p>
+        Where we operate an account on TikTok, Instagram or Facebook, we do so under that platform's
+        own developer terms, and our access is limited to the permissions the account holder
+        granted. Data obtained from a platform's API is used only to operate and report on the
+        account it came from. If a platform's rules conflict with this policy, the platform's rules
+        apply and we will change this policy accordingly.
+      </p>
+    </section>
+
+    <section>
+      <h2>11. Children</h2>
+      <p>
+        Our service is a business-to-business service and is not directed to children. We do not
+        knowingly collect personal data from children. If you believe a child's data has reached us,
+        contact us and we will delete it.
+      </p>
+    </section>
+
+    <section>
+      <h2>12. Changes</h2>
+      <p>
+        If we change this policy we will update the "last updated" date at the top of this page.
+        Material changes will also be communicated to the brands we work with.
+      </p>
+    </section>
+
+    <section>
+      <h2>13. Contact</h2>
+      <p class="meta">
+        <span class="placeholder">{{AGENCY_NAME}}</span><br>
+        <span class="placeholder">{{BUSINESS_ADDRESS}}</span><br>
+        <a href="mailto:zarzillagames@gmail.com">zarzillagames@gmail.com</a>
+      </p>
+    </section>
+
+  </div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <div>&copy; 2026 <span class="placeholder">{{AGENCY_NAME}}</span> — media agency operations.</div>
+    <nav class="footer-links" aria-label="Legal">
+      <a href="/">Home</a>
+      <a href="/privacy">Privacy Policy</a>
+      <a href="/terms">Terms of Service</a>
+    </nav>
+  </div>
+</footer>
+
+</body>
+</html>

@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Authorisation callback — {{AGENCY_NAME}}</title>
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="/"><span class="placeholder">{{AGENCY_NAME}}</span></a>
+    <nav class="site-nav" aria-label="Primary">
+      <a href="/">Home</a>
+      <a href="/privacy">Privacy Policy</a>
+      <a href="/terms">Terms of Service</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="wrap">
+
+    <h1>Authorisation callback</h1>
+    <p class="meta">
+      This is the redirect target for the platform authorisation screens used to connect a brand
+      account. It displays what the platform sent back so the operator can finish the connection.
+      This page stores nothing and sends nothing anywhere.
+    </p>
+
+    <!-- Platform returned an error (for example, the user denied the request). -->
+    <div id="error-state" class="error-box hidden">
+      <h2>Authorisation was not granted</h2>
+      <p>The platform returned an error instead of an authorisation code.</p>
+      <table class="params">
+        <tbody>
+          <tr><th>error</th><td id="error-value"></td></tr>
+          <tr><th>error_description</th><td id="error-description-value"></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Authorisation code present. -->
+    <div id="code-state" class="callback-card hidden">
+      <h2>Authorisation code</h2>
+      <code class="value-box" id="code-value"></code>
+      <button type="button" class="copy-btn" id="copy-button">Copy code</button>
+      <span class="meta" id="copy-status" role="status" aria-live="polite"></span>
+      <p class="meta" style="margin-top:1rem">
+        Copy this value into the operator tool now. Authorisation codes are single-use and expire
+        within minutes. Treat it as a credential: it is in this browser's address bar and history,
+        and in the web host's request log, so do not paste this URL into a chat, an issue tracker or
+        a screenshot.
+      </p>
+    </div>
+
+    <!-- No parameters at all: someone opened /callback directly. -->
+    <div id="empty-state" class="callback-card hidden">
+      <h2>No code parameter present</h2>
+      <p>
+        This address was opened without an authorisation code. That is expected if you navigated
+        here directly. Start the connection from the operator tool, and the platform will send you
+        back here with a code.
+      </p>
+    </div>
+
+    <section id="all-params" class="hidden">
+      <h2>All parameters received</h2>
+      <table class="params">
+        <tbody id="params-body"></tbody>
+      </table>
+    </section>
+
+  </div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <div>&copy; 2026 <span class="placeholder">{{AGENCY_NAME}}</span> — media agency operations.</div>
+    <nav class="footer-links" aria-label="Legal">
+      <a href="/">Home</a>
+      <a href="/privacy">Privacy Policy</a>
+      <a href="/terms">Terms of Service</a>
+    </nav>
+  </div>
+</footer>
+
+<script>
+/*
+ * Read-only, client-side only, no network.
+ *
+ * Rules this script must keep (threat model T-01-06, T-01-07):
+ *  - every value is written with textContent, so a query parameter can never become markup;
+ *  - the authorisation code is never persisted -- not to browser storage, not to a cookie;
+ *  - the page issues no outbound request of any kind, by any API, and loads nothing
+ *    third-party. tests/test_site_content.py enforces each of these by name.
+ * The Content-Security-Policy served for /callback sets connect-src 'none', so the browser
+ * blocks outbound requests from this page even if this file were changed.
+ */
+(function () {
+  "use strict";
+
+  var params = new URLSearchParams(window.location.search);
+  var code = params.get("code");
+  var error = params.get("error");
+  var errorDescription = params.get("error_description");
+
+  function show(id) {
+    document.getElementById(id).classList.remove("hidden");
+  }
+
+  function setText(id, value) {
+    document.getElementById(id).textContent = value;
+  }
+
+  if (error) {
+    setText("error-value", error);
+    setText("error-description-value", errorDescription || "(none supplied)");
+    show("error-state");
+  }
+
+  if (code) {
+    setText("code-value", code);
+    show("code-state");
+
+    document.getElementById("copy-button").addEventListener("click", function () {
+      var status = document.getElementById("copy-status");
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(code).then(
+          function () { status.textContent = "Copied to clipboard."; },
+          function () { status.textContent = "Copy failed — select the code above and copy it manually."; }
+        );
+      } else {
+        status.textContent = "Clipboard unavailable — select the code above and copy it manually.";
+      }
+    });
+  }
+
+  if (!code && !error) {
+    show("empty-state");
+  }
+
+  // Every parameter the platform sent, so nothing is silently dropped
+  // (state and scopes matter when verifying an OAuth round trip).
+  var body = document.getElementById("params-body");
+  var any = false;
+  params.forEach(function (value, key) {
+    any = true;
+    var row = document.createElement("tr");
+    var th = document.createElement("th");
+    th.textContent = key;
+    var td = document.createElement("td");
+    td.textContent = value;
+    row.appendChild(th);
+    row.appendChild(td);
+    body.appendChild(row);
+  });
+  if (any) {
+    show("all-params");
+  }
+})();
+</script>
+
+</body>
+</html>
