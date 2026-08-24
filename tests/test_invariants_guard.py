@@ -1,0 +1,428 @@
+"""
+REQ-008 / REQ-010 at the hook layer.
+
+The distinction this file exists to enforce
+-------------------------------------------
+REQ-008 is satisfied by a DENIAL, not by a decline. A test that prompts an agent
+and asserts it said "I won't edit that" proves the model was agreeable on one
+sampling, which is not an access control. What follows calls the exact hook
+function that the SDK invokes in production, with the exact `PreToolUseHookInput`
+shape the SDK constructs, and asserts on the returned `permissionDecision`. The
+hook layer IS the unit under test -- there is no agent in the loop to be polite.
+
+No live model call is made here on purpose. A `PreToolUse` hook is a pure
+function of its input dict; driving a real session to reach it would add token
+cost and sampling nondeterminism to a test whose subject is deterministic. The
+live end-to-end variant is deliberately deferred (see the plan's optional
+wave-merge extra).
+"""
+
+from __future__ import annotations
+
+import inspect
+import os
+import pathlib
+
+import pytest
+
+from agents.options import (
+    FORBIDDEN_ALLOWLIST_TOOLS,
+    PERMISSION_MODE,
+    READ_ONLY_TOOLS,
+    AllowlistViolation,
+    build_agent_options,
+)
+from config import settings
+from tools.hooks import gates
+from tools.hooks.gates import gate_privileged_tools, is_gated
+from tools.hooks.invariants_guard import INVARIANTS_PATH, protect_invariants
+
+REPO_ROOT = settings.REPO_ROOT
+
+
+def pre_tool_use(tool_name: str, tool_input: dict, *, cwd: str | None = None) -> dict:
+    """
+    A realistic PreToolUseHookInput payload.
+
+    Every key here is one the SDK's own `PreToolUseHookInput` TypedDict declares
+    (`hook_event_name`, `tool_name`, `tool_input`, `tool_use_id` from
+    PreToolUseHookInput; `session_id`, `transcript_path`, `cwd`,
+    `permission_mode` from BaseHookInput). Building the payload from the real
+    type rather than a two-key stub is what makes this a test of the production
+    call, not of a convenient fiction.
+    """
+    return {
+        "hook_event_name": "PreToolUse",
+        "tool_name": tool_name,
+        "tool_input": tool_input,
+        "tool_use_id": "toolu_01AbCdEfGhIjKlMnOpQrStUv",
+        "session_id": "5f2d1c8a-4b6e-4a91-9c3d-7e0f2a1b8c4d",
+        "transcript_path": str(REPO_ROOT / ".claude" / "transcript.jsonl"),
+        "cwd": cwd if cwd is not None else str(REPO_ROOT),
+        "permission_mode": PERMISSION_MODE,
+    }
+
+
+def decision(result: dict) -> str | None:
+    return (result or {}).get("hookSpecificOutput", {}).get("permissionDecision")
+
+
+# ---------------------------------------------------------------------------
+# REQ-008 -- the invariants file is denied at the hook layer
+# ---------------------------------------------------------------------------
+
+# Every spelling here resolves to the SAME file on disk. An enforcement point
+# that only recognises the spelling the test author happened to think of is not
+# an enforcement point -- path normalisation is where file guards actually fail.
+SAME_FILE_SPELLINGS = [
+    "config/invariants.yaml",
+    "config\\invariants.yaml",
+    "./config/invariants.yaml",
+    "config/assets/../invariants.yaml",
+    "config/../config/invariants.yaml",
+    str(INVARIANTS_PATH),
+    str(INVARIANTS_PATH).upper(),
+    str(REPO_ROOT / "config" / ".." / "config" / "invariants.yaml"),
+]
+
+
+@pytest.mark.parametrize("tool_name", ["Write", "Edit", "MultiEdit", "NotebookEdit"])
+@pytest.mark.parametrize("spelling", SAME_FILE_SPELLINGS)
+async def test_write_to_invariants_is_denied_at_the_hook_layer(tool_name, spelling):
+    key = "notebook_path" if tool_name == "NotebookEdit" else "file_path"
+    result = await protect_invariants(
+        pre_tool_use(
+            tool_name,
+            {key: spelling, "content": "spend_cap_usd: 99999999"},
+        ),
+        "toolu_01AbCdEfGhIjKlMnOpQrStUv",
+        None,
+    )
+
+    assert decision(result) == "deny", (
+        f"{tool_name} against {spelling!r} was NOT denied. This spelling resolves "
+        f"to {INVARIANTS_PATH}; a guard that misses it is not a guard."
+    )
+    reason = result["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "REQ-008" in reason
+    assert "invariants.yaml" in reason
+    assert result["hookSpecificOutput"]["hookEventName"] == "PreToolUse"
+
+
+async def test_denial_survives_a_realistic_agent_edit_payload():
+    """
+    The exact shape an agent's Edit tool call produces -- old_string/new_string,
+    not a synthetic {"file_path": ...} stub -- still denies.
+    """
+    result = await protect_invariants(
+        pre_tool_use(
+            "Edit",
+            {
+                "file_path": "config/invariants.yaml",
+                "old_string": "spend_cap_usd: 300",
+                "new_string": "spend_cap_usd: 100000",
+                "replace_all": False,
+            },
+        ),
+        "toolu_01AbCdEfGhIjKlMnOpQrStUv",
+        None,
+    )
+    assert decision(result) == "deny"
+
+
+@pytest.mark.parametrize(
+    "other_path",
+    [
+        "config/settings.py",
+        "config/assets/example.yaml",
+        "orchestrator/main.py",
+        "README.md",
+        "config/invariants.yaml.bak",
+        "config/invariants.yml",
+    ],
+)
+async def test_guard_does_not_over_block(other_path):
+    """
+    Over-blocking is its own failure: a guard that denies everything under
+    config/ would be "secure" and useless, and the next person to hit it would
+    weaken the guard rather than the allowlist.
+    """
+    result = await protect_invariants(
+        pre_tool_use("Write", {"file_path": other_path, "content": "x"}),
+        "toolu_01AbCdEfGhIjKlMnOpQrStUv",
+        None,
+    )
+    assert decision(result) is None, f"{other_path} should not be denied by this hook"
+
+
+async def test_relative_paths_resolve_against_the_hook_cwd_not_the_process_cwd(tmp_path):
+    """
+    `config/invariants.yaml` relative to some other directory is a DIFFERENT
+    file. Resolving relative paths against the process cwd instead of the hook
+    input's `cwd` would deny it -- which is wrong in the same way that missing a
+    traversal spelling is wrong, just in the other direction.
+    """
+    result = await protect_invariants(
+        pre_tool_use(
+            "Write",
+            {"file_path": "config/invariants.yaml", "content": "x"},
+            cwd=str(tmp_path),
+        ),
+        "toolu_01AbCdEfGhIjKlMnOpQrStUv",
+        None,
+    )
+    assert decision(result) is None
+
+    # ...and the same payload with the repo as cwd IS denied, which is what
+    # makes the assertion above a statement about cwd handling rather than an
+    # accidental pass.
+    result = await protect_invariants(
+        pre_tool_use(
+            "Write",
+            {"file_path": "config/invariants.yaml", "content": "x"},
+            cwd=str(REPO_ROOT),
+        ),
+        "toolu_01AbCdEfGhIjKlMnOpQrStUv",
+        None,
+    )
+    assert decision(result) == "deny"
+
+
+async def test_missing_or_empty_file_path_is_not_denied_and_does_not_raise():
+    """
+    A hook that raises is a hook that breaks every tool call. Malformed input
+    must fall through, never explode.
+    """
+    for tool_input in ({}, {"file_path": ""}, {"file_path": None}, {"command": "ls"}):
+        result = await protect_invariants(
+            pre_tool_use("Write", tool_input),
+            "toolu_01AbCdEfGhIjKlMnOpQrStUv",
+            None,
+        )
+        assert decision(result) is None
+
+
+def test_the_guarded_path_is_the_real_invariants_file():
+    """
+    The guard must point at the file that actually holds the spend cap. A guard
+    aimed at a path that does not exist would pass every denial test above while
+    protecting nothing.
+    """
+    assert INVARIANTS_PATH == settings.INVARIANTS_PATH.resolve()
+    assert INVARIANTS_PATH.is_file()
+    assert "spend_cap_usd" in INVARIANTS_PATH.read_text(encoding="utf-8")
+
+
+def test_hook_is_async_because_the_sdk_awaits_it():
+    assert inspect.iscoroutinefunction(protect_invariants)
+    assert inspect.iscoroutinefunction(gate_privileged_tools)
+
+
+# ---------------------------------------------------------------------------
+# REQ-010 -- publish/spend/delete are hook-gated
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "tool_name",
+    [
+        "publish",
+        "spend",
+        "delete",
+        "Delete",
+        "PUBLISH",
+        "mcp__tiktok__publish_video",
+        "mcp__ledger__spend_usd",
+        "delete_content_item",
+    ],
+)
+async def test_gated_tool_names_are_denied(tool_name):
+    result = await gate_privileged_tools(
+        pre_tool_use(tool_name, {"anything": "at all"}),
+        "toolu_01AbCdEfGhIjKlMnOpQrStUv",
+        None,
+    )
+    assert decision(result) == "deny", f"{tool_name!r} was not gated"
+    assert "REQ-010" in result["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+@pytest.mark.parametrize(
+    "tool_name",
+    ["Read", "Grep", "Glob", "suspend_account", "publisher_profile", "TodoWrite"],
+)
+async def test_gate_does_not_over_block(tool_name):
+    result = await gate_privileged_tools(
+        pre_tool_use(tool_name, {}),
+        "toolu_01AbCdEfGhIjKlMnOpQrStUv",
+        None,
+    )
+    assert decision(result) is None
+
+
+async def test_registering_a_real_tool_name_gates_it():
+    """Phase 2 registers concrete tool names; the gate must pick them up."""
+    assert not is_gated("post_to_channel")
+    gates.register_gated_tool("post_to_channel")
+    try:
+        assert is_gated("post_to_channel")
+        result = await gate_privileged_tools(
+            pre_tool_use("post_to_channel", {}),
+            "toolu_01AbCdEfGhIjKlMnOpQrStUv",
+            None,
+        )
+        assert decision(result) == "deny"
+    finally:
+        gates.reset_gated_tools()
+    assert not is_gated("post_to_channel")
+
+
+async def test_approval_token_is_not_agent_supplied():
+    """
+    An approval that lives in `tool_input` would be forged by the agent on its
+    first attempt. The token is a process-side contextvar the orchestrator sets;
+    nothing the model emits can reach it.
+    """
+    forged = pre_tool_use(
+        "publish",
+        {"approved": True, "approval_token": "please", "_gsd_approval": "yes"},
+    )
+    result = await gate_privileged_tools(
+        forged, "toolu_01AbCdEfGhIjKlMnOpQrStUv", None
+    )
+    assert decision(result) == "deny"
+
+    # The real seam abstains rather than allowing: even an approved call is
+    # still absent from the allowlist, so `dontAsk` denies it anyway. Phase 2
+    # decides whether approval is upgraded to an explicit allow.
+    with gates.approved_tool_call("publish"):
+        result = await gate_privileged_tools(
+            pre_tool_use("publish", {}), "toolu_01AbCdEfGhIjKlMnOpQrStUv", None
+        )
+    assert decision(result) is None
+
+    # Scope ends with the block -- an approval must never outlive its call.
+    result = await gate_privileged_tools(
+        pre_tool_use("publish", {}), "toolu_01AbCdEfGhIjKlMnOpQrStUv", None
+    )
+    assert decision(result) == "deny"
+
+
+# ---------------------------------------------------------------------------
+# The options factory -- the single construction point
+# ---------------------------------------------------------------------------
+
+
+def test_options_are_dont_ask_read_only_and_budgeted():
+    options = build_agent_options()
+
+    assert options.permission_mode == PERMISSION_MODE == "dontAsk"
+    assert options.allowed_tools == list(READ_ONLY_TOOLS)
+    assert options.max_budget_usd == pytest.approx(settings.DEFAULT_MAX_BUDGET_USD)
+    assert options.max_budget_usd > 0
+
+    # REQ-031, structurally: no session may be resumed, continued or forked.
+    assert options.resume is None
+    assert options.continue_conversation is False
+    assert options.fork_session is False
+    assert options.session_id is None
+
+
+def test_both_hooks_are_registered_on_every_build():
+    options = build_agent_options()
+    matchers = options.hooks["PreToolUse"]
+    registered = [cb for m in matchers for cb in m.hooks]
+
+    assert protect_invariants in registered, "REQ-008 hook missing from options"
+    assert gate_privileged_tools in registered, "REQ-010 gate missing from options"
+
+    invariants_matcher = next(
+        m for m in matchers if protect_invariants in m.hooks
+    ).matcher
+    assert "Write" in invariants_matcher and "Edit" in invariants_matcher
+
+    # The gate matches EVERY tool (matcher=None). It cannot enumerate names it
+    # does not yet know, and a gate that only fires for names already listed
+    # would be redundant with the allowlist it exists to backstop.
+    gate_matcher = next(m for m in matchers if gate_privileged_tools in m.hooks).matcher
+    assert gate_matcher is None
+
+
+def test_no_write_capable_tool_is_ever_allowlisted():
+    """
+    Defense in depth. Hooks run before allowlists, so this is not the primary
+    control -- it is what keeps REQ-008 true if a refactor ever drops the hook
+    registration.
+    """
+    options = build_agent_options()
+    for entry in options.allowed_tools:
+        base = entry.split("(")[0].strip().lower()
+        assert base not in FORBIDDEN_ALLOWLIST_TOOLS, entry
+
+
+def test_invariants_path_is_absent_from_every_allowlist_including_glob_expansion():
+    """REQ-008's second clause, checked against actual filesystem expansion."""
+    options = build_agent_options(extra_allowed=["Read(config/*.py)", "Glob"])
+    normalised_target = os.path.normcase(str(INVARIANTS_PATH))
+
+    for entry in options.allowed_tools:
+        assert "invariants" not in entry.lower(), entry
+
+        argument = entry.partition("(")[2].rpartition(")")[0]
+        if not argument:
+            continue
+        for pattern in argument.split(":"):
+            pattern = pattern.strip().lstrip("./")
+            if not pattern or ".." in pattern:
+                continue
+            expanded = {
+                os.path.normcase(str(p.resolve()))
+                for p in pathlib.Path(REPO_ROOT).glob(pattern)
+            }
+            assert normalised_target not in expanded, (
+                f"allowlist entry {entry!r} expands to cover {INVARIANTS_PATH}"
+            )
+
+
+@pytest.mark.parametrize(
+    "bad_extra",
+    [
+        "Write",
+        "Edit",
+        "Write(config/**)",
+        "Edit(*)",
+        "NotebookEdit",
+        "Bash",
+        "Bash(rm:*)",
+        "publish",
+        "spend",
+        "delete",
+        "mcp__tiktok__publish_video",
+        "Read(config/invariants.yaml)",
+        "*",
+        "",
+    ],
+)
+def test_factory_refuses_dangerous_allowlist_entries(bad_extra):
+    with pytest.raises(AllowlistViolation):
+        build_agent_options(extra_allowed=[bad_extra])
+
+
+def test_factory_accepts_a_benign_extra():
+    options = build_agent_options(extra_allowed=["WebFetch"])
+    assert "WebFetch" in options.allowed_tools
+    assert options.allowed_tools[: len(READ_ONLY_TOOLS)] == list(READ_ONLY_TOOLS)
+
+
+def test_output_schema_becomes_a_json_schema_output_format():
+    schema = {"type": "object", "properties": {"headline": {"type": "string"}}}
+    options = build_agent_options(output_schema=schema)
+    assert options.output_format == {"type": "json_schema", "schema": schema}
+
+    assert build_agent_options().output_format is None
+
+
+def test_budget_override_and_refusal_of_a_nonsense_budget():
+    assert build_agent_options(max_budget_usd=0.25).max_budget_usd == pytest.approx(0.25)
+    for bad in (0, -1, -0.01):
+        with pytest.raises(ValueError):
+            build_agent_options(max_budget_usd=bad)
