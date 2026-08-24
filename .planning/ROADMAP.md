@@ -32,6 +32,7 @@ before replanning. See §"Spikes" below.
 ## Phases
 
 **Phase Numbering:**
+
 - Integer phases (1, 2, 3): Planned milestone work
 - Decimal phases (2.1, 2.2): Urgent insertions (marked with INSERTED)
 
@@ -48,25 +49,33 @@ Decimal phases appear between their surrounding integers in numeric order.
 ## Phase Details
 
 ### Phase 1: Foundations and ops skeleton
+
 **Goal**: A scheduled pipeline that runs on time, survives a mid-run reboot by resuming from `pipeline_stages`, and pages the operator on failure. Repo structure per Brief §B6, the §B5 data model ported to Supabase Postgres, `config/invariants.yaml` with agent write access blocked, the shared write-ahead outbox primitive, connector ports with contract-grounded fakes, and the Vercel public site (REQ-032).
 **Depends on**: Nothing (first phase)
 **Requirements**: REQ-008, REQ-009, REQ-010, REQ-014, REQ-027, REQ-030, REQ-031
 **Success Criteria** (what must be TRUE):
+
   1. A scheduled pipeline run starts on its own, progresses through stages, and records each stage
      transition in `pipeline_stages`.
+
   2. The process is killed mid-stage, restarted, and resumes — completing without repeating a
      finished stage or skipping the interrupted one. **Prove this by actually restarting the process
      mid-stage and showing the resume**, not by asserting it is designed to work.
+
   3. A deliberately failed stage pages the operator via Telegram and lands in `dead_letter` with the
      run still resumable.
+
   4. An agent-context write to `config/invariants.yaml` is denied at the hook layer, not by the
      agent declining.
+
   5. A seeded over-cap `cost_ledger` refuses the next stage launch.
-**Plans**: 6 plans
+
+**Plans**: 1/6 plans executed
 
 Plans:
+
 - [ ] 01-01-PLAN.md — Tracer: repo tree, DB chokepoint (Session Pooler), ops-core schema, scheduled two-stage pipeline, real kill-mid-stage resume proof + reaper (REQ-014)
-- [ ] 01-02-PLAN.md — Vercel public site: landing, Privacy, ToS, /callback code display (D-15..D-18, REQ-032 track)
+- [x] 01-02-PLAN.md — Vercel public site: landing, Privacy, ToS, /callback code display (D-15..D-18, REQ-032 track)
 - [ ] 01-03-PLAN.md — Full §B5 schema port, versioned-strategies proof, cost ledger + spend guard wired into stage launch (REQ-027, REQ-009)
 - [ ] 01-04-PLAN.md — Shared write-ahead outbox primitive generalized from SPIKE-002, connector ports + contract-grounded failure-injectable fakes (D-07..D-14)
 - [ ] 01-05-PLAN.md — Agent SDK governance: invariants PreToolUse hook, dontAsk permission discipline, structured output → dead_letter, session-per-stage (REQ-008, REQ-010, REQ-030, REQ-031)
@@ -80,19 +89,25 @@ everything (Brief §A1 `[V]`).
 ---
 
 ### Phase 2: Publish path
+
 **Goal**: A hand-written post publishes to all three channels, cannot be double-published under retry, and its metrics come back three days later. Everything upstream of this is worthless until it works.
 **Depends on**: Phase 1. **Gated by SPIKE-002.**
 **Requirements**: REQ-001, REQ-002, REQ-003, REQ-015, REQ-016, REQ-029, REQ-032
 **Success Criteria** (what must be TRUE):
+
   1. One hand-written item publishes successfully to Instagram, Facebook and TikTok.
   2. Replaying the publish under simulated crash-between-call-and-record produces exactly one
      platform post per channel — proven by test, not by inspection.
+
   3. Every outbound payload carries the platform's AI-disclosure flag set true; a payload with the
      flag absent is rejected by the `PreToolUse` hook.
+
   4. TikTok refresh-token rotation is exercised twice and the persisted token matches the last
      issued one; a crash injected between refresh and persist leaves a recoverable state.
+
   5. Metrics for the published items land in `metrics_timeseries` on schedule, and a collection gap
      raises an alert rather than passing silently.
+
   6. No platform client module exposes a like, follow, or outbound-comment method.
 
 Scope detail: Instagram container→publish for image, carousel, Reel and Story. Facebook Pages feed,
@@ -104,23 +119,29 @@ Spec validation.
 **Plans**: TBD
 
 Plans:
+
 - [ ] 02-01: TBD at `/gsd:plan-phase 2`
 
 ---
 
 ### Phase 3: Generation pipeline
+
 **Goal**: One fully machine-generated post passes all five QA gates and publishes.
 **Depends on**: Phase 2. **Gated by SPIKE-001.**
 **Requirements**: REQ-018, REQ-025, REQ-026 (plus the C2PA half of REQ-002)
 **Success Criteria** (what must be TRUE):
+
   1. A post is generated end to end with no human authoring — video shots, images, copy slots —
      and publishes through the Phase 2 path.
+
   2. Each of the five gates blocks a deliberately failing artifact when driven individually: vision
      QA, aesthetic score, safety filter, perceptual-hash dedup against the rolling per-asset window,
      `ffprobe` spec validation.
+
   3. Final artifacts carry C2PA/IPTC metadata that survives compositing and encoding.
   4. Every rendered text element originates from the programmatic compositing step; no generation
      brief instructs a model to render text.
+
   5. Shots assemble into a 15–30s cut with the hook placed in the first 1–3 seconds, captions burned
      in, and a selected cover frame.
 
@@ -134,26 +155,33 @@ transcription. Higgsfield's ~15s per-clip ceiling is why assembly exists: engage
 **Plans**: TBD
 
 Plans:
+
 - [ ] 03-01: TBD at `/gsd:plan-phase 3`
 
 ---
 
 ### Phase 4: Research engine
+
 **Goal**: A weekly per-asset research digest the operator would actually read, and a deliberately broken selector that self-heals without human intervention.
 **Depends on**: Phase 2 (own-performance analysis needs real published data). **Gated by SPIKE-003.**
 **Requirements**: REQ-013, REQ-017
 **Success Criteria** (what must be TRUE):
+
   1. A weekly digest per asset is produced from real collected data and is genuinely worth reading —
      specific competitor outliers, named trend signals with velocity, and own-performance movement,
      not generic prose.
+
   2. A deliberately broken selector triggers the LLM self-heal path, produces a working replacement,
      and records the event; a malformed-but-non-empty response also triggers heal rather than being
      ingested.
+
   3. The scraper worker's egress IP differs from the publisher's on a live check, its browser
      profile holds no business-account credential, and its process environment holds no publishing
      token.
+
   4. Outlier scores are computed as `video views ÷ that account's median views in the same window`,
      surfacing format breakthroughs rather than "big accounts get big numbers."
+
   5. Trend velocity is computed as trailing-48h delta against trailing-30d delta, and rising / peak /
      saturated staging is recorded in `trend_signals`.
 
@@ -168,25 +196,33 @@ structure / packaging) with the 5–10 examples across 2–3 creators floor befo
 **Plans**: TBD
 
 Plans:
+
 - [ ] 04-01: TBD at `/gsd:plan-phase 4`
 
 ---
 
 ### Phase 5: Agent team and strategy cascade
+
 **Goal**: A full cycle runs research → strategy → tactics → a populated calendar, and every strategy object contains falsifiable KPI-tied hypotheses that schema validation enforces.
 **Depends on**: Phase 4
 **Requirements**: REQ-007, REQ-011, REQ-012, REQ-021
 **Success Criteria** (what must be TRUE):
+
   1. A cycle completes from research findings through CMO portfolio strategy, asset strategy,
      channel strategy and domain strategies, to a populated calendar with content items.
+
   2. A strategy object with only narrative and no disconfirmable, KPI-tied, time-bounded hypothesis
      fails schema validation — rejected by the schema, not by review.
+
   3. The generated week's calendar carries `is_exploration=true` slots within the 15–25% band, and
      the quota still holds after the bandit is driven to high confidence.
+
   4. Every content item has a `content_attributes` row written before publish; publishing is refused
      without one.
+
   5. Pairwise attribute correlation across a generated quarter stays below the defined ceiling —
      the calendar is genuinely decorrelated, not collapsed into convenience.
+
   6. No agent other than Growth & Analytics can write `agent_scorecards` or `post_scores`.
 
 Scope detail: seven standing agents as programmatic `AgentDefinition` entries in versioned Python,
@@ -201,26 +237,34 @@ sycophancy failure mode without multi-round debate cost.
 **Plans**: TBD
 
 Plans:
+
 - [ ] 05-01: TBD at `/gsd:plan-phase 5`
 
 ---
 
 ### Phase 6: Learning loop
+
 **Goal**: A strategy change fires from evidence, validates on held-out data, and can be rolled back as a data operation. Then it is deliberately fed noise and shown **not** to fire.
 **Depends on**: Phase 5, plus enough accumulated real post data for the windows to have closed.
 **Requirements**: REQ-004, REQ-005, REQ-006, REQ-019, REQ-020, REQ-022, REQ-023, REQ-024
 **Success Criteria** (what must be TRUE):
+
   1. A strategy change is triggered by measured KPI data, validated on a held-out set disjoint from
      the posts that motivated it, and promoted.
+
   2. The same system, fed pure noise at the same volume, does **not** fire a change. This negative
      result is as much the deliverable as the positive one.
+
   3. Rolling back the promoted change restores the prior active strategy version as a data operation
      — no re-derivation — and rollback frequency is recorded as a health metric.
+
   4. A day-2 TikTok post cannot reach `post_scores`; a safety pull on the same post succeeds.
   5. A thin channel's posterior sits between its own raw rate and the pooled rate, while a channel
      with strong consistent contrary evidence is not shrunk to the pool.
+
   6. A safety-gate failure removes a post from the reward pool entirely; a high-engagement post
      carrying a negative-signal flag does not reinforce its attributes.
+
   7. An injected platform step-change freezes strategy updates for that channel for the defined
      window.
 
@@ -237,21 +281,26 @@ prompt rewriting carries the highest drift risk.
 **Plans**: TBD
 
 Plans:
+
 - [ ] 06-01: TBD at `/gsd:plan-phase 6`
 
 ---
 
 ### Phase 7: Dashboard, graduation and hardening
+
 **Goal**: The operator can approve a post from their phone and see per-asset cost and performance without opening a terminal.
 **Depends on**: Phase 6
 **Requirements**: REQ-028
 **Success Criteria** (what must be TRUE):
+
   1. A queued post is approved from a phone — Telegram inline buttons for the moment-to-moment
      decision, dashboard for bulk review — and the approval reaches the publish queue.
+
   2. Per-asset cost and performance are visible in the dashboard over Tailscale without a terminal.
   3. An asset driven through the graduation threshold advances its autonomy level; an injected
      safety-gate failure demotes it immediately. Criteria are read from code, unreachable by any
      agent.
+
   4. A backup is taken and **restored into a scratch location and verified**, not merely written.
   5. Health monitoring surfaces a stalled pipeline, a stale token, and a scraper block-rate spike.
 
@@ -263,6 +312,7 @@ API boundary an approve/reject queue does not need.
 **Plans**: TBD
 
 Plans:
+
 - [ ] 07-01: TBD at `/gsd:plan-phase 7`
 
 ---
@@ -298,7 +348,7 @@ verified, and what to change in the roadmap.
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Foundations and ops skeleton | 0/6 | Planned | - |
+| 1. Foundations and ops skeleton | 1/6 | In Progress|  |
 | 2. Publish path | 0/TBD | Not started | - |
 | 3. Generation pipeline | 0/TBD | Not started | - |
 | 4. Research engine | 0/TBD | Not started | - |

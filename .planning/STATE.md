@@ -1,11 +1,18 @@
 ---
-gsd_state_version: '1.0'
+gsd_state_version: 1.0
+current_phase: 0
+current_phase_name: initialization complete, no phase started
 status: planning
+stopped_at: Completed 01-02-PLAN.md (public Vercel site)
+last_updated: "2026-08-24T16:57:27.172Z"
+last_activity: 2026-08-24
+last_activity_desc: SPIKE-002 run. Half A (transactional refresh-token persistence)
+state_head: da1892c05d55cb452d527b898058b3bdfa6a26d0
 progress:
   total_phases: 7
   completed_phases: 0
-  total_plans: 0
-  completed_plans: 0
+  total_plans: 6
+  completed_plans: 1
   percent: 0
 ---
 
@@ -43,6 +50,7 @@ Progress: [░░░░░░░░░░] 0%
 ## Performance Metrics
 
 **Velocity:**
+
 - Total plans completed: 0
 - Average duration: —
 - Total execution time: —
@@ -54,8 +62,15 @@ Progress: [░░░░░░░░░░] 0%
 | - | - | - | - |
 
 **Recent Trend:**
+
 - Last 5 plans: —
 - Trend: —
+
+**Per-Plan Metrics:**
+
+| Plan | Duration | Tasks | Files |
+|------|----------|-------|-------|
+| Phase 01 P02 | 35m | 2 tasks | 8 files |
 
 ## Accumulated Context
 
@@ -66,22 +81,31 @@ Decisions are logged in PROJECT.md Key Decisions table. Locked at initialization
 
 - Official platform APIs for publishing; self-hosted scraping for research. Two separate identities
   that must never share a session or an egress IP.
+
 - Meta via Development Mode with owned accounts as Testers. No App Review.
 - Higgsfield for video. Seedream 4.5 for bulk images, Nano Banana Pro for heroes and anything with
   text.
+
 - Text composited programmatically, never baked in by the image model.
 - Platform-native music is unusable because we cross-post one creative to three channels; use
   generated or licensed audio we control.
+
 - Facebook is a redistribution channel. Cross-post Reels natively. No bespoke Facebook calendar, no
   link posts.
+
 - Seven standing agents plus ephemeral research scouts. SEO, trends and stories/reels are skills and
   stages, not standing agents. Community Manager is in.
+
 - Sonnet 5 for CMO, SMM, Copywriter, Growth. Haiku 4.5 for Art Director, Video Producer, and all
   classification. Opus 5 only for quarterly strategy resets.
+
 - Stages 3–5 are deterministic workflows calling specialists as bounded functions, not open-ended
   agent deliberation per post.
+
 - Approval gate is per-asset and graduating. Criteria live in code, not prompts.
 - One SDK session per pipeline stage. Application state lives in the database.
+- [Phase 0]: Public site deployed to https://media-agency-ops.vercel.app; custom domain deferred, all internal links root-relative so the swap needs no content edits (D-17)
+- [Phase 0]: Legal pages carry visible {{PLACEHOLDER}} blanks for agency name, address, registered domain, retention period and governing law rather than invented values
 
 ### Pending Todos
 
@@ -95,8 +119,10 @@ in the relevant `/gsd:discuss-phase`):
 1. **Desktop-only vs hybrid VPS control plane.** Brief §B4 argues for a $6–12/month split. Affects
    Phase 1 architecture directly. If desktop-only, the state-machine resume design becomes mandatory
    rather than nice-to-have.
+
 2. **Third-party TikTok publishing bridge during audit.** Zernio (~$6/account) vs Ayrshare
    ($149/mo). Affects Phase 2 scope.
+
 3. **Per-asset budget allocation.** Blocked on the asset roster existing.
 
 **Blocking the first real cycle, not the build:** the asset roster — how many brands, verticals,
@@ -115,10 +141,13 @@ public TikTok posting. Nothing else in this project has a multi-week external de
    (86400s); the *refresh* token lives 365 days (31536000s); rotation is documented only as "may be
    different", and predecessor invalidation is undocumented. The single-use claim is `[M]` at best.
    Severity is lower than the brief implies; the design is unaffected. REQ-015 corrected.
+
 2. **The public website is a Phase 2 blocking dependency, not parallel work.** Registered redirect
    URIs must be HTTPS and static, so there is no local OAuth path. REQ-032 escalated.
+
 3. **`creator_info` must be queried before every direct post** — TikTok mandates it. Not in the
    brief. It is a required step in Phase 2's publish path.
+
 4. **REQ-001 and REQ-015 want the same outbox/intent primitive.** Build it once in Phase 1 as
    shared infrastructure rather than twice. Worth reflecting in the Phase 1 plan.
 
@@ -126,14 +155,23 @@ public TikTok posting. Nothing else in this project has a multi-week external de
 URI. Checklist at `.planning/spikes/002-tiktok-round-trip/CHECKLIST-human-steps.md`.
 
 **Flagged at initialization, awaiting operator decision:**
+
 - SPIKE-002 overlaps roughly the front half of Phase 2's TikTok scope. Phase 2 planning should treat
   that ground as already broken rather than re-scoping it.
+
 - Identity isolation (Brief §A2, "the load-bearing safety control") had no REQ ID in kickoff §5. It
   was added as REQ-013 so it gets a nyquist verification contract rather than living only as a
   locked decision.
+
 - The TikTok audit track had no home in the seven-phase roadmap. It was added as REQ-032 and as a
   parallel non-code track starting at Phase 1.
 
 ## Deferred Items
 
 None yet.
+
+## Session
+
+**Last session:** 2026-08-24T16:57:27.156Z
+**Stopped at:** Completed 01-02-PLAN.md (public Vercel site)
+**Resume file:** None
