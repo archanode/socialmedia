@@ -3,7 +3,7 @@ gsd_state_version: 1.0
 current_phase: 1
 current_phase_name: Foundations and ops skeleton
 status: planning
-stopped_at: Completed 01-06-PLAN.md (last plan of Phase 1)
+stopped_at: Phase 1 code complete (6/6 plans); elevated service install outstanding
 last_updated: "2026-08-24T19:48:01.764Z"
 last_activity: 2026-08-24
 last_activity_desc: SPIKE-002 run. Half A (transactional refresh-token persistence)
@@ -24,13 +24,14 @@ See: .planning/PROJECT.md (updated 2026-08-24)
 
 **Core value:** The system produces honest, evidence-gated learning about what actually works for
 each brand, and acts on it.
-**Current focus:** Phase 1 — Foundations and ops skeleton (5 of 6 plans complete)
+**Current focus:** Phase 1 — Foundations and ops skeleton (6 of 6 plans complete; one elevated human step outstanding)
 
 ## Current Position
 
-Phase: 1 of 7 (Foundations and ops skeleton) -- waves 1 and 2 complete, wave 3 pending
+Phase: 1 of 7 (Foundations and ops skeleton) -- all 6 plans executed, 491 tests passing
 Plan: 0 of 0
-Status: Phase 1 executing -- 5/6 plans done, 421 tests passing on an exclusive run
+Status: Phase 1 code complete -- 491 tests passing exclusively. NOT yet verified: the
+SERVICE-context secret read (needs elevation) and live Telegram arrival on the phone.
 Last activity: 2026-08-24 — SPIKE-002 run. Half A (transactional refresh-token persistence)
 VALIDATED, 10/10 crash scenarios. Half B (live OAuth, SELF_ONLY publish, live rotation ×2)
 BLOCKED on a TikTok developer app and an HTTPS redirect URI. Three findings corrected into

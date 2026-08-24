@@ -414,7 +414,7 @@ lands.
 | Requirement | Phase | Also enforced in | Status |
 |-------------|-------|------------------|--------|
 | REQ-008 Invariants read-only | Phase 01 | — | Complete (01-05) |
-| REQ-009 Spend capped in code | Phase 01 | — | Pending |
+| REQ-009 Spend capped in code | Phase 01 | Phase 03, Phase 05 | **Partial** — see note |
 | REQ-010 Permission discipline | Phase 01 | — | Complete (01-05) |
 | REQ-014 Crash-resume state machine | Phase 01 | — | Complete (01-01) |
 | REQ-027 Versioned strategies | Phase 01 (schema) | Phase 05, Phase 06 | Complete (01-03) |
@@ -445,6 +445,29 @@ lands.
 | REQ-023 Symmetric promotion/demotion + rollback | Phase 06 | — | Pending |
 | REQ-024 Platform step-change freeze | Phase 06 | — | Pending |
 | REQ-028 Autonomy graduation in code | Phase 07 | — | Pending |
+
+
+### REQ-009 status detail (2026-08-24)
+
+Deliberately **not** marked complete. Three of its four clauses are built and tested in Phase 1;
+the fourth cannot be satisfied here at all, and marking the whole requirement done would hide that.
+
+| Clause | Status |
+|---|---|
+| A guard checks the rolling sum before launching any stage and refuses past the cap | **Done** (01-03). Wired into `resume_run` before `claim_stage`. Tested at, over and under the cap, and mutation-tested: making an unconfigured cap permit rather than refuse fails 4 tests. |
+| `max_budget_usd` on every SDK query | **Done** (01-05). Enforced at the single `ClaudeAgentOptions` construction site; a zero or negative value is rejected. |
+| `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` and `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS` set at process start | **Done** (01-05). |
+| **Every LLM and generation call writes to `cost_ledger` tagged by asset and agent role** | **NOT DONE, and not doable in Phase 1.** There are no LLM or generation call sites yet — agents arrive in Phase 5, generation in Phase 3. |
+
+The honest consequence: **the guard currently protects an empty table.** It will refuse correctly the
+moment rows exist, and the refusal logic is proven — but nothing writes to `cost_ledger` yet, so
+today it can never fire in production. The circuit breaker is installed and wired; no current flows
+through it.
+
+This must be closed in Phase 3 (generation costs) and Phase 5 (LLM costs), and the closing work is
+not a new mechanism — it is calling the existing ledger writer from the new call sites. A future
+phase that adds a paid call without writing to `cost_ledger` silently defeats REQ-009, so each of
+those phases should carry a test asserting its own call sites do write.
 
 **Coverage:**
 
