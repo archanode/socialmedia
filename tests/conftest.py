@@ -38,7 +38,19 @@ VENV_PYTHON = REPO_ROOT / ".venv" / "Scripts" / "python.exe"
 # Every table this plan's tests own. Truncated together with CASCADE because
 # pipeline_stages -> pipeline_runs and dead_letter -> pipeline_stages are real
 # FKs; truncating them separately in the wrong order fails.
-OPS_TABLES = ("dead_letter", "pipeline_stages", "pipeline_runs", "events")
+# `write_ahead_intents` is here rather than in B5_TABLES because it is ops
+# infrastructure (migration 003, D-12), not a §B5 table -- and it MUST be
+# truncated between tests: an uncleared marker left behind by a crash-scenario
+# test is, by design, indistinguishable from a real crash, so the next test to
+# call begin_intent for the same key would fail with AlreadyInFlight for reasons
+# that have nothing to do with what it was testing.
+OPS_TABLES = (
+    "dead_letter",
+    "pipeline_stages",
+    "pipeline_runs",
+    "write_ahead_intents",
+    "events",
+)
 
 # Every table migration 002 ported from Brief §B5, plus the ops tables, because
 # pipeline_runs.asset_id now references assets(id) and a TRUNCATE of `assets`
