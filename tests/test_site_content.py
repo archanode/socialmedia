@@ -308,11 +308,29 @@ def test_placeholders_are_all_known_and_deliberate(name: str) -> None:
 
 
 def test_placeholders_are_visually_marked_for_the_operator() -> None:
-    """A blank the operator cannot see is a blank that ships."""
+    """A blank the operator cannot see is a blank that ships.
+
+    Every business detail has now been supplied, so the live pages carry no blanks at
+    all -- which is the stronger state, not a regression. The invariant that still has
+    force is conditional: IF a page contains a {{TOKEN}}, it must be wrapped in a
+    visible marker. The styling stays in the sheet so a future blank is visible the
+    moment it is introduced.
+    """
     assert ".placeholder" in read(STYLESHEET)
-    for name in ("landing", "privacy", "terms"):
+    for name in sorted(PAGES):
         content = read(PAGES[name])
-        assert '<span class="placeholder">' in content
+        for token in PLACEHOLDER_RE.findall(content):
+            assert f'<span class="placeholder">{token}</span>' in content, (
+                f"{name} has an unwrapped placeholder {token} -- it would ship invisibly"
+            )
+
+
+def test_no_unfilled_business_details_remain() -> None:
+    """The pages are live and public. An unfilled blank on a published legal page is
+    worse than one on a draft: it is a policy that does not say what it must."""
+    for name in sorted(PAGES):
+        found = PLACEHOLDER_RE.findall(read(PAGES[name]))
+        assert not found, f"{name} still has unfilled blanks: {sorted(set(found))}"
 
 
 def test_policy_pages_do_not_claim_unverified_legal_facts() -> None:
@@ -332,3 +350,29 @@ def test_policy_pages_do_not_claim_unverified_legal_facts() -> None:
         text = " ".join(parse(path).text_chunks).lower()
         for claim in forbidden:
             assert claim not in text, f"{path.name} makes an unverified claim: {claim}"
+
+HEDGE_PHRASES = (
+    "have not settled",
+    "have not fixed",
+    "have not decided",
+    "have not chosen",
+    "we are not stating",
+    "we are not naming",
+    "not yet settled",
+)
+
+
+def test_no_leftover_hedging_beside_filled_values() -> None:
+    """The specific failure this catches actually happened: filling {{GOVERNING_LAW}}
+    with 'Malta' left the sentence 'We have not settled this yet' directly after it, so
+    the paragraph both named a jurisdiction and disclaimed naming one.
+
+    Hedging copy is correct while a value is genuinely unknown and becomes a
+    self-contradiction the moment it is supplied. Since no blanks remain (see
+    test_no_unfilled_business_details_remain), no hedge should either."""
+    for name in sorted(PAGES):
+        content = read(PAGES[name]).lower()
+        present = [h for h in HEDGE_PHRASES if h in content]
+        assert not present, (
+            f"{name} still hedges about a value that is now filled in: {present}"
+        )
