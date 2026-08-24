@@ -6,7 +6,7 @@ The DPAPI canary. Answers one question: can THIS security context read a secret?
 
 Why this exists
 ---------------
-`keyring`'s Windows backend encrypts through DPAPI, and DPAPI scopes the
+The store encrypts through DPAPI in MACHINE scope (amended D-22). It used to
 encrypted blob to the Windows account that created it. NSSM's default service
 account is `LocalSystem`, which is a different security principal with a
 different master key. Under that default, every secret the operator stored
@@ -61,7 +61,7 @@ import os
 import pathlib
 import sys
 
-import keyring
+from ops.secrets import get_secret, store_location
 
 from config import settings
 
@@ -136,8 +136,8 @@ def run_canary(entry: str = CANARY_ENTRY) -> dict:
     secret was readable. Never raises for a database problem -- a canary that
     dies on the way to reporting bad news has reported nothing.
     """
-    value = keyring.get_password(KEYRING_SERVICE, entry)
-    backend = type(keyring.get_keyring()).__name__
+    value = get_secret(entry)
+    backend = "machine-dpapi:%s" % store_location()
 
     result = {
         "checked_at": datetime.datetime.now(datetime.UTC).strftime(

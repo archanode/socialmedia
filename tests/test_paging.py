@@ -62,23 +62,28 @@ FAKE_CHAT_ID = "987654321"
 # ---------------------------------------------------------------------------
 
 
-def stub_keyring(monkeypatch, token=FAKE_TOKEN, chat_id=FAKE_CHAT_ID):
+def stub_secrets(monkeypatch, token=FAKE_TOKEN, chat_id=FAKE_CHAT_ID):
     """
-    Replace `keyring.get_password` as seen by notify.telegram.
+    Replace `get_secret` as seen by notify.telegram.
 
-    Patched rather than injected: D-22 says the token is read from Windows
-    Credential Manager AT CALL TIME, and a constructor that accepted the token
-    as an argument would let a caller (or a future refactor) supply it from
-    anywhere -- an env var, a config file, a literal -- with no test noticing.
-    Patching keeps the production code path the only code path.
+    Patched rather than injected: D-22 says the token is read from the secret
+    store AT CALL TIME, and a constructor that accepted the token as an argument
+    would let a caller (or a future refactor) supply it from anywhere -- an env
+    var, a config file, a literal -- with no test noticing. Patching keeps the
+    production code path the only code path.
+
+    Patches the name BOUND IN notify.telegram, not `ops.secrets.get_secret`.
+    The module does `from ops.secrets import get_secret`, so it holds its own
+    reference; patching the source module would leave that binding untouched and
+    the stub would silently not apply. The test would then hit the real store and
+    pass or fail for reasons unrelated to what it claims to check.
     """
     values = {"telegram_bot_token": token, "telegram_chat_id": chat_id}
 
-    def fake_get_password(service, entry):
-        assert service == "media-system", service
+    def fake_get_secret(entry):
         return values.get(entry)
 
-    monkeypatch.setattr("notify.telegram.keyring.get_password", fake_get_password)
+    monkeypatch.setattr("notify.telegram.get_secret", fake_get_secret)
     return values
 
 
@@ -129,8 +134,8 @@ def test_the_live_adapter_and_the_fake_have_identical_port_signatures():
 # ---------------------------------------------------------------------------
 
 
-def test_page_posts_send_message_to_the_chat_id_read_from_keyring(monkeypatch):
-    stub_keyring(monkeypatch)
+def test_page_posts_send_message_to_the_chat_id_read_from_the_secret_store(monkeypatch):
+    stub_secrets(monkeypatch)
     transport, captured = recording_transport()
 
     TelegramNotifier(transport=transport).page("Stage failed", "run 7 blew up")
@@ -157,7 +162,7 @@ def test_page_html_escapes_the_body_so_a_stray_angle_bracket_cannot_break_it(
     delivering a mangled message. The page that fails to arrive is the one
     about the failure.
     """
-    stub_keyring(monkeypatch)
+    stub_secrets(monkeypatch)
     transport, captured = recording_transport()
 
     TelegramNotifier(transport=transport).page(
@@ -172,7 +177,7 @@ def test_page_html_escapes_the_body_so_a_stray_angle_bracket_cannot_break_it(
 
 
 def test_page_carries_meta_so_the_operator_can_find_the_run(monkeypatch):
-    stub_keyring(monkeypatch)
+    stub_secrets(monkeypatch)
     transport, captured = recording_transport()
 
     TelegramNotifier(transport=transport).page(
@@ -192,7 +197,7 @@ def test_page_uses_a_ten_second_timeout(monkeypatch):
     and asserted here, because a timeout nobody checks is a timeout somebody
     deletes.
     """
-    stub_keyring(monkeypatch)
+    stub_secrets(monkeypatch)
     transport, captured = recording_transport()
 
     TelegramNotifier(transport=transport).page("t", "b")
@@ -208,7 +213,7 @@ def test_an_over_long_body_is_truncated_below_telegrams_limit(monkeypatch):
     payload with a long traceback is well over it, so an untruncated pager
     fails precisely on the failures worth paging about.
     """
-    stub_keyring(monkeypatch)
+    stub_secrets(monkeypatch)
     transport, captured = recording_transport()
 
     TelegramNotifier(transport=transport).page("t", "x" * 9000)
@@ -224,7 +229,7 @@ def test_an_over_long_body_is_truncated_below_telegrams_limit(monkeypatch):
 
 
 def test_a_failed_send_raises_without_the_token_in_the_message(monkeypatch):
-    stub_keyring(monkeypatch)
+    stub_secrets(monkeypatch)
     transport, _ = recording_transport(
         status=401, body={"ok": False, "error_code": 401, "description": "Unauthorized"}
     )
@@ -242,7 +247,7 @@ def test_a_failed_send_raises_without_the_token_in_the_message(monkeypatch):
 
 
 def test_a_transport_error_also_raises_without_the_token(monkeypatch):
-    stub_keyring(monkeypatch)
+    stub_secrets(monkeypatch)
 
     def explode(request):
         raise httpx.ConnectError("failed to connect", request=request)
@@ -256,7 +261,7 @@ def test_a_transport_error_also_raises_without_the_token(monkeypatch):
 def test_nothing_the_adapter_logs_contains_the_token_or_the_chat_id(
     monkeypatch, caplog
 ):
-    stub_keyring(monkeypatch)
+    stub_secrets(monkeypatch)
     transport, _ = recording_transport()
 
     with caplog.at_level(logging.DEBUG):
@@ -273,7 +278,7 @@ def test_a_missing_secret_is_a_configuration_error_not_a_silent_no_op(monkeypatc
     nothing when its token is missing is indistinguishable from a system with
     nothing to report.
     """
-    stub_keyring(monkeypatch, token=None)
+    stub_secrets(monkeypatch, token=None)
     transport, captured = recording_transport()
 
     with pytest.raises(TelegramNotConfigured):
@@ -289,7 +294,7 @@ def test_a_missing_secret_is_a_configuration_error_not_a_silent_no_op(monkeypatc
 def test_request_approval_builds_the_inline_keyboard_shape_the_fake_records(
     monkeypatch,
 ):
-    stub_keyring(monkeypatch)
+    stub_secrets(monkeypatch)
     transport, captured = recording_transport()
 
     result = TelegramNotifier(transport=transport).request_approval("ship it?", 77)
@@ -311,7 +316,7 @@ def test_request_approval_builds_the_inline_keyboard_shape_the_fake_records(
 
 
 def test_poll_updates_requests_long_polling_and_passes_the_offset(monkeypatch):
-    stub_keyring(monkeypatch)
+    stub_secrets(monkeypatch)
     transport, captured = recording_transport(body={"ok": True, "result": [{"a": 1}]})
 
     updates = TelegramNotifier(transport=transport).poll_updates(offset=15)
@@ -324,7 +329,7 @@ def test_poll_updates_requests_long_polling_and_passes_the_offset(monkeypatch):
 
 
 def test_answer_callback_query_is_available_so_the_button_stops_spinning(monkeypatch):
-    stub_keyring(monkeypatch)
+    stub_secrets(monkeypatch)
     transport, captured = recording_transport()
 
     TelegramNotifier(transport=transport).answer_callback_query("cb-1")
@@ -355,14 +360,14 @@ def test_an_unconfigured_notifier_refuses_at_the_composition_root(monkeypatch):
     on the one night it was needed.
     """
     monkeypatch.delenv("MEDIA_LIVE_PAGING", raising=False)
-    monkeypatch.setattr("notify.telegram.keyring.get_password", lambda s, e: None)
+    monkeypatch.setattr("notify.telegram.get_secret", lambda entry: None)
     with pytest.raises(NotifierNotConfigured):
         build_notifier()
 
 
 def test_build_notifier_returns_the_live_adapter_when_both_secrets_exist(monkeypatch):
     monkeypatch.delenv("MEDIA_LIVE_PAGING", raising=False)
-    stub_keyring(monkeypatch)
+    stub_secrets(monkeypatch)
     assert isinstance(build_notifier(), TelegramNotifier)
 
 

@@ -69,26 +69,39 @@ def test_the_install_script_exists():
 # ---------------------------------------------------------------------------
 
 
-def test_the_service_account_is_set_and_is_not_local_system(script_text):
+def test_the_service_account_is_set_explicitly_and_needs_no_password(script_text):
     """
-    D-25 / RESEARCH gotcha 1.
+    Amended D-22/D-25, 2026-08-24. This test previously asserted the OPPOSITE --
+    that ObjectName is the operator's own account and that a password is prompted
+    for.
 
-    Not just "the word ObjectName appears" -- an actual `nssm set ... ObjectName`
-    invocation with the current user, because a commented-out example would
-    satisfy a substring check while leaving the service on LocalSystem.
+    That was correct while secrets were user-scoped, and became wrong the moment
+    they moved to machine scope. It could never have been satisfied on this
+    machine anyway: Windows Hello-only sign-in means the account has no
+    service-usable password, and the service logon failed with "The user name or
+    password is incorrect" (Event 7038) twice before the cause was found.
+
+    Inverted rather than deleted. The requirement it protects has not gone away --
+    "the service must run under a principal that can actually read the secrets" --
+    only the correct answer to it has changed.
     """
     assert re.search(
-        r"Invoke-Nssm\s+set\s+\$ServiceName\s+ObjectName\s+\$account", script_text
-    ), "no `nssm set <name> ObjectName <account>` call in the install script"
+        r'Invoke-Nssm\s+set\s+\$ServiceName\s+ObjectName\s+"LocalSystem"', script_text
+    ), "ObjectName must be set EXPLICITLY to LocalSystem, not left to nssm's default"
 
-    assert re.search(r'\$account\s*=\s*"\.\\\$env:USERNAME"', script_text), (
-        "the service account must be the operator's own Windows account"
+    # The whole point of the change: no credential in the service configuration.
+    assert "-AsSecureString" not in script_text, (
+        "a password prompt means the user-scoped design crept back in"
+    )
+    assert not re.search(r"param\([^)]*\$Password", script_text, re.S), (
+        "a password parameter would put a credential in shell history"
     )
 
-    # The password is prompted for, never taken as a parameter and never stored.
-    assert "Read-Host" in script_text and "-AsSecureString" in script_text
-    assert not re.search(r"param\([^)]*\$Password", script_text, re.S), (
-        "a password parameter would put the credential in shell history"
+    # LocalSystem is only safe here BECAUSE the store is machine-scoped. If that
+    # reasoning is not written beside the line, someone re-introduces a
+    # user-scoped store later and the service silently reads nothing again.
+    assert "machine-scoped" in script_text.lower(), (
+        "the reason LocalSystem is correct must be stated in the script"
     )
 
 

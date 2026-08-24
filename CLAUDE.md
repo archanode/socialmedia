@@ -117,8 +117,7 @@ audit track.
 Python. Claude Agent SDK. **Supabase Postgres** as the system of record (see the deviation note
 below). APScheduler plus an explicit state machine in
 `pipeline_runs`/`pipeline_stages` — durability lives in the database, not the scheduler. FastAPI +
-HTMX + Jinja2. Telegram bot for approvals. Tailscale. NSSM for the Windows service. `keyring` for
-secrets. Higgsfield official Python SDK (`higgsfield-client`) for video. Seedream 4.5 and Nano
+HTMX + Jinja2. Telegram bot for approvals. Tailscale. NSSM for the Windows service. A machine-scoped DPAPI store for secrets (deviation 3 below). Higgsfield official Python SDK (`higgsfield-client`) for video. Seedream 4.5 and Nano
 Banana Pro for images. nodriver for scraping, in a separate worker process. Pillow or Satori for
 compositing, ffmpeg for video, Whisper locally for transcription. Pydantic for all structured output.
 
@@ -138,7 +137,17 @@ The brief is still the source of truth for *reasoning*. These three points overr
    an OAuth `/callback` route. This is not audit paperwork — TikTok rejects non-HTTPS redirect URIs,
    so OAuth cannot complete even once without it (verified in SPIKE-002). Vercel hosts the site
    only; serverless timeouts make it wrong for pipeline work.
-3. **Connectors are deferred behind ports.** Every external system sits behind an interface with a
+3. **Secrets are machine-scoped, and the service runs as LocalSystem.** The brief chose `keyring` →
+   Windows Credential Manager, which is DPAPI in *user* scope, so only the storing account can read
+   a secret — forcing the service to run as the operator and requiring that account to have a
+   password. It does not have one: this machine is Windows Hello-only
+   (`DevicePasswordLessBuildVersion = 2`), and the service logon failed twice with "user name or
+   password is incorrect" before the cause was found. Secrets now live in
+   `C:\ProgramData\media-system`, ACLed to SYSTEM, Administrators and the operator, so **no
+   credential appears in the service configuration at all** — one fewer secret than the original
+   design, not one more. Trade-off and its limits: `ops/secrets.py`. Read it before changing the
+   store.
+4. **Connectors are deferred behind ports.** Every external system sits behind an interface with a
    contract-grounded fake — request/response shapes copied from real API docs, with failure modes
    configurable. Swapping in a live adapter is a transport change and nothing else. Precedent:
    SPIKE-002's `live_tiktok.py` reuses the same `TokenStore` proven against the mock.

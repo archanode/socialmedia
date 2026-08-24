@@ -87,8 +87,32 @@ widen it.
   long work, and splitting the trigger from the state machine reintroduces the durability problem
   the state machine exists to solve.
 - **D-21:** Telegram bot for paging. The dashboard is Phase 7; Phase 1 needs the alert path only.
-- **D-22:** Secrets via `keyring` → Windows Credential Manager. The Supabase service key is a
-  secret and must not land in `.planning/`, in git, or in any agent-readable path.
+- **D-22 (AMENDED 2026-08-24):** Secrets live in a **machine-scoped DPAPI store** at
+  `C:\ProgramData\media-system\secrets.dat`, ACLed to SYSTEM, Administrators and the operator.
+  The service runs as **LocalSystem** with no credential in its configuration.
+
+  > **Why this changed.** The original decision was `keyring` → Windows Credential Manager, which is
+  > DPAPI in *user* scope: only the account that stored a secret can read it. That forced the service
+  > to run as the operator's account (D-25), which requires that account to have a service-usable
+  > password. **It does not have one** — this machine has `DevicePasswordLessBuildVersion = 2`
+  > (Windows Hello-only sign-in), so the lock-screen credential is a PIN. The service logon failed
+  > with "The user name or password is incorrect" (Event 7038) twice before the cause was found.
+  >
+  > A dedicated local service account was the alternative. Rejected: it puts a *second* Windows
+  > password into the Service Control Manager and requires every secret to be stored as that account
+  > via `runas`, forever. Machine scope removes a credential from the system instead of adding one.
+  >
+  > **The trade-off, stated plainly:** machine scope means any process on this box that can read the
+  > ciphertext can decrypt it. Narrowed by the ACL to SYSTEM, Administrators and the operator, so the
+  > practical exposure is elevated processes rather than all processes. Unchanged: the data is still
+  > encrypted at rest, so a stolen disk or copied backup still yields nothing — the DPAPI machine key
+  > never leaves this OS install, which was always the primary threat here.
+  >
+  > **What would make this wrong:** a multi-tenant host, or a box where untrusted admin-level code
+  > runs. Single-operator desktop is the assumption. Full reasoning in `ops/secrets.py`.
+
+  Unchanged: the Supabase service key must not land in `.planning/`, in git, or in any
+  agent-readable path.
 - **D-23:** `config/invariants.yaml` is enforced read-only at the **hook layer** (REQ-008). The
   test must drive an actual agent-context write attempt and assert denial — asserting that an agent
   politely declined is not a test.
@@ -107,7 +131,10 @@ widen it.
   > before tripping. The operator was shown this and confirmed the figure. Implement it as given.
   > If it is ever revised, it is a one-line config change and nothing in code should hardcode it.
 
-- **D-25:** The NSSM service runs as **the operator's own Windows account**, not a dedicated service
+- **D-25 (SUPERSEDED by the amended D-22):** ~~The NSSM service runs as the operator's own Windows
+  account.~~ It runs as **LocalSystem**. Kept rather than deleted because the reasoning that produced
+  it was sound for a user-scoped store — it was the store that changed, not the logic. The original:
+  the NSSM service was to run as **the operator's own Windows account**, not a dedicated service
   account. This is the simpler path and it resolves the DPAPI collision cleanly: secrets stored
   interactively by the operator are readable by a service running as that same account.
   `ops/install_service.ps1` sets `ObjectName` to it. The service-context canary in 01-06 is still

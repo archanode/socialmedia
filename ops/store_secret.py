@@ -1,5 +1,5 @@
 """
-Store and inspect secrets in Windows Credential Manager (DPAPI) via keyring.
+Store and inspect secrets in the machine-scoped DPAPI store.
 
 This is the D-22 secrets layer. Secrets NEVER live in the repo, in .planning/,
 in .env files, or anywhere an agent can read them (REQ-008's sibling concern).
@@ -14,27 +14,44 @@ as a command-line argument would put it in your shell history and make it visibl
 to any process that can list the process table -- which is the whole thing this
 module exists to prevent.
 
-DPAPI scoping (the trap this project already planned around): secrets are
-encrypted against the Windows account that stored them. The NSSM service must
-therefore run as that same account, or it will start cleanly and then fail to
-authenticate at 3am. `ops/install_service.ps1` sets ObjectName accordingly, and
-`ops/verify_service_secret.py` is the canary that proves the SERVICE context --
-not the interactive one -- can actually read a secret.
+SCOPE (amended 2026-08-24). This originally used `keyring` -> Windows Credential
+Manager, which is DPAPI in USER scope: only the account that stored a secret can
+read it. That forced the service to run as the operator's account, which needs a
+service-usable password -- and this machine is Windows Hello-only
+(`DevicePasswordLessBuildVersion = 2`), so no such password exists. The service
+logon failed with "user name or password is incorrect" twice before the cause was
+found.
+
+The store is now MACHINE-scoped, so the service runs as LocalSystem with no
+password in its configuration at all. The reasoning, the security trade-off, and
+the conditions that would make it the wrong choice are documented in
+`ops/secrets.py` -- read that before changing anything here.
 """
 
 import argparse
 import getpass
+import pathlib
 import sys
 
-try:
-    import keyring
-except ImportError:
-    sys.exit(
-        "keyring is not installed.\n"
-        "Run:  .venv\\Scripts\\python.exe -m pip install keyring"
-    )
+# Running this as a SCRIPT (`python ops/store_secret.py`) puts `ops/` on sys.path
+# rather than the repo root, so `from ops.secrets import ...` would fail with
+# ModuleNotFoundError. Running it as a MODULE (`python -m ops.store_secret`)
+# works without this. Both invocations are supported deliberately: the script
+# form is what the setup instructions tell an operator to type, and a setup tool
+# that only works when invoked the less obvious way is a tool that gets
+# abandoned at the first error message.
+_REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
-SERVICE = "media-system"
+from ops.secrets import (  # noqa: E402  (import follows the sys.path bootstrap)
+    SERVICE,
+    delete_secret,
+    get_secret,
+    list_secret_names,
+    set_secret,
+    store_location,
+)
 
 # Secrets the system expects. Listed so --list can show what is still missing
 # rather than only what happens to be present.
@@ -52,31 +69,23 @@ KNOWN = {
 
 
 def _backend_ok():
-    kr = keyring.get_keyring()
-    name = type(kr).__name__
-    if "WinVault" not in name and "Windows" not in name:
-        print(
-            "WARNING: keyring backend is %s, not Windows Credential Manager.\n"
-            "         Secrets may not be encrypted at rest as D-22 assumes." % name,
-            file=sys.stderr,
-        )
-    return name
+    return "machine-scoped DPAPI at %s" % store_location()
 
 
 def cmd_list():
-    print("backend: %s" % _backend_ok())
+    print("store: %s" % _backend_ok())
     print("service: %s\n" % SERVICE)
     width = max(len(k) for k in KNOWN)
     missing = 0
     for name, desc in KNOWN.items():
-        present = keyring.get_password(SERVICE, name) is not None
+        present = get_secret(name) is not None
         if not present:
             missing += 1
         print("  [%s] %-*s  %s" % ("SET" if present else "   ", width, name,
                                    "" if present else "MISSING"))
     print()
     for name, desc in KNOWN.items():
-        if keyring.get_password(SERVICE, name) is None:
+        if get_secret(name) is None:
             print("%s:\n    %s\n" % (name, desc))
     print("%d of %d set." % (len(KNOWN) - missing, len(KNOWN)))
     print("Values are never printed by this tool. Use --check to verify one is readable.")
@@ -84,7 +93,7 @@ def cmd_list():
 
 
 def cmd_check(name):
-    value = keyring.get_password(SERVICE, name)
+    value = get_secret(name)
     if value is None:
         print("MISSING: %s is not stored." % name)
         return 1
@@ -103,9 +112,7 @@ def cmd_check(name):
 
 
 def cmd_delete(name):
-    try:
-        keyring.delete_password(SERVICE, name)
-    except keyring.errors.PasswordDeleteError:
+    if not delete_secret(name):
         print("Not stored: %s" % name)
         return 1
     print("Deleted %s" % name)
@@ -116,7 +123,7 @@ def cmd_store(name):
     _backend_ok()
     if name in KNOWN:
         print("%s\n" % KNOWN[name])
-    if keyring.get_password(SERVICE, name) is not None:
+    if get_secret(name) is not None:
         reply = input("%s is already stored. Overwrite? [y/N] " % name)
         if reply.strip().lower() not in ("y", "yes"):
             print("Unchanged.")
@@ -125,14 +132,14 @@ def cmd_store(name):
     if not value.strip():
         print("Empty value, nothing stored.")
         return 1
-    keyring.set_password(SERVICE, name, value.strip())
-    print("Stored %s in Windows Credential Manager." % name)
+    set_secret(name, value.strip())
+    print("Stored %s in the machine-scoped store." % name)
     return cmd_check(name)
 
 
 def main():
     ap = argparse.ArgumentParser(
-        description="Store secrets in Windows Credential Manager. "
+        description="Store secrets in the machine-scoped DPAPI store. "
                     "Values are entered at a hidden prompt, never via argv."
     )
     ap.add_argument("name", nargs="?", help="secret name to store")

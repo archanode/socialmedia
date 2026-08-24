@@ -21,7 +21,6 @@ httpx==0.28.1
 # a version-list reading, not a successful install. Same package, same OK
 # legitimacy verdict, adjacent version. Not a substituted package.
 claude-agent-sdk==0.2.144
-keyring==25.7.0
 
 # Storage/Realtime only, for later phases. NOT the DB access path -- PostgREST
 # resolves one SQL statement per request with no client-driven multi-statement

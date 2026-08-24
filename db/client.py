@@ -42,7 +42,7 @@ nobody reads at the moment they edit the URL.
 
 Secrets
 -------
-The connection URI is fetched from Windows Credential Manager via keyring at
+The connection URI is fetched from the machine-scoped secret store at
 pool-construction time (D-22). It is never written to a file, never printed,
 never logged, and never interpolated into an exception message. Every query in
 this codebase uses `%s` parameter binding -- never f-strings, never .format().
@@ -56,7 +56,7 @@ import json
 import threading
 from typing import Any, Iterator
 
-import keyring
+from ops.secrets import get_secret
 import psycopg
 from psycopg_pool import ConnectionPool
 
@@ -84,12 +84,12 @@ class SecretMissing(Exception):
 
 def _fetch_db_url() -> str:
     """
-    Read the Session Pooler URI from Windows Credential Manager.
+    Read the Session Pooler URI from the machine-scoped secret store.
 
     Never returns it to anywhere but the pool constructor, and never includes
     the value in an exception -- the value contains the database password.
     """
-    url = keyring.get_password(KEYRING_SERVICE, KEYRING_DB_URL_ENTRY)
+    url = get_secret(KEYRING_DB_URL_ENTRY)
     if not url:
         raise SecretMissing(
             f"No {KEYRING_DB_URL_ENTRY!r} found in Windows Credential Manager "

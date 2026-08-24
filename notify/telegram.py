@@ -57,7 +57,7 @@ import sys
 from typing import Any
 
 import httpx
-import keyring
+from ops.secrets import get_secret
 
 logger = logging.getLogger(__name__)
 
@@ -229,7 +229,7 @@ class TelegramNotifier:
     # -- secrets -------------------------------------------------------------
 
     def _secret(self, entry: str) -> str:
-        value = keyring.get_password(self._service, entry)
+        value = get_secret(entry)
         if not value:
             raise TelegramNotConfigured(
                 f"No {entry!r} in Windows Credential Manager under service "
@@ -257,7 +257,7 @@ class TelegramNotifier:
         # must surface as TelegramNotConfigured, not be rewritten into a
         # transport error by the handler below.
         token = self._secret(TOKEN_ENTRY)
-        chat_id = keyring.get_password(self._service, CHAT_ID_ENTRY)
+        chat_id = get_secret(CHAT_ID_ENTRY)
 
         url = f"{API_BASE}/bot{token}/{method}"
         try:

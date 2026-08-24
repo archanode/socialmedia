@@ -1,14 +1,13 @@
 <#
 .SYNOPSIS
     Install the media-system orchestrator as a Windows service under NSSM (D-19),
-    running as the OPERATOR'S OWN ACCOUNT (D-25) so DPAPI-scoped secrets are
-    visible to it.
+    running as LocalSystem against a MACHINE-scoped secret store (amended D-22).
 
 .DESCRIPTION
     Run elevated. Two modes:
 
         .\ops\install_service.ps1 -VerifyOnly
-            Installs the service pointed at the DPAPI canary, starts it once,
+            Installs the service pointed at the secret canary, starts it once,
             prints what the SERVICE context could read, then re-points the
             service at the orchestrator. Do this FIRST.
 
@@ -16,26 +15,34 @@
             Full install: auto-start on boot, restart on crash, logs, subagent
             env caps, and the powercfg settings that stop the desktop sleeping.
 
-    THE ONE LINE THAT MATTERS is `nssm set <name> ObjectName ".\<user>" <pw>`.
+    WHY THERE IS NO PASSWORD PROMPT HERE ANY MORE
 
-    keyring encrypts through DPAPI, which scopes the encrypted blob to the
-    Windows account that created it. NSSM defaults services to LocalSystem --
-    a different security principal with a different master key. Under that
-    default, every secret the operator stored interactively is invisible to the
-    service. Not an error: the read simply returns nothing. The service starts
-    cleanly and then fails to authenticate later with a message that points at
-    the database rather than at the account it is running as. RESEARCH calls
-    this the single biggest day-loss risk in the phase (gotcha 1); D-25 is the
-    decision that closes it.
+    The original design set `ObjectName ".\<operator>"` with the operator's
+    Windows password, because secrets lived in Credential Manager -- DPAPI in
+    USER scope, readable only by the account that stored them. LocalSystem is a
+    different principal with a different master key, so under nssm's default the
+    service would read nothing, start cleanly, and fail later with an error
+    pointing at the database rather than at the account. RESEARCH called that the
+    single biggest day-loss risk in the phase.
 
-    Setting ObjectName through nssm rather than through WMI is deliberate:
-    nssm grants the account the "Log on as a service" right as a side effect,
-    which Win32_Service.Change() does not. The cost is that the password appears
-    in this process's command line for the duration of one exec -- visible to
-    anything that can enumerate processes on this machine. That is accepted for
-    a single-operator elevated shell, is minimised (the plaintext is built at
-    the call and cleared immediately after), and is stated here rather than
-    left for someone to discover.
+    It was also impossible on this machine. Windows Hello-only sign-in is enabled
+    (`DevicePasswordLessBuildVersion = 2`), so the account's lock-screen
+    credential is a PIN and there is no password Windows can hand to a service.
+    Event 7038 confirmed it twice: "The user name or password is incorrect."
+
+    The fix was to change the store, not the login. Secrets are now machine-scoped
+    (see ops/secrets.py) and live in C:\ProgramData\media-system, ACLed to SYSTEM,
+    Administrators and the operator. LocalSystem can read them, so this script
+    stores NO credential anywhere -- one fewer secret on the system than the
+    original design, not one more.
+
+    The canary is unchanged in purpose and still gates the full install. Proving
+    the SERVICE context can read a secret matters exactly as much as it did; only
+    the reason it might fail has changed.
+
+    The security trade-off of machine scope, and the conditions that would make
+    it the wrong choice, are documented at the top of ops/secrets.py. Read that
+    before changing the store.
 
 .NOTES
     NSSM 2.24 is already extracted to C:\nssm\nssm-2.24 on this machine and is
@@ -239,41 +246,31 @@ Invoke-Nssm set $ServiceName AppEnvironmentExtra `
 Write-Ok "application, logging, restart policy and env caps set"
 
 # ---------------------------------------------------------------------------
-# ObjectName -- the load-bearing line (D-25, RESEARCH gotcha 1)
+# Service account -- LocalSystem, deliberately (amended D-22/D-25, 2026-08-24)
 # ---------------------------------------------------------------------------
+#
+# This block used to prompt for a Windows password and set
+# `ObjectName .\<operator>`, because DPAPI in USER scope meant only the account
+# that stored a secret could read it.
+#
+# That is now wrong, and it could never have worked on this machine. Windows
+# Hello-only sign-in is enabled here (`DevicePasswordLessBuildVersion = 2`), so
+# the lock-screen credential is a PIN and the account has no service-usable
+# password. Event 7038 said so twice: "The user name or password is incorrect."
+#
+# The secret store is machine-scoped now (see ops/secrets.py), so LocalSystem can
+# read it and NO password belongs in this service's configuration -- one fewer
+# credential on the system rather than one more. Set explicitly rather than
+# relying on it being nssm's default, so a future reader sees a decision instead
+# of an omission.
 
-Write-Step "Service account (this is the DPAPI fix -- see the header)"
-
-$account = ".\$env:USERNAME"
-Write-Host "    The service must run as $account, NOT the NSSM default LocalSystem."
-Write-Host "    LocalSystem cannot decrypt secrets you stored interactively, and it"
-Write-Host "    fails by reading nothing rather than by raising anything."
-
-$secure = Read-Host -Prompt "    Windows password for $account" -AsSecureString
-$bstr   = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
-try {
-    $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
-    # Never a script parameter, never stored, never echoed. Momentarily on this
-    # child process's command line -- see the note in the header.
-    Invoke-Nssm set $ServiceName ObjectName $account $plain
-} finally {
-    [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
-    Remove-Variable plain -ErrorAction SilentlyContinue
-    [GC]::Collect()
-}
-Write-Ok "ObjectName = $account"
-
-$hasRight = Test-ServiceLogonRight -Account "$env:USERDOMAIN\$env:USERNAME"
-if ($hasRight -eq $true) {
-    Write-Ok "'Log on as a service' right confirmed for $account"
-} elseif ($hasRight -eq $false) {
-    Write-Warn "'Log on as a service' is NOT granted to $account."
-    Write-Warn "nssm usually grants it when ObjectName is set. Grant it manually:"
-    Write-Warn "  secpol.msc -> Local Policies -> User Rights Assignment"
-    Write-Warn "             -> Log on as a service -> add $env:USERDOMAIN\$env:USERNAME"
-} else {
-    Write-Warn "Could not verify the 'Log on as a service' right; check secpol.msc."
-}
+Write-Step "Service account"
+Invoke-Nssm set $ServiceName ObjectName "LocalSystem"
+Write-Ok "ObjectName = LocalSystem (machine-scoped secrets; no password needed)"
+Write-Host "    Secrets live in C:\ProgramData\media-system, ACLed to SYSTEM,"
+Write-Host "    Administrators and the operator. The canary below still proves the"
+Write-Host "    SERVICE context can actually read one -- it is the same check, and"
+Write-Host "    it must still pass before the full install."
 
 # ---------------------------------------------------------------------------
 # -VerifyOnly: prove the SERVICE context can read a secret, then re-point
