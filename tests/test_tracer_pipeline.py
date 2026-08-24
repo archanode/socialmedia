@@ -172,4 +172,13 @@ def test_scheduler_registers_the_tracer_trigger_and_the_reaper():
     finally:
         scheduler.remove_all_jobs()
 
-    assert job_ids == {"trigger:tracer", "job:reaper"}, job_ids
+    # Exact equality, not a subset. A job that appears without anybody meaning
+    # it to is as much a problem as one that goes missing -- a duplicate trigger
+    # or a stray leftover id would both launch work nobody scheduled.
+    # `job:backup` and `job:health` were added by plan 01-06.
+    assert job_ids == {
+        "trigger:tracer",
+        "job:reaper",
+        "job:backup",
+        "job:health",
+    }, job_ids

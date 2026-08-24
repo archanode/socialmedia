@@ -39,6 +39,17 @@ logger = logging.getLogger(__name__)
 # waiting out a full interval on top of the threshold.
 REAPER_INTERVAL_MINUTES = 2
 
+# The health job (plan 01-06). Ten minutes is short enough that a stall is
+# noticed within one reaper-recovery window of it becoming undeniable, and long
+# enough that the checks' handful of aggregate queries are free.
+HEALTH_INTERVAL_MINUTES = 10
+
+# Daily backup, at an hour with nothing else scheduled. 03:30 local rather than
+# on the hour: a snapshot that reads every table should not start in the same
+# second as whatever else the machine does on the hour.
+BACKUP_HOUR = 3
+BACKUP_MINUTE = 30
+
 JOB_DEFAULTS = {
     "coalesce": True,
     # An hour of grace: a trigger missed during a reboot should still fire once
@@ -51,6 +62,7 @@ def build_scheduler(
     *,
     register_tracer: bool = True,
     register_reaper: bool = True,
+    register_ops: bool = True,
     notifier=None,
 ) -> BlockingScheduler:
     """
@@ -86,6 +98,36 @@ def build_scheduler(
             trigger="interval",
             minutes=REAPER_INTERVAL_MINUTES,
             id="job:reaper",
+            replace_existing=True,
+        )
+
+    if register_ops:
+        from ops.backup import backup_job
+        from ops.health import health_job
+
+        # Daily, on a cron trigger rather than interval(hours=24): an interval
+        # counts from process start, so a service that restarts every few hours
+        # -- exactly what NSSM's AppExit Restart produces during a bad patch --
+        # would never reach 24 hours and would never take a backup, silently.
+        scheduler.add_job(
+            backup_job,
+            trigger="cron",
+            hour=BACKUP_HOUR,
+            minute=BACKUP_MINUTE,
+            id="job:backup",
+            replace_existing=True,
+        )
+
+        # The watchdog for everything that fails QUIETLY: a stalled run the
+        # reaper did not recover, a tripped spend breaker, an event stream that
+        # stopped advancing, an unresolved dead letter, a write-ahead marker
+        # that never cleared. Without it, the only failures that reach the
+        # operator are the ones loud enough to raise an exception.
+        scheduler.add_job(
+            health_job,
+            trigger="interval",
+            minutes=HEALTH_INTERVAL_MINUTES,
+            id="job:health",
             replace_existing=True,
         )
 

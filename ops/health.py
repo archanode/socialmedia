@@ -1,0 +1,479 @@
+"""
+The health job: what pages when nothing has crashed loudly.
+
+    .venv\\Scripts\\python.exe -m ops.health            # run the checks now, page if warranted
+    .venv\\Scripts\\python.exe -m ops.health --dry-run  # report findings, page nobody
+
+A crash already pages: the stage body raises, `resume_run` dead-letters it and
+calls the notifier (plan 01-06 task 1). What this module catches is the system
+going QUIET, which is the failure mode an unattended desktop actually produces:
+
+  1. `pipeline.stalled`      a run still 'running' with a heartbeat older than
+                             THREE reaper thresholds -- meaning the reaper
+                             itself is not running. Nothing else notices this;
+                             the reaper is what recovers stale runs, so a dead
+                             reaper is invisible to every other check.
+  2. `spend.refused`         the spend circuit breaker tripped. From the
+                             outside a tripped breaker is indistinguishable
+                             from a system that quietly stopped working, and
+                             the two need opposite responses -- wait for the
+                             window to roll, versus go raise the cap.
+  3. `events.silent`         the forensic event stream stopped advancing.
+  4. `dead_letter.unresolved` a failure was recorded, paged once, and then sat
+                             there. The original page can be missed; a dead
+                             letter that is still unresolved a day later is the
+                             durable second chance.
+  5. `intent.stale`          a write-ahead marker that never cleared -- D-13's
+                             "detected on restart" clause, with something
+                             actually doing the detecting.
+
+Check 3 is the CONTEXT "Specific Ideas" generalization
+------------------------------------------------------
+SPIKE-002 put a monotonic `generation` counter on mutable state so a health
+check could spot state that silently stopped advancing. The event stream is that
+counter for the system as a whole: every meaningful transition appends a row, so
+a stream that stops advancing IS the alarm, without anything having to know what
+was supposed to happen.
+
+The trap in that check, and why the query excludes `health.*`
+--------------------------------------------------------------
+This module writes its own events. If the silent-stream query counted them, the
+health job would refresh the very timestamp it is watching just by running --
+the check could never fire, and the exact failure it exists to catch
+("everything except the health job has stopped") would be the one failure it is
+structurally blind to. The suite would stay green throughout.
+`tests/test_health.py::test_the_health_jobs_own_events_cannot_mask_a_silent_stream`
+is what stops that from being reintroduced.
+
+Why findings are always returned but pages are rate-limited
+------------------------------------------------------------
+This runs every ten minutes. A stall that persists for a day would send 144
+identical pages, and the rational operator response to that is to mute the
+channel -- which disables the alert path for everything, including the next real
+failure. So the finding is reported and logged on every run, and the PAGE is
+suppressed for an hour per distinct finding. Alert fatigue is not a cosmetic
+problem: it is the mechanism by which a working pager becomes a broken one.
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import logging
+import sys
+from typing import Any
+
+import psycopg
+
+from db.client import log_event
+from orchestrator.reaper import DEFAULT_STALE_AFTER_MINUTES
+
+logger = logging.getLogger(__name__)
+
+__all__ = [
+    "COOLDOWN_MINUTES",
+    "DEAD_LETTER_AGE_HOURS",
+    "Finding",
+    "INTENT_STALE_HOURS",
+    "SILENT_STOP_HOURS",
+    "STALL_MULTIPLIER",
+    "check_health",
+    "health_job",
+]
+
+# Three reaper thresholds, not one. At one threshold a stale run is NORMAL --
+# the reaper sweeps every two minutes and is expected to recover it, so paging
+# there would page on healthy behaviour. Still stale at three means the reaper
+# is not running, which is the condition worth waking someone for.
+STALL_MULTIPLIER = 3
+STALL_THRESHOLD_MINUTES = STALL_MULTIPLIER * DEFAULT_STALE_AFTER_MINUTES
+
+# The tracer fires every 15 minutes, so a full day of silence is roughly 96
+# missed triggers. Generous on purpose: this check's value is catching a
+# permanent stop, and a tight threshold would trade that for false alarms during
+# ordinary maintenance.
+SILENT_STOP_HOURS = 24
+
+# An intent open this long is not in flight. The longest legitimate side effect
+# in this system is a generation job poll, which is minutes.
+INTENT_STALE_HOURS = 6
+
+# A dead letter is paged at the moment it happens. This is the second chance,
+# for the page that was missed -- so it waits long enough that an operator who
+# saw the first one has had a working day to deal with it.
+DEAD_LETTER_AGE_HOURS = 24
+
+# Per-finding page suppression window.
+COOLDOWN_MINUTES = 60
+
+
+@dataclasses.dataclass(frozen=True)
+class Finding:
+    """
+    One unhealthy thing. `kind` is the class of problem, `subject` the instance.
+
+    The pair is the suppression key: two different stalled runs are two
+    different alerts and both should page, while the SAME stalled run seen on
+    six consecutive sweeps is one alert seen six times.
+    """
+
+    kind: str
+    subject: str
+    title: str
+    body: str
+    detail: dict[str, Any] = dataclasses.field(default_factory=dict)
+
+    @property
+    def key(self) -> str:
+        return f"{self.kind}:{self.subject}"
+
+
+# ---------------------------------------------------------------------------
+# The individual checks. Each returns findings and touches nothing.
+# ---------------------------------------------------------------------------
+
+
+def _stalled_runs(conn: psycopg.Connection) -> list[Finding]:
+    rows = conn.execute(
+        """
+        SELECT id, pipeline_type, heartbeat_at,
+               EXTRACT(EPOCH FROM (now() - heartbeat_at)) / 60
+          FROM pipeline_runs
+         WHERE status = 'running'
+           AND heartbeat_at < now() - make_interval(mins => %s)
+         ORDER BY id
+        """,
+        (STALL_THRESHOLD_MINUTES,),
+    ).fetchall()
+    findings = []
+    for run_id, pipeline_type, heartbeat_at, minutes in rows:
+        findings.append(
+            Finding(
+                kind="pipeline.stalled",
+                subject=str(run_id),
+                title=f"Pipeline run {run_id} is stalled",
+                body=(
+                    f"Run {run_id} ({pipeline_type}) has been 'running' with no "
+                    f"heartbeat for {int(minutes)} minutes -- more than "
+                    f"{STALL_MULTIPLIER}x the reaper's {DEFAULT_STALE_AFTER_MINUTES}"
+                    f"-minute threshold. The reaper should have recovered it by "
+                    f"now, so the reaper itself is probably not running."
+                ),
+                detail={
+                    "run_id": run_id,
+                    "pipeline_type": pipeline_type,
+                    "heartbeat_at": heartbeat_at,
+                    "stale_minutes": int(minutes),
+                },
+            )
+        )
+    return findings
+
+
+def _last_checked_event_id(conn: psycopg.Connection) -> int:
+    """
+    The durable cursor for the spend-refusal check.
+
+    Stored in the event stream rather than on the instance because this runs
+    under a service that restarts. An in-memory cursor would re-page every
+    historical refusal after every reboot -- and a pager that repeats itself
+    after a restart trains the operator to ignore it right when a restart is
+    the most likely time for something to be wrong.
+    """
+    row = conn.execute(
+        "SELECT max((detail->>'last_event_id')::bigint) FROM events "
+        "WHERE category = 'health.checked'"
+    ).fetchone()
+    return int(row[0]) if row and row[0] is not None else 0
+
+
+def _spend_refusals(conn: psycopg.Connection, since_id: int) -> list[Finding]:
+    rows = conn.execute(
+        "SELECT id, ts, detail FROM events "
+        "WHERE category = 'spend.refused' AND id > %s ORDER BY id",
+        (since_id,),
+    ).fetchall()
+    if not rows:
+        return []
+
+    reasons = sorted({(r[2] or {}).get("reason", "unknown") for r in rows})
+    newest = rows[-1][2] or {}
+    return [
+        Finding(
+            kind="spend.refused",
+            subject=",".join(reasons),
+            title="Spend guard refused a stage launch",
+            body=(
+                f"{len(rows)} refusal(s) since the last health check. "
+                f"Reason(s): {', '.join(reasons)}. Most recent: spent "
+                f"{newest.get('spent')} of {newest.get('cap_usd')} over "
+                f"{newest.get('window_days')} days. Nothing will launch until "
+                f"the window rolls or the cap in config/invariants.yaml changes."
+            ),
+            detail={"count": len(rows), "reasons": reasons, "latest": newest},
+        )
+    ]
+
+
+def _silent_event_stream(conn: psycopg.Connection) -> list[Finding]:
+    """
+    Has anything other than this job written an event in the last day?
+
+    `category NOT LIKE 'health.%'` is the load-bearing clause -- see the module
+    docstring. Without it this check watches a timestamp it refreshes itself.
+    """
+    row = conn.execute(
+        """
+        SELECT max(ts), EXTRACT(EPOCH FROM (now() - max(ts))) / 3600
+          FROM events
+         WHERE category NOT LIKE 'health.%%'
+        """
+    ).fetchone()
+    latest, hours = (row[0], row[1]) if row else (None, None)
+
+    # No non-health events at all: nothing has stopped advancing, because
+    # nothing has started. Firing here would page on every fresh install and on
+    # every truncated test database, which is how an alert earns its mute.
+    if latest is None or hours is None:
+        return []
+    if float(hours) < SILENT_STOP_HOURS:
+        return []
+
+    return [
+        Finding(
+            kind="events.silent",
+            subject="events",
+            title="The event stream stopped advancing",
+            body=(
+                f"No pipeline or ops event has been written for {int(hours)} "
+                f"hours (last was {latest}). The scheduler is supposed to be "
+                f"live -- a monotonic stream that stops advancing is itself the "
+                f"alarm, whatever the cause."
+            ),
+            detail={"last_event_at": latest, "silent_hours": int(hours)},
+        )
+    ]
+
+
+def _unresolved_dead_letters(conn: psycopg.Connection) -> list[Finding]:
+    row = conn.execute(
+        "SELECT count(*), min(surfaced_at) FROM dead_letter "
+        "WHERE resolved_at IS NULL "
+        "AND surfaced_at < now() - make_interval(hours => %s)",
+        (DEAD_LETTER_AGE_HOURS,),
+    ).fetchone()
+    count, oldest = row
+    if not count:
+        return []
+    return [
+        Finding(
+            kind="dead_letter.unresolved",
+            subject="dead_letter",
+            title=f"{count} unresolved dead letter(s)",
+            body=(
+                f"{count} failure(s) have been sitting in dead_letter for more "
+                f"than {DEAD_LETTER_AGE_HOURS}h; the oldest surfaced at "
+                f"{oldest}. Each one is a run that stopped and is waiting on a "
+                f"human."
+            ),
+            detail={"count": count, "oldest": oldest},
+        )
+    ]
+
+
+def _stale_intents(conn: psycopg.Connection) -> list[Finding]:
+    """
+    Write-ahead markers that never cleared.
+
+    D-13's contract is that a crash inside a side-effect window leaves a marker
+    that is DETECTED on restart, never silent -- and detection is only real if
+    something is looking. This is that something.
+
+    It is also the Phase 1 shape of the stale-credential check REQ-015 will need:
+    D-12 says token rotation and idempotent publishing share this one primitive,
+    so an abandoned rotation surfaces here without a second mechanism.
+    """
+    rows = conn.execute(
+        """
+        SELECT kind, count(*), min(started_at)
+          FROM write_ahead_intents
+         WHERE started_at < now() - make_interval(hours => %s)
+         GROUP BY kind
+         ORDER BY kind
+        """,
+        (INTENT_STALE_HOURS,),
+    ).fetchall()
+    findings = []
+    for kind, count, oldest in rows:
+        findings.append(
+            Finding(
+                kind="intent.stale",
+                subject=str(kind),
+                title=f"{count} stale write-ahead intent(s): {kind}",
+                body=(
+                    f"{count} {kind!r} intent(s) have been open for more than "
+                    f"{INTENT_STALE_HOURS}h; the oldest started at {oldest}. An "
+                    f"intent this old is not in flight -- it is the marker a "
+                    f"crash left behind, and the side effect it covers is in an "
+                    f"unknown state until someone reconciles it."
+                ),
+                detail={"kind": kind, "count": count, "oldest": oldest},
+            )
+        )
+    return findings
+
+
+CHECKS = (
+    _stalled_runs,
+    _spend_refusals,
+    _silent_event_stream,
+    _unresolved_dead_letters,
+    _stale_intents,
+)
+
+
+# ---------------------------------------------------------------------------
+# Paging, with a cooldown
+# ---------------------------------------------------------------------------
+
+
+def _suppressed_keys(conn: psycopg.Connection) -> set[str]:
+    rows = conn.execute(
+        "SELECT DISTINCT detail->>'key' FROM events "
+        "WHERE category = 'health.paged' "
+        "AND ts > now() - make_interval(mins => %s)",
+        (COOLDOWN_MINUTES,),
+    ).fetchall()
+    return {r[0] for r in rows if r[0]}
+
+
+def check_health(
+    conn: psycopg.Connection, notifier: Any | None = None
+) -> list[Finding]:
+    """
+    Run every check, page about anything new, and return ALL findings.
+
+    Returns findings even when the page was suppressed by the cooldown, because
+    the caller (and the test suite) is asking "what is wrong", not "what did we
+    just shout about". Never raises for a notifier failure: a pager that is down
+    must not stop the remaining checks from running, or one unreachable channel
+    silently turns a five-signal health check into a one-signal one.
+    """
+    # Captured BEFORE anything is written, so this run's own events can never
+    # fall inside its own cursor window.
+    high_water = conn.execute("SELECT COALESCE(max(id), 0) FROM events").fetchone()[0]
+    since_id = _last_checked_event_id(conn)
+
+    findings: list[Finding] = []
+    for check in CHECKS:
+        if check is _spend_refusals:
+            findings.extend(check(conn, since_id))
+        else:
+            findings.extend(check(conn))
+
+    suppressed = _suppressed_keys(conn)
+
+    for finding in findings:
+        # `detail` is NESTED, not splatted into the kwargs. A finding's own
+        # detail legitimately contains a `kind` field (the intent check's
+        # intent kind), and splatting collides with this event's own `kind`
+        # with a TypeError from inside the failure-reporting path -- i.e. the
+        # health check would crash on precisely the condition it was reporting.
+        log_event(
+            conn,
+            "health.finding",
+            kind=finding.kind,
+            subject=finding.subject,
+            detail=finding.detail,
+        )
+        if finding.key in suppressed:
+            logger.info("finding %s suppressed by cooldown", finding.key)
+            continue
+        if notifier is None:
+            continue
+        try:
+            notifier.page(
+                finding.title,
+                finding.body,
+                kind=finding.kind,
+                subject=finding.subject,
+            )
+        except Exception as exc:
+            logger.exception("failed to page about %s", finding.key)
+            log_event(
+                conn,
+                "page.failed",
+                title=finding.title,
+                page_error=f"{type(exc).__name__}: {exc}",
+                kind=finding.kind,
+            )
+        else:
+            log_event(conn, "health.paged", key=finding.key, kind=finding.kind)
+
+    # Written LAST and with the pre-run high water mark: the cursor advances
+    # only past events that existed when the checks ran.
+    log_event(
+        conn,
+        "health.checked",
+        last_event_id=high_water,
+        findings=len(findings),
+        kinds=sorted({f.kind for f in findings}),
+    )
+    return findings
+
+
+def health_job() -> list[Finding]:
+    """
+    Scheduler entrypoint. Owns its connection; never raises into APScheduler.
+
+    A health check that kills its own job removes the thing watching for silent
+    failure -- which is itself a silent failure, and the most ironic possible
+    one.
+    """
+    from db.client import get_conn
+    from notify import build_notifier
+
+    try:
+        notifier = build_notifier()
+    except Exception:
+        logger.exception("no notifier available; running checks without paging")
+        notifier = None
+
+    try:
+        with get_conn() as conn:
+            return check_health(conn, notifier)
+    except Exception:
+        logger.exception("health check failed")
+        return []
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="ops.health")
+    parser.add_argument(
+        "--dry-run", action="store_true", help="report findings, page nobody"
+    )
+    args = parser.parse_args(argv)
+
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+
+    from db.client import get_conn
+
+    notifier = None
+    if not args.dry_run:
+        from notify import build_notifier
+
+        notifier = build_notifier()
+
+    with get_conn() as conn:
+        findings = check_health(conn, notifier)
+
+    if not findings:
+        print("Healthy: no findings.")
+        return 0
+    for finding in findings:
+        print(f"[{finding.kind}] {finding.title}\n    {finding.body}\n")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
