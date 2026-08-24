@@ -1,0 +1,6 @@
+# spike scratch
+.planning/spikes/**/live_tokens.db
+.planning/spikes/**/*.db-wal
+.planning/spikes/**/*.db-shm
+__pycache__/
+*.pyc

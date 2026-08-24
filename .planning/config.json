@@ -61,5 +61,13 @@
   "plan_review": {
     "source_grounding": true,
     "source_grounding_authority": "grep"
+  },
+  "models": {
+    "execution": "opus"
+  },
+  "model_overrides": {
+    "gsd-planner": "fable",
+    "gsd-roadmapper": "fable",
+    "gsd-pattern-mapper": "fable"
   }
 }
