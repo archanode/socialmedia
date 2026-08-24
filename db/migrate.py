@@ -50,17 +50,40 @@ def pending_migrations(conn: psycopg.Connection) -> list[pathlib.Path]:
     )
 
 
+# Arbitrary but fixed: every process that migrates this database must use the same
+# key or the lock protects nothing.
+MIGRATION_LOCK_KEY = 0x6D6564_69610001
+
+
 def apply_pending(conn: psycopg.Connection) -> list[str]:
-    """Apply every unapplied migration. Returns the filenames that ran."""
+    """Apply every unapplied migration. Returns the filenames that ran.
+
+    Serialised with a session-level advisory lock. Without it, two processes can both
+    read the same unapplied set and race: the DDL is not universally idempotent, and
+    even where the duplicate `schema_migrations` insert saves us, the loser fails with
+    a confusing constraint error rather than simply waiting. `pg_advisory_lock` blocks
+    instead, so a concurrent migrate is a short pause and not an error.
+
+    This is a session-level lock, which is why the Session Pooler is required and the
+    Transaction Pooler is not usable: under transaction pooling the lock would be
+    released at the end of each statement's transaction and would protect nothing.
+
+    Note the lock is taken BEFORE `pending_migrations` reads the ledger -- computing the
+    pending set outside the lock would reintroduce the race it exists to close.
+    """
     ran: list[str] = []
-    for path in pending_migrations(conn):
-        with conn.transaction():
-            conn.execute(path.read_text(encoding="utf-8"))
-            conn.execute(
-                "INSERT INTO schema_migrations (filename) VALUES (%s)",
-                (path.name,),
-            )
-        ran.append(path.name)
+    conn.execute("SELECT pg_advisory_lock(%s)", (MIGRATION_LOCK_KEY,))
+    try:
+        for path in pending_migrations(conn):
+            with conn.transaction():
+                conn.execute(path.read_text(encoding="utf-8"))
+                conn.execute(
+                    "INSERT INTO schema_migrations (filename) VALUES (%s)",
+                    (path.name,),
+                )
+            ran.append(path.name)
+    finally:
+        conn.execute("SELECT pg_advisory_unlock(%s)", (MIGRATION_LOCK_KEY,))
     return ran
 
 
