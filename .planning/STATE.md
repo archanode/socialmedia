@@ -3,16 +3,16 @@ gsd_state_version: 1.0
 current_phase: 1
 current_phase_name: Foundations and ops skeleton
 status: planning
-stopped_at: Completed wave 2 (01-03, 01-04, 01-05); 01-06 pending
-last_updated: "2026-08-24T18:35:21.636Z"
+stopped_at: Completed 01-06-PLAN.md (last plan of Phase 1)
+last_updated: "2026-08-24T19:48:01.764Z"
 last_activity: 2026-08-24
 last_activity_desc: SPIKE-002 run. Half A (transactional refresh-token persistence)
-state_head: 44d7c1852f19a181469914d207d1b3010907032f
+state_head: 3377c0ae49b243edb446e77ff98cf4a1fd2c46dd
 progress:
   total_phases: 7
   completed_phases: 0
   total_plans: 6
-  completed_plans: 5
+  completed_plans: 6
   percent: 0
 ---
 
@@ -75,6 +75,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 01 P03 | 19min | 3 tasks | 7 files |
 | Phase 01 P05 | 52m | 3 tasks | 14 files |
 | Phase 01 P04 | 27min | 3 tasks | 12 files |
+| Phase 01 P06 | 78min | 3 tasks | 17 files |
 
 ## Accumulated Context
 
@@ -118,6 +119,7 @@ Decisions are logged in PROJECT.md Key Decisions table. Locked at initialization
   API and `pip install --dry-run`). Pin restored, suite re-run green. Corrected rather than deleted
   so the error is visible: a wrong justification left standing is worse than the wrong pin it caused,
   because the next reader trusts it.
+
 - [Phase 1]: Session ids are fingerprinted (sha256[:16]) and never persisted -- correlation without a resumable handle (REQ-031)
 - [Phase 1]: agents/options.py is the single ClaudeAgentOptions construction point; built with explicit keywords so dontAsk is statically provable
 - [Phase 1]: The publish/spend/delete gate registers with matcher=None; filtering lives in is_gated so future mcp__* tool names are covered
@@ -129,6 +131,11 @@ Decisions are logged in PROJECT.md Key Decisions table. Locked at initialization
 - [Phase 1]: Write-ahead intent marker uses UNIQUE (kind, intent_key) on a committed row, not an advisory lock or FOR UPDATE: both lock forms release on disconnect, exactly when the marker must survive
 - [Phase 1]: db/outbox.py ships no recover(): probing whether a side effect happened is per-kind and belongs to the owning adapter (D-14)
 - [Phase 1]: Fakes are importable only from connectors.fakes.*; connectors/__init__.py exports ports only, so a fake leaking into a production path shows up in the import line (T-01-16)
+- [Phase 1]: build_notifier() fails closed — a missing Telegram secret stops orchestrator startup rather than becoming the page that never arrived
+- [Phase 1]: httpx logs the token-bearing Telegram URL at INFO by default; closed with a redacting filter on the httpx logger, not by silencing it
+- [Phase 1]: Backup runs on cron, not interval(hours=24) — an interval counts from process start, so a service NSSM keeps restarting would never back up
+- [Phase 1]: The health job's silent-stream check excludes its own events, or the watchdog refreshes the timestamp it is watching
+- [Phase 1]: Health pages are rate-limited to one per finding per hour; findings are always logged. A 10-minute watchdog without suppression gets the channel muted
 
 ### Pending Todos
 
@@ -198,6 +205,6 @@ None yet.
 
 ## Session
 
-**Last session:** 2026-08-24T18:35:21.615Z
-**Stopped at:** Completed 01-04-PLAN.md (write-ahead outbox primitive + connector ports and fakes)
+**Last session:** 2026-08-24T19:48:01.745Z
+**Stopped at:** Completed 01-06-PLAN.md (last plan of Phase 1)
 **Resume file:** None
