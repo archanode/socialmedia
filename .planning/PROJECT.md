@@ -118,7 +118,7 @@ Full text and verification contracts in `.planning/REQUIREMENTS.md`.
   per-platform and this architecture cross-posts one creative to three channels, so clearance is
   structurally lost on cross-post. Use generated or licensed audio we control.
 - **Rejected infrastructure** (Brief §B4, each considered and rejected): Celery, Temporal, Prefect,
-  Dagster, Redis, Postgres, any vector database, React or any frontend framework, Docker, WSL2,
+  Dagster, Redis, any vector database, React or any frontend framework, Docker, WSL2,
   LangGraph, message brokers. Adding one requires an explicit argument first.
 
 ## Context
@@ -193,7 +193,8 @@ it scores against.
 
 ## Constraints
 
-- **Tech stack**: Python; Claude Agent SDK; SQLite in WAL mode, single writer; APScheduler plus an
+- **Tech stack**: Python; Claude Agent SDK; **Supabase Postgres** as the system of record
+  (operator override of Brief §B4's SQLite choice, 2026-08-24 — see Key Decisions); APScheduler plus an
   explicit state machine in `pipeline_runs`/`pipeline_stages`; FastAPI + HTMX + Jinja2; Telegram bot
   for approvals; Tailscale; NSSM for the Windows service; `keyring` → Windows Credential Manager for
   secrets; `higgsfield-client` for video; Seedream 4.5 and Nano Banana Pro for images; nodriver for
@@ -250,8 +251,11 @@ it scores against.
 | Selector-first extraction with LLM used only as a self-heal trigger | Not a cost decision — at this volume full LLM extraction would run under $5/month. It is about **failure quality**: a broken selector fails loudly and monitorably; an LLM handed an unexpected page returns plausible-looking garbage silently. | — Pending |
 | One SDK session per pipeline stage; application state in the database | Sessions are conversation history, not application state. Never resume a week-old session. | — Pending |
 | Model assignment: Sonnet 5 for CMO/SMM/Copywriter/Growth, Haiku 4.5 for Art Director/Video Producer/classification, Opus 5 only for quarterly strategy resets | Art Director and Video Producer mostly orchestrate generation APIs. Prompt structure is static-first / variable-last so caching actually helps; with several cycles per day the 1-hour cache tier usually beats the 5-minute tier. | — Pending |
-| Desktop-only vs hybrid VPS control plane — **NOT YET DECIDED** | Brief §B4 argues for a $6–12/month split (VPS runs scheduler, DB, dashboard, Telegram bot; desktop runs only the scraping worker) because of Windows Update reboots, Chromium memory creep, no remote power-cycle, and ISP outages taking down the system and the paging path simultaneously. Operator's call, deliberately open. | — Open |
-| Third-party TikTok publishing bridge during audit — **NOT YET DECIDED** | Zernio (~$6/account at 3–10 accounts) vs Ayrshare ($149/mo entry). Providers publish through pre-approved apps, so we inherit their approval while our own is in audit. Operator's call. | — Open |
+| **Supabase Postgres replaces SQLite WAL as the system of record** (2026-08-24) | Operator override of Brief §B4, which considered and rejected Postgres. Accepted because it answers the desktop-vs-VPS question §B4 itself left open: the DB survives Windows Update reboots and is readable without Tailscale. Costs accepted: network latency per query, Postgres full-text instead of FTS5, no single-writer simplification. Supabase is storage only — the orchestrator, scheduler and scraper still run locally. | — Pending |
+| **Vercel public site ships in Phase 1** (2026-08-24) | Not audit paperwork. SPIKE-002 verified TikTok rejects non-HTTPS redirect URIs, so OAuth cannot complete even once without an HTTPS domain. Also starts the 3–6 week audit clock sooner. Vercel hosts the site only — serverless timeouts make it wrong for pipeline work. | — Pending |
+| **Connectors deferred behind ports with contract-grounded fakes** (2026-08-24) | Operator wants the system core built before the connectors. Reconciled with Brief §B7's publish-first rule by making the fakes contract-grounded (shapes copied from real API docs) and failure-capable, so the invariant tests are real rather than decorative. Swapping in a live adapter is a transport change only. | — Pending |
+| Desktop-only vs hybrid VPS control plane — **partially resolved** | Brief §B4 argued for a $6–12/month split because of Windows Update reboots, Chromium memory creep, no remote power-cycle, and ISP outages taking down the system and the paging path together. The Supabase decision resolves the *data* half. The *compute* half — where the orchestrator and Telegram bot run — is still open. | — Open |
+| TikTok publishing adapter — **NOT YET DECIDED, blocks Phase 2** | Three options: `api` (needs the 3–6 week audit), `bridge` (Zernio ~$6/account or Ayrshare $149/mo — inherit a provider's pre-approved app, no audit wait), `browser` (operator's stated preference). Concern raised against `browser`: Brief §A2 requires the publishing identity to have **no browser fingerprint surface at all**, and automating a logged-in revenue account collapses the identity isolation REQ-013 protects; TikTok's guidelines also name automation scripts directly `[V]`. Recommendation is `bridge`. If `browser` is chosen, REQ-013 must be rewritten rather than left contradicted. | — Open |
 | Per-asset budget allocation — **NOT YET DECIDED** | Blocked on the asset roster existing. | — Open |
 
 ## Evolution

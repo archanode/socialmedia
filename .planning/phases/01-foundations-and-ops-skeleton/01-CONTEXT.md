@@ -1,0 +1,195 @@
+# Phase 1: Foundations and ops skeleton - Context
+
+**Gathered:** 2026-08-24
+**Status:** Ready for planning
+
+<domain>
+## Phase Boundary
+
+A scheduled pipeline that runs on time, survives a mid-run reboot by resuming from
+`pipeline_stages`, and pages the operator on failure. Repo structure per Brief §B6, data model
+per §B5, `config/invariants.yaml` with agent write access blocked.
+
+Requirements in scope: REQ-008, REQ-009, REQ-010, REQ-014, REQ-027, REQ-030, REQ-031.
+
+Fixed by ROADMAP.md. Discussion below clarifies implementation within that boundary, it does not
+widen it.
+
+</domain>
+
+<decisions>
+## Implementation Decisions
+
+### Data layer — DEVIATION from Brief §B4, operator-approved 2026-08-24
+
+- **D-01:** The system of record is **Supabase Postgres**, not SQLite WAL. Brief §B4 considered
+  and rejected Postgres; the operator overrode this deliberately.
+- **D-02:** Rationale accepted: it answers the desktop-vs-VPS question Brief §B4 itself left open.
+  The DB survives Windows Update reboots, is readable from anywhere without Tailscale, and removes
+  "no remote power-cycle if the desktop locks up" as a data-availability risk.
+- **D-03:** Costs accepted and to be designed around: network latency on every query (so batch
+  reads, do not chatter per-row), Postgres full-text search instead of FTS5 (affects the
+  `playbook` index, REQ-006), and the loss of the single-writer simplification — concurrency must
+  now be handled explicitly rather than assumed away.
+- **D-04:** Supabase is **storage, not a runtime.** The orchestrator process, the scheduler and the
+  scraping worker still run locally. Do not move pipeline execution into Edge Functions.
+- **D-05:** All DB access goes through one module. No ad-hoc client construction scattered across
+  stages — the spend guard, the invariants guard and the outbox all need a single chokepoint.
+- **D-06:** The schema from Brief §B5 is ported to Postgres faithfully. Table and column names stay
+  as written so the brief remains readable as documentation. `strategies.parent_version_id` keeps
+  its self-referencing FK (REQ-027).
+
+### Connector boundary — ports and contract-grounded fakes
+
+- **D-07:** Every external system sits behind a **port** (an interface): publishing, generation,
+  research, notification. Phase 1 defines the ports and ships **fake adapters only**.
+- **D-08:** Fakes are **contract-grounded** — request and response shapes are copied from the real
+  API docs, not invented. TikTok's shapes are already transcribed in
+  `.planning/spikes/002-tiktok-round-trip/`. A fake that invents its own shape proves nothing.
+- **D-09:** Fakes must be able to **fail on demand** — timeouts, 4xx, partial writes, ambiguous
+  network resets. A fake that only does the happy path makes the invariant tests decorative.
+  Precedent: SPIKE-002's mock, where making failure modes configurable is what exposed that the
+  first token-store draft was wrong.
+- **D-10:** Swapping a fake for a live adapter must be a **transport change and nothing else**,
+  exactly as `live_tiktok.py` swaps the transport into the same `TokenStore` proven against the
+  mock.
+- **D-11:** The TikTok publisher port takes **three** possible adapters — `api`, `bridge`,
+  `browser` — and Phase 1 commits to none. See the open item in Deferred.
+
+### Shared outbox primitive — from SPIKE-002
+
+- **D-12:** REQ-001 (idempotent publishing) and REQ-015 (token rotation) need the **same**
+  write-ahead intent primitive. Build it **once** in Phase 1 as shared infrastructure, not twice
+  in Phases 2 and 3.
+- **D-13:** Its contract: durably record the intent before the side effect; complete the effect;
+  persist the result and clear the intent in one transaction. A crash in the window must leave a
+  marker that makes the state **detected on restart**, never silent.
+- **D-14:** Detection is the requirement, survival is not always possible. Do not write code or
+  tests that claim otherwise.
+
+### Public site — REQ-032, escalated by SPIKE-002
+
+- **D-15:** A **Vercel-hosted public site** ships in Phase 1: landing page, Privacy Policy, Terms
+  of Service, and a `/callback` route that displays the OAuth `code` query parameter.
+- **D-16:** It is a **blocking prerequisite, not audit paperwork.** TikTok rejects non-HTTPS
+  redirect URIs, so OAuth cannot complete even once without it (verified in SPIKE-002).
+- **D-17:** The registered domain must be the exact one linked from the policy pages — TikTok's
+  audit checks this.
+- **D-18:** Framing throughout the site is a **media agency system operating brand accounts**.
+  TikTok's stated disqualifier is apps for private or personal use.
+
+### Runtime and ops
+
+- **D-19:** Native Windows + NSSM service wrapper, per Brief §B4. Unchanged by the Supabase
+  decision — Docker and WSL2 stay rejected for the boot-reliability reasons in the brief.
+- **D-20:** APScheduler for triggering; durability lives in `pipeline_runs`/`pipeline_stages`, not
+  in the scheduler (REQ-014). Do not use Supabase `pg_cron` as the scheduler — it cannot run the
+  long work, and splitting the trigger from the state machine reintroduces the durability problem
+  the state machine exists to solve.
+- **D-21:** Telegram bot for paging. The dashboard is Phase 7; Phase 1 needs the alert path only.
+- **D-22:** Secrets via `keyring` → Windows Credential Manager. The Supabase service key is a
+  secret and must not land in `.planning/`, in git, or in any agent-readable path.
+- **D-23:** `config/invariants.yaml` is enforced read-only at the **hook layer** (REQ-008). The
+  test must drive an actual agent-context write attempt and assert denial — asserting that an agent
+  politely declined is not a test.
+
+### Claude's Discretion
+
+Library-level choices inside the decided stack; migration tooling; test framework; the internal
+shape of the ports beyond the contracts above; logging format; repo layout details within Brief
+§B6; how the Vercel site is styled.
+
+</decisions>
+
+<specifics>
+## Specific Ideas
+
+- The proof for REQ-014 is behavioural, not structural: **actually kill the process mid-stage and
+  show it resume.** ROADMAP Phase 1 success criterion 2 says so explicitly. A test that mocks a
+  restart does not satisfy it.
+- SPIKE-002's harness is the model for how Phase 1 demonstrates itself — a thing the operator can
+  click that makes the failure mode visible, not a wall of passing assertions.
+- The `generation` counter pattern from SPIKE-002's token store is worth generalising: a monotonic
+  counter on mutable state lets a health check spot something that silently stopped advancing.
+
+</specifics>
+
+<canonical_refs>
+## Canonical References
+
+**Downstream agents MUST read these before planning or implementing.**
+
+### Source of truth
+- `MEDIA_SYSTEM_BRIEF.md` §B4 — runtime architecture, and the rationale for every rejected
+  alternative. Read this before proposing any infrastructure addition.
+- `MEDIA_SYSTEM_BRIEF.md` §B5 — the data model being ported to Postgres.
+- `MEDIA_SYSTEM_BRIEF.md` §B6 — repository structure.
+- `MEDIA_SYSTEM_BRIEF.md` §B3 — the governance layers that `config/invariants.yaml` encodes.
+
+### Requirements in scope
+- `.planning/REQUIREMENTS.md` — REQ-008, REQ-009, REQ-010, REQ-014, REQ-027, REQ-030, REQ-031,
+  each with its verification contract. REQ-001 and REQ-015 are *not* in this phase but D-12 builds
+  their shared primitive here.
+
+### Prior art in this repo
+- `.planning/spikes/002-tiktok-round-trip/README.md` — the three findings, the approach comparison
+  table, and the investigation trail.
+- `.planning/spikes/002-tiktok-round-trip/token_store.py` — the write-ahead intent implementation
+  D-12 generalises.
+- `.planning/spikes/002-tiktok-round-trip/test_rotation.py` — the crash-injection test style to
+  reuse for REQ-014.
+
+### Evidence discipline
+- `CLAUDE.md` § "Evidence discipline" — the `[V]`/`[E]`/`[M]`/`[F]` contract. Applies to any claim
+  that reaches a code comment or an agent prompt.
+
+</canonical_refs>
+
+<code_context>
+## Existing Code Insights
+
+### Reusable Assets
+- `token_store.py` — the write-ahead intent pattern, proven under crash injection. D-12 promotes
+  this to shared infrastructure; it should move out of the spike directory and into the real tree
+  rather than being reimplemented.
+- `mock_tiktok.py` — the configurable-failure fake, and the template for D-09. Its most important
+  property is that failure behaviour is a constructor argument, not a hardcoded assumption.
+- `test_rotation.py` — the reopen-from-disk restart harness. Reusable for REQ-014's resume proof.
+
+### Established Patterns
+- Pure stdlib where practical. Python 3.14.3 is new enough that wheel availability is a live risk;
+  SPIKE-002 avoided it entirely. Supabase access will need a real client library, so this pattern
+  bends here — verify wheels install before planning around a package.
+- Forensic event log with category tags, written to the DB, exportable as structured rows.
+- Crash injection as an explicit test-only parameter on the function under test.
+
+### Integration Points
+- Nothing exists yet outside `.planning/`. This phase creates the tree in Brief §B6.
+
+</code_context>
+
+<deferred>
+## Deferred Ideas
+
+- **Which TikTok publishing adapter to build** — `api` (audit required, 3–6 weeks), `bridge`
+  (inherit a provider's approval, ~$6/account via Zernio or $149/mo via Ayrshare), or `browser`
+  (operator's stated preference). **Unresolved.** The operator asked for browser automation; the
+  concern raised against it is that it collapses the Brief §A2 identity isolation that REQ-013
+  protects, by putting the revenue account behind an automatable browser session, and that TikTok's
+  guidelines name automation scripts directly `[V]`. D-11 keeps all three adapters possible so
+  Phase 1 does not block. **Decide before Phase 2 wires a real adapter, and if `browser` is chosen,
+  REQ-013 must be rewritten rather than left contradicted.**
+- Live credentials for anything. Phase 1 ships fakes only.
+- The dashboard (Phase 7). Phase 1 builds the Telegram alert path only.
+- Backup and restore verification — ROADMAP puts restore-and-verify in Phase 7; a basic backup job
+  belongs here, proving the restore does not.
+- Per-asset budget allocation — blocked on the asset roster.
+- Whether Postgres full-text is sufficient for the `playbook` index, or whether `pgvector` earns
+  its place. Not a Phase 1 question; revisit in Phase 6.
+
+</deferred>
+
+---
+
+*Phase: 01-foundations-and-ops-skeleton*
+*Context gathered: 2026-08-24*

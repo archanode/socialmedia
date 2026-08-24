@@ -48,7 +48,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 ## Phase Details
 
 ### Phase 1: Foundations and ops skeleton
-**Goal**: A scheduled pipeline that runs on time, survives a mid-run reboot by resuming from `pipeline_stages`, and pages the operator on failure. Repo structure per Brief §B6, SQLite schema per §B5, `config/invariants.yaml` with agent write access blocked.
+**Goal**: A scheduled pipeline that runs on time, survives a mid-run reboot by resuming from `pipeline_stages`, and pages the operator on failure. Repo structure per Brief §B6, the §B5 data model ported to Supabase Postgres, `config/invariants.yaml` with agent write access blocked, the shared write-ahead outbox primitive, connector ports with contract-grounded fakes, and the Vercel public site (REQ-032).
 **Depends on**: Nothing (first phase)
 **Requirements**: REQ-008, REQ-009, REQ-010, REQ-014, REQ-027, REQ-030, REQ-031
 **Success Criteria** (what must be TRUE):

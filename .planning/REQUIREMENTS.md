@@ -362,8 +362,9 @@ Acknowledged, deferred, not in the current roadmap.
 
 - **Recraft Brand Style** for hex-exact brand-color enforcement across generations — add only if
   brand-color drift becomes a problem worth solving (Brief §A4).
-- **sqlite-vec** semantic retrieval — FTS5 plus structured tags covers a corpus of thousands of
-  rows. Add only if semantic retrieval proves necessary.
+- **`pgvector` semantic retrieval** — Postgres full-text plus structured tags covers a corpus of
+  thousands of rows. Add only if semantic retrieval proves necessary. (Was `sqlite-vec` before the
+  2026-08-24 move to Supabase Postgres.)
 - **OpenTelemetry** — at this scale, logging `ResultMessage` fields into `agent_runs` beats standing
   up an OTEL stack. Wire it later only if debugging gets genuinely hard.
 - **Cloudflare Tunnel** — add later only to show someone the dashboard without installing Tailscale.
@@ -394,7 +395,7 @@ Acknowledged, deferred, not in the current roadmap.
 | Meta Content Library | Academic and nonprofit only, via ICPSR `[V]`. |
 | Midjourney | No official API; ToS prohibits automation `[V]`. |
 | Platform-native music (TikTok CML, Meta Sound Collection) | Clearance is per-platform and this architecture cross-posts one creative to three channels `[V]`. |
-| Celery, Temporal, Prefect, Dagster, Redis, Postgres, any vector DB, React or any frontend framework, Docker, WSL2, LangGraph, message brokers | Each considered and rejected in Brief §B4. Adding one requires an explicit argument first. |
+| Celery, Temporal, Prefect, Dagster, Redis, any vector DB, React or any frontend framework, Docker, WSL2, LangGraph, message brokers | Each considered and rejected in Brief §B4. Adding one requires an explicit argument first. **Postgres was on this list and was removed by operator override on 2026-08-24** — see PROJECT.md Key Decisions. |
 | Stories as a growth channel | `[M]` and pointing the other way — Stories are relationship- and recency-driven, a retention surface for existing audience, not a discovery surface. |
 
 ---

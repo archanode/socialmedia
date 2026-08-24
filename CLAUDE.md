@@ -114,15 +114,43 @@ audit track.
 
 ## Stack — decided, do not revisit
 
-Python. Claude Agent SDK. SQLite WAL, single writer. APScheduler plus an explicit state machine in
+Python. Claude Agent SDK. **Supabase Postgres** as the system of record (see the deviation note
+below). APScheduler plus an explicit state machine in
 `pipeline_runs`/`pipeline_stages` — durability lives in the database, not the scheduler. FastAPI +
 HTMX + Jinja2. Telegram bot for approvals. Tailscale. NSSM for the Windows service. `keyring` for
 secrets. Higgsfield official Python SDK (`higgsfield-client`) for video. Seedream 4.5 and Nano
 Banana Pro for images. nodriver for scraping, in a separate worker process. Pillow or Satori for
 compositing, ffmpeg for video, Whisper locally for transcription. Pydantic for all structured output.
 
+### Deviations from Brief §B4, operator-approved 2026-08-24
+
+The brief is still the source of truth for *reasoning*. These three points override its
+*conclusions*, and only these three. Everything else in §B4 stands.
+
+1. **Supabase Postgres replaces SQLite WAL** as the system of record. The brief rejected Postgres;
+   the operator overrode it. Rationale: it answers the desktop-vs-VPS question §B4 itself left
+   open — the DB survives Windows Update reboots and is readable without Tailscale. Consequences to
+   design around: network latency per query (batch reads, do not chatter per row), Postgres
+   full-text instead of FTS5, and no single-writer simplification — concurrency is now explicit.
+   **Supabase is storage, not a runtime.** The orchestrator, scheduler and scraper still run
+   locally. Do not move pipeline execution into Edge Functions or use `pg_cron` as the scheduler.
+2. **A Vercel-hosted public site** ships in Phase 1: landing, Privacy Policy, Terms of Service, and
+   an OAuth `/callback` route. This is not audit paperwork — TikTok rejects non-HTTPS redirect URIs,
+   so OAuth cannot complete even once without it (verified in SPIKE-002). Vercel hosts the site
+   only; serverless timeouts make it wrong for pipeline work.
+3. **Connectors are deferred behind ports.** Every external system sits behind an interface with a
+   contract-grounded fake — request/response shapes copied from real API docs, with failure modes
+   configurable. Swapping in a live adapter is a transport change and nothing else. Precedent:
+   SPIKE-002's `live_tiktok.py` reuses the same `TokenStore` proven against the mock.
+
+**Unresolved and blocking Phase 2:** which TikTok publishing adapter to build — `api` (needs the
+3–6 week audit), `bridge` (inherit a provider's pre-approved app), or `browser` (operator's stated
+preference). Browser automation conflicts with REQ-013: Brief §A2 requires the publishing identity
+to have **no browser fingerprint surface**, and automating a logged-in revenue account collapses
+that. If `browser` is chosen, REQ-013 must be rewritten rather than left contradicted.
+
 **Rejected deliberately in Brief §B4** — do not add without arguing it explicitly first: Celery,
-Temporal, Prefect, Dagster, Redis, Postgres, any vector database, React or any frontend framework,
+Temporal, Prefect, Dagster, Redis, any vector database, React or any frontend framework,
 Docker, WSL2, LangGraph, Midjourney, message brokers.
 
 Model assignment: Sonnet 5 for CMO, SMM, Copywriter, Growth. Haiku 4.5 for Art Director, Video
