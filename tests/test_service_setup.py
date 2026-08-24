@@ -1,0 +1,343 @@
+"""
+The NSSM service wrapper and the DPAPI canary.
+
+What these tests can and cannot prove -- read this before trusting a green run.
+
+CAN: that `ops/install_service.ps1` still contains every line the service
+     depends on, and that the interactive security context can read a keyring
+     secret and record the fact.
+
+CANNOT: that the SERVICE context can read it. Installing a Windows service
+     requires elevation, which a test runner does not have and should not be
+     given. The service-context half is an explicit human step
+     (`install_service.ps1 -VerifyOnly`), and this file deliberately does not
+     paper over that -- a test that asserted the interactive read and reported
+     "verified" would retire the very question the canary exists to ask, which
+     is strictly worse than having no test.
+
+The install script is asserted BY CONTENT rather than by running it. That is a
+weaker test than executing it, and it is the strongest one available here. Its
+value is regression, not validation: the ObjectName line is a single line whose
+absence produces a service that starts perfectly and then cannot read any secret
+at 3am. Someone tidying this script months from now gets a failing test instead
+of a silent reintroduction of the phase's biggest risk (RESEARCH gotcha 1).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+
+import pytest
+
+from ops import verify_service_secret
+from tests.conftest import REPO_ROOT, VENV_PYTHON
+
+SCRIPT = REPO_ROOT / "ops" / "install_service.ps1"
+
+
+@pytest.fixture(scope="module")
+def script_text() -> str:
+    return SCRIPT.read_text(encoding="utf-8")
+
+
+def code_lines(text: str) -> list[str]:
+    """
+    Executable lines only -- comments stripped.
+
+    Same reasoning as tests/test_permission_discipline.py's "Why AST and not
+    grep": this script EXPLAINS in a comment why `$MyInvocation` must not be
+    used in a param() default, so a naive substring scan flags the explanation
+    and the obvious fix is to delete it, which is exactly backwards. PowerShell
+    has no cheap AST from Python, but dropping comment lines gets the same
+    property for these checks.
+    """
+    return [
+        line
+        for line in text.splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+
+
+def test_the_install_script_exists():
+    assert SCRIPT.exists(), f"{SCRIPT} is missing"
+
+
+# ---------------------------------------------------------------------------
+# The line the whole plan turns on
+# ---------------------------------------------------------------------------
+
+
+def test_the_service_account_is_set_and_is_not_local_system(script_text):
+    """
+    D-25 / RESEARCH gotcha 1.
+
+    Not just "the word ObjectName appears" -- an actual `nssm set ... ObjectName`
+    invocation with the current user, because a commented-out example would
+    satisfy a substring check while leaving the service on LocalSystem.
+    """
+    assert re.search(
+        r"Invoke-Nssm\s+set\s+\$ServiceName\s+ObjectName\s+\$account", script_text
+    ), "no `nssm set <name> ObjectName <account>` call in the install script"
+
+    assert re.search(r'\$account\s*=\s*"\.\\\$env:USERNAME"', script_text), (
+        "the service account must be the operator's own Windows account"
+    )
+
+    # The password is prompted for, never taken as a parameter and never stored.
+    assert "Read-Host" in script_text and "-AsSecureString" in script_text
+    assert not re.search(r"param\([^)]*\$Password", script_text, re.S), (
+        "a password parameter would put the credential in shell history"
+    )
+
+
+def test_the_dpapi_reason_is_written_down_next_to_the_line_it_explains(script_text):
+    """
+    The ObjectName line looks like boilerplate. It is the difference between a
+    working system and one that fails at 3am with an error pointing somewhere
+    else entirely, and an unexplained line is one a future reader deletes.
+    """
+    lowered = script_text.lower()
+    assert "dpapi" in lowered
+    assert "localsystem" in lowered
+
+
+# ---------------------------------------------------------------------------
+# The rest of the service definition
+# ---------------------------------------------------------------------------
+
+
+def test_both_powercfg_settings_are_applied(script_text):
+    """Brief B4. A machine that sleeps is a machine that misses its schedule."""
+    assert "powercfg /change standby-timeout-ac 0" in script_text
+    assert "powercfg /change hibernate-timeout-ac 0" in script_text
+
+
+def test_both_subagent_env_caps_are_set_on_the_service(script_text):
+    """
+    REQ-009, belt-and-suspenders alongside the setdefault in orchestrator/main.py.
+    Values are asserted against config/settings.py so the two cannot drift into
+    disagreeing about what the ceiling is.
+    """
+    from config import settings
+
+    assert "AppEnvironmentExtra" in script_text
+    assert "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH" in script_text
+    assert "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS" in script_text
+    assert f"$SubagentDepth         = {settings.SUBAGENT_SPAWN_DEPTH}" in script_text
+    assert (
+        f"$SubagentConcurrent    = {settings.MAX_CONCURRENT_SUBAGENTS}" in script_text
+    )
+
+
+def test_the_service_runs_the_venv_interpreter_not_a_system_python(script_text):
+    """A system Python has none of the pins and would fail on import."""
+    assert r'".venv\Scripts\python.exe"' in script_text
+    assert "-m orchestrator.main" in script_text
+
+
+def test_restart_policy_logging_and_autostart_are_configured(script_text):
+    assert "AppExit Default Restart" in script_text
+    assert "AppThrottle 1500" in script_text
+    assert "AppStdout" in script_text and "AppStderr" in script_text
+    assert "SERVICE_AUTO_START" in script_text
+
+
+def test_the_nssm_path_is_configurable_and_falls_back_to_path(script_text):
+    """
+    D-27: NSSM 2.24 is extracted to C:\\nssm\\nssm-2.24 and is NOT on PATH. A
+    script that only tried `nssm` would fail here and invite the wrong
+    conclusion ("NSSM is not installed").
+    """
+    assert r'$NssmPath = "C:\nssm\nssm-2.24\win64\nssm.exe"' in script_text
+    assert "Get-Command nssm" in script_text, "no PATH fallback"
+
+
+def test_the_script_refuses_to_run_unelevated(script_text):
+    assert "WindowsBuiltInRole]::Administrator" in script_text
+
+
+def test_preconditions_exit_nonzero_rather_than_throwing(script_text):
+    """
+    A top-level `throw` in a PowerShell script prints a red error and STILL
+    returns exit code 0 ([V] observed on PowerShell 5.1.26100 during this
+    plan's execution). Anything wrapping this script -- a batch file, a
+    scheduled task, a CI step -- would read a refused install as a successful
+    one. Preconditions therefore call `Fail`, which exits 1.
+    """
+    assert "function Fail(" in script_text
+    body = script_text.split("function Fail(", 1)[1]
+    assert "exit 1" in body.split("}", 1)[0]
+
+    fail_lines = [
+        line for line in code_lines(script_text) if line.lstrip().startswith("Fail ")
+    ]
+    for guard in ("ELEVATED PowerShell", "NSSM not found at", "No venv interpreter at"):
+        assert any(guard in line for line in fail_lines), (
+            f"the {guard!r} precondition does not call Fail -- a throw there "
+            f"would still exit 0"
+        )
+
+    assert not [
+        line for line in code_lines(script_text) if line.lstrip().startswith("throw ")
+    ], "a top-level throw exits 0; use Fail"
+
+
+def test_the_repo_root_is_not_resolved_during_parameter_binding(script_text):
+    """
+    `$MyInvocation.MyCommand.Path` is NULL inside a param() default when the
+    script is launched with `powershell.exe -File ...`, and Split-Path then
+    fails during parameter binding -- before any of the script's own error
+    handling exists, producing an unhelpful ParameterArgumentValidationError.
+    [V] observed this session; -File is the most natural way to run it.
+    """
+    param_block = "\n".join(
+        code_lines(script_text.split("param(", 1)[1].split("\n)", 1)[0])
+    )
+    assert "MyInvocation" not in param_block, (
+        "$MyInvocation in a param() default breaks `powershell.exe -File`"
+    )
+    assert "$PSScriptRoot" in script_text
+
+
+@pytest.mark.slow
+def test_both_invocation_forms_refuse_cleanly_when_not_elevated():
+    """
+    Executes the real script, which is safe because it cannot get past the
+    elevation guard here -- and that is exactly what is being asserted. This is
+    the only part of the installer a test can legitimately run.
+    """
+    for argv in (
+        ["powershell.exe", "-NoProfile", "-File", str(SCRIPT), "-VerifyOnly"],
+        [
+            "powershell.exe",
+            "-NoProfile",
+            "-Command",
+            f"& '{SCRIPT}' -VerifyOnly; exit $LASTEXITCODE",
+        ],
+    ):
+        completed = subprocess.run(argv, capture_output=True, text=True, timeout=180)
+        combined = completed.stdout + completed.stderr
+        assert completed.returncode == 1, f"{argv[2]}: exit {completed.returncode}\n{combined}"
+        assert "ELEVATED PowerShell" in combined, combined
+        # It must fail on the elevation check, not on argument binding.
+        assert "ParameterArgumentValidation" not in combined, combined
+
+
+def test_verify_only_installs_the_canary_and_then_restores_the_orchestrator(
+    script_text,
+):
+    """
+    The -VerifyOnly flow must leave the service pointed back at the orchestrator
+    with the production restart policy. A verify mode that left a one-shot
+    canary installed as the boot service would be a self-inflicted outage.
+    """
+    verify_block = script_text.split("if ($VerifyOnly)", 1)[1]
+    assert '"-m ops.verify_service_secret"' in verify_block
+    assert "AppExit Default Exit" in verify_block, "the canary must not be restarted"
+    assert "MEDIA_SERVICE_CONTEXT=1" in verify_block
+    restore = verify_block.split("Restoring", 1)[1]
+    assert '"-m orchestrator.main"' in restore
+    assert "AppExit Default Restart" in restore
+
+
+# ---------------------------------------------------------------------------
+# The canary, in the only context a test can reach
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.slow
+def test_the_canary_reads_the_secret_and_records_it_from_the_interactive_context(
+    clean_ops_tables, child_env
+):
+    conn = clean_ops_tables
+
+    completed = subprocess.run(
+        [str(VENV_PYTHON), "-m", "ops.verify_service_secret"],
+        cwd=str(REPO_ROOT),
+        env=child_env,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert completed.returncode == 0, f"{completed.stdout}\n{completed.stderr}"
+
+    rows = conn.execute(
+        "SELECT detail FROM events WHERE category = 'service.secret_check'"
+    ).fetchall()
+    assert len(rows) == 1, "the canary must record exactly one row per run"
+
+    detail = rows[0][0]
+    if isinstance(detail, str):
+        detail = json.loads(detail)
+
+    assert detail["readable"] is True
+    assert detail["secret_entry"] == verify_service_secret.CANARY_ENTRY
+    assert detail["fingerprint"]
+
+    # And it is honest about WHICH context it ran in. A canary that reported
+    # `ran_under_service: true` from a terminal would make the elevated check
+    # look already-done, which is the one lie that would defeat the whole
+    # exercise.
+    assert detail["ran_under_service"] is False
+    assert detail["is_local_system"] is False
+    assert detail["session_name"], "an interactive run has a SESSIONNAME"
+
+
+def test_the_canary_never_records_the_secret_value():
+    """T-01-22, at the one place a secret is deliberately handled outside db/."""
+    result = verify_service_secret.run_canary()
+    assert result["readable"] is True
+
+    import keyring
+
+    value = keyring.get_password(
+        verify_service_secret.KEYRING_SERVICE, verify_service_secret.CANARY_ENTRY
+    )
+    blob = json.dumps(result, default=str)
+    assert value not in blob
+    # The fingerprint is a truncated digest, not a prefix of the value.
+    assert result["fingerprint"] not in value
+
+    written = verify_service_secret.RESULT_FILE.read_text(encoding="utf-8")
+    assert value not in written
+
+
+def test_the_report_distinguishes_an_interactive_run_from_a_service_run():
+    """
+    The distinction the whole check rests on. `context_report` must not call
+    itself a service context from a terminal, and must not call itself
+    interactive from a service.
+    """
+    report = verify_service_secret.context_report()
+    assert report["ran_under_service"] is False
+
+    import os
+    from unittest import mock
+
+    service_like = {
+        k: v
+        for k, v in os.environ.items()
+        if k != "SESSIONNAME"
+    }
+    service_like[verify_service_secret.SERVICE_CONTEXT_ENV] = "1"
+    with mock.patch.dict(os.environ, service_like, clear=True):
+        assert verify_service_secret.context_report()["ran_under_service"] is True
+
+    # And without the explicit flag, purely on the absence of a session.
+    no_session = {k: v for k, v in os.environ.items() if k != "SESSIONNAME"}
+    no_session.pop(verify_service_secret.SERVICE_CONTEXT_ENV, None)
+    with mock.patch.dict(os.environ, no_session, clear=True):
+        assert verify_service_secret.context_report()["ran_under_service"] is True
+
+
+def test_the_canary_result_file_lands_somewhere_gitignored():
+    """
+    The fallback path matters most when the database is unreachable, which is
+    exactly the failure being probed -- so it writes to disk. That file records
+    a machine's username and a secret fingerprint, so it must not be committable.
+    """
+    ignored = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8")
+    assert "logs/" in ignored
+    assert verify_service_secret.RESULT_FILE.parent.name == "logs"
