@@ -1,0 +1,156 @@
+"""
+The tracer proof: one pipeline, one path, end to end (ROADMAP criterion 1).
+
+This is deliberately NOT a set of per-layer unit tests. Its whole value is that
+it exercises the real chain -- a real child process, the real entrypoint, the
+real state machine, the real Supabase database -- and asserts against committed
+rows. Mocking any link would remove the only thing this test knows that a unit
+test does not.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+import pytest
+
+from tests.conftest import REPO_ROOT, VENV_PYTHON
+
+
+def _run_once(child_env, timeout=120):
+    """Launch `python -m orchestrator.main --run-once` as a real child process."""
+    interpreter = str(VENV_PYTHON) if VENV_PYTHON.exists() else sys.executable
+    return subprocess.run(
+        [interpreter, "-m", "orchestrator.main", "--run-once"],
+        cwd=str(REPO_ROOT),
+        env=child_env,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+
+
+@pytest.mark.slow
+def test_tracer_pipeline_runs_end_to_end(clean_ops_tables, child_env):
+    conn = clean_ops_tables
+
+    result = _run_once(child_env)
+    assert result.returncode == 0, (
+        f"--run-once exited {result.returncode}\n"
+        f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    )
+
+    # --- exactly one tracer run, completed ---------------------------------
+    runs = conn.execute(
+        "SELECT id, status, started_at, completed_at FROM pipeline_runs "
+        "WHERE pipeline_type = 'tracer'"
+    ).fetchall()
+    assert len(runs) == 1, f"expected exactly one tracer run, got {runs}"
+    run_id, status, started_at, completed_at = runs[0]
+    assert status == "completed"
+    assert started_at is not None
+    assert completed_at is not None
+
+    # --- both stages completed exactly once, in order ----------------------
+    stages = conn.execute(
+        "SELECT stage_name, status, started_at, completed_at, output_json "
+        "FROM pipeline_stages WHERE run_id = %s ORDER BY id",
+        (run_id,),
+    ).fetchall()
+    assert [s[0] for s in stages] == ["collect", "report"]
+    for stage_name, stage_status, s_started, s_completed, output in stages:
+        assert stage_status == "completed", f"{stage_name} is {stage_status}"
+        assert s_started is not None, f"{stage_name} has no started_at"
+        assert s_completed is not None, f"{stage_name} has no completed_at"
+        assert output, f"{stage_name} persisted no output_json"
+
+    # --- every transition is in the forensic log ---------------------------
+    categories = [
+        r[0]
+        for r in conn.execute("SELECT category FROM events ORDER BY id").fetchall()
+    ]
+    assert categories.count("tracer.collected") == 1, categories
+    assert categories.count("tracer.reported") == 1, categories
+    assert categories.count("stage.completed") == 2, categories
+    assert "run.created" in categories
+
+
+@pytest.mark.slow
+def test_second_run_once_does_not_duplicate_an_active_run(clean_ops_tables, child_env):
+    """
+    The idempotent-launch guard (D-20).
+
+    Running the entrypoint twice back to back must not leave two runs behind.
+    The first completes; the second finds no ACTIVE run (a completed one is not
+    active) and starts a fresh one -- which is correct, and distinct from the
+    thing that would be a bug: a second run created while the first is still
+    in flight. That case is covered by create_run raising ActiveRunExists, and
+    by the crash-resume test, where the first run is genuinely still active.
+    """
+    conn = clean_ops_tables
+
+    first = _run_once(child_env)
+    assert first.returncode == 0, first.stderr
+    second = _run_once(child_env)
+    assert second.returncode == 0, second.stderr
+
+    statuses = [
+        r[0]
+        for r in conn.execute(
+            "SELECT status FROM pipeline_runs WHERE pipeline_type = 'tracer' "
+            "ORDER BY id"
+        ).fetchall()
+    ]
+    assert statuses == ["completed", "completed"], statuses
+
+
+def test_active_run_is_not_duplicated(clean_ops_tables):
+    """
+    Directly: while a run is active, create_run refuses rather than duplicating.
+
+    This is the guard the scheduler leans on, tested at the level it actually
+    lives at rather than through the process boundary.
+    """
+    from orchestrator.state_machine import ActiveRunExists, create_run
+
+    conn = clean_ops_tables
+    run_id = create_run(conn, None, "tracer", ["collect", "report"])
+
+    with pytest.raises(ActiveRunExists) as excinfo:
+        create_run(conn, None, "tracer", ["collect", "report"])
+    assert excinfo.value.run_id == run_id
+
+    count = conn.execute(
+        "SELECT count(*) FROM pipeline_runs WHERE pipeline_type = 'tracer'"
+    ).fetchone()[0]
+    assert count == 1
+
+
+def test_process_env_caps_are_set_by_the_entrypoint(child_env):
+    """
+    REQ-009: the subagent caps are explicit at process start.
+
+    Asserted by reading them back out of a real child process's environment,
+    not by inspecting the source -- the requirement is about the running
+    process, and source inspection would pass even if the lines never executed.
+    """
+    interpreter = str(VENV_PYTHON) if VENV_PYTHON.exists() else sys.executable
+    result = subprocess.run(
+        [
+            interpreter,
+            "-c",
+            "import orchestrator.main, os;"
+            "print(os.environ['CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH'],"
+            "os.environ['CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS'])",
+        ],
+        cwd=str(REPO_ROOT),
+        env=child_env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    depth, concurrent = result.stdout.split()
+    assert int(depth) >= 1
+    assert int(concurrent) >= 1
