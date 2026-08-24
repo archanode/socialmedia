@@ -120,6 +120,19 @@ widen it.
   Extending it is fine; the stored secrets live in Windows Credential Manager and survive any rewrite
   of the file. The keyring backend is confirmed `WinVaultKeyring`.
 
+- **D-27:** NSSM 2.24 is already downloaded and extracted to `C:\nssm\nssm-2.24`. The 64-bit binary
+  is `C:\nssm\nssm-2.24\win64\nssm.exe`. **It is NOT on PATH.** Plan 01-06's user_setup says
+  "place nssm.exe on PATH" — that step is satisfied differently: resolve the binary through a
+  configurable constant defaulting to that absolute path, and fall back to `nssm` on PATH if the
+  constant's target is missing. Do not fail a bare `where nssm` check and conclude NSSM is absent.
+
+- **D-28:** Telegram **stays**, as originally planned (operator decision, 2026-08-24). Approvals
+  will move to the dashboard in Phase 7, but the out-of-band failure alert remains, because the
+  dashboard runs on the machine it monitors and reachable only over Tailscale — when the desktop
+  locks up, Windows Update reboots mid-cycle, or the ISP drops, a dashboard-based alert dies with
+  the thing it was supposed to report. Brief §B4 names that exact scenario. Phase 1's milestone is
+  "runs on schedule, survives a reboot, **and pages you**"; this is the third clause.
+
 ### Claude's Discretion
 
 Library-level choices inside the decided stack; migration tooling; test framework; the internal
