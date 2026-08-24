@@ -52,6 +52,7 @@ KNOWN_PLACEHOLDERS = {
     "{{REGISTERED_DOMAIN}}",
     "{{RETENTION_PERIOD}}",
     "{{GOVERNING_LAW}}",
+    "{{CONTACT_EMAIL}}",
 }
 
 PLACEHOLDER_RE = re.compile(r"\{\{[^}]*\}\}")
