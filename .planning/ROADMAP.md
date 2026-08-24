@@ -70,14 +70,14 @@ Decimal phases appear between their surrounding integers in numeric order.
 
   5. A seeded over-cap `cost_ledger` refuses the next stage launch.
 
-**Plans**: 4/6 plans executed
+**Plans**: 5/6 plans executed
 
 Plans:
 
 - [x] 01-01-PLAN.md — Tracer: repo tree, DB chokepoint (Session Pooler), ops-core schema, scheduled two-stage pipeline, real kill-mid-stage resume proof + reaper (REQ-014)
 - [x] 01-02-PLAN.md — Vercel public site: landing, Privacy, ToS, /callback code display (D-15..D-18, REQ-032 track)
 - [x] 01-03-PLAN.md — Full §B5 schema port, versioned-strategies proof, cost ledger + spend guard wired into stage launch (REQ-027, REQ-009)
-- [ ] 01-04-PLAN.md — Shared write-ahead outbox primitive generalized from SPIKE-002, connector ports + contract-grounded failure-injectable fakes (D-07..D-14)
+- [x] 01-04-PLAN.md — Shared write-ahead outbox primitive generalized from SPIKE-002, connector ports + contract-grounded failure-injectable fakes (D-07..D-14)
 - [x] 01-05-PLAN.md — Agent SDK governance: invariants PreToolUse hook, dontAsk permission discipline, structured output → dead_letter, session-per-stage (REQ-008, REQ-010, REQ-030, REQ-031)
 - [ ] 01-06-PLAN.md — Telegram paging on failure, backup + health jobs, NSSM service with DPAPI-safe operator account + secret canary (D-19, D-21, D-22)
 
@@ -348,7 +348,7 @@ verified, and what to change in the roadmap.
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Foundations and ops skeleton | 4/6 | In Progress|  |
+| 1. Foundations and ops skeleton | 5/6 | In Progress|  |
 | 2. Publish path | 0/TBD | Not started | - |
 | 3. Generation pipeline | 0/TBD | Not started | - |
 | 4. Research engine | 0/TBD | Not started | - |

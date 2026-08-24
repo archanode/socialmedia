@@ -3,16 +3,16 @@ gsd_state_version: 1.0
 current_phase: 0
 current_phase_name: initialization complete, no phase started
 status: planning
-stopped_at: Completed 01-05-PLAN.md
-last_updated: "2026-08-24T18:02:43.831Z"
+stopped_at: Completed 01-04-PLAN.md (write-ahead outbox primitive + connector ports and fakes)
+last_updated: "2026-08-24T18:35:21.636Z"
 last_activity: 2026-08-24
 last_activity_desc: SPIKE-002 run. Half A (transactional refresh-token persistence)
-state_head: ffe011c0052b2e8844587886700645cbdbd0662b
+state_head: 44d7c1852f19a181469914d207d1b3010907032f
 progress:
   total_phases: 7
   completed_phases: 0
   total_plans: 6
-  completed_plans: 4
+  completed_plans: 5
   percent: 0
 ---
 
@@ -74,6 +74,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 01 P01 | 47min | 3 tasks | 23 files |
 | Phase 01 P03 | 19min | 3 tasks | 7 files |
 | Phase 01 P05 | 52m | 3 tasks | 14 files |
+| Phase 01 P04 | 27min | 3 tasks | 12 files |
 
 ## Accumulated Context
 
@@ -120,6 +121,9 @@ Decisions are logged in PROJECT.md Key Decisions table. Locked at initialization
 - [Phase 0]: REQ-027's active-needs-evidence rule is a Postgres CHECK constraint, not application validation -- no write path can route around it
 - [Phase 0]: Spend guard fails closed by inheritance: SpendCapNotConfigured subclasses SpendCapExceeded, so 'except SpendCapExceeded' refuses an unset cap too
 - [Phase 0]: CHECK vocabularies added only where Brief B5 writes them; follower_tier and autonomy_level stay plain TEXT until REQ-028 defines the ladder in Phase 7
+- [Phase 0]: Write-ahead intent marker uses UNIQUE (kind, intent_key) on a committed row, not an advisory lock or FOR UPDATE: both lock forms release on disconnect, exactly when the marker must survive
+- [Phase 0]: db/outbox.py ships no recover(): probing whether a side effect happened is per-kind and belongs to the owning adapter (D-14)
+- [Phase 0]: Fakes are importable only from connectors.fakes.*; connectors/__init__.py exports ports only, so a fake leaking into a production path shows up in the import line (T-01-16)
 
 ### Pending Todos
 
@@ -189,6 +193,6 @@ None yet.
 
 ## Session
 
-**Last session:** 2026-08-24T17:58:16.618Z
-**Stopped at:** Completed 01-05-PLAN.md
+**Last session:** 2026-08-24T18:35:21.615Z
+**Stopped at:** Completed 01-04-PLAN.md (write-ahead outbox primitive + connector ports and fakes)
 **Resume file:** None
