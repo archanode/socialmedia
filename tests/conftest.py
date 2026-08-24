@@ -40,6 +40,44 @@ VENV_PYTHON = REPO_ROOT / ".venv" / "Scripts" / "python.exe"
 # FKs; truncating them separately in the wrong order fails.
 OPS_TABLES = ("dead_letter", "pipeline_stages", "pipeline_runs", "events")
 
+# Every table migration 002 ported from Brief §B5, plus the ops tables, because
+# pipeline_runs.asset_id now references assets(id) and a TRUNCATE of `assets`
+# cannot leave that dangling.
+#
+# One TRUNCATE ... CASCADE over the whole set rather than per-table DELETEs in
+# dependency order: the FK graph here is genuinely tangled (content_variants and
+# generation_jobs reference each other), and CASCADE is the only ordering that
+# is correct without being maintained by hand every time a table is added.
+#
+# RESTART IDENTITY matters more than it looks: without it, ids climb across test
+# runs and a test that accidentally depends on "the first asset has id 1" passes
+# once and then never again.
+B5_TABLES = (
+    "cost_ledger",
+    "agent_runs",
+    "agent_scorecards",
+    "experiments",
+    "playbook",
+    "posteriors",
+    "post_scores",
+    "metrics_timeseries",
+    "publications",
+    "approvals",
+    "generation_jobs",
+    "content_variants",
+    "content_attributes",
+    "content_items",
+    "tactics",
+    "strategies",
+    "trend_signals",
+    "research_findings",
+    "competitor_posts",
+    "competitors",
+    "accounts",
+    "channels",
+    "assets",
+) + OPS_TABLES
+
 
 @pytest.fixture(scope="session", autouse=True)
 def _migrated_database():
@@ -103,6 +141,30 @@ def clean_ops_tables(db_conn):
     db_conn.execute(
         sql.SQL("TRUNCATE {} RESTART IDENTITY CASCADE").format(
             sql.SQL(", ").join(sql.Identifier(t) for t in OPS_TABLES)
+        )
+    )
+    return db_conn
+
+
+@pytest.fixture()
+def clean_b5_tables(db_conn):
+    """
+    Truncate the full §B5 table set before the test body runs.
+
+    Same before-not-after rule as `clean_ops_tables`: a failed test's leftover
+    rows are the evidence of why it failed.
+
+    ONE exception to that rule is enforced by `cost_ledger` specifically -- see
+    tests/test_spend_guard.py. Over-cap ledger rows left behind by a test are
+    not evidence, they are a landmine: the next unrelated pipeline run reads
+    them, trips the real spend cap, and refuses to launch for reasons that have
+    nothing to do with the code under test. The spend tests keep their seeded
+    amounts far below the operator's configured cap for that reason, and inject
+    their own cap rather than relying on the real one.
+    """
+    db_conn.execute(
+        sql.SQL("TRUNCATE {} RESTART IDENTITY CASCADE").format(
+            sql.SQL(", ").join(sql.Identifier(t) for t in B5_TABLES)
         )
     )
     return db_conn
