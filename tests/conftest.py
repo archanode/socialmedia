@@ -79,6 +79,12 @@ B5_TABLES = (
 ) + OPS_TABLES
 
 
+# Distinct from db/migrate.py's MIGRATION_LOCK_KEY: migrating and running the
+# suite are different exclusivities, and sharing one key would make a migration
+# block a test run for no reason.
+TEST_SUITE_LOCK_KEY = 0x6D6564_69610002
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _migrated_database():
     """
@@ -103,15 +109,63 @@ def _migrated_database():
             returncode=1,
         )
 
+    import os
+
+    import psycopg
+
     from db.client import get_conn
     from db.migrate import apply_pending
 
-    with get_conn() as conn:
-        apply_pending(conn)
+    # --- Exclusivity across concurrent pytest processes -----------------------
+    #
+    # Every DB-touching test in this suite runs against ONE shared live Supabase
+    # database, and the cleanup fixtures below `TRUNCATE ... CASCADE` whole table
+    # sets. Two pytest processes therefore delete each other's rows mid-test.
+    #
+    # This is not hypothetical: during wave 2 two executors ran the suite
+    # concurrently and produced `LookupError: no pipeline_runs row with id 2` and
+    # `DeadlockDetected` in tests that passed cleanly on an exclusive re-run. Both
+    # reported it independently. The real cost is not the failure -- it is that a
+    # red run stops being evidence of a defect, so every failure has to be
+    # re-checked for exclusivity before it can be believed. A test suite you have
+    # to interrogate before trusting is barely a test suite.
+    #
+    # A session-level advisory lock makes concurrent runs QUEUE instead of
+    # interleave. Same mechanism `db/migrate.py` uses, different key. Held on a
+    # dedicated connection for the whole session: the pooled connections come and
+    # go, and a session-level lock dies with the session that took it.
+    #
+    # Set GSD_TEST_NO_DB_LOCK=1 to opt out (e.g. to reproduce the race deliberately).
+    lock_conn = None
+    if not os.environ.get("GSD_TEST_NO_DB_LOCK"):
+        from db.client import _fetch_db_url  # D-05 chokepoint owns DSN resolution
 
-    yield
+        lock_conn = psycopg.connect(_fetch_db_url(), connect_timeout=30)
+        lock_conn.autocommit = True
+        got = lock_conn.execute(
+            "SELECT pg_try_advisory_lock(%s)", (TEST_SUITE_LOCK_KEY,)
+        ).fetchone()[0]
+        if not got:
+            print(
+                "\n[conftest] another pytest run holds the database; waiting for it "
+                "to finish rather than corrupting both runs...",
+                flush=True,
+            )
+            lock_conn.execute("SELECT pg_advisory_lock(%s)", (TEST_SUITE_LOCK_KEY,))
 
-    close_pool()
+    try:
+        with get_conn() as conn:
+            apply_pending(conn)
+        yield
+    finally:
+        close_pool()
+        if lock_conn is not None:
+            try:
+                lock_conn.execute(
+                    "SELECT pg_advisory_unlock(%s)", (TEST_SUITE_LOCK_KEY,)
+                )
+            finally:
+                lock_conn.close()
 
 
 @pytest.fixture()
