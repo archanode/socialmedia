@@ -146,9 +146,30 @@ function Test-ServiceLogonRight {
         $sid  = (New-Object Security.Principal.NTAccount($Account)).Translate(
                     [Security.Principal.SecurityIdentifier]).Value
         $temp = Join-Path $env:TEMP "media-userrights.inf"
+        Remove-Item $temp -ErrorAction SilentlyContinue
         secedit /export /cfg $temp /areas USER_RIGHTS | Out-Null
+
+        # "I could not read the policy" and "the right is not granted" are
+        # DIFFERENT ANSWERS and must not collapse into the same $false.
+        #
+        # This previously returned $false whenever the export produced nothing,
+        # so a secedit failure printed a confident "NOT granted" warning. That
+        # happened for real: nssm granted the right and reported so on the very
+        # same run, while this function contradicted it. The operator then had
+        # two opposite claims and no way to tell which to believe -- and the
+        # actual fault was somewhere else entirely (a bad password).
+        #
+        # A check that reports a definite negative from an indeterminate result
+        # is worse than no check: it sends you to fix the wrong thing.
+        if (-not (Test-Path $temp)) {
+            Write-Warn "secedit produced no policy export -- cannot determine the right."
+            return $null
+        }
         $line = Select-String -Path $temp -Pattern '^SeServiceLogonRight' -ErrorAction SilentlyContinue
         Remove-Item $temp -ErrorAction SilentlyContinue
+
+        # The export succeeded but has no SeServiceLogonRight line at all: the
+        # right is genuinely granted to nobody. That IS a real negative.
         if (-not $line) { return $false }
         return $line.Line -match [regex]::Escape($sid)
     } catch {
