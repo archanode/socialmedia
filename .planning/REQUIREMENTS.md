@@ -1,0 +1,420 @@
+# Requirements: Autonomous Multi-Brand Media System
+
+**Defined:** 2026-08-24
+**Core Value:** The system produces honest, evidence-gated learning about what actually works for
+each brand, and acts on it.
+
+**Source of truth:** `MEDIA_SYSTEM_BRIEF.md` (repo root). Seed requirements REQ-001…REQ-012 are
+verbatim from `GSD_KICKOFF.md` §5. REQ-013 onward are derived from the brief as instructed by
+`GSD_KICKOFF.md` §2 step 2 ("add more from the brief as you find them").
+
+**Evidence-tag discipline.** Claims below carry the brief's tags: `[V]` verified against a primary
+source, `[E]` evidenced by a disclosed-methodology study, `[M]` mixed consensus with no primary
+confirmation, `[F]` folklore. `[V]`/`[E]` become hard rules. `[M]` become priors the system tests
+and must be stored as posteriors with intervals, never as facts. `[F]` is excluded entirely — not
+encoded as a weak rule, not as a prior, not at all. Preserve these tags when a requirement flows
+into a plan, an agent prompt, or a code comment.
+
+---
+
+## v1 Requirements
+
+### Core Invariants (REQ-001 … REQ-012)
+
+These twelve are not preferences. They are what keeps this system from being dangerous or
+self-deluding. Each gets automated verification under the nyquist gate, and each must be traceable
+into a plan's `must_haves`.
+
+- [ ] **REQ-001**: Idempotent publishing. Content gets a UUID at creation. The publish tool checks
+  `publications` for `(content_id, channel)` before any platform API call, and that check lives in
+  a `PreToolUse` hook, not a prompt. Outbox pattern: intent-to-publish written in the same
+  transaction as approval. Double-posting must be structurally impossible.
+  **Verification:** a test that simulates a crash between the platform API call and the local record
+  write, reruns the publisher, and asserts exactly one platform post exists. `publications.idempotency_key`
+  carries a UNIQUE constraint and the test asserts the second insert raises.
+
+- [ ] **REQ-002**: AI disclosure always set. Every published item sets the platform's AI-disclosure
+  flag and carries C2PA metadata embedded at generation. Never build logic that hides or minimizes
+  AI use. Non-disclosure is the only documented distribution penalty in this space — TikTok's first
+  violation adds the label plus a reported 48-hour distribution reduction, escalating on repeat
+  (Brief §A1) `[E]`.
+  **Verification:** publish-path test asserts the disclosure field is present and true in every
+  outbound platform payload for all three platforms; a generation test asserts C2PA/IPTC metadata
+  survives the compositing and encoding steps into the final artifact. A negative test asserts the
+  publish hook rejects a payload with the flag absent or false.
+
+- [ ] **REQ-003**: No automated outbound engagement. Replies to comments on our own posts are
+  permitted. Automated liking, following, or comment-spraying is an explicit, enforced platform
+  violation with a documented enforcement ladder on TikTok `[V]`. Do not build it, ever, even if
+  asked in a later session.
+  **Verification:** a static test asserts no platform client module exposes a like, follow, or
+  outbound-comment method; the Community Manager's `AgentDefinition` tool allowlist is asserted to
+  contain reply tools only. This test is a permanent tripwire, not a one-time check.
+
+- [ ] **REQ-004**: Maturation window enforced. No post is scored, compared, or acted on before its
+  window closes — 10 days TikTok, 3 days Instagram `[E]`. Earlier readings may trigger a safety
+  pull, never a strategy change.
+  **Verification:** scoring function raises (or returns a `provisional` sentinel that no strategy
+  path accepts) when called on a publication whose age is below its platform's window. Test asserts
+  a day-2 TikTok post cannot reach `post_scores`, and that a safety pull on the same post succeeds.
+
+- [ ] **REQ-005**: Evidence threshold before strategy change. ~20–30 observations of the relevant
+  attribute, computed from that attribute's own observed variance rather than hardcoded. A single
+  bad post never triggers a rewrite.
+  **Verification:** test feeds n below threshold and asserts no strategy transition fires; feeds n
+  above threshold with a real effect and asserts it does. A second test asserts the threshold is
+  derived from observed variance, not read from a constant.
+
+- [ ] **REQ-006**: Learnings are posteriors, not claims. Every playbook entry stores a posterior
+  probability, credible interval and n. Below ~80% posterior it is a hypothesis under test, not a
+  rule in force. No code path may read a playbook entry as a boolean.
+  **Verification:** `playbook` schema requires `posterior_prob`, `ci_low`, `ci_high`, `n_obs` as
+  NOT NULL; the retrieval API returns a typed object with no truthiness shortcut, and a test asserts
+  a 0.62-posterior entry is surfaced to agent context labelled as a hypothesis, not as a rule.
+
+- [ ] **REQ-007**: Agents never grade themselves. Growth & Analytics scores every post and every
+  agent. Self-assessment never triggers a change; measured external KPIs do. Reflection explains
+  why, after the data already said what.
+  **Verification:** test asserts no `AgentDefinition` other than Growth & Analytics has write access
+  to `agent_scorecards` or `post_scores`, and that Growth cannot write its own scorecard row through
+  the same path it writes others'.
+
+- [ ] **REQ-008**: Invariants file is read-only to agents. `config/invariants.yaml` holds brand
+  voice, legal constraints, KPI formula structure, evidence thresholds, exploration floor and spend
+  cap. Enforced in tool permissions. If an agent can write to it, the governance model is decorative.
+  **Verification:** a test drives an agent-context write attempt against the path and asserts denial
+  at the hook layer (not by the agent declining); the path is asserted absent from every agent's
+  write allowlist, including glob expansions.
+
+- [ ] **REQ-009**: Spend capped in code. Every LLM and generation call writes to `cost_ledger`
+  tagged by asset and agent role. A guard function checks the rolling sum before launching any stage
+  and refuses past the cap. Plus `max_budget_usd` per query and caps on
+  `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` and `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS`.
+  **Verification:** test seeds `cost_ledger` above the cap and asserts the next stage launch is
+  refused; asserts every SDK query carries `max_budget_usd`; asserts both env caps are set at
+  process start. Anthropic's own production system saw agents spawn 50+ subagents for simple
+  queries, so these caps are required config, not hardening.
+
+- [ ] **REQ-010**: Unattended permission discipline. `dontAsk` mode with explicit allowlists. Never
+  `default` — a headless agent stalls forever waiting for a callback nobody answers. Never
+  `bypassPermissions` for anything with external side effects. Publish, spend and delete are
+  hook-gated, not allowlisted.
+  **Verification:** static test asserts no query in the codebase uses `default` or
+  `bypassPermissions`; asserts publish/spend/delete tools appear in `PreToolUse` hook registration
+  and are absent from every allowlist (allowlisted tools skip the permission callback entirely,
+  which would bypass the gate).
+
+- [ ] **REQ-011**: Falsifiable strategy. A strategy object with no disconfirmable, KPI-tied,
+  time-bounded hypothesis fails schema validation. This is the structural defense against
+  generating plausible strategy prose forever (Brief §B2). A 2026 HBR-covered study found LLMs
+  produce "trendslop" — polished, authoritative, interchangeable strategy advice — when asked for
+  strategy; if a strategy contains no disconfirmable claim, Stage 6 has nothing to test.
+  **Verification:** Pydantic model rejects a strategy whose `hypotheses_json` is empty or whose
+  entries lack a target KPI, a threshold, and an evaluation window. Test asserts a narrative-only
+  strategy fails validation rather than failing review.
+
+- [ ] **REQ-012**: Exploration floor as calendar quota. 15–25% of weekly posts use attribute
+  combinations the model is not confident about, allocated as explicit calendar slots — not left to
+  sampling-algorithm discretion that can be quietly starved as confidence grows. Diversity entropy
+  tracked with a floor that triggers novelty injection. This is also a compliance control: template
+  convergence is what Instagram's originality push actually targets (Brief §A1) `[E]`.
+  **Verification:** test asserts each generated week's calendar contains `is_exploration=true` slots
+  within the 15–25% band; a second test drives the bandit to high confidence and asserts the quota
+  still holds. Entropy floor test asserts novelty injection fires when format/topic/hook entropy over
+  the trailing 30 days drops below the floor.
+
+### Reliability and Operations
+
+- [ ] **REQ-013**: Identity isolation between research and publishing. The scraping identity
+  (dedicated browser profile, own cookie jar, storage and fingerprint, routed exclusively through a
+  residential proxy pool, never logged into any business account) and the publishing identity
+  (official API, OAuth, server-to-server, no browser surface) must never share an egress IP or a
+  session. Platforms build IP-clustering signals that assume same IP means same operator and can
+  quarantine everything on a flagged IP (Brief §A2). Datacenter proxies are blocked near-instantly
+  by both platforms' IP-quality scoring. The home IP is acceptable for the publishing side.
+  **Verification:** test asserts the scraper worker's egress IP differs from the publisher's on a
+  live check; asserts the scraper's browser profile directory contains no credential for any
+  business account; asserts the scraper process holds no publishing token in its environment.
+
+- [ ] **REQ-014**: Crash-resume state machine. Pipeline durability lives in `pipeline_runs` and
+  `pipeline_stages`, not in the scheduler. A process killed mid-stage resumes from the last
+  completed stage on restart, with a reaper recovering stale runs by heartbeat.
+  **Verification:** integration test starts a multi-stage pipeline, kills the process mid-stage,
+  restarts, and asserts the run completes without repeating a completed stage or skipping the
+  interrupted one. Windows Update will reboot this machine without asking, so this is mandatory.
+
+- [ ] **REQ-015**: Token lifecycle with transactional rotation. TikTok's access token expires
+  **daily** with a single-use rotating refresh token; losing it in a rotation bug is the
+  highest-probability silent outage in the system `[V]`. The rotated token is persisted in the same
+  transaction that consumes the old one. A pre-flight auth check runs before every scheduled post.
+  Any refresh failure pages the operator the same day. Meta uses long-lived Page tokens or,
+  preferably, a Business Manager System User token, which is not tied to a human's login session.
+  **Verification:** test exercises refresh rotation twice and asserts the persisted token matches
+  the last issued one; a crash injected between "refresh succeeded" and "token persisted" is
+  asserted to leave a recoverable state, not an unusable one. Pre-flight check test asserts a
+  scheduled post aborts and pages rather than failing at the platform call.
+
+- [ ] **REQ-016**: Metrics pulled and persisted continuously. Instagram Insights are retained only
+  **90 days** `[V]`, so the system maintains its own warehouse in `metrics_timeseries` and never
+  relies on retroactive platform queries. Facebook rate limiting is Business-Use-Case based with an
+  `X-Business-Use-Case-Usage` header — read it and back off proactively rather than reacting to 429s.
+  **Verification:** test asserts a scheduled collector writes `metrics_timeseries` rows for every
+  live publication on its cadence, and that a gap in collection is surfaced as an alert rather than
+  silently tolerated. Backoff test asserts the header is parsed and honored.
+
+- [ ] **REQ-017**: Selector-first extraction with LLM self-heal. A frontier model generates
+  CSS/XPath selectors once per page template; steady-state extraction runs those selectors
+  deterministically. The LLM is re-invoked only when a selector returns empty or malformed data,
+  plus a weekly canary check per target. This is not a cost decision — at this volume full LLM
+  extraction would run under $5/month. It is about failure quality: a broken selector fails loudly
+  and monitorably; an LLM handed an unexpected page returns plausible-looking garbage silently
+  (Brief §A2). Selector churn is the normal operating condition: TikTok's frontend changes every
+  2–4 weeks, Instagram rotates GraphQL `doc_id` values every 2–4 weeks as a deliberate anti-scrape
+  measure `[V]`.
+  **Verification:** test deliberately breaks a selector and asserts the self-heal path fires,
+  produces a working replacement, and records the event; asserts a malformed-but-non-empty response
+  also triggers heal rather than being ingested.
+
+- [ ] **REQ-018**: Five pre-publish QA gates. Vision-model QA against a rubric (garbled text,
+  artifacts, warped logos, brand-color match); CLIP-based aesthetic score with a 1–10 gate;
+  safety/NSFW moderation as a hard gate; perceptual-hash duplicate detection against a rolling
+  window of recent posts per asset; `ffprobe` spec validation against a hard-coded table (9:16,
+  1080×1920, H.264+AAC, duration and file size within platform limits).
+  **Verification:** test drives a deliberately failing artifact through each gate individually and
+  asserts each blocks publication; asserts a near-duplicate of a recent post is caught by phash.
+
+- [ ] **REQ-029**: Facebook is a redistribution channel only. Cross-post the same Reels natively
+  (uploaded, not shared as a link). No bespoke Facebook content calendar, no link posts. Facebook
+  organic engagement averages **0.15%** across 25M posts / 130,683 Pages, roughly 17× below TikTok,
+  and link posts score **0.05%** `[E]`.
+  **Verification:** test asserts the Facebook publisher rejects a link-post payload and that no
+  calendar generator emits Facebook-exclusive content items.
+
+- [ ] **REQ-030**: Structured output everywhere. Agents return schema-validated Pydantic objects,
+  never prose the orchestrator has to parse. JSON Schema draft-07. `error_max_structured_output_retries`
+  is handled as a stage failure routed to the dead-letter path, not as a crash.
+  **Verification:** test asserts every agent invocation site passes a schema; asserts a forced
+  structured-output failure lands in `dead_letter` with the stage marked failed and the pipeline
+  still resumable.
+
+- [ ] **REQ-031**: One SDK session per pipeline stage. Application state lives in the database,
+  never in an ever-growing conversation. `resume` is used only for genuine within-stage follow-ups;
+  a week-old session is never resumed.
+  **Verification:** test asserts each stage entry creates a fresh session and that no session id is
+  persisted across a pipeline-run boundary.
+
+- [ ] **REQ-032**: TikTok audit readiness track. Public website live on the exact registered domain
+  with visibly linked Privacy Policy and Terms of Service; demo video covering the complete
+  end-to-end flow for every requested scope; written justification per scope; the application framed
+  as a media agency system operating brand accounts, because TikTok's stated disqualifier is apps
+  for private or personal use `[V]`. Until audit passes, TikTok publishing is `SELF_ONLY` and capped
+  at 5 posting users per 24h. This is the only item in the project with a multi-week (3–6 week)
+  external dependency and it gates all public TikTok posting.
+  **Verification:** checklist artifact under `.planning/` tracking site live, policy pages linked
+  and reachable on the registered domain, demo video recorded per scope, submission date, and
+  current audit status. Code-side: a config flag gates public-visibility posting and a test asserts
+  the TikTok publisher refuses non-`SELF_ONLY` visibility while the flag is unset.
+
+### Generation
+
+- [ ] **REQ-025**: Text, logo and CTA composited programmatically, never baked in by the image
+  model. Even the best text-rendering model is probabilistic; misspellings and kerning artifacts
+  recur at scale, and an unattended pipeline cannot tolerate a non-zero per-post chance of garbled
+  text reaching a feed (Brief §A4). Compositing gives 100% brand-font fidelity, is nearly free, and
+  versions cleanly.
+  **Verification:** test asserts every generation brief sent to an image model contains no
+  render-this-text instruction, and that final artifacts' text layers originate from the compositing
+  step.
+
+- [ ] **REQ-026**: Audio rights we control. Platform-native music libraries are structurally
+  unusable here: TikTok's Commercial Music Library is cleared for TikTok only and clearance is lost
+  the moment audio is cross-posted or downloaded for external editing; full consumer libraries are
+  personal-use only for Business accounts, with real copyright-strike exposure `[V]`. Since this
+  architecture cross-posts one creative to three channels, use generated or licensed audio only.
+  **Verification:** test asserts no publish payload references a platform-native audio id, and that
+  every video artifact's audio track traces to a controlled-rights source recorded in
+  `generation_jobs`.
+
+### Learning Loop
+
+- [ ] **REQ-019**: Composite objective with hard guardrails, never raw engagement. A brand-safety
+  floor as a hard gate — failing content is excluded from the reward pool entirely, not
+  down-weighted. Negative signals (unfollows, "see less often", negative-sentiment ratio, reports)
+  carry **veto power** over reinforcing an otherwise high-engagement post. The same winsorization
+  applied to the reward signal, so one clickbait-adjacent spike cannot drag strategy toward it.
+  Unconstrained engagement optimization can perform worse than a random-recommendation baseline on
+  user utility, and can underperform quality-based optimization on realized engagement itself
+  (Immorlica, Jagadeesan & Jin, WWW 2024, validated on real Twitter data) `[E]`.
+  **Verification:** test asserts a safety-gate failure removes a post from the reward pool entirely;
+  asserts a high-engagement post with a negative-signal flag does not reinforce its attributes;
+  asserts reward winsorization is applied before posterior update.
+
+- [ ] **REQ-020**: Percentile-relative, log-transformed, winsorized scoring, plus a breakout rate.
+  A post's score is its percentile within its own channel's comparable posts over a trailing 90
+  days, not a raw count. Counts are log-transformed before averaging; the top 1–5% is winsorized
+  before computing trend metrics. Two metrics are tracked because they sometimes conflict: a robust
+  central metric **and** a breakout rate (% of posts exceeding the 90th percentile of trailing
+  history) — optimizing the median alone systematically suppresses the risk-taking that produces
+  breakouts. Engagement rate is reach-based, not follower-based, wherever the API exposes reach.
+  Benchmarks are tier-relative (nano/micro/mid/macro/mega), and accounts are re-tiered as they grow
+  `[E]`.
+  **Verification:** test asserts `post_scores.percentile_rank` is computed against same-channel,
+  same-format trailing-90d history; asserts breakout rate is tracked separately from the central
+  metric; asserts a channel's tier reclassification changes its benchmark.
+
+- [ ] **REQ-021**: Attributes tagged before publish, calendar deliberately decorrelated. Every post
+  gets a fixed-schema `content_attributes` row (hook type, format, topic cluster, CTA type, length
+  bucket, time block, trend-audio use, template id) **before** publishing, not inferred after. The
+  calendar is partially constructed as a fractional factorial design so attribute combinations are
+  decorrelated — question-hooks must not always land on Tuesdays. This costs creative freedom and is
+  the only way to get valid attribute-level reads; naive regression on organically-produced posts is
+  badly confounded (Brief §A5).
+  **Verification:** test asserts publishing is refused for a content item with no
+  `content_attributes` row; a correlation test over a generated quarter asserts pairwise attribute
+  correlation stays below a defined ceiling.
+
+- [ ] **REQ-022**: Bayesian hierarchical pooling across channels and assets. Each channel's response
+  to an attribute is modelled as drawn from shared platform-level and global distributions, so a
+  channel with 12 posts borrows strength from every other channel's evidence on the same attribute
+  while genuinely channel-specific effects still surface. The key property is shrinkage: thin data
+  is pulled toward the pooled estimate, consistent data is trusted on its own. This is why running
+  multiple assets is a statistical asset and not merely a business one (Brief §A5).
+  **Verification:** test asserts a 12-observation channel's posterior sits between its own raw rate
+  and the pooled rate; asserts a channel with strong consistent contrary evidence is *not* shrunk to
+  the pool.
+
+- [ ] **REQ-023**: Symmetric promotion and demotion, rollback as a data operation. A challenger
+  strategy is demoted on the same evidence threshold that promoted it — asymmetry biases the system
+  toward accumulating bad changes. Proposals are validated on **held-out** data, never on the same
+  posts that motivated them. Multiple candidates stay alive rather than one evolving state (the
+  GEPA Pareto-frontier property that prevents collapse into a single brittle overfit prompt). Every
+  change is reversible: `strategies` is fully versioned with a parent chain and evidence references,
+  so rollback is a data operation, not a re-derivation. Rollback frequency is logged as a health
+  metric of the proposal process — near-zero means the bar is too high to ever learn.
+  **Verification:** test asserts promotion and demotion read the same threshold constant; asserts
+  validation set is disjoint from the motivating set; asserts a rollback restores the prior active
+  strategy version without regenerating it; asserts rollback frequency is recorded.
+
+- [ ] **REQ-024**: Platform step-change detection freezes strategy updates. Each channel's own
+  30-day rolling median is tracked as a time series and step-changes are flagged. On detection,
+  strategy updates for that channel freeze for a cycle rather than attributing a platform shift to a
+  content decision. A simultaneous drop across unrelated assets on the same platform is treated as
+  overwhelmingly platform-side.
+  **Verification:** test injects a synthetic step-change and asserts strategy updates for that
+  channel are blocked for the defined window; asserts a correlated cross-asset drop is classified
+  platform-side rather than content-side.
+
+- [ ] **REQ-027**: Strategies are versioned with a parent chain and evidence references.
+  `strategies` carries `version`, `parent_version_id`, `constraints_json`, `hypotheses_json`,
+  `status` (draft / challenger / active / superseded / rolled_back), `created_by_agent` and
+  `evidence_refs`. The CMO's output is **binding constraints, not narrative** — hierarchical-planning
+  research shows a paragraph specialists "keep in mind" produces drift, while a small set of hard
+  constraints and KPIs does not.
+  **Verification:** schema test asserts the parent chain is walkable to root and that
+  `evidence_refs` is non-empty for any strategy in `active` status.
+
+### Autonomy and Interface
+
+- [ ] **REQ-028**: Autonomy graduation criteria live in code, not prompts. The approval gate is
+  per-asset and graduating: every post is queued at launch; an asset auto-graduates to unattended
+  once its rolling quality-gate pass rate and human-approval rate both hold above threshold for a
+  defined number of cycles; any safety-gate failure or manual rejection demotes it back.
+  **Verification:** test drives an asset through the graduation threshold and asserts autonomy level
+  advances; injects a safety-gate failure and asserts immediate demotion; asserts the criteria are
+  read from code/config and are not reachable by any agent.
+
+---
+
+## v2 Requirements
+
+Acknowledged, deferred, not in the current roadmap.
+
+- **Recraft Brand Style** for hex-exact brand-color enforcement across generations — add only if
+  brand-color drift becomes a problem worth solving (Brief §A4).
+- **sqlite-vec** semantic retrieval — FTS5 plus structured tags covers a corpus of thousands of
+  rows. Add only if semantic retrieval proves necessary.
+- **OpenTelemetry** — at this scale, logging `ResultMessage` fields into `agent_runs` beats standing
+  up an OTEL stack. Wire it later only if debugging gets genuinely hard.
+- **Cloudflare Tunnel** — add later only to show someone the dashboard without installing Tailscale.
+- **Remotion** for animated caption styling — only if the styling justifies the setup over ffmpeg
+  burn-in.
+- **A standing trends agent or a standing SEO agent** — deliberately folded into stages and skills
+  for now. The roster is a Python dict; adding one is a config change, not a rewrite.
+- **A fourth asset** — the cost model fits inside the budget with room for one.
+
+---
+
+## Out of Scope
+
+| Feature | Reason |
+|---------|--------|
+| Automated liking, following, comment-spraying | Explicit, enforced platform violation with a documented ladder on TikTok `[V]`. Permanent exclusion — see REQ-003. |
+| Per-post A/B significance testing | Power-law variance (α ≈ 1.8–2.35) needs ~60–150+ observations per arm; at 3–5 posts/week that is 4–8 months per variant `[E]`. Either never triggers or gets its threshold lowered until it fires on noise. |
+| Per-agent credit assignment as the weekly signal | Attribution is protocol-dependent; introspective removal showed negative R² against ground-truth ablation in hierarchical CMO-led topologies `[E]`. Actively misleading, not merely noisy. Coarse quarterly LOO calibration only. |
+| Bespoke Facebook content calendar / Facebook link posts | Facebook organic engagement 0.15%, links 0.05%, ~17× below TikTok `[E]`. |
+| Banned-hashtag blocklist logic | `[F]` — checked directly. No platform has ever published such a list; claims trace to unverifiable crowdsourced lists. The real documented risk is generic hashtag stuffing correlating with lower Instagram reach. |
+| Account "warming" routines | `[F]` — every source describing it sells warming services. The evidenced-adjacent safe version is only: no bulk uploads, no identical captions across accounts we control, no immediate external links. |
+| Hard-coded hook-timing percentages | `[F]` on the numbers — "70% decide in 3 seconds", "84.3% of viral videos use a hook trigger" trace to a single source with no disclosed methodology. |
+| Hard-coded optimal caption length | No large-sample study found. Genuine evidence gap; say so rather than inventing a target. |
+| An imported time-to-traction benchmark | "0 to 10K in 30 days" case studies are `[F]` — self-reported, unverifiable, survivorship-biased. Measure it from our own account cohort. |
+| Meta App Review | Development Mode with owned accounts as Testers covers everything we need `[V]`. |
+| TikTok Research API | Creators, advertisers and commercial users explicitly not eligible `[V]`. |
+| Reddit as an automated source | Responsible Builder Policy 403s unauthenticated endpoints; commercial pricing ~$12,000/month `[V]`. |
+| Meta Content Library | Academic and nonprofit only, via ICPSR `[V]`. |
+| Midjourney | No official API; ToS prohibits automation `[V]`. |
+| Platform-native music (TikTok CML, Meta Sound Collection) | Clearance is per-platform and this architecture cross-posts one creative to three channels `[V]`. |
+| Celery, Temporal, Prefect, Dagster, Redis, Postgres, any vector DB, React or any frontend framework, Docker, WSL2, LangGraph, message brokers | Each considered and rejected in Brief §B4. Adding one requires an explicit argument first. |
+| Stories as a growth channel | `[M]` and pointing the other way — Stories are relationship- and recency-driven, a retention surface for existing audience, not a discovery surface. |
+
+---
+
+## Traceability
+
+Each requirement maps to a primary phase. Where a requirement is genuinely enforced across a
+boundary, the reinforcing phase is named — the primary phase is where its verification contract
+lands.
+
+| Requirement | Phase | Also enforced in | Status |
+|-------------|-------|------------------|--------|
+| REQ-008 Invariants read-only | Phase 01 | — | Pending |
+| REQ-009 Spend capped in code | Phase 01 | — | Pending |
+| REQ-010 Permission discipline | Phase 01 | — | Pending |
+| REQ-014 Crash-resume state machine | Phase 01 | — | Pending |
+| REQ-027 Versioned strategies | Phase 01 (schema) | Phase 05, Phase 06 | Pending |
+| REQ-030 Structured output everywhere | Phase 01 | all phases | Pending |
+| REQ-031 One session per stage | Phase 01 | — | Pending |
+| REQ-001 Idempotent publishing | Phase 02 | — | Pending |
+| REQ-002 AI disclosure always set | Phase 02 (flag) | Phase 03 (C2PA embed) | Pending |
+| REQ-003 No automated outbound engagement | Phase 02 | Phase 05 (Community Manager) | Pending |
+| REQ-015 Token lifecycle rotation | Phase 02 | — | Pending |
+| REQ-016 Metrics persisted continuously | Phase 02 | — | Pending |
+| REQ-029 Facebook redistribution only | Phase 02 | Phase 05 (calendar) | Pending |
+| REQ-032 TikTok audit readiness | Phase 02 | starts in parallel at Phase 01 | Pending |
+| REQ-018 Five pre-publish QA gates | Phase 03 | — | Pending |
+| REQ-025 Programmatic text compositing | Phase 03 | — | Pending |
+| REQ-026 Controlled audio rights | Phase 03 | — | Pending |
+| REQ-013 Identity isolation | Phase 04 | — | Pending |
+| REQ-017 Selector-first + LLM self-heal | Phase 04 | — | Pending |
+| REQ-007 Agents never grade themselves | Phase 05 | Phase 06 (scorecards) | Pending |
+| REQ-011 Falsifiable strategy | Phase 05 | — | Pending |
+| REQ-012 Exploration floor as calendar quota | Phase 05 | Phase 06 (entropy floor) | Pending |
+| REQ-021 Pre-publish attribute tagging + decorrelation | Phase 05 | Phase 06 | Pending |
+| REQ-004 Maturation window enforced | Phase 06 | — | Pending |
+| REQ-005 Evidence threshold before change | Phase 06 | — | Pending |
+| REQ-006 Learnings are posteriors | Phase 06 | — | Pending |
+| REQ-019 Composite objective guardrails | Phase 06 | — | Pending |
+| REQ-020 Percentile scoring + breakout rate | Phase 06 | — | Pending |
+| REQ-022 Hierarchical pooling | Phase 06 | — | Pending |
+| REQ-023 Symmetric promotion/demotion + rollback | Phase 06 | — | Pending |
+| REQ-024 Platform step-change freeze | Phase 06 | — | Pending |
+| REQ-028 Autonomy graduation in code | Phase 07 | — | Pending |
+
+**Coverage:**
+- v1 requirements: 32 total
+- Mapped to phases: 32
+- Unmapped: 0 ✓
+- Seed requirements REQ-001 … REQ-012 present with exact IDs: ✓
+
+---
+*Requirements defined: 2026-08-24*
+*Last updated: 2026-08-24 after initialization*

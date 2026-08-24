@@ -1,0 +1,112 @@
+---
+gsd_state_version: '1.0'
+status: planning
+progress:
+  total_phases: 7
+  completed_phases: 0
+  total_plans: 0
+  completed_plans: 0
+  percent: 0
+---
+
+# Project State
+
+## Project Reference
+
+See: .planning/PROJECT.md (updated 2026-08-24)
+
+**Core value:** The system produces honest, evidence-gated learning about what actually works for
+each brand, and acts on it.
+**Current focus:** Phase 1 — Foundations and ops skeleton (not yet started)
+
+## Current Position
+
+Phase: 0 of 7 (initialization complete, no phase started)
+Plan: 0 of 0
+Status: Ready to plan
+Last activity: 2026-08-24 — Project initialized from `MEDIA_SYSTEM_BRIEF.md` and `GSD_KICKOFF.md`.
+PROJECT.md, REQUIREMENTS.md (REQ-001…REQ-032) and ROADMAP.md (7 phases, verbatim from kickoff §4)
+written. Awaiting operator confirmation before spikes or phase work.
+
+Progress: [░░░░░░░░░░] 0%
+
+## Performance Metrics
+
+**Velocity:**
+- Total plans completed: 0
+- Average duration: —
+- Total execution time: —
+
+**By Phase:**
+
+| Phase | Plans | Total | Avg/Plan |
+|-------|-------|-------|----------|
+| - | - | - | - |
+
+**Recent Trend:**
+- Last 5 plans: —
+- Trend: —
+
+## Accumulated Context
+
+### Decisions
+
+Decisions are logged in PROJECT.md Key Decisions table. Locked at initialization, carried from
+`GSD_KICKOFF.md` §7 — **do not re-open these in `/gsd:discuss-phase`:**
+
+- Official platform APIs for publishing; self-hosted scraping for research. Two separate identities
+  that must never share a session or an egress IP.
+- Meta via Development Mode with owned accounts as Testers. No App Review.
+- Higgsfield for video. Seedream 4.5 for bulk images, Nano Banana Pro for heroes and anything with
+  text.
+- Text composited programmatically, never baked in by the image model.
+- Platform-native music is unusable because we cross-post one creative to three channels; use
+  generated or licensed audio we control.
+- Facebook is a redistribution channel. Cross-post Reels natively. No bespoke Facebook calendar, no
+  link posts.
+- Seven standing agents plus ephemeral research scouts. SEO, trends and stories/reels are skills and
+  stages, not standing agents. Community Manager is in.
+- Sonnet 5 for CMO, SMM, Copywriter, Growth. Haiku 4.5 for Art Director, Video Producer, and all
+  classification. Opus 5 only for quarterly strategy resets.
+- Stages 3–5 are deterministic workflows calling specialists as bounded functions, not open-ended
+  agent deliberation per post.
+- Approval gate is per-asset and graduating. Criteria live in code, not prompts.
+- One SDK session per pipeline stage. Application state lives in the database.
+
+### Pending Todos
+
+None yet.
+
+### Blockers/Concerns
+
+**Open decisions the operator has not made** (genuinely open per kickoff §7 — worth interviewing on
+in the relevant `/gsd:discuss-phase`):
+
+1. **Desktop-only vs hybrid VPS control plane.** Brief §B4 argues for a $6–12/month split. Affects
+   Phase 1 architecture directly. If desktop-only, the state-machine resume design becomes mandatory
+   rather than nice-to-have.
+2. **Third-party TikTok publishing bridge during audit.** Zernio (~$6/account) vs Ayrshare
+   ($149/mo). Affects Phase 2 scope.
+3. **Per-asset budget allocation.** Blocked on the asset roster existing.
+
+**Blocking the first real cycle, not the build:** the asset roster — how many brands, verticals,
+audiences, goals, existing followings, and per-asset competitor lists (Brief §B8 schema). The
+architecture is asset-agnostic. The competitor list is the highest-leverage input in the system.
+
+**Critical-path item running in parallel from day 1:** the TikTok audit (REQ-032). 3–6 weeks for a
+first-time applicant, needs a public website with linked Privacy Policy and ToS before submission,
+and carries real rejection risk on the "not for private or personal use" criterion. It gates all
+public TikTok posting. Nothing else in this project has a multi-week external dependency.
+
+**Flagged at initialization, awaiting operator decision:**
+- SPIKE-002 overlaps roughly the front half of Phase 2's TikTok scope. Phase 2 planning should treat
+  that ground as already broken rather than re-scoping it.
+- Identity isolation (Brief §A2, "the load-bearing safety control") had no REQ ID in kickoff §5. It
+  was added as REQ-013 so it gets a nyquist verification contract rather than living only as a
+  locked decision.
+- The TikTok audit track had no home in the seven-phase roadmap. It was added as REQ-032 and as a
+  parallel non-code track starting at Phase 1.
+
+## Deferred Items
+
+None yet.

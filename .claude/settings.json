@@ -1,0 +1,7 @@
+{
+  "enabledPlugins": {
+    "superpowers@superpowers-dev": true,
+    "gsd-core@gsd-core": true,
+    "caveman@caveman": true
+  }
+}

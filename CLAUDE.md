@@ -1,0 +1,170 @@
+# Autonomous Multi-Brand Media System
+
+A CMO-led team of AI agents that researches, plans, creates, publishes and optimizes social content
+for multiple independent brand "assets" across Facebook, Instagram and TikTok, running unattended on
+a schedule. Seven pipeline stages: research → strategy → tactics → generation → publish → measure →
+optimize.
+
+## Read this first
+
+**`MEDIA_SYSTEM_BRIEF.md`** (repo root, ~92KB) is the source of truth: the research behind every
+decision, the design, the data model, the risks. This file exists so a session inherits the
+invariants **without** re-reading 92KB. Read the brief when you need the *why* behind a constraint
+that looks arbitrary — it almost always has one. Part A is decisions and research, Part B is the
+design, Part C is critical path / risks / cost. **Part D is superseded** by `GSD_KICKOFF.md`.
+
+**`GSD_KICKOFF.md`** holds the workflow order, the seven-phase roadmap, seed requirements, the three
+spikes, and the decisions already locked.
+
+**GSD is the methodology for this project.** Per-phase sequence:
+`/gsd:discuss-phase N` → `/gsd:plan-phase N` → `/gsd:execute-phase N` → `/gsd:verify-work N` →
+`/gsd:code-review N` → `/gsd:ship N`. Code review runs on every phase — unattended systems fail in
+ways that do not surface until 3am. `/gsd:ui-phase` and `/gsd:ui-review` apply only to Phase 7.
+
+If Superpowers or another workflow framework contradicts GSD mid-task, GSD wins here.
+
+## Evidence discipline — the thing most likely to go wrong
+
+Every research claim in the brief carries a tag, and the tagging is load-bearing. It must survive
+every hop from brief → requirements → plan → agent prompt → code comment.
+
+- **`[V]` verified** against a primary source → hard-coded rule
+- **`[E]` evidenced** by a disclosed-methodology study → hard-coded rule
+- **`[M]` mixed** — secondary consensus, no primary confirmation → a **prior the system tests**,
+  stored as a posterior with a credible interval and n. Never a fact.
+- **`[F]` folklore** — no evidence, or contradicted → **excluded entirely.** Not a weak rule, not a
+  low-weight prior, not a comment that hedges. Gone.
+
+**Never launder an `[M]` into a fact.** The most likely way this project fails is a folklore or
+unconfirmed claim getting promoted to certainty somewhere in that chain, after which the system
+optimizes confidently toward something that was never true.
+
+Specific traps, all checked directly in the brief:
+- Banned-hashtag lists are `[F]`. No platform has ever published one. Build no blocklist from them.
+- Hook percentages ("70% decide in 3 seconds") are `[F]`. Do not encode the numbers.
+- "Account warming" is `[F]`. Every source describing it sells warming services.
+- "0 to 10K in 30 days" case studies are `[F]`. Measure time-to-traction from our own cohort.
+- "Sends is the #1 IG signal" is `[M]`. Encode as "top-tier signal to track", never the rank.
+- Higgsfield tier pricing is `[M]` and needs live verification (SPIKE-001).
+
+## The twelve invariants
+
+These are not preferences. They are what keeps this system from being dangerous or self-deluding.
+Full text with verification contracts: `.planning/REQUIREMENTS.md`.
+
+1. **REQ-001 — Idempotent publishing.** Content gets a UUID at creation. The publish tool checks
+   `publications` for `(content_id, channel)` before any platform API call, and that check lives in
+   a `PreToolUse` hook, not a prompt. Outbox pattern: intent-to-publish is written in the same
+   transaction as approval. Double-posting must be structurally impossible, proven by a test that
+   simulates a crash between the platform call and the local record.
+
+2. **REQ-002 — AI disclosure is always set.** Every published item sets the platform's AI-disclosure
+   flag and carries C2PA metadata embedded at generation. Never build logic that hides or minimizes
+   AI use. Non-disclosure is the only documented distribution penalty in this space — no platform
+   penalizes content for *being* AI-generated, but TikTok penalizes hiding it.
+
+3. **REQ-003 — No automated outbound engagement.** Replies to comments on our own posts are fine.
+   Automated liking, following, or comment-spraying is an explicit, enforced platform violation.
+   Do not build it, ever, even if asked in a later session.
+
+4. **REQ-004 — Nothing is scored before its maturation window closes.** 10 days TikTok, 3 days
+   Instagram. An earlier reading may trigger a safety pull, never a strategy change.
+
+5. **REQ-005 — No strategy change below the evidence threshold.** ~20–30 observations of the
+   relevant attribute, computed from that attribute's own observed variance, not a hardcoded
+   constant. A single bad post never triggers a rewrite.
+
+6. **REQ-006 — Learnings are posteriors, not claims.** Every playbook entry stores a posterior
+   probability, credible interval and n. Below ~80% posterior it is a hypothesis under test, not a
+   rule in force. No code path may read a playbook entry as a boolean.
+
+7. **REQ-007 — Agents never grade themselves.** Growth & Analytics scores every post and every
+   agent. Self-assessment never triggers a change; measured external KPIs do. Reflection explains
+   *why*, after the data already said *what*.
+
+8. **REQ-008 — `config/invariants.yaml` is read-only to agents.** It holds brand voice, legal
+   constraints, KPI formula structure, evidence thresholds, the exploration floor and the spend cap.
+   Enforced in tool permissions. If an agent can write to it, the governance model is decorative.
+
+9. **REQ-009 — Spend is capped in code.** Every LLM and generation call writes to `cost_ledger`
+   tagged by asset and agent role. A guard function checks the rolling sum before launching any
+   stage and refuses past the cap. Plus `max_budget_usd` per query and caps on
+   `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` and `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS`.
+
+10. **REQ-010 — Unattended means `dontAsk`.** Explicit allowlists. Never `default` — a headless
+    agent stalls forever waiting for a callback nobody answers. Never `bypassPermissions` for
+    anything with external side effects. Publish, spend and delete are hook-gated, **not**
+    allowlisted (allowlisted tools skip the permission callback entirely, which would bypass the
+    gate).
+
+11. **REQ-011 — Every strategy contains falsifiable hypotheses.** A strategy object with no
+    disconfirmable, KPI-tied, time-bounded claim fails schema validation — rejected by the schema,
+    not by review. This is the structural defense against generating plausible strategy prose
+    forever.
+
+12. **REQ-012 — The exploration floor is a calendar quota.** 15–25% of weekly posts use attribute
+    combinations the model is not confident about, allocated as explicit slots — not left to
+    sampling-algorithm discretion that can be quietly starved as confidence grows. Diversity entropy
+    tracked with a floor that triggers novelty injection. Also a **compliance** control: template
+    convergence is what Instagram's originality push actually targets.
+
+REQ-013 … REQ-032 in `.planning/REQUIREMENTS.md` extend these — identity isolation, crash resume,
+token rotation, selector self-heal, the five QA gates, the learning-loop guardrails, the TikTok
+audit track.
+
+## Stack — decided, do not revisit
+
+Python. Claude Agent SDK. SQLite WAL, single writer. APScheduler plus an explicit state machine in
+`pipeline_runs`/`pipeline_stages` — durability lives in the database, not the scheduler. FastAPI +
+HTMX + Jinja2. Telegram bot for approvals. Tailscale. NSSM for the Windows service. `keyring` for
+secrets. Higgsfield official Python SDK (`higgsfield-client`) for video. Seedream 4.5 and Nano
+Banana Pro for images. nodriver for scraping, in a separate worker process. Pillow or Satori for
+compositing, ffmpeg for video, Whisper locally for transcription. Pydantic for all structured output.
+
+**Rejected deliberately in Brief §B4** — do not add without arguing it explicitly first: Celery,
+Temporal, Prefect, Dagster, Redis, Postgres, any vector database, React or any frontend framework,
+Docker, WSL2, LangGraph, Midjourney, message brokers.
+
+Model assignment: Sonnet 5 for CMO, SMM, Copywriter, Growth. Haiku 4.5 for Art Director, Video
+Producer, and all classification/tagging/moderation. Opus 5 only for quarterly strategy resets.
+Structure every prompt static-content-first, variable-content-last so caching actually helps.
+
+## Build order is not negotiable
+
+Phases 1–7 in `.planning/ROADMAP.md`, verbatim from `GSD_KICKOFF.md` §4.
+
+**The publish path (Phase 2) is proven end to end before anything upstream of it is built.** A
+system that generates beautiful content it cannot publish is worth nothing, and every phase after
+it is easier to debug once posting is proven. **The learning loop (Phase 6) is last** because it
+needs accumulated real data to be anything other than untested code.
+
+Cost discipline while building: stages 3–5 run several times a week per channel and must be
+deterministic workflows calling specialists as bounded functions — **not** open-ended agent
+deliberation per post. Multi-agent deliberation is for stages 1–2, which run weekly and monthly.
+Getting this wrong makes cost scale with post volume × 15.
+
+## Ask first / just do it
+
+**Ask before:** adding a paid service not in the brief; changing phase order; anything the brief
+flagged as needing live verification (Higgsfield per-model credit costs, exact platform metric
+names); or if a platform API behaves differently from Brief §A1 — that section is verified, but it
+describes APIs that change.
+
+**Just do it:** tests, refactors, logging, error handling, library-level choices inside the decided
+stack, and anything `/gsd:plan-phase` surfaces as necessary that does not contradict the stack, the
+invariants, or the locked decisions.
+
+**If something in the brief looks wrong, say so and cite what changed your mind. Do not silently
+deviate.**
+
+## Open items
+
+- **Desktop-only vs a $6–12/month VPS control plane** — operator's call, not yet made. Affects
+  Phase 1 directly. If desktop-only, state-machine resume is mandatory rather than nice-to-have,
+  because Windows Update will reboot the machine without asking.
+- **Third-party TikTok publishing bridge while our own app is in audit** — operator's call.
+- **Per-asset budget allocation** — blocked on the asset roster existing.
+- **The asset roster itself** (Brief §B8 schema) — blocks the first real cycle, not the build. The
+  competitor list per asset is the highest-leverage input in the whole system.
+- **The TikTok audit** — 3–6 weeks, needs a public site with linked Privacy Policy and ToS first,
+  gates all public TikTok posting. Runs in parallel from day 1. Tracked as REQ-032.
