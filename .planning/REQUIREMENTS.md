@@ -413,13 +413,13 @@ lands.
 
 | Requirement | Phase | Also enforced in | Status |
 |-------------|-------|------------------|--------|
-| REQ-008 Invariants read-only | Phase 01 | — | Pending |
+| REQ-008 Invariants read-only | Phase 01 | — | Complete (01-05) |
 | REQ-009 Spend capped in code | Phase 01 | — | Pending |
-| REQ-010 Permission discipline | Phase 01 | — | Pending |
+| REQ-010 Permission discipline | Phase 01 | — | Complete (01-05) |
 | REQ-014 Crash-resume state machine | Phase 01 | — | Complete (01-01) |
 | REQ-027 Versioned strategies | Phase 01 (schema) | Phase 05, Phase 06 | Complete (01-03) |
-| REQ-030 Structured output everywhere | Phase 01 | all phases | Pending |
-| REQ-031 One session per stage | Phase 01 | — | Pending |
+| REQ-030 Structured output everywhere | Phase 01 | all phases | Complete (01-05) |
+| REQ-031 One session per stage | Phase 01 | — | Complete (01-05) |
 | REQ-001 Idempotent publishing | Phase 02 | — | Pending |
 | REQ-002 AI disclosure always set | Phase 02 (flag) | Phase 03 (C2PA embed) | Pending |
 | REQ-003 No automated outbound engagement | Phase 02 | Phase 05 (Community Manager) | Pending |
