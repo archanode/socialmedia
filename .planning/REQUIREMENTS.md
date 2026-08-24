@@ -80,7 +80,7 @@ into a plan's `must_haves`.
   to `agent_scorecards` or `post_scores`, and that Growth cannot write its own scorecard row through
   the same path it writes others'.
 
-- [ ] **REQ-008**: Invariants file is read-only to agents. `config/invariants.yaml` holds brand
+- [x] **REQ-008**: Invariants file is read-only to agents. `config/invariants.yaml` holds brand
   voice, legal constraints, KPI formula structure, evidence thresholds, exploration floor and spend
   cap. Enforced in tool permissions. If an agent can write to it, the governance model is decorative.
   **Verification:** a test drives an agent-context write attempt against the path and asserts denial
@@ -96,7 +96,7 @@ into a plan's `must_haves`.
   process start. Anthropic's own production system saw agents spawn 50+ subagents for simple
   queries, so these caps are required config, not hardening.
 
-- [ ] **REQ-010**: Unattended permission discipline. `dontAsk` mode with explicit allowlists. Never
+- [x] **REQ-010**: Unattended permission discipline. `dontAsk` mode with explicit allowlists. Never
   `default` — a headless agent stalls forever waiting for a callback nobody answers. Never
   `bypassPermissions` for anything with external side effects. Publish, spend and delete are
   hook-gated, not allowlisted.
@@ -211,14 +211,14 @@ into a plan's `must_haves`.
   **Verification:** test asserts the Facebook publisher rejects a link-post payload and that no
   calendar generator emits Facebook-exclusive content items.
 
-- [ ] **REQ-030**: Structured output everywhere. Agents return schema-validated Pydantic objects,
+- [x] **REQ-030**: Structured output everywhere. Agents return schema-validated Pydantic objects,
   never prose the orchestrator has to parse. JSON Schema draft-07. `error_max_structured_output_retries`
   is handled as a stage failure routed to the dead-letter path, not as a crash.
   **Verification:** test asserts every agent invocation site passes a schema; asserts a forced
   structured-output failure lands in `dead_letter` with the stage marked failed and the pipeline
   still resumable.
 
-- [ ] **REQ-031**: One SDK session per pipeline stage. Application state lives in the database,
+- [x] **REQ-031**: One SDK session per pipeline stage. Application state lives in the database,
   never in an ever-growing conversation. `resume` is used only for genuine within-stage follow-ups;
   a week-old session is never resumed.
   **Verification:** test asserts each stage entry creates a fresh session and that no session id is
@@ -335,7 +335,7 @@ into a plan's `must_haves`.
   channel are blocked for the defined window; asserts a correlated cross-asset drop is classified
   platform-side rather than content-side.
 
-- [ ] **REQ-027**: Strategies are versioned with a parent chain and evidence references.
+- [x] **REQ-027**: Strategies are versioned with a parent chain and evidence references.
   `strategies` carries `version`, `parent_version_id`, `constraints_json`, `hypotheses_json`,
   `status` (draft / challenger / active / superseded / rolled_back), `created_by_agent` and
   `evidence_refs`. The CMO's output is **binding constraints, not narrative** — hierarchical-planning
@@ -417,7 +417,7 @@ lands.
 | REQ-009 Spend capped in code | Phase 01 | — | Pending |
 | REQ-010 Permission discipline | Phase 01 | — | Pending |
 | REQ-014 Crash-resume state machine | Phase 01 | — | Complete (01-01) |
-| REQ-027 Versioned strategies | Phase 01 (schema) | Phase 05, Phase 06 | Pending |
+| REQ-027 Versioned strategies | Phase 01 (schema) | Phase 05, Phase 06 | Complete (01-03) |
 | REQ-030 Structured output everywhere | Phase 01 | all phases | Pending |
 | REQ-031 One session per stage | Phase 01 | — | Pending |
 | REQ-001 Idempotent publishing | Phase 02 | — | Pending |

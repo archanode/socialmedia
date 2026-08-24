@@ -3,16 +3,16 @@ gsd_state_version: 1.0
 current_phase: 0
 current_phase_name: initialization complete, no phase started
 status: planning
-stopped_at: Completed 01-01-PLAN.md
-last_updated: "2026-08-24T17:03:03.044Z"
+stopped_at: Completed 01-05-PLAN.md
+last_updated: "2026-08-24T17:58:53.529Z"
 last_activity: 2026-08-24
 last_activity_desc: SPIKE-002 run. Half A (transactional refresh-token persistence)
-state_head: dd9d5d1a4cfd35058cfdbd147d63b77a244a36d4
+state_head: 79e7423b6c222b8c8d70407ad24fb72025b27993
 progress:
   total_phases: 7
   completed_phases: 0
   total_plans: 6
-  completed_plans: 2
+  completed_plans: 4
   percent: 0
 ---
 
@@ -72,6 +72,8 @@ Progress: [░░░░░░░░░░] 0%
 |------|----------|-------|-------|
 | Phase 01 P02 | 35m | 2 tasks | 8 files |
 | Phase 01 P01 | 47min | 3 tasks | 23 files |
+| Phase 01 P03 | 19min | 3 tasks | 7 files |
+| Phase 01 P05 | 52m | 3 tasks | 14 files |
 
 ## Accumulated Context
 
@@ -110,6 +112,14 @@ Decisions are logged in PROJECT.md Key Decisions table. Locked at initialization
 - [Phase 0]: Spend cap ships as 300 USD / 7-day window per D-24, not the plan's null placeholder; fail-closed accessors retained
 - [Phase 0]: pipeline_runs.status is derived from pipeline_stages, never tracked independently
 - [Phase 0]: claude-agent-sdk pinned 0.2.143 (0.2.144 does not exist on PyPI)
+- [Phase 0]: Session ids are fingerprinted (sha256[:16]) and never persisted -- correlation without a resumable handle (REQ-031)
+- [Phase 0]: agents/options.py is the single ClaudeAgentOptions construction point; built with explicit keywords so dontAsk is statically provable
+- [Phase 0]: The publish/spend/delete gate registers with matcher=None; filtering lives in is_gated so future mcp__* tool names are covered
+- [Phase 0]: run_agent_stage owns the stage's terminal transition -- it is a stage driver, not a STAGE_REGISTRY body
+- [Phase 0]: Pydantic v2 emits JSON Schema draft 2020-12, not draft-07 as 01-RESEARCH.md section 6 claims; json_schema() bridges the gap
+- [Phase 0]: REQ-027's active-needs-evidence rule is a Postgres CHECK constraint, not application validation -- no write path can route around it
+- [Phase 0]: Spend guard fails closed by inheritance: SpendCapNotConfigured subclasses SpendCapExceeded, so 'except SpendCapExceeded' refuses an unset cap too
+- [Phase 0]: CHECK vocabularies added only where Brief B5 writes them; follower_tier and autonomy_level stay plain TEXT until REQ-028 defines the ladder in Phase 7
 
 ### Pending Todos
 
@@ -170,12 +180,14 @@ URI. Checklist at `.planning/spikes/002-tiktok-round-trip/CHECKLIST-human-steps.
 - The TikTok audit track had no home in the seven-phase roadmap. It was added as REQ-032 and as a
   parallel non-code track starting at Phase 1.
 
+- REQ-009 is only half met: 01-03 shipped the cost_ledger guard; the max_budget_usd and subagent env caps belong to 01-05, so REQ-009 stays Pending until both land
+
 ## Deferred Items
 
 None yet.
 
 ## Session
 
-**Last session:** 2026-08-24T17:03:03.028Z
-**Stopped at:** Completed 01-01-PLAN.md
+**Last session:** 2026-08-24T17:58:16.618Z
+**Stopped at:** Completed 01-05-PLAN.md
 **Resume file:** None
