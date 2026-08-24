@@ -186,15 +186,30 @@ def build_agent_options(
             f"unusable value that would fail at the CLI boundary instead of here."
         )
 
-    options_kwargs: dict[str, Any] = {
-        "allowed_tools": allowed_tools,
-        "permission_mode": PERMISSION_MODE,
-        "max_budget_usd": budget,
-        "hooks": {
+    output_format = (
+        None
+        if output_schema is None
+        else {"type": "json_schema", "schema": output_schema}
+    )
+
+    # Every argument below is passed as an explicit keyword, never as a
+    # `**kwargs` splat. That is not style: a dict-splat construction hides
+    # `permission_mode` from static analysis, so the tripwire in
+    # tests/test_permission_discipline.py could no longer prove that dontAsk is
+    # the only mode this codebase ever sets. A guarantee that cannot be checked
+    # statically is a guarantee that decays without anyone noticing.
+    #
+    # The optional arguments are passed unconditionally rather than being added
+    # to a dict when present -- each one's SDK default is None, so passing None
+    # is exactly equivalent, and it keeps the call site a complete, readable
+    # statement of what an agent in this system is configured with.
+    return ClaudeAgentOptions(
+        allowed_tools=allowed_tools,
+        permission_mode=PERMISSION_MODE,
+        max_budget_usd=budget,
+        hooks={
             "PreToolUse": [
-                HookMatcher(
-                    matcher=INVARIANTS_MATCHER, hooks=[protect_invariants]
-                ),
+                HookMatcher(matcher=INVARIANTS_MATCHER, hooks=[protect_invariants]),
                 # matcher=None -> every tool. The gate cannot enumerate names
                 # that do not exist yet; filtering lives in `is_gated`.
                 HookMatcher(matcher=None, hooks=[gate_privileged_tools]),
@@ -203,22 +218,12 @@ def build_agent_options(
         # REQ-031, pinned rather than merely omitted. Explicit falsey values
         # document the intent and make the static test's assertion meaningful:
         # "these are off" reads differently from "nobody set these".
-        "continue_conversation": False,
-        "resume": None,
-        "fork_session": False,
-        "session_id": None,
-    }
-
-    if output_schema is not None:
-        options_kwargs["output_format"] = {
-            "type": "json_schema",
-            "schema": output_schema,
-        }
-    if cwd is not None:
-        options_kwargs["cwd"] = cwd
-    if system_prompt is not None:
-        options_kwargs["system_prompt"] = system_prompt
-    if model is not None:
-        options_kwargs["model"] = model
-
-    return ClaudeAgentOptions(**options_kwargs)
+        continue_conversation=False,
+        resume=None,
+        fork_session=False,
+        session_id=None,
+        output_format=output_format,
+        cwd=cwd,
+        system_prompt=system_prompt,
+        model=model,
+    )
