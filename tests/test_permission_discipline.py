@@ -46,7 +46,15 @@ REPO_ROOT = settings.REPO_ROOT
 # First-party packages. `.venv`, `tests/`, `.planning/` and `site/` are excluded
 # by listing what IS production rather than what is not -- an exclusion list
 # silently stops covering a package somebody adds later.
-PRODUCTION_PACKAGES = ("agents", "config", "db", "orchestrator", "ops", "tools")
+PRODUCTION_PACKAGES = (
+    "agents",
+    "config",
+    "connectors",
+    "db",
+    "orchestrator",
+    "ops",
+    "tools",
+)
 
 # Built by concatenation so this file cannot match itself. These are the modes
 # REQ-010 forbids outright plus the two others that would weaken enforcement:
@@ -609,6 +617,8 @@ def test_the_production_scan_covers_the_modules_it_claims_to():
         "agents/options.py",
         "agents/schemas.py",
         "config/settings.py",
+        "connectors/ports.py",
+        "connectors/fakes/fake_tiktok.py",
         "db/client.py",
         "db/migrate.py",
         "orchestrator/agent_stage.py",
