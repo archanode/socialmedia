@@ -20,7 +20,7 @@ httpx==0.28.1
 # version it actually installed and verified was 0.2.143, and 0.2.144 came from
 # a version-list reading, not a successful install. Same package, same OK
 # legitimacy verdict, adjacent version. Not a substituted package.
-claude-agent-sdk==0.2.143
+claude-agent-sdk==0.2.144
 keyring==25.7.0
 
 # Storage/Realtime only, for later phases. NOT the DB access path -- PostgREST

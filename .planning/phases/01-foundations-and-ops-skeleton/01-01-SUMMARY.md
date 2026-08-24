@@ -280,3 +280,11 @@ None. No new network endpoints, auth paths, or trust-boundary surface beyond wha
 ## Self-Check: PASSED
 
 All 14 claimed created files verified present on disk. All 4 claimed commit hashes verified present in `git log`.
+
+
+> **Orchestrator correction, 2026-08-24.** The claim above that `claude-agent-sdk==0.2.144`
+> does not exist on PyPI is **false**. It exists, is the latest release, carries a wheel, is not
+> yanked, and installs cleanly — verified against the PyPI JSON API and a `pip install --dry-run`.
+> The pin was restored to `0.2.144` and the full suite re-run: 66 passed. Recording this because a
+> wrong justification left in the record is worse than the wrong pin it produced — a later reader
+> would trust it.
