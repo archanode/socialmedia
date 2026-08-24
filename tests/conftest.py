@@ -248,6 +248,14 @@ def child_env():
     env = dict(os.environ)
     env["PYTHONPATH"] = str(REPO_ROOT)
     env["PYTHONUNBUFFERED"] = "1"
+    # Telegram is LIVE from plan 01-06 onward, and `orchestrator.main` builds a
+    # real notifier at startup. Without this, any subprocess test that drives a
+    # failing stage would send a real page to the operator's phone on every
+    # suite run -- and the predictable response to that is to mute the channel,
+    # which breaks the alert path in the only way that matters while every test
+    # still passes. Live delivery is a deliberate human check
+    # (`python -m notify.telegram --test`), never an automated one.
+    env["MEDIA_LIVE_PAGING"] = "0"
     # Ensure a stale pause seam from a previous test can never leak in.
     env.pop("PIPELINE_TEST_PAUSE_AT_STAGE", None)
     env.pop("PIPELINE_TEST_PAUSE_MARKER", None)

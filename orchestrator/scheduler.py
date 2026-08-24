@@ -48,7 +48,10 @@ JOB_DEFAULTS = {
 
 
 def build_scheduler(
-    *, register_tracer: bool = True, register_reaper: bool = True
+    *,
+    register_tracer: bool = True,
+    register_reaper: bool = True,
+    notifier=None,
 ) -> BlockingScheduler:
     """
     Construct the scheduler with this process's jobs registered.
@@ -67,6 +70,7 @@ def build_scheduler(
             minutes=15,
             id="trigger:tracer",
             replace_existing=True,
+            kwargs={"notifier": notifier},
         )
 
     if register_reaper:

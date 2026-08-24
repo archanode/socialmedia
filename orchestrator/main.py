@@ -43,6 +43,7 @@ import logging  # noqa: E402
 import sys  # noqa: E402
 
 from db.client import close_pool, get_conn  # noqa: E402
+from notify import build_notifier  # noqa: E402
 from orchestrator import stages  # noqa: E402,F401  (registers STAGE_REGISTRY)
 from orchestrator.state_machine import (  # noqa: E402
     PIPELINES,
@@ -62,9 +63,15 @@ TRACER_PIPELINE_TYPE = "tracer"
 TRACER_ASSET_ID = None
 
 
-def trigger_tracer_pipeline() -> str:
+def trigger_tracer_pipeline(notifier=None) -> str:
     """
     Create-or-resume the tracer run and drive it. Returns the final run status.
+
+    THE COMPOSITION ROOT. This is where the live NotificationPort is chosen and
+    injected; the state machine below it only ever sees the port (D-10). Built
+    here rather than imported as a module-level singleton so that an operator
+    rotating the Telegram token gets picked up on the next trigger without a
+    service restart -- `TelegramNotifier` reads its secrets per call.
 
     Create-OR-resume, never create-only: a run left `interrupted` by the reaper
     is active and still owed work. Creating a fresh run instead would abandon it
@@ -72,28 +79,29 @@ def trigger_tracer_pipeline() -> str:
     too. Both failure modes are silent, which is why this path is a single
     function every launch goes through rather than a check each caller does.
     """
+    notifier = notifier if notifier is not None else build_notifier()
     with get_conn() as conn:
         run_id = create_or_resume_run(
             conn, TRACER_ASSET_ID, TRACER_PIPELINE_TYPE, PIPELINES[TRACER_PIPELINE_TYPE]
         )
-        status = resume_run(conn, run_id)
+        status = resume_run(conn, run_id, notifier=notifier)
     logger.info("tracer run %s finished with status %s", run_id, status)
     print(f"run {run_id}: {status}")
     return status
 
 
-def _run_once() -> int:
-    status = trigger_tracer_pipeline()
+def _run_once(notifier=None) -> int:
+    status = trigger_tracer_pipeline(notifier)
     # Only a completed run is a success. A run that ended 'failed' has a
     # dead_letter row waiting for a human and must not exit 0 -- an exit code
     # that lies is how a broken scheduled job goes unnoticed for a week.
     return 0 if status == "completed" else 1
 
 
-def _serve() -> int:
+def _serve(notifier=None) -> int:
     from orchestrator.scheduler import build_scheduler
 
-    scheduler = build_scheduler()
+    scheduler = build_scheduler(notifier=notifier)
     logger.info(
         "starting scheduler with jobs: %s", [j.id for j in scheduler.get_jobs()]
     )
@@ -119,8 +127,14 @@ def main(argv: list[str] | None = None) -> int:
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
 
+    # Built HERE, before any work, so a missing Telegram secret stops startup
+    # instead of surfacing as the page that never arrived on the one night it
+    # was needed. `build_notifier` fails closed; see notify/__init__.py.
+    notifier = build_notifier()
+    logger.info("notifier: %s", type(notifier).__name__)
+
     try:
-        return _run_once() if args.run_once else _serve()
+        return _run_once(notifier) if args.run_once else _serve(notifier)
     finally:
         close_pool()
 

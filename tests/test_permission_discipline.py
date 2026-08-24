@@ -51,6 +51,7 @@ PRODUCTION_PACKAGES = (
     "config",
     "connectors",
     "db",
+    "notify",
     "orchestrator",
     "ops",
     "tools",

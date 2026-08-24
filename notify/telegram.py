@@ -1,0 +1,437 @@
+"""
+The live NotificationPort: raw httpx against the Telegram Bot API (RESEARCH §7).
+
+    python -m notify.telegram --test        # sends ONE real page, for the human check
+    python -m notify.telegram --check       # confirms both secrets are readable, sends nothing
+
+Why raw httpx and not python-telegram-bot
+------------------------------------------
+RESEARCH §7 checked the dependency-weight objection and found it did not hold --
+`python-telegram-bot`'s only mandatory dependency is `httpx`, which is already
+pinned here. It is still the wrong tool: its value is the
+`Application`/handler/webhook/job-queue framework, and the job queue is itself a
+second APScheduler instance next to the one this process already runs. What D-21
+actually needs is "send a message, and later receive a button press" -- two HTTP
+calls. Raw httpx adds zero dependencies and zero unused surface.
+
+The token is a URL path segment, and that is a security problem
+----------------------------------------------------------------
+Telegram puts the bot token in the URL: `api.telegram.org/bot<TOKEN>/sendMessage`.
+So `httpx`'s own `raise_for_status()` produces
+`Client error '401 Unauthorized' for url 'https://api.telegram.org/bot<TOKEN>/...'`
+-- the token, verbatim, in an exception message that would land in the NSSM log
+file, in any dead_letter row that records the error, and in every traceback.
+
+Nothing in this module lets an httpx exception escape. Every failure is
+re-raised as a `TelegramError` whose message has been scrubbed, with
+`from None` so the chained original -- which carries `.request.url` -- is
+dropped rather than merely hidden. That is threat T-01-22, and it is a default
+of the library rather than a mistake somebody has to make.
+
+Secrets are read at CALL TIME (D-22)
+------------------------------------
+Not cached on the instance, not passed to the constructor. Two reasons: an
+operator who rotates the bot token must not have to restart the service, and a
+constructor argument is an invitation for a caller to source the token from an
+env var or a config file, which is exactly what D-22 forbids. The cost is one
+Credential Manager read per call, which is microseconds and local.
+
+Approvals are SCAFFOLDING here
+------------------------------
+Phase 1 ships the alert path only (D-21, D-28). `request_approval`,
+`poll_updates`, `answer_callback_query` and `from_operator` exist so Phase 7
+inherits a proven request shape rather than inventing one, and so the fake and
+the live adapter encode `callback_data` identically. Nothing in Phase 1 consumes
+a callback. `from_operator` is the T-01-23 spoofing control: Telegram will
+deliver an update from ANY chat the bot is in, so a future consumer must check
+the chat id against the stored operator chat before acting on a button press.
+"""
+
+from __future__ import annotations
+
+import argparse
+import html
+import logging
+import re
+import sys
+from typing import Any
+
+import httpx
+import keyring
+
+logger = logging.getLogger(__name__)
+
+__all__ = [
+    "API_BASE",
+    "CHAT_ID_ENTRY",
+    "KEYRING_SERVICE",
+    "MAX_MESSAGE_CHARS",
+    "TIMEOUT_SECONDS",
+    "TOKEN_ENTRY",
+    "TelegramError",
+    "TelegramNotConfigured",
+    "TelegramNotifier",
+]
+
+KEYRING_SERVICE = "media-system"
+TOKEN_ENTRY = "telegram_bot_token"
+CHAT_ID_ENTRY = "telegram_chat_id"
+
+API_BASE = "https://api.telegram.org"
+
+# A pager on the failure path must not block it. 10s is RESEARCH §7's figure.
+TIMEOUT_SECONDS = 10.0
+
+# Long polling: the server holds the request open for up to POLL_SECONDS, so the
+# client timeout has to exceed it or every poll ends in a client-side timeout.
+POLL_SECONDS = 30
+POLL_TIMEOUT_SECONDS = 35.0
+
+# Telegram rejects a sendMessage over 4096 characters outright. A dead_letter
+# payload with a traceback is comfortably over it -- so without truncation the
+# pager fails on precisely the failures worth paging about.
+MAX_MESSAGE_CHARS = 4096
+_TRUNCATION_SUFFIX = "\n[truncated]"
+
+_REDACTION = "<REDACTED>"
+
+
+# ---------------------------------------------------------------------------
+# httpx logs the token, by default, at INFO
+# ---------------------------------------------------------------------------
+#
+# `[V] observed this session`: with the module's own logging clean, a page still
+# produced this record --
+#
+#   INFO httpx: HTTP Request: POST
+#   https://api.telegram.org/bot<TOKEN>/sendMessage "HTTP/1.1 200 OK"
+#
+# httpx's client logs every request line at INFO, and Telegram's token is a URL
+# path segment. Under NSSM that INFO record goes straight into
+# logs\service.log, so the bot token would be sitting in plaintext in a log file
+# on disk after the very first successful page. Nothing in this module produced
+# it and no amount of care in this module's own log calls would have prevented
+# it. That is threat T-01-22 arriving as a LIBRARY DEFAULT.
+#
+# The fix is a redacting filter on httpx's logger rather than silencing it:
+# silencing loses the request/response diagnostics that make a paging failure
+# debuggable, and it would also silence httpx for every other future caller. The
+# pattern matches Telegram's documented token shape (`<bot_id>:<secret>`) so the
+# filter needs no access to the secret itself.
+_BOT_TOKEN_IN_URL = re.compile(r"/bot\d+:[A-Za-z0-9_\-]+")
+
+
+class _RedactBotToken(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            message = record.getMessage()
+        except Exception:
+            return True
+        if "/bot" in message:
+            # Collapse args into the already-rendered message. Rewriting
+            # record.msg alone would leave the token in record.args, and any
+            # structured/JSON handler reads args.
+            record.msg = _BOT_TOKEN_IN_URL.sub("/bot" + _REDACTION, message)
+            record.args = ()
+        return True
+
+
+
+def install_token_log_filter() -> None:
+    """
+    Idempotently attach the redacting filter to httpx's logger.
+
+    Called at import of this module: the leak exists from the first request, so
+    the guard has to be in place before any caller can make one, and relying on
+    an application to remember a setup call is relying on the thing that will be
+    forgotten.
+    """
+    httpx_logger = logging.getLogger("httpx")
+    if not any(isinstance(f, _RedactBotToken) for f in httpx_logger.filters):
+        httpx_logger.addFilter(_RedactBotToken())
+
+
+install_token_log_filter()
+
+
+class TelegramNotConfigured(RuntimeError):
+    """A required Telegram secret is absent from Windows Credential Manager."""
+
+
+class TelegramError(RuntimeError):
+    """A Telegram API call failed. The message is scrubbed of both secrets."""
+
+
+def _scrub(text: str, *secrets: str | None) -> str:
+    """Replace every occurrence of each secret with a redaction marker."""
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, _REDACTION)
+    return text
+
+
+def _fit(text: str, limit: int = MAX_MESSAGE_CHARS) -> str:
+    """
+    Truncate to Telegram's limit without cutting an HTML entity in half.
+
+    Cutting mid-entity (`&am`) or mid-tag (`<b`) produces text Telegram's HTML
+    parser rejects with a 400 -- turning "the page was too long" into "the page
+    never arrived", which is a strictly worse failure.
+    """
+    if len(text) <= limit:
+        return text
+    cut = text[: limit - len(_TRUNCATION_SUFFIX)]
+    amp = cut.rfind("&")
+    if amp != -1 and ";" not in cut[amp:]:
+        cut = cut[:amp]
+    lt = cut.rfind("<")
+    if lt != -1 and ">" not in cut[lt:]:
+        cut = cut[:lt]
+    return cut + _TRUNCATION_SUFFIX
+
+
+def format_page(title: str, body: str, meta: dict[str, Any]) -> str:
+    """
+    Build the HTML message body. Everything caller-supplied is escaped.
+
+    Escaping is not politeness -- a Python error string routinely contains
+    `<class 'RuntimeError'>`, which is not valid HTML, and Telegram answers 400
+    rather than delivering it mangled.
+    """
+    lines = [f"<b>{html.escape(str(title))}</b>", html.escape(str(body))]
+    if meta:
+        lines.append("")
+        lines.extend(
+            f"{html.escape(str(key))}={html.escape(str(value))}"
+            for key, value in meta.items()
+        )
+    return _fit("\n".join(lines))
+
+
+class TelegramNotifier:
+    """
+    NotificationPort over the Telegram Bot API.
+
+    `transport` exists solely so tests can hand in an `httpx.MockTransport`.
+    There is deliberately no way to inject the token or the chat id -- see the
+    module docstring.
+    """
+
+    def __init__(
+        self,
+        *,
+        transport: httpx.BaseTransport | None = None,
+        service: str = KEYRING_SERVICE,
+    ) -> None:
+        self._transport = transport
+        self._service = service
+
+    # -- secrets -------------------------------------------------------------
+
+    def _secret(self, entry: str) -> str:
+        value = keyring.get_password(self._service, entry)
+        if not value:
+            raise TelegramNotConfigured(
+                f"No {entry!r} in Windows Credential Manager under service "
+                f"{self._service!r}. Store it with:  .venv\\Scripts\\python.exe "
+                f"ops/store_secret.py {entry}"
+            )
+        return value.strip()
+
+    def check_configured(self) -> None:
+        """Raise TelegramNotConfigured unless both secrets are readable."""
+        self._secret(TOKEN_ENTRY)
+        self._secret(CHAT_ID_ENTRY)
+
+    # -- transport -----------------------------------------------------------
+
+    def _call(
+        self,
+        method: str,
+        *,
+        json_body: dict[str, Any] | None = None,
+        params: dict[str, Any] | None = None,
+        timeout: float = TIMEOUT_SECONDS,
+    ) -> dict[str, Any]:
+        # Fetched OUTSIDE the try: a missing secret is a configuration error and
+        # must surface as TelegramNotConfigured, not be rewritten into a
+        # transport error by the handler below.
+        token = self._secret(TOKEN_ENTRY)
+        chat_id = keyring.get_password(self._service, CHAT_ID_ENTRY)
+
+        url = f"{API_BASE}/bot{token}/{method}"
+        try:
+            with httpx.Client(transport=self._transport) as client:
+                if json_body is not None:
+                    response = client.post(url, json=json_body, timeout=timeout)
+                else:
+                    response = client.get(url, params=params or {}, timeout=timeout)
+                response.raise_for_status()
+                payload = response.json()
+        except Exception as exc:  # noqa: BLE001 -- deliberately broad, see below
+            # Broad on purpose. The point is not to classify the failure, it is
+            # to guarantee that NO exception carrying the URL (and therefore the
+            # token) escapes this module. A narrower except would leave whatever
+            # httpx raises next release as an uncovered leak.
+            #
+            # `from None` rather than `from exc`: the chained httpx exception
+            # holds `.request.url`, so chaining would put the token back into
+            # the traceback that this line exists to keep it out of.
+            raise TelegramError(
+                f"Telegram {method} failed: {_scrub(str(exc), token, chat_id)}"
+            ) from None
+
+        if isinstance(payload, dict) and payload.get("ok") is False:
+            # A 200 with ok=false is Telegram's shape for some errors. Treating
+            # it as success would report a page as delivered that never was.
+            raise TelegramError(
+                f"Telegram {method} returned ok=false: "
+                f"{_scrub(str(payload.get('description', payload)), token, chat_id)}"
+            )
+
+        # Length and method only. Never the text (it can quote a payload), never
+        # the chat id, never the token.
+        logger.info("telegram %s ok (%d bytes sent)", method, len(str(json_body or params)))
+        return payload
+
+    # -- NotificationPort ----------------------------------------------------
+
+    def page(self, title: str, body: str, **meta: Any) -> None:
+        chat_id = self._secret(CHAT_ID_ENTRY)
+        self._call(
+            "sendMessage",
+            json_body={
+                "chat_id": chat_id,
+                "text": format_page(title, body, meta),
+                "parse_mode": "HTML",
+                # An alert with a link preview unfurling under it is noise, and
+                # a preview fetch is an outbound request nobody asked for.
+                "disable_web_page_preview": True,
+            },
+        )
+
+    def request_approval(self, text: str, content_item_id: int) -> dict:
+        chat_id = self._secret(CHAT_ID_ENTRY)
+        return self._call(
+            "sendMessage",
+            json_body={
+                "chat_id": chat_id,
+                "text": html.escape(str(text)),
+                "parse_mode": "HTML",
+                "reply_markup": {
+                    "inline_keyboard": [
+                        [
+                            {
+                                "text": "Approve",
+                                "callback_data": f"approve:{content_item_id}",
+                            },
+                            {
+                                "text": "Reject",
+                                "callback_data": f"reject:{content_item_id}",
+                            },
+                        ]
+                    ]
+                },
+            },
+        )
+
+    # -- Phase 7 scaffolding -------------------------------------------------
+
+    def poll_updates(self, offset: int | None = None) -> list[dict[str, Any]]:
+        """
+        Long-poll getUpdates. Returns raw updates, unfiltered.
+
+        Unfiltered on purpose: `offset` bookkeeping must advance past updates
+        from other chats too, or a single stray message from a stranger wedges
+        the poll loop forever re-reading the same batch. Filtering is
+        `from_operator`'s job, applied by whoever ACTS on an update.
+        """
+        params: dict[str, Any] = {"timeout": POLL_SECONDS}
+        if offset is not None:
+            params["offset"] = offset
+        payload = self._call(
+            "getUpdates", params=params, timeout=POLL_TIMEOUT_SECONDS
+        )
+        return list(payload.get("result", []))
+
+    def answer_callback_query(
+        self, callback_query_id: str, text: str | None = None
+    ) -> dict:
+        """
+        Acknowledge a button press.
+
+        Telegram spins the button until this is called, so an approval flow that
+        forgets it looks broken to the operator even when it worked.
+        """
+        body: dict[str, Any] = {"callback_query_id": callback_query_id}
+        if text is not None:
+            body["text"] = html.escape(str(text))
+        return self._call("answerCallbackQuery", json_body=body)
+
+    def from_operator(self, update: dict[str, Any]) -> bool:
+        """
+        T-01-23: is this update from the stored operator chat?
+
+        Telegram delivers updates from every chat the bot is in. A consumer that
+        acts on `callback_data` without this check lets anyone who finds the bot
+        approve this system's publications.
+        """
+        expected = str(self._secret(CHAT_ID_ENTRY))
+        for key in ("callback_query", "message", "edited_message"):
+            item = update.get(key)
+            if not isinstance(item, dict):
+                continue
+            chat = item.get("message", {}).get("chat") if key == "callback_query" else item.get("chat")
+            if isinstance(chat, dict) and str(chat.get("id")) == expected:
+                return True
+        return False
+
+
+# ---------------------------------------------------------------------------
+# CLI -- the human check for ROADMAP criterion 3
+# ---------------------------------------------------------------------------
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="notify.telegram")
+    parser.add_argument(
+        "--test",
+        action="store_true",
+        help="send ONE real page to the operator chat (the end-of-phase human check)",
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="confirm both secrets are readable; sends nothing",
+    )
+    args = parser.parse_args(argv)
+
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    notifier = TelegramNotifier()
+
+    if args.check:
+        notifier.check_configured()
+        print("OK: telegram_bot_token and telegram_chat_id are both readable.")
+        return 0
+
+    if args.test:
+        import datetime
+        import socket
+
+        notifier.page(
+            "media-system: test page",
+            "If you are reading this on your phone, ROADMAP criterion 3's "
+            "human-visible half is satisfied. Sent by `python -m notify.telegram "
+            "--test`; no pipeline failed.",
+            host=socket.gethostname(),
+            sent_at=datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
+        )
+        print("Sent. Check the operator's Telegram chat.")
+        return 0
+
+    parser.print_help()
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -27,13 +27,17 @@ level while cheerfully double-posting inside a stage.
 from __future__ import annotations
 
 import json
+import logging
 import threading
 from typing import Any, Callable, Iterable
 
 import psycopg
 
 from db.client import get_conn, log_event
-from db.spend_guard import check_stage_launch
+from db.spend_guard import SpendCapExceeded, check_stage_launch
+from notify import NullNotifier
+
+logger = logging.getLogger(__name__)
 
 # stage_name -> stage body. Populated by orchestrator.stages at import time.
 # A stage body's signature is fn(run_id: int, stage_id: int, conn) -> dict|None;
@@ -326,8 +330,13 @@ def fail_stage(
     Deliberately touches NO other stage and does NOT terminate the run. A
     completed sibling stays completed, and the run remains resumable -- an
     operator who fixes the underlying cause can re-drive it without redoing
-    everything that already succeeded. The paging half of this (Telegram) is
-    plan 01-06; this is the durable record it pages about.
+    everything that already succeeded.
+
+    This is the DURABLE half of ROADMAP criterion 3. The human half -- paging
+    the operator -- is deliberately NOT done here: this function is also called
+    from the reaper's recovery path and from tests that assert on rows, and a
+    page fired from inside the row-writing function would fire in all of those
+    too. `resume_run` pages, once, at the point where a stage actually failed.
     """
     with conn.transaction():
         row = conn.execute(
@@ -405,6 +414,54 @@ def sync_run_status(conn: psycopg.Connection, run_id: int) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Paging (ROADMAP criterion 3, the half that reaches a human)
+# ---------------------------------------------------------------------------
+
+
+def page_operator(
+    notifier: Any,
+    conn: psycopg.Connection,
+    title: str,
+    body: str,
+    **meta: Any,
+) -> None:
+    """
+    Page, and never let paging become the failure.
+
+    Every call site is inside an `except` block. If `notifier.page(...)` raised
+    from there, its exception would REPLACE the one being handled -- the
+    dead_letter row would describe Telegram being unreachable instead of the
+    thing that actually broke, and the real error would be gone. So the page is
+    wrapped, and a page that could not be delivered is itself recorded as a
+    `page.failed` event.
+
+    That event is the point. "The operator was never told" has to be answerable
+    by query afterwards; a pager that fails silently converts a 3am outage into
+    a 9am surprise with no trail explaining why nobody was woken.
+
+    This module takes a PORT and knows nothing about any transport (D-10) --
+    there is deliberately no import of any concrete adapter anywhere in this
+    file.
+    """
+    try:
+        notifier.page(title, body, **meta)
+    except Exception as exc:
+        logger.exception("failed to page the operator: %s", title)
+        try:
+            log_event(
+                conn,
+                "page.failed",
+                title=title,
+                page_error=f"{type(exc).__name__}: {exc}",
+                meta=meta,
+            )
+        except Exception:
+            # The forensic write failed too. Nothing further is useful here, and
+            # raising would defeat the entire purpose of this function.
+            logger.exception("could not even record the page failure")
+
+
+# ---------------------------------------------------------------------------
 # Driving a run
 # ---------------------------------------------------------------------------
 
@@ -446,9 +503,16 @@ class _Heartbeater:
         self._stop.set()
 
 
-def resume_run(conn: psycopg.Connection, run_id: int) -> str:
+def resume_run(
+    conn: psycopg.Connection, run_id: int, notifier: Any | None = None
+) -> str:
     """
     Drive a run to completion from wherever it actually is. Returns run status.
+
+    `notifier` is a `connectors.ports.NotificationPort` and defaults to a no-op,
+    so every two-argument call written before plan 01-06 stays valid and so this
+    module keeps knowing nothing about Telegram. The composition root
+    (`orchestrator/main.py`) is what injects the live adapter.
 
     The cursor is recomputed from `pipeline_stages` status alone -- nothing is
     remembered across the process boundary, because nothing survives it. That is
@@ -463,6 +527,8 @@ def resume_run(conn: psycopg.Connection, run_id: int) -> str:
                                 decide. Raises StageClaimFailed.
       failed                 -> stop driving. The dead_letter row needs a human.
     """
+    notifier = notifier if notifier is not None else NullNotifier()
+
     row = conn.execute(
         "SELECT pipeline_type, status, asset_id FROM pipeline_runs WHERE id = %s",
         (run_id,),
@@ -519,13 +585,33 @@ def resume_run(conn: psycopg.Connection, run_id: int) -> str:
         # pick up again once the window rolls or the operator raises the cap.
         # The run stays exactly where it is, resumable, with a `spend.refused`
         # row on the forensic log for the health job in 01-06 to page on.
-        check_stage_launch(
-            conn,
-            asset_id=asset_id,
-            run_id=run_id,
-            stage_id=stage_id,
-            stage_name=name,
-        )
+        try:
+            check_stage_launch(
+                conn,
+                asset_id=asset_id,
+                run_id=run_id,
+                stage_id=stage_id,
+                stage_name=name,
+            )
+        except SpendCapExceeded as exc:
+            # Paged, then re-raised unchanged. A tripped circuit breaker looks
+            # from the outside exactly like a system that quietly stopped
+            # working, and the two need opposite responses -- so the operator
+            # has to be told which one it is. The exception still propagates
+            # (the run is NOT dead-lettered; see the comment above) -- this adds
+            # a page, it does not change the control flow.
+            page_operator(
+                notifier,
+                conn,
+                "Spend cap refused a stage launch",
+                str(exc),
+                run_id=run_id,
+                stage=name,
+                stage_id=stage_id,
+                category="spend.refused",
+                reason=getattr(exc, "reason", "unknown"),
+            )
+            raise
 
         if not claim_stage(conn, stage_id):
             raise StageClaimFailed(
@@ -539,10 +625,17 @@ def resume_run(conn: psycopg.Connection, run_id: int) -> str:
 
         body = STAGE_REGISTRY.get(name)
         if body is None:
-            fail_stage(
+            error = f"no stage body registered for {name!r}"
+            fail_stage(conn, stage_id, {"error": error, "stage": name})
+            page_operator(
+                notifier,
                 conn,
-                stage_id,
-                {"error": f"no stage body registered for {name!r}", "stage": name},
+                f"Pipeline stage failed: {name}",
+                error,
+                run_id=run_id,
+                stage=name,
+                stage_id=stage_id,
+                category="LookupError",
             )
             break
 
@@ -550,15 +643,30 @@ def resume_run(conn: psycopg.Connection, run_id: int) -> str:
             with _Heartbeater(run_id, stage_id):
                 output = body(run_id=run_id, stage_id=stage_id, conn=conn)
         except Exception as exc:
+            # The error CATEGORY, separately from the message. An operator woken
+            # at 3am triages by class first -- a TimeoutError and a
+            # ValidationError need different responses and the same message
+            # prefix would hide that.
+            category = type(exc).__name__
             fail_stage(
                 conn,
                 stage_id,
                 {
-                    "error": f"{type(exc).__name__}: {exc}",
+                    "error": f"{category}: {exc}",
                     "stage": name,
                     "stage_id": stage_id,
                     "run_id": run_id,
                 },
+            )
+            page_operator(
+                notifier,
+                conn,
+                f"Pipeline stage failed: {name}",
+                f"{category}: {exc}",
+                run_id=run_id,
+                stage=name,
+                stage_id=stage_id,
+                category=category,
             )
             break
 
@@ -568,7 +676,7 @@ def resume_run(conn: psycopg.Connection, run_id: int) -> str:
     return sync_run_status(conn, run_id)
 
 
-def run_pipeline(run_id: int) -> str:
+def run_pipeline(run_id: int, notifier: Any | None = None) -> str:
     """Connection-owning wrapper around resume_run."""
     with get_conn() as conn:
-        return resume_run(conn, run_id)
+        return resume_run(conn, run_id, notifier=notifier)
