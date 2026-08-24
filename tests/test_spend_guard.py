@@ -305,20 +305,59 @@ def test_the_guard_contains_no_hardcoded_dollar_amount():
     mentions $300 is fine and useful, while a numeric literal in executable code
     is the failure -- a second, invisible cap that no edit to invariants.yaml
     can change. Distinguishing the two is exactly what parsing buys.
+
+    Sequence indices (`row[0]`) are excluded. They are numerals that cannot be a
+    dollar amount or a day count under any reading, and a check that flags them
+    is a check that gets suppressed -- at which point it stops catching the
+    thing it was written for.
     """
     tree = ast.parse(GUARD_SOURCE.read_text(encoding="utf-8"))
+
+    index_nodes = {
+        id(node.slice)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Subscript)
+    }
+
     numbers = [
         node
         for node in ast.walk(tree)
         if isinstance(node, ast.Constant)
         and isinstance(node.value, (int, float, complex))
         and not isinstance(node.value, bool)
+        and id(node) not in index_nodes
     ]
     assert numbers == [], (
         "numeric literals in db/spend_guard.py at lines "
         f"{[n.lineno for n in numbers]} -- the cap and the window are read from "
         "config/invariants.yaml, so no number belongs in this module"
     )
+
+
+def test_the_hardcoded_amount_check_would_actually_catch_one():
+    """
+    A test of the test. `test_the_guard_contains_no_hardcoded_dollar_amount`
+    passes vacuously if its AST filter is wrong, and it was already narrowed
+    once to stop flagging `row[0]` -- narrowing is exactly how such a check
+    quietly stops detecting anything. This feeds it a module that DOES hardcode
+    a cap and asserts it is caught.
+    """
+    planted = ast.parse("def check(cap=None):\n    return cap or 300\n")
+
+    index_nodes = {
+        id(node.slice)
+        for node in ast.walk(planted)
+        if isinstance(node, ast.Subscript)
+    }
+    numbers = [
+        node
+        for node in ast.walk(planted)
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, (int, float, complex))
+        and not isinstance(node.value, bool)
+        and id(node) not in index_nodes
+    ]
+    assert [n.value for n in numbers] == [300]
 
 
 def test_the_real_invariants_file_still_carries_a_cap():

@@ -33,6 +33,7 @@ from typing import Any, Callable, Iterable
 import psycopg
 
 from db.client import get_conn, log_event
+from db.spend_guard import check_stage_launch
 
 # stage_name -> stage body. Populated by orchestrator.stages at import time.
 # A stage body's signature is fn(run_id: int, stage_id: int, conn) -> dict|None;
@@ -463,11 +464,12 @@ def resume_run(conn: psycopg.Connection, run_id: int) -> str:
       failed                 -> stop driving. The dead_letter row needs a human.
     """
     row = conn.execute(
-        "SELECT pipeline_type, status FROM pipeline_runs WHERE id = %s", (run_id,)
+        "SELECT pipeline_type, status, asset_id FROM pipeline_runs WHERE id = %s",
+        (run_id,),
     ).fetchone()
     if row is None:
         raise LookupError(f"no pipeline_runs row with id {run_id}")
-    pipeline_type, run_status = row
+    pipeline_type, run_status, asset_id = row
     if run_status == "completed":
         return "completed"
 
@@ -498,6 +500,32 @@ def resume_run(conn: psycopg.Connection, run_id: int) -> str:
             # past it would execute later stages on the strength of a step that
             # did not actually happen.
             break
+
+        # REQ-009. The spend circuit breaker sits HERE -- between deciding a
+        # stage is next and claiming it -- because this is the only place a
+        # stage transitions into 'running', and refusing after that transition
+        # would already have started the work.
+        #
+        # Checked per stage rather than once per run: a run that crosses the cap
+        # partway through stops at the next stage boundary instead of spending
+        # to the end of its stage list. One aggregate query per stage is a cheap
+        # price for that.
+        #
+        # The exception PROPAGATES. It is deliberately not swallowed into
+        # fail_stage(): a refused launch is not a stage failure, the stage did
+        # not fail, it never ran. Dead-lettering it would file a bug report
+        # about the governance layer working correctly, and would mark the stage
+        # 'failed' -- taking it out of the resumable set, so the run would not
+        # pick up again once the window rolls or the operator raises the cap.
+        # The run stays exactly where it is, resumable, with a `spend.refused`
+        # row on the forensic log for the health job in 01-06 to page on.
+        check_stage_launch(
+            conn,
+            asset_id=asset_id,
+            run_id=run_id,
+            stage_id=stage_id,
+            stage_name=name,
+        )
 
         if not claim_stage(conn, stage_id):
             raise StageClaimFailed(
