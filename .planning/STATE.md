@@ -4,10 +4,10 @@ current_phase: 0
 current_phase_name: initialization complete, no phase started
 status: planning
 stopped_at: Completed 01-05-PLAN.md
-last_updated: "2026-08-24T17:58:53.529Z"
+last_updated: "2026-08-24T18:02:43.831Z"
 last_activity: 2026-08-24
 last_activity_desc: SPIKE-002 run. Half A (transactional refresh-token persistence)
-state_head: 79e7423b6c222b8c8d70407ad24fb72025b27993
+state_head: ffe011c0052b2e8844587886700645cbdbd0662b
 progress:
   total_phases: 7
   completed_phases: 0
@@ -181,6 +181,7 @@ URI. Checklist at `.planning/spikes/002-tiktok-round-trip/CHECKLIST-human-steps.
   parallel non-code track starting at Phase 1.
 
 - REQ-009 is only half met: 01-03 shipped the cost_ledger guard; the max_budget_usd and subagent env caps belong to 01-05, so REQ-009 stays Pending until both land
+- D-ITEM-01: tests/conftest.py TRUNCATEs the shared Supabase ops tables, so concurrent pytest processes (parallel plan waves) destroy each other's rows. Intermittent, unreproducible failures. Fix: pg_advisory_lock held for the test session.
 
 ## Deferred Items
 

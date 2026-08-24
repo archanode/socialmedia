@@ -271,6 +271,19 @@ point a full-suite run showed 4 failures and 1 error, all inside those files. I 
 `git diff` that none originated from this plan and left them untouched per the scope boundary. Every
 number reported above is from my four test files plus the pre-existing suites those edits do not touch.
 
+## Deferred Issue Found (logged, not fixed)
+
+**`clean_ops_tables` truncates a shared remote database — concurrent test runs destroy each other.**
+Logged as D-ITEM-01 in `deferred-items.md`. During the final verification run, one test failed with
+`IndexError: list index out of range` because `pipeline_stages` rows created microseconds earlier had
+been truncated by a concurrently-running pytest process (plan 01-03's). Three consecutive re-runs then
+passed 28/28. The cause is `tests/conftest.py`'s `TRUNCATE ... RESTART IDENTITY CASCADE` against the
+single shared Supabase instance — there is no local Postgres in this architecture, so every test
+process everywhere points at the same database. Isolation-by-truncation is the right call for the
+crash-resume proof; the gap is that it assumes one test process and nothing enforces that. Not fixed
+here: `conftest.py` belongs to plan 01-01 and 01-03 was actively editing the test tree. Suggested fix
+is a `pg_advisory_lock` held for the session, the same pattern `db/migrate.py` already uses.
+
 ## Self-Check: PASSED
 
 All 13 created files exist on disk; `config/settings.py` modified. All 6 commits verified present in
