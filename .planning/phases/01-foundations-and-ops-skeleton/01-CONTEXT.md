@@ -158,8 +158,22 @@ shape of the ports beyond the contracts above; logging format; repo layout detai
 
 ### Established Patterns
 - Pure stdlib where practical. Python 3.14.3 is new enough that wheel availability is a live risk;
-  SPIKE-002 avoided it entirely. Supabase access will need a real client library, so this pattern
-  bends here — verify wheels install before planning around a package.
+  SPIKE-002 avoided it entirely. Supabase access needs a real client library, so this pattern bends
+  here.
+
+  **Wheel risk checked and cleared, 2026-08-24.** A clean 3.14.3 venv installed the following with
+  native `cp314` wheels, no source builds:
+
+  | Package | Version |
+  |---|---|
+  | `supabase` | 2.31.0 |
+  | `psycopg[binary]` | 3.3.4 (`psycopg_binary-3.3.4-cp314-cp314-win_amd64.whl`) |
+  | `apscheduler` | 3.11.3 |
+  | `pydantic` | 2.13.4 |
+  | `httpx` | 0.28.1 |
+
+  Pin these. If a later package fails to build on 3.14, prefer a stdlib path over downgrading the
+  interpreter.
 - Forensic event log with category tags, written to the DB, exportable as structured rows.
 - Crash injection as an explicit test-only parameter on the function under test.
 
@@ -173,7 +187,15 @@ shape of the ports beyond the contracts above; logging format; repo layout detai
 
 - **Which TikTok publishing adapter to build** — `api` (audit required, 3–6 weeks), `bridge`
   (inherit a provider's approval, ~$6/account via Zernio or $149/mo via Ayrshare), or `browser`
-  (operator's stated preference). **Unresolved.** The operator asked for browser automation; the
+  (operator's stated preference). **Unresolved.**
+
+  > **Checked and settled 2026-08-24, do not re-assume:** a TikTok **Business account does not grant
+  > API publishing access**. The restriction is on the developer *client*, not the account tier —
+  > *"All content posted by unaudited **clients** will be restricted to private viewing mode"* `[V]`.
+  > No account type bypasses the app audit. A Business account does unlock the ads platform and the
+  > full Creative Center Top Ads database, which is useful for research but not for publishing. The
+  > only route that yields working public posting without an audit wait is `bridge`, where the
+  > provider's app is already audited. The operator asked for browser automation; the
   concern raised against it is that it collapses the Brief §A2 identity isolation that REQ-013
   protects, by putting the revenue account behind an automatable browser session, and that TikTok's
   guidelines name automation scripts directly `[V]`. D-11 keeps all three adapters possible so
