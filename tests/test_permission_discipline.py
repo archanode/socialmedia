@@ -503,6 +503,101 @@ def test_the_sql_scanner_would_catch_an_f_string(tmp_path):
     assert len(flagged) == 3, flagged
 
 
+# ---------------------------------------------------------------------------
+# The settings actually reach the CLI
+# ---------------------------------------------------------------------------
+
+
+def build_cli_argv(options) -> list[str]:
+    """
+    The argv the SDK would spawn `claude` with, without spawning anything.
+
+    This reaches into `_internal`, which is private API and may be renamed. That
+    is an accepted cost: every other assertion in this suite checks a field on a
+    dataclass, which proves the value was STORED, not that it is TRANSMITTED. A
+    permission mode that never becomes `--permission-mode` on the command line
+    is not a permission mode. If the SDK moves this, the test fails loudly and
+    somebody re-points it -- which is the correct outcome, because the question
+    it answers still needs answering.
+    """
+    from claude_agent_sdk._internal.transport.subprocess_cli import (
+        SubprocessCLITransport,
+    )
+
+    transport = SubprocessCLITransport(prompt="probe", options=options)
+    # Skip CLI discovery: the argv is fully determined without a real binary,
+    # so this test does not require Claude Code to be installed.
+    transport._cli_path = "claude"
+    return transport._build_command()
+
+
+def test_governance_settings_reach_the_command_line_not_just_the_dataclass():
+    from agents.schemas import TracerReport, json_schema
+
+    argv = build_cli_argv(build_agent_options(output_schema=json_schema(TracerReport)))
+
+    def flag(name: str) -> str | None:
+        return argv[argv.index(name) + 1] if name in argv else None
+
+    assert flag("--permission-mode") == PERMISSION_MODE == "dont" + "Ask"
+
+    budget = flag("--max-budget-usd")
+    assert budget is not None and float(budget) > 0
+
+    assert flag("--allowedTools") == ",".join(READ_ONLY_TOOLS)
+
+    # Scan argv ELEMENTS, and skip the --json-schema payload. The schema
+    # legitimately contains `"default": null` for an optional field, and a
+    # substring scan over the joined command line reads that as the `default`
+    # permission mode -- a false positive that would train somebody to loosen
+    # this assertion. A mode is a whole argv token, so compare whole tokens.
+    schema_index = argv.index("--json-schema") if "--json-schema" in argv else -1
+    configuration_tokens = [
+        token for i, token in enumerate(argv) if i != schema_index + 1
+    ]
+    for forbidden in FORBIDDEN_PERMISSION_MODES:
+        assert forbidden not in configuration_tokens, (
+            f"{forbidden!r} reached the command line as a configuration value"
+        )
+    assert not any("invariants" in t.lower() for t in configuration_tokens)
+    assert "--resume" not in argv
+    assert "--continue" not in argv
+    assert "--fork-session" not in argv
+
+    # The schema is transmitted too -- REQ-030's "every invocation site passes a
+    # schema" is only true if the schema survives the trip.
+    assert "--json-schema" in argv
+    assert "headline" in flag("--json-schema")
+
+
+def test_passing_none_for_the_optional_fields_is_identical_to_omitting_them():
+    """
+    `build_agent_options` passes `output_format`, `cwd`, `system_prompt` and
+    `model` unconditionally, relying on None meaning "unset". That is true today
+    (verified: the argv is byte-identical), but it is an assumption about SDK
+    internals rather than a documented guarantee -- so it is pinned here. If a
+    future SDK version makes an explicit None mean something different from
+    omission, this fails instead of silently changing how every agent is
+    configured.
+    """
+    from claude_agent_sdk import ClaudeAgentOptions
+
+    omitted = build_cli_argv(ClaudeAgentOptions())
+    explicit = build_cli_argv(
+        ClaudeAgentOptions(
+            output_format=None,
+            cwd=None,
+            system_prompt=None,
+            model=None,
+            resume=None,
+            session_id=None,
+            continue_conversation=False,
+            fork_session=False,
+        )
+    )
+    assert omitted == explicit
+
+
 def test_the_production_scan_covers_the_modules_it_claims_to():
     """
     Guards every test in this file at once. If `production_files()` silently
