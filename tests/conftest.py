@@ -21,6 +21,7 @@ import pathlib
 import sys
 
 import pytest
+from psycopg import sql
 
 # Repo root on sys.path. pyproject.toml sets pythonpath too, but a subprocess
 # spawned by a test does not inherit pytest's sys.path manipulation -- it needs
@@ -93,7 +94,17 @@ def clean_ops_tables(db_conn):
     are the evidence of why. Cleaning up afterwards would delete exactly the
     state worth inspecting.
     """
-    db_conn.execute(f"TRUNCATE {', '.join(OPS_TABLES)} RESTART IDENTITY CASCADE")
+    # Table names cannot be bound as query parameters, so this composes them as
+    # SQL identifiers rather than interpolating them into a string. OPS_TABLES is
+    # a hardcoded constant so an f-string would be safe in fact -- but "safe
+    # because of where the value happens to come from" is exactly the reasoning
+    # that stops being true after someone edits it, and it would also trip the
+    # static no-f-string-SQL check landing in plan 01-05.
+    db_conn.execute(
+        sql.SQL("TRUNCATE {} RESTART IDENTITY CASCADE").format(
+            sql.SQL(", ").join(sql.Identifier(t) for t in OPS_TABLES)
+        )
+    )
     return db_conn
 
 
