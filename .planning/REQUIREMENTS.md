@@ -34,7 +34,8 @@ into a plan's `must_haves`.
   carries a UNIQUE constraint and the test asserts the second insert raises.
 
 - [ ] **REQ-002**: AI disclosure always set. Every published item sets the platform's AI-disclosure
-  flag and carries C2PA metadata embedded at generation. Never build logic that hides or minimizes
+  flag — on TikTok this is the boolean `is_aigc` inside `post_info` (pinned by SPIKE-002) — and
+  carries C2PA metadata embedded at generation. Never build logic that hides or minimizes
   AI use. Non-disclosure is the only documented distribution penalty in this space — TikTok's first
   violation adds the label plus a reported 48-hour distribution reduction, escalating on repeat
   (Brief §A1) `[E]`.
@@ -143,16 +144,36 @@ into a plan's `must_haves`.
   restarts, and asserts the run completes without repeating a completed stage or skipping the
   interrupted one. Windows Update will reboot this machine without asking, so this is mandatory.
 
-- [ ] **REQ-015**: Token lifecycle with transactional rotation. TikTok's access token expires
-  **daily** with a single-use rotating refresh token; losing it in a rotation bug is the
-  highest-probability silent outage in the system `[V]`. The rotated token is persisted in the same
-  transaction that consumes the old one. A pre-flight auth check runs before every scheduled post.
-  Any refresh failure pages the operator the same day. Meta uses long-lived Page tokens or,
-  preferably, a Business Manager System User token, which is not tied to a human's login session.
+- [ ] **REQ-015**: Token lifecycle with transactional rotation. TikTok's **access** token expires
+  daily (`expires_in` = 86400) `[V]`. The **refresh** token is valid 365 days
+  (`refresh_expires_in` = 31536000) and TikTok documents only that the returned value "may be
+  different than the one passed in the payload. You must use the newly-returned token if the value
+  is different" `[V]`. Whether rotation invalidates the predecessor is **undocumented** — treat as
+  unknown and design for the pessimistic case.
+
+  > **Correction (SPIKE-002, 2026-08-24).** The brief §B7 describes this as a "single-use rotating
+  > refresh token" expiring daily and tags the row `[V]`. The primary docs do not support
+  > "single-use", and the daily expiry applies to the access token only. Under the project's own
+  > tagging rules the single-use claim is `[M]` at best. The severity is lower than the brief
+  > implies — a rotation bug is recoverable for up to a year, not overnight — but the lockout
+  > shape is unchanged, so the design below is unaffected.
+
+  The system uses a write-ahead intent marker: the token about to be spent is durably recorded
+  before the POST, and the new tokens are persisted while the marker is cleared in one
+  transaction. A crash in the window between TikTok issuing a replacement and the system recording
+  it cannot always be survived — but it must always be **detected on restart** and escalated.
+  Detection is the requirement; survival is not always possible. A pre-flight auth check runs
+  before every scheduled post. Any refresh failure pages the operator the same day. Meta uses
+  long-lived Page tokens or, preferably, a Business Manager System User token, which is not tied to
+  a human's login session.
+
   **Verification:** test exercises refresh rotation twice and asserts the persisted token matches
   the last issued one; a crash injected between "refresh succeeded" and "token persisted" is
-  asserted to leave a recoverable state, not an unusable one. Pre-flight check test asserts a
-  scheduled post aborts and pages rather than failing at the platform call.
+  asserted to leave a **detected** state that escalates, not a silent one; the same scenario under
+  the optimistic reading is asserted to self-heal through the identical code path. Pre-flight check
+  test asserts a scheduled post aborts and pages rather than failing at the platform call.
+  **Status: design validated against a mock in SPIKE-002 half A (10/10 scenarios). Live
+  confirmation pending credentials.**
 
 - [ ] **REQ-016**: Metrics pulled and persisted continuously. Instagram Insights are retained only
   **90 days** `[V]`, so the system maintains its own warehouse in `metrics_timeseries` and never
@@ -210,6 +231,16 @@ into a plan's `must_haves`.
   for private or personal use `[V]`. Until audit passes, TikTok publishing is `SELF_ONLY` and capped
   at 5 posting users per 24h. This is the only item in the project with a multi-week (3–6 week)
   external dependency and it gates all public TikTok posting.
+
+  > **Escalated (SPIKE-002, 2026-08-24).** The public HTTPS endpoint is not merely an audit
+  > artifact — it is a **prerequisite for completing OAuth at all**. TikTok requires registered
+  > redirect URIs to be absolute, `https`, static (no query parameters), fragment-free, ≤512 chars,
+  > ≤10 per app `[V]`. An `http://localhost` callback is rejected, so there is no purely-local
+  > OAuth path. This moves the site from parallel-track to a Phase 2 blocking dependency.
+
+  Additionally pinned by SPIKE-002: `creator_info` (`POST /v2/post/publish/creator_info/query/`)
+  must be queried before **every** direct post — TikTok mandates it for UX-guideline compliance.
+  It is a required step in the publish path, not an optimization.
   **Verification:** checklist artifact under `.planning/` tracking site live, policy pages linked
   and reachable on the registered domain, demo video recorded per scope, submission date, and
   current audit status. Code-side: a config flag gates public-visibility posting and a test asserts

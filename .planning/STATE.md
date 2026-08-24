@@ -23,10 +23,20 @@ each brand, and acts on it.
 
 Phase: 0 of 7 (initialization complete, no phase started)
 Plan: 0 of 0
-Status: Ready to plan
-Last activity: 2026-08-24 — Project initialized from `MEDIA_SYSTEM_BRIEF.md` and `GSD_KICKOFF.md`.
-PROJECT.md, REQUIREMENTS.md (REQ-001…REQ-032) and ROADMAP.md (7 phases, verbatim from kickoff §4)
-written. Awaiting operator confirmation before spikes or phase work.
+Status: Ready to plan — SPIKE-002 half A done, half B blocked on credentials
+Last activity: 2026-08-24 — SPIKE-002 run. Half A (transactional refresh-token persistence)
+VALIDATED, 10/10 crash scenarios. Half B (live OAuth, SELF_ONLY publish, live rotation ×2)
+BLOCKED on a TikTok developer app and an HTTPS redirect URI. Three findings corrected into
+REQUIREMENTS.md — see Blockers below. Model config set: `fable` for planning agents,
+`opus` for execution agents.
+
+**Spike status:**
+
+| Spike | Gates | Status |
+|---|---|---|
+| SPIKE-001 Higgsfield economics | Phase 3 | Not run |
+| SPIKE-002 TikTok round trip | Phase 2 | PARTIAL — half A validated, half B blocked |
+| SPIKE-003 Scraper viability | Phase 4 | Not run |
 
 Progress: [░░░░░░░░░░] 0%
 
@@ -97,6 +107,23 @@ architecture is asset-agnostic. The competitor list is the highest-leverage inpu
 first-time applicant, needs a public website with linked Privacy Policy and ToS before submission,
 and carries real rejection risk on the "not for private or personal use" criterion. It gates all
 public TikTok posting. Nothing else in this project has a multi-week external dependency.
+
+**From SPIKE-002 (2026-08-24) — corrections already applied to REQUIREMENTS.md:**
+
+1. **The brief overstates TikTok's refresh-token semantics.** §B7 calls it a "single-use rotating
+   refresh token" expiring daily and tags the row `[V]`. Docs: the *access* token expires daily
+   (86400s); the *refresh* token lives 365 days (31536000s); rotation is documented only as "may be
+   different", and predecessor invalidation is undocumented. The single-use claim is `[M]` at best.
+   Severity is lower than the brief implies; the design is unaffected. REQ-015 corrected.
+2. **The public website is a Phase 2 blocking dependency, not parallel work.** Registered redirect
+   URIs must be HTTPS and static, so there is no local OAuth path. REQ-032 escalated.
+3. **`creator_info` must be queried before every direct post** — TikTok mandates it. Not in the
+   brief. It is a required step in Phase 2's publish path.
+4. **REQ-001 and REQ-015 want the same outbox/intent primitive.** Build it once in Phase 1 as
+   shared infrastructure rather than twice. Worth reflecting in the Phase 1 plan.
+
+**Blocking SPIKE-002 half B:** a TikTok developer app (client key + secret) and an HTTPS redirect
+URI. Checklist at `.planning/spikes/002-tiktok-round-trip/CHECKLIST-human-steps.md`.
 
 **Flagged at initialization, awaiting operator decision:**
 - SPIKE-002 overlaps roughly the front half of Phase 2's TikTok scope. Phase 2 planning should treat
