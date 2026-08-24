@@ -47,7 +47,9 @@ JOB_DEFAULTS = {
 }
 
 
-def build_scheduler(*, register_tracer: bool = True) -> BlockingScheduler:
+def build_scheduler(
+    *, register_tracer: bool = True, register_reaper: bool = True
+) -> BlockingScheduler:
     """
     Construct the scheduler with this process's jobs registered.
 
@@ -64,6 +66,22 @@ def build_scheduler(*, register_tracer: bool = True) -> BlockingScheduler:
             trigger="interval",
             minutes=15,
             id="trigger:tracer",
+            replace_existing=True,
+        )
+
+    if register_reaper:
+        from orchestrator.reaper import reap_job
+
+        # The reaper keeps its production staleness default (5 minutes). It runs
+        # more often than that threshold so a crash is noticed promptly rather
+        # than waiting out a full interval on top of the threshold. Without this
+        # job, a hard-killed stage stays committed as 'running' forever and is
+        # never claimable again -- the run is wedged, silently.
+        scheduler.add_job(
+            reap_job,
+            trigger="interval",
+            minutes=REAPER_INTERVAL_MINUTES,
+            id="job:reaper",
             replace_existing=True,
         )
 

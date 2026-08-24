@@ -154,3 +154,22 @@ def test_process_env_caps_are_set_by_the_entrypoint(child_env):
     depth, concurrent = result.stdout.split()
     assert int(depth) >= 1
     assert int(concurrent) >= 1
+
+
+def test_scheduler_registers_the_tracer_trigger_and_the_reaper():
+    """
+    Both jobs exist with explicit, stable ids.
+
+    The reaper job is not optional garnish: without it a hard-killed stage stays
+    committed as 'running' forever, is never claimable again, and the run wedges
+    silently. A scheduler that starts without it looks perfectly healthy.
+    """
+    from orchestrator.scheduler import build_scheduler
+
+    scheduler = build_scheduler()
+    try:
+        job_ids = {job.id for job in scheduler.get_jobs()}
+    finally:
+        scheduler.remove_all_jobs()
+
+    assert job_ids == {"trigger:tracer", "job:reaper"}, job_ids
