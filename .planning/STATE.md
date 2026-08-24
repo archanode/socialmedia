@@ -3,16 +3,16 @@ gsd_state_version: 1.0
 current_phase: 0
 current_phase_name: initialization complete, no phase started
 status: planning
-stopped_at: Completed 01-02-PLAN.md (public Vercel site)
-last_updated: "2026-08-24T16:57:27.172Z"
+stopped_at: Completed 01-01-PLAN.md
+last_updated: "2026-08-24T17:03:03.044Z"
 last_activity: 2026-08-24
 last_activity_desc: SPIKE-002 run. Half A (transactional refresh-token persistence)
-state_head: da1892c05d55cb452d527b898058b3bdfa6a26d0
+state_head: dd9d5d1a4cfd35058cfdbd147d63b77a244a36d4
 progress:
   total_phases: 7
   completed_phases: 0
   total_plans: 6
-  completed_plans: 1
+  completed_plans: 2
   percent: 0
 ---
 
@@ -71,6 +71,7 @@ Progress: [░░░░░░░░░░] 0%
 | Plan | Duration | Tasks | Files |
 |------|----------|-------|-------|
 | Phase 01 P02 | 35m | 2 tasks | 8 files |
+| Phase 01 P01 | 47min | 3 tasks | 23 files |
 
 ## Accumulated Context
 
@@ -106,6 +107,9 @@ Decisions are logged in PROJECT.md Key Decisions table. Locked at initialization
 - One SDK session per pipeline stage. Application state lives in the database.
 - [Phase 0]: Public site deployed to https://media-agency-ops.vercel.app; custom domain deferred, all internal links root-relative so the swap needs no content edits (D-17)
 - [Phase 0]: Legal pages carry visible {{PLACEHOLDER}} blanks for agency name, address, registered domain, retention period and governing law rather than invented values
+- [Phase 0]: Spend cap ships as 300 USD / 7-day window per D-24, not the plan's null placeholder; fail-closed accessors retained
+- [Phase 0]: pipeline_runs.status is derived from pipeline_stages, never tracked independently
+- [Phase 0]: claude-agent-sdk pinned 0.2.143 (0.2.144 does not exist on PyPI)
 
 ### Pending Todos
 
@@ -172,6 +176,6 @@ None yet.
 
 ## Session
 
-**Last session:** 2026-08-24T16:57:27.156Z
-**Stopped at:** Completed 01-02-PLAN.md (public Vercel site)
+**Last session:** 2026-08-24T17:03:03.028Z
+**Stopped at:** Completed 01-01-PLAN.md
 **Resume file:** None

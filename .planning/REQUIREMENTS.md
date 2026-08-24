@@ -137,7 +137,7 @@ into a plan's `must_haves`.
   live check; asserts the scraper's browser profile directory contains no credential for any
   business account; asserts the scraper process holds no publishing token in its environment.
 
-- [ ] **REQ-014**: Crash-resume state machine. Pipeline durability lives in `pipeline_runs` and
+- [x] **REQ-014**: Crash-resume state machine. Pipeline durability lives in `pipeline_runs` and
   `pipeline_stages`, not in the scheduler. A process killed mid-stage resumes from the last
   completed stage on restart, with a reaper recovering stale runs by heartbeat.
   **Verification:** integration test starts a multi-stage pipeline, kills the process mid-stage,
@@ -362,16 +362,21 @@ Acknowledged, deferred, not in the current roadmap.
 
 - **Recraft Brand Style** for hex-exact brand-color enforcement across generations — add only if
   brand-color drift becomes a problem worth solving (Brief §A4).
+
 - **`pgvector` semantic retrieval** — Postgres full-text plus structured tags covers a corpus of
   thousands of rows. Add only if semantic retrieval proves necessary. (Was `sqlite-vec` before the
   2026-08-24 move to Supabase Postgres.)
+
 - **OpenTelemetry** — at this scale, logging `ResultMessage` fields into `agent_runs` beats standing
   up an OTEL stack. Wire it later only if debugging gets genuinely hard.
+
 - **Cloudflare Tunnel** — add later only to show someone the dashboard without installing Tailscale.
 - **Remotion** for animated caption styling — only if the styling justifies the setup over ffmpeg
   burn-in.
+
 - **A standing trends agent or a standing SEO agent** — deliberately folded into stages and skills
   for now. The roster is a Python dict; adding one is a config change, not a rewrite.
+
 - **A fourth asset** — the cost model fits inside the budget with room for one.
 
 ---
@@ -411,7 +416,7 @@ lands.
 | REQ-008 Invariants read-only | Phase 01 | — | Pending |
 | REQ-009 Spend capped in code | Phase 01 | — | Pending |
 | REQ-010 Permission discipline | Phase 01 | — | Pending |
-| REQ-014 Crash-resume state machine | Phase 01 | — | Pending |
+| REQ-014 Crash-resume state machine | Phase 01 | — | Complete (01-01) |
 | REQ-027 Versioned strategies | Phase 01 (schema) | Phase 05, Phase 06 | Pending |
 | REQ-030 Structured output everywhere | Phase 01 | all phases | Pending |
 | REQ-031 One session per stage | Phase 01 | — | Pending |
@@ -442,6 +447,7 @@ lands.
 | REQ-028 Autonomy graduation in code | Phase 07 | — | Pending |
 
 **Coverage:**
+
 - v1 requirements: 32 total
 - Mapped to phases: 32
 - Unmapped: 0 ✓
