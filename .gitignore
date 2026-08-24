@@ -1,6 +1,18 @@
+# secrets never land in the repo -- they live in Windows Credential Manager (D-22)
+.env
+*.env
+secrets.json
+
+# venv / python
+.venv/
+__pycache__/
+*.pyc
+
 # spike scratch
 .planning/spikes/**/live_tokens.db
 .planning/spikes/**/*.db-wal
 .planning/spikes/**/*.db-shm
-__pycache__/
-*.pyc
+
+# vercel
+.vercel/
+node_modules/

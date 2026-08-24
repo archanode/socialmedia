@@ -93,6 +93,33 @@ widen it.
   test must drive an actual agent-context write attempt and assert denial — asserting that an agent
   politely declined is not a test.
 
+### Operator answers, 2026-08-24 — these settle previously-open items
+
+- **D-24:** Spend cap is **$300 per rolling 7-day window**. `config/invariants.yaml` must therefore
+  carry BOTH the amount and the window explicitly — `spend_cap_usd: 300` plus
+  `spend_cap_window_days: 7`. Do not write a bare amount and let the window be implied by whatever
+  the guard happens to query; the two must be read from config together, because the number is
+  meaningless without the period.
+
+  > **Flagged, not blocking.** $300/week is ~$1,300/month against a brief envelope of $150–500/month
+  > and a cost model of $146–336/month including its retry buffer — roughly 4× expected spend. A cap
+  > is a circuit breaker, not a budget, so at this level a runaway subagent tree could burn ~$1,300
+  > before tripping. The operator was shown this and confirmed the figure. Implement it as given.
+  > If it is ever revised, it is a one-line config change and nothing in code should hardcode it.
+
+- **D-25:** The NSSM service runs as **the operator's own Windows account**, not a dedicated service
+  account. This is the simpler path and it resolves the DPAPI collision cleanly: secrets stored
+  interactively by the operator are readable by a service running as that same account.
+  `ops/install_service.ps1` sets `ObjectName` to it. The service-context canary in 01-06 is still
+  required — "should work" and "verified working" are different things, and this is the failure that
+  surfaces at 3am.
+
+- **D-26:** `ops/store_secret.py`, `.venv/` and `.gitignore` were **bootstrapped ahead of execution**
+  because 01-01 runs migrations and tests against real Supabase, so the credential must exist before
+  the plan that would have created the tool to store it. Treat `ops/store_secret.py` as existing.
+  Extending it is fine; the stored secrets live in Windows Credential Manager and survive any rewrite
+  of the file. The keyring backend is confirmed `WinVaultKeyring`.
+
 ### Claude's Discretion
 
 Library-level choices inside the decided stack; migration tooling; test framework; the internal
