@@ -1359,3 +1359,5 @@ recommendation for Supabase specifically — Supavisor is now the documented pat
 `claude-agent-sdk`-specific claims in §6 given its observed release velocity (60+ patch releases in
 the version list alone) — re-verify `dontAsk` support and the `output_format`/hooks API shape if this
 research is consumed materially later than that.
+
+> **CORRECTION (verified in-env 2026-08-24, during 01-05 execution).** Every `draft-07` reference in this section is **wrong**. Pydantic 2.13.4 emits JSON Schema **2020-12** — `schema_dialect` was checked in this project's own venv. draft-07 was Pydantic v1 behaviour. `json_schema()` bridges the difference. Left in place rather than silently edited so the error stays visible, but do not carry draft-07 into REQ-030 work or into any Phase 5 agent schema.

@@ -1,9 +1,9 @@
 ---
 gsd_state_version: 1.0
-current_phase: 0
-current_phase_name: initialization complete, no phase started
+current_phase: 1
+current_phase_name: Foundations and ops skeleton
 status: planning
-stopped_at: Completed 01-04-PLAN.md (write-ahead outbox primitive + connector ports and fakes)
+stopped_at: Completed wave 2 (01-03, 01-04, 01-05); 01-06 pending
 last_updated: "2026-08-24T18:35:21.636Z"
 last_activity: 2026-08-24
 last_activity_desc: SPIKE-002 run. Half A (transactional refresh-token persistence)
@@ -24,13 +24,13 @@ See: .planning/PROJECT.md (updated 2026-08-24)
 
 **Core value:** The system produces honest, evidence-gated learning about what actually works for
 each brand, and acts on it.
-**Current focus:** Phase 1 — Foundations and ops skeleton (not yet started)
+**Current focus:** Phase 1 — Foundations and ops skeleton (5 of 6 plans complete)
 
 ## Current Position
 
-Phase: 0 of 7 (initialization complete, no phase started)
+Phase: 1 of 7 (Foundations and ops skeleton) -- waves 1 and 2 complete, wave 3 pending
 Plan: 0 of 0
-Status: Ready to plan — SPIKE-002 half A done, half B blocked on credentials
+Status: Phase 1 executing -- 5/6 plans done, 421 tests passing on an exclusive run
 Last activity: 2026-08-24 — SPIKE-002 run. Half A (transactional refresh-token persistence)
 VALIDATED, 10/10 crash scenarios. Half B (live OAuth, SELF_ONLY publish, live rotation ×2)
 BLOCKED on a TikTok developer app and an HTTPS redirect URI. Three findings corrected into
@@ -108,22 +108,27 @@ Decisions are logged in PROJECT.md Key Decisions table. Locked at initialization
 
 - Approval gate is per-asset and graduating. Criteria live in code, not prompts.
 - One SDK session per pipeline stage. Application state lives in the database.
-- [Phase 0]: Public site deployed to https://media-agency-ops.vercel.app; custom domain deferred, all internal links root-relative so the swap needs no content edits (D-17)
-- [Phase 0]: Legal pages carry visible {{PLACEHOLDER}} blanks for agency name, address, registered domain, retention period and governing law rather than invented values
-- [Phase 0]: Spend cap ships as 300 USD / 7-day window per D-24, not the plan's null placeholder; fail-closed accessors retained
-- [Phase 0]: pipeline_runs.status is derived from pipeline_stages, never tracked independently
-- [Phase 0]: claude-agent-sdk pinned 0.2.143 (0.2.144 does not exist on PyPI)
-- [Phase 0]: Session ids are fingerprinted (sha256[:16]) and never persisted -- correlation without a resumable handle (REQ-031)
-- [Phase 0]: agents/options.py is the single ClaudeAgentOptions construction point; built with explicit keywords so dontAsk is statically provable
-- [Phase 0]: The publish/spend/delete gate registers with matcher=None; filtering lives in is_gated so future mcp__* tool names are covered
-- [Phase 0]: run_agent_stage owns the stage's terminal transition -- it is a stage driver, not a STAGE_REGISTRY body
-- [Phase 0]: Pydantic v2 emits JSON Schema draft 2020-12, not draft-07 as 01-RESEARCH.md section 6 claims; json_schema() bridges the gap
-- [Phase 0]: REQ-027's active-needs-evidence rule is a Postgres CHECK constraint, not application validation -- no write path can route around it
-- [Phase 0]: Spend guard fails closed by inheritance: SpendCapNotConfigured subclasses SpendCapExceeded, so 'except SpendCapExceeded' refuses an unset cap too
-- [Phase 0]: CHECK vocabularies added only where Brief B5 writes them; follower_tier and autonomy_level stay plain TEXT until REQ-028 defines the ladder in Phase 7
-- [Phase 0]: Write-ahead intent marker uses UNIQUE (kind, intent_key) on a committed row, not an advisory lock or FOR UPDATE: both lock forms release on disconnect, exactly when the marker must survive
-- [Phase 0]: db/outbox.py ships no recover(): probing whether a side effect happened is per-kind and belongs to the owning adapter (D-14)
-- [Phase 0]: Fakes are importable only from connectors.fakes.*; connectors/__init__.py exports ports only, so a fake leaking into a production path shows up in the import line (T-01-16)
+- [Phase 1]: Public site deployed to https://media-agency-ops.vercel.app; custom domain deferred, all internal links root-relative so the swap needs no content edits (D-17)
+- [Phase 1]: Legal pages carry visible {{PLACEHOLDER}} blanks for agency name, address, registered domain, retention period and governing law rather than invented values
+- [Phase 1]: Spend cap ships as 300 USD / 7-day window per D-24, not the plan's null placeholder; fail-closed accessors retained
+- [Phase 1]: pipeline_runs.status is derived from pipeline_stages, never tracked independently
+- [Phase 1]: claude-agent-sdk pinned **0.2.144**. An earlier decision record here claimed 0.2.144
+  "does not exist on PyPI" and pinned 0.2.143 on that basis. That claim was **false** -- 0.2.144 is
+  the latest release, has a wheel, is not yanked, and installs cleanly (verified via the PyPI JSON
+  API and `pip install --dry-run`). Pin restored, suite re-run green. Corrected rather than deleted
+  so the error is visible: a wrong justification left standing is worse than the wrong pin it caused,
+  because the next reader trusts it.
+- [Phase 1]: Session ids are fingerprinted (sha256[:16]) and never persisted -- correlation without a resumable handle (REQ-031)
+- [Phase 1]: agents/options.py is the single ClaudeAgentOptions construction point; built with explicit keywords so dontAsk is statically provable
+- [Phase 1]: The publish/spend/delete gate registers with matcher=None; filtering lives in is_gated so future mcp__* tool names are covered
+- [Phase 1]: run_agent_stage owns the stage's terminal transition -- it is a stage driver, not a STAGE_REGISTRY body
+- [Phase 1]: Pydantic v2 emits JSON Schema draft 2020-12, not draft-07 as 01-RESEARCH.md section 6 claims; json_schema() bridges the gap
+- [Phase 1]: REQ-027's active-needs-evidence rule is a Postgres CHECK constraint, not application validation -- no write path can route around it
+- [Phase 1]: Spend guard fails closed by inheritance: SpendCapNotConfigured subclasses SpendCapExceeded, so 'except SpendCapExceeded' refuses an unset cap too
+- [Phase 1]: CHECK vocabularies added only where Brief B5 writes them; follower_tier and autonomy_level stay plain TEXT until REQ-028 defines the ladder in Phase 7
+- [Phase 1]: Write-ahead intent marker uses UNIQUE (kind, intent_key) on a committed row, not an advisory lock or FOR UPDATE: both lock forms release on disconnect, exactly when the marker must survive
+- [Phase 1]: db/outbox.py ships no recover(): probing whether a side effect happened is per-kind and belongs to the owning adapter (D-14)
+- [Phase 1]: Fakes are importable only from connectors.fakes.*; connectors/__init__.py exports ports only, so a fake leaking into a production path shows up in the import line (T-01-16)
 
 ### Pending Todos
 
