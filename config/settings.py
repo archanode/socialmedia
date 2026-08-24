@@ -1,0 +1,119 @@
+"""
+Read-only accessors over config/invariants.yaml, plus process-level constants.
+
+config/invariants.yaml is the immutable governance layer (Brief §B3/§B6). This
+module is the ONLY thing that reads it, and it never writes it -- there is
+deliberately no setter anywhere in this file. An agent that wants to change an
+invariant has to go through a human editing the YAML, which is the entire point.
+
+Fail-closed semantics are load-bearing: an unset cap raises rather than
+returning None or infinity, so a missing value can never be mistaken for
+"unlimited" by a caller that forgot to check.
+"""
+
+from __future__ import annotations
+
+import pathlib
+from decimal import Decimal
+from typing import Any
+
+import yaml
+
+CONFIG_DIR = pathlib.Path(__file__).resolve().parent
+REPO_ROOT = CONFIG_DIR.parent
+INVARIANTS_PATH = CONFIG_DIR / "invariants.yaml"
+ASSETS_DIR = CONFIG_DIR / "assets"
+
+# --- Process-level caps (REQ-009) -------------------------------------------
+# Consumed by orchestrator/main.py, which exports them into the process
+# environment as its very first action. They live here rather than in
+# invariants.yaml because they are an engineering ceiling on subagent fan-out,
+# not a governance decision the operator is expected to tune.
+#
+# Claude Code's own defaults are 3 (spawn depth) and 20 (concurrent subagents).
+# These are tighter on purpose: this system's failure mode of interest is a
+# runaway agent tree burning the spend cap, and nothing in the design needs a
+# three-deep tree of twenty siblings.
+SUBAGENT_SPAWN_DEPTH = 2
+MAX_CONCURRENT_SUBAGENTS = 5
+
+
+class InvariantNotSet(Exception):
+    """
+    A required invariant is null in invariants.yaml.
+
+    Raised rather than returning a default, because every invariant in that file
+    is a circuit breaker and a silently-defaulted circuit breaker is an absent
+    one. Callers are expected to let this propagate and refuse the work.
+    """
+
+
+_cache: dict[str, Any] | None = None
+
+
+def load_invariants(*, refresh: bool = False) -> dict[str, Any]:
+    """Parse invariants.yaml. Cached; pass refresh=True to re-read from disk."""
+    global _cache
+    if _cache is None or refresh:
+        with INVARIANTS_PATH.open("r", encoding="utf-8") as fh:
+            # safe_load, never load: this file is trusted input today, but a
+            # YAML parser that can construct arbitrary Python objects is not
+            # something to leave switched on in a governance file's reader.
+            parsed = yaml.safe_load(fh)
+        if not isinstance(parsed, dict):
+            raise ValueError(f"{INVARIANTS_PATH} did not parse to a mapping")
+        _cache = parsed
+    return _cache
+
+
+def get_spend_cap() -> tuple[Decimal, int]:
+    """
+    Return (cap_usd, window_days) for the REQ-009 spend circuit breaker.
+
+    Both come back together by design -- see the comment in invariants.yaml.
+    A caller that reads only the amount and picks its own window has silently
+    changed the cap.
+
+    Raises InvariantNotSet if the operator has not set a cap (fail-closed).
+    """
+    inv = load_invariants()
+    cap = inv.get("spend_cap_usd")
+    window = inv.get("spend_cap_window_days")
+    if cap is None:
+        raise InvariantNotSet(
+            "spend_cap_usd is null in config/invariants.yaml. Every stage launch "
+            "is refused until an operator sets a number. This is fail-closed on "
+            "purpose -- an unset cap is not an unlimited cap."
+        )
+    if window is None:
+        raise InvariantNotSet(
+            "spend_cap_window_days is null in config/invariants.yaml. A cap "
+            "amount without a window is not a cap."
+        )
+    # str() first: float -> Decimal would inherit binary float error into money.
+    return Decimal(str(cap)), int(window)
+
+
+def get_exploration_floor() -> float:
+    """Minimum exploration share. Fail-closed -- raises when unset."""
+    value = load_invariants().get("exploration_floor")
+    if value is None:
+        raise InvariantNotSet(
+            "exploration_floor is null in config/invariants.yaml."
+        )
+    return float(value)
+
+
+def get_evidence_thresholds() -> dict[str, Any]:
+    """Evidence minimums for promotion. Empty dict is a legitimate value."""
+    return dict(load_invariants().get("evidence_thresholds") or {})
+
+
+def get_brand_voice() -> dict[str, Any]:
+    """Portfolio-level voice constraints. Empty dict is a legitimate value."""
+    return dict(load_invariants().get("brand_voice") or {})
+
+
+def get_legal() -> dict[str, Any]:
+    """Legal/compliance constraints. Empty dict is a legitimate value."""
+    return dict(load_invariants().get("legal") or {})

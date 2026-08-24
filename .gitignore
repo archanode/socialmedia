@@ -7,6 +7,12 @@ secrets.json
 .venv/
 __pycache__/
 *.pyc
+.pytest_cache/
+
+# runtime output -- NSSM redirects the service's stdout/stderr into logs/
+logs/
+*.log
+backups/
 
 # spike scratch
 .planning/spikes/**/live_tokens.db

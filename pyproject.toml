@@ -1,0 +1,13 @@
+[tool.pytest.ini_options]
+# Repo root on sys.path so `from db.client import ...` works without an install.
+pythonpath = ["."]
+testpaths = ["tests"]
+
+markers = [
+    "slow: real-subprocess/network-heavy tests run at wave merge",
+]
+
+# Plan 01-05's Claude Agent SDK hook callbacks are async; auto mode means those
+# tests do not each need an explicit @pytest.mark.asyncio decorator.
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

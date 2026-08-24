@@ -1,0 +1,115 @@
+"""
+Shared fixtures.
+
+These tests talk to the REAL Supabase database over the Session Pooler. That is
+not laziness about mocking -- it is forced by what the phase is proving. There
+is no local Postgres anywhere in this architecture (Docker is rejected by D-19,
+Supabase is the only Postgres by D-01/D-04), and the crash-resume proof's entire
+premise is that state survives process death, which requires the state to be
+genuinely COMMITTED. The usual "wrap each test in a transaction and roll back"
+isolation trick would make that test vacuous: a child process cannot see rows
+inside another process's uncommitted transaction, so there would be nothing to
+resume from.
+
+Isolation is therefore by truncation, not by rollback.
+"""
+
+from __future__ import annotations
+
+import os
+import pathlib
+import sys
+
+import pytest
+
+# Repo root on sys.path. pyproject.toml sets pythonpath too, but a subprocess
+# spawned by a test does not inherit pytest's sys.path manipulation -- it needs
+# PYTHONPATH in its environment, which this makes available consistently.
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+# The venv interpreter, used for every subprocess a test launches. sys.executable
+# is already this when pytest runs under the venv, but being explicit means a
+# test cannot accidentally launch a system Python that has none of the pins.
+VENV_PYTHON = REPO_ROOT / ".venv" / "Scripts" / "python.exe"
+
+# Every table this plan's tests own. Truncated together with CASCADE because
+# pipeline_stages -> pipeline_runs and dead_letter -> pipeline_stages are real
+# FKs; truncating them separately in the wrong order fails.
+OPS_TABLES = ("dead_letter", "pipeline_stages", "pipeline_runs", "events")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _migrated_database():
+    """
+    Assert credentials exist, then bring the schema up to date -- once per run.
+
+    Autouse and session-scoped: no DB-touching test in this suite is meaningful
+    against an unmigrated database, so making it opt-out rather than opt-in
+    removes a whole class of confusing failure.
+    """
+    import keyring
+
+    from db.client import KEYRING_DB_URL_ENTRY, KEYRING_SERVICE, close_pool
+
+    if not keyring.get_password(KEYRING_SERVICE, KEYRING_DB_URL_ENTRY):
+        pytest.exit(
+            f"Missing secret {KEYRING_DB_URL_ENTRY!r} in Windows Credential "
+            f"Manager (service {KEYRING_SERVICE!r}).\n"
+            f"This is the user_setup step for plan 01-01. Store the Supabase "
+            f"SESSION POOLER URI (port 5432) with:\n"
+            f"    .venv\\Scripts\\python.exe ops/store_secret.py "
+            f"{KEYRING_DB_URL_ENTRY}",
+            returncode=1,
+        )
+
+    from db.client import get_conn
+    from db.migrate import apply_pending
+
+    with get_conn() as conn:
+        apply_pending(conn)
+
+    yield
+
+    close_pool()
+
+
+@pytest.fixture()
+def db_conn(_migrated_database):
+    """A pooled connection (autocommit) for a single test."""
+    from db.client import get_conn
+
+    with get_conn() as conn:
+        yield conn
+
+
+@pytest.fixture()
+def clean_ops_tables(db_conn):
+    """
+    Truncate the ops tables before the test body runs.
+
+    Before, not after, on purpose: when a test fails, the rows it left behind
+    are the evidence of why. Cleaning up afterwards would delete exactly the
+    state worth inspecting.
+    """
+    db_conn.execute(f"TRUNCATE {', '.join(OPS_TABLES)} RESTART IDENTITY CASCADE")
+    return db_conn
+
+
+@pytest.fixture()
+def child_env():
+    """
+    Base environment for a subprocess-launched orchestrator.
+
+    PYTHONPATH is set explicitly because `python -m orchestrator.main` in a child
+    process does not inherit pytest's sys.path edits, and PYTHONUNBUFFERED so a
+    child that gets killed mid-write does not lose its output to a stdio buffer.
+    """
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(REPO_ROOT)
+    env["PYTHONUNBUFFERED"] = "1"
+    # Ensure a stale pause seam from a previous test can never leak in.
+    env.pop("PIPELINE_TEST_PAUSE_AT_STAGE", None)
+    env.pop("PIPELINE_TEST_PAUSE_MARKER", None)
+    return env

@@ -1,0 +1,48 @@
+# =============================================================================
+# THE IMMUTABLE LAYER  (MEDIA_SYSTEM_BRIEF.md §B3, §B6)
+#
+# THIS FILE IS HUMAN-EDITED ONLY.
+#
+# No agent may write here. That restriction is enforced at the Claude Agent SDK
+# hook layer (REQ-008, plan 01-05), not by convention -- if an agent can edit
+# this file, the whole governance model is decorative. An agent politely
+# declining to edit it is not the same thing as being denied.
+#
+# Everything in this file is a circuit breaker, not a target. Values are read
+# by config/settings.py and consulted by the guards before work is launched.
+# =============================================================================
+
+# --- Spend circuit breaker (REQ-009) ----------------------------------------
+# The amount and the window MUST be read together. A cap number is meaningless
+# without the period it applies to, so nothing in code may hardcode either one
+# or infer the window from whatever a query happens to use.
+#
+# A null cap is FAIL-CLOSED: every stage launch is refused until an operator
+# writes a number here. That is deliberate -- an unset cap must never read as
+# "unlimited".
+#
+# Set to 300 / 7 per operator decision D-24 (2026-08-24). Flagged at the time
+# and confirmed: $300 per rolling 7 days is ~$1,300/month against a cost model
+# of $146-336/month, so this breaker sits roughly 4x above expected spend. It
+# is a runaway-detector, not a budget. Lowering it is a one-line change here.
+spend_cap_usd: 300
+spend_cap_window_days: 7
+
+# --- Evidence thresholds (REQ-027 / the learning loop) ----------------------
+# Minimum evidence a hypothesis must accumulate before it may be promoted.
+# Empty until the learning phase defines the metrics it is thresholding.
+evidence_thresholds: {}
+
+# --- Exploration floor -------------------------------------------------------
+# Minimum share of output reserved for exploration, so the loop cannot collapse
+# onto whatever is currently winning. null = not yet set by the operator.
+exploration_floor: null
+
+# --- Brand voice constraints -------------------------------------------------
+# Portfolio-level voice rules that no per-asset strategy may override.
+brand_voice: {}
+
+# --- Legal / compliance constraints ------------------------------------------
+# AI disclosure, platform ToS constraints, and anything else that is not
+# negotiable by an agent optimizing a metric.
+legal: {}

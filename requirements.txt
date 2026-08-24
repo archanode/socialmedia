@@ -1,0 +1,33 @@
+# Runtime dependencies -- pinned exactly.
+#
+# Every pin below comes from 01-RESEARCH.md "Standard Stack", where each was
+# confirmed to install as a native cp314 wheel on this machine's Python 3.14.3
+# with no source build. Do not float these to ranges: Python 3.14 is new enough
+# that wheel availability is a live risk, and an unpinned upgrade is how that
+# risk arrives silently.
+#
+# Install with:
+#   .venv\Scripts\python.exe -m pip install -r requirements.txt
+
+psycopg[binary]==3.3.4
+psycopg_pool==3.3.1
+apscheduler==3.11.3
+pydantic==2.13.4
+httpx==0.28.1
+# DEVIATION from the 01-RESEARCH.md pin of 0.2.144: that version does not exist
+# on PyPI (the index tops out at 0.2.143). RESEARCH.md's own Environment
+# Availability table records "0.2.144 (0.2.143 wheel observed)" -- i.e. the
+# version it actually installed and verified was 0.2.143, and 0.2.144 came from
+# a version-list reading, not a successful install. Same package, same OK
+# legitimacy verdict, adjacent version. Not a substituted package.
+claude-agent-sdk==0.2.143
+keyring==25.7.0
+
+# Storage/Realtime only, for later phases. NOT the DB access path -- PostgREST
+# resolves one SQL statement per request with no client-driven multi-statement
+# transaction, which is structurally incompatible with the outbox contract
+# (D-12/D-13). All transactional DB work goes through psycopg in db/client.py.
+supabase==2.31.0
+
+# config/invariants.yaml parser (Brief §B3/§B6 immutable governance layer).
+PyYAML==6.0.3
