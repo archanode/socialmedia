@@ -1,0 +1,465 @@
+"""
+REQ-009's ledger half: the spend circuit breaker, at the only place stages launch.
+
+ROADMAP Phase 1 success criterion 5 is one sentence -- "a seeded over-cap
+cost_ledger refuses the next stage launch" -- and `test_over_cap_ledger_refuses_
+the_stage_launch` is that sentence executed. It drives a real run through the
+real state machine against the real database, and asserts the stage row never
+leaves 'pending'. Asserting only that an exception was raised would leave the
+important half untested: a guard that raises AFTER flipping the stage to
+'running' has already let the work start.
+
+The fail-closed direction
+-------------------------
+The inversion this file exists to prevent is treating "no cap configured" as
+"no limit". That reading is silent, it looks like success, and it removes the
+circuit breaker at exactly the moment the operator believes they installed one.
+`test_a_null_cap_refuses_every_launch` asserts the opposite reading: an unset
+cap REFUSES. It is not a skip, not a warning, not a default -- the launch does
+not happen.
+
+Injected caps, tiny amounts
+---------------------------
+Every test here injects its own cap instead of using the operator's real one,
+and seeds ledger amounts of a few dollars rather than a few hundred. That is
+deliberate isolation, not convenience: an over-cap row left behind by a crashed
+test run would otherwise sit in the shared database and refuse unrelated
+pipeline launches later, with a failure that points nowhere near this file.
+"""
+
+from __future__ import annotations
+
+import ast
+import pathlib
+from decimal import Decimal
+
+import pytest
+
+from config import settings
+from db import spend_guard
+from db.spend_guard import (
+    SpendCapExceeded,
+    SpendCapNotConfigured,
+    check_spend_cap,
+)
+from orchestrator import state_machine
+
+GUARD_SOURCE = pathlib.Path(spend_guard.__file__)
+
+PIPELINE_TYPE = "spendguard-test"
+STAGE_NAME = "spendguard-work"
+
+
+# ---------------------------------------------------------------------------
+# Fixtures
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def asset_id(clean_b5_tables) -> int:
+    return clean_b5_tables.execute(
+        "INSERT INTO assets (slug, name, status) VALUES (%s, %s, %s) RETURNING id",
+        ("spend-guard-asset", "Spend Guard Asset", "active"),
+    ).fetchone()[0]
+
+
+@pytest.fixture()
+def seed_spend(clean_b5_tables):
+    """Write a cost_ledger row, optionally backdated by whole days."""
+
+    def _seed(asset: int, amount: str, days_ago: int = 0) -> None:
+        clean_b5_tables.execute(
+            """
+            INSERT INTO cost_ledger
+                (asset_id, agent_role, provider, category, amount_usd, recorded_at)
+            VALUES (%s, 'researcher', 'anthropic', 'llm', %s,
+                    now() - make_interval(days => %s))
+            """,
+            (asset, Decimal(amount), days_ago),
+        )
+
+    return _seed
+
+
+@pytest.fixture()
+def registered_stage(monkeypatch):
+    """A trivial stage body, so a launch that is ALLOWED visibly completes."""
+    calls: list[int] = []
+
+    def _body(run_id: int, stage_id: int, conn) -> dict:
+        calls.append(stage_id)
+        return {"ran": True}
+
+    monkeypatch.setitem(state_machine.STAGE_REGISTRY, STAGE_NAME, _body)
+    monkeypatch.setitem(state_machine.PIPELINES, PIPELINE_TYPE, [STAGE_NAME])
+    return calls
+
+
+@pytest.fixture()
+def inject_cap(monkeypatch):
+    """
+    Override the operator's invariants for the duration of one test.
+
+    Patches the settings CACHE rather than settings.get_spend_cap, so the real
+    accessor -- including its fail-closed raise on a null value -- is the code
+    actually under test. A monkeypatched get_spend_cap would let a broken
+    accessor pass.
+    """
+
+    def _inject(cap_usd, window_days):
+        monkeypatch.setattr(
+            settings,
+            "_cache",
+            {"spend_cap_usd": cap_usd, "spend_cap_window_days": window_days},
+        )
+
+    return _inject
+
+
+def _launch(conn, asset: int | None):
+    """Create a run and drive it -- the production launch path, start to end."""
+    run_id = state_machine.create_or_resume_run(conn, asset, PIPELINE_TYPE)
+    return run_id, state_machine.resume_run(conn, run_id)
+
+
+def _stage_status(conn, run_id: int) -> str:
+    return conn.execute(
+        "SELECT status FROM pipeline_stages WHERE run_id = %s", (run_id,)
+    ).fetchone()[0]
+
+
+def _refusal_events(conn) -> list[dict]:
+    return [
+        r[0]
+        for r in conn.execute(
+            "SELECT detail FROM events WHERE category = 'spend.refused' ORDER BY id"
+        ).fetchall()
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Test 1 -- ROADMAP criterion 5
+# ---------------------------------------------------------------------------
+
+
+def test_over_cap_ledger_refuses_the_stage_launch(
+    clean_b5_tables, asset_id, seed_spend, registered_stage, inject_cap
+):
+    conn = clean_b5_tables
+    seed_spend(asset_id, "6.00")
+    seed_spend(asset_id, "5.00")
+    inject_cap(Decimal("10.00"), 7)
+
+    run_id = state_machine.create_or_resume_run(conn, asset_id, PIPELINE_TYPE)
+
+    with pytest.raises(SpendCapExceeded) as excinfo:
+        state_machine.resume_run(conn, run_id)
+
+    # The stage NEVER entered 'running'. This is the half that matters: a guard
+    # that raises after the CAS claim has already started the work it refused.
+    assert _stage_status(conn, run_id) == "pending"
+
+    # The stage body was never entered either.
+    assert registered_stage == []
+
+    # The exception carries the numbers an operator needs to act, and they are
+    # exact Decimals -- not floats that render as 11.000000000000002.
+    exc = excinfo.value
+    assert exc.spent == Decimal("11.0000")
+    assert exc.cap_usd == Decimal("10.00")
+    assert exc.asset_id == asset_id
+
+    # And the refusal is on the forensic record, which is what plan 01-06 pages
+    # on. A circuit breaker that trips silently is indistinguishable from a
+    # system that has quietly stopped working.
+    events = _refusal_events(conn)
+    assert len(events) == 1
+    assert events[0]["asset_id"] == asset_id
+    assert events[0]["reason"] == "cap_exceeded"
+    assert Decimal(str(events[0]["spent"])) == Decimal("11.0000")
+
+
+def test_spend_exactly_at_the_cap_refuses(
+    clean_b5_tables, asset_id, seed_spend, registered_stage, inject_cap
+):
+    """
+    `>=`, not `>`. At the boundary the cap is already reached, and the next
+    stage would spend past it -- a breaker that permits the launch that crosses
+    the line is a breaker set one stage too late.
+    """
+    conn = clean_b5_tables
+    seed_spend(asset_id, "10.00")
+    inject_cap(Decimal("10.00"), 7)
+
+    run_id = state_machine.create_or_resume_run(conn, asset_id, PIPELINE_TYPE)
+    with pytest.raises(SpendCapExceeded):
+        state_machine.resume_run(conn, run_id)
+    assert _stage_status(conn, run_id) == "pending"
+
+
+# ---------------------------------------------------------------------------
+# Test 2 -- under cap, work proceeds
+# ---------------------------------------------------------------------------
+
+
+def test_under_cap_launch_proceeds(
+    clean_b5_tables, asset_id, seed_spend, registered_stage, inject_cap
+):
+    """The guard must not be a brake that is always on -- half of proving a
+    circuit breaker works is proving it lets current through."""
+    conn = clean_b5_tables
+    seed_spend(asset_id, "2.50")
+    inject_cap(Decimal("10.00"), 7)
+
+    run_id, status = _launch(conn, asset_id)
+
+    assert status == "completed"
+    assert _stage_status(conn, run_id) == "completed"
+    assert len(registered_stage) == 1
+    assert _refusal_events(conn) == []
+
+
+def test_an_empty_ledger_is_under_cap(
+    clean_b5_tables, asset_id, registered_stage, inject_cap
+):
+    """COALESCE around the SUM: no rows means zero spent, not NULL. A NULL
+    compared against the cap is neither greater nor less, so the guard would
+    fall through and permit the launch for the wrong reason."""
+    conn = clean_b5_tables
+    inject_cap(Decimal("10.00"), 7)
+
+    run_id, status = _launch(conn, asset_id)
+    assert status == "completed"
+
+
+# ---------------------------------------------------------------------------
+# Test 3 -- fail-closed on an unconfigured cap
+# ---------------------------------------------------------------------------
+
+
+def test_a_null_cap_refuses_every_launch(
+    clean_b5_tables, asset_id, registered_stage, inject_cap
+):
+    """
+    REQ-009 fail-closed, stated as plainly as it can be: with no cap set, the
+    launch is REFUSED. Not skipped, not permitted with a warning.
+
+    The ledger here is EMPTY. There is no spend at all, and the launch is still
+    refused -- which is the point. The refusal is caused by the absent cap, not
+    by the money.
+    """
+    conn = clean_b5_tables
+    inject_cap(None, 7)
+
+    run_id = state_machine.create_or_resume_run(conn, asset_id, PIPELINE_TYPE)
+
+    with pytest.raises(SpendCapNotConfigured):
+        state_machine.resume_run(conn, run_id)
+
+    assert _stage_status(conn, run_id) == "pending"
+    assert registered_stage == []
+
+    events = _refusal_events(conn)
+    assert len(events) == 1
+    # A DISTINCT reason from cap_exceeded. The two refusals need different
+    # operator responses -- one waits for the window to roll, the other needs
+    # someone to edit invariants.yaml -- so a pager that cannot tell them apart
+    # sends the wrong instruction.
+    assert events[0]["reason"] == "cap_not_configured"
+
+
+def test_a_null_window_refuses_every_launch(
+    clean_b5_tables, asset_id, registered_stage, inject_cap
+):
+    """An amount with no period is not a cap (D-24). Both halves or neither."""
+    conn = clean_b5_tables
+    inject_cap(Decimal("10.00"), None)
+
+    run_id = state_machine.create_or_resume_run(conn, asset_id, PIPELINE_TYPE)
+    with pytest.raises(SpendCapNotConfigured):
+        state_machine.resume_run(conn, run_id)
+    assert _stage_status(conn, run_id) == "pending"
+
+
+def test_unconfigured_is_a_subclass_of_exceeded(clean_b5_tables, asset_id):
+    """
+    Fail-closed by inheritance.
+
+    Any caller that writes `except SpendCapExceeded:` and refuses -- the obvious
+    thing to write, and the name the plan publishes -- also refuses when the cap
+    is missing. If these were siblings, that caller would let the unconfigured
+    case escape as an unhandled error or, worse, someone would "fix" it by
+    catching only the narrow type and continuing.
+    """
+    assert issubclass(SpendCapNotConfigured, SpendCapExceeded)
+
+    with pytest.raises(SpendCapExceeded):
+        check_spend_cap(clean_b5_tables, asset_id, None, 7)
+
+
+def test_the_guard_contains_no_hardcoded_dollar_amount():
+    """
+    The cap is operator config (D-24, invariants.yaml), never code.
+
+    An AST walk rather than a regex over the text: a comment or docstring that
+    mentions $300 is fine and useful, while a numeric literal in executable code
+    is the failure -- a second, invisible cap that no edit to invariants.yaml
+    can change. Distinguishing the two is exactly what parsing buys.
+    """
+    tree = ast.parse(GUARD_SOURCE.read_text(encoding="utf-8"))
+    numbers = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, (int, float, complex))
+        and not isinstance(node.value, bool)
+    ]
+    assert numbers == [], (
+        "numeric literals in db/spend_guard.py at lines "
+        f"{[n.lineno for n in numbers]} -- the cap and the window are read from "
+        "config/invariants.yaml, so no number belongs in this module"
+    )
+
+
+def test_the_real_invariants_file_still_carries_a_cap():
+    """
+    Guards the guard.
+
+    Every other test in this file injects a cap, so all of them would still pass
+    if someone blanked spend_cap_usd in invariants.yaml. In production that
+    would halt the entire system fail-closed -- correct behaviour, but the
+    operator should learn it from a test, not from a pipeline that stopped
+    overnight.
+    """
+    cap, window = settings.get_spend_cap()
+    assert cap > 0
+    assert window > 0
+
+
+# ---------------------------------------------------------------------------
+# Test 4 -- the rolling window
+# ---------------------------------------------------------------------------
+
+
+def test_spend_outside_the_window_does_not_count(
+    clean_b5_tables, asset_id, seed_spend, registered_stage, inject_cap
+):
+    """
+    Rolling, not cumulative. A cap that summed all history would trip once and
+    then refuse forever, which is a kill switch rather than a circuit breaker.
+    """
+    conn = clean_b5_tables
+    seed_spend(asset_id, "50.00", days_ago=10)  # outside a 7-day window
+    seed_spend(asset_id, "2.00", days_ago=1)  # inside
+    inject_cap(Decimal("10.00"), 7)
+
+    run_id, status = _launch(conn, asset_id)
+    assert status == "completed"
+
+    # Directly, so the assertion is about the sum and not just the outcome.
+    spent = check_spend_cap(conn, asset_id, Decimal("10.00"), 7)
+    assert spent == Decimal("2.0000")
+
+
+def test_widening_the_window_pulls_old_spend_back_in(
+    clean_b5_tables, asset_id, seed_spend
+):
+    """The same ledger, two windows, two answers -- proof the window is really
+    applied rather than the boundary happening to fall conveniently."""
+    conn = clean_b5_tables
+    seed_spend(asset_id, "50.00", days_ago=10)
+    seed_spend(asset_id, "2.00", days_ago=1)
+
+    assert check_spend_cap(conn, asset_id, Decimal("100.00"), 7) == Decimal("2.0000")
+    assert check_spend_cap(conn, asset_id, Decimal("100.00"), 30) == Decimal("52.0000")
+
+
+def test_the_window_boundary_is_inclusive_of_recent_spend(
+    clean_b5_tables, asset_id, seed_spend
+):
+    """A row recorded 6 days into a 7-day window counts. Off-by-one here means
+    a whole day of spend is invisible to the breaker."""
+    conn = clean_b5_tables
+    seed_spend(asset_id, "3.00", days_ago=6)
+    assert check_spend_cap(conn, asset_id, Decimal("100.00"), 7) == Decimal("3.0000")
+
+
+# ---------------------------------------------------------------------------
+# Scope of the sum
+# ---------------------------------------------------------------------------
+
+
+def test_another_assets_spend_does_not_count_against_this_one(
+    clean_b5_tables, asset_id, seed_spend
+):
+    conn = clean_b5_tables
+    other = conn.execute(
+        "INSERT INTO assets (slug, name, status) VALUES (%s, %s, %s) RETURNING id",
+        ("other-asset", "Other Asset", "active"),
+    ).fetchone()[0]
+    seed_spend(other, "99.00")
+    seed_spend(asset_id, "1.00")
+
+    assert check_spend_cap(conn, asset_id, Decimal("100.00"), 7) == Decimal("1.0000")
+
+
+def test_an_unattributed_run_is_checked_against_portfolio_wide_spend(
+    clean_b5_tables, asset_id, seed_spend, registered_stage, inject_cap
+):
+    """
+    pipeline_runs.asset_id is nullable -- the tracer and any portfolio-level run
+    have no owning asset. The tempting reading is "no asset, no ledger rows, no
+    limit", and that reading is a hole straight through the breaker.
+
+    So asset_id=None sums the WHOLE ledger. That is the strictly more
+    conservative choice: the portfolio total is never smaller than any single
+    asset's share, so an unattributed run can only ever be held to a tighter
+    standard than an attributed one, never a looser one.
+    """
+    conn = clean_b5_tables
+    seed_spend(asset_id, "11.00")
+    inject_cap(Decimal("10.00"), 7)
+
+    run_id = state_machine.create_or_resume_run(conn, None, PIPELINE_TYPE)
+    with pytest.raises(SpendCapExceeded):
+        state_machine.resume_run(conn, run_id)
+    assert _stage_status(conn, run_id) == "pending"
+
+    assert check_spend_cap(conn, None, Decimal("100.00"), 7) == Decimal("11.0000")
+
+
+# ---------------------------------------------------------------------------
+# Exactness -- the reason amount_usd is NUMERIC
+# ---------------------------------------------------------------------------
+
+
+def test_the_rolling_sum_is_exact_decimal_arithmetic(
+    clean_b5_tables, asset_id, seed_spend
+):
+    """
+    Ten rows of $0.10 sum to exactly $1.00 and trip a $1.00 cap.
+
+    In binary floating point that sum is 0.9999999999999999, which is UNDER a
+    1.00 cap -- the breaker silently fails to trip. This is the concrete failure
+    that NUMERIC(10,4) on cost_ledger.amount_usd prevents, demonstrated end to
+    end rather than argued about in a comment.
+    """
+    conn = clean_b5_tables
+    for _ in range(10):
+        seed_spend(asset_id, "0.10")
+
+    with pytest.raises(SpendCapExceeded) as excinfo:
+        check_spend_cap(conn, asset_id, Decimal("1.00"), 7)
+
+    assert excinfo.value.spent == Decimal("1.0000")
+    assert isinstance(excinfo.value.spent, Decimal)
+
+
+def test_the_guard_returns_the_amount_spent_when_it_permits(
+    clean_b5_tables, asset_id, seed_spend
+):
+    """A permitted check still reports the running total, so a caller that wants
+    to log or page at 80% of the cap does not have to re-query."""
+    conn = clean_b5_tables
+    seed_spend(asset_id, "4.25")
+    assert check_spend_cap(conn, asset_id, Decimal("10.00"), 7) == Decimal("4.2500")
