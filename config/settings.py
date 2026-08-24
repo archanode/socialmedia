@@ -37,6 +37,19 @@ ASSETS_DIR = CONFIG_DIR / "assets"
 SUBAGENT_SPAWN_DEPTH = 2
 MAX_CONCURRENT_SUBAGENTS = 5
 
+# Per-query ceiling handed to every ClaudeAgentOptions build (REQ-009). This is
+# the SDK-level half of the spend control and it is a different instrument from
+# the spend cap in invariants.yaml: the cap is a rolling-window circuit breaker
+# the operator tunes, while this is a per-call ceiling that stops one looping
+# agent from burning the whole window's budget before the breaker is next
+# consulted. It lives here rather than in invariants.yaml because it is an
+# engineering ceiling, not a governance decision -- same reasoning as the
+# subagent caps above.
+#
+# There is deliberately no "unlimited" value. agents/options.py rejects a
+# non-positive budget, so every query carries a real number.
+DEFAULT_MAX_BUDGET_USD = 2.50
+
 
 class InvariantNotSet(Exception):
     """
