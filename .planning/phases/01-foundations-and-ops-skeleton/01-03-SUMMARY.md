@@ -218,6 +218,8 @@ Task 2 is marked `tdd="true"`, but its implementation — the CHECK constraint �
 
 Diagnosed rather than papered over: the same tests had passed 30 seconds earlier in a 312-test full-suite run, and "the row I just created has vanished" is not a failure mode anything in this diff can produce. Resolved by polling for an exclusive window before each verification run. **All reported green results were obtained with no other pytest process running.**
 
+This is not a one-off and it is not confined to sibling tests. A later full-suite run under concurrency failed `test_spend_guard.py::test_a_null_window_refuses_every_launch` and errored `::test_unconfigured_is_a_subclass_of_exceeded` — **this plan's own tests** — and both passed immediately on a re-run with exclusive access (117 passed, 23.33s). So a red result on this suite is not evidence of a defect until exclusivity has been confirmed; anyone re-verifying this plan should check for a concurrent `pytest` process first.
+
 The underlying hazard is real but out of this plan's scope: two sessions truncating overlapping table sets in different lock orders will deadlock. It does not arise in the system's actual design (D-04 puts exactly one orchestrator process in this architecture) or in a single test session.
 
 ## Verified Output
