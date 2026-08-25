@@ -1,6 +1,6 @@
 # HANDOFF — read this first when you come back
 
-**Written:** 2026-08-25 16:05
+**Written:** 2026-08-25 16:05 · **Updated:** 2026-08-25 17:15 (reboot survival PASSED)
 **State:** Phase 1 complete. The service is running unattended and has completed
 scheduled pipeline runs on its own. Phase 2 not started.
 **Tests:** 502 passing on an exclusive run. **Commits:** 52.
@@ -9,9 +9,9 @@ scheduled pipeline runs on its own. Phase 2 not started.
 
 ## TL;DR — the three things to do, in order
 
-1. **Restart the computer**, then run `Get-Service MediaSystemOrchestrator`.
-   Expect `Status : Running` **without you starting it**. That is Phase 1's last
-   unproven claim. Not urgent — nothing is broken and nothing depends on it.
+1. ~~Restart the computer and check the service comes back.~~ **DONE — PASSED
+   2026-08-25.** Boot at 16:40:01, scheduler started at 16:40:21, nobody touched it.
+   Phase 1 has no unproven ops claims left. Detail under "Reboot survival" below.
 2. **Check your phone** for a Telegram message from `Mediasocialfriendbot`.
    The API returned 200 and a real message was sent; only you can confirm it arrived.
 3. **Decide the TikTok adapter** — `api`, `bridge`, or `browser`. This is the only
@@ -42,9 +42,10 @@ a Windows service and running as you read this.
 - **16:25 local** — created run 2, collected, reported, completed in ~1s
 - **health checks every 10 min**, reaper every 2 min, all under LocalSystem reading
   machine-scoped secrets against Supabase
+- **16:40 local** — the machine rebooted; the service came back on its own twenty
+  seconds later and has run clean since (runs 3 and 4 completed unattended)
 
-That is the whole Phase 1 milestone working end to end, unattended, except reboot
-survival.
+That is the whole Phase 1 milestone working end to end, unattended, reboot included.
 
 ---
 
@@ -79,8 +80,11 @@ and it fails open. Full detail in `REQUIREMENTS.md` under "REQ-009 status detail
 
 ## Not verified — be honest about these
 
-1. **Reboot survival.** `AUTO_START` is configured. Configured is not the same as
-   works. This is item 1 above.
+1. ~~**Reboot survival.**~~ **VERIFIED 2026-08-25.** The machine rebooted at
+   `16:40:01`; `logs/service.log` shows `Scheduler started` at `16:40:21` with the
+   full job set, and `tracer run 3` completed unattended at `16:55`. `Get-Service`
+   reports `Running` / `Automatic`. Started by the SCM at boot, not by a human —
+   twenty seconds is not a hand on a keyboard.
 2. **Telegram arrival on the phone.** API said 200. That is not the same as delivered.
 3. **Backups are built but NOT verified.** `ops/backup.py` runs and exports 29 tables.
    Restore-and-verify is Phase 7. **An unverified backup you believe in is worse than

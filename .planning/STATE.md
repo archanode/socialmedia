@@ -3,8 +3,8 @@ gsd_state_version: 1.0
 current_phase: 1
 current_phase_name: Foundations and ops skeleton
 status: planning
-stopped_at: Phase 1 complete; DPAPI service-context proof PASSED; full install outstanding
-last_updated: "2026-08-24T19:48:01.764Z"
+stopped_at: Phase 1 complete and fully verified incl. reboot survival; blocked on the TikTok adapter decision
+last_updated: "2026-08-25T15:15:00.000Z"
 last_activity: 2026-08-24
 last_activity_desc: SPIKE-002 run. Half A (transactional refresh-token persistence)
 state_head: 3377c0ae49b243edb446e77ff98cf4a1fd2c46dd
@@ -24,7 +24,7 @@ See: .planning/PROJECT.md (updated 2026-08-24)
 
 **Core value:** The system produces honest, evidence-gated learning about what actually works for
 each brand, and acts on it.
-**Current focus:** Phase 1 — Foundations and ops skeleton (6 of 6 plans complete; one elevated human step outstanding)
+**Current focus:** Phase 1 complete and verified end to end; Phase 2 planning blocked on the TikTok adapter decision
 
 ## Current Position
 
@@ -33,7 +33,10 @@ Plan: 0 of 0
 Status: Phase 1 COMPLETE. 502 tests passing exclusively. The SERVICE-context secret read is
 VERIFIED (2026-08-25 09:15:24, ctx=SERVICE, user=MOBILEDESK$, fingerprint c256f17a5869 matching
 the interactive read -- LocalSystem decrypted the SAME secret, not merely a non-empty value).
-Outstanding: the full (non-VerifyOnly) service install and a reboot-survival check.
+Reboot survival VERIFIED 2026-08-25: boot 16:40:01 local, scheduler started 16:40:21 under the
+SCM with no human action; tracer runs 3 and 4 completed unattended afterwards. No unproven Phase 1
+ops claim remains. Outstanding: operator confirmation that the Telegram message reached the phone,
+and the TikTok adapter decision (blocks Phase 2 planning).
 Last activity: 2026-08-24 — SPIKE-002 run. Half A (transactional refresh-token persistence)
 VALIDATED, 10/10 crash scenarios. Half B (live OAuth, SELF_ONLY publish, live rotation ×2)
 BLOCKED on a TikTok developer app and an HTTPS redirect URI. Three findings corrected into
