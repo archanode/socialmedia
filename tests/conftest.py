@@ -106,14 +106,20 @@ def _migrated_database():
     against an unmigrated database, so making it opt-out rather than opt-in
     removes a whole class of confusing failure.
     """
-    import keyring
+    # D-22 as amended: the store is ops.secrets (machine-scoped DPAPI), not
+    # keyring. The DPAPI migration repointed every source call site but left
+    # these two test call sites on `import keyring` while uninstalling the
+    # package -- which took the whole suite from 502 passing to 502 collection
+    # errors, silently, because nothing re-ran it. Read through the same
+    # accessor db/client.py uses so the two cannot diverge again.
+    from ops.secrets import get_secret, store_location
 
     from db.client import KEYRING_DB_URL_ENTRY, KEYRING_SERVICE, close_pool
 
-    if not keyring.get_password(KEYRING_SERVICE, KEYRING_DB_URL_ENTRY):
+    if not get_secret(KEYRING_DB_URL_ENTRY):
         pytest.exit(
-            f"Missing secret {KEYRING_DB_URL_ENTRY!r} in Windows Credential "
-            f"Manager (service {KEYRING_SERVICE!r}).\n"
+            f"Missing secret {KEYRING_DB_URL_ENTRY!r} in the machine-scoped "
+            f"secret store (service {KEYRING_SERVICE!r}, {store_location()}).\n"
             f"This is the user_setup step for plan 01-01. Store the Supabase "
             f"SESSION POOLER URI (port 5432) with:\n"
             f"    .venv\\Scripts\\python.exe ops/store_secret.py "

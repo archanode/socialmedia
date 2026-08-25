@@ -56,7 +56,7 @@ import json
 import threading
 from typing import Any, Iterator
 
-from ops.secrets import get_secret
+from ops.secrets import get_secret, store_location
 import psycopg
 from psycopg_pool import ConnectionPool
 
@@ -92,8 +92,8 @@ def _fetch_db_url() -> str:
     url = get_secret(KEYRING_DB_URL_ENTRY)
     if not url:
         raise SecretMissing(
-            f"No {KEYRING_DB_URL_ENTRY!r} found in Windows Credential Manager "
-            f"under service {KEYRING_SERVICE!r}.\n"
+            f"No {KEYRING_DB_URL_ENTRY!r} found in the machine-scoped secret store "
+            f"under service {KEYRING_SERVICE!r} ({store_location()}).\n"
             f"Store it with:  .venv\\Scripts\\python.exe ops/store_secret.py "
             f"{KEYRING_DB_URL_ENTRY}\n"
             f"Use the Supabase SESSION POOLER URI (port 5432) -- not the Direct "

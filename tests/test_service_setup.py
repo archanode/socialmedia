@@ -303,11 +303,9 @@ def test_the_canary_never_records_the_secret_value():
     result = verify_service_secret.run_canary()
     assert result["readable"] is True
 
-    import keyring
+    from ops.secrets import get_secret
 
-    value = keyring.get_password(
-        verify_service_secret.KEYRING_SERVICE, verify_service_secret.CANARY_ENTRY
-    )
+    value = get_secret(verify_service_secret.CANARY_ENTRY)
     blob = json.dumps(result, default=str)
     assert value not in blob
     # The fingerprint is a truncated digest, not a prefix of the value.
