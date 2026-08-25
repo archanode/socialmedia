@@ -110,8 +110,32 @@ class PublisherPort(Protocol):
         """Query the creator's current posting capabilities. Mandatory before a direct post."""
         ...
 
-    def publish(self, content_item_id: int, channel_id: int, asset_path: str) -> dict:
-        """Returns the platform's response payload, or raises."""
+    def publish(
+        self,
+        content_item_id: int,
+        channel_id: int,
+        asset_path: str,
+        post_info: dict,
+    ) -> dict:
+        """
+        Returns the platform's response payload, or raises.
+
+        `post_info` is a REQUIRED parameter, for the same reason `creator_info`
+        is a port method rather than an implementation detail: REQ-002 makes the
+        platform AI-disclosure flag mandatory on EVERY published item, and a
+        contract that leaves it out is a contract an adapter can satisfy while
+        omitting it entirely.
+
+        It was previously absent, so the disclosure field lived only in a helper
+        on one fake -- meaning the live adapter Phase 2 types against this
+        Protocol could have been written, type-checked and reviewed without the
+        flag ever appearing in it. Callers build this object with the publisher's
+        `build_post_info`, which refuses to let `is_aigc` be turned off.
+
+        Non-disclosure is the ONLY documented distribution penalty in this space
+        `[V]`. No platform penalizes content for being AI-generated; TikTok
+        penalizes hiding it.
+        """
         ...
 
 

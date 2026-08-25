@@ -79,7 +79,7 @@ _pool_lock = threading.Lock()
 
 
 class SecretMissing(Exception):
-    """The Supabase connection URI is not in Windows Credential Manager."""
+    """The Supabase connection URI is not in the machine-scoped secret store."""
 
 
 def _fetch_db_url() -> str:

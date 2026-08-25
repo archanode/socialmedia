@@ -37,13 +37,21 @@ disclosure flag on every post, and SPIKE-002 pinned this as the field name `[V]`
 
 Adapter triple (D-11)
 ---------------------
-`get_tiktok_publisher` accepts `api`, `bridge` and `browser`. All three return
-the same fake, because Phase 1 commits to none of them -- the decision is
-explicitly deferred (CONTEXT "Deferred Ideas": an unaudited client cannot post
-publicly regardless of account tier `[V]`, so the choice is a real one with real
-consequences for REQ-013). The label is recorded on the instance so a test can
-assert the selection reached the adapter, and so the day a live adapter lands,
-the branch to add is obvious and singular.
+`get_tiktok_publisher` accepts `api`, `bridge` and `browser`. All three still
+return the same fake -- Phase 1 ships no live adapter at all -- but the choice
+itself is no longer open: **D-29 (2026-08-25) selected `bridge`.**
+
+The reasoning, since the alternatives are not deleted: an unaudited client cannot
+post publicly regardless of account tier `[V]`, so `api` costs a 3-6 week audit
+wait before anything can post. `browser` avoids that but collapses the Brief SA2
+identity isolation REQ-013 protects, by putting the revenue account behind an
+automatable browser session. `bridge` publishes through a provider's already
+audited app: public posting immediately, and REQ-013 stands unamended.
+
+`api` remains the endgame once REQ-032's audit clears, and D-10's port contract
+makes that swap a transport change. The label is recorded on the instance so a
+test can assert the selection reached the adapter, and so the branch to add is
+obvious and singular.
 """
 
 from __future__ import annotations
@@ -172,6 +180,18 @@ class FakeTikTokPublisher(FakeAdapterBase):
                 f"invalid privacy_level {privacy_level!r}",
                 payload={"error": {"code": "invalid_params"}},
             )
+        if "is_aigc" in overrides and overrides["is_aigc"] is not True:
+            # REQ-002 is an invariant, not a default. Defaulting it to True and
+            # then letting `**overrides` quietly unset it would have made the
+            # disclosure exactly what the paragraph above says it must not be:
+            # something a caller has to remember. Refused rather than ignored,
+            # so a caller who believes they are turning it off finds out.
+            raise PlatformError(
+                "is_aigc cannot be disabled -- REQ-002 requires the AI-disclosure "
+                "flag on every published item, and non-disclosure is the only "
+                "documented distribution penalty this platform applies [V]",
+                payload={"error": {"code": "invalid_params"}},
+            )
         post_info = {
             "privacy_level": privacy_level,
             "title": title,
@@ -186,9 +206,20 @@ class FakeTikTokPublisher(FakeAdapterBase):
         post_info.update(overrides)
         return post_info
 
-    def publish(self, content_item_id: int, channel_id: int, asset_path: str) -> dict:
+    def publish(
+        self,
+        content_item_id: int,
+        channel_id: int,
+        asset_path: str,
+        post_info: dict,
+    ) -> dict:
         """
         `POST /v2/post/publish/video/init/` `[V]`, returning `data.publish_id`.
+
+        `post_info` is required by the port (REQ-002) and re-checked HERE rather
+        than trusted from `build_post_info`. The helper is the convenient path,
+        not the only one: a caller may assemble the dict itself, and the check
+        that matters belongs at the boundary the live adapter will also cross.
 
         The response shape is the one RESEARCH §8 specifies and the spike's
         status endpoint keys off: `{"data": {"publish_id": ...}}`. Under
@@ -202,7 +233,14 @@ class FakeTikTokPublisher(FakeAdapterBase):
             content_item_id=content_item_id,
             channel_id=channel_id,
             asset_path=asset_path,
+            post_info=post_info,
         )
+        if post_info.get("is_aigc") is not True:
+            raise PlatformError(
+                "post_info.is_aigc must be True -- REQ-002 requires the "
+                "AI-disclosure flag on every published item",
+                payload={"error": {"code": "invalid_params"}},
+            )
         self._fail_if_configured()
 
         if self.require_creator_info and not self.creator_info_queried:

@@ -69,7 +69,12 @@ def _tiktok_primary(fake):
         fake.creator_info()
     except (TimeoutError, ConnectionResetError, PlatformError):
         pass
-    return fake.publish(content_item_id=1, channel_id=2, asset_path="clip.mp4")
+    return fake.publish(
+        content_item_id=1,
+        channel_id=2,
+        asset_path="clip.mp4",
+        post_info=fake.build_post_info("t"),
+    )
 
 
 FAKES = {
@@ -302,7 +307,7 @@ def test_the_approval_request_carries_the_researched_callback_encoding():
 def test_the_publish_response_uses_the_transcribed_publish_id_shape():
     fake = FakeTikTokPublisher()
     fake.creator_info()
-    response = fake.publish(1, 2, "clip.mp4")
+    response = fake.publish(1, 2, "clip.mp4", fake.build_post_info("t"))
     assert "publish_id" in response["data"], response
 
 
@@ -329,7 +334,7 @@ def test_publish_refuses_before_the_mandatory_creator_info_query():
     """
     fake = FakeTikTokPublisher()
     with pytest.raises(PlatformError) as exc:
-        fake.publish(1, 2, "clip.mp4")
+        fake.publish(1, 2, "clip.mp4", fake.build_post_info("t"))
     assert "creator_info" in str(exc.value)
 
 
@@ -344,6 +349,74 @@ def test_post_info_carries_every_transcribed_field_and_discloses_ai():
     assert set(post_info) == set(POST_INFO_FIELDS)
     assert post_info["is_aigc"] is True
     assert post_info["privacy_level"] == "SELF_ONLY"
+
+
+def test_the_ai_disclosure_flag_cannot_be_turned_off(): 
+    """
+    REQ-002 is an invariant, not a default.
+
+    `build_post_info` defaults `is_aigc` to True precisely so no caller has to
+    remember it -- but it also took `**overrides`, which let a caller pass
+    `is_aigc=False` and get it, silently, defeating the default's whole reason
+    for existing. Refused rather than ignored: a caller who believes they turned
+    disclosure off must find out that they did not.
+
+    Non-disclosure is the ONLY documented distribution penalty in this space
+    `[V]`. Nothing penalizes content for BEING AI-generated; TikTok penalizes
+    hiding it. So this is not caution -- turning it off is the strictly worse
+    option on the platform's own terms.
+    """
+    fake = FakeTikTokPublisher()
+
+    for attempt in (False, None, 0, "false"):
+        with pytest.raises(PlatformError) as exc:
+            fake.build_post_info("t", is_aigc=attempt)
+        assert "is_aigc" in str(exc.value)
+
+    # Passing it explicitly True is fine -- the guard rejects disabling it, not
+    # stating it.
+    assert fake.build_post_info("t", is_aigc=True)["is_aigc"] is True
+
+
+def test_publish_refuses_a_post_info_that_does_not_disclose():
+    """
+    The check that survives a caller who skips the helper.
+
+    `build_post_info` is the convenient path, not the only one -- a caller may
+    assemble the dict by hand, and Phase 2's live adapter crosses this same
+    boundary. So `publish` re-checks rather than trusting its input, which is
+    where the guard has to be if it is to mean anything for an adapter that was
+    written without reading the helper.
+    """
+    fake = FakeTikTokPublisher()
+    fake.creator_info()
+
+    hand_rolled = dict(fake.build_post_info("t"))
+    hand_rolled["is_aigc"] = False
+    with pytest.raises(PlatformError) as exc:
+        fake.publish(1, 2, "clip.mp4", hand_rolled)
+    assert "is_aigc" in str(exc.value)
+
+    del hand_rolled["is_aigc"]
+    with pytest.raises(PlatformError):
+        fake.publish(1, 2, "clip.mp4", hand_rolled)
+
+
+def test_post_info_is_on_the_port_contract_not_just_the_fake():
+    """
+    The structural half of REQ-002.
+
+    A guard that lives only in the fake protects nothing: Phase 2's live adapter
+    is typed against `PublisherPort`, and while `publish` had no `post_info`
+    parameter that adapter could have been written, type-checked and reviewed
+    without the disclosure field ever appearing in it. Same argument the module
+    docstring already makes for `creator_info` being a port method.
+    """
+    port_params = list(inspect.signature(PublisherPort.publish).parameters)
+    assert "post_info" in port_params, (
+        "REQ-002's disclosure field is absent from the port contract, so an "
+        "adapter can satisfy the Protocol while never disclosing"
+    )
 
 
 def test_an_invalid_privacy_level_is_rejected_by_the_fake():

@@ -155,7 +155,7 @@ install_token_log_filter()
 
 
 class TelegramNotConfigured(RuntimeError):
-    """A required Telegram secret is absent from Windows Credential Manager."""
+    """A required Telegram secret is absent from the machine-scoped secret store."""
 
 
 class TelegramError(RuntimeError):
@@ -232,7 +232,7 @@ class TelegramNotifier:
         value = get_secret(entry)
         if not value:
             raise TelegramNotConfigured(
-                f"No {entry!r} in Windows Credential Manager under service "
+                f"No {entry!r} in the machine-scoped secret store under service "
                 f"{self._service!r}. Store it with:  .venv\\Scripts\\python.exe "
                 f"ops/store_secret.py {entry}"
             )

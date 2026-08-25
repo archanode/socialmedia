@@ -26,12 +26,6 @@
     <h1>Privacy Policy</h1>
     <p class="meta">Effective 24 August 2026. Last updated 24 August 2026.</p>
 
-    <p class="notice">
-      <strong>Setup in progress.</strong> Values highlighted in yellow are not finalised yet and are
-      shown as visible blanks on purpose. A policy that stated a registration, an address or a
-      retention period we have not actually settled would be a false statement, which is worse than
-      an obvious gap.
-    </p>
 
     <section>
       <h2>1. Who we are</h2>
@@ -135,9 +129,9 @@
       <h2>6. Where it is stored, and who else touches it</h2>
       <p>
         Operational data is held in a managed PostgreSQL database provided by Supabase. This website
-        is hosted by Vercel. Platform access credentials are held in the operating system credential
-        store of the machine that runs our platform — never in our source code and never on this
-        website.
+        is hosted by Vercel. Platform access credentials are held on the machine that runs our platform,
+        encrypted at rest by the operating system and readable only by that machine's
+        administrators — never in our source code and never on this website.
       </p>
       <p>
         Content we produce may be processed by third-party AI text, image and video generation
@@ -155,8 +149,9 @@
       <h2>7. Security</h2>
       <ul>
         <li>Traffic to this site and to the APIs we call is encrypted in transit (HTTPS/TLS).</li>
-        <li>Platform tokens are stored in the operating system credential store, not in files, and
-            are rotated when the platform issues a replacement.</li>
+        <li>Platform tokens are encrypted at rest using the operating system's own key, in
+            storage restricted to that machine's administrators, and are rotated when the
+            platform issues a replacement.</li>
         <li>Access to the operations platform is limited to our operator.</li>
         <li>Publishing actions are recorded, so what was posted to which account, when, and on whose
             approval, can be reconstructed.</li>

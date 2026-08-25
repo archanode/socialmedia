@@ -359,7 +359,49 @@ HEDGE_PHRASES = (
     "we are not stating",
     "we are not naming",
     "not yet settled",
+    # Added after the phase-1 code review (CR-04). The banner phrases below were
+    # NOT in this tuple, so the very check written to catch a hedge standing
+    # beside a filled value missed the largest one on the site: a "Setup in
+    # progress" notice naming governing jurisdiction as its own example of what
+    # must stay blank, sixteen lines above a section naming Malta outright. A
+    # document that disclaims its own contents is worse than one that just
+    # states them, and this is a document a platform reviewer reads.
+    "setup in progress",
+    "highlighted in yellow",
+    "not finalised yet",
+    "visible blanks",
 )
+
+
+# Claims about how the system works that were true of an earlier design and are
+# now false. A privacy policy is read by platform reviewers as a factual
+# statement about the system, so a stale one is not a stale comment -- it is an
+# untrue claim on a legal page. See CLAUDE.md Deviation 3.
+SUPERSEDED_SECURITY_CLAIMS = (
+    # D-22 as amended: secrets are a DPAPI-encrypted FILE under ProgramData,
+    # not the Windows Credential Manager API, and "not in files" is precisely
+    # backwards. The encryption is real; the mechanism described was not.
+    "credential store",
+    "not in files",
+)
+
+
+def test_no_superseded_security_claims() -> None:
+    """A false security claim in a legal document is worse than a vague one.
+
+    The policy said platform tokens live in "the operating system credential
+    store, not in files". Deviation 3 moved them to a DPAPI-encrypted file at
+    C:\ProgramData -- so the sentence became specifically, checkably wrong in a
+    document written to be checked. Nothing failed, because nothing tied the
+    prose to the implementation it describes. This does."""
+    for path in (PRIVACY, TERMS):
+        text = " ".join(parse(path).text_chunks).lower()
+        for claim in SUPERSEDED_SECURITY_CLAIMS:
+            assert claim not in text, (
+                f"{path.name} describes credential storage as {claim!r}, which "
+                f"Deviation 3 superseded -- secrets are an OS-encrypted file "
+                f"restricted to administrators, not the Credential Manager API"
+            )
 
 
 def test_no_leftover_hedging_beside_filled_values() -> None:

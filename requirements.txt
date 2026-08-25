@@ -14,12 +14,17 @@ psycopg_pool==3.3.1
 apscheduler==3.11.3
 pydantic==2.13.4
 httpx==0.28.1
-# DEVIATION from the 01-RESEARCH.md pin of 0.2.144: that version does not exist
-# on PyPI (the index tops out at 0.2.143). RESEARCH.md's own Environment
-# Availability table records "0.2.144 (0.2.143 wheel observed)" -- i.e. the
-# version it actually installed and verified was 0.2.143, and 0.2.144 came from
-# a version-list reading, not a successful install. Same package, same OK
-# legitimacy verdict, adjacent version. Not a substituted package.
+# 0.2.144 is correct and current -- verified against the index, not inferred:
+# `pip index versions claude-agent-sdk` lists it as the latest available, and it
+# is the version installed and running here.
+#
+# This line previously carried a comment asserting 0.2.144 "does not exist on
+# PyPI (the index tops out at 0.2.143)". That was wrong, and it was expensive:
+# one executor believed it and downgraded the pin (later restored), and a code
+# reviewer believed it and filed a Critical claiming `pip install -r` would
+# fail. A confident, specific, false comment next to a correct value is worse
+# than no comment, because it survives review by being read instead of tested.
+# If this pin ever looks wrong, run the command above before changing it.
 claude-agent-sdk==0.2.144
 
 # Storage/Realtime only, for later phases. NOT the DB access path -- PostgREST

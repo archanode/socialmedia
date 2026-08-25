@@ -346,7 +346,7 @@ Write-Ok "standby-timeout-ac 0 and hibernate-timeout-ac 0"
 Write-Step "Done"
 Write-Host @"
     Service:  $ServiceName
-    Account:  $account
+    Account:  LocalSystem  (no credential is stored in the service configuration)
     Command:  $VenvPython -m orchestrator.main
     Logs:     $LogFile
 

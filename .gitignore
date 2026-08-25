@@ -1,4 +1,5 @@
-# secrets never land in the repo -- they live in Windows Credential Manager (D-22)
+# secrets never land in the repo -- they live in a machine-scoped DPAPI store
+# under ProgramData, outside the tree entirely (D-22 as amended, Deviation 3)
 .env
 *.env
 secrets.json
