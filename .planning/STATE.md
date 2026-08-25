@@ -3,7 +3,7 @@ gsd_state_version: 1.0
 current_phase: 1
 current_phase_name: Foundations and ops skeleton
 status: planning
-stopped_at: Phase 1 complete and fully verified incl. reboot survival; blocked on the TikTok adapter decision
+stopped_at: Phase 1 complete and fully verified; TikTok adapter decided (bridge, D-29); ready for /gsd:discuss-phase 2
 last_updated: "2026-08-25T15:15:00.000Z"
 last_activity: 2026-08-24
 last_activity_desc: SPIKE-002 run. Half A (transactional refresh-token persistence)
@@ -24,7 +24,7 @@ See: .planning/PROJECT.md (updated 2026-08-24)
 
 **Core value:** The system produces honest, evidence-gated learning about what actually works for
 each brand, and acts on it.
-**Current focus:** Phase 1 complete and verified end to end; Phase 2 planning blocked on the TikTok adapter decision
+**Current focus:** Phase 1 complete and verified end to end; next action is /gsd:discuss-phase 2 (publish path)
 
 ## Current Position
 
@@ -35,8 +35,10 @@ VERIFIED (2026-08-25 09:15:24, ctx=SERVICE, user=MOBILEDESK$, fingerprint c256f1
 the interactive read -- LocalSystem decrypted the SAME secret, not merely a non-empty value).
 Reboot survival VERIFIED 2026-08-25: boot 16:40:01 local, scheduler started 16:40:21 under the
 SCM with no human action; tracer runs 3 and 4 completed unattended afterwards. No unproven Phase 1
-ops claim remains. Outstanding: operator confirmation that the Telegram message reached the phone,
-and the TikTok adapter decision (blocks Phase 2 planning).
+ops claim remains. Telegram delivery CONFIRMED by the operator 2026-08-25 (arrived on the phone,
+not merely a 200). TikTok adapter DECIDED 2026-08-25: `bridge` (D-29) -- REQ-013 stands unamended.
+Nothing blocks Phase 2 planning. One gate carried into discuss-phase 2: confirm the bridge provider
+exposes the AI-disclosure flag REQ-002 requires, or the adapter is disqualified.
 Last activity: 2026-08-24 — SPIKE-002 run. Half A (transactional refresh-token persistence)
 VALIDATED, 10/10 crash scenarios. Half B (live OAuth, SELF_ONLY publish, live rotation ×2)
 BLOCKED on a TikTok developer app and an HTTPS redirect URI. Three findings corrected into
@@ -156,8 +158,11 @@ in the relevant `/gsd:discuss-phase`):
    Phase 1 architecture directly. If desktop-only, the state-machine resume design becomes mandatory
    rather than nice-to-have.
 
-2. **Third-party TikTok publishing bridge during audit.** Zernio (~$6/account) vs Ayrshare
-   ($149/mo). Affects Phase 2 scope.
+2. ~~**Third-party TikTok publishing bridge during audit.**~~ **RESOLVED 2026-08-25 (D-29):
+   `bridge` it is.** Which provider — Zernio (~$6/account) vs Ayrshare ($149/mo), both `[M]` —
+   is a Phase 2 question, decided on one hard criterion first: does it expose the platform
+   AI-disclosure flag REQ-002 requires? A provider that does not is disqualified on price alone
+   being irrelevant.
 
 3. **Per-asset budget allocation.** Blocked on the asset roster existing.
 
@@ -167,8 +172,10 @@ architecture is asset-agnostic. The competitor list is the highest-leverage inpu
 
 **Critical-path item running in parallel from day 1:** the TikTok audit (REQ-032). 3–6 weeks for a
 first-time applicant, needs a public website with linked Privacy Policy and ToS before submission,
-and carries real rejection risk on the "not for private or personal use" criterion. It gates all
-public TikTok posting. Nothing else in this project has a multi-week external dependency.
+and carries real rejection risk on the "not for private or personal use" criterion. **Since D-29 it
+no longer gates first publish** — the bridge provider's audited app carries that — but it still
+gates owning our own publish path and removing the third-party dependency. Nothing else in this
+project has a multi-week external dependency, so it still starts now.
 
 **From SPIKE-002 (2026-08-24) — corrections already applied to REQUIREMENTS.md:**
 

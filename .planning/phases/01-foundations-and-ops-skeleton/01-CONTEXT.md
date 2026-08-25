@@ -54,7 +54,19 @@ widen it.
   exactly as `live_tiktok.py` swaps the transport into the same `TokenStore` proven against the
   mock.
 - **D-11:** The TikTok publisher port takes **three** possible adapters — `api`, `bridge`,
-  `browser` — and Phase 1 commits to none. See the open item in Deferred.
+  `browser` — and Phase 1 commits to none. **Resolved by D-29.**
+- **D-29 (2026-08-25, operator):** Phase 2 builds the **`bridge`** adapter. It is the only route
+  that yields public posting without the 3–6 week audit wait *and* without putting the revenue
+  account behind an automatable browser session, so **REQ-013 stands unamended** and REQ-032's
+  audit track stops gating the first real publish. Cost is real (~$6/account Zernio, or $149/mo
+  Ayrshare `[M]` — pricing needs live verification like any `[M]`) and it puts a third party in
+  the publish path. `api` and `browser` are not deleted: D-10's port contract means switching
+  later is a transport change, and our own audited app remains the endgame once REQ-032 clears.
+  **Gate on this before Phase 2 wires anything:** REQ-002 requires the platform AI-disclosure flag
+  to be set on *every* published item. If the chosen provider does not expose that flag through its
+  API, `bridge` is disqualified — REQ-002 is an invariant, not a preference, and non-disclosure is
+  the one documented distribution penalty in this space `[V]`. Verify against provider docs in
+  `/gsd:discuss-phase 2`, before the adapter is planned.
 
 ### Shared outbox primitive — from SPIKE-002
 
@@ -266,8 +278,7 @@ shape of the ports beyond the contracts above; logging format; repo layout detai
   concern raised against it is that it collapses the Brief §A2 identity isolation that REQ-013
   protects, by putting the revenue account behind an automatable browser session, and that TikTok's
   guidelines name automation scripts directly `[V]`. D-11 keeps all three adapters possible so
-  Phase 1 does not block. **Decide before Phase 2 wires a real adapter, and if `browser` is chosen,
-  REQ-013 must be rewritten rather than left contradicted.**
+  Phase 1 does not block. **Decided 2026-08-25: `bridge`. See D-29.** REQ-013 needs no rewrite.
 - Live credentials for anything. Phase 1 ships fakes only.
 - The dashboard (Phase 7). Phase 1 builds the Telegram alert path only.
 - Backup and restore verification — ROADMAP puts restore-and-verify in Phase 7; a basic backup job

@@ -152,11 +152,15 @@ The brief is still the source of truth for *reasoning*. These three points overr
    configurable. Swapping in a live adapter is a transport change and nothing else. Precedent:
    SPIKE-002's `live_tiktok.py` reuses the same `TokenStore` proven against the mock.
 
-**Unresolved and blocking Phase 2:** which TikTok publishing adapter to build — `api` (needs the
-3–6 week audit), `bridge` (inherit a provider's pre-approved app), or `browser` (operator's stated
-preference). Browser automation conflicts with REQ-013: Brief §A2 requires the publishing identity
-to have **no browser fingerprint surface**, and automating a logged-in revenue account collapses
-that. If `browser` is chosen, REQ-013 must be rewritten rather than left contradicted.
+**TikTok publishing adapter — DECIDED 2026-08-25 (D-29): `bridge`.** Phase 2 publishes through a
+provider's pre-approved app (Zernio ~$6/account or Ayrshare $149/mo, both `[M]` — verify live).
+This buys public posting with no audit wait and keeps the revenue account off an automatable
+browser session, so **REQ-013 stands unamended**. `api` remains the endgame once REQ-032's audit
+clears; D-10's port contract makes that swap a transport change. `browser` is rejected — it
+collapses the Brief §A2 requirement that the publishing identity have no browser fingerprint
+surface. **One gate before Phase 2 wires it:** confirm the provider exposes the platform
+AI-disclosure flag through its API. REQ-002 is an invariant — a provider that cannot set it
+disqualifies itself, regardless of price.
 
 **Rejected deliberately in Brief §B4** — do not add without arguing it explicitly first: Celery,
 Temporal, Prefect, Dagster, Redis, any vector database, React or any frontend framework,
@@ -199,9 +203,10 @@ deviate.**
 - **Desktop-only vs a $6–12/month VPS control plane** — operator's call, not yet made. Affects
   Phase 1 directly. If desktop-only, state-machine resume is mandatory rather than nice-to-have,
   because Windows Update will reboot the machine without asking.
-- **Third-party TikTok publishing bridge while our own app is in audit** — operator's call.
 - **Per-asset budget allocation** — blocked on the asset roster existing.
 - **The asset roster itself** (Brief §B8 schema) — blocks the first real cycle, not the build. The
   competitor list per asset is the highest-leverage input in the whole system.
-- **The TikTok audit** — 3–6 weeks, needs a public site with linked Privacy Policy and ToS first,
-  gates all public TikTok posting. Runs in parallel from day 1. Tracked as REQ-032.
+- **The TikTok audit** — 3–6 weeks, needs a public site with linked Privacy Policy and ToS on the
+  exact registered domain. Since D-29 it **no longer gates first publish** — the bridge provider's
+  audited app does — but it still gates owning our own publishing path, so it runs in parallel from
+  day 1. Tracked as REQ-032.

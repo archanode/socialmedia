@@ -1,8 +1,8 @@
 # HANDOFF — read this first when you come back
 
 **Written:** 2026-08-25 16:05 · **Updated:** 2026-08-25 17:15 (reboot survival PASSED)
-**State:** Phase 1 complete. The service is running unattended and has completed
-scheduled pipeline runs on its own. Phase 2 not started.
+**State:** Phase 1 complete and fully verified — reboot survival included. TikTok
+adapter decided (`bridge`, D-29). **Nothing blocks Phase 2 planning.**
 **Tests:** 502 passing on an exclusive run. **Commits:** 52.
 
 ---
@@ -12,10 +12,11 @@ scheduled pipeline runs on its own. Phase 2 not started.
 1. ~~Restart the computer and check the service comes back.~~ **DONE — PASSED
    2026-08-25.** Boot at 16:40:01, scheduler started at 16:40:21, nobody touched it.
    Phase 1 has no unproven ops claims left. Detail under "Reboot survival" below.
-2. **Check your phone** for a Telegram message from `Mediasocialfriendbot`.
-   The API returned 200 and a real message was sent; only you can confirm it arrived.
-3. **Decide the TikTok adapter** — `api`, `bridge`, or `browser`. This is the only
-   thing blocking Phase 2 planning. Recommendation and reasoning below.
+2. ~~Check your phone for the Telegram message.~~ **CONFIRMED delivered 2026-08-25**
+   by the operator. The failure-alert path works end to end, phone included.
+3. ~~Decide the TikTok adapter.~~ **DONE — `bridge`, 2026-08-25 (D-29).** Phase 2
+   planning is unblocked. One gate carried into it: confirm the provider exposes the
+   AI-disclosure flag REQ-002 requires. Reasoning below.
 
 Then: `/gsd:verify-work 1` and `/gsd:code-review 1`, or go straight to
 `/gsd:discuss-phase 2`.
@@ -85,7 +86,8 @@ and it fails open. Full detail in `REQUIREMENTS.md` under "REQ-009 status detail
    full job set, and `tracer run 3` completed unattended at `16:55`. `Get-Service`
    reports `Running` / `Automatic`. Started by the SCM at boot, not by a human —
    twenty seconds is not a hand on a keyboard.
-2. **Telegram arrival on the phone.** API said 200. That is not the same as delivered.
+2. ~~**Telegram arrival on the phone.**~~ **CONFIRMED by the operator 2026-08-25.**
+   Delivered, not just a 200.
 3. **Backups are built but NOT verified.** `ops/backup.py` runs and exports 29 tables.
    Restore-and-verify is Phase 7. **An unverified backup you believe in is worse than
    none** — do not rely on it yet.
@@ -132,15 +134,25 @@ commits to none (D-11).
 | `bridge` | ~$6/account (Zernio) or $149/mo (Ayrshare) | Publishes through a provider's pre-approved app — **public posting immediately, no audit wait** |
 | `browser` | No fee, no audit | **Collapses REQ-013 identity isolation.** Brief §A2 requires the publishing identity to have *no browser fingerprint surface*; automating a logged-in revenue account is exactly that surface. TikTok's guidelines name automation scripts directly `[V]`, and its frontend changes every 2–4 weeks `[V]` so the publish path breaks on that cadence. |
 
-**Recommendation: `bridge`.** It gets public posting without the audit wait *and*
-without putting the revenue account behind an automatable browser session.
+**DECIDED 2026-08-25: `bridge`** (was the recommendation; operator agreed). It gets
+public posting without the audit wait *and* without putting the revenue account behind
+an automatable browser session, so **REQ-013 needs no rewrite**. Recorded as D-29 in
+`01-CONTEXT.md` and in `CLAUDE.md`.
+
+**Carry this gate into `/gsd:discuss-phase 2`:** REQ-002 requires the platform
+AI-disclosure flag on every published item. If the provider does not expose that flag
+through its API, `bridge` is disqualified on the spot — REQ-002 is an invariant, and
+non-disclosure is the only documented distribution penalty in this space `[V]`. Verify
+it against provider docs *before* the adapter is planned, not after. Provider pricing
+(~$6/account Zernio, $149/mo Ayrshare) is `[M]` and needs live verification too.
 
 **Verified, do not re-assume:** a TikTok **Business account does not grant API
 publishing access**. The restriction is on the unaudited *client*, not the account
 tier — *"All content posted by unaudited clients will be restricted to private
 viewing mode"* `[V]`. No account type bypasses the app audit.
 
-**If `browser` is chosen, REQ-013 must be rewritten, not left contradicted.**
+`api` stays the endgame once REQ-032's audit clears — D-10's port contract makes that
+swap a transport change. `browser` is rejected outright.
 
 ---
 
