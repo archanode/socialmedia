@@ -3,7 +3,7 @@ gsd_state_version: 1.0
 current_phase: 1
 current_phase_name: Foundations and ops skeleton
 status: planning
-stopped_at: Phase 1 code complete (6/6 plans); elevated service install outstanding
+stopped_at: Phase 1 complete; DPAPI service-context proof PASSED; full install outstanding
 last_updated: "2026-08-24T19:48:01.764Z"
 last_activity: 2026-08-24
 last_activity_desc: SPIKE-002 run. Half A (transactional refresh-token persistence)
@@ -30,8 +30,10 @@ each brand, and acts on it.
 
 Phase: 1 of 7 (Foundations and ops skeleton) -- all 6 plans executed, 491 tests passing
 Plan: 0 of 0
-Status: Phase 1 code complete -- 491 tests passing exclusively. NOT yet verified: the
-SERVICE-context secret read (needs elevation) and live Telegram arrival on the phone.
+Status: Phase 1 COMPLETE. 502 tests passing exclusively. The SERVICE-context secret read is
+VERIFIED (2026-08-25 09:15:24, ctx=SERVICE, user=MOBILEDESK$, fingerprint c256f17a5869 matching
+the interactive read -- LocalSystem decrypted the SAME secret, not merely a non-empty value).
+Outstanding: the full (non-VerifyOnly) service install and a reboot-survival check.
 Last activity: 2026-08-24 — SPIKE-002 run. Half A (transactional refresh-token persistence)
 VALIDATED, 10/10 crash scenarios. Half B (live OAuth, SELF_ONLY publish, live rotation ×2)
 BLOCKED on a TikTok developer app and an HTTPS redirect URI. Three findings corrected into
