@@ -1,0 +1,211 @@
+# HANDOFF — read this first when you come back
+
+**Written:** 2026-08-25 16:05
+**State:** Phase 1 complete and running. Phase 2 not started.
+**Tests:** 502 passing on an exclusive run. **Commits:** 52.
+
+---
+
+## TL;DR — the three things to do, in order
+
+1. **Restart the computer**, then run `Get-Service MediaSystemOrchestrator`.
+   Expect `Status : Running` **without you starting it**. That is Phase 1's last
+   unproven claim. Not urgent — nothing is broken and nothing depends on it.
+2. **Check your phone** for a Telegram message from `Mediasocialfriendbot`.
+   The API returned 200 and a real message was sent; only you can confirm it arrived.
+3. **Decide the TikTok adapter** — `api`, `bridge`, or `browser`. This is the only
+   thing blocking Phase 2 planning. Recommendation and reasoning below.
+
+Then: `/gsd:verify-work 1` and `/gsd:code-review 1`, or go straight to
+`/gsd:discuss-phase 2`.
+
+---
+
+## What exists right now
+
+A working, scheduled, unattended pipeline skeleton. Not a demo — it is installed as
+a Windows service and running as you read this.
+
+| Thing | State |
+|---|---|
+| Service `MediaSystemOrchestrator` | **Running**, `AUTO_START`, as `LocalSystem` |
+| Scheduler jobs | `trigger:tracer` (15 min), `reaper` (2 min), `backup` (daily), `health` |
+| Database | Supabase Postgres 17.6, **28 tables**, migrations 001/002/003 applied |
+| Secrets | 4 stored, machine-scoped DPAPI, `C:\ProgramData\media-system` |
+| Public site | https://media-agency-ops.vercel.app — live, all placeholders filled |
+| Telegram | Live adapter wired to the failure path; `Mediasocialfriendbot` |
+
+**Proven by running it, not by assertion:** the reaper fired unprompted at 15:57:15
+under LocalSystem, read machine-scoped secrets, and hit Supabase successfully.
+
+---
+
+## Where Phase 1 actually stands
+
+Six plans, three waves, all executed. Requirements in scope:
+
+| REQ | Status | Proof |
+|---|---|---|
+| REQ-008 Invariants read-only | Complete | Neutering the guard fails **34 tests** |
+| REQ-009 Spend capped | **Partial — see below** | Fail-open inversion fails 4 tests |
+| REQ-010 Permission discipline | Complete | `dontAsk`, hook-gated not allowlisted |
+| REQ-014 Crash-resume | Complete | Real `TerminateProcess` kill + resume |
+| REQ-027 Versioned strategies | Complete | Constraint mutation-tested |
+| REQ-030 Structured output | Complete | Failures route to `dead_letter` |
+| REQ-031 One session per stage | Complete | No session id crosses a run boundary |
+
+### REQ-009 is Partial on purpose — do not mark it Complete
+
+Three of four clauses are done. The fourth — *"every LLM and generation call writes
+to `cost_ledger`"* — **cannot** be satisfied in Phase 1, because there are no such
+call sites yet. Agents are Phase 5, generation is Phase 3.
+
+**The guard currently protects an empty table.** Installed, wired, refusal logic
+proven — but nothing writes to the ledger, so today it can never fire in production.
+
+**Phase 3 and Phase 5 must each carry a test asserting their own call sites write to
+`cost_ledger`.** A phase that adds a paid call without one silently defeats REQ-009,
+and it fails open. Full detail in `REQUIREMENTS.md` under "REQ-009 status detail".
+
+---
+
+## Not verified — be honest about these
+
+1. **Reboot survival.** `AUTO_START` is configured. Configured is not the same as
+   works. This is item 1 above.
+2. **Telegram arrival on the phone.** API said 200. That is not the same as delivered.
+3. **Backups are built but NOT verified.** `ops/backup.py` runs and exports 29 tables.
+   Restore-and-verify is Phase 7. **An unverified backup you believe in is worse than
+   none** — do not rely on it yet.
+4. **The fakes match SPIKE-002's transcriptions, not live TikTok.** Half B never ran.
+   Untranscribed fields say `PLACEHOLDER` in source and in returned payloads.
+5. **True simultaneous `AlreadyInFlight`** — the outbox concurrency test's second
+   insert starts after the first commits. Index semantics are Postgres's, so risk is
+   low, but "we tested concurrency" would overstate what ran.
+
+---
+
+## Known issue worth fixing in Phase 2
+
+**A run whose process dies before claiming any stage is currently unreapable.**
+
+`pipeline_runs` id 1 has been `running` since 2026-08-24 21:29 with both stages
+`pending` and `heartbeat_at = NULL`. The reaper only flips stages that are `running`
+with a *stale heartbeat*, so a `pending` stage with no heartbeat matches nothing and
+the run stays active forever.
+
+It is **not blocking anything today** — `create_or_resume_run` correctly resumes it
+rather than duplicating. But on a real pipeline this would accumulate zombie runs
+that look active indefinitely. Deliberately not fixed in Phase 1 to avoid expanding
+scope after the phase was verified.
+
+---
+
+## The decision blocking Phase 2
+
+**Which TikTok publishing adapter to build.** `connectors/` supports all three and
+commits to none (D-11).
+
+| Adapter | Cost | Risk |
+|---|---|---|
+| `api` | 3–6 week audit wait; needs the public site | Rejection risk on the "not for private or personal use" criterion |
+| `bridge` | ~$6/account (Zernio) or $149/mo (Ayrshare) | Publishes through a provider's pre-approved app — **public posting immediately, no audit wait** |
+| `browser` | No fee, no audit | **Collapses REQ-013 identity isolation.** Brief §A2 requires the publishing identity to have *no browser fingerprint surface*; automating a logged-in revenue account is exactly that surface. TikTok's guidelines name automation scripts directly `[V]`, and its frontend changes every 2–4 weeks `[V]` so the publish path breaks on that cadence. |
+
+**Recommendation: `bridge`.** It gets public posting without the audit wait *and*
+without putting the revenue account behind an automatable browser session.
+
+**Verified, do not re-assume:** a TikTok **Business account does not grant API
+publishing access**. The restriction is on the unaudited *client*, not the account
+tier — *"All content posted by unaudited clients will be restricted to private
+viewing mode"* `[V]`. No account type bypasses the app audit.
+
+**If `browser` is chosen, REQ-013 must be rewritten, not left contradicted.**
+
+---
+
+## Other open items
+
+- **Domain.** Site is on `media-agency-ops.vercel.app` but contact is
+  `support@zarzilla.com`. For the TikTok audit the policy pages must sit on the
+  *exact registered domain*. Pointing `zarzilla.com` at the Vercel project would
+  close that mismatch. Moot if you choose `bridge`.
+- **Address spelling.** Rendered as `Triq l-Ghabex`. If the Maltese is properly
+  `Triq l-Għabex`, it should be corrected — it is a legal address.
+- **Desktop vs VPS compute.** Supabase resolved the *data* half of Brief §B4's
+  argument. Where the orchestrator process runs is still open.
+- **Asset roster.** Blocks the first real cycle, not the build. Brief §B8 schema.
+  The per-asset competitor list is the highest-leverage input in the whole system.
+
+---
+
+## Operational notes that will save you time
+
+**In PowerShell, use `Start-Service` / `Get-Service`, or `sc.exe` WITH the extension.**
+Bare `sc` is an alias for `Set-Content`. `sc start MediaSystemOrchestrator` creates a
+*file* named `start`, prints nothing, and leaves the service untouched. It already
+happened once.
+
+**Do not run two test suites at once.** `conftest.py` takes an advisory lock so
+concurrent runs queue rather than corrupt each other, but each waiting run still
+holds a Supabase connection and the free tier's limit is low. Three concurrent runs
+produced 491 spurious errors that vanished on a clean run.
+
+**The Supabase URI must be the Session Pooler (port 5432).** Direct Connection is
+IPv6-only and this machine has no outbound IPv6 (verified twice). The Transaction
+Pooler (6543) breaks prepared statements and advisory locks, which the outbox and
+reaper depend on.
+
+**Useful commands:**
+
+```
+.venv\Scripts\python.exe -m pytest tests/ -q -m "slow or not slow"   # 502 expected
+.venv\Scripts\python.exe ops/store_secret.py --list
+.venv\Scripts\python.exe -m ops.verify_service_secret --report
+.venv\Scripts\python.exe -m ops.health
+Get-Service MediaSystemOrchestrator
+Get-Content logs\service.log -Tail 30
+```
+
+---
+
+## Corrections made to the source documents — these matter
+
+The brief and the research are authoritative but were wrong in four places. All
+corrected **in place with the reasoning kept**, because a wrong justification left
+standing is worse than the mistake it caused: the next reader trusts it.
+
+1. **Brief §B7's "single-use rotating refresh token" is `[M]`, not `[V]`.** TikTok's
+   docs say only that the token "may be different"; the refresh token lives **365
+   days**, and only the *access* token is daily. Predecessor invalidation is
+   undocumented.
+2. **RESEARCH §6's draft-07 claim is wrong.** Pydantic 2.13.4 emits **2020-12**.
+   Phase 5 reads that section for agent schemas and would inherit the error.
+3. **`claude-agent-sdk==0.2.144` does exist** — an executor claimed otherwise and
+   downgraded the pin. Restored.
+4. **D-22 amended.** `keyring`/Credential Manager is user-scoped DPAPI, which forced
+   the service to run as you, which needs a password your account does not have
+   (Windows Hello-only, `DevicePasswordLessBuildVersion = 2`). Secrets are now
+   machine-scoped and the service runs as LocalSystem with **no credential in its
+   configuration**. Trade-off documented in `ops/secrets.py`.
+
+---
+
+## Evidence discipline — the thing most likely to go wrong
+
+`[V]` verified / `[E]` evidenced become hard rules. `[M]` mixed becomes a **prior the
+system tests**, stored as a posterior with an interval and n — never a fact. `[F]`
+folklore is **excluded entirely**.
+
+**Never launder an `[M]` into a fact.** Full contract in `CLAUDE.md`.
+
+---
+
+## Where to start reading
+
+1. `CLAUDE.md` — invariants, stack, deviations. Written so a session inherits
+   everything without re-reading 92KB.
+2. `.planning/STATE.md` — current position and blockers.
+3. `.planning/phases/01-foundations-and-ops-skeleton/01-CONTEXT.md` — D-01…D-28,
+   every locked decision with its reasoning.
+4. `MEDIA_SYSTEM_BRIEF.md` — only when you need the *why* behind a constraint.
