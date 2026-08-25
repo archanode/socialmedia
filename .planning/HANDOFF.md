@@ -1,14 +1,34 @@
 # HANDOFF — read this first when you come back
 
-**Written:** 2026-08-25 16:05 · **Updated:** 2026-08-25 (reboot PASSED; UAT complete 34/34;
-TikTok adapter decided; a broken test suite found and fixed)
+**Written:** 2026-08-25 16:05 · **Updated:** 2026-08-25 — Phase 1 is verified, validated,
+secured and reviewed. All four sealing artifacts exist; 5/5 review Criticals fixed.
+**Suite: 508 passing.**
 **State:** Phase 1 complete and fully verified — reboot survival included. TikTok
 adapter decided (`bridge`, D-29). **Nothing blocks Phase 2 planning.**
 **Tests:** 502 passing on an exclusive run. **Commits:** 52.
 
 ---
 
-## TL;DR — the three things to do, in order
+## ONE THING TO DO, and it needs elevation
+
+**Restart the service so it runs the fixed code.** It is currently running the
+pre-fix build — I cannot restart it, the SCM refused without elevation.
+
+```
+# in an ELEVATED PowerShell
+Restart-Service MediaSystemOrchestrator -Force
+Get-Service MediaSystemOrchestrator
+Get-Content logs\service.log -Tail 20
+```
+
+Nothing is broken while you wait: both Criticals affecting the runtime are
+**latent**, neither has fired, and the live secret store is correctly hardened.
+But CR-01's fix — the one that stops a failed stage wedging the pipeline
+forever — is not in the running process until this happens.
+
+---
+
+## TL;DR — the three things that WERE outstanding, all now closed
 
 1. ~~Restart the computer and check the service comes back.~~ **DONE — PASSED
    2026-08-25.** Boot at 16:40:01, scheduler started at 16:40:21, nobody touched it.
@@ -100,6 +120,66 @@ and it fails open. Full detail in `REQUIREMENTS.md` under "REQ-009 status detail
 5. **True simultaneous `AlreadyInFlight`** — the outbox concurrency test's second
    insert starts after the first commits. Index semantics are Postgres's, so risk is
    low, but "we tested concurrency" would overstate what ran.
+
+---
+
+## Phase 1 is sealed — all four gates, plus review
+
+| Artifact | Result |
+|---|---|
+| `01-UAT.md` | 34/34 passed |
+| `01-VERIFICATION.md` | **passed**, 8/8 must-haves |
+| `01-VALIDATION.md` | **validated**, nyquist-compliant 7/7 |
+| `01-SECURITY.md` | **secured**, 24/26 closed in code, `threats_open: 0` |
+| `01-REVIEW.md` | **resolved** — 5/5 Criticals fixed |
+| `COVERAGE.md` | 16 capabilities, 4 INTEGRATE, 12 reasoned opt-outs |
+
+`gsd phase uat-passed 1 --require-verification` → `passed: True`, no blockers.
+**508 tests passing.** Six new regression tests, every one mutation-verified:
+confirmed to FAIL with its bug reintroduced, then pass without it. A regression
+test that has never failed is a guess.
+
+### The five Criticals, all fixed
+
+1. **A failed stage wedged its pipeline forever *and* suppressed the alarm.**
+   `sync_run_status` tested `pending` before `failed`; `resume_run` breaks at a
+   failure, so stages behind one stay pending, so a dead-lettered run reported
+   itself `running`. That blocked every future run for the asset, *and*
+   refreshed `heartbeat_at` on each no-op resume — so the stall detector could
+   never fire. **The act of failing to make progress was what kept the run
+   looking alive.** Both existing tests put the failing stage last, so the
+   ordering was never exercised.
+2. **The secret store's loud failure went quiet on retry.** `_harden` refuses
+   rather than leave an unhardened store — but `mkdir` already ran, so the retry
+   found the directory, skipped hardening, and wrote the secret anyway.
+3. **The live Privacy Policy claimed tokens are stored "not in files."** They
+   are a DPAPI-encrypted file. A false, checkable security claim in a legal
+   document written for TikTok's reviewers. Fixed and redeployed.
+4. **The live Terms contradicted themselves** — the banner named governing
+   jurisdiction as its example of what must stay blank; §14 named Malta outright.
+5. **REQ-002's `is_aigc` could be switched off**, and `PublisherPort.publish`
+   carried no `post_info` at all — so the mandatory disclosure field was absent
+   from the contract Phase 2 types its adapter against.
+
+### One finding was rejected, not quietly dropped
+
+A reviewer filed a Critical claiming `requirements.txt` pins a non-existent SDK
+version. `pip index versions` says 0.2.144 is the latest and it is what runs.
+The reviewer believed the in-file comment over the index — the same comment that
+had already caused an executor to downgrade the pin. **The pin was right and the
+comment was false.** Refiled inverted, comment replaced with the command to check.
+
+### Two deferred warnings are gates on later phases, not backlog
+
+- **WR-02** — `resume_run` holds one of five pooled connections across a whole
+  stage body. Harmless only because no Phase 1 stage does I/O. **Phase 5 must not
+  add agent stages without fixing it**, or the pool starves, heartbeats silently
+  fail to renew, and the reaper reaps a stage that is still running.
+- **WR-07** — the REQ-008 guards are keyed to today's tool *names* and path
+  *keys*. **The first MCP write-capable tool added must extend `_PATH_KEYS` and
+  `FORBIDDEN_ALLOWLIST_TOOLS`**, or REQ-008 silently stops covering it.
+
+Full detail and the other four deferrals: `01-REVIEW.md`.
 
 ---
 

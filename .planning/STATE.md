@@ -3,8 +3,8 @@ gsd_state_version: 1.0
 current_phase: 1
 current_phase_name: Foundations and ops skeleton
 status: planning
-stopped_at: Phase 1 complete and fully verified; TikTok adapter decided (bridge, D-29); ready for /gsd:discuss-phase 2
-last_updated: "2026-08-25T15:15:00.000Z"
+stopped_at: Phase 1 sealed - verified, validated, secured, reviewed (5/5 Criticals fixed), 508 tests. One elevated operator step outstanding: restart the service onto the fixed code. Ready for /gsd:discuss-phase 2
+last_updated: "2026-08-25T18:30:00.000Z"
 last_activity: 2026-08-24
 last_activity_desc: SPIKE-002 run. Half A (transactional refresh-token persistence)
 state_head: 3377c0ae49b243edb446e77ff98cf4a1fd2c46dd
@@ -35,10 +35,30 @@ VERIFIED (2026-08-25 09:15:24, ctx=SERVICE, user=MOBILEDESK$, fingerprint c256f1
 the interactive read -- LocalSystem decrypted the SAME secret, not merely a non-empty value).
 Reboot survival VERIFIED 2026-08-25: boot 16:40:01 local, scheduler started 16:40:21 under the
 SCM with no human action; tracer runs 3 and 4 completed unattended afterwards. No unproven Phase 1
-ops claim remains. Telegram delivery CONFIRMED by the operator 2026-08-25 (arrived on the phone,
-not merely a 200). TikTok adapter DECIDED 2026-08-25: `bridge` (D-29) -- REQ-013 stands unamended.
-Nothing blocks Phase 2 planning. One gate carried into discuss-phase 2: confirm the bridge provider
-exposes the AI-disclosure flag REQ-002 requires, or the adapter is disqualified.
+ops claim remains. Telegram delivery CONFIRMED by the operator (arrived on the phone, not merely a
+200). TikTok adapter DECIDED: `bridge` (D-29) -- REQ-013 stands unamended.
+
+ALL FOUR SEALING ARTIFACTS EXIST: 01-UAT.md (34/34), 01-VERIFICATION.md (passed, 8/8 must-haves),
+01-VALIDATION.md (nyquist-compliant 7/7), 01-SECURITY.md (secured, threats_open 0), plus
+01-REVIEW.md (resolved) and COVERAGE.md. `phase uat-passed 1 --require-verification` returns
+passed:true with no blockers. Suite: 508 passing.
+
+Code review found 5 Criticals, ALL FIXED with mutation-verified regression tests -- including a
+failed stage wedging its pipeline forever while suppressing the stall detector, and a false
+security claim on the live Privacy Policy that TikTok's reviewers would read. One submitted
+Critical was rejected as wrong and recorded as such.
+
+OUTSTANDING (needs elevation, operator only): restart MediaSystemOrchestrator so the running
+process picks up the fixes. It is currently on the pre-fix build. Nothing is broken meanwhile --
+both runtime Criticals are latent and neither has fired.
+
+Two deferred review warnings are GATES ON LATER PHASES, not backlog: WR-02 (Phase 5 must fix the
+pooled-connection lifetime before adding agent stages, or the reaper reaps live stages) and WR-07
+(the first MCP write-capable tool must extend the REQ-008 guards or they stop covering it).
+
+Carried into discuss-phase 2: confirm the bridge provider exposes the AI-disclosure flag REQ-002
+requires, or the adapter is disqualified regardless of price. `post_info` is now a required
+parameter on PublisherPort.publish, so an adapter can no longer be written that omits it.
 Last activity: 2026-08-24 — SPIKE-002 run. Half A (transactional refresh-token persistence)
 VALIDATED, 10/10 crash scenarios. Half B (live OAuth, SELF_ONLY publish, live rotation ×2)
 BLOCKED on a TikTok developer app and an HTTPS redirect URI. Three findings corrected into
