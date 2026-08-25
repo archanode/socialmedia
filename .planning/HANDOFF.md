@@ -1,6 +1,7 @@
 # HANDOFF — read this first when you come back
 
-**Written:** 2026-08-25 16:05 · **Updated:** 2026-08-25 17:15 (reboot survival PASSED)
+**Written:** 2026-08-25 16:05 · **Updated:** 2026-08-25 (reboot PASSED; UAT complete 34/34;
+TikTok adapter decided; a broken test suite found and fixed)
 **State:** Phase 1 complete and fully verified — reboot survival included. TikTok
 adapter decided (`bridge`, D-29). **Nothing blocks Phase 2 planning.**
 **Tests:** 502 passing on an exclusive run. **Commits:** 52.
@@ -93,9 +94,38 @@ and it fails open. Full detail in `REQUIREMENTS.md` under "REQ-009 status detail
    none** — do not rely on it yet.
 4. **The fakes match SPIKE-002's transcriptions, not live TikTok.** Half B never ran.
    Untranscribed fields say `PLACEHOLDER` in source and in returned payloads.
+   *(The transcription itself was ratified 2026-08-25: fake_tiktok's eight `[V]`
+   claims were compared line by line against the SPIKE-002 README and match
+   exactly. What is untested is TikTok, not the copying.)*
 5. **True simultaneous `AlreadyInFlight`** — the outbox concurrency test's second
    insert starts after the first commits. Index semantics are Postgres's, so risk is
    low, but "we tested concurrency" would overstate what ran.
+
+---
+
+## The one that got away — read this before trusting any test count
+
+**2026-08-25: the suite had not run at all for a day, and every document said it
+had.** `/gsd:verify-work 1` ran it and got **502 collection errors**, not 502
+passes.
+
+Commit `86a5fdb` says, in its own message: *"All four call sites repointed; keyring
+removed from the venv and requirements so it cannot silently come back"* and
+*"502 passed."* It repointed the four **source** call sites. Two **test** call
+sites — `tests/conftest.py` and `tests/test_service_setup.py` — still did
+`import keyring`, and the same commit uninstalled the package. So the suite could
+not even collect, and the "502 passed" line was carried from a run made before the
+uninstall.
+
+Nothing caught it, because nothing re-ran the suite. Every Phase 1 verification
+claim resting on "502 passing" was unreproducible from that commit until `066baf6`
+fixed it today. It now genuinely passes — **502 in 137s, verified after the change
+rather than before it.**
+
+**The lesson is not "be careful with imports."** It is that a commit message
+asserting a test result is not a test result, and that the gap between them can
+survive a full handoff document written the next day. When a document tells you a
+number, run the thing.
 
 ---
 
@@ -161,9 +191,13 @@ swap a transport change. `browser` is rejected outright.
 - **Domain.** Site is on `media-agency-ops.vercel.app` but contact is
   `support@zarzilla.com`. For the TikTok audit the policy pages must sit on the
   *exact registered domain*. Pointing `zarzilla.com` at the Vercel project would
-  close that mismatch. Moot if you choose `bridge`.
-- **Address spelling.** Rendered as `Triq l-Ghabex`. If the Maltese is properly
-  `Triq l-Għabex`, it should be corrected — it is a legal address.
+  close that mismatch. **Now that D-29 chose `bridge`, this is no longer urgent** —
+  the provider's audited app carries first publish. It still matters the day we file
+  our own audit (REQ-032).
+- ~~**Address spelling.**~~ **FIXED 2026-08-25.** Was the ASCII transliteration
+  `Triq l-Ghabex` on all three public pages; the operator confirmed the diacritic
+  form. Corrected, redeployed, and re-fetched live to confirm. This is the address
+  the TikTok audit reads.
 - **Desktop vs VPS compute.** Supabase resolved the *data* half of Brief §B4's
   argument. Where the orchestrator process runs is still open.
 - **Asset roster.** Blocks the first real cycle, not the build. Brief §B8 schema.
