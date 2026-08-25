@@ -45,6 +45,20 @@
     before changing the store.
 
 .NOTES
+    USE `Start-Service` / `Get-Service`, OR `sc.exe` WITH THE EXTENSION.
+
+    In PowerShell, bare `sc` is an alias for `Set-Content`, not the service
+    control binary. `sc start MediaSystemOrchestrator` therefore runs
+    `Set-Content start MediaSystemOrchestrator`, which silently creates a FILE
+    named `start` containing the service name and never touches the service.
+    It prints nothing, so it reads as success. Observed 2026-08-25: it created
+    `start` and `query` in the repo root while the service stayed stopped.
+
+    Correct forms:
+        Start-Service MediaSystemOrchestrator
+        Get-Service   MediaSystemOrchestrator
+        sc.exe query  MediaSystemOrchestrator
+
     NSSM 2.24 is already extracted to C:\nssm\nssm-2.24 on this machine and is
     NOT on PATH (D-27). -NssmPath defaults to that absolute location and falls
     back to `nssm` on PATH if the file is missing. Do not "fix" a failing
@@ -65,7 +79,7 @@ param(
     # script's own error handling exists. [V] observed on PowerShell 5.1.26100.
     [string] $RepoRoot = "",
 
-    # Prove the service context can read a keyring secret, then stop. Run this
+    # Prove the service context can read a stored secret, then stop. Run this
     # before the full install: after is too late to be a check.
     [switch] $VerifyOnly,
 
