@@ -38,6 +38,7 @@ from orchestrator.reaper import reap_stale_runs
 from orchestrator.state_machine import (
     STAGE_REGISTRY,
     create_run,
+    find_active_run,
     load_stages,
     resume_run,
 )
@@ -312,6 +313,73 @@ def test_failed_stage_dead_letters_and_leaves_run_resumable(clean_ops_tables):
         assert again == "failed"
         assert _event_count(conn, "tracer.collected") == 1, (
             "re-driving a failed run re-executed an already-completed stage"
+        )
+    finally:
+        STAGE_REGISTRY.pop("boom", None)
+
+
+def test_a_failure_BEFORE_the_last_stage_still_reports_failed(clean_ops_tables):
+    """
+    The same failure, one position earlier -- which is a different bug entirely.
+
+    `resume_run` deliberately BREAKS at a failed stage rather than driving past
+    it, so every stage behind the failure stays 'pending'. If run status is
+    derived by checking 'pending' before 'failed', the run then reports itself
+    'running' forever and three things follow, none of them visible:
+
+      1. `find_active_run` matches on ('running', 'interrupted'), so
+         `create_or_resume_run` keeps handing back this same wedged run. A fresh
+         run for the asset/pipeline can never be created again.
+      2. Every scheduled trigger re-enters `resume_run`, re-hits the failed
+         stage, and breaks. A no-progress loop, on the schedule, indefinitely.
+      3. `sync_run_status` stamps `heartbeat_at = now()` on every call including
+         that no-op -- so `ops.health._stalled_runs`, which pages only when a
+         'running' run's heartbeat goes STALE, can never fire. The act of
+         failing to make progress is what keeps the run looking alive.
+
+    The sibling test above puts the failing stage LAST, so no 'pending' stage
+    ever coexists with the 'failed' one and the precedence is never exercised.
+    That is why this test puts it FIRST. The assertion that matters is not that
+    the status string is prettier -- it is assertion 2 below, that the pipeline
+    can still be scheduled afterwards.
+    """
+    conn = clean_ops_tables
+    STAGE_REGISTRY["boom"] = _exploding_stage
+    try:
+        run_id = create_run(conn, None, "tracer", ["boom", "collect"])
+        status = resume_run(conn, run_id)
+
+        stages = _stage_map(conn, run_id)
+        assert stages["boom"]["status"] == "failed"
+        assert stages["collect"]["status"] == "pending", (
+            "resume_run must NOT drive past a failed stage -- 'collect' running "
+            "here would mean a later step executed on the strength of an earlier "
+            "one that never happened"
+        )
+
+        # 1. The run is dead-lettered and must say so, even though work is queued
+        #    behind the failure that will never now run.
+        assert status == "failed", (
+            "a run halted at a dead-lettered stage reported itself as still "
+            "running -- the stages behind the failure are unreachable, so "
+            "'pending' work is not evidence of progress"
+        )
+
+        # 2. The consequence that actually hurts: a wedged run that still looks
+        #    active blocks every future run for this asset/pipeline forever.
+        assert find_active_run(conn, None, "tracer") is None, (
+            "the dead-lettered run is still considered ACTIVE, so "
+            "create_or_resume_run will keep returning it and this pipeline can "
+            "never start a new run again"
+        )
+
+        # 3. And it stays that way across re-drives -- the scheduled trigger
+        #    case, which is how this would actually be encountered.
+        again = resume_run(conn, run_id)
+        assert again == "failed"
+        assert find_active_run(conn, None, "tracer") is None
+        assert _event_count(conn, "tracer.collected") == 0, (
+            "'collect' sits behind the failure and must never have executed"
         )
     finally:
         STAGE_REGISTRY.pop("boom", None)

@@ -377,11 +377,33 @@ def sync_run_status(conn: psycopg.Connection, run_id: int) -> str:
     than tracking it separately means the two can never disagree after a crash
     at an awkward moment.
 
-    Precedence, most-active first:
+    Precedence, MOST-TERMINAL first -- and 'failed' has to come first:
+
+      any failed           -> 'failed'       (dead-lettered; needs a human)
       any pending/running  -> 'running'      (work still owed, process alive)
       any interrupted      -> 'interrupted'  (crashed; resumable)
-      any failed           -> 'failed'       (dead-lettered; needs a human)
       otherwise            -> 'completed'
+
+    Why 'failed' outranks 'pending', which is not the obvious ordering:
+    `resume_run` BREAKS at a failed stage rather than driving past it, so every
+    stage behind a failure stays 'pending' permanently. Ranking 'pending' higher
+    would read that unreachable queued work as evidence the run is still going,
+    and the run would report 'running' forever. Three things follow from that,
+    none of them visible:
+
+      1. `find_active_run` matches ACTIVE_RUN_STATUSES, so `create_or_resume_run`
+         keeps returning this wedged run -- the asset/pipeline can never start a
+         new run again.
+      2. Every scheduled trigger re-enters `resume_run`, re-hits the failed
+         stage, breaks. A no-progress loop on the schedule, indefinitely.
+      3. The UPDATE below stamps `heartbeat_at = now()` on EVERY call, including
+         that no-op. `ops.health._stalled_runs` pages only when a 'running'
+         run's heartbeat goes stale -- so the act of failing to make progress is
+         what keeps the run looking alive, and the stall detector can never fire
+         for the one condition it exists to catch.
+
+    'pending' means work is OWED, not that it is reachable. Only a run with no
+    failure in it can treat queued stages as progress.
     """
     counts = {
         r[0]: r[1]
@@ -391,12 +413,14 @@ def sync_run_status(conn: psycopg.Connection, run_id: int) -> str:
             (run_id,),
         ).fetchall()
     }
-    if counts.get("pending") or counts.get("running"):
+    if counts.get("failed"):
+        # First, not last. See the precedence note above -- a failure halts
+        # every stage behind it, so queued work is not progress.
+        status = "failed"
+    elif counts.get("pending") or counts.get("running"):
         status = "running"
     elif counts.get("interrupted"):
         status = "interrupted"
-    elif counts.get("failed"):
-        status = "failed"
     else:
         status = "completed"
 

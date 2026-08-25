@@ -138,6 +138,53 @@ def test_the_store_directory_is_not_world_readable(temp_store):
         assert over_broad not in acl, f"{over_broad} can reach the secret store:\n{acl}"
 
 
+def test_a_pre_existing_directory_is_still_hardened_before_a_secret_lands(temp_store):
+    """
+    The retry path. `_harden` refuses loudly rather than leave an unhardened
+    store -- but `mkdir` has already run by the time it raises, so the directory
+    survives the refusal. If hardening were gated on the directory being NEW,
+    the operator's retry would find it existing, SKIP hardening, and write the
+    secret into exactly the directory the previous call refused to write to,
+    reporting success. A loud failure that goes quiet when you retry it is worse
+    than one that never spoke.
+
+    Asserted by spying on `_harden` rather than by inspecting the resulting ACL.
+    An ACL assertion looks stronger and is in fact weaker here: `tmp_path` already
+    sits under a user-restricted profile directory, so the Users group is absent
+    from the result whether hardening ran or not, and the test passes with the bug
+    reintroduced. (Confirmed by mutation, which is why this note exists.) The
+    directory's real ACL is covered by
+    `test_the_store_directory_is_not_world_readable` against a genuinely fresh
+    store; what is under test HERE is the one thing that regressed: whether
+    hardening is reached at all on a non-fresh directory.
+    """
+    calls = []
+    real_harden = secrets._harden
+    secrets._harden = lambda directory: (calls.append(directory), real_harden(directory))[1]
+    try:
+        # Precondition: the directory exists BEFORE any secret is stored -- the
+        # state left by a failed _harden, a bare mkdir, a restore, an installer.
+        secrets.STORE_DIR.mkdir(parents=True, exist_ok=True)
+        assert secrets.STORE_DIR.exists(), "precondition: the directory is NOT fresh"
+
+        secrets.set_secret("retry", "v")
+
+        assert calls, (
+            "a secret was written into a PRE-EXISTING directory without hardening "
+            "it first -- this is the retry after a failed _harden, and the store "
+            "the previous call refused to write to just silently accepted one"
+        )
+        assert calls[0] == secrets.STORE_DIR
+        assert secrets.get_secret("retry") == "v"
+
+        # And every subsequent write too -- not just the first one to notice.
+        calls.clear()
+        secrets.set_secret("retry2", "v2")
+        assert calls, "hardening was skipped on a later write"
+    finally:
+        secrets._harden = real_harden
+
+
 def test_the_module_documents_why_machine_scope_was_chosen():
     """This weakened the isolation the brief originally specified. An undocumented
     security downgrade is one a future reader assumes was an oversight and

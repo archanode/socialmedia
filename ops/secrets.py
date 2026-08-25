@@ -189,12 +189,29 @@ def _load() -> dict[str, str]:
 
 
 def _save(data: dict[str, str]) -> None:
-    fresh = not STORE_DIR.exists()
     STORE_DIR.mkdir(parents=True, exist_ok=True)
-    if fresh:
-        # Harden BEFORE the first secret lands, so no plaintext-adjacent file
-        # ever exists under ProgramData's default ACL, where Users can read.
-        _harden(STORE_DIR)
+    # Harden UNCONDITIONALLY, on every write, BEFORE the secret lands -- so no
+    # plaintext-adjacent file ever exists under ProgramData's default ACL, where
+    # Users can read.
+    #
+    # This used to be gated on `fresh = not STORE_DIR.exists()`, computed before
+    # the mkdir. That inverted the whole guarantee on the second attempt:
+    # `_harden` REFUSES loudly rather than leave an unhardened store (see its
+    # SecretsError below), but by the time it raises, `mkdir` has already created
+    # the directory. The operator retries the command, `exists()` is now True,
+    # hardening is SKIPPED, and the secret is written into the very directory the
+    # previous call refused to write to -- reporting success. A loud failure that
+    # becomes silent when you retry it is worse than one that never spoke.
+    #
+    # Existence was never a proxy for hardened, in either direction: a directory
+    # pre-created by a restore, an installer step, or a bare `mkdir` would also
+    # have skipped hardening forever.
+    #
+    # Doing it every time is safe and cheap: `icacls /inheritance:r /grant:r` is
+    # idempotent, it is one local process spawn on a path that already does a
+    # DPAPI round trip and a disk write, and secrets are written by hand, not in
+    # a loop.
+    _harden(STORE_DIR)
     tmp = STORE_PATH.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
     os.replace(tmp, STORE_PATH)   # atomic; never a half-written store
