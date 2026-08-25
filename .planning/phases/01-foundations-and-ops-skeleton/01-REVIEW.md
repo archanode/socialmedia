@@ -1,6 +1,6 @@
 ---
 phase: 01-foundations-and-ops-skeleton
-status: issues_found
+status: resolved
 depth: standard
 files_reviewed: 76
 reviewers: 4
@@ -10,13 +10,23 @@ findings:
   info: 5
   total: 22
 false_findings_rejected: 1
+resolved:
+  critical: 5
+  warning: 6
+  deferred: 6
 reviewed: 2026-08-25
+fixed: 2026-08-25
+suite_after_fixes: 508 passed
 ---
 
 # Phase 1 — Code Review
 
 76 files, reviewed by four parallel reviewers scoped by domain (core runtime + data,
 security/governance/ops, connectors/site/packaging, tests). Depth: standard.
+
+**All 5 Criticals are FIXED** (2026-08-25), each with a regression test that was
+mutation-verified — confirmed to fail with its bug reintroduced, then pass without it.
+Suite after fixes: **508 passed**. Per-finding outcomes are marked inline.
 
 **Every Critical below was independently verified against the code before being recorded
 here.** One finding submitted as Critical was checked, found wrong, and is recorded as
@@ -39,7 +49,7 @@ work that bypassed planning, which is disproportionately the work that most need
 
 ## Critical
 
-### CR-01 — A failed stage wedges its pipeline forever and the stall detector can never fire
+### CR-01 — FIXED — A failed stage wedges its pipeline forever and the stall detector can never fire
 
 **`orchestrator/state_machine.py:394`**
 
@@ -84,7 +94,7 @@ stage in a non-final position.
 
 ---
 
-### CR-02 — The secret store's loud refusal to leave itself unhardened becomes silent on retry
+### CR-02 — FIXED — The secret store's loud refusal to leave itself unhardened becomes silent on retry
 
 **`ops/secrets.py:191-197`**
 
@@ -118,7 +128,7 @@ and existence was never a sound proxy for hardened.
 
 ---
 
-### CR-03 — The Privacy Policy makes a specific, checkable, false claim about credential storage
+### CR-03 — FIXED & REDEPLOYED — The Privacy Policy makes a specific, checkable, false claim about credential storage
 
 **`site/privacy/index.html:158-159` (§7), and §6 at `:139-141`** — **live and public.**
 
@@ -141,7 +151,7 @@ and never on this website. That is both true and stronger-sounding than the fals
 
 ---
 
-### CR-04 — The Terms contradict themselves about whether the governing jurisdiction is settled
+### CR-04 — FIXED & REDEPLOYED — The Terms contradict themselves about whether the governing jurisdiction is settled
 
 **`site/terms/index.html:29-33` vs `:193-199`** — **live and public.**
 
@@ -168,7 +178,7 @@ existing `.placeholder` class instead of disclaiming the whole document.
 
 ---
 
-### CR-05 — REQ-002's AI-disclosure flag can be silently switched off, and the port contract does not carry it at all
+### CR-05 — FIXED — REQ-002's AI-disclosure flag can be silently switched off, and the port contract does not carry it at all
 
 **`connectors/fakes/fake_tiktok.py:157-187` and `connectors/ports.py:113-115`**
 
@@ -298,3 +308,37 @@ changed underneath it**: a threat row, a privacy policy, a terms notice, a depen
 None of it was sloppiness. It is what happens when a system is revised faster than its
 descriptions, and it is the same failure that let the test suite sit broken for a day while
 every document said 502 passing. **Where code and prose disagree, the code is the fact.**
+
+---
+
+## Outcomes — what was fixed, what was deferred, and why
+
+### Fixed (11)
+
+| Finding | Fix | Regression test |
+|---|---|---|
+| CR-01 | `sync_run_status` tests `failed` first; precedence reasoning written into the docstring | `test_a_failure_BEFORE_the_last_stage_still_reports_failed` — asserts `find_active_run` is None afterwards, i.e. the pipeline can still be scheduled. Mutation-verified. |
+| CR-02 | Hardening is unconditional on every write | `test_a_pre_existing_directory_is_still_hardened_before_a_secret_lands`. Mutation-verified. |
+| CR-03 | Policy describes OS-encryption-at-rest restricted to administrators; redeployed and re-fetched | `test_no_superseded_security_claims` — ties the policy's security prose to the implementation. Mutation-verified. |
+| CR-04 | Three stale banners removed; `HEDGE_PHRASES` extended to cover them | The existing `test_no_leftover_hedging_beside_filled_values` now catches this class. |
+| CR-05 | `is_aigc` override refused; `post_info` required on `PublisherPort.publish`; re-checked at the boundary | `test_the_ai_disclosure_flag_cannot_be_turned_off`, `test_publish_refuses_a_post_info_that_does_not_disclose`, `test_post_info_is_on_the_port_contract_not_just_the_fake`. Mutation-verified. |
+| WR-01 | False SDK comment replaced with the verification command | — |
+| WR-04 | `Account:` prints `LocalSystem` instead of blank | — |
+| WR-05 | `notify/telegram.py` **and** `db/client.py` name the real store | — |
+| WR-12 | `.gitignore` signpost corrected | — |
+| IN-01 | `fake_tiktok` docstring records D-29 and why the alternatives lost | — |
+
+### Deferred, deliberately (6)
+
+| Finding | Why it is not fixed here |
+|---|---|
+| WR-02 pooled connection held across an SDK call | Not triggerable in Phase 1 — no stage does I/O. The right fix is a connection-lifetime change in `run_agent_stage`, which belongs with the phase that first makes agent calls. **Phase 5 must not add agent stages without it**, or the reaper can reap a live stage. |
+| WR-03 `complete_stage`/`fail_stage` lack a CAS guard | A real hardening, but it changes state-machine semantics on paths every current caller uses correctly. Worth doing deliberately with its own test, not folded into a review-fix pass. |
+| WR-06 secret-store read-modify-write race | Single-operator desktop, secrets stored by hand. Worth a lock, not worth destabilising the store today. |
+| WR-07 guards keyed to today's tool names | Not exploitable now — Phase 1 ships no such tool. **This is a Phase 2 gate:** the first MCP or custom write-capable tool added must extend `_PATH_KEYS` and `FORBIDDEN_ALLOWLIST_TOOLS`, or REQ-008 silently stops covering it. |
+| WR-08 `_canonical` cwd fallback | Reachability unproven from the file alone. Verify against the SDK's actual hook payload before changing behaviour — guessing here risks denying legitimate writes. |
+| WR-09/WR-10 test findings | WR-09 needs the `agent_runs.session_id` contradiction **decided** (raw id for forensics, per the schema comment, vs fingerprint-only, per `agent_stage.py`) before a test can encode either. That is a REQ-031 scope question, not a test bug. WR-10's prose tests are additive noise beside strong behavioural checks; removing them is cosmetic. |
+
+**The deferred items are not a backlog to forget.** WR-02 and WR-07 are both *gates on later
+phases* — each is harmless today precisely because the thing that would trigger it does not
+exist yet, and each becomes live the moment that phase adds it.
