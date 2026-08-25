@@ -1,7 +1,8 @@
 # HANDOFF — read this first when you come back
 
 **Written:** 2026-08-25 16:05
-**State:** Phase 1 complete and running. Phase 2 not started.
+**State:** Phase 1 complete. The service is running unattended and has completed
+scheduled pipeline runs on its own. Phase 2 not started.
 **Tests:** 502 passing on an exclusive run. **Commits:** 52.
 
 ---
@@ -35,8 +36,15 @@ a Windows service and running as you read this.
 | Public site | https://media-agency-ops.vercel.app — live, all placeholders filled |
 | Telegram | Live adapter wired to the failure path; `Mediasocialfriendbot` |
 
-**Proven by running it, not by assertion:** the reaper fired unprompted at 15:57:15
-under LocalSystem, read machine-scoped secrets, and hit Supabase successfully.
+**Proven by running it, not by assertion.** Since install, with nobody touching it:
+
+- **16:10 local** — resumed run 1, stalled since yesterday, and completed it
+- **16:25 local** — created run 2, collected, reported, completed in ~1s
+- **health checks every 10 min**, reaper every 2 min, all under LocalSystem reading
+  machine-scoped secrets against Supabase
+
+That is the whole Phase 1 milestone working end to end, unattended, except reboot
+survival.
 
 ---
 
@@ -85,21 +93,29 @@ and it fails open. Full detail in `REQUIREMENTS.md` under "REQ-009 status detail
 
 ---
 
-## Known issue worth fixing in Phase 2
+## A concern I raised and then disproved — recorded so it is not re-raised
 
-**A run whose process dies before claiming any stage is currently unreapable.**
+I flagged that "a run whose process dies before claiming any stage is unreapable"
+and listed it as a Phase 2 fix. **That was wrong and the system disproved it while
+the handoff was being written.**
 
-`pipeline_runs` id 1 has been `running` since 2026-08-24 21:29 with both stages
-`pending` and `heartbeat_at = NULL`. The reaper only flips stages that are `running`
-with a *stale heartbeat*, so a `pending` stage with no heartbeat matches nothing and
-the run stays active forever.
+The reaper genuinely does not touch such a run — it looks for `running` stages with
+stale heartbeats, and these stages are `pending` with `heartbeat_at = NULL`. That
+half was correct. But `create_or_resume_run` picked run 1 up on the very next
+trigger and completed it:
 
-It is **not blocking anything today** — `create_or_resume_run` correctly resumes it
-rather than duplicating. But on a real pipeline this would accumulate zombie runs
-that look active indefinitely. Deliberately not fixed in Phase 1 to avoid expanding
-scope after the phase was verified.
+```
+14:10:16 UTC  stage.completed        <- run 1, stalled since 2026-08-24 21:29
+14:10:17 UTC  tracer.reported        <- resumed and finished, not orphaned
+14:25:16 UTC  run.created / run.resumed
+14:25:17 UTC  tracer.reported        <- run 2, fresh, completed in ~1s
+```
 
----
+**No fix needed.** The residual risk is narrow: a `pipeline_type` that never triggers
+again would leave its run active indefinitely. For anything on a schedule, the next
+trigger resolves it. Do not "fix" the reaper to chase this — reaping a `pending`
+stage with no heartbeat would mean reaping work that has not started, which is a
+worse bug than the one it would solve.
 
 ## The decision blocking Phase 2
 
