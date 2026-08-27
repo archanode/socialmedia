@@ -74,6 +74,41 @@ POOL_MAX_SIZE = 5
 # indefinitely. This makes that fail fast and loudly instead.
 IDLE_IN_TRANSACTION_TIMEOUT_MS = 30_000
 
+# Connection staleness -- observed in production, not theoretical.
+#
+# Between 2026-08-25 and 2026-08-27 the running service logged 43 job failures in
+# three bursts, each after a long idle gap, all of them:
+#
+#     psycopg.OperationalError: consuming input failed: server closed the
+#     connection unexpectedly
+#
+# followed -- AFTERWARDS, never before -- by:
+#
+#     WARNING psycopg.pool discarding closed connection: <Connection [BAD]>
+#
+# The ordering is the whole bug. Supabase's Session Pooler (and any laptop sleep
+# or network drop) closes idle server-side connections, but a pooled connection
+# does not learn it is dead until something tries to use it. Without a check the
+# pool hands the corpse to the caller, the caller's query raises, and only then
+# does the pool notice and discard it. One reaper sweep, one health check and one
+# tracer trigger died per burst -- an unattended system reporting failures that
+# were nothing but a stale socket.
+#
+# `check` fixes the ordering: psycopg_pool validates before handing out, and
+# `_getconn_with_check_loop` transparently discards and retries within `timeout`,
+# so the caller never sees the dead connection at all. Cost is one empty-query
+# round trip per acquisition (`check_connection` issues `conn.execute("")` on an
+# autocommit connection, the cheapest round trip the protocol has). At this
+# workload -- jobs every 2 minutes, not thousands of acquisitions per second --
+# that is not a budget worth defending against unattended false alarms.
+#
+# MAX_IDLE and MAX_LIFETIME are the belt to check's braces: recycle connections
+# on our schedule while they are idle in the pool, rather than discovering the
+# pooler recycled them at the moment a stage needed one. Both are below the
+# observed idle gaps that produced the failures above.
+POOL_MAX_IDLE_SECONDS = 300.0
+POOL_MAX_LIFETIME_SECONDS = 1800.0
+
 _pool: ConnectionPool | None = None
 _pool_lock = threading.Lock()
 
@@ -118,7 +153,50 @@ def _configure(conn: psycopg.Connection) -> None:
     # a connection that is already in a transaction ("can't change 'autocommit'
     # now: connection in transaction status INTRANS"), and the set_config call
     # above has already opened one. It is set at connect time instead -- see the
-    # kwargs in get_pool().
+    # kwargs in new_pool().
+
+
+def new_pool(
+    *,
+    min_size: int = POOL_MIN_SIZE,
+    max_size: int = POOL_MAX_SIZE,
+    check: Any = ConnectionPool.check_connection,
+) -> ConnectionPool:
+    """
+    Construct a pool with this system's connection policy.
+
+    Extracted from `get_pool()` so that a test can exercise the REAL production
+    configuration at a size it can reason about, instead of hand-copying these
+    kwargs into a test fixture where they would silently drift from the values
+    the service actually runs with.
+
+    `check` is a parameter for exactly one reason: the staleness regression test
+    needs a negative control. A test proving `check` saves a caller from a dead
+    connection proves nothing unless the same test can show the caller dies
+    without it. Production never passes this -- the default is the policy.
+    """
+    pool = ConnectionPool(
+        conninfo=_fetch_db_url(),
+        min_size=min_size,
+        max_size=max_size,
+        configure=_configure,
+        # Validate before handing out, not after the caller crashes.
+        # See POOL_MAX_IDLE_SECONDS above for what this cost buys.
+        check=check,
+        max_idle=POOL_MAX_IDLE_SECONDS,
+        max_lifetime=POOL_MAX_LIFETIME_SECONDS,
+        open=True,
+        # Fail fast on a dead network rather than blocking a stage for minutes
+        # with no explanation.
+        timeout=30.0,
+        # autocommit at connect time, not in configure(): a connection idling
+        # inside an implicit open transaction holds locks over a networked
+        # pooler for no reason. Explicit `with conn.transaction():` blocks are
+        # how this codebase delimits atomicity.
+        kwargs={"connect_timeout": 15, "autocommit": True},
+    )
+    pool.wait(timeout=30.0)
+    return pool
 
 
 def get_pool() -> ConnectionPool:
@@ -133,23 +211,7 @@ def get_pool() -> ConnectionPool:
     if _pool is None:
         with _pool_lock:
             if _pool is None:
-                _pool = ConnectionPool(
-                    conninfo=_fetch_db_url(),
-                    min_size=POOL_MIN_SIZE,
-                    max_size=POOL_MAX_SIZE,
-                    configure=_configure,
-                    open=True,
-                    # Fail fast on a dead network rather than blocking a stage
-                    # for minutes with no explanation.
-                    timeout=30.0,
-                    # autocommit at connect time, not in configure(): a
-                    # connection idling inside an implicit open transaction
-                    # holds locks over a networked pooler for no reason.
-                    # Explicit `with conn.transaction():` blocks are how this
-                    # codebase delimits atomicity.
-                    kwargs={"connect_timeout": 15, "autocommit": True},
-                )
-                _pool.wait(timeout=30.0)
+                _pool = new_pool()
     return _pool
 
 
