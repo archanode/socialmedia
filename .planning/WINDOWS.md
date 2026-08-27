@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 5
+open_count: 11
 waived_count: 0
 fixed_count: 0
-total_count: 5
-last_updated: 2026-08-27T16:12:13.620Z
+total_count: 11
+last_updated: 2026-08-27T18:49:28.038Z
 ---
 
 # Broken Windows Ledger
@@ -20,6 +20,12 @@ last_updated: 2026-08-27T16:12:13.620Z
 | 3 | 02 | stub | ops/submit.py |  | production_defaults() raises ProductionWiringIncomplete instead of returning the real (adapter_for, upload) pair -- intentional per plan 02-01; plan 02-08 wires both, plan 02-04 supplies the adapter | open |  | 2026-08-27T16:12:12.720Z |  |
 | 4 | 02 | stub | connectors/fakes/fake_zernio.py |  | PLACEHOLDER response/error envelopes and error_status=None -- Zernio's envelopes were not in the docs fetched 2026-08-27 (RESEARCH Open Question 7); plan 02-03 grounds the full contract | open |  | 2026-08-27T16:12:13.191Z |  |
 | 5 | 02 | todo | tests/test_invariants_guard.py |  | reset_gated_tools() in a finally block drops Phase 2's publish_content_item registration for the rest of the pytest session; in-process gate assertions elsewhere would be quietly false rather than red | open |  | 2026-08-27T16:12:13.620Z |  |
+| 6 | 02 | stub | connectors/zernio_client.py | 153 | [ASSUMED] API_BASE — Zernio's API base URL was not in the docs fetched 2026-08-27; resolves on plan 02-07's first live call | open |  | 2026-08-27T17:51:32.031Z |  |
+| 7 | 02 | stub | connectors/zernio_client.py | 162 | [ASSUMED] PUBLISH_PATH — the publish endpoint path was not transcribed; resolves on plan 02-07's first live call | open |  | 2026-08-27T17:51:32.457Z |  |
+| 8 | 02 | stub | connectors/zernio_client.py | 416 | [ASSUMED] Authorization: Bearer auth header (02-RESEARCH Assumption A4); fails loudly as a 401 on call one | open |  | 2026-08-27T17:51:32.881Z |  |
+| 9 | 02 | stub | connectors/zernio_client.py | 196 | [ASSUMED] PUBLISH_POST_ID_PATHS and the 200-error-envelope markers — Zernio's response/error envelopes were not found (Open Question 7) | open |  | 2026-08-27T17:51:33.281Z |  |
+| 10 | 02 | stub | connectors/fakes/fake_zernio.py | 242 | PLACEHOLDER creator-info postingLimits/commercialContentTypes values and the PLACEHOLDER analytics values — key sets are CITED, values are not observed | open |  | 2026-08-27T17:51:33.714Z |  |
+| 11 | 02 | todo | tests/test_paging.py | 528 | The D-10 telegram-import ban walks its own hand-maintained package list, a second copy of the PRODUCTION_PACKAGES inclusion list that plan 02-04's new drift guard does not cover; a package added and listed in test_permission_discipline.py but not here silently stops being scanned for the import ban | open |  | 2026-08-27T18:49:28.038Z |  |
 
 ````json
 [
@@ -81,6 +87,78 @@ last_updated: 2026-08-27T16:12:13.620Z
     "status": "open",
     "reason": "",
     "recorded_at": "2026-08-27T16:12:13.620Z",
+    "resolved_at": null
+  },
+  {
+    "id": 6,
+    "kind": "stub",
+    "phase": "02",
+    "file": "connectors/zernio_client.py",
+    "line": 153,
+    "description": "[ASSUMED] API_BASE — Zernio's API base URL was not in the docs fetched 2026-08-27; resolves on plan 02-07's first live call",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-08-27T17:51:32.031Z",
+    "resolved_at": null
+  },
+  {
+    "id": 7,
+    "kind": "stub",
+    "phase": "02",
+    "file": "connectors/zernio_client.py",
+    "line": 162,
+    "description": "[ASSUMED] PUBLISH_PATH — the publish endpoint path was not transcribed; resolves on plan 02-07's first live call",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-08-27T17:51:32.457Z",
+    "resolved_at": null
+  },
+  {
+    "id": 8,
+    "kind": "stub",
+    "phase": "02",
+    "file": "connectors/zernio_client.py",
+    "line": 416,
+    "description": "[ASSUMED] Authorization: Bearer auth header (02-RESEARCH Assumption A4); fails loudly as a 401 on call one",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-08-27T17:51:32.881Z",
+    "resolved_at": null
+  },
+  {
+    "id": 9,
+    "kind": "stub",
+    "phase": "02",
+    "file": "connectors/zernio_client.py",
+    "line": 196,
+    "description": "[ASSUMED] PUBLISH_POST_ID_PATHS and the 200-error-envelope markers — Zernio's response/error envelopes were not found (Open Question 7)",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-08-27T17:51:33.281Z",
+    "resolved_at": null
+  },
+  {
+    "id": 10,
+    "kind": "stub",
+    "phase": "02",
+    "file": "connectors/fakes/fake_zernio.py",
+    "line": 242,
+    "description": "PLACEHOLDER creator-info postingLimits/commercialContentTypes values and the PLACEHOLDER analytics values — key sets are CITED, values are not observed",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-08-27T17:51:33.714Z",
+    "resolved_at": null
+  },
+  {
+    "id": 11,
+    "kind": "todo",
+    "phase": "02",
+    "file": "tests/test_paging.py",
+    "line": 528,
+    "description": "The D-10 telegram-import ban walks its own hand-maintained package list, a second copy of the PRODUCTION_PACKAGES inclusion list that plan 02-04's new drift guard does not cover; a package added and listed in test_permission_discipline.py but not here silently stops being scanned for the import ban",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-08-27T18:49:28.038Z",
     "resolved_at": null
   }
 ]
