@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 12
+open_count: 15
 waived_count: 0
 fixed_count: 0
-total_count: 12
-last_updated: 2026-08-27T19:45:25.099Z
+total_count: 15
+last_updated: 2026-08-27T20:21:03.256Z
 ---
 
 # Broken Windows Ledger
@@ -27,6 +27,9 @@ last_updated: 2026-08-27T19:45:25.099Z
 | 10 | 02 | stub | connectors/fakes/fake_zernio.py | 242 | PLACEHOLDER creator-info postingLimits/commercialContentTypes values and the PLACEHOLDER analytics values — key sets are CITED, values are not observed | open |  | 2026-08-27T17:51:33.714Z |  |
 | 11 | 02 | todo | tests/test_paging.py | 528 | The D-10 telegram-import ban walks its own hand-maintained package list, a second copy of the PRODUCTION_PACKAGES inclusion list that plan 02-04's new drift guard does not cover; a package added and listed in test_permission_discipline.py but not here silently stops being scanned for the import ban | open |  | 2026-08-27T18:49:28.038Z |  |
 | 12 | 02 | deviation | ops/submit.py |  | Facebook is unpublishable through the ops/submit.py CLI: build_facebook_post_info requires non-empty mediaItems and the CLI exposes no way to supply them (the asset URL only exists after the upload, which runs after the guard). Refused loudly at build time; Phase 3's generator resolves it. | open |  | 2026-08-27T19:45:25.099Z |  |
+| 13 | 02 | unmet-truth | metrics/collector.py | 136 | MATURATION_DAYS['facebook']=3 is [ASSUMED]: mirrors Instagram because REQ-029 makes Facebook a redistribution channel. No primary source publishes a Facebook maturation window. | open |  | 2026-08-27T20:20:49.904Z |  |
+| 14 | 02 | unmet-truth | metrics/collector.py | 400 | The {'data': {...}} analytics envelope is [ASSUMED] (02-RESEARCH Open Question 7): no live Zernio response has been observed. _observations accepts both the wrapped and flat shapes so a wrong guess loses nothing, but the shape is unconfirmed until plan 02-07's live call. | open |  | 2026-08-27T20:21:02.843Z |  |
+| 15 | 02 | unmet-truth | metrics/collector.py | 1 | Zernio's analytics field names are [CITED] from docs.zernio.com, never observed live. metric_name values written to metrics_timeseries under D-44 inherit that provenance; if the live field names differ, historical rows carry doc-derived names. Confirm at the first live call (02-07). | open |  | 2026-08-27T20:21:03.256Z |  |
 
 ````json
 [
@@ -172,6 +175,42 @@ last_updated: 2026-08-27T19:45:25.099Z
     "status": "open",
     "reason": "",
     "recorded_at": "2026-08-27T19:45:25.099Z",
+    "resolved_at": null
+  },
+  {
+    "id": 13,
+    "kind": "unmet-truth",
+    "phase": "02",
+    "file": "metrics/collector.py",
+    "line": 136,
+    "description": "MATURATION_DAYS['facebook']=3 is [ASSUMED]: mirrors Instagram because REQ-029 makes Facebook a redistribution channel. No primary source publishes a Facebook maturation window.",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-08-27T20:20:49.904Z",
+    "resolved_at": null
+  },
+  {
+    "id": 14,
+    "kind": "unmet-truth",
+    "phase": "02",
+    "file": "metrics/collector.py",
+    "line": 400,
+    "description": "The {'data': {...}} analytics envelope is [ASSUMED] (02-RESEARCH Open Question 7): no live Zernio response has been observed. _observations accepts both the wrapped and flat shapes so a wrong guess loses nothing, but the shape is unconfirmed until plan 02-07's live call.",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-08-27T20:21:02.843Z",
+    "resolved_at": null
+  },
+  {
+    "id": 15,
+    "kind": "unmet-truth",
+    "phase": "02",
+    "file": "metrics/collector.py",
+    "line": 1,
+    "description": "Zernio's analytics field names are [CITED] from docs.zernio.com, never observed live. metric_name values written to metrics_timeseries under D-44 inherit that provenance; if the live field names differ, historical rows carry doc-derived names. Confirm at the first live call (02-07).",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-08-27T20:21:03.256Z",
     "resolved_at": null
   }
 ]
