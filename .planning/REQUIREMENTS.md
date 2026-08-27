@@ -163,7 +163,13 @@ into a plan's `must_haves`.
   transaction. A crash in the window between TikTok issuing a replacement and the system recording
   it cannot always be survived — but it must always be **detected on restart** and escalated.
   Detection is the requirement; survival is not always possible. A pre-flight auth check runs
-  before every scheduled post. Any refresh failure pages the operator the same day. Meta uses
+  before every scheduled post. **On the bridge path that check is the account-status call where
+  Zernio exposes one** — `creator_info` for TikTok — and Zernio documents **no** account-status
+  endpoint for Instagram or Facebook; that absence is recorded here and as an `OPT-OUT` row in
+  `.planning/phases/02-publish-path/COVERAGE.md` rather than being silently skipped, and it is
+  typed in code as `AccountStatusUnavailable` mapping to a logged `publish.preflight_skipped`
+  (RESEARCH Open Question 3, resolved 2026-08-27). Any refresh failure pages the operator the same
+  day. Meta uses
   long-lived Page tokens or, preferably, a Business Manager System User token, which is not tied to
   a human's login session.
 
@@ -179,9 +185,32 @@ into a plan's `must_haves`.
   **90 days** `[V]`, so the system maintains its own warehouse in `metrics_timeseries` and never
   relies on retroactive platform queries. Facebook rate limiting is Business-Use-Case based with an
   `X-Business-Use-Case-Usage` header — read it and back off proactively rather than reacting to 429s.
+
+  > **Amendment (D-45, 2026-08-27).** The named backoff mechanism is **not visible on the path this
+  > project chose.** D-29/D-31 publish through the Zernio bridge, so Meta's
+  > `X-Business-Use-Case-Usage` header is returned to *Zernio*, not to us — we never see the
+  > response that carries it. As originally written, "a test asserts the header is parsed and
+  > honored" is a verification nothing on the bridge path can satisfy, and passing it would have
+  > required either a test asserting against a header we fabricated or a quietly weakened one that
+  > still claimed the strong thing.
+  >
+  > The requirement's **intent is unchanged and is met**: never discover a rate limit by hitting a
+  > 429 blind. `metrics/collector.py` parses and honors **Zernio's own** rate-limit signalling —
+  > `Retry-After` on a 429 (reactive) and `X-RateLimit-Remaining` running down (proactive, which is
+  > the half that actually satisfies the intent). If Zernio ever surfaces the upstream Meta header,
+  > that will be honored too; `connectors/zernio_client._rate_limit_from` already reads whatever
+  > `X-RateLimit-*` / `Retry-After` fields a response carries, so forwarding is the only missing
+  > piece.
+  >
+  > Recorded rather than silently satisfied, for the same reason as REQ-015's correction above: a
+  > verification sentence that describes a mechanism the code cannot see is worse than no sentence,
+  > because the next reader takes it as evidence the mechanism was tested.
+
   **Verification:** test asserts a scheduled collector writes `metrics_timeseries` rows for every
   live publication on its cadence, and that a gap in collection is surfaced as an alert rather than
-  silently tolerated. Backoff test asserts the header is parsed and honored.
+  silently tolerated. Backoff test asserts **Zernio's `X-RateLimit-Remaining` / `Retry-After`** are
+  parsed and honored — proactively, before a 429 — per the D-45 amendment above; Meta's
+  `X-Business-Use-Case-Usage` is honored if and when the bridge forwards it.
 
 - [ ] **REQ-017**: Selector-first extraction with LLM self-heal. A frontier model generates
   CSS/XPath selectors once per page template; steady-state extraction runs those selectors
