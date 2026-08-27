@@ -1,17 +1,17 @@
 ---
 gsd_state_version: 1.0
-current_phase: 1
-current_phase_name: Foundations and ops skeleton
-status: planning
+current_phase: 02
+current_phase_name: publish-path
+status: executing
 stopped_at: Phase 2 context gathered
-last_updated: "2026-08-27T08:55:01.605Z"
+last_updated: "2026-08-27T15:14:37.015Z"
 last_activity: 2026-08-24
 last_activity_desc: SPIKE-002 run. Half A (transactional refresh-token persistence)
-state_head: ac3dfe854ec15551d79def2c678407fcaa692518
+state_head: ca9fd3e7e6d54aeb19d86efd97dc0015b80a6253
 progress:
   total_phases: 7
   completed_phases: 1
-  total_plans: 6
+  total_plans: 14
   completed_plans: 6
   percent: 14
 ---
@@ -28,9 +28,9 @@ each brand, and acts on it.
 
 ## Current Position
 
-Phase: 1 of 7 (Foundations and ops skeleton) -- all 6 plans executed, 491 tests passing
+Phase: 02 (publish-path) — READY TO EXECUTE
 Plan: 0 of 0
-Status: Phase 1 COMPLETE. 502 tests passing exclusively. The SERVICE-context secret read is
+Status: Ready to execute
 VERIFIED (2026-08-25 09:15:24, ctx=SERVICE, user=MOBILEDESK$, fingerprint c256f17a5869 matching
 the interactive read -- LocalSystem decrypted the SAME secret, not merely a non-empty value).
 Reboot survival VERIFIED 2026-08-25: boot 16:40:01 local, scheduler started 16:40:21 under the
