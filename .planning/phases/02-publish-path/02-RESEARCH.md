@@ -764,7 +764,15 @@ live probe is still the only thing that settles it.
 Zernio call, the D-32 probe) or an explicit operator/planner decision before being treated as
 locked.
 
-## Open Questions
+## Open Questions (PARTIALLY RESOLVED)
+
+> **Status as of 2026-08-27 (plan-phase).** Questions 1-3 were resolved during the plan-phase run and
+> carry inline RESOLVED markers below; their verdicts are authoritative and are reflected in the
+> Phase 2 plans. Questions 4-7 remain genuinely open, and are resolved *structurally* rather than
+> documentarily: each is converted into a probe-gated or `[ASSUMED]`-tagged code path that fails
+> closed until first live observation, rather than being answered from secondary sources. That is the
+> deliberate treatment under this project's evidence discipline - an unconfirmed claim becomes a
+> hypothesis the system tests, never a fact it encodes. Per-question carry-forward notes are inline.
 
 1. **Does Phase 2 need a separate, parallel "our own TikTok dev app" work item to satisfy
    REQ-015 / Success Criterion 4, distinct from the Zernio-routed publish path?**
@@ -868,6 +876,10 @@ locked.
    (Zernio's chunk-size language matches TikTok's own `FILE_UPLOAD` spec exactly — see Common
    Pitfalls #5) but remains unconfirmed. The diagnostic signature (`url_ownership_unverified`) is
    now known; build error handling to recognize it either way.
+   - **Carried forward 2026-08-27, mitigated structurally.** Not answerable from docs; the
+     `url_ownership_unverified` diagnostic signature is handled explicitly in the Phase 2 error
+     paths so the failure is recognised and reported rather than mystifying. Resolves on the first
+     live call.
 
 5. **Photo-post AI disclosure via `video_made_with_ai` (carried from CONTEXT.md Must Verify #2,
    partially resolved this session).** Instagram side is now resolved — `isAiGenerated` is
@@ -879,10 +891,17 @@ locked.
    This session found the fuller quote — "Zernio handles the TikTok side... no separate approval
    required" [CITED: zernio.com/blog/tiktok-posting-api] — but this remains vendor marketing,
    still `[M]`, still not a substitute for D-32's probe.
+   - **Carried forward 2026-08-27, mitigated structurally.** Deliberately NOT promoted: vendor
+     marketing stays `[M]`. D-32's probe-then-trust is the resolution mechanism - TikTok publishing
+     stays pinned to `SELF_ONLY` until an evidence-bearing probe row exists. This is the
+     never-launder-an-[M] rule working as intended.
 
 7. **Exact Zernio authentication header (new this session, low-stakes).** Unconfirmed whether it
    is `Authorization: Bearer` or a custom header — see Common Pitfalls #9. Low-cost to resolve
    empirically on the first live call; does not block planning, only the first line of the client.
+   - **Carried forward 2026-08-27, mitigated structurally.** Tagged `[ASSUMED]` in the Zernio
+     client and corrected on the first live call. Low-stakes and self-announcing: a wrong auth header
+     fails loudly on call one, it cannot fail silently.
 
 ## Environment Availability
 
