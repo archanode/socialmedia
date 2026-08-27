@@ -3,11 +3,11 @@ gsd_state_version: 1.0
 current_phase: 1
 current_phase_name: Foundations and ops skeleton
 status: planning
-stopped_at: Phase 2 discuss-phase in progress - stopped at present_gray_areas, nothing decided yet. Four gray areas drafted and saved. Machine shutdown; service will restart onto the fixed build at next boot.
-last_updated: "2026-08-25T21:47:42.258Z"
+stopped_at: Phase 2 context gathered
+last_updated: "2026-08-27T08:55:01.605Z"
 last_activity: 2026-08-24
 last_activity_desc: SPIKE-002 run. Half A (transactional refresh-token persistence)
-state_head: 63f011bcb602533c542cb237dc8d174811962424
+state_head: ac3dfe854ec15551d79def2c678407fcaa692518
 progress:
   total_phases: 7
   completed_phases: 1
@@ -238,6 +238,6 @@ None yet.
 
 ## Session
 
-**Last session:** 2026-08-25T21:47:42.111Z
-**Stopped at:** Phase 2 discuss-phase in progress - stopped at present_gray_areas, nothing decided yet. Four gray areas drafted and saved. Machine shutdown; service will restart onto the fixed build at next boot.
-**Resume file:** .planning/phases/02-publish-path/02-DISCUSS-RESUME.md
+**Last session:** 2026-08-27T08:55:01.381Z
+**Stopped at:** Phase 2 context gathered
+**Resume file:** .planning/phases/02-publish-path/02-CONTEXT.md
