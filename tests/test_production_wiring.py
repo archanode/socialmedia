@@ -41,7 +41,12 @@ from connectors.fakes.fake_zernio import FakeZernioPublisher
 from connectors.payload_builders import INSTAGRAM_FIELDS, TIKTOK_FIELDS
 from db.outbox import pending_intents
 from ops.record_probe import record_probe
-from ops.submit import run_submit
+from ops.submit import (
+    AccountNotConfigured,
+    UnconfiguredAccount,
+    production_adapters,
+    run_submit,
+)
 from publish.guard import DISCLOSURE_FIELDS
 from publish.orchestrator import KIND
 
@@ -451,3 +456,165 @@ def test_first_publish_succeeds_without_a_published_post_id_probe(wired):
     )
     assert fake.publish_call_count(result.content_item_id, channel_id) == 1
     assert pending_intents(conn, KIND) == []
+
+
+# ===========================================================================
+# TASK 3 -- the production adapter factory, per (account, platform)
+# ===========================================================================
+
+
+def test_production_path_constructs_zernio_per_account(wired, monkeypatch):
+    """
+    The second instance of the same gap class, pinned the same way.
+
+    `production_adapters` was referenced by earlier plans as a key link and
+    implemented by no task -- declared, invisible to tests, and depended on by
+    02-07's live smoke. The spy patches `ZernioPublisher` AS RESOLVED BY
+    `ops.submit` and drives `run_submit` with NO adapters injected, so the
+    production default is the only thing that can produce a construction.
+
+    Three assertions, and each rules out a different broken shape:
+      * one construction per channel        -> not a shared singleton
+      * (account_id, platform) per DB row   -> RESEARCH Pattern 2/3, each
+                                               instance closes over ITS account
+      * publishes flowed through those      -> the constructed instances are
+        instances                              what the path actually used,
+                                               not something built and dropped
+
+    Delete the factory or its default wiring and `run_submit` has no adapters at
+    all: zero constructions recorded, and this fails before it can assert
+    anything else.
+    """
+    conn, _asset_id, channels = wired
+    ig, tt = channels["instagram"], channels["tiktok"]
+
+    constructed: list[dict] = []
+    fakes: dict[str, FakeZernioPublisher] = {}
+
+    def spy(*, account_id, platform, **kwargs):
+        constructed.append({"account_id": account_id, "platform": platform})
+        fake = FakeZernioPublisher(platform=platform, account_id=account_id)
+        fakes[platform] = fake
+        return fake
+
+    monkeypatch.setattr(submit_module, "ZernioPublisher", spy)
+
+    # `kind="video"` and the default SELF_ONLY visibility, so both channels are
+    # buildable with no probe row at all -- this test is about which adapters get
+    # constructed, and a payload refusal would silence it by never getting there.
+    result = _submit(
+        conn,
+        handles=("@wired_ig", "@wired_tt"),
+        upload=RecordingUpload(),
+        kind="video",
+    )
+
+    assert constructed == [
+        {"account_id": "zernio-ig", "platform": "instagram"},
+        {"account_id": "zernio-tt", "platform": "tiktok"},
+    ], "one ZernioPublisher per (account, platform), built from credential_ref"
+    assert fakes["instagram"] is not fakes["tiktok"], "a shared adapter instance"
+
+    assert [r.status for r in result.results] == ["published", "published"]
+    assert fakes["instagram"].publish_call_count(result.content_item_id, ig) == 1
+    assert fakes["tiktok"].publish_call_count(result.content_item_id, tt) == 1
+
+
+def test_a_channel_with_no_credential_ref_fails_closed_without_its_siblings(
+    wired, monkeypatch
+):
+    """
+    D-40 isolation for a configuration gap, and no placeholder adapter anywhere.
+
+    An account with an empty `credential_ref` has no Zernio accountId, so there
+    is no honest adapter to build. Building one on a placeholder id would publish
+    to nobody or to somebody else, and both are worse than a refusal that names
+    the fix. The refusal lands BEFORE approval, so the channel leaves no intent
+    marker for an operator to reconcile -- and its sibling publishes normally.
+    """
+    conn, asset_id, channels = wired
+    ig = channels["instagram"]
+    # A SECOND Instagram channel, so the only thing wrong with it is the missing
+    # credential_ref. A Facebook channel would be refused one stage earlier for
+    # lack of an ai_disclosure probe and this test would pass without ever
+    # reaching the adapter factory.
+    broken = _seed_channel(
+        conn, asset_id, "@wired_ig_broken", platform="instagram", account=""
+    )
+
+    constructed: list[str] = []
+
+    def spy(*, account_id, platform, **kwargs):
+        constructed.append(account_id)
+        return FakeZernioPublisher(platform=platform, account_id=account_id)
+
+    monkeypatch.setattr(submit_module, "ZernioPublisher", spy)
+
+    result = _submit(
+        conn, handles=("@wired_ig", "@wired_ig_broken"), upload=RecordingUpload()
+    )
+
+    by_channel = {r.channel_id: r for r in result.results}
+    assert by_channel[ig].status == "published"
+    assert by_channel[broken].status == "refused"
+    assert by_channel[broken].reason == "account_not_configured"
+    assert "credential_ref" in by_channel[broken].error
+
+    assert constructed == ["zernio-ig"], "a placeholder adapter was built anyway"
+    assert pending_intents(conn, KIND) == []
+    rows = _publications(conn, result.content_item_id)
+    assert [r["channel_id"] for r in rows] == [ig]
+
+
+def test_production_adapters_builds_real_instances_without_any_secret(wired):
+    """
+    The factory itself, unmocked. Constructing an adapter must not touch the store.
+
+    RESEARCH Pattern 3: `credential_ref` holds the Zernio accountId, which is a
+    REFERENCE and not a secret, and the one shared `zernio_api_key` is fetched by
+    the client at CALL time (D-22). If that ever stopped being true this test
+    would start needing a secret store to pass -- which is the signal, not a
+    nuisance.
+    """
+    from connectors.zernio_client import ZernioPublisher
+
+    conn, _asset_id, channels = wired
+    adapters = production_adapters(conn, [channels["instagram"], channels["tiktok"]])
+
+    assert set(adapters) == {channels["instagram"], channels["tiktok"]}
+    ig_adapter = adapters[channels["instagram"]]
+    assert isinstance(ig_adapter, ZernioPublisher)
+    assert (ig_adapter.account_id, ig_adapter.platform) == ("zernio-ig", "instagram")
+    assert adapters[channels["tiktok"]].account_id == "zernio-tt"
+
+
+def test_an_unconfigured_account_refuses_every_port_method(wired):
+    """
+    The second line, for a caller that skipped `run_submit`'s check.
+
+    `UnconfiguredAccount` is returned in the adapters dict rather than omitted,
+    so one channel's configuration gap cannot take its siblings' posts down with
+    it. That is only safe if the object itself cannot publish -- a placeholder
+    that no-opped would be the "successful submit, no post" failure REQ-001 is
+    about. Every method raises, and the message names the remediation.
+    """
+    conn, _asset_id, channels = wired
+    channel_id = channels["facebook"]
+    conn.execute(
+        "UPDATE accounts SET credential_ref = %s WHERE channel_id = %s",
+        ("   ", channel_id),
+    )
+
+    adapter = production_adapters(conn, [channel_id])[channel_id]
+    assert isinstance(adapter, UnconfiguredAccount)
+
+    for call in (
+        adapter.creator_info,
+        lambda: adapter.publish(
+            content_item_id=1, channel_id=channel_id, asset_path="u", post_info={}
+        ),
+        lambda: adapter.get_analytics("p-1"),
+    ):
+        with pytest.raises(AccountNotConfigured) as exc:
+            call()
+        assert "credential_ref" in str(exc.value)

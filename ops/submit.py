@@ -43,15 +43,16 @@ One read of `capability_probes`, one answer, two enforcement points that cannot
 disagree -- the builder refusing what the guard would allow, or the reverse, is
 a class of bug this arrangement makes unrepresentable rather than unlikely.
 
-What `main()` wires, and what is still raising
------------------------------------------------
-`publish.upload.upload_asset` is now the default upload step -- one of the two
-halves 02-01 deliberately left raising. `production_adapters()` is the other and
-still raises: plan 02-08's Task 3 constructs the per-account `ZernioPublisher`
-instances there. Raising rather than defaulting to something half-connected is
-02-01's rule and it holds until the real thing arrives: a "successful" submit
-through a placeholder is how a post that never existed gets recorded, and
-REQ-001's whole argument is that the record and the world agree.
+What `main()` now wires (plan 02-08)
+-------------------------------------
+Both halves of the production wiring 02-01 deliberately left raising:
+`production_adapters()` constructs one `ZernioPublisher` per (account, platform)
+from `accounts.credential_ref`, and `publish.upload.upload_asset` is the default
+upload step. 02-01's rule survives the wiring rather than being replaced by it --
+a channel that cannot get a real adapter is REFUSED, never handed a placeholder
+that might appear to work, because a "successful" submit through a placeholder is
+how a post that never existed gets recorded and REQ-001's whole argument is that
+the record and the world agree.
 
 Both remain injectable, which is how the crash-injection tests drive this exact
 function with fakes.
@@ -94,6 +95,7 @@ from connectors.payload_builders import (  # noqa: E402
     build_tiktok_post_info,
 )
 from connectors.ports import PlatformError  # noqa: E402
+from connectors.zernio_client import ZernioPublisher  # noqa: E402
 from db.client import log_event  # noqa: E402
 from publish.guard import (  # noqa: E402
     CAPABILITY_AI_DISCLOSURE,
@@ -112,8 +114,9 @@ from publish.orchestrator import (  # noqa: E402
 from publish.upload import upload_asset  # noqa: E402
 
 __all__ = [
+    "AccountNotConfigured",
     "SubmitResult",
-    "ProductionWiringIncomplete",
+    "UnconfiguredAccount",
     "UnknownChannel",
     "UnsupportedPlatform",
     "build_post_info",
@@ -150,6 +153,17 @@ class UnsupportedPlatform(ValueError):
 
 class UnknownChannel(LookupError):
     """A requested channel handle does not exist on this asset."""
+
+
+class AccountNotConfigured(RuntimeError):
+    """
+    A channel's account carries no usable Zernio `accountId`, so it gets no adapter.
+
+    Typed rather than a bare RuntimeError because the operator's response is
+    specific and mechanical -- put the accountId from the Zernio dashboard in
+    `accounts.credential_ref` -- and a caller that has to match on message text
+    is a caller whose behaviour changes when somebody rewords a sentence.
+    """
 
 
 @dataclasses.dataclass(frozen=True)
@@ -472,8 +486,24 @@ def run_submit(
             )
         )
 
+    # -- refusal pass 2: the adapter ----------------------------------------
+    # Before approval, so a channel with no usable Zernio accountId leaves no
+    # intent marker to reconcile later.
     adapters = _adapters_for(conn, targets, resolved, adapter_for)
-    publishable = list(targets)
+    publishable: list[ChannelTarget] = []
+    for target in targets:
+        adapter = adapters.get(target.channel_id)
+        if isinstance(adapter, UnconfiguredAccount):
+            refusals[target.channel_id] = _refuse_channel(
+                conn,
+                content_item_id=content_item_id,
+                channel_id=target.channel_id,
+                platform=target.platform,
+                reason="account_not_configured",
+                error=adapter.reason,
+            )
+            continue
+        publishable.append(target)
 
     if not publishable:
         conn.execute(
@@ -589,27 +619,121 @@ def _adapters_for(
 # ---------------------------------------------------------------------------
 
 
-class ProductionWiringIncomplete(RuntimeError):
-    """The production adapter factory is not connected yet (plan 02-08 Task 3)."""
+class UnconfiguredAccount:
+    """
+    A stand-in for a channel that cannot get an adapter. It refuses everything.
+
+    This is NOT a placeholder adapter, and the distinction is the whole reason
+    it is safe to return one. A placeholder stands in for the real thing and may
+    appear to work; every method here raises `AccountNotConfigured` naming the
+    remediation. Nothing can publish through it, by construction.
+
+    It exists because D-40 makes channels independent acts. `production_adapters`
+    could raise for the whole batch instead, but then one channel whose
+    `credential_ref` an operator forgot to fill in would take down its siblings'
+    perfectly publishable posts -- converting a one-channel configuration error
+    into a whole-submit failure. `run_submit` detects these before approval and
+    refuses only their own channel; the raising methods are the second line, for
+    a caller that skipped the check.
+    """
+
+    def __init__(self, channel_id: int, platform: Any, reason: str) -> None:
+        self.channel_id = channel_id
+        self.platform = platform
+        self.reason = reason
+
+    def _refuse(self) -> None:
+        raise AccountNotConfigured(self.reason)
+
+    def creator_info(self) -> dict:
+        self._refuse()
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    def publish(self, **_kwargs: Any) -> dict:
+        self._refuse()
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    def get_analytics(self, _post_id: str) -> Any:
+        self._refuse()
+        raise AssertionError("unreachable")  # pragma: no cover
 
 
 def production_adapters(conn: Any, channel_ids: Sequence[int]) -> dict[int, Any]:
     """
-    The real per-channel adapters. Raises until this plan's Task 3 wires them.
+    One `ZernioPublisher` per (account, platform). The real publish wiring.
 
-    Raising is the point. The alternative -- a default that publishes through
-    something half-connected, or silently through a fake -- is how a "successful"
-    submit becomes a post that never existed, or worse, one that did and was
-    never recorded. REQ-001's whole argument is that the record and the world
-    agree; a placeholder default would break that before the first real post.
+    RESEARCH Pattern 2: a fresh instance per channel, each closing over ONE
+    Zernio `accountId`. Never a shared singleton taking an account argument --
+    that would mean widening `PublisherPort.creator_info()`, which takes zero
+    parameters, and the widening would ripple into every fake, every test and
+    Phase 5's tool wrapper.
+
+    RESEARCH Pattern 3: `accounts.credential_ref` holds the Zernio accountId,
+    which is a REFERENCE and not a secret. The one shared `zernio_api_key` stays
+    in the machine-scoped store and is fetched by the client at CALL time (D-22),
+    so constructing these is secret-free -- which is what lets a test construct
+    real instances without a store.
+
+    ONE query for the whole set. Supabase is across the network and per-row
+    chatter is the cost model this project was told to design around.
+
+    A channel whose account carries no `credential_ref` gets an
+    `UnconfiguredAccount`, never a `ZernioPublisher` built on a placeholder id:
+    an adapter pointed at an empty or invented accountId is an adapter that
+    publishes somebody else's post or none at all, and both are worse than a
+    refusal naming what the operator has to fix.
     """
-    raise ProductionWiringIncomplete(
-        "the production adapter factory is not connected yet; plan 02-08 Task 3 "
-        "constructs one connectors.zernio_client.ZernioPublisher per (account, "
-        "platform) here. Until then `run_submit(...)` runs only with an "
-        "explicitly supplied `adapter_for` (which is how the crash-injection "
-        "tests drive it)."
-    )
+    wanted = list(channel_ids)
+    if not wanted:
+        return {}
+
+    rows = conn.execute(
+        "SELECT DISTINCT ON (c.id) c.id, c.platform, acc.credential_ref "
+        "FROM channels c "
+        "LEFT JOIN accounts acc ON acc.channel_id = c.id AND acc.status = 'active' "
+        "WHERE c.id = ANY(%s) "
+        "ORDER BY c.id, acc.id",
+        (wanted,),
+    ).fetchall()
+    by_channel = {row[0]: (row[1], row[2]) for row in rows}
+
+    missing = [channel_id for channel_id in wanted if channel_id not in by_channel]
+    if missing:
+        # A channel id with no row at all is a caller bug, not a configuration
+        # gap: nothing an operator can record would fix it.
+        raise UnknownChannel(f"no channels row(s) with id(s) {missing!r}")
+
+    adapters: dict[int, Any] = {}
+    for channel_id in wanted:
+        platform, credential_ref = by_channel[channel_id]
+        account_id = str(credential_ref).strip() if credential_ref else ""
+        if not account_id:
+            adapters[channel_id] = UnconfiguredAccount(
+                channel_id,
+                platform,
+                f"channel {channel_id} ({platform}) has no active account with a "
+                f"credential_ref, so no Zernio accountId is known for it. Under "
+                f"the bridge model credential_ref holds the Zernio accountId "
+                f"(a reference, not a secret -- RESEARCH Pattern 3). Fix it with:"
+                f"  UPDATE accounts SET credential_ref = '<zernio accountId>' "
+                f"WHERE channel_id = {channel_id};  -- the id is on the Zernio "
+                f"dashboard's connected-accounts page.",
+            )
+            continue
+        try:
+            adapters[channel_id] = ZernioPublisher(
+                account_id=account_id, platform=platform
+            )
+        except ValueError as exc:
+            # The constructor refuses an unknown platform loudly. Caught per
+            # channel so a typo in one `channels.platform` value cannot take its
+            # siblings down with it.
+            adapters[channel_id] = UnconfiguredAccount(
+                channel_id,
+                platform,
+                f"channel {channel_id} cannot get a Zernio adapter: {exc!s}",
+            )
+    return adapters
 
 
 # ---------------------------------------------------------------------------
@@ -636,20 +760,16 @@ def cmd_submit(args: argparse.Namespace) -> int:
     with get_conn() as conn:
         notifier = build_notifier()
 
-        try:
-            result = run_submit(
-                conn,
-                asset_slug=args.asset,
-                file_path=str(source),
-                kind=args.kind,
-                caption=args.caption,
-                channel_handles=handles,
-                notifier=notifier,
-                privacy_level=args.privacy_level,
-            )
-        except ProductionWiringIncomplete as exc:
-            print(f"submit: {exc}", file=sys.stderr)
-            return 2
+        result = run_submit(
+            conn,
+            asset_slug=args.asset,
+            file_path=str(source),
+            kind=args.kind,
+            caption=args.caption,
+            channel_handles=handles,
+            notifier=notifier,
+            privacy_level=args.privacy_level,
+        )
 
     for channel in result.results:
         print(
