@@ -21,8 +21,8 @@ and are unchanged.
 | `zernio.rate-limit headers` (`X-RateLimit-*`, `Retry-After`) | INTEGRATE | |
 | `zernio.inbox` (comments + DMs, bundled in the per-account price) | OPT-OUT | REQ-003 — no automated outbound engagement, ever. The credential CAN engage; our hand-written client (D-33) structurally cannot, and the AST tripwire (plan 02-04) enforces the absence. Reply handling arrives, restricted, with the Community Manager in Phase 5. |
 | `zernio.account-management` (connect/list/disconnect accounts) | OPT-OUT | account connection is a one-time operator dashboard OAuth action (D-31); the runtime only needs the accountId, recorded once in accounts.credential_ref (RESEARCH Pattern 3). No runtime caller. |
-| `zernio.instagram.account-status` (pre-flight equivalent) | OPT-OUT | **recorded absence, not a choice** — Zernio documents no account-status endpoint for Instagram (RESEARCH Open Question 3 resolution requires recording this rather than silently skipping pre-flight). Revisit if Zernio ships one. |
-| `zernio.facebook.account-status` | OPT-OUT | same recorded absence as Instagram's row. |
+| `zernio.instagram.account-status` (pre-flight equivalent) | OPT-OUT | **recorded absence, not a choice** — Zernio documents no account-status endpoint for Instagram (RESEARCH Open Question 3 resolution requires recording this rather than silently skipping pre-flight). In code the absence is typed: `creator_info()` raises `AccountStatusUnavailable` (connectors/ports.py, 02-01) and the orchestrator maps exactly that exception to a logged `publish.preflight_skipped` — a graceful skip, never a publish-blocking failure; any other creator_info error still fails the channel closed. Revisit if Zernio ships one. |
+| `zernio.facebook.account-status` | OPT-OUT | same recorded absence — and same typed `AccountStatusUnavailable` -> logged-skip code path — as Instagram's row. |
 | `zernio-sdk` (vendor Python SDK) | OPT-OUT | D-33 + package-legitimacy verdict SUS (published same-day as research). Never installed, never imported; import ban asserted by the plan 02-04 tripwire. |
 | `zernio.scheduling` (provider-side scheduled posting, `draft` mode) | OPT-OUT | scheduling is ours — APScheduler + the pipeline state machine own timing (Brief §B4); `draft: false` always. A provider-side schedule would be a second source of truth for publish state. |
 
@@ -81,7 +81,8 @@ and are unchanged.
 ## Evidence note
 
 Every INTEGRATE row maps to a concrete plan: publish/creator-info/analytics to plans 02-01/02-03/
-02-04/02-05, the direct-OAuth rows to 02-02/02-06, Storage to 02-01 Task 2. Probe-gated rows are
+02-04/02-05, the direct-OAuth rows to 02-02/02-06, Storage to plan 02-08 Task 2 (split out of
+02-01 for context budget; production builder wiring is 02-08 Task 1). Probe-gated rows are
 INTEGRATE-with-a-gate, not opt-outs: the code path exists and is tested; only the live permission
 is withheld until observation (D-32 pattern). REQ-003 rows appear explicitly on all three platform
 surfaces by design — the visible refusal is the coverage record working as intended.

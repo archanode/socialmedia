@@ -116,16 +116,17 @@ Posting API. Idempotency via `publications.idempotency_key` and the outbox patte
 written in the same transaction as approval). Pre-flight auth check before every scheduled post.
 Spec validation.
 
-**Plans**: 7 plans
+**Plans**: 8 plans
 
 Plans:
 
-- [ ] 02-01-PLAN.md — Tracer: submit → approval → guard → outbox publish to one channel (fake transport), Supabase upload step, crash-injection idempotency proofs (REQ-001, REQ-002)
+- [ ] 02-01-PLAN.md — Tracer: submit → approval → guard → outbox publish to one channel (fake transport), secret registry entries, crash-injection idempotency proofs (REQ-001, REQ-002)
 - [ ] 02-02-PLAN.md — TikTok direct-OAuth production port of SPIKE-002 (connectors/tiktok_oauth.py), mock rotation + crash-detection tests (REQ-015)
 - [ ] 02-03-PLAN.md — Payload builders + capability_probes migration + guard extension: disclosure structural on all three platforms, SELF_ONLY pin, link-post rejection (REQ-002, REQ-029, REQ-032)
 - [ ] 02-04-PLAN.md — Hand-written Zernio httpx client, full contract-grounded fake, REQ-003 AST tripwire with negative control (REQ-003, REQ-002)
 - [ ] 02-05-PLAN.md — Metrics collector + tiered gap detector + scheduler wiring + D-45 REQ-016 amendment (REQ-016)
 - [ ] 02-06-PLAN.md — Live TikTok rotation ×2 (operator-gated: dev app + OAuth consent) closing SPIKE-002 Half B (REQ-015, REQ-032)
+- [ ] 02-08-PLAN.md — Production wiring: payload builders into ops/submit.py (spy-pinned REQ-029/REQ-002/REQ-032 enforcement on the real path) + Supabase upload step as production default (REQ-029, REQ-002, REQ-032)
 - [ ] 02-07-PLAN.md — Live Zernio bring-up, D-32 visibility probe, first live publishes to Instagram + TikTok; Facebook refused-closed until disclosure observed (REQ-032, REQ-002, REQ-029, REQ-001)
 
 ---
