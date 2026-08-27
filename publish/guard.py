@@ -61,6 +61,8 @@ __all__ = [
     "VisibilityNotSet",
     "capability_probe_passed",
     "enforce_publish_invariants",
+    "facebook_media_types",
+    "facebook_media_types_of",
     "idempotency_key_for",
 ]
 
@@ -334,9 +336,17 @@ def capability_probe_passed(
     return row is not None
 
 
-def _facebook_media_types(post_info: Any) -> tuple[str, ...]:
+def facebook_media_types(post_info: Any) -> tuple[str, ...]:
     """
     Which media types this Facebook payload actually contains.
+
+    PUBLIC (plan 02-08) rather than private, and for the same reason
+    `capability_probe_passed` is: `ops/submit.py` has to decide which
+    `ai_disclosure` probes a Facebook payload needs BEFORE the builder will
+    build it, and this guard re-derives the same set afterwards. Two
+    derivations of "which media types are in here" would be two chances to
+    disagree, and the disagreement's shape is a payload the builder cleared and
+    the guard refuses -- or worse, the other way round.
 
     Every distinct type must be separately probed, because Meta's own docs split
     exactly here: `provenance_info` is documented on the Page `/photos` edge
@@ -349,6 +359,20 @@ def _facebook_media_types(post_info: Any) -> tuple[str, ...]:
     observation we may not need than skip one we did.
     """
     items = post_info.get("mediaItems") if isinstance(post_info, dict) else None
+    return facebook_media_types_of(items)
+
+
+def facebook_media_types_of(items: Any) -> tuple[str, ...]:
+    """
+    The same derivation, from a bare media-item list.
+
+    `ops/submit.py` holds the items BEFORE a payload exists to read them out of
+    -- the builder has not run yet, and running it is what the answer decides.
+    Offering this entry point is what keeps that caller from wrapping the list
+    in a `{"mediaItems": ...}` dict just to unwrap it one line later: on this
+    path a hand-built dict shaped like a payload is exactly the thing plan 02-08
+    prohibits, and a prohibition nobody can comply with gets ignored.
+    """
     if not isinstance(items, (list, tuple)) or not items:
         return ("any",)
     kinds: list[str] = []
@@ -598,7 +622,7 @@ def _enforce_probe_gates(
         # [V] but D-29 publishes through Zernio, whose Facebook docs expose none
         # -- so whether it is forwarded is [M] and unobserved (Open Question 2).
         # The operator's decision was explicit: do not amend REQ-002, refuse.
-        gated_media_types = _facebook_media_types(post_info)
+        gated_media_types = facebook_media_types(post_info)
     elif platform == "tiktok":
         raw = post_info.get("media_type") if isinstance(post_info, dict) else None
         if raw and str(raw).strip().lower() == "photo":

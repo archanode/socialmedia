@@ -502,6 +502,7 @@ def _publish_one_channel(
     public_url: Callable[[], str],
     markers: dict[str, dict[str, Any]],
     crash_at: str | None,
+    fresh_attempt: str | None = None,
 ) -> ChannelResult:
     # -- the guard, unconditionally, before ANY external side effect (D-41) ----
     try:
@@ -533,6 +534,37 @@ def _publish_one_channel(
     # ordering is not a detail.
     marker = markers.get(key)
     attempt: str | None = None
+
+    # -- this run's OWN marker is not crash residue --------------------------
+    # `approve_and_begin` commits an intent marker for every channel inside the
+    # approval transaction (D-39/REQ-001), so by the time we get here a marker
+    # exists for a publish that has not been attempted even once. Without this
+    # check the recovery branch below fires on the FIRST attempt and asks the
+    # adapter "did this already publish?" -- and an adapter with no
+    # `published_post_id` probe (which the live `ZernioPublisher` deliberately
+    # is, plan 02-04) answers by raising `NeedsOperator`. The result was that
+    # nothing could EVER publish through the production adapter: every first
+    # post came back needs_operator with the marker left in place.
+    #
+    # It stayed invisible because every test drove a fake that DOES implement
+    # the probe, which answered "no post" and let the flow continue. Found and
+    # fixed in plan 02-08, when the real adapter was first wired in as the
+    # default (deviation Rule 1).
+    #
+    # The attempt id is what distinguishes the two cases, and it has to be:
+    # `pending_intents` cannot tell a marker written 40ms ago by this approval
+    # from one left by a process that died last night. The caller knows, because
+    # `approve_and_begin` handed it the attempt ids it just committed.
+    if (
+        marker is not None
+        and fresh_attempt is not None
+        and marker.get("attempt_id") == fresh_attempt
+    ):
+        attempt = fresh_attempt
+        marker = None
+        if crash_at == "after_marker":
+            raise CrashInjected("died with the marker set, before the platform call")
+
     if marker is not None:
         try:
             existing = _probe_published(adapter, content_item_id, target.channel_id)
@@ -671,6 +703,7 @@ def publish_item(
     adapters: dict[int, Any],
     upload: Callable[[str, str | None], str],
     crash_at: str | None = None,
+    attempts: dict[int, str] | None = None,
 ) -> list[ChannelResult]:
     """
     Publish one item to each channel, independently (D-40).
@@ -686,6 +719,14 @@ def publish_item(
     refuses must produce zero external side effects, and once because the object
     key is the content UUID -- uploading it per channel would be the same bytes
     to the same key three times.
+
+    `attempts` is `ApprovalOutcome.attempts` -- channel_id -> the attempt id
+    `approve_and_begin` committed moments ago, in this run. Pass it whenever the
+    approval and the publish happen in the same call: it is the only thing that
+    lets this function tell its OWN write-ahead marker from the residue of a
+    process that died. Omit it on a RECOVERY run (a fresh process replaying a
+    crashed publish), where every marker found genuinely is residue and must be
+    probed. See `_publish_one_channel` for what happens when this is missing.
 
     Returns one `ChannelResult` per channel and raises nothing for a per-channel
     failure. A caller that wants all-or-nothing does not get it here, and the
@@ -731,6 +772,7 @@ def publish_item(
                 public_url,
                 markers,
                 crash_at,
+                fresh_attempt=(attempts or {}).get(target.channel_id),
             )
         )
     return results

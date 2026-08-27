@@ -18,16 +18,43 @@ Phase 3's generator later feeds this same function instead of a human (D-36), so
 a hand-written post and a generated one travel identically. That is what makes
 Phase 2 a rehearsal for the real thing rather than a demo of one case.
 
-What `main()` deliberately will NOT do yet
-------------------------------------------
-Publish. The production adapter (`connectors/zernio_client.ZernioPublisher`) does
-not exist until plan 02-04 and the production upload step (`publish/upload.py`)
-until plan 02-08, which is also where both are wired in as the defaults here.
-Until then `main()` constructs the real connection and the real Telegram
-notifier -- proving that half of the wiring -- and then exits with a typed
-message naming 02-08, rather than publishing through something half-connected.
-A CLI that half-works is worse than one that refuses: the operator finds out at
-the platform, not at the prompt.
+The single post_info construction site (plan 02-08)
+----------------------------------------------------
+`post_info_for()` below is the ONLY place this module builds an outbound
+payload, and it builds nothing itself: it dispatches to
+`connectors/payload_builders.py`. That is not tidiness, it is where three
+invariants actually land on the production path.
+
+`publish/guard.py` re-checks REQ-002's disclosure flag and REQ-032's privacy
+level directly against whatever `post_info` it is handed, so those two survive a
+caller who hand-assembled a dict. **REQ-029 has no such guard-level duplicate.**
+"Never a Facebook link post" is enforced in exactly one place --
+`build_facebook_post_info` -- so a submit path that assembled its own dict would
+leave REQ-029 with no enforcement anywhere, and the gap would be invisible to
+both the unit suite (the builder's own tests stay green) and to a live smoke
+(Facebook is refused earlier, on the disclosure probe). That is precisely the
+gap plan 02-08 was written to close, and
+`tests/test_production_wiring.py::test_submit_path_calls_builder_per_platform`
+is what keeps it closed: it fails if this dispatch is ever removed.
+
+The builders' probe arguments are booleans, and they come from
+`publish.guard.capability_probe_passed(conn, ...)` read HERE, at submit time.
+One read of `capability_probes`, one answer, two enforcement points that cannot
+disagree -- the builder refusing what the guard would allow, or the reverse, is
+a class of bug this arrangement makes unrepresentable rather than unlikely.
+
+What `main()` wires, and what is still raising
+-----------------------------------------------
+`publish.upload.upload_asset` is now the default upload step -- one of the two
+halves 02-01 deliberately left raising. `production_adapters()` is the other and
+still raises: plan 02-08's Task 3 constructs the per-account `ZernioPublisher`
+instances there. Raising rather than defaulting to something half-connected is
+02-01's rule and it holds until the real thing arrives: a "successful" submit
+through a placeholder is how a post that never existed gets recorded, and
+REQ-001's whole argument is that the record and the world agree.
+
+Both remain injectable, which is how the crash-injection tests drive this exact
+function with fakes.
 """
 
 from __future__ import annotations
@@ -59,7 +86,22 @@ from db.client import get_conn  # noqa: E402  (imports follow the sys.path boots
 # on `request_approval` rather than returning a fabricated yes, which is exactly
 # the behaviour a publish path needs.
 from notify import build_notifier  # noqa: E402
-from publish.guard import DISCLOSURE_FIELDS  # noqa: E402
+from connectors.payload_builders import (  # noqa: E402
+    PRIVACY_LEVELS,
+    SELF_ONLY,
+    build_facebook_post_info,
+    build_instagram_post_info,
+    build_tiktok_post_info,
+)
+from connectors.ports import PlatformError  # noqa: E402
+from db.client import log_event  # noqa: E402
+from publish.guard import (  # noqa: E402
+    CAPABILITY_AI_DISCLOSURE,
+    CAPABILITY_PUBLIC_VISIBILITY,
+    DISCLOSURE_FIELDS,
+    capability_probe_passed,
+    facebook_media_types_of,
+)
 from publish.orchestrator import (  # noqa: E402
     ApprovalOutcome,
     ChannelResult,
@@ -67,19 +109,30 @@ from publish.orchestrator import (  # noqa: E402
     approve_and_begin,
     publish_item,
 )
+from publish.upload import upload_asset  # noqa: E402
 
 __all__ = [
-    "ProductionWiringIncomplete",
     "SubmitResult",
+    "ProductionWiringIncomplete",
     "UnknownChannel",
     "UnsupportedPlatform",
     "build_post_info",
     "cmd_submit",
     "main",
+    "post_info_for",
+    "production_adapters",
     "run_submit",
 ]
 
 CONTENT_KINDS = ("image", "video")
+
+#: `content_items.kind` -> the media_type vocabulary `capability_probes` and the
+#: payload builders use. Zernio and Meta say "image"; TikTok and the probe table
+#: say "photo", and `publish/guard.py` normalises the same way. Written once
+#: here rather than inline at each call site, because a submit path that mapped
+#: it one way and the guard another would ask for a probe row nobody recorded
+#: under that name -- a refusal with no reachable remedy.
+MEDIA_TYPE_FOR_KIND = {"image": "photo", "video": "video"}
 
 #: Platforms whose payload CANNOT be built by the minimal helper below, mapped
 #: to the invariant that makes a minimal payload wrong. Not a to-do list: these
@@ -99,15 +152,14 @@ class UnknownChannel(LookupError):
     """A requested channel handle does not exist on this asset."""
 
 
-class ProductionWiringIncomplete(RuntimeError):
-    """The production adapter/upload defaults are not connected yet (plan 02-08)."""
-
-
 @dataclasses.dataclass(frozen=True)
 class SubmitResult:
     content_item_id: int
     content_uuid: str
-    approval: ApprovalOutcome
+    #: `None` when every requested channel was refused BEFORE the operator was
+    #: asked. Paging a human to approve a post that cannot be built is asking
+    #: them to authorise something that will not happen.
+    approval: ApprovalOutcome | None
     results: list[ChannelResult]
 
     @property
@@ -121,26 +173,22 @@ class SubmitResult:
 
 def build_post_info(platform: str, caption: str) -> dict:
     """
-    The minimal per-platform payload. REQ-002's flag is set and cannot be unset.
+    The DB-FREE Instagram payload, for callers that have no connection to read.
 
-    There is deliberately no `**overrides` parameter and no way to pass the
-    disclosure field in. `fake_tiktok.build_post_info` took overrides and had to
-    grow a guard refusing `is_aigc=False`; not offering the door at all is the
-    stronger version of the same rule. REQ-002's prohibition is absolute -- no
-    code path, config value or override may publish with the flag unset, not even
-    as a fallback.
+    Plan 02-08 emptied this of its own dict literal: it now delegates to
+    `connectors.payload_builders.build_instagram_post_info`, which is the single
+    construction site. What survives is the narrow signature -- there is no
+    `**overrides` parameter and no way to pass the disclosure field in, because
+    `fake_tiktok.build_post_info` took overrides and then had to grow a guard
+    refusing `is_aigc=False`; not offering the door at all is the stronger
+    version of the same rule.
 
-    An unknown platform raises rather than building a payload without the flag.
-    `DISCLOSURE_FIELDS` is imported from `publish/guard.py` rather than restated
-    here so the builder cannot name a different field than the guard checks --
-    a drift between the two would be a payload that passes the guard and
-    discloses nothing, or one that discloses and is refused.
-
-    TEMPORARY HOME. `connectors/payload_builders.py` (plan 02-03) owns the
-    grounded, full-vocabulary version of this -- privacy level pinned to
-    SELF_ONLY until D-32's probe, the REQ-029 link-post rejection, and the
-    TikTok field set. This is the honest subset needed to publish one Instagram
-    item, not a design. Plan 02-08 wires the real builders in here.
+    Who still calls this, and why it is not `post_info_for`:
+    `tests/test_publish_idempotency.py` drives `publish_item` directly on the
+    recovery/replay paths, where no probe read is needed and no connection is in
+    hand at the point the target is built. Instagram is the one platform whose
+    payload needs neither a probe boolean nor media, so it is the one platform
+    this can serve.
 
     TikTok and Facebook are refused OUTRIGHT rather than given a minimal
     payload, and that is a correctness rule, not tidiness. A minimal TikTok
@@ -148,7 +196,7 @@ def build_post_info(platform: str, caption: str) -> dict:
     decided by the platform; a minimal Facebook payload carries no `mediaItems`,
     which is the text-or-link post REQ-029 forbids. For those two, "minimal" and
     "compliant" are mutually exclusive, so the only honest minimum is to refuse
-    and name the module that can build one.
+    and name the function that reads the probes and can build one.
     """
     platform_key = str(platform).strip().lower()
     if platform_key in BUILDER_REQUIRED_PLATFORMS:
@@ -156,25 +204,123 @@ def build_post_info(platform: str, caption: str) -> dict:
             f"{platform_key!r} payloads cannot be built here: a minimal payload "
             f"for this platform would omit a field an invariant depends on "
             f"({BUILDER_REQUIRED_PLATFORMS[platform_key]}). Use "
-            f"connectors.payload_builders, which refuses to build a "
-            f"non-compliant payload at all."
+            f"`post_info_for(conn, ...)`, which reads the capability probes and "
+            f"dispatches to connectors.payload_builders -- the module that "
+            f"refuses to build a non-compliant payload at all."
         )
-    field = DISCLOSURE_FIELDS.get(platform_key)
-    if field is None:
+    if platform_key != "instagram":
         raise UnsupportedPlatform(
             f"no AI-disclosure field is known for platform {platform!r}; "
             f"REQ-002 forbids building a payload that cannot disclose. "
             f"Known platforms: {sorted(DISCLOSURE_FIELDS)}"
         )
-    return {
-        field: True,
-        # UNCONFIRMED field name: Zernio's docs fetched 2026-08-27 list
-        # `contentType`, `shareToFeed`, `isAiGenerated`, `firstComment` and
-        # `mediaItems` for Instagram but do not name the caption field. Plan
-        # 02-03 grounds the full payload against a live call. Nothing branches on
-        # this key today.
-        "caption": caption,
-    }
+    return build_instagram_post_info(caption=caption)
+
+
+def _media_type_for_kind(kind: str) -> str | None:
+    """`content_items.kind` in the probe table's vocabulary, or None if unmapped."""
+    return MEDIA_TYPE_FOR_KIND.get(str(kind).strip().lower())
+
+
+def post_info_for(
+    conn: Any,
+    *,
+    platform: str,
+    caption: str,
+    kind: str,
+    media_items: Sequence[dict] | None = None,
+    privacy_level: str = SELF_ONLY,
+) -> dict:
+    """
+    THE production payload construction site. Dispatch only -- it builds nothing.
+
+    Every probe argument below is read from `capability_probes` on THIS call,
+    through `publish.guard.capability_probe_passed`, and handed to the builder as
+    a boolean. That is the whole reason the builders take booleans instead of a
+    connection (see `connectors/payload_builders.py`'s own note): one read, one
+    answer, so the builder's refusal and the guard's refusal are derived from the
+    same row rather than from two independent lookups that can drift.
+
+    Raises `PlatformError` (the builders' typed refusal) when an invariant says
+    this payload may not exist -- notably REQ-029 for a Facebook link post, which
+    is enforced HERE and nowhere else on the publish path. `run_submit` catches
+    it per channel and refuses that channel before approval, intent, upload or
+    any adapter call.
+
+    `privacy_level` is passed in rather than defaulted by the builder, and the
+    default lives on `run_submit`'s signature. REQ-032's cap is a decision, and
+    the builder deliberately refuses to make it on a caller's behalf; this
+    module is the caller, so this module makes it -- visibly, in one place.
+    """
+    platform_key = str(platform).strip().lower()
+
+    if platform_key == "instagram":
+        # No probe gate, and the asymmetry is evidence-shaped rather than an
+        # oversight: `isAiGenerated` is documented to cover feed posts, Reels,
+        # Stories AND carousels [CITED], so there is no unobserved media type to
+        # gate on. `publish/guard.py` omits Instagram from its probe list for the
+        # same reason and cites the same line.
+        return build_instagram_post_info(media_items=media_items, caption=caption)
+
+    if platform_key == "tiktok":
+        return build_tiktok_post_info(
+            privacy_level=privacy_level,
+            media_type=_media_type_for_kind(kind),
+            public_visibility_verified=capability_probe_passed(
+                conn, "tiktok", CAPABILITY_PUBLIC_VISIBILITY
+            ),
+            disclosure_confirmed_for_photo=capability_probe_passed(
+                conn, "tiktok", CAPABILITY_AI_DISCLOSURE, "photo"
+            ),
+            caption=caption,
+        )
+
+    if platform_key == "facebook":
+        return build_facebook_post_info(
+            media_items=media_items,
+            disclosure_confirmed=_facebook_disclosure_confirmed(
+                conn, media_items=media_items, kind=kind
+            ),
+            caption=caption,
+        )
+
+    raise UnsupportedPlatform(
+        f"no AI-disclosure field is known for platform {platform!r}; "
+        f"REQ-002 forbids building a payload that cannot disclose. "
+        f"Known platforms: {sorted(DISCLOSURE_FIELDS)}"
+    )
+
+
+def _facebook_disclosure_confirmed(
+    conn: Any, *, media_items: Sequence[dict] | None, kind: str
+) -> bool:
+    """
+    Has `provenance_info` been OBSERVED forwarded, for EVERY media type in this post?
+
+    The media-type set is derived by `publish.guard.facebook_media_types_of` --
+    the guard's own function, called rather than re-implemented. The guard runs
+    the identical derivation over the built payload moments later, and two
+    copies of "which media types are in here" is two chances to disagree about
+    which probe row is required. There is one copy.
+
+    A mixed photo+video post needs BOTH rows. That is not extra caution: Meta
+    documents `provenance_info` on the Page `/photos` edge `[V]` and nowhere in
+    the `/videos` or Reels parameter lists `[V-negative]`, so the two are
+    genuinely different claims and observing one says nothing about the other.
+    """
+    if media_items:
+        media_types = facebook_media_types_of(media_items)
+    else:
+        # No media items at all. The builder is about to refuse this outright
+        # (REQ-029: a Facebook post with no media is text-only or link-only), so
+        # the value returned here never decides anything -- but it is computed
+        # honestly rather than short-circuited to True, because a future caller
+        # who loosened the builder must not inherit a silent "yes".
+        media_types = (_media_type_for_kind(kind) or "any",)
+    return all(
+        capability_probe_passed(conn, "facebook", CAPABILITY_AI_DISCLOSURE, media_type)
+        for media_type in media_types
+    )
 
 
 def _resolve_asset(conn: Any, slug: str) -> int:
@@ -226,21 +372,43 @@ def run_submit(
     caption: str,
     channel_handles: Sequence[str],
     notifier: Any,
-    adapter_for: Callable[[ChannelTarget, str | None], Any],
-    upload: Callable[[str, str | None], str],
+    adapter_for: Callable[[ChannelTarget, str | None], Any] | None = None,
+    upload: Callable[[str, str | None], str] | None = None,
+    media_items: Sequence[dict] | None = None,
+    privacy_level: str = SELF_ONLY,
     crash_at: str | None = None,
     max_polls: int = 10,
 ) -> SubmitResult:
     """
     Write the item, ask the operator, publish. The whole path, in one call.
 
-    Everything external is a parameter: the connection, the notifier, the
-    per-channel adapter factory and the upload step. That is what lets the
+    Everything external is a parameter WITH A PRODUCTION DEFAULT: the notifier,
+    the per-channel adapter factory and the upload step. That is what lets the
     crash-injection tests drive this exact function with fakes while `main()`
-    drives it with the real things -- same code, different edges.
+    drives it with the real things -- same code, different edges, and no
+    test-only branch anywhere in between.
 
-    `adapter_for(target, credential_ref)` returns ONE adapter instance per
-    channel, closing over that channel's bridge account id (RESEARCH Pattern 2).
+    `adapter_for=None` engages `production_adapters` -- one `ZernioPublisher`
+    per (account, platform), constructed from `accounts.credential_ref`
+    (RESEARCH Pattern 2/3). `upload=None` engages `publish.upload.upload_asset`.
+    Passing either explicitly is the injectable seam 02-01 established.
+
+    `privacy_level` defaults to `SELF_ONLY` HERE rather than inside the builder.
+    REQ-032's cap is a decision and `build_tiktok_post_info` refuses to make it
+    for a caller who forgot; this function is that caller, so the decision is
+    written once, visibly, on a signature.
+
+    Ordering, and why it is not an implementation detail:
+
+        build post_info  ->  build adapters  ->  ASK THE OPERATOR  ->  publish
+
+    Both refusals that can be known up front -- a payload an invariant forbids
+    (REQ-029's Facebook link post) and a channel with no usable Zernio account --
+    are settled BEFORE `approve_and_begin`. So a refused channel leaves no
+    approval, no intent marker, no upload and no adapter call, and the operator
+    is never paged to authorise a post that was never going to happen. A
+    sibling channel is unaffected either way (D-40: channels are independent
+    acts, never one distributed transaction).
     """
     if kind not in CONTENT_KINDS:
         raise ValueError(f"unknown kind {kind!r}; expected one of {CONTENT_KINDS}")
@@ -269,19 +437,60 @@ def run_submit(
     )
 
     resolved = _resolve_channels(conn, asset_id, channel_handles)
-    targets = [
-        ChannelTarget(
-            channel_id=channel_id,
-            platform=platform,
-            post_info=build_post_info(platform, caption),
+
+    # -- refusal pass 1: the payload ----------------------------------------
+    # `post_info_for` is the ONLY construction site. A `PlatformError` here is a
+    # builder saying an invariant forbids this payload -- REQ-029 for a Facebook
+    # link post, REQ-032 for an unprobed TikTok visibility, REQ-002 for an
+    # unprobed disclosure mechanism. There is deliberately no fallback branch
+    # assembling a dict by hand: that fallback IS the bypass this plan closed.
+    targets: list[ChannelTarget] = []
+    refusals: dict[int, ChannelResult] = {}
+    for channel_id, platform, _credential_ref in resolved:
+        try:
+            post_info = post_info_for(
+                conn,
+                platform=platform,
+                caption=caption,
+                kind=kind,
+                media_items=media_items,
+                privacy_level=privacy_level,
+            )
+        except PlatformError as exc:
+            refusals[channel_id] = _refuse_channel(
+                conn,
+                content_item_id=content_item_id,
+                channel_id=channel_id,
+                platform=platform,
+                reason="payload_refused",
+                error=str(exc),
+            )
+            continue
+        targets.append(
+            ChannelTarget(
+                channel_id=channel_id, platform=platform, post_info=post_info
+            )
         )
-        for channel_id, platform, _ in resolved
-    ]
+
+    adapters = _adapters_for(conn, targets, resolved, adapter_for)
+    publishable = list(targets)
+
+    if not publishable:
+        conn.execute(
+            "UPDATE content_items SET status = %s WHERE id = %s",
+            ("refused", content_item_id),
+        )
+        return SubmitResult(
+            content_item_id=content_item_id,
+            content_uuid=content_uuid,
+            approval=None,
+            results=_in_request_order(resolved, refusals, []),
+        )
 
     # D-39: the operator's reply is what opens the transaction that writes the
     # approval decision and every per-channel intent marker together.
     approval = approve_and_begin(
-        conn, content_item_id, targets, notifier, max_polls=max_polls
+        conn, content_item_id, publishable, notifier, max_polls=max_polls
     )
 
     conn.execute(
@@ -289,32 +498,104 @@ def run_submit(
         ("approved", content_item_id),
     )
 
-    adapters = {
-        target.channel_id: adapter_for(target, credential_ref)
-        for target, (_, _, credential_ref) in zip(targets, resolved)
-    }
-
     results = publish_item(
-        conn, content_item_id, targets, adapters, upload, crash_at=crash_at
+        conn,
+        content_item_id,
+        publishable,
+        adapters,
+        upload if upload is not None else upload_asset,
+        crash_at=crash_at,
+        # The attempt ids `approve_and_begin` just committed. Without them the
+        # orchestrator cannot tell its OWN marker from crash residue -- see
+        # `publish/orchestrator.publish_item` for what that costs.
+        attempts=approval.attempts,
     )
     return SubmitResult(
         content_item_id=content_item_id,
         content_uuid=content_uuid,
         approval=approval,
-        results=results,
+        results=_in_request_order(resolved, refusals, results),
     )
 
 
-# ---------------------------------------------------------------------------
-# Production wiring -- completed by plan 02-08
-# ---------------------------------------------------------------------------
-
-
-def production_defaults() -> tuple[
-    Callable[[ChannelTarget, str | None], Any], Callable[[str, str | None], str]
-]:
+def _refuse_channel(
+    conn: Any,
+    *,
+    content_item_id: int,
+    channel_id: int,
+    platform: str,
+    reason: str,
+    error: str,
+) -> ChannelResult:
     """
-    The real `(adapter_for, upload)` pair. Raises until plan 02-08 wires them.
+    Record a pre-approval refusal and surface it as this channel's outcome.
+
+    Logged with the same `publish.refused` category `publish/guard.py` uses, so
+    "why did this channel not publish" is one query regardless of which layer
+    said no. The MESSAGE is logged here where the guard logs only a reason code,
+    and the difference is deliberate: the guard's refusals are a closed
+    vocabulary, whereas a builder's refusal carries the specific field and
+    requirement the operator has to act on.
+    """
+    log_event(
+        conn,
+        "publish.refused",
+        reason=reason,
+        content_item_id=content_item_id,
+        channel_id=channel_id,
+        platform=platform,
+        error=error,
+    )
+    return ChannelResult(channel_id, "refused", error=error, reason=reason)
+
+
+def _in_request_order(
+    resolved: Sequence[tuple[int, str, str | None]],
+    refusals: dict[int, ChannelResult],
+    results: Sequence[ChannelResult],
+) -> list[ChannelResult]:
+    """One result per requested channel, in the order the operator asked for."""
+    published = {result.channel_id: result for result in results}
+    ordered: list[ChannelResult] = []
+    for channel_id, _platform, _credential_ref in resolved:
+        outcome = refusals.get(channel_id) or published.get(channel_id)
+        if outcome is not None:
+            ordered.append(outcome)
+    return ordered
+
+
+def _adapters_for(
+    conn: Any,
+    targets: Sequence[ChannelTarget],
+    resolved: Sequence[tuple[int, str, str | None]],
+    adapter_for: Callable[[ChannelTarget, str | None], Any] | None,
+) -> dict[int, Any]:
+    """The injected factory if one was supplied, otherwise the production one."""
+    if not targets:
+        return {}
+    if adapter_for is None:
+        return production_adapters(conn, [target.channel_id for target in targets])
+    credential_refs = {
+        channel_id: credential_ref for channel_id, _platform, credential_ref in resolved
+    }
+    return {
+        target.channel_id: adapter_for(target, credential_refs.get(target.channel_id))
+        for target in targets
+    }
+
+
+# ---------------------------------------------------------------------------
+# Production wiring -- the adapter factory (plan 02-08)
+# ---------------------------------------------------------------------------
+
+
+class ProductionWiringIncomplete(RuntimeError):
+    """The production adapter factory is not connected yet (plan 02-08 Task 3)."""
+
+
+def production_adapters(conn: Any, channel_ids: Sequence[int]) -> dict[int, Any]:
+    """
+    The real per-channel adapters. Raises until this plan's Task 3 wires them.
 
     Raising is the point. The alternative -- a default that publishes through
     something half-connected, or silently through a fake -- is how a "successful"
@@ -323,12 +604,11 @@ def production_defaults() -> tuple[
     agree; a placeholder default would break that before the first real post.
     """
     raise ProductionWiringIncomplete(
-        "the production publish wiring is not connected yet. "
-        "connectors/zernio_client.ZernioPublisher lands in plan 02-04 and "
-        "publish/upload.py in plan 02-08; plan 02-08 wires BOTH in as this "
-        "command's defaults. Until then `run_submit(...)` runs only with "
-        "explicitly supplied adapters and upload step (which is how the "
-        "crash-injection tests drive it)."
+        "the production adapter factory is not connected yet; plan 02-08 Task 3 "
+        "constructs one connectors.zernio_client.ZernioPublisher per (account, "
+        "platform) here. Until then `run_submit(...)` runs only with an "
+        "explicitly supplied `adapter_for` (which is how the crash-injection "
+        "tests drive it)."
     )
 
 
@@ -349,28 +629,27 @@ def cmd_submit(args: argparse.Namespace) -> int:
         return 1
 
     # The real connection (through the D-05 chokepoint) and the real notifier
-    # (through the composition root's fail-closed factory), constructed NOW --
-    # this half of the wiring is done and stays exercised rather than being
-    # written blind in a later plan.
+    # (through the composition root's fail-closed factory). The adapters and the
+    # upload step are NOT passed: omitting them is what engages
+    # `production_adapters` and `publish.upload.upload_asset`, so the CLI and the
+    # tests differ only in what they inject, never in which code runs.
     with get_conn() as conn:
         notifier = build_notifier()
+
         try:
-            adapter_for, upload = production_defaults()
+            result = run_submit(
+                conn,
+                asset_slug=args.asset,
+                file_path=str(source),
+                kind=args.kind,
+                caption=args.caption,
+                channel_handles=handles,
+                notifier=notifier,
+                privacy_level=args.privacy_level,
+            )
         except ProductionWiringIncomplete as exc:
             print(f"submit: {exc}", file=sys.stderr)
             return 2
-
-        result = run_submit(
-            conn,
-            asset_slug=args.asset,
-            file_path=str(source),
-            kind=args.kind,
-            caption=args.caption,
-            channel_handles=handles,
-            notifier=notifier,
-            adapter_for=adapter_for,
-            upload=upload,
-        )
 
     for channel in result.results:
         print(
@@ -381,6 +660,8 @@ def cmd_submit(args: argparse.Namespace) -> int:
                 f" ({channel.platform_post_id})" if channel.platform_post_id else "",
             )
         )
+        if channel.error:
+            print("      %s" % channel.error)
     print("content_item_id=%s uuid=%s" % (result.content_item_id, result.content_uuid))
     return 0 if result.ok else 1
 
@@ -396,6 +677,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--caption", required=True, help="caption text")
     parser.add_argument(
         "--channels", required=True, help="comma-separated channel handles"
+    )
+    parser.add_argument(
+        "--privacy-level",
+        dest="privacy_level",
+        choices=list(PRIVACY_LEVELS),
+        default=SELF_ONLY,
+        help=(
+            "TikTok visibility. Defaults to SELF_ONLY and anything else is "
+            "REFUSED until a ('tiktok','public_visibility') capability_probes "
+            "row exists (REQ-032/D-32) -- the flag is offered so the operator "
+            "can raise it after recording the probe, not so it can be raised "
+            "instead of recording one."
+        ),
     )
     args = parser.parse_args(argv)
     return cmd_submit(args)
