@@ -785,23 +785,62 @@ locked.
      registering a TikTok developer app (an operator dependency, like the asset roster already
      flagged in CONTEXT.md's Specifics section). **Confirm with the operator whether this already
      happened between 2026-08-24 and 2026-08-27 before finalizing the plan's task list.**
+   - **RESOLVED 2026-08-27 (operator, during plan-phase): the TikTok developer app is NOT yet
+     registered.** `STATE.md` is authoritative and `02-CONTEXT.md`'s past-tense `canonical_refs`
+     phrasing was loose — verified this session against
+     `.planning/spikes/002-tiktok-round-trip/CHECKLIST-human-steps.md`, which is still entirely
+     unchecked. Planning consequence: treat the direct-OAuth track as a **real Phase 2 work item**
+     (the researcher's recommendation (b) — port `live_tiktok.py` + `token_store.py` to
+     `connectors/tiktok_oauth.py` with its own tests), but mark the **live two-rotation proof**
+     as blocked on an operator dependency and place a `checkpoint` before it rather than letting
+     an unattended executor stall on a browser consent screen. Everything portable — the module,
+     its mock-based crash-between-refresh-and-persist tests, the persisted-token assertion — is
+     executable now and must not be gated behind the operator step. The Zernio publish path is
+     independent of this track and must not depend on it.
 
-2. **Does Facebook have any AI-disclosure mechanism reachable through Zernio, or does REQ-002
-   need the same "amend with reasoning" treatment D-45 gave REQ-016?**
-   - What we know: Zernio's Facebook docs (fetched this session) mention no `isAiGenerated`-
-     equivalent field. Meta's own documented "AI info" labeling for organic content operates via
-     automatic C2PA-manifest detection; its explicit self-disclosure toggle is documented for
-     Instagram (via Zernio), not confirmed for Facebook.
-   - What's unclear: this is an **absence-based finding** — the correct reading is "not found in
-     the sources checked this session," not "confirmed not to exist." Per this project's own
-     provenance discipline, an absence of documentation is not evidence the capability is absent.
-   - Recommendation: before the planner locks in a Facebook payload builder, either (a) find a
-     primary Meta source confirming or denying an organic-Facebook AI-disclosure field (worth one
-     more direct check against `developers.facebook.com`'s own video/photo publishing reference
-     pages), or (b) accept — as D-45 did for rate limits — that Facebook's disclosure obligation is
-     met entirely through Phase 3's C2PA embedding, and record that reasoning as a REQUIREMENTS.md
-     amendment the same way D-45 amended REQ-016.
-
+2. **RESOLVED 2026-08-27 (plan-phase, primary-source check) — Facebook DOES have a settable
+   AI-disclosure field for photos; Reels/video does not; and the real constraint is Zernio, not Meta.**
+   - **Superseding the earlier absence-based finding.** The original reading ("no Facebook
+     equivalent found") was checked against Zernio's docs and Meta's *policy* pages. A direct read
+     of Meta's own Graph API reference this session found the field, so the earlier finding is
+     withdrawn, not merely hedged.
+   - **Facebook photos — field EXISTS `[V]`** (primary: `developers.facebook.com` Graph API
+     Reference, Page `/photos`, fetched 2026-08-27, read twice with consistent results):
+     - `provenance_info` (optional JSON object) — when present, two sub-fields are **required**:
+       - `is_gen_ai`: boolean
+       - `provenance_type`: enum, including `C2PA`, `IPTC`, `EXPLICIT`, `INVISIBLE_WATERMARK`,
+         `C2PA_METADATA_EDITED`, `IPTC_METADATA_EDITED`, `PAIGM_CLASSIFIER`, `NONE`, and a long
+         list of `EXPLICIT_*` edit-provenance values
+       - `source`: string (optional)
+     - `provenance_metadata` (optional JSON object) — `c2pa_metadata` and `iptc_metadata` lists,
+       each carrying `created_with_ai` / `edited_with_ai` booleans (c2pa additionally carries
+       `trained_algorithmic_media`, `composite_synthetic`, `digital_capture`, `software_agent`, …).
+       This is the API-side counterpart to the C2PA manifest REQ-002 already requires be embedded
+       at generation — the two should agree, and Phase 3 embeds what this field declares.
+   - **Facebook Reels / video — NO field documented `[V-negative]`** (primary: Graph API Reference
+     Page `/videos` full writable-parameter list, and the Video API Reels publishing guide's
+     finish-phase parameters — `video_id`, `upload_phase`, `video_state`, `description`, `title`,
+     `scheduled_publish_time`, `place`. Neither list contains any provenance/AI parameter). For
+     video, Meta's organic labeling runs on automatic C2PA/IPTC manifest detection plus the
+     in-app "Made with AI" toggle — neither of which is reachable from a server-side publish call.
+   - **The actual blocker is the bridge, not the platform.** D-29 routes publishing through Zernio,
+     and Zernio's Facebook docs expose no provenance field. So Meta having the field does not, by
+     itself, satisfy REQ-002 on our path — the question becomes whether Zernio forwards it.
+   - **Operator decision (2026-08-27): do NOT amend REQ-002.** The invariant stands. Consequences
+     the planner must build to:
+     - Ask Zernio directly whether `provenance_info` (or any pass-through) is supported on the
+       Facebook photo path; treat the answer as `[M]` until observed on the wire.
+     - Build the Facebook payload builder with the disclosure field wired **as if** supported, so
+       the day Zernio forwards it, nothing changes but a flag.
+     - Until a real disclosure path is *observed working* for a given Facebook media type, the
+       REQ-002 guard **refuses that Facebook publish** rather than publishing undisclosed. This is
+       a D-32-style probe-then-trust, matching the precedent already set for TikTok visibility.
+     - Phase 2's end-to-end proof therefore does not depend on Facebook video disclosure being
+       resolvable — IG and TikTok carry the phase goal, and Facebook photo is the likeliest
+       first-resolved channel.
+   - **Residual open item (narrow, no longer blocking planning):** whether Zernio forwards
+     `provenance_info`, and whether Facebook *Stories* follow the photo shape or the video shape.
+     Both resolve empirically on the first live call.
 3. **What does REQ-015's "pre-flight auth check before every scheduled post" mean for the
    Zernio-routed path, given the publish path never holds a TikTok token?**
    - What we know: `creator_info()` is already a *mandatory* pre-publish call for TikTok
@@ -815,6 +854,14 @@ locked.
      an account-status equivalent immediately before every scheduled post, on every platform where
      Zernio exposes one) and keep the narrow reading (actual token freshness) scoped to the
      separate direct-OAuth track from Open Question 1.
+   - **RESOLVED 2026-08-27 (plan-phase): adopt the broad reading.** It is strictly the more
+     conservative of the two and costs one extra call per scheduled post. Concretely: call
+     `creator_info` (TikTok) or the account-status equivalent immediately before every scheduled
+     post on **every** platform where Zernio exposes one, and fail the publish closed if the
+     account is not confirmed live. The narrow reading (our own token's freshness) stays scoped to
+     the separate direct-OAuth track in Open Question 1. Where Zernio exposes no account-status
+     signal for a platform, record that absence explicitly in the plan rather than silently
+     skipping the pre-flight for that channel.
 
 4. **TikTok `PULL_FROM_URL` domain verification (carried from CONTEXT.md Must Verify #3, refined
    this session).** Now has circumstantial evidence pointing toward "likely not our problem"
