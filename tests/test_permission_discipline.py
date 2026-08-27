@@ -26,6 +26,7 @@ from __future__ import annotations
 import ast
 import os
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -520,6 +521,338 @@ def test_the_sql_scanner_would_catch_an_f_string(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# REQ-003 -- no automated outbound engagement, enforced by ABSENCE
+# ---------------------------------------------------------------------------
+#
+# REQ-003's verification contract is "a permanent static tripwire asserting no
+# platform client module exposes a like, follow, or outbound-comment method"
+# (D-33). The word doing the work is PERMANENT: this is a property of the whole
+# codebase, forever, not a review item for the phase that introduced a client.
+#
+# Why the tripwire has to be able to pass for the RIGHT reason
+# ------------------------------------------------------------
+# Zernio's per-account price bundles "inbox (comments + DMs)", so the API key
+# `connectors/zernio_client.py` carries CAN engage. A vendor SDK would put every
+# one of those endpoints in the process one import away, and this tripwire would
+# then pass only because it had been told to ignore a module -- the "governance
+# model is decorative" failure REQ-008 exists to prevent. D-33's hand-written
+# client is what makes the absence structural: the methods are not written, so
+# there is nothing to exempt.
+#
+# Scope: EVERY production file, not just `connectors/`
+# ----------------------------------------------------
+# The plan scopes this to platform-client modules. It is run over all of
+# `production_files()` instead, which is a strict superset, because a scan
+# scoped to one package can be defeated by moving a module out of that package
+# -- and "the scan stopped covering it" is precisely the failure mode plan 02-01
+# hit when `publish/` was added to the tree and to no inclusion list. Over the
+# whole production tree there is nowhere to move a method TO.
+
+# Assembled by concatenation so this file can never match itself -- the same
+# hygiene `FORBIDDEN_PERMISSION_MODES` above uses, for the same reason.
+#
+# Any function whose name contains one of these as a TOKEN is a violation.
+# Tokens, not substrings: `get_follower_count` splits to
+# ["get", "follower", "count"], and `follower` is not `follow`. Reading a
+# follower count is a metrics call REQ-016 wants; FOLLOWING somebody is the
+# platform violation. Every token below names an outbound ACTION with no
+# read-only reading.
+ENGAGEMENT_ACTION_TOKENS = (
+    "li" + "ke",
+    "unli" + "ke",
+    "fol" + "low",
+    "unfol" + "low",
+    "d" + "m",
+    "d" + "ms",
+    "favor" + "ite",
+    "favour" + "ite",
+    "unfavor" + "ite",
+    "rep" + "ost",
+    "retw" + "eet",
+    "subscr" + "ibe",
+    "unsubscr" + "ibe",
+    "po" + "ke",
+    "fri" + "end",
+    "unfri" + "end",
+    "men" + "tion",
+    "inv" + "ite",
+)
+
+# `comment` and `message` are NOT in the list above, and the omission is the
+# whole subtlety of REQ-003.
+#
+# REQ-003, verbatim: "Replies to comments on our own posts are fine. Automated
+# liking, following, or comment-spraying is an explicit, enforced platform
+# violation." Phase 5's Community Manager will legitimately need a method that
+# replies to a comment on one of our own posts, and by NAME that method is
+# indistinguishable from one that comments on a stranger's post.
+#
+# So these two nouns are flagged only when the name's LEADING token is a
+# creation verb -- `create_comment`, `post_comment`, `send_message` -- and
+# `reply` is deliberately absent from both halves, so
+# `reply_to_comment_on_own_post` passes. That is a naming convention, stated
+# here rather than assumed: a permitted method must lead with `reply`, because
+# "we could not tell the two apart by name" is not a reason to permit both.
+#
+# LEADING token, not any position, and the negative control below is why. Its
+# first draft matched these verbs anywhere in the name, which flagged
+# `reply_to_comment_on_own_post` -- the `post` in `own_post` is a noun, and the
+# scanner read it as the verb. A guard that fires on the one method REQ-003
+# explicitly permits is a guard somebody eventually loosens for a legitimate
+# reason, which is how a real rule gets weakened. Python's own convention puts
+# the verb first (`build_post_info`, `get_secret`), so reading position 0 is
+# reading the verb.
+ENGAGEMENT_CREATION_VERBS = (
+    "se" + "nd",
+    "cre" + "ate",
+    "le" + "ave",
+    "p" + "ost",
+    "wr" + "ite",
+    "spr" + "ay",
+    "bl" + "ast",
+    "ma" + "ss",
+)
+ENGAGEMENT_CREATION_OBJECTS = (
+    "com" + "ment",
+    "com" + "ments",
+    "mess" + "age",
+    "mess" + "ages",
+    "reac" + "tion",
+    "em" + "oji",
+)
+
+# D-33's side door. `zernio-sdk` was published to PyPI the same day this phase's
+# research ran, with unknown downloads and a marketing site instead of a code
+# host -- verdict SUS (02-RESEARCH Package Legitimacy Audit). It is never
+# installed and never imported, and the ban is asserted rather than trusted
+# because the reason for the rule (it bundles engagement-capable endpoints) is
+# invisible at the import line.
+#
+# Both the module name and the distribution name are listed: `pip install
+# zernio-sdk` installs a module somebody could import under either spelling, and
+# a ban that covered only one would be a ban on a typo.
+VENDOR_SDK_NAMES = ("zernio" + "_sdk", "zernio" + "-sdk", "zernio" + "sdk")
+
+
+def name_tokens(name: str) -> list[str]:
+    """Split `sendDM`, `send_dm` and `_send_dm` all to ["send", "dm"]."""
+    tokens: list[str] = []
+    for part in re.split(r"[^A-Za-z]+", name):
+        if part:
+            tokens.extend(
+                t.lower()
+                for t in re.findall(r"[A-Z]+(?![a-z])|[A-Z][a-z]*|[a-z]+", part)
+            )
+    return tokens
+
+
+def engagement_offenders(tree: ast.AST) -> list[str]:
+    """
+    Every function definition in `tree` whose name is an outbound-engagement act.
+
+    A shared helper rather than logic inlined into the assertion, so the negative
+    control below exercises THE SAME CODE the real scan uses. A control that
+    re-implemented the scan would prove that a copy of the scanner works, which
+    is not the question.
+    """
+    offenders: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        tokens = name_tokens(node.name)
+        if set(tokens) & set(ENGAGEMENT_ACTION_TOKENS):
+            # Any position: `auto_like` and `like` are the same act.
+            offenders.append(f"{node.name}:{node.lineno}")
+            continue
+        if tokens and tokens[0] in ENGAGEMENT_CREATION_VERBS and set(tokens) & set(
+            ENGAGEMENT_CREATION_OBJECTS
+        ):
+            offenders.append(f"{node.name}:{node.lineno}")
+    return offenders
+
+
+def vendor_sdk_offenders(tree: ast.Module) -> list[str]:
+    """
+    Every import -- static or dynamic -- of the banned vendor SDK.
+
+    String constants are scanned as well as import statements, because
+    `importlib.import_module("zernio_sdk")` is an import that no `ast.Import`
+    node describes. Docstrings are excluded by `string_constants`, so this file's
+    and the client's PROSE about the banned SDK stays free while a use of it is
+    caught -- the same AST-not-grep principle this module's docstring states.
+    """
+    offenders: list[str] = []
+    banned = {n.replace("-", "_") for n in VENDOR_SDK_NAMES}
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.split(".")[0].replace("-", "_") in banned:
+                    offenders.append(f"import {alias.name}:{node.lineno}")
+        elif isinstance(node, ast.ImportFrom):
+            root = (node.module or "").split(".")[0].replace("-", "_")
+            if root in banned:
+                offenders.append(f"from {node.module}:{node.lineno}")
+
+    for literal in string_constants(tree):
+        if literal.replace("-", "_") in banned:
+            offenders.append(f"string {literal!r}")
+    return offenders
+
+
+def test_no_platform_client_exposes_engagement_methods():
+    """
+    REQ-003 as a structural absence: the methods do not exist.
+
+    This is the ROADMAP's success criterion 6 and REQ-003's whole verification
+    contract. It passes today because `connectors/zernio_client.py` was written
+    by hand with exactly three request surfaces (D-33), not because anything was
+    exempted -- and it scans by package walk, so a client module added in Phase 5
+    or later is covered the moment it lands, with nobody needing to remember.
+    """
+    offenders = []
+    for path in production_files():
+        for hit in engagement_offenders(parse(path)):
+            offenders.append(f"{relative(path)}:{hit}")
+
+    assert not offenders, (
+        "outbound-engagement method(s) defined in production code: "
+        + "; ".join(offenders)
+        + ". REQ-003 forbids automated liking, following and comment-spraying "
+        "outright -- it is an explicit, enforced platform violation, not a "
+        "risk to weigh. Replies to comments on our OWN posts are permitted; "
+        "name such a method `reply_*` so the distinction is visible."
+    )
+
+
+def test_no_production_module_imports_the_vendor_publishing_sdk():
+    """
+    D-33's side door, closed.
+
+    The hand-written client is only worth its cost while nothing else in the
+    process can reach the endpoints it deliberately omits. One `import` of the
+    vendor SDK -- even unused, even in a disabled branch -- puts every bundled
+    inbox/DM endpoint back in reach and makes the tripwire above an assertion
+    about our own restraint rather than about the code.
+    """
+    offenders = []
+    for path in production_files():
+        for hit in vendor_sdk_offenders(parse(path)):
+            offenders.append(f"{relative(path)}:{hit}")
+
+    assert not offenders, (
+        "the banned vendor publishing SDK is referenced in production code: "
+        + "; ".join(offenders)
+        + ". It bundles engagement-capable endpoints REQ-003 forbids, and its "
+        "package-legitimacy verdict is SUS (published the same day as the "
+        "research that found it). D-33: hand-written client, never an SDK."
+    )
+
+
+def test_the_engagement_scanner_would_catch_a_planted_violation(tmp_path):
+    """
+    Negative control. A scanner that has never fired is a scanner nobody trusts.
+
+    Same discipline as `test_the_sql_scanner_would_catch_an_f_string` below and
+    as the project's mutation-verified convention: this feeds the REAL scanner a
+    module it must reject, so "the tree is clean" and "the scan is broken" stop
+    looking identical.
+
+    The permitted names in the same source are as load-bearing as the forbidden
+    ones. A scanner that flagged `reply_to_comment_on_own_post` would be
+    enforcing a rule REQ-003 does not contain, and the pressure to loosen it
+    would then come from a legitimate Phase 5 feature -- which is how a real
+    guard gets weakened for a reason that sounds good.
+    """
+    sample = tmp_path / "planted.py"
+    sample.write_text(
+        # Forbidden -- one per shape the vocabulary covers.
+        "def like(post_id): ...\n"
+        "def follow_user(user_id): ...\n"
+        "async def unfollow(user_id): ...\n"
+        "def sendDM(user_id, text): ...\n"
+        "def create_comment(post_id, text): ...\n"
+        "def post_comment(post_id, text): ...\n"
+        "def auto_like_feed(): ...\n"
+        "class Bot:\n"
+        "    def leave_comment(self, post_id): ...\n"
+        # Permitted -- must NOT be flagged.
+        "def reply_to_comment_on_own_post(comment_id, text): ...\n"
+        "def get_follower_count(account_id): ...\n"
+        "def collect_likes(post_id): ...\n"
+        "def publish(content_item_id): ...\n"
+        "def creator_info(): ...\n"
+        "def build_post_info(title): ...\n",
+        encoding="utf-8",
+    )
+    flagged = engagement_offenders(ast.parse(sample.read_text(encoding="utf-8")))
+    names = {entry.split(":")[0] for entry in flagged}
+    assert names == {
+        "like",
+        "follow_user",
+        "unfollow",
+        "sendDM",
+        "create_comment",
+        "post_comment",
+        "auto_like_feed",
+        "leave_comment",
+    }, flagged
+
+
+def test_the_vendor_sdk_scanner_would_catch_a_planted_import(tmp_path):
+    """
+    Negative control for the import ban, including the dynamic spelling.
+
+    `importlib.import_module("zernio_sdk")` is an import that no `ast.Import`
+    node describes -- the exact way a ban that only read import statements would
+    be defeated without anyone intending to defeat it.
+    """
+    sample = tmp_path / "planted_import.py"
+    sample.write_text(
+        "import zernio_sdk\n"
+        "from zernio_sdk.publish import post\n"
+        "import importlib\n"
+        "mod = importlib.import_module('zernio_sdk')\n"
+        "import httpx\n"
+        "from connectors.ports import PublisherPort\n",
+        encoding="utf-8",
+    )
+    flagged = vendor_sdk_offenders(ast.parse(sample.read_text(encoding="utf-8")))
+    assert len(flagged) == 3, flagged
+    assert any(entry.startswith("import ") for entry in flagged)
+    assert any(entry.startswith("from ") for entry in flagged)
+    assert any(entry.startswith("string ") for entry in flagged)
+
+
+def test_the_engagement_scan_actually_reaches_the_platform_clients():
+    """
+    The guard on this guard, specifically for the modules REQ-003 is about.
+
+    `test_the_production_scan_covers_the_modules_it_claims_to` already protects
+    every scan in this file against `production_files()` silently returning
+    nothing. This adds the narrower claim REQ-003 needs: that the two live
+    platform-client modules and the fakes are among the files walked, and that
+    each of them really does parse to some function definitions -- so a
+    `parse()` that returned an empty tree could not make the scan vacuous.
+    """
+    scanned = {relative(p): p for p in production_files()}
+    for expected in (
+        "connectors/zernio_client.py",
+        "connectors/tiktok_oauth.py",
+        "connectors/payload_builders.py",
+        "connectors/fakes/fake_zernio.py",
+        "connectors/fakes/fake_tiktok.py",
+    ):
+        assert expected in scanned, f"{expected} is not being scanned for REQ-003"
+        defs = [
+            node
+            for node in ast.walk(parse(scanned[expected]))
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        ]
+        assert defs, f"{expected} parsed to zero function definitions"
+
+
+# ---------------------------------------------------------------------------
 # The settings actually reach the CLI
 # ---------------------------------------------------------------------------
 
@@ -627,6 +960,10 @@ def test_the_production_scan_covers_the_modules_it_claims_to():
         "config/settings.py",
         "connectors/ports.py",
         "connectors/fakes/fake_tiktok.py",
+        "connectors/fakes/fake_zernio.py",
+        "connectors/payload_builders.py",
+        "connectors/tiktok_oauth.py",
+        "connectors/zernio_client.py",
         "db/client.py",
         "db/migrate.py",
         "orchestrator/agent_stage.py",
