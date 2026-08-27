@@ -81,15 +81,41 @@ PLATFORMS = ("instagram", "facebook", "tiktok")
 #: (`tests/test_publish_idempotency.py`), so the defence-in-depth is bought
 #: without the usual cost of duplication.
 #:
-#: `facebook` is None on purpose: no disclosure field is confirmed for Facebook
-#: at all (RESEARCH Open Question 2 -- an absence in Meta's own docs, not a gap
-#: in our reading). A None entry refuses closed below. Inventing a field name
-#: here so the fake "works" would fabricate the very evidence REQ-002 rests on.
+#: `facebook` was `None` until plan 02-03, recording that no disclosure field
+#: was confirmed for Facebook at all. That finding is WITHDRAWN, not softened: it
+#: had been checked against Zernio's docs and Meta's policy pages, and a direct
+#: read of Meta's Graph API reference (Page `/photos` edge, 2026-08-27, read
+#: twice) found `provenance_info` with required `is_gen_ai` / `provenance_type`
+#: sub-fields `[V]`.
+#:
+#: The path is DOTTED, and a flat `post_info.get(field)` check would read `None`
+#: for a correctly disclosed Facebook payload -- so this fake resolves the path,
+#: exactly as `publish/guard.py` does. Whether ZERNIO forwards the field is a
+#: separate, still-unobserved question `[M]`; that one is answered by an
+#: `ai_disclosure` capability probe, not by this boundary check.
 DISCLOSURE_FIELDS: dict[str, str | None] = {
     "instagram": "isAiGenerated",  # [CITED] docs.zernio.com/platforms/instagram
-    "facebook": None,  # RESEARCH Open Question 2 -- no confirmed field
+    "facebook": "provenance_info.is_gen_ai",  # [V] developers.facebook.com /photos
     "tiktok": "video_made_with_ai",  # [CITED] docs.zernio.com/platforms/tiktok
 }
+
+
+def _disclosed(post_info: Any, path: str) -> bool:
+    """
+    Resolve a dotted disclosure path, requiring the leaf to be literally `True`.
+
+    An independent copy of `publish.guard._disclosed`, and independent on
+    purpose: this is the boundary re-check that survives a caller who never ran
+    the guard (the `fake_tiktok.py` precedent). Importing the guard's version
+    would make the fake's check pass whenever the guard's does, including when
+    the guard is wrong -- which is the one case the duplication exists to catch.
+    """
+    node: Any = post_info
+    for part in path.split("."):
+        if not isinstance(node, dict):
+            return False
+        node = node.get(part)
+    return node is True
 
 # Platforms for which Zernio documents NO account-status endpoint. COVERAGE.md
 # records these as OPT-OUT recorded absences, not as untested choices.
@@ -246,7 +272,7 @@ class FakeZernioPublisher(FakeAdapterBase):
                 f"undisclosed or inventing a field name.",
                 payload=self.error_payload,
             )
-        if post_info.get(field) is not True:
+        if not _disclosed(post_info, field):
             raise PlatformError(
                 f"post_info.{field} must be True -- REQ-002 requires the "
                 f"AI-disclosure flag on every published item, and non-disclosure "

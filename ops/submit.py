@@ -81,6 +81,15 @@ __all__ = [
 
 CONTENT_KINDS = ("image", "video")
 
+#: Platforms whose payload CANNOT be built by the minimal helper below, mapped
+#: to the invariant that makes a minimal payload wrong. Not a to-do list: these
+#: are refusals, and `connectors/payload_builders.py` is where a compliant
+#: payload for them comes from.
+BUILDER_REQUIRED_PLATFORMS = {
+    "tiktok": "REQ-032/D-32 -- privacy_level must be present and is never defaulted",
+    "facebook": "REQ-029 -- a post with no mediaItems is text-only or link-only",
+}
+
 
 class UnsupportedPlatform(ValueError):
     """No AI-disclosure field is known for this platform, so nothing may be built."""
@@ -131,9 +140,26 @@ def build_post_info(platform: str, caption: str) -> dict:
     grounded, full-vocabulary version of this -- privacy level pinned to
     SELF_ONLY until D-32's probe, the REQ-029 link-post rejection, and the
     TikTok field set. This is the honest subset needed to publish one Instagram
-    item, not a design.
+    item, not a design. Plan 02-08 wires the real builders in here.
+
+    TikTok and Facebook are refused OUTRIGHT rather than given a minimal
+    payload, and that is a correctness rule, not tidiness. A minimal TikTok
+    payload carries no `privacy_level`, so REQ-032's SELF_ONLY cap would be
+    decided by the platform; a minimal Facebook payload carries no `mediaItems`,
+    which is the text-or-link post REQ-029 forbids. For those two, "minimal" and
+    "compliant" are mutually exclusive, so the only honest minimum is to refuse
+    and name the module that can build one.
     """
-    field = DISCLOSURE_FIELDS.get(str(platform).strip().lower())
+    platform_key = str(platform).strip().lower()
+    if platform_key in BUILDER_REQUIRED_PLATFORMS:
+        raise UnsupportedPlatform(
+            f"{platform_key!r} payloads cannot be built here: a minimal payload "
+            f"for this platform would omit a field an invariant depends on "
+            f"({BUILDER_REQUIRED_PLATFORMS[platform_key]}). Use "
+            f"connectors.payload_builders, which refuses to build a "
+            f"non-compliant payload at all."
+        )
+    field = DISCLOSURE_FIELDS.get(platform_key)
     if field is None:
         raise UnsupportedPlatform(
             f"no AI-disclosure field is known for platform {platform!r}; "

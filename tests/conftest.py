@@ -243,6 +243,51 @@ def clean_b5_tables(db_conn):
 
 
 @pytest.fixture()
+def clean_capability_probes(db_conn):
+    """
+    A test needs a known probe state; the operator needs their evidence back.
+
+    `capability_probes` (migration 004) is deliberately NOT in `OPS_TABLES` or
+    `B5_TABLES`, so it is never truncated by the fixtures above -- and the
+    reason is specific rather than stylistic. Every table in those lists holds
+    state the system PRODUCED. This one holds observations a HUMAN made: a
+    logged-out browser check of a live post, a disclosure seen working on the
+    wire. The suite runs against the same Supabase project the operator uses
+    (`tests/conftest.py` truncates real tables by design), so adding this table
+    to the truncate list would mean a test run silently destroys evidence that
+    can only be recreated by publishing another live post and looking at it.
+
+    The gate would re-arm, which is the safe direction -- but "safe direction"
+    is not the standard here. `db/migrations/004_capability_probes.sql` states
+    the whole point of the `evidence` column: an unevidenced flag is the
+    `[M]`-laundered-into-fact failure this project is most likely to die of, and
+    destroying the evidence while leaving the operator to re-record from memory
+    is a way of arriving there.
+
+    So: snapshot, clear, yield, restore. This is the one place in the suite that
+    restores AFTER rather than only cleaning before, and it is the exception
+    that proves the rule -- the rows being put back are not this test's leftover
+    evidence, they are somebody else's.
+    """
+    saved = db_conn.execute(
+        "SELECT platform, capability, media_type, verified_at, evidence "
+        "FROM capability_probes"
+    ).fetchall()
+    db_conn.execute("DELETE FROM capability_probes")
+    try:
+        yield db_conn
+    finally:
+        db_conn.execute("DELETE FROM capability_probes")
+        for row in saved:
+            db_conn.execute(
+                "INSERT INTO capability_probes "
+                "(platform, capability, media_type, verified_at, evidence) "
+                "VALUES (%s, %s, %s, %s, %s)",
+                row,
+            )
+
+
+@pytest.fixture()
 def child_env():
     """
     Base environment for a subprocess-launched orchestrator.

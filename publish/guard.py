@@ -49,10 +49,17 @@ from tools.hooks.gates import register_gated_tool
 __all__ = [
     "DISCLOSURE_FIELDS",
     "GATED_TOOL_NAME",
+    "PRIVACY_LEVELS",
+    "SELF_ONLY",
     "AlreadyPublished",
+    "CapabilityNotProbed",
+    "DisclosureNotProbed",
     "DisclosureNotSet",
     "PlatformUnknown",
     "PublishRefused",
+    "VisibilityNotProbed",
+    "VisibilityNotSet",
+    "capability_probe_passed",
     "enforce_publish_invariants",
     "idempotency_key_for",
 ]
@@ -61,25 +68,61 @@ __all__ = [
 #: import (bottom of this module) per D-41 and review warning WR-07.
 GATED_TOOL_NAME = "publish_content_item"
 
-#: Platform -> the field name in `post_info` that carries the platform's own
+#: Platform -> the path in `post_info` that carries the platform's own
 #: AI-disclosure flag. THE one place this mapping is written for the enforcement
-#: path (D-41), read by `ops/submit.py` when it builds a payload so the builder
-#: cannot name a different field than the guard checks.
+#: path (D-41). Dotted paths are resolved by `_disclosed()` below.
 #:
 #: `[CITED]` docs.zernio.com/platforms/instagram, fetched 2026-08-27:
 #: `isAiGenerated` is documented as applying to feed posts, Reels, Stories AND
 #: carousels, "so Instagram can apply its AI-generated label".
 #:
-#: Only `instagram` is here on purpose. TikTok's `video_made_with_ai` is
-#: `[CITED]` too but its applicability to PHOTO posts is unconfirmed (CONTEXT
-#: Must Verify #2), and Facebook has NO confirmed disclosure field at all
-#: (RESEARCH Open Question 2, an absence rather than a gap in our reading). Plan
-#: 02-03 grounds both. Until then an `instagram`-only mapping plus the
-#: fail-closed unknown-platform branch below is the honest state: a platform
-#: this guard cannot prove discloses does not publish.
+#: `[CITED]` docs.zernio.com/platforms/tiktok, fetched 2026-08-27:
+#: `video_made_with_ai`. NOT `is_aigc` -- that name belongs to TikTok's direct
+#: API (the `connectors/tiktok_oauth.py` track). Sending one where the other is
+#: expected discloses nothing on the path the request actually travels.
+#:
+#: `[V]` developers.facebook.com Graph API Reference, Page `/photos` edge,
+#: fetched 2026-08-27: `provenance_info.is_gen_ai`. This entry was `None` until
+#: plan 02-03 -- the earlier absence-based finding ("no Facebook equivalent
+#: found") was checked against Zernio's docs and Meta's POLICY pages; a direct
+#: read of Meta's API reference found the field, so the finding is withdrawn
+#: rather than hedged.
+#:
+#: A NESTED path, and the nesting matters: a flat `post_info.get(field)` check
+#: would read `None` for a perfectly disclosed Facebook payload, and the
+#: tempting "fix" -- adding a flat `provenance_info` key -- would send Meta a
+#: field it ignores while our own guard reported success.
+#:
+#: Having the field is NOT the same claim as the field working on our path.
+#: D-29 routes publishing through Zernio, whose Facebook docs expose no
+#: provenance field, so whether the bridge FORWARDS it is `[M]` and unobserved.
+#: That second question is what the `ai_disclosure` capability probe below
+#: answers, and until it does, a Facebook publish is refused.
 DISCLOSURE_FIELDS: dict[str, str] = {
     "instagram": "isAiGenerated",
+    "tiktok": "video_made_with_ai",
+    "facebook": "provenance_info.is_gen_ai",
 }
+
+#: `[V]` TikTok's privacy enum (SPIKE-002 transcription, corroborated by D-30).
+#: Restated from `connectors/payload_builders.py` rather than imported, and the
+#: direction of the dependency is the reason: `publish/` is the enforcement
+#: layer and must not import from `connectors/` to decide whether to refuse --
+#: a guard that depends on the thing it guards can be disarmed by editing the
+#: thing it guards. `tests/test_visibility_probe.py` compares the two copies.
+PRIVACY_LEVELS = (
+    "PUBLIC_TO_EVERYONE",
+    "MUTUAL_FOLLOW_FRIENDS",
+    "FOLLOWER_OF_CREATOR",
+    "SELF_ONLY",
+)
+
+#: The only TikTok visibility permitted before D-32's probe row exists.
+SELF_ONLY = "SELF_ONLY"
+
+#: Capability names in `capability_probes` (migration 004).
+CAPABILITY_PUBLIC_VISIBILITY = "public_visibility"
+CAPABILITY_AI_DISCLOSURE = "ai_disclosure"
 
 
 class PublishRefused(Exception):
@@ -126,6 +169,74 @@ class PlatformUnknown(DisclosureNotSet):
     reason = "platform_unknown"
 
 
+class CapabilityNotProbed(PublishRefused):
+    """
+    The payload is compliant, but we have never OBSERVED this capability working.
+
+    The distinction from `DisclosureNotSet` is the whole idea of probe-then-trust
+    (D-32, generalized in migration 004). `DisclosureNotSet` means the caller did
+    not disclose. This means the caller disclosed correctly and we still cannot
+    show that the disclosure -- or the visibility -- actually took effect on the
+    platform, because nobody has ever looked.
+
+    A vendor documenting a field is not evidence that the field works on our
+    path; TikTok's own rule is that unaudited clients' content is restricted to
+    private viewing `[V]`, and a 200 response cannot tell you which happened.
+    `CLAUDE.md` names promoting an `[M]` claim to certainty as the most likely
+    way this project fails, so the promotion is made a physical act: an operator
+    runs `ops/record_probe.py` with evidence, and the row is what lifts the gate.
+    """
+
+    reason = "capability_not_probed"
+
+
+class VisibilityNotProbed(CapabilityNotProbed):
+    """
+    D-32 / REQ-032: no `('tiktok','public_visibility')` row, so SELF_ONLY stands.
+
+    NOT a subclass of `DisclosureNotSet` -- visibility and disclosure are
+    different questions, and collapsing them would make a Telegram page about a
+    silently-private post read as a compliance failure.
+    """
+
+    reason = "visibility_not_probed"
+
+
+class VisibilityNotSet(PublishRefused):
+    """
+    A TikTok payload with no usable `privacy_level` at all.
+
+    Refused rather than treated as "not SELF_ONLY, therefore probe-gated",
+    because those two are only the same answer while the probe is unrecorded.
+    The moment a `public_visibility` row exists, a payload with no privacy_level
+    would sail through the probe gate and let TikTok pick the visibility -- which
+    is precisely the silent-visibility failure D-32 exists to catch, arriving
+    through the door D-32 just opened.
+    """
+
+    reason = "visibility_not_set"
+
+
+class DisclosureNotProbed(CapabilityNotProbed, DisclosureNotSet):
+    """
+    No `ai_disclosure` probe row for this platform + media type.
+
+    Inherits from BOTH, and the second parent is the fail-closed argument
+    `PlatformUnknown` already makes: a caller writing the obvious
+    `except DisclosureNotSet` must also refuse the case where the disclosure
+    mechanism itself is unproven. "We cannot show this disclosed" has to land in
+    the same branch as "this does not disclose", or the honest answer becomes
+    the one that publishes.
+
+    `reason` stays distinct because the two need different operator responses:
+    `disclosure_not_set` is a payload bug someone fixes in code;
+    `disclosure_not_probed` is a fact about the world that someone has to go and
+    observe.
+    """
+
+    reason = "disclosure_not_probed"
+
+
 class AlreadyPublished(PublishRefused):
     """
     REQ-001: a `publications` row for this (content_item_id, channel_id) is
@@ -163,6 +274,94 @@ def _disclosure_field(platform: Any) -> str | None:
     if not isinstance(platform, str):
         return None
     return DISCLOSURE_FIELDS.get(platform.strip().lower())
+
+
+def _disclosed(post_info: Any, path: str) -> bool:
+    """
+    Resolve a dotted disclosure path and require the leaf to be literally `True`.
+
+    `is True`, never truthiness: `1`, `"true"` and a non-empty dict are all
+    truthy and none of them is a disclosure. A truthiness check here is how
+    REQ-002 quietly becomes "something roughly like disclosure was present".
+    """
+    node: Any = post_info
+    for part in path.split("."):
+        if not isinstance(node, dict):
+            return False
+        node = node.get(part)
+    return node is True
+
+
+def capability_probe_passed(
+    conn: psycopg.Connection,
+    platform: str,
+    capability: str,
+    media_type: str = "any",
+) -> bool:
+    """
+    Has this capability been OBSERVED working? Read from the DB, at CALL time.
+
+    Never cached, never read at import, never memoised on a module global.
+    `[edge REQ-032/ordering]` -- an operator who records a probe must not have to
+    restart the orchestrator for it to take effect, and more importantly an
+    operator who REVOKES a probe (because the observation turned out to be
+    wrong) must not have a stale in-process `True` keeping a gate open until the
+    next reboot. One indexed lookup on a unique key is cheap; a wrong cached
+    permission is not.
+
+    A row with `media_type='any'` satisfies ANY media type -- that is what 'any'
+    means in migration 004 ("observed for this platform regardless of media
+    type"). A row with a specific media_type satisfies only that one: a photo
+    observation must not lift the gate for video, which is the generalization
+    Assumption A2 exists to prevent.
+
+    Exported for plan 02-08's production wiring, which calls it in
+    `ops/submit.py` and passes the resulting booleans into
+    `connectors/payload_builders.py`'s probe arguments. That is the whole reason
+    the builders take booleans rather than a connection: ONE read, one answer,
+    so the builder and this guard cannot disagree about what has been observed.
+    """
+    row = conn.execute(
+        "SELECT 1 FROM capability_probes "
+        "WHERE platform = %s AND capability = %s AND media_type IN (%s, 'any') "
+        "LIMIT 1",
+        (
+            str(platform).strip().lower(),
+            str(capability).strip().lower(),
+            str(media_type or "any").strip().lower(),
+        ),
+    ).fetchone()
+    return row is not None
+
+
+def _facebook_media_types(post_info: Any) -> tuple[str, ...]:
+    """
+    Which media types this Facebook payload actually contains.
+
+    Every distinct type must be separately probed, because Meta's own docs split
+    exactly here: `provenance_info` is documented on the Page `/photos` edge
+    `[V]` and appears nowhere in the `/videos` or Reels finish-phase parameter
+    lists `[V-negative]`. A mixed post is therefore not "probably fine because
+    the photo half is" -- it is two claims, and both have to have been observed.
+
+    An undeterminable payload falls back to `('any',)`, which needs an explicit
+    'any' row. That is the refuse-closed direction: we would rather demand an
+    observation we may not need than skip one we did.
+    """
+    items = post_info.get("mediaItems") if isinstance(post_info, dict) else None
+    if not isinstance(items, (list, tuple)) or not items:
+        return ("any",)
+    kinds: list[str] = []
+    for item in items:
+        raw = item.get("type") if isinstance(item, dict) else None
+        kind = str(raw).strip().lower() if raw else "any"
+        # Zernio/Meta say "image"; `capability_probes` and TikTok say "photo".
+        # Normalised HERE, in one place, rather than letting an operator guess
+        # which vocabulary a probe row should be recorded under.
+        kind = "photo" if kind == "image" else kind
+        if kind not in kinds:
+            kinds.append(kind)
+    return tuple(kinds)
 
 
 def _refuse(
@@ -223,9 +422,19 @@ def enforce_publish_invariants(
 
     Raises
     ------
-    AlreadyPublished  -- REQ-001: this (item, channel) already published.
-    DisclosureNotSet  -- REQ-002: the payload does not disclose.
-    PlatformUnknown   -- REQ-002, fail-closed: unknown platform, cannot prove.
+    AlreadyPublished     -- REQ-001: this (item, channel) already published.
+    DisclosureNotSet     -- REQ-002: the payload does not disclose.
+    PlatformUnknown      -- REQ-002, fail-closed: unknown platform, cannot prove.
+    VisibilityNotSet     -- REQ-032: TikTok payload names no privacy_level.
+    VisibilityNotProbed  -- REQ-032/D-32: non-SELF_ONLY with no probe row.
+    DisclosureNotProbed  -- REQ-002: disclosure MECHANISM unobserved here.
+
+    The last three are new in plan 02-03 and none of them widened the signature:
+    everything the probe gates need (privacy_level, media_type, mediaItems) is
+    already inside `post_info`, which is the object the builders produced. D-41
+    marks this signature costly to change because Phase 5's hook is written
+    against it, so reading the payload we already have beats adding a parameter
+    that a future caller could pass inconsistently with the payload.
     """
     key = idempotency_key_for(content_item_id, channel_id)
 
@@ -275,7 +484,7 @@ def enforce_publish_invariants(
         )
         raise exc
 
-    disclosed = isinstance(post_info, dict) and post_info.get(field) is True
+    disclosed = _disclosed(post_info, field)
     if not disclosed:
         exc = DisclosureNotSet(
             f"post_info.{field} must be literally True for platform {platform!r} "
@@ -294,11 +503,132 @@ def enforce_publish_invariants(
             disclosure_field=field,
             # The FIELD's presence, never the payload. "absent" and "present but
             # not True" need different operator responses.
-            disclosure_field_present=isinstance(post_info, dict) and field in post_info,
+            disclosure_field_present=isinstance(post_info, dict)
+            and field.split(".")[0] in post_info,
         )
         raise exc
 
+    # -- REQ-032 / D-32 + the probe-then-trust gates --------------------------
+    # Read from `capability_probes` HERE, on this call, on this connection. Not
+    # at import, not from a module global, not from config. That is what makes
+    # "passing flips a stored flag, not a code path" literally true.
+    _enforce_probe_gates(
+        conn,
+        content_item_id=content_item_id,
+        channel_id=channel_id,
+        platform=str(platform).strip().lower(),
+        post_info=post_info,
+        idempotency_key=key,
+    )
+
     return key
+
+
+def _enforce_probe_gates(
+    conn: psycopg.Connection,
+    *,
+    content_item_id: int,
+    channel_id: int,
+    platform: str,
+    post_info: Any,
+    idempotency_key: str,
+) -> None:
+    """
+    The three probe-then-trust refusals. Split out to keep the entry point readable.
+
+    Deliberately NOT given its own public name or its own callers: this is one
+    half of `enforce_publish_invariants`, and a second public entry point into
+    the enforcement path is a second thing a future caller can forget to call.
+    D-41's whole argument is that there is exactly one door.
+    """
+
+    def refuse(exc: PublishRefused, **detail: Any) -> None:
+        _refuse(
+            conn,
+            exc,
+            content_item_id=content_item_id,
+            channel_id=channel_id,
+            platform=platform,
+            idempotency_key=idempotency_key,
+            **detail,
+        )
+        raise exc
+
+    # (a) D-32 / REQ-032 -- TikTok visibility -------------------------------
+    if platform == "tiktok":
+        privacy_level = post_info.get("privacy_level") if isinstance(post_info, dict) else None
+        if privacy_level not in PRIVACY_LEVELS:
+            refuse(
+                VisibilityNotSet(
+                    f"post_info.privacy_level is {privacy_level!r}, which is not "
+                    f"one of {PRIVACY_LEVELS} [V]. REQ-032 caps TikTok visibility "
+                    f"at {SELF_ONLY}; a payload that names no level would let the "
+                    f"platform choose one, which is the silent-visibility failure "
+                    f"D-32 exists to catch."
+                ),
+                privacy_level=privacy_level,
+            )
+        if privacy_level != SELF_ONLY and not capability_probe_passed(
+            conn, "tiktok", CAPABILITY_PUBLIC_VISIBILITY
+        ):
+            refuse(
+                VisibilityNotProbed(
+                    f"privacy_level {privacy_level!r} is refused: no "
+                    f"('tiktok','{CAPABILITY_PUBLIC_VISIBILITY}') row exists in "
+                    f"capability_probes, so REQ-032/D-32 pins visibility to "
+                    f"{SELF_ONLY}. TikTok restricts all content from unaudited "
+                    f"clients to private viewing [V]; the bridge's claim to be an "
+                    f"audited client is [M] vendor marketing, and a 200 response "
+                    f"cannot distinguish a public post from a silently private "
+                    f"one. Record the probe only after observing a post publicly "
+                    f"visible from a LOGGED-OUT view."
+                ),
+                privacy_level=privacy_level,
+                capability=CAPABILITY_PUBLIC_VISIBILITY,
+            )
+
+    # (b) + (c) REQ-002 -- the disclosure MECHANISM, not the payload ---------
+    # Instagram is absent from this list and the asymmetry is evidence-shaped:
+    # `isAiGenerated` is documented to cover feed posts, Reels, Stories AND
+    # carousels [CITED], so there is no unobserved media type to gate on. Adding
+    # a probe requirement there would be caution wearing evidence's clothes.
+    gated_media_types: tuple[str, ...] = ()
+    if platform == "facebook":
+        # EVERY Facebook publish, of every media type. Meta documents the field
+        # [V] but D-29 publishes through Zernio, whose Facebook docs expose none
+        # -- so whether it is forwarded is [M] and unobserved (Open Question 2).
+        # The operator's decision was explicit: do not amend REQ-002, refuse.
+        gated_media_types = _facebook_media_types(post_info)
+    elif platform == "tiktok":
+        raw = post_info.get("media_type") if isinstance(post_info, dict) else None
+        if raw and str(raw).strip().lower() == "photo":
+            # Assumption A2. `video_made_with_ai` is named for video and
+            # TikTok's docs are silent on photo-carousel applicability, so a
+            # photo post carrying the flag is a payload we cannot prove
+            # disclosed anything.
+            gated_media_types = ("photo",)
+
+    for media_type in gated_media_types:
+        if capability_probe_passed(
+            conn, platform, CAPABILITY_AI_DISCLOSURE, media_type
+        ):
+            continue
+        refuse(
+            DisclosureNotProbed(
+                f"the AI-disclosure path for {platform!r} media_type "
+                f"{media_type!r} has never been OBSERVED working: no "
+                f"('{platform}','{CAPABILITY_AI_DISCLOSURE}','{media_type}') row "
+                f"(nor an 'any' row) exists in capability_probes. The payload "
+                f"DOES disclose -- this refusal is about the mechanism, not the "
+                f"caller. REQ-002 was not amended (operator, 2026-08-27): we "
+                f"refuse rather than publish undisclosed. Record the probe with "
+                f"`python -m ops.record_probe --platform {platform} --capability "
+                f"{CAPABILITY_AI_DISCLOSURE} --media-type {media_type} "
+                f"--evidence ...` once it is seen working on the wire."
+            ),
+            capability=CAPABILITY_AI_DISCLOSURE,
+            media_type=media_type,
+        )
 
 
 # ---------------------------------------------------------------------------
