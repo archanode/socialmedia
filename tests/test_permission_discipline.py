@@ -54,6 +54,13 @@ PRODUCTION_PACKAGES = (
     "notify",
     "orchestrator",
     "ops",
+    # Phase 2's publish path. Added with the package rather than after it: the
+    # docstring above says an exclusion list "silently stops covering a package
+    # somebody adds later", and an inclusion list has the mirror-image failure --
+    # it silently stops covering a package somebody adds later and forgets to
+    # list. This is the WR-07 shape (guards keyed to today's names), applied to
+    # the scan itself.
+    "publish",
     "tools",
 )
 
@@ -625,6 +632,9 @@ def test_the_production_scan_covers_the_modules_it_claims_to():
         "orchestrator/agent_stage.py",
         "orchestrator/main.py",
         "orchestrator/state_machine.py",
+        "ops/submit.py",
+        "publish/guard.py",
+        "publish/orchestrator.py",
         "tools/hooks/gates.py",
         "tools/hooks/invariants_guard.py",
     ):

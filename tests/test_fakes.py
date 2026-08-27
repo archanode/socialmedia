@@ -30,6 +30,7 @@ from connectors.fakes import (
     FakeNotificationPort,
     FakeResearchBackend,
     FakeTikTokPublisher,
+    FakeZernioPublisher,
     get_tiktok_publisher,
 )
 from connectors.fakes.fake_tiktok import ADAPTERS, POST_INFO_FIELDS, PRIVACY_LEVELS
@@ -77,12 +78,40 @@ def _tiktok_primary(fake):
     )
 
 
+def _zernio_primary(fake):
+    # The default instance is an INSTAGRAM one, whose `creator_info` raises
+    # AccountStatusUnavailable by design -- Zernio documents no account-status
+    # endpoint for Instagram or Facebook, and COVERAGE.md records that absence
+    # rather than letting the fake invent a body. Under a raising fail_mode the
+    # same call raises the configured error instead. Both are swallowed here so
+    # every row of the matrix stays a single assertion on `publish`.
+    try:
+        fake.creator_info()
+    except (TimeoutError, ConnectionResetError, PlatformError):
+        pass
+    return fake.publish(
+        content_item_id=1,
+        channel_id=2,
+        asset_path="https://example.invalid/asset.jpg",
+        # `isAiGenerated` is Zernio's Instagram disclosure field [CITED:
+        # docs.zernio.com/platforms/instagram]. `publish` refuses without it --
+        # REQ-002 is re-checked at the boundary, not trusted from the guard.
+        post_info={"isAiGenerated": True},
+    )
+
+
 FAKES = {
     "FakeTikTokPublisher": {
         "factory": FakeTikTokPublisher,
         "port": PublisherPort,
         "primary": _tiktok_primary,
         "id_path": ("data", "publish_id"),
+    },
+    "FakeZernioPublisher": {
+        "factory": FakeZernioPublisher,
+        "port": PublisherPort,
+        "primary": _zernio_primary,
+        "id_path": ("data", "postId"),
     },
     "fake_generation": {
         "factory": FakeGenerationBackend,
@@ -469,6 +498,13 @@ def test_the_factory_forwards_the_fail_mode():
     [
         lambda: FakeGenerationBackend().submit({"prompt": "x"}),
         lambda: FakeResearchBackend().fetch({"topic": "x"}),
+        # Zernio's publish and creator-info ENVELOPES were not found in the docs
+        # fetched 2026-08-27 (02-RESEARCH Open Question 7). The field names
+        # inside them are cited; the wrapper is not, and says so.
+        lambda: FakeZernioPublisher().publish(
+            1, 2, "https://example.invalid/a.jpg", {"isAiGenerated": True}
+        ),
+        lambda: FakeZernioPublisher(platform="tiktok").creator_info(),
     ],
 )
 def test_untranscribed_shapes_announce_themselves_as_placeholders(call):

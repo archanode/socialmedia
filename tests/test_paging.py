@@ -524,7 +524,19 @@ def test_no_module_outside_the_notify_package_imports_the_telegram_transport():
 
     repo_root = pathlib.Path(__file__).resolve().parent.parent
     offenders = []
-    for package in ("agents", "config", "connectors", "db", "orchestrator", "ops", "tools"):
+    # "publish" joins the list with the package Phase 2 adds -- a guard keyed to
+    # the packages that existed when it was written silently stops covering the
+    # next one (the WR-07 failure shape).
+    for package in (
+        "agents",
+        "config",
+        "connectors",
+        "db",
+        "orchestrator",
+        "ops",
+        "publish",
+        "tools",
+    ):
         for path in sorted((repo_root / package).rglob("*.py")):
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for node in ast.walk(tree):

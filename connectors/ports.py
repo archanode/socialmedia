@@ -56,6 +56,7 @@ FAIL_MODES: tuple[str, ...] = get_args(FailMode)
 
 __all__ = [
     "FAIL_MODES",
+    "AccountStatusUnavailable",
     "FailMode",
     "GenerationPort",
     "NotificationPort",
@@ -90,6 +91,44 @@ class PlatformError(RuntimeError):
         super().__init__(message)
         self.payload = payload or {}
         self.status = status
+
+
+class AccountStatusUnavailable(PlatformError):
+    """
+    This platform documents NO account-status endpoint. A recorded absence.
+
+    Defined here, once, because three different layers have to agree on it: the
+    fake raises it (`connectors/fakes/fake_zernio.py`), the live client raises it
+    (plan 02-04), and the publish driver catches exactly this type to decide
+    whether a failed pre-flight is a missing endpoint or a real problem
+    (`publish/orchestrator.py`). If any of the three defined its own, the
+    orchestrator's `except` would silently stop matching the adapter's raise --
+    and the failure mode of that mismatch is a publish blocked forever by an
+    endpoint that does not exist.
+
+    Why a TYPE rather than a `None` return or a skipped call
+    -------------------------------------------------------
+    `PublisherPort.creator_info` exists "so that no adapter can be written that
+    structurally cannot make the call" -- SPIKE-002 found TikTok documents it as
+    a MANDATORY pre-publish step `[V]`. Zernio documents an equivalent endpoint
+    for TikTok and none at all for Instagram or Facebook (COVERAGE.md records
+    both as OPT-OUT recorded absences, not as choices). So the caller genuinely
+    must distinguish three states, and only a typed signal can:
+
+      * the call succeeded                    -> proceed
+      * the endpoint does not exist           -> LOG the skip, then proceed
+      * the call failed for any other reason  -> fail that channel closed
+
+    Collapsing the middle case into the first (skip silently) loses the audit
+    trail; collapsing it into the third blocks Instagram and Facebook publishing
+    permanently on an endpoint nobody ever published. The recorded absence and
+    the code path have to agree, and this type is where they meet.
+
+    It carries `PlatformError`'s payload/status because it IS a platform
+    response class -- and subclassing means a caller who only knows about
+    `PlatformError` still catches it, which fails safe: an adapter written
+    against the base class refuses the channel rather than publishing blind.
+    """
 
 
 @runtime_checkable

@@ -1,0 +1,714 @@
+"""
+The publish driver: approval opens the transaction, channels publish independently.
+
+This is `tests/test_outbox.py`'s `TokenRefreshFlow` -- the proven per-kind wrapper
+over `db/outbox.py`, already exercised against SPIKE-002's ten crash scenarios --
+rebuilt for `kind='publish'` with a per-channel loop. Nothing about the outbox
+primitive is reimplemented here; what is added is the two things D-14 says belong
+to whoever owns the kind: the probe that answers "did the effect happen", and the
+decision about what to do with each answer.
+
+The three-step shape, and why the middle step has no transaction
+----------------------------------------------------------------
+    1. begin_intent   -- COMMITTED before the platform call
+    2. the platform call, with NO transaction open
+    3. clear_intent   -- the publications row AND the marker deletion, one txn
+
+Step 2 runs outside a transaction because over networked Postgres an open
+transaction spanning an HTTP call holds row locks for the duration of somebody
+else's outage (`db/outbox.py:41-49`). If the process dies between 2 and 3 the
+post exists and nothing recorded it -- that cannot be prevented, and pretending
+otherwise is the failure D-14 names. What IS guaranteed is that the crash leaves
+a committed marker, so the next run finds it, PROBES rather than retrying blind,
+and records the post it already made. That is how REQ-001's "exactly one platform
+post" survives a crash in the dangerous window.
+
+D-39: approval is what opens the transaction
+--------------------------------------------
+The operator's Telegram reply is what writes the approval DECISION and every
+per-channel `begin_intent` marker inside ONE `conn.transaction()`, satisfying
+REQ-001's *same-transaction* wording literally rather than approximately.
+psycopg nests `begin_intent`'s inner transaction as a savepoint, so the whole set
+commits or none of it does.
+
+Auto-approval was rejected (D-39) because the approval row would then exist while
+encoding no decision -- REQ-001's guarantee structurally present and semantically
+empty, first genuinely tested in Phase 5 with generated content, which is the
+worst possible time to discover it.
+
+D-40: channels are independent acts, not one distributed transaction
+--------------------------------------------------------------------
+Each channel gets its own intent, its own `publications` row and its own
+outcome. A failure on one NEVER rolls back a sibling's success: the sibling's
+post exists on a platform and cannot be unpublished, so a record that erased it
+would be a lie about the world. A retry re-attempts only the channels that
+failed -- the guard refuses the ones that succeeded, before any platform call.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from typing import Any, Callable, Iterable, Sequence
+
+import psycopg
+
+from connectors.ports import AccountStatusUnavailable
+from db.client import log_event
+from db.outbox import CrashInjected, begin_intent, clear_intent, pending_intents
+from publish.guard import PublishRefused, enforce_publish_invariants, idempotency_key_for
+
+__all__ = [
+    "ApprovalOutcome",
+    "ChannelResult",
+    "ChannelTarget",
+    "NeedsOperator",
+    "NotApproved",
+    "approve_and_begin",
+    "publish_item",
+]
+
+#: The outbox `kind` for this path. Joins `token_refresh` as a second kind; the
+#: primitive itself is unchanged (D-12).
+KIND = "publish"
+
+#: Crash seams the tests drive. Named to match `tests/test_outbox.py`'s
+#: vocabulary so the two files can be read side by side.
+CRASH_POINTS = ("after_marker", "after_post", "before_commit")
+
+
+class NeedsOperator(Exception):
+    """
+    Unrecoverable without a human. The page-the-operator path.
+
+    Raised when a pending intent exists and the adapter offers no way to ask the
+    platform whether the post happened. Retrying blind could double-post and
+    giving up silently could lose a post -- so neither is done. The marker is
+    left in place, which is what keeps the state known-uncertain rather than
+    quietly wrong.
+    """
+
+
+class NotApproved(Exception):
+    """The operator did not approve, or never answered. Nothing was published."""
+
+
+@dataclasses.dataclass(frozen=True)
+class ChannelTarget:
+    """One channel's half of a publish: where it goes and what payload goes with it."""
+
+    channel_id: int
+    platform: str
+    post_info: dict
+
+
+@dataclasses.dataclass(frozen=True)
+class ChannelResult:
+    """
+    What happened on ONE channel. Never an exception across the fan-out.
+
+    `status` vocabulary, and the reason each is distinct:
+      published      -- the post exists and `publications` records it.
+      refused        -- the guard said no BEFORE any external side effect.
+                        `reason` carries which invariant refused.
+      failed         -- an attempt was made and did not complete. A
+                        `publications` row records it, and a retry is permitted.
+      needs_operator -- known-uncertain. The marker is still set and nothing
+                        automatic will touch this channel again.
+    """
+
+    channel_id: int
+    status: str
+    platform_post_id: str | None = None
+    error: str | None = None
+    reason: str | None = None
+    recovered: bool = False
+
+
+@dataclasses.dataclass(frozen=True)
+class ApprovalOutcome:
+    approval_id: int
+    decision: str | None
+    #: channel_id -> attempt_id from `begin_intent`. Empty unless approved.
+    attempts: dict[int, str] = dataclasses.field(default_factory=dict)
+
+
+def _die(message: str) -> Callable[[], None]:
+    """Build a crash seam callable for begin_intent/clear_intent."""
+
+    def crash() -> None:
+        raise CrashInjected(message)
+
+    return crash
+
+
+# ---------------------------------------------------------------------------
+# D-39 -- approval opens the transaction
+# ---------------------------------------------------------------------------
+
+
+def _await_operator_decision(
+    conn: psycopg.Connection,
+    notifier: Any,
+    content_item_id: int,
+    max_polls: int,
+) -> tuple[str | None, str | None]:
+    """
+    Read `getUpdates` until the operator answers. Returns (decision, callback_id).
+
+    Two rules here are load-bearing and both come from `notify/telegram.py`:
+
+    `offset` advances past EVERY update, including ones from other chats. The
+    poll loop is a cursor over Telegram's queue, not a filter -- one stray
+    message from a stranger would otherwise wedge it forever re-reading the same
+    batch (`poll_updates` docstring).
+
+    `from_operator` gates every update we ACT on (T-01-23). Telegram delivers
+    updates from every chat the bot is in, so a consumer that parses
+    `callback_data` without this check lets anyone who finds the bot approve this
+    system's publications. An ignored callback is LOGGED rather than dropped
+    silently: somebody pressing a button they should not have is worth a row.
+    """
+    offset: int | None = None
+    approve = f"approve:{content_item_id}"
+    reject = f"reject:{content_item_id}"
+
+    for _ in range(max_polls):
+        updates = notifier.poll_updates(offset)
+        if not updates:
+            break
+        for update in updates:
+            if not isinstance(update, dict):
+                continue
+            update_id = update.get("update_id")
+            if isinstance(update_id, int):
+                offset = update_id + 1
+            callback = update.get("callback_query")
+            if not isinstance(callback, dict):
+                continue
+            data = str(callback.get("data", ""))
+            if data not in (approve, reject):
+                continue
+            if not notifier.from_operator(update):
+                log_event(
+                    conn,
+                    "publish.approval_ignored",
+                    reason="not_from_operator",
+                    content_item_id=content_item_id,
+                    callback_data=data,
+                    update_id=update_id,
+                )
+                continue
+            return data.split(":", 1)[0], callback.get("id")
+    return None, None
+
+
+def approve_and_begin(
+    conn: psycopg.Connection,
+    content_item_id: int,
+    channels: Sequence[ChannelTarget],
+    notifier: Any,
+    *,
+    text: str | None = None,
+    max_polls: int = 10,
+) -> ApprovalOutcome:
+    """
+    Ask the operator, then write the decision and every intent marker atomically.
+
+    The approvals row is INSERTed pending (decision NULL) before the request is
+    sent, because the schema's own comment says a row exists from the moment
+    approval is requested -- `idx_approvals_pending` is built for exactly that
+    read. The DECISION is written later, inside the transaction that also creates
+    the markers, which is the half REQ-001's same-transaction wording is about.
+
+    Raises `NotApproved` if the operator rejected or never answered. Nothing is
+    published and no marker exists in that case, so a later re-submit is clean.
+    """
+    approval_id = conn.execute(
+        "INSERT INTO approvals (content_item_id) VALUES (%s) RETURNING id",
+        (content_item_id,),
+    ).fetchone()[0]
+
+    notifier.request_approval(
+        text
+        or (
+            f"Publish content item {content_item_id} to "
+            f"{len(channels)} channel(s)?"
+        ),
+        content_item_id,
+    )
+
+    decision, callback_id = _await_operator_decision(
+        conn, notifier, content_item_id, max_polls
+    )
+
+    if callback_id is not None:
+        # Telegram spins the button until this is called, so an approval flow
+        # that forgets it looks broken to the operator even when it worked.
+        notifier.answer_callback_query(
+            callback_id, "Approved" if decision == "approve" else "Rejected"
+        )
+
+    if decision != "approve":
+        if decision == "reject":
+            conn.execute(
+                "UPDATE approvals SET decision = %s, decided_at = now(), "
+                "decided_via = %s WHERE id = %s",
+                ("rejected", "telegram", approval_id),
+            )
+        # No decision at all leaves the row PENDING (decision NULL, decided_at
+        # NULL) rather than inventing a rejection the operator never made.
+        log_event(
+            conn,
+            "publish.not_approved",
+            content_item_id=content_item_id,
+            approval_id=approval_id,
+            decision=decision,
+        )
+        raise NotApproved(
+            f"content item {content_item_id} was not approved "
+            f"(decision={decision!r}); nothing published"
+        )
+
+    attempts: dict[int, str] = {}
+    # ONE transaction: the decision and every per-channel marker. psycopg nests
+    # begin_intent's own transaction as a SAVEPOINT, so this commits as a unit --
+    # REQ-001's "written in the same transaction as approval", literally.
+    with conn.transaction():
+        conn.execute(
+            "UPDATE approvals SET decision = %s, decided_at = now(), "
+            "decided_via = %s WHERE id = %s",
+            ("approved", "telegram", approval_id),
+        )
+        for target in channels:
+            key = idempotency_key_for(content_item_id, target.channel_id)
+            attempts[target.channel_id] = begin_intent(
+                conn,
+                KIND,
+                key,
+                payload={
+                    # REFERENCES only. Never a credential, never a payload, never
+                    # a URL that could expire -- recovery resolves what it needs
+                    # from these three.
+                    "content_item_id": content_item_id,
+                    "channel_id": target.channel_id,
+                    "platform": target.platform,
+                },
+            )
+
+    return ApprovalOutcome(approval_id=approval_id, decision="approved", attempts=attempts)
+
+
+# ---------------------------------------------------------------------------
+# D-40 -- the per-channel publish loop
+# ---------------------------------------------------------------------------
+
+
+def _content_ref(conn: psycopg.Connection, content_item_id: int) -> tuple[str, str | None]:
+    """The item's stable UUID (D-35's object key) and the selected asset's path."""
+    row = conn.execute(
+        "SELECT ci.uuid::text, cv.asset_path "
+        "FROM content_items ci "
+        "LEFT JOIN content_variants cv "
+        "  ON cv.content_item_id = ci.id AND cv.is_selected "
+        "WHERE ci.id = %s "
+        "ORDER BY cv.id "
+        "LIMIT 1",
+        (content_item_id,),
+    ).fetchone()
+    if row is None:
+        raise LookupError(f"no content_items row with id={content_item_id}")
+    return row[0], row[1]
+
+
+def _platform_post_id(response: Any) -> str | None:
+    """
+    Dig the platform post id out of the response, or return None.
+
+    Tolerant of the envelope on purpose: Zernio's publish response shape was NOT
+    found in the docs fetched 2026-08-27 (RESEARCH Open Question 7), so pinning
+    one key would encode a guess as a fact. What is NOT tolerant is the caller --
+    a None here is treated as a failed publish, never as a success with a missing
+    detail (threat T-01-13: a 200-shaped body with the id absent is how a caller
+    records a post that does not exist).
+    """
+    if not isinstance(response, dict):
+        return None
+    candidates = ("postId", "post_id", "id", "publish_id")
+    data = response.get("data")
+    if isinstance(data, dict):
+        for key in candidates:
+            value = data.get(key)
+            if value:
+                return str(value)
+    for key in candidates:
+        value = response.get(key)
+        if value:
+            return str(value)
+    return None
+
+
+def _apply_publication(
+    content_item_id: int,
+    target: ChannelTarget,
+    key: str,
+    post_id: str,
+    ai_disclosed: bool,
+) -> Callable[[psycopg.Connection], None]:
+    """
+    The DB half of the result, run INSIDE `clear_intent`'s transaction.
+
+    Performs no I/O of its own -- it is executing inside a transaction holding
+    row locks (`db/outbox.py:168-196`).
+
+    `ON CONFLICT` handles the retry-after-failure case: a `failed` row from an
+    earlier attempt becomes `published`. It does NOT paper over a double publish
+    -- the guard already refused any pair whose row is `published`, and a second
+    direct INSERT with the same key still raises on the UNIQUE constraint, which
+    is what REQ-001's verification contract asserts.
+    """
+
+    def apply(conn: psycopg.Connection) -> None:
+        conn.execute(
+            "INSERT INTO publications "
+            "(content_item_id, channel_id, idempotency_key, platform_post_id, "
+            " ai_disclosed, status, published_at) "
+            "VALUES (%s, %s, %s, %s, %s, 'published', now()) "
+            "ON CONFLICT (idempotency_key) DO UPDATE SET "
+            "  platform_post_id = EXCLUDED.platform_post_id, "
+            "  ai_disclosed = EXCLUDED.ai_disclosed, "
+            "  status = 'published', "
+            "  published_at = EXCLUDED.published_at, "
+            "  error = NULL",
+            (content_item_id, target.channel_id, key, post_id, ai_disclosed),
+        )
+
+    return apply
+
+
+def _fail_channel(
+    conn: psycopg.Connection,
+    content_item_id: int,
+    target: ChannelTarget,
+    key: str,
+    error: str,
+    ai_disclosed: bool,
+) -> ChannelResult:
+    """
+    Record this channel as failed and CONTINUE. The marker is deliberately left.
+
+    Left because we do not know whether the platform processed the request -- a
+    timeout is a request that may well have landed. Clearing the marker here
+    would erase the only evidence that an attempt was in flight, and the next
+    run would re-publish blind. With the marker intact the next run probes.
+
+    The `WHERE publications.status <> 'published'` clause on the upsert is
+    defence in depth: the guard refuses a published pair long before this runs,
+    but a published row overwritten as `failed` would be a record contradicting a
+    post that exists, and that is the one direction this system must never move.
+    """
+    conn.execute(
+        "INSERT INTO publications "
+        "(content_item_id, channel_id, idempotency_key, ai_disclosed, status, error) "
+        "VALUES (%s, %s, %s, %s, 'failed', %s) "
+        "ON CONFLICT (idempotency_key) DO UPDATE SET "
+        "  status = 'failed', "
+        "  error = EXCLUDED.error "
+        "WHERE publications.status <> 'published'",
+        (content_item_id, target.channel_id, key, ai_disclosed, error),
+    )
+    log_event(
+        conn,
+        "publish.failed",
+        content_item_id=content_item_id,
+        channel_id=target.channel_id,
+        platform=target.platform,
+        idempotency_key=key,
+        error=error,
+    )
+    return ChannelResult(target.channel_id, "failed", error=error)
+
+
+def _preflight(
+    conn: psycopg.Connection, content_item_id: int, target: ChannelTarget, adapter: Any
+) -> str | None:
+    """
+    The mandatory account-status check, under a platform-conditional contract.
+
+    Called UNCONDITIONALLY -- `PublisherPort.creator_info` is on the port so that
+    no adapter can be written that structurally cannot make the call, and
+    SPIKE-002 found TikTok documents it as a mandatory pre-publish step `[V]`.
+
+    Three outcomes, three different responses (see
+    `connectors/ports.AccountStatusUnavailable` for why this needs a TYPE):
+
+      * success                     -> proceed
+      * AccountStatusUnavailable    -> LOG `publish.preflight_skipped`, proceed.
+                                       Zernio documents no account-status
+                                       endpoint for Instagram or Facebook
+                                       (COVERAGE.md records both as OPT-OUT
+                                       recorded absences). Blocking a publish on
+                                       an endpoint that does not exist would make
+                                       Instagram permanently unpublishable.
+      * any other exception         -> fail this channel CLOSED.
+
+    Returns None when the publish may proceed, or an error string when it may not.
+    The skip is typed and logged. It is never silent, and it is never a
+    publish-blocking failure -- both halves matter, and only one of them is
+    obvious.
+    """
+    try:
+        adapter.creator_info()
+    except AccountStatusUnavailable as exc:
+        log_event(
+            conn,
+            "publish.preflight_skipped",
+            content_item_id=content_item_id,
+            channel_id=target.channel_id,
+            platform=target.platform,
+            reason=str(exc),
+        )
+        return None
+    except Exception as exc:  # noqa: BLE001 -- any other pre-flight error fails closed
+        return f"creator_info pre-flight failed: {exc!s}"
+    return None
+
+
+def _probe_published(adapter: Any, content_item_id: int, channel_id: int) -> str | None:
+    """
+    Ask the platform whether the post exists. Per-kind, per D-14.
+
+    An adapter that cannot answer gets `NeedsOperator` rather than a retry. That
+    is not caution -- a retry after an unknown outcome is precisely the
+    double-post REQ-001 forbids, and "assume it did not happen" is a guess
+    dressed as a default.
+    """
+    probe = getattr(adapter, "published_post_id", None)
+    if not callable(probe):
+        raise NeedsOperator(
+            f"a pending 'publish' intent exists for content item "
+            f"{content_item_id} on channel {channel_id}, but "
+            f"{type(adapter).__name__} offers no published_post_id() probe. "
+            f"Retrying blind could double-post (REQ-001); the marker is left in "
+            f"place and an operator must resolve it."
+        )
+    return probe(content_item_id, channel_id)
+
+
+def _publish_one_channel(
+    conn: psycopg.Connection,
+    content_item_id: int,
+    target: ChannelTarget,
+    adapter: Any,
+    public_url: Callable[[], str],
+    markers: dict[str, dict[str, Any]],
+    crash_at: str | None,
+) -> ChannelResult:
+    # -- the guard, unconditionally, before ANY external side effect (D-41) ----
+    try:
+        key = enforce_publish_invariants(
+            conn,
+            content_item_id=content_item_id,
+            channel_id=target.channel_id,
+            platform=target.platform,
+            post_info=target.post_info,
+        )
+    except PublishRefused as exc:
+        # Zero external side effects: no upload, no platform call, no marker, and
+        # no publications row either -- nothing was attempted, so there is
+        # nothing to record beyond the `publish.refused` event the guard already
+        # wrote. Refusing is not failing.
+        return ChannelResult(
+            target.channel_id, "refused", error=str(exc), reason=exc.reason
+        )
+
+    ai_disclosed = True  # proven by the guard; recorded rather than assumed
+    error = _preflight(conn, content_item_id, target, adapter)
+    if error is not None:
+        return _fail_channel(conn, content_item_id, target, key, error, ai_disclosed)
+
+    marker = markers.get(key)
+    if marker is not None:
+        # -- recovery (D-14): probe, never retry blind ------------------------
+        try:
+            existing = _probe_published(adapter, content_item_id, target.channel_id)
+        except NeedsOperator as exc:
+            log_event(
+                conn,
+                "publish.needs_operator",
+                content_item_id=content_item_id,
+                channel_id=target.channel_id,
+                platform=target.platform,
+                idempotency_key=key,
+                reason=str(exc),
+            )
+            return ChannelResult(
+                target.channel_id, "needs_operator", error=str(exc)
+            )
+        if existing:
+            # The post happened and nothing recorded it. Record it WITHOUT a
+            # second platform call -- this is the crash-in-the-dangerous-window
+            # case, and it is why the marker is committed before the call.
+            clear_intent(
+                conn,
+                KIND,
+                key,
+                marker["attempt_id"],
+                _apply_publication(content_item_id, target, key, existing, ai_disclosed),
+            )
+            log_event(
+                conn,
+                "publish.recovered",
+                content_item_id=content_item_id,
+                channel_id=target.channel_id,
+                platform=target.platform,
+                idempotency_key=key,
+                platform_post_id=existing,
+            )
+            return ChannelResult(
+                target.channel_id, "published", platform_post_id=existing, recovered=True
+            )
+        # Probed, no post. The marker stays and this attempt reuses it.
+        attempt = marker["attempt_id"]
+        if crash_at == "after_marker":
+            raise CrashInjected("died with the marker set, before the platform call")
+    else:
+        attempt = begin_intent(
+            conn,
+            KIND,
+            key,
+            payload={
+                "content_item_id": content_item_id,
+                "channel_id": target.channel_id,
+                "platform": target.platform,
+            },
+            crash_after_begin=(
+                _die("died after writing intent, before the platform call")
+                if crash_at == "after_marker"
+                else None
+            ),
+        )
+
+    # -- the upload step (D-36), inside the publish path ----------------------
+    # After the guard, so a refused payload never reaches storage. Idempotent by
+    # construction: the object key is the content UUID (D-35), so a retry
+    # overwrites the same object rather than creating a second one.
+    try:
+        url = public_url()
+    except Exception as exc:  # noqa: BLE001 -- an upload failure fails this channel
+        return _fail_channel(
+            conn, content_item_id, target, key, f"upload failed: {exc!s}", ai_disclosed
+        )
+
+    # -- the side effect, with NO transaction open ---------------------------
+    try:
+        response = adapter.publish(
+            content_item_id=content_item_id,
+            channel_id=target.channel_id,
+            asset_path=url,
+            post_info=target.post_info,
+        )
+    except Exception as exc:  # noqa: BLE001 -- we do NOT know whether it landed
+        return _fail_channel(conn, content_item_id, target, key, str(exc), ai_disclosed)
+
+    if crash_at == "after_post":
+        raise CrashInjected("died after the platform accepted the post, before persist")
+
+    post_id = _platform_post_id(response)
+    if post_id is None:
+        # T-01-13: a 200-shaped body with the id missing. No exception was
+        # raised at all, and a caller treating "did not throw" as "succeeded"
+        # records a publication that does not exist.
+        return _fail_channel(
+            conn,
+            content_item_id,
+            target,
+            key,
+            "platform returned no post id (partial write, T-01-13)",
+            ai_disclosed,
+        )
+
+    clear_intent(
+        conn,
+        KIND,
+        key,
+        attempt,
+        _apply_publication(content_item_id, target, key, post_id, ai_disclosed),
+        crash_before_clear=(
+            _die("died inside the transaction, before COMMIT")
+            if crash_at == "before_commit"
+            else None
+        ),
+    )
+    return ChannelResult(target.channel_id, "published", platform_post_id=post_id)
+
+
+def publish_item(
+    conn: psycopg.Connection,
+    content_item_id: int,
+    channels: Iterable[ChannelTarget],
+    adapters: dict[int, Any],
+    upload: Callable[[str, str | None], str],
+    crash_at: str | None = None,
+) -> list[ChannelResult]:
+    """
+    Publish one item to each channel, independently (D-40).
+
+    `adapters` is keyed by channel_id: one adapter INSTANCE per (channel,
+    account), closing over that account's bridge id (RESEARCH Pattern 2). Not one
+    global adapter taking an account argument -- that would mean widening
+    `PublisherPort`, which every future direct-Meta or direct-TikTok adapter
+    would then have to match.
+
+    `upload` is injected (D-36) and called at most ONCE per invocation, lazily,
+    after the first channel clears the guard. Lazily because a payload the guard
+    refuses must produce zero external side effects, and once because the object
+    key is the content UUID -- uploading it per channel would be the same bytes
+    to the same key three times.
+
+    Returns one `ChannelResult` per channel and raises nothing for a per-channel
+    failure. A caller that wants all-or-nothing does not get it here, and the
+    reason is not convenience: the successful channel's post exists on a platform
+    and cannot be unpublished, so an exception that discarded its result would
+    make the record contradict the world.
+    """
+    if crash_at is not None and crash_at not in CRASH_POINTS:
+        raise ValueError(f"unknown crash_at {crash_at!r}; expected one of {CRASH_POINTS}")
+
+    targets = list(channels)
+    content_uuid, asset_path = _content_ref(conn, content_item_id)
+
+    # One read of the pending markers for the whole fan-out. Per-channel reads
+    # would chatter across a networked Postgres AND write a duplicate
+    # `intent.pending_on_startup` event per channel; each key is visited once, so
+    # a snapshot cannot go stale in a way that matters here.
+    markers = {
+        row["intent_key"]: row for row in pending_intents(conn, KIND)
+    }
+
+    uploaded: dict[str, str] = {}
+
+    def public_url() -> str:
+        if "url" not in uploaded:
+            uploaded["url"] = upload(content_uuid, asset_path)
+        return uploaded["url"]
+
+    results: list[ChannelResult] = []
+    for target in targets:
+        adapter = adapters.get(target.channel_id)
+        if adapter is None:
+            raise KeyError(
+                f"no adapter supplied for channel_id={target.channel_id}; "
+                f"one instance per (channel, account) is required"
+            )
+        results.append(
+            _publish_one_channel(
+                conn,
+                content_item_id,
+                target,
+                adapter,
+                public_url,
+                markers,
+                crash_at,
+            )
+        )
+    return results

@@ -1,0 +1,763 @@
+"""
+REQ-001 and REQ-002, proven on the REAL entry path.
+
+What "the real path" means here, and why it matters
+---------------------------------------------------
+Every test below drives `ops.submit.run_submit` or `publish.orchestrator.
+publish_item` -- the same functions `python -m ops.submit` calls. There is no
+test-only shim in the flow. D-38 chose a CLI entry point for exactly this
+reason: the difference between testing the path and testing a rehearsal of it is
+that only one of them still holds after somebody edits the path.
+
+What is proven
+--------------
+  * one item publishes end to end to one channel, against a contract-grounded
+    fake transport (the tracer slice);
+  * a crash between the platform call and the local record replays to EXACTLY
+    ONE platform post -- ROADMAP success criterion 2;
+  * a crash mid-fan-out retries only the failed channel (D-40);
+  * disclosure refusal is unconditional and side-effect free (REQ-002);
+  * a Telegram approval from any chat but the operator's is ignored (T-01-23).
+
+What is NOT proven, and not claimed
+-----------------------------------
+That a crash in the dangerous window is SURVIVABLE in the sense of never losing
+information. It is not, and D-14 says so. What is survivable is the CONSEQUENCE:
+the marker is committed before the call, so the next run probes the platform
+rather than retrying blind, and the post it already made gets recorded instead of
+made again. Every "exactly one" assertion below counts the fake's recorded
+platform calls, never the absence of an exception -- absence of an exception is
+what threat T-01-13 is about.
+
+Mutation-verified
+-----------------
+Per the project's established discipline (a regression test that has never
+failed is a guess), the crash tests were confirmed to FAIL with the bug
+reintroduced before being trusted green. The mutations used are recorded in this
+plan's SUMMARY.
+"""
+
+from __future__ import annotations
+
+import ast
+import contextlib
+import pathlib
+import subprocess
+import sys
+
+import pytest
+
+from connectors.fakes.fake_zernio import DISCLOSURE_FIELDS as FAKE_DISCLOSURE_FIELDS
+from connectors.fakes.fake_zernio import FakeZernioPublisher
+from connectors.ports import PlatformError
+from db.client import get_conn
+from db.outbox import AlreadyInFlight, CrashInjected, begin_intent, pending_intents
+from publish.guard import (
+    DISCLOSURE_FIELDS,
+    GATED_TOOL_NAME,
+    AlreadyPublished,
+    DisclosureNotSet,
+    PlatformUnknown,
+    PublishRefused,
+    enforce_publish_invariants,
+    idempotency_key_for,
+)
+from publish.orchestrator import (
+    KIND,
+    ChannelTarget,
+    NotApproved,
+    approve_and_begin,
+    publish_item,
+)
+
+from ops.submit import UnsupportedPlatform, build_post_info, run_submit
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+OPERATOR_CHAT = 424242
+STRANGER_CHAT = 999999
+DISCLOSURE_FIELD = "isAiGenerated"
+
+
+# ---------------------------------------------------------------------------
+# Test doubles for the two injected edges: the operator, and object storage.
+# ---------------------------------------------------------------------------
+
+
+class ApprovalNotifier:
+    """
+    A Telegram stand-in with the four methods the approval flow actually uses.
+
+    Modelled on `notify/telegram.py`'s real semantics rather than on what is
+    convenient: `poll_updates` returns updates from EVERY chat (Telegram
+    delivers them from every chat the bot is in), and `from_operator` is what
+    separates them. A fake that only ever produced operator updates would make
+    the T-01-23 gate untestable and therefore decorative.
+    """
+
+    def __init__(self, decision="approve", chat_id=OPERATOR_CHAT, operator_chat=OPERATOR_CHAT):
+        self.decision = decision
+        self.chat_id = chat_id
+        self.operator_chat = operator_chat
+        self.requests: list[dict] = []
+        self.answered: list[str] = []
+        self._pending: list[dict] = []
+        self._next_update_id = 1
+
+    def request_approval(self, text: str, content_item_id: int) -> dict:
+        self.requests.append({"text": text, "content_item_id": content_item_id})
+        if self.decision is not None:
+            update_id = self._next_update_id
+            self._next_update_id += 1
+            self._pending.append(
+                {
+                    "update_id": update_id,
+                    "callback_query": {
+                        "id": f"cb-{update_id}",
+                        "data": f"{self.decision}:{content_item_id}",
+                        "message": {"chat": {"id": self.chat_id}},
+                    },
+                }
+            )
+        return {"ok": True, "result": {"message_id": len(self.requests)}}
+
+    def poll_updates(self, offset=None) -> list[dict]:
+        if offset is None:
+            batch = list(self._pending)
+        else:
+            batch = [u for u in self._pending if u["update_id"] >= offset]
+        # Telegram drops an update once its offset is acknowledged; modelling
+        # that keeps the poll loop from looping forever on the same batch.
+        self._pending = [u for u in self._pending if u not in batch]
+        return batch
+
+    def answer_callback_query(self, callback_query_id: str, text=None) -> dict:
+        self.answered.append(callback_query_id)
+        return {"ok": True}
+
+    def from_operator(self, update: dict) -> bool:
+        # Same traversal `notify/telegram.py:371-387` performs.
+        for key in ("callback_query", "message", "edited_message"):
+            item = update.get(key)
+            if not isinstance(item, dict):
+                continue
+            chat = (
+                item.get("message", {}).get("chat")
+                if key == "callback_query"
+                else item.get("chat")
+            )
+            if isinstance(chat, dict) and str(chat.get("id")) == str(self.operator_chat):
+                return True
+        return False
+
+
+class RecordingUpload:
+    """
+    The D-36 upload step. Deterministic URL, keyed on the content UUID (D-35).
+
+    Records its calls so a test can assert a refused publish produced ZERO
+    external side effects -- an upload that happened before the guard refused
+    would already have put the asset in a world-readable bucket.
+    """
+
+    BASE = "https://fake.supabase.invalid/storage/v1/object/public/content-assets/"
+
+    def __init__(self):
+        self.calls: list[tuple[str, str | None]] = []
+
+    def __call__(self, content_uuid: str, asset_path: str | None) -> str:
+        self.calls.append((content_uuid, asset_path))
+        return f"{self.BASE}{content_uuid}"
+
+
+def adapter_factory(by_channel: dict[int, object]):
+    """`adapter_for(target, credential_ref)` over a prepared per-channel mapping."""
+
+    def factory(target, credential_ref):
+        return by_channel[target.channel_id]
+
+    return factory
+
+
+@contextlib.contextmanager
+def restart(crashed_conn):
+    """
+    A genuine process restart, at the session level.
+
+    The crashed connection stays checked out, so the pool must hand back a
+    different physical backend -- asserted, not assumed. If both ends were the
+    same session, "the marker survived" would prove nothing about commit
+    durability. Copied from `tests/test_outbox.py:355-370`, including the
+    vacuousness guard, because the guard is the part that makes it mean anything.
+    """
+    with get_conn() as fresh:
+        assert fresh.info.backend_pid != crashed_conn.info.backend_pid, (
+            "restart() handed back the same backend session; the durability "
+            "assertions below would be vacuous"
+        )
+        yield fresh
+
+
+# ---------------------------------------------------------------------------
+# Fixtures -- raw SQL seeding, the established convention (test_outbox.py:373-391)
+# ---------------------------------------------------------------------------
+
+
+def _seed_asset(conn, slug="tracer-asset"):
+    return conn.execute(
+        "INSERT INTO assets (slug, name, status) VALUES (%s, %s, %s) RETURNING id",
+        (slug, "Tracer Asset", "active"),
+    ).fetchone()[0]
+
+
+def _seed_channel(conn, asset_id, handle, platform="instagram", account="zernio-acct"):
+    channel_id = conn.execute(
+        "INSERT INTO channels (asset_id, platform, handle, status) "
+        "VALUES (%s, %s, %s, %s) RETURNING id",
+        (asset_id, platform, handle, "active"),
+    ).fetchone()[0]
+    conn.execute(
+        "INSERT INTO accounts (channel_id, credential_ref, status) VALUES (%s, %s, %s)",
+        (channel_id, account, "active"),
+    )
+    return channel_id
+
+
+@pytest.fixture()
+def tracer(clean_b5_tables):
+    """One asset, one active Instagram channel, one Zernio-routed account."""
+    conn = clean_b5_tables
+    asset_id = _seed_asset(conn)
+    channel_id = _seed_channel(conn, asset_id, "@tracer_ig")
+    return conn, asset_id, channel_id
+
+
+def _submit(conn, *, adapters, notifier=None, upload=None, handles=("@tracer_ig",), **kw):
+    """Drive the real entry point with injected edges."""
+    return run_submit(
+        conn,
+        asset_slug="tracer-asset",
+        file_path=r"C:\clips\tracer.jpg",
+        kind="image",
+        caption="a hand-written tracer post",
+        channel_handles=list(handles),
+        notifier=notifier or ApprovalNotifier(),
+        adapter_for=adapter_factory(adapters),
+        upload=upload or RecordingUpload(),
+        **kw,
+    )
+
+
+def _publications(conn, content_item_id=None):
+    if content_item_id is None:
+        rows = conn.execute(
+            "SELECT content_item_id, channel_id, idempotency_key, platform_post_id, "
+            "ai_disclosed, status, error FROM publications ORDER BY id"
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT content_item_id, channel_id, idempotency_key, platform_post_id, "
+            "ai_disclosed, status, error FROM publications WHERE content_item_id = %s "
+            "ORDER BY id",
+            (content_item_id,),
+        ).fetchall()
+    return [
+        {
+            "content_item_id": r[0],
+            "channel_id": r[1],
+            "idempotency_key": r[2],
+            "platform_post_id": r[3],
+            "ai_disclosed": r[4],
+            "status": r[5],
+            "error": r[6],
+        }
+        for r in rows
+    ]
+
+
+def _events(conn, category):
+    return conn.execute(
+        "SELECT detail FROM events WHERE category = %s ORDER BY id", (category,)
+    ).fetchall()
+
+
+# ===========================================================================
+# TASK 1 -- the tracer: submit -> approve -> guard -> publish -> record
+# ===========================================================================
+
+
+def test_single_channel_publish_end_to_end(tracer):
+    """
+    The tracer slice. One hand-written item, one channel, the whole path.
+
+    Note what this ALSO exercises without meaning to look like it: the Instagram
+    fake's `creator_info()` raises `AccountStatusUnavailable` by design (Zernio
+    documents no such endpoint for Instagram), and the publish completes anyway.
+    The graceful-skip path is not a branch some later test covers -- it is on the
+    happy path from the first post.
+    """
+    conn, _asset_id, channel_id = tracer
+    fake = FakeZernioPublisher(platform="instagram")
+    notifier = ApprovalNotifier()
+    upload = RecordingUpload()
+
+    result = _submit(conn, adapters={channel_id: fake}, notifier=notifier, upload=upload)
+
+    # 1. the publications row exists, published, disclosed
+    rows = _publications(conn, result.content_item_id)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["status"] == "published"
+    assert row["ai_disclosed"] is True
+    assert row["idempotency_key"] == f"{result.content_item_id}:{channel_id}"
+
+    # 2. the recorded platform post id is the one the platform actually returned
+    assert row["platform_post_id"] == fake.published[(result.content_item_id, channel_id)]
+
+    # 3. the approval was decided, via telegram
+    approval = conn.execute(
+        "SELECT decision, decided_via, decided_at FROM approvals WHERE content_item_id = %s",
+        (result.content_item_id,),
+    ).fetchone()
+    assert approval[0] == "approved"
+    assert approval[1] == "telegram"
+    assert approval[2] is not None
+
+    # 4. no intent marker is left behind
+    assert pending_intents(conn, KIND) == []
+
+    # 5. EXACTLY ONE platform publish call -- counted, not inferred
+    assert fake.publish_call_count(result.content_item_id, channel_id) == 1
+
+    # 6. the upload ran once, keyed on the content UUID (D-35)
+    assert upload.calls == [(result.content_uuid, r"C:\clips\tracer.jpg")]
+
+    assert [r.status for r in result.results] == ["published"]
+    assert result.ok
+
+
+def test_a_spoofed_chat_approval_is_ignored(tracer):
+    """
+    T-01-23 / T-02-08. Telegram delivers updates from EVERY chat the bot is in.
+
+    A consumer that parses `callback_data` without checking the chat lets anyone
+    who finds the bot approve this system's publications. The item must stay
+    unpublished, and the attempt must leave a row -- somebody pressing a button
+    they should not have is worth knowing about.
+    """
+    conn, _asset_id, channel_id = tracer
+    fake = FakeZernioPublisher(platform="instagram")
+    notifier = ApprovalNotifier(chat_id=STRANGER_CHAT, operator_chat=OPERATOR_CHAT)
+
+    with pytest.raises(NotApproved):
+        _submit(conn, adapters={channel_id: fake}, notifier=notifier)
+
+    assert _publications(conn) == []
+    assert pending_intents(conn, KIND) == []
+    assert fake.calls == [], "a spoofed approval reached the platform"
+
+    ignored = _events(conn, "publish.approval_ignored")
+    assert len(ignored) == 1
+    assert ignored[0][0]["reason"] == "not_from_operator"
+
+    # And the approvals row is still PENDING -- an ignored callback is not a
+    # rejection the operator made.
+    decision = conn.execute("SELECT decision, decided_at FROM approvals").fetchone()
+    assert decision == (None, None)
+
+
+def test_account_status_unavailable_is_logged_graceful_skip(tracer):
+    """
+    The recorded absence and the code path agree: typed, logged, non-blocking.
+
+    Instagram has no account-status endpoint at Zernio. The skip must be LOGGED
+    (a silent skip loses the audit trail that would explain, months later, why
+    the mandatory pre-flight never ran) and must NOT block the publish (blocking
+    on an endpoint that does not exist makes Instagram permanently unpublishable).
+    """
+    conn, _asset_id, channel_id = tracer
+    fake = FakeZernioPublisher(platform="instagram")
+
+    result = _submit(conn, adapters={channel_id: fake})
+
+    assert [r.status for r in result.results] == ["published"]
+
+    skipped = _events(conn, "publish.preflight_skipped")
+    assert len(skipped) == 1
+    detail = skipped[0][0]
+    assert detail["platform"] == "instagram"
+    assert detail["channel_id"] == channel_id
+    assert "account-status" in detail["reason"]
+
+
+def test_creator_info_other_error_fails_closed(tracer):
+    """
+    Any pre-flight error that is NOT the recorded absence fails that channel closed.
+
+    The distinction is the whole reason `AccountStatusUnavailable` is a type. A
+    4xx from the bridge means something is wrong with the account or the
+    credential; publishing anyway would be guessing, and the guess is expensive
+    because the result lands on a public platform.
+    """
+    conn, _asset_id, channel_id = tracer
+
+    class RefusingPreflight(FakeZernioPublisher):
+        def creator_info(self):
+            self._record("creator_info")
+            raise PlatformError("account suspended", payload={"error": {"code": "PLACEHOLDER"}})
+
+    fake = RefusingPreflight(platform="instagram")
+    result = _submit(conn, adapters={channel_id: fake})
+
+    assert [r.status for r in result.results] == ["failed"]
+    rows = _publications(conn, result.content_item_id)
+    assert len(rows) == 1
+    assert rows[0]["status"] == "failed"
+    assert "account suspended" in rows[0]["error"]
+    assert fake.publish_call_count(result.content_item_id, channel_id) == 0
+    assert not result.ok
+
+
+# ---------------------------------------------------------------------------
+# The guard itself (D-41)
+# ---------------------------------------------------------------------------
+
+
+def test_the_guard_returns_the_deterministic_key(tracer):
+    conn, _asset_id, channel_id = tracer
+    key = enforce_publish_invariants(
+        conn,
+        content_item_id=7,
+        channel_id=channel_id,
+        platform="instagram",
+        post_info={DISCLOSURE_FIELD: True},
+    )
+    assert key == f"7:{channel_id}"
+
+
+def test_published_row_refuses_republish_but_failed_row_permits_retry(tracer):
+    """
+    [edge REQ-001/boundary] The difference between idempotent and single-shot.
+
+    D-40 makes each channel an independent act with its own row. A failed channel
+    must be retryable without re-approving the item or disturbing a sibling that
+    succeeded -- so `failed` does not refuse, and `published` does.
+    """
+    conn, _asset_id, channel_id = tracer
+    item_id = conn.execute(
+        "INSERT INTO content_items (asset_id, kind, status) VALUES "
+        "((SELECT id FROM assets LIMIT 1), %s, %s) RETURNING id",
+        ("image", "approved"),
+    ).fetchone()[0]
+    key = idempotency_key_for(item_id, channel_id)
+    post_info = {DISCLOSURE_FIELD: True}
+
+    conn.execute(
+        "INSERT INTO publications (content_item_id, channel_id, idempotency_key, "
+        "status, error) VALUES (%s, %s, %s, 'failed', %s)",
+        (item_id, channel_id, key, "boom"),
+    )
+    # A failed row does NOT refuse.
+    assert (
+        enforce_publish_invariants(
+            conn,
+            content_item_id=item_id,
+            channel_id=channel_id,
+            platform="instagram",
+            post_info=post_info,
+        )
+        == key
+    )
+
+    conn.execute(
+        "UPDATE publications SET status = 'published', platform_post_id = %s "
+        "WHERE idempotency_key = %s",
+        ("p-1", key),
+    )
+    with pytest.raises(AlreadyPublished) as exc:
+        enforce_publish_invariants(
+            conn,
+            content_item_id=item_id,
+            channel_id=channel_id,
+            platform="instagram",
+            post_info=post_info,
+        )
+    assert exc.value.reason == "already_published"
+    detail = _events(conn, "publish.refused")[-1][0]
+    assert detail["reason"] == "already_published"
+
+
+def test_rejects_missing_and_false_disclosure_identically(tracer):
+    """
+    [edge REQ-002/adjacency] Present-but-false and absent are the same refusal.
+
+    Treating a present `False` as "the caller decided" would make REQ-002 a
+    default; treating an absent field as "nothing to disclose" would make it
+    opt-in. It is an invariant, so both raise the same type with the same reason.
+    """
+    conn, _asset_id, channel_id = tracer
+    refusals = []
+    for post_info in (
+        {},
+        {DISCLOSURE_FIELD: False},
+        {DISCLOSURE_FIELD: None},
+        {DISCLOSURE_FIELD: 0},
+        {DISCLOSURE_FIELD: "true"},
+        {"caption": "no flag at all"},
+    ):
+        with pytest.raises(DisclosureNotSet) as exc:
+            enforce_publish_invariants(
+                conn,
+                content_item_id=11,
+                channel_id=channel_id,
+                platform="instagram",
+                post_info=post_info,
+            )
+        refusals.append(exc.value.reason)
+    assert refusals == ["disclosure_not_set"] * 6
+
+    events = _events(conn, "publish.refused")
+    assert len(events) == 6
+    assert {e[0]["disclosure_field"] for e in events} == {DISCLOSURE_FIELD}
+
+
+def test_empty_post_info_refused(tracer):
+    """
+    [edge REQ-002/empty] No default payload is ever synthesized.
+
+    A guard that filled in a missing payload would be the silent downgrade
+    REQ-002's prohibition names, wearing a helpful face.
+    """
+    conn, _asset_id, channel_id = tracer
+    for post_info in ({}, None):
+        with pytest.raises(DisclosureNotSet):
+            enforce_publish_invariants(
+                conn,
+                content_item_id=12,
+                channel_id=channel_id,
+                platform="instagram",
+                post_info=post_info,
+            )
+
+
+def test_an_unknown_platform_refuses_closed(tracer):
+    """
+    Fail-closed by inheritance, the `db/spend_guard.py` trick.
+
+    `PlatformUnknown` is a SUBCLASS of `DisclosureNotSet`, so a caller writing
+    the obvious `except DisclosureNotSet` also refuses the case where the guard
+    cannot prove anything. A typo'd `channels.platform` must not publish.
+    """
+    conn, _asset_id, channel_id = tracer
+    with pytest.raises(DisclosureNotSet) as exc:
+        enforce_publish_invariants(
+            conn,
+            content_item_id=13,
+            channel_id=channel_id,
+            platform="instagam",  # typo, on purpose
+            post_info={DISCLOSURE_FIELD: True},
+        )
+    assert isinstance(exc.value, PlatformUnknown)
+    assert exc.value.reason == "platform_unknown"
+    assert issubclass(PlatformUnknown, PublishRefused)
+    assert _events(conn, "publish.refused")[-1][0]["reason"] == "platform_unknown"
+
+
+def test_the_payload_builder_cannot_build_an_undisclosed_payload():
+    """REQ-002 at the other end: there is no door to unset the flag."""
+    built = build_post_info("instagram", "hello")
+    assert built[DISCLOSURE_FIELD] is True
+    with pytest.raises(UnsupportedPlatform):
+        build_post_info("facebook", "hello")
+
+
+def test_the_fake_and_the_guard_name_the_same_disclosure_field():
+    """
+    The drift check that pays for the deliberate duplication.
+
+    `fake_zernio.py` re-checks the disclosure flag at the transport boundary
+    rather than trusting that the guard ran -- the `fake_tiktok.py` precedent,
+    and the check that survives a caller who skipped the guard entirely. Two
+    copies of the mapping is the cost; a test comparing them is what keeps the
+    cost from becoming a payload that passes one and fails the other.
+    """
+    for platform, field in DISCLOSURE_FIELDS.items():
+        assert FAKE_DISCLOSURE_FIELDS[platform] == field, (
+            f"publish/guard.py and connectors/fakes/fake_zernio.py disagree about "
+            f"{platform}'s disclosure field"
+        )
+
+
+# ---------------------------------------------------------------------------
+# D-41 / WR-07 -- the gate registration
+# ---------------------------------------------------------------------------
+
+
+def test_the_publish_tool_name_is_registered_with_the_gate_at_import():
+    """
+    REQ-010's deny-all must cover Phase 2's concrete tool name.
+
+    Asserted two ways. The SOURCE assertion proves the call is at module level
+    (not inside a function nobody calls); the SUBPROCESS assertion proves the
+    effect in a pristine interpreter. The runtime half needs a fresh process
+    because `tests/test_invariants_guard.py` calls `reset_gated_tools()` in a
+    finally block, which drops every registration for the rest of the session --
+    an in-process assertion here would depend on test ordering and would be
+    quietly false rather than red.
+    """
+    source = (REPO_ROOT / "publish" / "guard.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    module_level_calls = [
+        node.value.func.id
+        for node in tree.body
+        if isinstance(node, ast.Expr)
+        and isinstance(node.value, ast.Call)
+        and isinstance(node.value.func, ast.Name)
+    ]
+    assert "register_gated_tool" in module_level_calls, (
+        "publish/guard.py must call register_gated_tool() at import (D-41, WR-07)"
+    )
+
+    proof = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import publish.guard as g, tools.hooks.gates as gates;"
+            "print(gates.is_gated(g.GATED_TOOL_NAME))",
+        ],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert proof.returncode == 0, proof.stderr
+    assert proof.stdout.strip() == "True", proof.stdout
+    assert GATED_TOOL_NAME == "publish_content_item"
+
+
+# ---------------------------------------------------------------------------
+# D-39 -- the same-transaction requirement, asserted against the source
+# ---------------------------------------------------------------------------
+
+
+def test_the_approval_decision_and_every_intent_share_one_transaction():
+    """
+    REQ-001's *same-transaction* wording, checked structurally.
+
+    A runtime test cannot distinguish "written in one transaction" from "written
+    in two that both happened to commit" -- the end state is identical. Only the
+    source can say which, so the source is what is asserted: the approvals
+    decision write and `begin_intent` must both be inside ONE
+    `with conn.transaction():` block in `approve_and_begin`.
+    """
+    tree = ast.parse(
+        (REPO_ROOT / "publish" / "orchestrator.py").read_text(encoding="utf-8")
+    )
+    func = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and node.name == "approve_and_begin"
+    )
+    with_blocks = [node for node in ast.walk(func) if isinstance(node, ast.With)]
+    transaction_blocks = [
+        block
+        for block in with_blocks
+        if any(
+            isinstance(item.context_expr, ast.Call)
+            and isinstance(item.context_expr.func, ast.Attribute)
+            and item.context_expr.func.attr == "transaction"
+            for item in block.items
+        )
+    ]
+    assert len(transaction_blocks) == 1, (
+        "approve_and_begin must open exactly one conn.transaction() block"
+    )
+
+    inner = list(ast.walk(transaction_blocks[0]))
+    calls = [n for n in inner if isinstance(n, ast.Call)]
+    called = {
+        n.func.id if isinstance(n.func, ast.Name) else getattr(n.func, "attr", "")
+        for n in calls
+    }
+    assert "begin_intent" in called, "begin_intent is outside the approval transaction"
+    assert "execute" in called, "the approvals decision write is outside the transaction"
+
+    sql_literals = [
+        n.value
+        for n in inner
+        if isinstance(n, ast.Constant) and isinstance(n.value, str)
+    ]
+    assert any(
+        "UPDATE approvals SET decision" in literal for literal in sql_literals
+    ), "the approvals DECISION write is not inside the transaction"
+
+
+# ---------------------------------------------------------------------------
+# Structural REQ-001: the constraint, and the in-flight refusal
+# ---------------------------------------------------------------------------
+
+
+def test_duplicate_idempotency_key_raises(tracer):
+    """
+    [edge REQ-001/concurrency] The UNIQUE index IS the mechanism.
+
+    REQ-001's verification contract asks for this directly. A pre-check without
+    the constraint has a TOCTOU window between the SELECT and the POST; the
+    constraint has none, and the pre-check exists only to refuse BEFORE the
+    platform call rather than after it.
+    """
+    import psycopg.errors
+
+    conn, asset_id, channel_id = tracer
+    item_id = conn.execute(
+        "INSERT INTO content_items (asset_id, kind, status) VALUES (%s, %s, %s) RETURNING id",
+        (asset_id, "image", "approved"),
+    ).fetchone()[0]
+    key = idempotency_key_for(item_id, channel_id)
+
+    conn.execute(
+        "INSERT INTO publications (content_item_id, channel_id, idempotency_key, "
+        "platform_post_id, ai_disclosed, status, published_at) "
+        "VALUES (%s, %s, %s, %s, true, 'published', now())",
+        (item_id, channel_id, key, "p-1"),
+    )
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        conn.execute(
+            "INSERT INTO publications (content_item_id, channel_id, idempotency_key, "
+            "platform_post_id, ai_disclosed, status, published_at) "
+            "VALUES (%s, %s, %s, %s, true, 'published', now())",
+            (item_id, channel_id, key, "p-2"),
+        )
+
+
+def test_second_begin_intent_for_same_channel_raises_already_in_flight(tracer):
+    """
+    [edge REQ-001/concurrency] Two workers cannot both believe they hold the intent.
+
+    `begin_intent` refuses rather than overwriting, and the refusal comes from
+    the unique index rather than a preceding SELECT -- a check-then-insert has a
+    race between the two statements and the index does not.
+    """
+    conn, asset_id, channel_id = tracer
+    item_id = conn.execute(
+        "INSERT INTO content_items (asset_id, kind, status) VALUES (%s, %s, %s) RETURNING id",
+        (asset_id, "image", "approved"),
+    ).fetchone()[0]
+    key = idempotency_key_for(item_id, channel_id)
+
+    begin_intent(conn, KIND, key, payload={"content_item_id": item_id})
+    with pytest.raises(AlreadyInFlight):
+        begin_intent(conn, KIND, key, payload={"content_item_id": item_id})
+
+
+def test_idempotency_key_is_deterministic():
+    """
+    [edge REQ-001/precision] Byte-identical on every call. No clock, no randomness.
+
+    Derived exactly as `db/migrations/002_full_schema.sql:418-422` dictates. A key
+    with any time- or attempt-dependent component would collide with nothing on a
+    retry, which is the same as having no constraint at all.
+    """
+    first = idempotency_key_for(42, 7)
+    assert first == "42:7"
+    assert all(idempotency_key_for(42, 7) == first for _ in range(50))
