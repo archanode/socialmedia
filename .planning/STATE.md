@@ -3,16 +3,16 @@ gsd_state_version: 1.0
 current_phase: 02
 current_phase_name: Publish path
 status: executing
-stopped_at: Completed 02-08-PLAN.md
-last_updated: "2026-08-27T19:45:10.381Z"
+stopped_at: Completed 02-05-PLAN.md
+last_updated: "2026-08-27T20:24:16.028Z"
 last_activity: 2026-08-27
 last_activity_desc: Phase 02 execution started
-state_head: 07972962636a17815c7a4684ebe9e47b9d8af9c8
+state_head: 48707b488eb1ab28169ed01e0f55c950eb2a0bd5
 progress:
   total_phases: 7
   completed_phases: 1
   total_plans: 14
-  completed_plans: 11
+  completed_plans: 12
   percent: 14
 ---
 
@@ -29,7 +29,7 @@ each brand, and acts on it.
 ## Current Position
 
 Phase: 02 (Publish path) — EXECUTING
-Plan: 6 of 8
+Plan: 7 of 8
 Status: Ready to execute
 VERIFIED (2026-08-25 09:15:24, ctx=SERVICE, user=MOBILEDESK$, fingerprint c256f17a5869 matching
 the interactive read -- LocalSystem decrypted the SAME secret, not merely a non-empty value).
@@ -109,6 +109,7 @@ Progress: [█░░░░░░░░░] 14%
 | Phase 02 P03 | 31 min | 3 tasks | 10 files |
 | Phase 02 P04 | 95 min | 3 tasks | 10 files |
 | Phase 02 P08 | 118 min | 3 tasks | 6 files |
+| Phase 02 P05 | 55 min | 3 tasks | 9 files |
 
 ## Accumulated Context
 
@@ -196,6 +197,9 @@ Decisions are logged in PROJECT.md Key Decisions table. Locked at initialization
 - [Phase 02]: ops/submit.py's post_info_for() is the single production post_info construction site; hand-assembling a payload anywhere on the submit path is prohibited — REQ-029's Facebook link-post rejection lives ONLY in build_facebook_post_info -- unlike REQ-002 and REQ-032 the guard has no duplicate, so a bypass leaves the invariant unenforced everywhere and invisible to both unit tests and a live smoke
 - [Phase 02]: publish_item takes the approval's freshly-committed attempt ids; a marker written by this run's approval is not crash residue — Without it the recovery probe fires on the FIRST publish and the live ZernioPublisher (no published_post_id by design, 02-04) answers NeedsOperator -- nothing could ever publish through the production adapter. Hidden because every fake implements the probe.
 - [Phase 02]: A channel with no accounts.credential_ref gets an UnconfiguredAccount that raises on every port method, and is refused before approval — Preserves D-40 sibling isolation without ever handing the publish path a placeholder adapter that might appear to work
+- [Phase 02]: The metrics gap detector reads no events table at all, rather than filtering metrics.% out of an event query — CR-01 becomes structural instead of a rule someone must remember; an AST test asserts check_metric_gaps names no event log, and the mutation control (a detector keyed on metrics.collected) is written inside the test and shown to pass vacuously
+- [Phase 02]: A terminal_loss finding stops paging after 7 days while the metrics.finding event stays forever — An unresolvable finding that alerts forever is the same alert-fatigue failure D-43 tiers to avoid, arriving through a different door. The loss is recorded permanently; only the shouting expires
+- [Phase 02]: Non-numeric analytics values are named under skipped_non_numeric and never coerced — If Zernio returns numbers as strings the collector writes nothing and the gap detector pages -- the 02-08 lesson inverted, a fake LESS capable than the live transport makes an unobserved assumption fail loud instead of green
 
 ### Pending Todos
 
@@ -263,6 +267,7 @@ URI. Checklist at `.planning/spikes/002-tiktok-round-trip/CHECKLIST-human-steps.
 
 - REQ-009 is only half met: 01-03 shipped the cost_ledger guard; the max_budget_usd and subagent env caps belong to 01-05, so REQ-009 stays Pending until both land
 - D-ITEM-01: tests/conftest.py TRUNCATEs the shared Supabase ops tables, so concurrent pytest processes (parallel plan waves) destroy each other's rows. Intermittent, unreproducible failures. Fix: pg_advisory_lock held for the test session.
+- test_paging.py's package tuple in test_no_module_outside_the_notify_package_imports_the_telegram_transport is hand-maintained with NO disk assertion, unlike PRODUCTION_PACKAGES. Third instance in this phase of an inclusion list that silently stops covering new code. Flagged for 02 code review.
 
 ## Deferred Items
 
@@ -270,6 +275,6 @@ None yet.
 
 ## Session
 
-**Last session:** 2026-08-27T19:45:10.266Z
-**Stopped at:** Completed 02-08-PLAN.md
+**Last session:** 2026-08-27T20:24:15.913Z
+**Stopped at:** Completed 02-05-PLAN.md
 **Resume file:** None

@@ -181,7 +181,7 @@ into a plan's `must_haves`.
   **Status: design validated against a mock in SPIKE-002 half A (10/10 scenarios). Live
   confirmation pending credentials.**
 
-- [ ] **REQ-016**: Metrics pulled and persisted continuously. Instagram Insights are retained only
+- [x] **REQ-016**: Metrics pulled and persisted continuously. Instagram Insights are retained only
   **90 days** `[V]`, so the system maintains its own warehouse in `metrics_timeseries` and never
   relies on retroactive platform queries. Facebook rate limiting is Business-Use-Case based with an
   `X-Business-Use-Case-Usage` header — read it and back off proactively rather than reacting to 429s.
@@ -453,7 +453,7 @@ lands.
 | REQ-002 AI disclosure always set | Phase 02 (flag) | Phase 03 (C2PA embed) | Pending |
 | REQ-003 No automated outbound engagement | Phase 02 | Phase 05 (Community Manager) | Complete (02-04) |
 | REQ-015 Token lifecycle rotation | Phase 02 | — | Pending |
-| REQ-016 Metrics persisted continuously | Phase 02 | — | Pending |
+| REQ-016 Metrics persisted continuously | Phase 02 | — | Complete (02-05, amended per D-45) |
 | REQ-029 Facebook redistribution only | Phase 02 | Phase 05 (calendar) | Pending |
 | REQ-032 TikTok audit readiness | Phase 02 | starts in parallel at Phase 01 | Pending |
 | REQ-018 Five pre-publish QA gates | Phase 03 | — | Pending |

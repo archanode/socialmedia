@@ -116,7 +116,7 @@ Posting API. Idempotency via `publications.idempotency_key` and the outbox patte
 written in the same transaction as approval). Pre-flight auth check before every scheduled post.
 Spec validation.
 
-**Plans**: 5/8 plans executed
+**Plans**: 6/8 plans executed
 
 Plans:
 **Wave 1**
@@ -131,7 +131,7 @@ Plans:
 
 **Wave 3** *(blocked on Wave 2 completion)*
 
-- [ ] 02-05-PLAN.md — Metrics collector + tiered gap detector + scheduler wiring + D-45 REQ-016 amendment (REQ-016)
+- [x] 02-05-PLAN.md — Metrics collector + tiered gap detector + scheduler wiring + D-45 REQ-016 amendment (REQ-016)
 - [ ] 02-06-PLAN.md — Live TikTok rotation ×2 (operator-gated: dev app + OAuth consent) closing SPIKE-002 Half B (REQ-015, REQ-032)
 - [x] 02-08-PLAN.md — Production wiring: payload builders into ops/submit.py (spy-pinned REQ-029/REQ-002/REQ-032 enforcement on the real path) + Supabase upload step as production default (REQ-029, REQ-002, REQ-032)
 
@@ -366,7 +366,7 @@ verified, and what to change in the roadmap.
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Foundations and ops skeleton | 6/6 | In Progress|  |
-| 2. Publish path | 5/8 | In Progress|  |
+| 2. Publish path | 6/8 | In Progress|  |
 | 3. Generation pipeline | 0/TBD | Not started | - |
 | 4. Research engine | 0/TBD | Not started | - |
 | 5. Agent team and strategy cascade | 0/TBD | Not started | - |
