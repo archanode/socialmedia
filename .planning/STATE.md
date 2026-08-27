@@ -3,11 +3,11 @@ gsd_state_version: 1.0
 current_phase: 02
 current_phase_name: Publish path
 status: executing
-stopped_at: Completed 02-01-PLAN.md
-last_updated: "2026-08-27T16:11:46.100Z"
+stopped_at: Completed 02-02-PLAN.md
+last_updated: "2026-08-27T16:40:49.974Z"
 last_activity: 2026-08-27
 last_activity_desc: Phase 02 execution started
-state_head: 92c76f6704562e0da58198822ed56ff1ab7b4710
+state_head: 6645a413cd982f77b3ac9b80fe3236dbe3ecf02c
 progress:
   total_phases: 7
   completed_phases: 1
@@ -29,7 +29,7 @@ each brand, and acts on it.
 ## Current Position
 
 Phase: 02 (Publish path) — EXECUTING
-Plan: 2 of 8
+Plan: 3 of 8
 Status: Ready to execute
 VERIFIED (2026-08-25 09:15:24, ctx=SERVICE, user=MOBILEDESK$, fingerprint c256f17a5869 matching
 the interactive read -- LocalSystem decrypted the SAME secret, not merely a non-empty value).
@@ -105,6 +105,7 @@ Progress: [█░░░░░░░░░] 14%
 | Phase 01 P04 | 27min | 3 tasks | 12 files |
 | Phase 01 P06 | 78min | 3 tasks | 17 files |
 | Phase 02 P01 | 32 min | 3 tasks | 12 files |
+| Phase 02 P02 | 28 min | 2 tasks | 2 files |
 
 ## Accumulated Context
 
@@ -170,6 +171,11 @@ Decisions are logged in PROJECT.md Key Decisions table. Locked at initialization
 - [Phase 02]: A guard refusal writes no publications row -- the publish.refused event is the record; nothing was attempted, so nothing is recorded as failed
 - [Phase 02]: Only instagram is in the guard's DISCLOSURE_FIELDS; TikTok photo applicability and Facebook's field are unresolved, and an unknown platform refuses closed rather than passing
 - [Phase 02]: publish/ added to the AST tripwire package lists in test_permission_discipline.py and test_paging.py so the new package is covered by construction (the WR-07 shape)
+- [Phase 02]: Token expiry is computed in Python from the injectable clock and bound as a parameter, not with SQL now() -- the pre-flight comparison and the stored instant then come from ONE clock instead of two machines'
+- [Phase 02]: A fingerprint of the refresh token the transport last issued is written BEFORE the credential blob, giving verify-persisted two independent records to compare -- a persist that never landed shows as a mismatch rather than as silence
+- [Phase 02]: connectors/tiktok_oauth.py imports no urllib at all: httpx.QueryParams does the consent-URL encoding and the docs-mandated percent-decoding, so the module has exactly one HTTP stack
+- [Phase 02]: No httpx redacting log filter for the TikTok track (unlike notify/telegram.py): TikTok's secrets ride in a form-encoded BODY and httpx logs only the request line -- recorded as a reasoned absence so nobody reads it as an oversight
+- [Phase 02]: The direct-OAuth track's accounts/channel/asset rows are bootstrapped by the authorize verb only, under the slug direct-oauth-track, so a typo'd --credential-ref cannot silently create a second account and rotate the wrong one
 
 ### Pending Todos
 
@@ -244,6 +250,6 @@ None yet.
 
 ## Session
 
-**Last session:** 2026-08-27T16:11:45.974Z
-**Stopped at:** Completed 02-01-PLAN.md
+**Last session:** 2026-08-27T16:40:28.219Z
+**Stopped at:** Completed 02-02-PLAN.md
 **Resume file:** None

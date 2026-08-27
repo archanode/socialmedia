@@ -116,13 +116,13 @@ Posting API. Idempotency via `publications.idempotency_key` and the outbox patte
 written in the same transaction as approval). Pre-flight auth check before every scheduled post.
 Spec validation.
 
-**Plans**: 1/8 plans executed
+**Plans**: 2/8 plans executed
 
 Plans:
 **Wave 1**
 
 - [x] 02-01-PLAN.md — Tracer: submit → approval → guard → outbox publish to one channel (fake transport), secret registry entries, crash-injection idempotency proofs (REQ-001, REQ-002)
-- [ ] 02-02-PLAN.md — TikTok direct-OAuth production port of SPIKE-002 (connectors/tiktok_oauth.py), mock rotation + crash-detection tests (REQ-015)
+- [x] 02-02-PLAN.md — TikTok direct-OAuth production port of SPIKE-002 (connectors/tiktok_oauth.py), mock rotation + crash-detection tests (REQ-015)
 
 **Wave 2** *(blocked on Wave 1 completion)*
 
@@ -366,7 +366,7 @@ verified, and what to change in the roadmap.
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Foundations and ops skeleton | 6/6 | In Progress|  |
-| 2. Publish path | 1/8 | In Progress|  |
+| 2. Publish path | 2/8 | In Progress|  |
 | 3. Generation pipeline | 0/TBD | Not started | - |
 | 4. Research engine | 0/TBD | Not started | - |
 | 5. Agent team and strategy cascade | 0/TBD | Not started | - |
