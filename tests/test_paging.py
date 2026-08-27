@@ -524,14 +524,18 @@ def test_no_module_outside_the_notify_package_imports_the_telegram_transport():
 
     repo_root = pathlib.Path(__file__).resolve().parent.parent
     offenders = []
-    # "publish" joins the list with the package Phase 2 adds -- a guard keyed to
-    # the packages that existed when it was written silently stops covering the
-    # next one (the WR-07 failure shape).
+    # "publish" and "metrics" join the list with the packages Phase 2 adds -- a
+    # guard keyed to the packages that existed when it was written silently
+    # stops covering the next one (the WR-07 failure shape). `metrics/` matters
+    # here specifically: the collector pages the operator about a collection gap
+    # through the composition root's factory, which is exactly the shape that
+    # becomes an import of the transport if somebody "simplifies" it.
     for package in (
         "agents",
         "config",
         "connectors",
         "db",
+        "metrics",
         "orchestrator",
         "ops",
         "publish",

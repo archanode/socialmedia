@@ -50,6 +50,11 @@ HEALTH_INTERVAL_MINUTES = 10
 BACKUP_HOUR = 3
 BACKUP_MINUTE = 30
 
+# The metrics collector (plan 02-05, D-42). Its hour lives in
+# `metrics/collector.py` next to the cadence constants it belongs with, and is
+# imported rather than restated: two copies of a schedule disagree eventually,
+# and the one that is wrong is always the one nobody is reading.
+
 JOB_DEFAULTS = {
     "coalesce": True,
     # An hour of grace: a trigger missed during a reboot should still fire once
@@ -102,6 +107,7 @@ def build_scheduler(
         )
 
     if register_ops:
+        from metrics.collector import METRICS_HOUR, METRICS_MINUTE, metrics_job
         from ops.backup import backup_job
         from ops.health import health_job
 
@@ -128,6 +134,26 @@ def build_scheduler(
             trigger="interval",
             minutes=HEALTH_INTERVAL_MINUTES,
             id="job:health",
+            replace_existing=True,
+        )
+
+        # REQ-016's warehouse, kept current. Cron for the backup job's reason
+        # and one more of its own: Instagram deletes Insights after 90 days
+        # [V], so a job that never fires is not a delayed reading, it is a
+        # permanently lost one. `metrics_job` collects and THEN checks whether
+        # rows actually appeared (D-43/CR-01) -- the run that could have filled
+        # a hole is the run best placed to notice it did not.
+        #
+        # No `kwargs`: the registered callable's defaults ARE the production
+        # wiring (`production_client_factory`, `db.client.get_conn`,
+        # `notify.build_notifier`). Passing them here would put the real path in
+        # this file and leave the module's own default free to rot untested.
+        scheduler.add_job(
+            metrics_job,
+            trigger="cron",
+            hour=METRICS_HOUR,
+            minute=METRICS_MINUTE,
+            id="job:metrics",
             replace_existing=True,
         )
 

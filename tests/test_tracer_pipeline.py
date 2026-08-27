@@ -175,10 +175,15 @@ def test_scheduler_registers_the_tracer_trigger_and_the_reaper():
     # Exact equality, not a subset. A job that appears without anybody meaning
     # it to is as much a problem as one that goes missing -- a duplicate trigger
     # or a stray leftover id would both launch work nobody scheduled.
-    # `job:backup` and `job:health` were added by plan 01-06.
+    # `job:backup` and `job:health` were added by plan 01-06; `job:metrics` by
+    # plan 02-05 (REQ-016's daily collector, D-42). This assertion failing on a
+    # deliberate addition is the check working: a new scheduled job is a new
+    # thing running unattended on this machine every day, and it should have to
+    # be written down here before it does.
     assert job_ids == {
         "trigger:tracer",
         "job:reaper",
         "job:backup",
         "job:health",
+        "job:metrics",
     }, job_ids

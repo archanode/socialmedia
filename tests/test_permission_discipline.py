@@ -52,6 +52,11 @@ PRODUCTION_PACKAGES = (
     "config",
     "connectors",
     "db",
+    # Plan 02-05's metrics warehouse. Listed in the same commit that creates the
+    # package, which is what the drift check below exists to force: the previous
+    # two packages (`publish`, then this one) both proved that "add it to the
+    # list afterwards" is a promise kept by memory.
+    "metrics",
     "notify",
     "orchestrator",
     "ops",
