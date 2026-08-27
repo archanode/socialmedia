@@ -522,13 +522,18 @@ def _publish_one_channel(
         )
 
     ai_disclosed = True  # proven by the guard; recorded rather than assumed
-    error = _preflight(conn, content_item_id, target, adapter)
-    if error is not None:
-        return _fail_channel(conn, content_item_id, target, key, error, ai_disclosed)
 
+    # -- recovery (D-14): probe, never retry blind ---------------------------
+    # BEFORE the pre-flight, deliberately. A recovery makes no post -- it records
+    # one the platform already holds -- and `creator_info` is mandatory before a
+    # DIRECT POST, not before a bookkeeping write. Running it first would let a
+    # transient pre-flight outage block the record of a post that already exists,
+    # leaving the database contradicting the world for the duration of somebody
+    # else's incident. That is the exact state REQ-001 exists to prevent, so the
+    # ordering is not a detail.
     marker = markers.get(key)
+    attempt: str | None = None
     if marker is not None:
-        # -- recovery (D-14): probe, never retry blind ------------------------
         try:
             existing = _probe_published(adapter, content_item_id, target.channel_id)
         except NeedsOperator as exc:
@@ -543,6 +548,17 @@ def _publish_one_channel(
             )
             return ChannelResult(
                 target.channel_id, "needs_operator", error=str(exc)
+            )
+        except Exception as exc:  # noqa: BLE001 -- a failed probe is still uncertain
+            # The probe is itself a platform call and can fail. Leave the marker:
+            # "we could not find out" is not "it did not happen".
+            return _fail_channel(
+                conn,
+                content_item_id,
+                target,
+                key,
+                f"recovery probe failed: {exc!s}",
+                ai_disclosed,
             )
         if existing:
             # The post happened and nothing recorded it. Record it WITHOUT a
@@ -571,7 +587,13 @@ def _publish_one_channel(
         attempt = marker["attempt_id"]
         if crash_at == "after_marker":
             raise CrashInjected("died with the marker set, before the platform call")
-    else:
+
+    # -- the mandatory pre-flight, on the path that WILL make a post ---------
+    error = _preflight(conn, content_item_id, target, adapter)
+    if error is not None:
+        return _fail_channel(conn, content_item_id, target, key, error, ai_disclosed)
+
+    if attempt is None:
         attempt = begin_intent(
             conn,
             KIND,

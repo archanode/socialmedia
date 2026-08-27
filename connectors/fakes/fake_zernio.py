@@ -155,10 +155,14 @@ class FakeZernioPublisher(FakeAdapterBase):
         leave the orchestrator's graceful-skip path untested.
         """
         self._record("creator_info", platform=self.platform, account_id=self.account_id)
-        # Transport-level failure first: if the connection is broken you never
-        # find out which endpoints exist.
-        self._fail_if_configured()
 
+        # The recorded absence comes BEFORE `_fail_if_configured`, and the
+        # ordering is the faithful one rather than the tidy one: there is no
+        # endpoint here, so no request is made, so no transport failure is
+        # possible. A fake that let `fail_mode="timeout"` raise here would model
+        # a request timing out against a URL that does not exist -- and it would
+        # also mean a fail-mode instance could never reach `publish` through the
+        # orchestrator, quietly making the publish-path failure tests untestable.
         if self.platform in NO_ACCOUNT_STATUS_ENDPOINT:
             raise AccountStatusUnavailable(
                 f"Zernio documents no account-status endpoint for "
@@ -166,6 +170,9 @@ class FakeZernioPublisher(FakeAdapterBase):
                 f"a failure -- the caller logs the skip and proceeds.",
                 payload={},
             )
+
+        # TikTok's endpoint DOES exist, so it can fail like any other call.
+        self._fail_if_configured()
 
         if self._partial:
             return {"data": {}}

@@ -761,3 +761,293 @@ def test_idempotency_key_is_deterministic():
     first = idempotency_key_for(42, 7)
     assert first == "42:7"
     assert all(idempotency_key_for(42, 7) == first for _ in range(50))
+
+
+# ===========================================================================
+# TASK 3 -- crash injection. REQ-001's structural-impossibility claim.
+# ===========================================================================
+
+
+def _only_content_item(conn):
+    """(id, uuid) of the single seeded item. `clean_b5_tables` guarantees one."""
+    row = conn.execute("SELECT id, uuid::text FROM content_items ORDER BY id").fetchone()
+    assert row is not None, "no content_items row -- the crash happened too early"
+    return row[0], row[1]
+
+
+def _target(channel_id, platform="instagram", caption="a hand-written tracer post"):
+    return ChannelTarget(
+        channel_id=channel_id, platform=platform, post_info=build_post_info(platform, caption)
+    )
+
+
+def test_crash_between_platform_call_and_record_replays_to_exactly_one_post(tracer):
+    """
+    ROADMAP success criterion 2. THE test REQ-001 exists for.
+
+    The window: the platform accepted the post and the process died before the
+    local record committed. That loss cannot be prevented -- there is no
+    distributed transaction between this database and a social platform, and D-14
+    says so rather than pretending. What IS guaranteed is the consequence: the
+    marker was committed BEFORE the call, so the next run finds it, asks the
+    platform whether the post exists, and records the one it already made.
+
+    The assertion that matters is the CALL COUNT, taken from the fake's own
+    record of what it was asked to do. "No exception was raised" would prove
+    nothing -- that is precisely what threat T-01-13 is about.
+    """
+    conn, _asset_id, channel_id = tracer
+    fake = FakeZernioPublisher(platform="instagram")
+    upload = RecordingUpload()
+
+    with pytest.raises(CrashInjected):
+        _submit(
+            conn, adapters={channel_id: fake}, upload=upload, crash_at="before_commit"
+        )
+
+    item_id, _uuid = _only_content_item(conn)
+
+    # The state the crash left: the post EXISTS on the platform, nothing records
+    # it, and the marker is the only evidence anything was attempted.
+    assert fake.publish_call_count(item_id, channel_id) == 1
+    assert fake.published[(item_id, channel_id)]
+    assert _publications(conn, item_id) == []
+    assert len(pending_intents(conn, KIND)) == 1
+
+    with restart(conn) as fresh:
+        results = publish_item(
+            fresh, item_id, [_target(channel_id)], {channel_id: fake}, upload
+        )
+
+        assert [r.status for r in results] == ["published"]
+        assert results[0].recovered is True, (
+            "the publication was re-made rather than recovered"
+        )
+
+        # EXACTLY ONE platform post. Counted, not inferred.
+        assert fake.publish_call_count(item_id, channel_id) == 1
+
+        rows = _publications(fresh, item_id)
+        assert len(rows) == 1
+        assert rows[0]["status"] == "published"
+        assert rows[0]["platform_post_id"] == fake.published[(item_id, channel_id)]
+        assert rows[0]["ai_disclosed"] is True
+        assert pending_intents(fresh, KIND) == []
+
+        recovered = _events(fresh, "publish.recovered")
+        assert len(recovered) == 1
+
+
+def test_crash_after_marker_before_platform_call_retries_cleanly(tracer):
+    """
+    The other side of the same window: the marker exists and nothing happened.
+
+    The probe answers "no post", so this one IS safely retryable -- and the retry
+    must reuse the existing marker rather than opening a second one. Exactly one
+    platform post results, and it is the retry's.
+    """
+    conn, _asset_id, channel_id = tracer
+    fake = FakeZernioPublisher(platform="instagram")
+    upload = RecordingUpload()
+
+    with pytest.raises(CrashInjected):
+        _submit(conn, adapters={channel_id: fake}, upload=upload, crash_at="after_marker")
+
+    item_id, _uuid = _only_content_item(conn)
+    assert fake.publish_call_count(item_id, channel_id) == 0
+    assert upload.calls == [], "the asset was uploaded before the crash point"
+    assert len(pending_intents(conn, KIND)) == 1
+
+    with restart(conn) as fresh:
+        results = publish_item(
+            fresh, item_id, [_target(channel_id)], {channel_id: fake}, upload
+        )
+        assert [r.status for r in results] == ["published"]
+        assert results[0].recovered is False
+        assert fake.publish_call_count(item_id, channel_id) == 1
+        assert len(_publications(fresh, item_id)) == 1
+        assert pending_intents(fresh, KIND) == []
+
+
+def test_a_timeout_that_actually_landed_is_not_double_posted(tracer):
+    """
+    The ambiguous failure, which is the one the outbox is actually for.
+
+    A timeout is a request the platform MAY have processed. A fake in which a
+    raising mode never lands would model a world where failures have no side
+    effects -- the exact false assumption `connectors/fakes/base.py` names -- and
+    every idempotency test would agree with a broken design.
+
+    Here the post landed and the caller was told nothing. The retry must probe,
+    find it, and record it WITHOUT a second platform call. Note the retry reuses
+    the same still-timing-out adapter and succeeds anyway: `publish` is never
+    reached, because the probe answered first.
+    """
+    conn, _asset_id, channel_id = tracer
+    fake = FakeZernioPublisher(
+        platform="instagram", fail_mode="timeout", landed_despite_failure=True
+    )
+
+    result = _submit(conn, adapters={channel_id: fake})
+    assert [r.status for r in result.results] == ["failed"]
+    item_id = result.content_item_id
+
+    # The marker is DELIBERATELY left: we do not know whether it landed, and
+    # clearing it would erase the only evidence an attempt was in flight.
+    assert len(pending_intents(conn, KIND)) == 1
+    assert _publications(conn, item_id)[0]["status"] == "failed"
+
+    with restart(conn) as fresh:
+        results = publish_item(
+            fresh, item_id, [_target(channel_id)], {channel_id: fake}, RecordingUpload()
+        )
+        assert [r.status for r in results] == ["published"]
+        assert results[0].recovered is True
+        assert fake.publish_call_count(item_id, channel_id) == 1, (
+            "the timed-out post was re-sent; the platform now holds two"
+        )
+        rows = _publications(fresh, item_id)
+        assert len(rows) == 1
+        assert rows[0]["status"] == "published"
+        assert rows[0]["error"] is None
+
+
+def test_crash_mid_fanout_retries_only_failed_channels(tracer):
+    """
+    D-40, and the realistic case: a crash mid-fan-out, not an all-or-nothing failure.
+
+    All-or-nothing was rejected as a lie about the world -- the successful
+    channel's post exists and cannot be unpublished, so a record that rolled it
+    back would contradict reality. Under REQ-029 the channels are genuinely
+    independent acts.
+
+    The retry's adapter for channel 2 is a FRESH instance, and that is modelling
+    rather than convenience: `fail_mode` is immutable by design ("the code under
+    test must not be able to tell a configured fake from a live adapter having a
+    bad day"), so "the outage ended" is expressed by a new adapter, exactly as it
+    would be by a new process.
+    """
+    conn, asset_id, channel_1 = tracer
+    channel_2 = _seed_channel(conn, asset_id, "@tracer_ig_two")
+    channel_3 = _seed_channel(conn, asset_id, "@tracer_ig_three")
+
+    good_1 = FakeZernioPublisher(platform="instagram")
+    broken_2 = FakeZernioPublisher(platform="instagram", fail_mode="4xx")
+    good_3 = FakeZernioPublisher(platform="instagram")
+
+    result = _submit(
+        conn,
+        adapters={channel_1: good_1, channel_2: broken_2, channel_3: good_3},
+        handles=("@tracer_ig", "@tracer_ig_two", "@tracer_ig_three"),
+    )
+    item_id = result.content_item_id
+
+    assert [r.status for r in result.results] == ["published", "failed", "published"]
+    by_channel = {row["channel_id"]: row for row in _publications(conn, item_id)}
+    assert by_channel[channel_1]["status"] == "published"
+    assert by_channel[channel_3]["status"] == "published"
+    assert by_channel[channel_2]["status"] == "failed"
+    assert "simulated platform rejection" in by_channel[channel_2]["error"]
+
+    # Only the failed channel still holds a marker.
+    assert [row["intent_key"] for row in pending_intents(conn, KIND)] == [
+        idempotency_key_for(item_id, channel_2)
+    ]
+
+    calls_before = {
+        channel_1: good_1.publish_call_count(item_id, channel_1),
+        channel_3: good_3.publish_call_count(item_id, channel_3),
+    }
+
+    healed_2 = FakeZernioPublisher(platform="instagram")
+    retry = publish_item(
+        conn,
+        item_id,
+        [_target(channel_1), _target(channel_2), _target(channel_3)],
+        {channel_1: good_1, channel_2: healed_2, channel_3: good_3},
+        RecordingUpload(),
+    )
+
+    statuses = {r.channel_id: r for r in retry}
+    assert statuses[channel_2].status == "published"
+    # The two that succeeded are refused by the guard BEFORE any platform call.
+    assert statuses[channel_1].status == "refused"
+    assert statuses[channel_1].reason == "already_published"
+    assert statuses[channel_3].status == "refused"
+
+    assert good_1.publish_call_count(item_id, channel_1) == calls_before[channel_1] == 1
+    assert good_3.publish_call_count(item_id, channel_3) == calls_before[channel_3] == 1
+    assert healed_2.publish_call_count(item_id, channel_2) == 1
+    assert broken_2.publish_call_count(item_id, channel_2) == 1
+
+    rows = _publications(conn, item_id)
+    assert len(rows) == 3
+    assert {r["status"] for r in rows} == {"published"}
+    assert pending_intents(conn, KIND) == []
+
+
+def test_refusal_produces_zero_side_effects(tracer):
+    """
+    [edge REQ-002/ordering] The guard runs before the upload and before the platform.
+
+    A refused payload must leave nothing behind anywhere: no bytes in a
+    world-readable bucket, no platform call, no intent marker, no publications
+    row. Ordering is what makes that true, so ordering is what is asserted --
+    the same refusal after an upload would already have published the asset,
+    just not the post.
+    """
+    conn, asset_id, channel_id = tracer
+    item_id = conn.execute(
+        "INSERT INTO content_items (asset_id, kind, status) VALUES (%s, %s, %s) RETURNING id",
+        (asset_id, "image", "approved"),
+    ).fetchone()[0]
+
+    fake = FakeZernioPublisher(platform="instagram")
+    upload = RecordingUpload()
+    undisclosed = ChannelTarget(
+        channel_id=channel_id, platform="instagram", post_info={"caption": "no flag"}
+    )
+
+    results = publish_item(conn, item_id, [undisclosed], {channel_id: fake}, upload)
+
+    assert results[0].status == "refused"
+    assert results[0].reason == "disclosure_not_set"
+    assert fake.calls == [], "a refused payload reached the platform"
+    assert upload.calls == [], "a refused payload was uploaded to public storage"
+    assert pending_intents(conn, KIND) == []
+    assert _publications(conn, item_id) == []
+    assert len(_events(conn, "publish.refused")) == 1
+
+
+def test_a_pending_intent_with_no_probe_pages_instead_of_retrying(tracer):
+    """
+    D-14, at its edge: an adapter that cannot answer gets a human, not a retry.
+
+    `db/outbox.py` ships no `recover()` because probing is per-kind. If the
+    adapter for a kind offers no probe, the honest outcome is known-uncertain --
+    the marker stays, nothing is retried, and an operator is told. Retrying blind
+    is the double-post REQ-001 forbids; giving up silently loses a post. This
+    matters concretely: whether Zernio exposes a lookup by our own reference is
+    UNRESOLVED, so plan 02-04's live client may well land here.
+    """
+    conn, asset_id, channel_id = tracer
+    item_id = conn.execute(
+        "INSERT INTO content_items (asset_id, kind, status) VALUES (%s, %s, %s) RETURNING id",
+        (asset_id, "image", "approved"),
+    ).fetchone()[0]
+
+    class Unprobeable(FakeZernioPublisher):
+        published_post_id = None  # not callable -> no probe available
+
+    fake = Unprobeable(platform="instagram")
+    key = idempotency_key_for(item_id, channel_id)
+    begin_intent(conn, KIND, key, payload={"content_item_id": item_id})
+
+    results = publish_item(
+        conn, item_id, [_target(channel_id)], {channel_id: fake}, RecordingUpload()
+    )
+
+    assert results[0].status == "needs_operator"
+    assert fake.publish_call_count(item_id, channel_id) == 0
+    assert len(pending_intents(conn, KIND)) == 1, "the marker was cleared blind"
+    assert len(_events(conn, "publish.needs_operator")) == 1
