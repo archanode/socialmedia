@@ -1,18 +1,18 @@
 ---
 gsd_state_version: 1.0
 current_phase: 02
-current_phase_name: publish-path
+current_phase_name: Publish path
 status: executing
-stopped_at: Phase 2 context gathered
-last_updated: "2026-08-27T15:14:37.015Z"
-last_activity: 2026-08-24
-last_activity_desc: SPIKE-002 run. Half A (transactional refresh-token persistence)
-state_head: ca9fd3e7e6d54aeb19d86efd97dc0015b80a6253
+stopped_at: Completed 02-01-PLAN.md
+last_updated: "2026-08-27T16:11:46.100Z"
+last_activity: 2026-08-27
+last_activity_desc: Phase 02 execution started
+state_head: 92c76f6704562e0da58198822ed56ff1ab7b4710
 progress:
   total_phases: 7
   completed_phases: 1
   total_plans: 14
-  completed_plans: 6
+  completed_plans: 7
   percent: 14
 ---
 
@@ -24,12 +24,12 @@ See: .planning/PROJECT.md (updated 2026-08-24)
 
 **Core value:** The system produces honest, evidence-gated learning about what actually works for
 each brand, and acts on it.
-**Current focus:** Phase 1 complete and verified end to end; next action is /gsd:discuss-phase 2 (publish path)
+**Current focus:** Phase 02 — Publish path
 
 ## Current Position
 
-Phase: 02 (publish-path) — READY TO EXECUTE
-Plan: 0 of 0
+Phase: 02 (Publish path) — EXECUTING
+Plan: 2 of 8
 Status: Ready to execute
 VERIFIED (2026-08-25 09:15:24, ctx=SERVICE, user=MOBILEDESK$, fingerprint c256f17a5869 matching
 the interactive read -- LocalSystem decrypted the SAME secret, not merely a non-empty value).
@@ -59,7 +59,7 @@ pooled-connection lifetime before adding agent stages, or the reaper reaps live 
 Carried into discuss-phase 2: confirm the bridge provider exposes the AI-disclosure flag REQ-002
 requires, or the adapter is disqualified regardless of price. `post_info` is now a required
 parameter on PublisherPort.publish, so an adapter can no longer be written that omits it.
-Last activity: 2026-08-24 — SPIKE-002 run. Half A (transactional refresh-token persistence)
+Last activity: 2026-08-27 — Phase 02 execution started
 VALIDATED, 10/10 crash scenarios. Half B (live OAuth, SELF_ONLY publish, live rotation ×2)
 BLOCKED on a TikTok developer app and an HTTPS redirect URI. Three findings corrected into
 REQUIREMENTS.md — see Blockers below. Model config set: `fable` for planning agents,
@@ -73,7 +73,7 @@ REQUIREMENTS.md — see Blockers below. Model config set: `fable` for planning a
 | SPIKE-002 TikTok round trip | Phase 2 | PARTIAL — half A validated, half B blocked |
 | SPIKE-003 Scraper viability | Phase 4 | Not run |
 
-Progress: [░░░░░░░░░░] 0%
+Progress: [█░░░░░░░░░] 14%
 
 ## Performance Metrics
 
@@ -104,6 +104,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 01 P05 | 52m | 3 tasks | 14 files |
 | Phase 01 P04 | 27min | 3 tasks | 12 files |
 | Phase 01 P06 | 78min | 3 tasks | 17 files |
+| Phase 02 P01 | 32 min | 3 tasks | 12 files |
 
 ## Accumulated Context
 
@@ -164,6 +165,11 @@ Decisions are logged in PROJECT.md Key Decisions table. Locked at initialization
 - [Phase 1]: Backup runs on cron, not interval(hours=24) — an interval counts from process start, so a service NSSM keeps restarting would never back up
 - [Phase 1]: The health job's silent-stream check excludes its own events, or the watchdog refreshes the timestamp it is watching
 - [Phase 1]: Health pages are rate-limited to one per finding per hour; findings are always logged. A 10-minute watchdog without suppression gets the channel muted
+- [Phase 02]: Recovery (probe + record) runs BEFORE the creator_info pre-flight -- recording a post the platform already holds makes no new post, so a transient pre-flight outage must not block it
+- [Phase 02]: The recovery probe is an OPTIONAL adapter capability (published_post_id), not a PublisherPort widening; an adapter without it gets NeedsOperator rather than a blind retry (D-14)
+- [Phase 02]: A guard refusal writes no publications row -- the publish.refused event is the record; nothing was attempted, so nothing is recorded as failed
+- [Phase 02]: Only instagram is in the guard's DISCLOSURE_FIELDS; TikTok photo applicability and Facebook's field are unresolved, and an unknown platform refuses closed rather than passing
+- [Phase 02]: publish/ added to the AST tripwire package lists in test_permission_discipline.py and test_paging.py so the new package is covered by construction (the WR-07 shape)
 
 ### Pending Todos
 
@@ -238,6 +244,6 @@ None yet.
 
 ## Session
 
-**Last session:** 2026-08-27T08:55:01.381Z
-**Stopped at:** Phase 2 context gathered
-**Resume file:** .planning/phases/02-publish-path/02-CONTEXT.md
+**Last session:** 2026-08-27T16:11:45.974Z
+**Stopped at:** Completed 02-01-PLAN.md
+**Resume file:** None

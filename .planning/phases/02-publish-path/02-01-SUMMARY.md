@@ -360,6 +360,15 @@ None for this plan's code. **Note for plans 02-06/02-07:** four of the five newl
 
 **Not blocked, but unproven against reality:** every assertion here is against a fake transport. The phase's own success criterion 1 needs real accounts on a real brand, and the asset roster does not exist yet (CONTEXT "Specifics"). D-32's visibility probe likewise remains the only thing that can settle the `[M]` audited-client premise.
 
+## Self-Check: PASSED
+
+All six created files exist on disk (`publish/__init__.py`, `publish/guard.py`,
+`publish/orchestrator.py`, `ops/submit.py`, `connectors/fakes/fake_zernio.py`,
+`tests/test_publish_idempotency.py`) and all four commits are present in the git history
+(`7ada896`, `48618d9`, `1cb70e4`, `92c76f6`). Every plan-level `<verification>` command and every
+task `<acceptance_criteria>` was re-run and passed; results are in the Verification Results table
+above.
+
 ---
 *Phase: 02-publish-path*
 *Completed: 2026-08-27*
