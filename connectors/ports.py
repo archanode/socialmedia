@@ -46,7 +46,7 @@ The four modes are chosen to cover four genuinely different caller obligations:
 
 from __future__ import annotations
 
-from typing import Any, Literal, Protocol, get_args, runtime_checkable
+from typing import Any, Literal, NamedTuple, Protocol, get_args, runtime_checkable
 
 FailMode = Literal["none", "timeout", "4xx", "partial_write", "network_reset"]
 
@@ -57,11 +57,13 @@ FAIL_MODES: tuple[str, ...] = get_args(FailMode)
 __all__ = [
     "FAIL_MODES",
     "AccountStatusUnavailable",
+    "AnalyticsResult",
     "FailMode",
     "GenerationPort",
     "NotificationPort",
     "PlatformError",
     "PublisherPort",
+    "RateLimit",
     "ResearchPort",
 ]
 
@@ -129,6 +131,53 @@ class AccountStatusUnavailable(PlatformError):
     `PlatformError` still catches it, which fails safe: an adapter written
     against the base class refuses the channel rather than publishing blind.
     """
+
+
+class RateLimit(NamedTuple):
+    """
+    What a response's headers said about our remaining budget.
+
+    Lives here rather than in `connectors/zernio_client.py` for
+    `AccountStatusUnavailable`'s reason: more than one layer has to agree on it.
+    The live client produces it, the Zernio fake produces it, and plan 02-05's
+    metrics collector consumes it -- and if the fake invented its own shape, the
+    collector's tests would prove something about a shape production never emits.
+    That is precisely the "a fake that invents its own shape proves nothing"
+    failure D-08 names, arriving through the back door of a return type.
+
+    Every field is optional because a provider may omit any header on any given
+    response, and a fabricated default is a number the caller cannot distinguish
+    from an observation. `remaining=None` means "not observed", never "zero".
+    """
+
+    limit: int | None = None
+    remaining: int | None = None
+    reset: str | None = None
+    retry_after: float | None = None
+
+
+class AnalyticsResult(NamedTuple):
+    """
+    A per-post metrics read: the payload, whether it is still syncing, the budget.
+
+    `pending` is a first-class outcome rather than an exception because the
+    bridge's analytics endpoint answers HTTP 202 for "accepted, still syncing"
+    `[CITED: docs.zernio.com/analytics/get-analytics]` -- the post exists and the
+    numbers are not ready yet. Collapsing that into an error would make a
+    collector treat "come back later" and "this failed" identically, and D-43's
+    gap detector would then record a permanent-looking gap for a reading that was
+    merely early.
+
+    `payload` holds the provider's field names VERBATIM. Normalizing here would
+    discard the observation, and D-44 is explicit that the raw name is what gets
+    stored -- if one platform's "views" later turns out to count something
+    different from another's, every historical row would already have asserted
+    they were the same.
+    """
+
+    payload: dict[str, Any]
+    pending: bool
+    rate_limit: RateLimit
 
 
 @runtime_checkable

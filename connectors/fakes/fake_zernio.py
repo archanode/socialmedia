@@ -9,16 +9,22 @@ source this file copies from. Tagged per CLAUDE.md's evidence discipline:
 
   `[CITED]` Instagram  `isAiGenerated` -- documented as covering "feed posts,
                        Reels, Stories, and carousels", so Instagram can apply
-                       its AI-generated label.
+                       its AI-generated label. Also `contentType`, `shareToFeed`,
+                       `firstComment` and the FLAT `mediaItems` array.
   `[CITED]` TikTok     `video_made_with_ai` -- the disclosure flag. Documented
                        as OPTIONAL by Zernio; REQ-002 makes it mandatory here.
                        Its applicability to PHOTO posts is UNCONFIRMED (CONTEXT
                        Must Verify #2) and is not asserted anywhere below.
+  `[CITED]` TikTok     `content_preview_confirmed` / `express_consent_given` are
+                       documented REQUIRED legal confirmations -- TikTok's rule,
+                       not our policy.
   `[CITED]` TikTok     `GET /accounts/{accountId}/tiktok/creator-info` returning
                        `privacyLevels`, `postingLimits`, `commercialContentTypes`.
                        This endpoint is why Zernio was selected and Ayrshare was
                        disqualified (D-30) -- it is the one thing a bridge cannot
                        be without and still satisfy `PublisherPort.creator_info`.
+  `[CITED]` Analytics  `GET /analytics/get-analytics?postId=` and its field list;
+                       HTTP 202 = sync pending, HTTP 424 = all platforms failed.
   `[M]`     Pricing / the audited-client claim. Vendor pages. Never repeated as
             fact anywhere in this file, and the D-32 probe is what would settle
             the second one.
@@ -32,7 +38,39 @@ and `error_status` is None rather than a plausible-looking 400 -- a fake that
 fabricates a status nobody has observed a server emit hands Phase 2 a shape to
 code against that does not exist, and the mismatch then surfaces as a live
 integration bug instead of a test failure. That is precisely what D-08 forbids.
-Plan 02-03 grounds the full contract against a live response.
+Plan 02-07's first live call grounds the envelopes.
+
+Zernio's FACEBOOK field list was likewise not found. `FACEBOOK_FIELDS` below is
+therefore NOT a transcription: it is what our own builder emits plus Meta's `[V]`
+`provenance_info`, and it is marked as such. The consequence is deliberate: this
+fake does not refuse an unrecognised Facebook key, because refusing one would
+assert a completeness nobody has observed. Absence of a transcription is recorded
+as absence, not filled in.
+
+Field-vocabulary validation, and its deliberate limits
+-------------------------------------------------------
+`publish()` re-checks three things at the boundary rather than trusting that
+`connectors/payload_builders.py` ran:
+
+  1. **Foreign-TRACK fields.** `is_aigc`, `disable_duet`, `title` and friends are
+     TikTok's DIRECT-API names `[V, SPIKE-002]`. On the Zernio track the
+     equivalent is `video_made_with_ai`. Mixing them is the specific hazard
+     02-PATTERNS names -- and it is the dangerous kind, because a payload
+     carrying `is_aigc: True` LOOKS disclosed to a human reader while carrying no
+     field Zernio will forward. Meta's nested `children` carousel wrapper is
+     refused for the same reason: it is the Graph API's shape, and anyone
+     arriving from Meta's docs will reach for it.
+  2. **The wrong platform's disclosure field.** `isAiGenerated` on a TikTok
+     payload discloses nothing. Same failure, different spelling.
+  3. **Per-platform required fields** -- TikTok's privacy enum and its two legal
+     confirmations, Facebook's mandatory media, and the flat-array shape of
+     `mediaItems`.
+
+What it deliberately does NOT do is refuse every key absent from the cited
+vocabularies. `ops/submit.build_post_info` sends `caption`, whose Zernio field
+name is explicitly UNCONFIRMED -- a completeness check would refuse it, and the
+correct response to "we do not know the caption field's name" is to record that
+we do not know, not to encode a guess in an assertion.
 
 The recorded absence, faked faithfully
 --------------------------------------
@@ -44,6 +82,11 @@ creator-info body would be inventing an endpoint, and -- worse -- the
 orchestrator's graceful-skip path would then never be exercised by any test,
 so the one code path that keeps Instagram publishable would be unproven.
 
+For TikTok the endpoint exists and is MANDATORY before a direct post `[V]`
+(SPIKE-002), so this fake enforces the ordering: `publish()` on a TikTok instance
+refuses if `creator_info()` was never called. "Mandatory" that nothing checks is
+a comment.
+
 One instance per (channel, account)
 -----------------------------------
 `account_id` is a CONSTRUCTOR argument, closed over per instance, because
@@ -54,6 +97,12 @@ wrapper; constructing per-account instances costs nothing and keeps the port
 untouched. The Zernio `accountId` is NOT a secret -- it lives in
 `accounts.credential_ref` (RESEARCH Pattern 3); only the one shared API key goes
 in the machine-scoped store.
+
+The account id is echoed in `creator_info()`'s body for a reason worth stating:
+it is what lets a test prove two instances are genuinely account-scoped rather
+than sharing state. RESEARCH Pitfall 2 names a shared singleton as the warning
+sign, and a fake that returned an identical body regardless of `account_id`
+would make the bug it warns about invisible.
 """
 
 from __future__ import annotations
@@ -61,9 +110,28 @@ from __future__ import annotations
 from typing import Any
 
 from connectors.fakes.base import FakeAdapterBase
-from connectors.ports import AccountStatusUnavailable, FailMode, PlatformError
+from connectors.ports import (
+    AccountStatusUnavailable,
+    AnalyticsResult,
+    FailMode,
+    PlatformError,
+    RateLimit,
+)
 
-__all__ = ["DISCLOSURE_FIELDS", "PLATFORMS", "FakeZernioPublisher"]
+__all__ = [
+    "ANALYTICS_FIELDS",
+    "DISCLOSURE_FIELDS",
+    "FACEBOOK_FIELDS",
+    "FOREIGN_TRACK_FIELDS",
+    "INSTAGRAM_ANALYTICS_FIELDS",
+    "INSTAGRAM_FIELDS",
+    "NO_ACCOUNT_STATUS_ENDPOINT",
+    "PLATFORMS",
+    "PRIVACY_LEVELS",
+    "TIKTOK_FIELDS",
+    "TIKTOK_LEGAL_FIELDS",
+    "FakeZernioPublisher",
+]
 
 # Platforms one Zernio adapter carries (D-31). Lowercase, matching the
 # `channels.platform` convention already established by `tests/test_outbox.py`.
@@ -76,9 +144,9 @@ PLATFORMS = ("instagram", "facebook", "tiktok")
 #: precedent and states the reason: `publish()` re-checks the flag at the
 #: boundary rather than trusting that a guard ran, "which is where the check has
 #: to be if it is to mean anything for an adapter that was written without
-#: reading the helper". The live adapter (plan 02-04) crosses this same boundary.
-#: Drift between the two copies is caught by a test that compares them
-#: (`tests/test_publish_idempotency.py`), so the defence-in-depth is bought
+#: reading the helper". The live adapter (`connectors/zernio_client.py`) crosses
+#: this same boundary. Drift between the copies is caught by a test that compares
+#: them (`tests/test_publish_idempotency.py`), so the defence-in-depth is bought
 #: without the usual cost of duplication.
 #:
 #: `facebook` was `None` until plan 02-03, recording that no disclosure field
@@ -99,6 +167,110 @@ DISCLOSURE_FIELDS: dict[str, str | None] = {
     "tiktok": "video_made_with_ai",  # [CITED] docs.zernio.com/platforms/tiktok
 }
 
+#: `[V]` TikTok's privacy enum. Independently transcribed here rather than
+#: imported from `connectors/payload_builders.py`, for the same reason
+#: `publish/guard.py` keeps its own copy: a boundary check that imports its
+#: vocabulary from the layer it is checking agrees with that layer even when the
+#: layer is wrong. `tests/test_fake_zernio.py` compares the copies.
+PRIVACY_LEVELS = (
+    "PUBLIC_TO_EVERYONE",
+    "MUTUAL_FOLLOW_FRIENDS",
+    "FOLLOWER_OF_CREATOR",
+    "SELF_ONLY",
+)
+
+#: `[CITED]` docs.zernio.com/platforms/tiktok, fetched 2026-08-27. The Zernio
+#: TikTok settings vocabulary -- NOT TikTok's own direct-API `post_info` names,
+#: which are a different track (see FOREIGN_TRACK_FIELDS).
+TIKTOK_FIELDS = (
+    "privacy_level",
+    "allow_comment",
+    "allow_duet",
+    "allow_stitch",
+    "video_made_with_ai",
+    "media_type",
+    "photo_cover_index",
+    "draft",
+    "commercialContentType",
+    "content_preview_confirmed",
+    "express_consent_given",
+)
+
+#: `[CITED]` Documented as REQUIRED legal confirmations by TikTok -- their rule,
+#: not our policy. A payload missing either is one the platform is entitled to
+#: reject and that we would have no defence for having sent, so the fake refuses
+#: it at the boundary rather than letting a caller who skipped the builder
+#: discover it live.
+TIKTOK_LEGAL_FIELDS = ("content_preview_confirmed", "express_consent_given")
+
+#: `[CITED]` docs.zernio.com/platforms/instagram, fetched 2026-08-27.
+INSTAGRAM_FIELDS = (
+    "contentType",
+    "shareToFeed",
+    "isAiGenerated",
+    "firstComment",
+    "mediaItems",
+)
+
+#: NOT A TRANSCRIPTION -- PLACEHOLDER completeness. Zernio's Facebook field list
+#: was not found in the docs fetched 2026-08-27. These two are what
+#: `connectors/payload_builders.build_facebook_post_info` emits: `mediaItems`
+#: (COVERAGE.md's `facebook.photo-post` row) and Meta's `provenance_info` `[V]`.
+#: Listed for documentation and for the required-field check below; deliberately
+#: NOT used to refuse unrecognised keys, because the list is not known to be
+#: complete and refusing on an unknown-completeness list asserts an absence
+#: nobody observed.
+FACEBOOK_FIELDS = ("mediaItems", "provenance_info")
+
+#: `[V]` TikTok's DIRECT-API `post_info` names (SPIKE-002 transcription, mirrored
+#: in `connectors/fakes/fake_tiktok.POST_INFO_FIELDS`) plus Meta's nested
+#: carousel wrapper. None of these belongs on a Zernio payload, on any platform.
+#:
+#: This check earns its place because the failure is silent in the worst way:
+#: `is_aigc: True` reads to a human as "disclosure is set", while Zernio would
+#: forward no disclosure field at all -- a REQ-002 violation that passes review.
+FOREIGN_TRACK_FIELDS = {
+    "is_aigc": "TikTok direct-API disclosure flag; the Zernio field is 'video_made_with_ai'",
+    "disable_comment": "TikTok direct-API; the Zernio field is 'allow_comment' (inverted)",
+    "disable_duet": "TikTok direct-API; the Zernio field is 'allow_duet' (inverted)",
+    "disable_stitch": "TikTok direct-API; the Zernio field is 'allow_stitch' (inverted)",
+    "video_cover_timestamp_ms": "TikTok direct-API only",
+    "brand_content_toggle": "TikTok direct-API; the Zernio field is 'commercialContentType'",
+    "brand_organic_toggle": "TikTok direct-API; the Zernio field is 'commercialContentType'",
+    "children": "Meta Graph API's nested carousel wrapper; Zernio's shape is a FLAT 'mediaItems' array",
+}
+
+#: `[CITED]` docs.zernio.com/analytics/get-analytics -- returned for every
+#: platform. Stored VERBATIM and platform-prefixed by plan 02-05's collector
+#: (D-44): normalizing on write would discard the observation, and if one
+#: platform's "views" later turns out to count something different from
+#: another's, every historical row would already have asserted they were equal.
+ANALYTICS_FIELDS = (
+    "impressions",
+    "reach",
+    "likes",
+    "comments",
+    "shares",
+    "saves",
+    "clicks",
+    "views",
+    "engagementRate",
+    "lastUpdated",
+)
+
+#: `[CITED]` Instagram-exclusive extras from the same endpoint.
+INSTAGRAM_ANALYTICS_FIELDS = (
+    "follows",
+    "reposts",
+    "reels_skip_rate",
+    "ig_reels_avg_watch_time",
+    "ig_reels_video_view_total_time",
+)
+
+# Platforms for which Zernio documents NO account-status endpoint. COVERAGE.md
+# records these as OPT-OUT recorded absences, not as untested choices.
+NO_ACCOUNT_STATUS_ENDPOINT = ("instagram", "facebook")
+
 
 def _disclosed(post_info: Any, path: str) -> bool:
     """
@@ -117,10 +289,6 @@ def _disclosed(post_info: Any, path: str) -> bool:
         node = node.get(part)
     return node is True
 
-# Platforms for which Zernio documents NO account-status endpoint. COVERAGE.md
-# records these as OPT-OUT recorded absences, not as untested choices.
-NO_ACCOUNT_STATUS_ENDPOINT = ("instagram", "facebook")
-
 
 class FakeZernioPublisher(FakeAdapterBase):
     """A PublisherPort implementation over the Zernio bridge, with no transport."""
@@ -138,6 +306,8 @@ class FakeZernioPublisher(FakeAdapterBase):
         platform: str = "instagram",
         account_id: str = "fake-acct",
         landed_despite_failure: bool = False,
+        analytics_pending: bool = False,
+        analytics_all_failed: bool = False,
     ) -> None:
         """
         `landed_despite_failure` models the one case the outbox exists for.
@@ -151,6 +321,15 @@ class FakeZernioPublisher(FakeAdapterBase):
         double-post. Default False: the common case (a 4xx rejection) genuinely
         did not land, and a fake that always claimed otherwise would be the same
         lie in the other direction.
+
+        `analytics_pending` and `analytics_all_failed` are the analytics
+        endpoint's two documented non-happy outcomes -- HTTP 202 and HTTP 424
+        `[CITED]`. They are SEPARATE knobs rather than new `FailMode` values, and
+        that is not a workaround: `FailMode` is a four-mode vocabulary shared by
+        every fake and derived from the `FailMode` Literal itself, so adding a
+        Zernio-specific mode to it would make three unrelated fakes owe an
+        implementation of a state their platforms do not have. These are one
+        endpoint's contract, so they live on the fake that has that endpoint.
         """
         super().__init__(fail_mode)
         if platform not in PLATFORMS:
@@ -163,6 +342,12 @@ class FakeZernioPublisher(FakeAdapterBase):
         self.platform = platform
         self.account_id = account_id
         self.landed_despite_failure = landed_despite_failure
+        self.analytics_pending = analytics_pending
+        self.analytics_all_failed = analytics_all_failed
+        #: Set by `creator_info()` on a TikTok instance, AFTER the raising modes.
+        #: `publish()` refuses without it -- TikTok documents the query as a
+        #: mandatory pre-publish step `[V]`.
+        self.creator_info_queried = False
         #: (content_item_id, channel_id) -> platform post id, for posts this
         #: fake actually accepted. This is what the platform HOLDS, which is a
         #: different question from what was CALLED (`self.calls`) -- and the
@@ -200,6 +385,10 @@ class FakeZernioPublisher(FakeAdapterBase):
         # TikTok's endpoint DOES exist, so it can fail like any other call.
         self._fail_if_configured()
 
+        # AFTER the raising modes, mirroring `fake_tiktok.py`: a body counts as
+        # received whether or not it was complete, and `partial_write` IS a 200.
+        self.creator_info_queried = True
+
         if self._partial:
             return {"data": {}}
 
@@ -207,22 +396,132 @@ class FakeZernioPublisher(FakeAdapterBase):
             "data": {
                 # `[CITED]` -- the three field names Zernio's TikTok creator-info
                 # endpoint is documented to return.
-                "privacyLevels": [
-                    "PUBLIC_TO_EVERYONE",
-                    "MUTUAL_FOLLOW_FRIENDS",
-                    "FOLLOWER_OF_CREATOR",
-                    "SELF_ONLY",
-                ],
+                "privacyLevels": list(PRIVACY_LEVELS),
                 # PLACEHOLDER: the SHAPE of postingLimits and
                 # commercialContentTypes was not transcribed -- only that the
-                # fields exist. Values below are stand-ins and plan 02-03 must
-                # re-transcribe before anything branches on them.
+                # fields exist. Values below are stand-ins; nothing may branch on
+                # them until plan 02-07 transcribes a live response.
                 "postingLimits": "PLACEHOLDER",
                 "commercialContentTypes": "PLACEHOLDER",
+                # Echoed so a test can prove two instances are account-scoped
+                # rather than sharing state (RESEARCH Pitfall 2's warning sign).
                 "accountId": self.account_id,
             },
             "_shape": "PLACEHOLDER",
         }
+
+    # -- payload discipline, re-checked at the boundary ----------------------
+
+    def _refuse(self, message: str) -> PlatformError:
+        return PlatformError(message, payload=self.error_payload)
+
+    def _check_vocabulary(self, post_info: Any) -> None:
+        """
+        Per-platform field discipline. See the module docstring for the limits.
+
+        Not a completeness check. This refuses fields that are known to belong
+        somewhere else, and requires fields the platform documents as required.
+        It does not refuse a field merely because our transcription does not
+        mention it -- `ops/submit.build_post_info` sends `caption`, whose Zernio
+        name is explicitly UNCONFIRMED, and refusing it would be encoding a guess
+        as an assertion.
+        """
+        if not isinstance(post_info, dict):
+            raise self._refuse(
+                f"post_info must be a dict, got {type(post_info).__name__}"
+            )
+
+        for key, why in FOREIGN_TRACK_FIELDS.items():
+            if key in post_info:
+                raise self._refuse(
+                    f"{key!r} does not belong on a Zernio payload: {why}. "
+                    f"Mixing the direct-API vocabulary into the bridge track is "
+                    f"the specific hazard 02-PATTERNS names -- and the dangerous "
+                    f"kind, because such a payload reads as correct while "
+                    f"carrying no field the bridge forwards."
+                )
+
+        for other, field in DISCLOSURE_FIELDS.items():
+            if other == self.platform or not field or "." in field:
+                continue
+            if field in post_info:
+                raise self._refuse(
+                    f"{field!r} is {other}'s AI-disclosure field, not "
+                    f"{self.platform}'s. A payload disclosing under the wrong "
+                    f"platform's key discloses nothing (REQ-002)."
+                )
+
+        if self.platform == "tiktok":
+            self._check_tiktok(post_info)
+        elif self.platform == "instagram":
+            self._check_media_items(post_info.get("mediaItems"), required=False)
+        elif self.platform == "facebook":
+            self._check_media_items(post_info.get("mediaItems"), required=True)
+
+    def _check_tiktok(self, post_info: dict) -> None:
+        level = post_info.get("privacy_level")
+        if level is None:
+            raise self._refuse(
+                "TikTok post_info carries no 'privacy_level'. It is never "
+                "defaulted -- REQ-032 caps visibility at SELF_ONLY until D-32's "
+                "probe passes, and a payload naming no level lets TikTok decide."
+            )
+        if level not in PRIVACY_LEVELS:
+            raise self._refuse(
+                f"invalid privacy_level {level!r}; expected one of "
+                f"{PRIVACY_LEVELS} [V, developers.tiktok.com via SPIKE-002]"
+            )
+        for legal_field in TIKTOK_LEGAL_FIELDS:
+            if post_info.get(legal_field) is not True:
+                raise self._refuse(
+                    f"TikTok post_info.{legal_field} must be True -- documented "
+                    f"as a REQUIRED legal confirmation "
+                    f"[CITED docs.zernio.com/platforms/tiktok 2026-08-27]. This "
+                    f"is TikTok's rule, not our policy."
+                )
+
+    def _check_media_items(self, media_items: Any, *, required: bool) -> None:
+        """
+        `mediaItems` is a FLAT array of `{type, url}` dicts `[CITED]`.
+
+        `required=True` for Facebook: a Facebook post with no media is text-only
+        or link-only, and both are what REQ-029 forbids -- so "empty media" is
+        the same requirement approached from the other side, not a validation
+        nicety. Instagram's single-media shape was not transcribed, so absence is
+        permitted there rather than assumed illegal.
+        """
+        if media_items is None:
+            if required:
+                raise self._refuse(
+                    "REQ-029: a Facebook payload with no 'mediaItems' is "
+                    "text-only or link-only. Facebook is a redistribution "
+                    "channel for native media; 'never a link post' is a locked "
+                    "project decision."
+                )
+            return
+        if isinstance(media_items, dict) or not isinstance(media_items, (list, tuple)):
+            raise self._refuse(
+                f"mediaItems must be a FLAT list of {{'type','url'}} dicts, got "
+                f"{type(media_items).__name__}. The nested wrapper belongs to "
+                f"Meta's own Graph API, not to the bridge [CITED]."
+            )
+        if required and not media_items:
+            raise self._refuse(
+                "REQ-029: a Facebook payload with an EMPTY 'mediaItems' is the "
+                "same text-or-link post as one with none at all."
+            )
+        for index, item in enumerate(media_items):
+            if not isinstance(item, dict):
+                raise self._refuse(
+                    f"mediaItems[{index}] must be a dict with 'type' and 'url', "
+                    f"got {type(item).__name__}"
+                )
+            missing = [k for k in ("type", "url") if not item.get(k)]
+            if missing:
+                raise self._refuse(
+                    f"mediaItems[{index}] is missing required "
+                    f"{', '.join(missing)}"
+                )
 
     # -- the publish itself ---------------------------------------------------
 
@@ -280,6 +579,20 @@ class FakeZernioPublisher(FakeAdapterBase):
                 payload=self.error_payload,
             )
 
+        self._check_vocabulary(post_info)
+
+        # The mandatory pre-flight `[V]`, enforced rather than merely offered.
+        # Before the simulated transport failure, because this is a rule the
+        # platform applies to the REQUEST -- a payload TikTok would reject
+        # outright never becomes a request that might time out and land.
+        if self.platform == "tiktok" and not self.creator_info_queried:
+            raise PlatformError(
+                "creator_info must be queried before a direct TikTok post [V] -- "
+                "TikTok documents it as mandatory, and it is also the D-30 gate "
+                "endpoint that decided this provider.",
+                payload=self.error_payload,
+            )
+
         post_id = f"fake-zernio-{self.platform}-{content_item_id}-{channel_id}"
 
         if self.landed_despite_failure:
@@ -303,6 +616,69 @@ class FakeZernioPublisher(FakeAdapterBase):
             "_shape": "PLACEHOLDER",
         }
 
+    # -- the metrics read (D-42/44, REQ-016) ---------------------------------
+
+    def get_analytics(self, post_id: str) -> AnalyticsResult:
+        """
+        `GET /analytics/get-analytics?postId=` `[CITED]`.
+
+        Returns the same `AnalyticsResult` shape `connectors/zernio_client.py`
+        returns -- imported from `connectors/ports.py` so neither module owns it.
+        Plan 02-05's collector is written against this shape and must not be able
+        to tell the fake from the live client by its return type, which is the
+        whole content of D-10.
+
+        Field names are returned VERBATIM and un-normalized (D-44). The values
+        are PLACEHOLDER stand-ins -- what is grounded here is the KEY SET, from
+        Zernio's own documentation; no live response has been observed, so no
+        number below is a claim about anything.
+        """
+        self._record("get_analytics", post_id=post_id, platform=self.platform)
+        self._fail_if_configured()
+
+        if self.analytics_all_failed:
+            # HTTP 424 `[CITED]`. Typed as a platform error because every
+            # platform's sync failed -- there is nothing to read, and the caller
+            # must not record zeros as observations.
+            raise PlatformError(
+                "Zernio analytics: all platforms failed (424) [CITED]",
+                payload=self.error_payload,
+            )
+
+        rate_limit = RateLimit(limit=1000, remaining=999, reset="PLACEHOLDER")
+
+        if self.analytics_pending:
+            # HTTP 202 `[CITED]` -- accepted, still syncing. NOT an error and NOT
+            # an empty success: the post exists and the numbers are not ready.
+            # A collector that treated this as a failed reading would let D-43's
+            # gap detector page about a reading that was merely early.
+            return AnalyticsResult(
+                payload={"data": {}, "_shape": "PLACEHOLDER"},
+                pending=True,
+                rate_limit=rate_limit,
+            )
+
+        # PLACEHOLDER values under CITED keys. The distinction matters: a caller
+        # that keys off these names is safe, a caller that asserts on these
+        # numbers is asserting about nothing.
+        data: dict[str, Any] = {name: "PLACEHOLDER" for name in ANALYTICS_FIELDS}
+        if self.platform == "instagram":
+            data.update({name: "PLACEHOLDER" for name in INSTAGRAM_ANALYTICS_FIELDS})
+
+        if self._partial:
+            # The analytics equivalent of T-01-13: a 200-shaped body whose
+            # identifying field is absent. A collector that writes rows keyed on
+            # a missing postId attributes numbers to no publication.
+            data["postId"] = None
+        else:
+            data["postId"] = post_id
+
+        return AnalyticsResult(
+            payload={"data": data, "_shape": "PLACEHOLDER"},
+            pending=False,
+            rate_limit=rate_limit,
+        )
+
     # -- the recovery probe (D-14) -------------------------------------------
 
     def published_post_id(self, content_item_id: int, channel_id: int) -> str | None:
@@ -316,12 +692,21 @@ class FakeZernioPublisher(FakeAdapterBase):
         leaves the deterministic (content_item_id, channel_id) pair the
         idempotency key is already built from.
 
-        For the live adapter (plan 02-04) this maps to a Zernio lookup by our own
-        external reference. Whether Zernio exposes one is UNRESOLVED. If it does
-        not, the live adapter must NOT implement this method -- and
-        `publish/orchestrator.py` then refuses to retry blind and pages instead,
-        which is the honest outcome. A probe that guessed would be worse than no
-        probe: it would turn a known-uncertain state into a confident wrong one.
+        **The live client deliberately does NOT implement this** (resolved in
+        plan 02-04): Zernio documents no lookup by a caller-supplied external
+        reference. `get-analytics` accepts Zernio's post id or the PLATFORM's
+        post id `[CITED]` -- both values a successful publish RESPONSE would have
+        carried, and after a crash we hold neither. So the orchestrator's
+        `getattr` misses, `NeedsOperator` is raised, the marker is left and
+        nothing is retried. COVERAGE.md records the absence.
+
+        This fake keeps the method because the ORCHESTRATOR's probe-and-recover
+        path is real code that must stay tested: without a fake that can answer,
+        `test_a_timeout_that_actually_landed_is_not_double_posted` could not
+        exist, and the branch would be dead until the day a provider ships the
+        endpoint. A fake modelling a capability no live adapter has is honest so
+        long as nobody reads it as evidence that Zernio has one -- hence this
+        paragraph.
         """
         return self.published.get((content_item_id, channel_id))
 

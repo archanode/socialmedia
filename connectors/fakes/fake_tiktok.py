@@ -102,11 +102,21 @@ ADAPTERS = ("api", "bridge", "browser")
 class FakeTikTokPublisher(FakeAdapterBase):
     """A PublisherPort implementation with no transport behind it."""
 
-    # PLACEHOLDER: SPIKE-002 transcribed the OAuth error string style
-    # (`invalid_grant: ...`) but not the Content Posting API's error object.
-    # `invalid_params` is the code RESEARCH §8 uses; the envelope around it is
-    # unverified, hence no `log_id` and no invented status.
-    error_payload = {"error": {"code": "invalid_params"}}
+    # The CODE is now `[V]`; the ENVELOPE around it is still PLACEHOLDER.
+    #
+    # This carried `invalid_params` (plural) until plan 02-04, sourced from an
+    # unspecified "RESEARCH §8" and flagged in this docstring as a placeholder.
+    # TikTok's own reference returns `invalid_param` -- SINGULAR
+    # `[V] developers.tiktok.com/doc/content-posting-api-reference-direct-post,
+    # fetched 2026-08-27; 02-RESEARCH Common Pitfalls #4]`. Corrected rather than
+    # left standing: a placeholder that is one character away from the real value
+    # is the worst kind, because a caller who pattern-matches on it will look
+    # right in review and fail on the wire.
+    #
+    # SPIKE-002 transcribed the OAuth error string style (`invalid_grant: ...`)
+    # but not the Content Posting API's error OBJECT, so there is still no
+    # `log_id` here and no invented status.
+    error_payload = {"error": {"code": "invalid_param"}}
     error_status = None
 
     def __init__(
@@ -178,7 +188,7 @@ class FakeTikTokPublisher(FakeAdapterBase):
         if privacy_level not in PRIVACY_LEVELS:
             raise PlatformError(
                 f"invalid privacy_level {privacy_level!r}",
-                payload={"error": {"code": "invalid_params"}},
+                payload={"error": {"code": "invalid_param"}},
             )
         if "is_aigc" in overrides and overrides["is_aigc"] is not True:
             # REQ-002 is an invariant, not a default. Defaulting it to True and
@@ -190,7 +200,7 @@ class FakeTikTokPublisher(FakeAdapterBase):
                 "is_aigc cannot be disabled -- REQ-002 requires the AI-disclosure "
                 "flag on every published item, and non-disclosure is the only "
                 "documented distribution penalty this platform applies [V]",
-                payload={"error": {"code": "invalid_params"}},
+                payload={"error": {"code": "invalid_param"}},
             )
         post_info = {
             "privacy_level": privacy_level,
@@ -239,14 +249,14 @@ class FakeTikTokPublisher(FakeAdapterBase):
             raise PlatformError(
                 "post_info.is_aigc must be True -- REQ-002 requires the "
                 "AI-disclosure flag on every published item",
-                payload={"error": {"code": "invalid_params"}},
+                payload={"error": {"code": "invalid_param"}},
             )
         self._fail_if_configured()
 
         if self.require_creator_info and not self.creator_info_queried:
             raise PlatformError(
                 "creator_info/query must be called before a direct post",
-                payload={"error": {"code": "invalid_params"}},
+                payload={"error": {"code": "invalid_param"}},
             )
 
         if self._partial:

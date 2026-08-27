@@ -170,9 +170,10 @@ REFRESH_TTL_SECONDS = 31536000
 
 # `[V]` developers.tiktok.com/doc/content-posting-api-reference-direct-post,
 # fetched 2026-08-27 (02-RESEARCH Common Pitfalls #4). Note `invalid_param`
-# SINGULAR: `connectors/fakes/fake_tiktok.py` carries `invalid_params` and says
-# in its own docstring that the value is a PLACEHOLDER, so the fake is not
-# evidence of the wire format and is not corrected from here.
+# SINGULAR. `connectors/fakes/fake_tiktok.py` carried the plural `invalid_params`
+# as a self-declared PLACEHOLDER until plan 02-04, which corrected it against
+# this same primary source -- so the fake now agrees with this tuple rather than
+# standing as a second, wrong spelling of the same code.
 TIKTOK_ERROR_CODES = (
     "invalid_param",
     "spam_risk_too_many_posts",

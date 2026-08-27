@@ -116,11 +116,16 @@ test fails and the filter becomes mandatory.
 from __future__ import annotations
 
 import logging
-from typing import Any, NamedTuple
+from typing import Any
 
 import httpx
 
-from connectors.ports import AccountStatusUnavailable, PlatformError
+from connectors.ports import (
+    AccountStatusUnavailable,
+    AnalyticsResult,
+    PlatformError,
+    RateLimit,
+)
 from ops.secrets import get_secret
 
 __all__ = [
@@ -134,9 +139,7 @@ __all__ = [
     "RATE_LIMIT_HEADERS",
     "TIMEOUT_SECONDS",
     "AllPlatformsFailed",
-    "AnalyticsResult",
     "PublishResponseUnrecognised",
-    "RateLimit",
     "RateLimited",
     "UrlOwnershipUnverified",
     "ZernioNotConfigured",
@@ -232,38 +235,13 @@ class ZernioNotConfigured(RuntimeError):
     """The Zernio API key is absent from the machine-scoped secret store."""
 
 
-class RateLimit(NamedTuple):
-    """
-    What the response headers said about our remaining budget.
-
-    Carried on every successful analytics read AND on `RateLimited`, so a caller
-    can back off proactively instead of waiting to be refused (D-45). Every field
-    is optional because a provider is free to omit a header on any given response
-    and a fabricated default would be a number the caller could not distinguish
-    from an observation.
-    """
-
-    limit: int | None = None
-    remaining: int | None = None
-    reset: str | None = None
-    retry_after: float | None = None
-
-
-class AnalyticsResult(NamedTuple):
-    """
-    A per-post analytics read.
-
-    `pending` is a first-class outcome rather than an error, because HTTP 202
-    means Zernio accepted the request and is still syncing `[CITED]` -- the post
-    exists, the numbers are not ready. Collapsing that into an exception would
-    make plan 02-05's collector treat "come back later" and "this failed" the
-    same way, and D-43's gap detector would then record a gap for a reading that
-    was merely early.
-    """
-
-    payload: dict[str, Any]
-    pending: bool
-    rate_limit: RateLimit
+#: `RateLimit` and `AnalyticsResult` are imported from `connectors/ports.py`
+#: rather than defined here. They are a CONTRACT between three layers -- this
+#: client, the Zernio fake, and plan 02-05's collector -- and a shape defined in
+#: the live module would either force the fake to import the live client (a
+#: coupling D-10's sibling design exists to avoid) or force it to invent its own,
+#: which is the "a fake that invents its own shape proves nothing" failure D-08
+#: names. `AccountStatusUnavailable` set the precedent in that same file.
 
 
 class RateLimited(PlatformError):

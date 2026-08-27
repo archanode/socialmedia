@@ -215,10 +215,15 @@ def _refuse(message: str) -> PlatformError:
     `PlatformError` rather than `ValueError` because `connectors/ports.py`
     defines it as the typed rejection the publish path already catches, and a
     builder refusal and an adapter refusal are the same class of event to the
-    caller: this payload is not publishable. The `invalid_params` code is the
-    one `fake_tiktok.py` uses; the envelope around it is not claimed.
+    caller: this payload is not publishable.
+
+    The code is `invalid_param` -- SINGULAR
+    `[V] developers.tiktok.com/doc/content-posting-api-reference-direct-post,
+    fetched 2026-08-27; 02-RESEARCH Common Pitfalls #4]`. It was `invalid_params`
+    until plan 02-04 corrected the placeholder this module had copied from
+    `fake_tiktok.py`. The ENVELOPE around the code is still not claimed.
     """
-    return PlatformError(message, payload={"error": {"code": "invalid_params"}})
+    return PlatformError(message, payload={"error": {"code": "invalid_param"}})
 
 
 def _reject_disclosure_override(
