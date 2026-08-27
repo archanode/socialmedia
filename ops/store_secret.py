@@ -62,7 +62,34 @@ KNOWN = {
         "and NOT the Transaction Pooler (breaks prepared statements and "
         "advisory locks, which the outbox and reaper depend on)."
     ),
-    "supabase_service_key": "Supabase service_role key.",
+    "supabase_url": (
+        "Supabase project API URL, https://<ref>.supabase.co -- the STORAGE "
+        "endpoint (D-34). NOT the database path: supabase_db_url above is the "
+        "Session Pooler URI and the two are not interchangeable. Assets are "
+        "published from a public bucket here because Zernio's Instagram docs "
+        "require media URLs be publicly accessible with no authentication."
+    ),
+    "supabase_service_key": (
+        "Supabase service_role key. Also the STORAGE WRITE credential (D-34) -- "
+        "it carries BYPASSRLS, so it is the one secret whose leak reads every "
+        "table with no policy evaluated. Never in a repo, an .env or a log."
+    ),
+    "zernio_api_key": (
+        "Zernio bridge API key (D-30). ONE key covers every connected account; "
+        "the per-account Zernio accountId is NOT a secret and lives in "
+        "accounts.credential_ref. Fetch at call time, never in a constructor."
+    ),
+    "tiktok_client_key": (
+        "TikTok developer app client key (REQ-015/REQ-032 direct-OAuth track, "
+        "plans 02-02/02-06). Separate from the Zernio bridge -- publishing does "
+        "NOT need it (D-29), and threading it through the bridge path is an "
+        "anti-pattern 02-RESEARCH names explicitly."
+    ),
+    "tiktok_client_secret": (
+        "TikTok developer app client secret (plans 02-02/02-06). The token "
+        "endpoint's RESPONSE BODY also contains secrets, so any exception raised "
+        "around it must be scrubbed the way notify/telegram.py scrubs its own."
+    ),
     "telegram_bot_token": "Telegram bot token from @BotFather (plan 01-06).",
     "telegram_chat_id": "Telegram chat id to page (plan 01-06).",
 }
