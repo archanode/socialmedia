@@ -1,18 +1,18 @@
 # HANDOFF — read this first when you come back
 
-**Written:** 2026-08-25 16:05 · **Updated:** 2026-08-25 — Phase 1 is verified, validated,
-secured and reviewed. All four sealing artifacts exist; 5/5 review Criticals fixed.
-**Suite: 508 passing.**
-**State:** Phase 1 complete and fully verified — reboot survival included. TikTok
-adapter decided (`bridge`, D-29). **Nothing blocks Phase 2 planning.**
-**Tests:** 502 passing on an exclusive run. **Commits:** 52.
+**Written:** 2026-08-25 16:05 · **Updated:** 2026-08-27 — Phase 2 discussion is
+complete; `02-CONTEXT.md` holds D-30…D-45. A live pool-staleness defect was found
+and fixed. **Suite: 512 passing.**
+**State:** Phase 1 sealed. Phase 2 context gathered. **Next action:
+`/gsd:plan-phase 2`.**
+**Commits:** 56.
 
 ---
 
-## ONE THING TO DO, and it needs elevation
+## ONE THING TO DO, and it needs elevation — STILL OUTSTANDING
 
-**Restart the service so it runs the fixed code.** It is currently running the
-pre-fix build — I cannot restart it, the SCM refused without elevation.
+**Restart the service so it runs the fixed code.** I cannot; the SCM refuses
+without elevation.
 
 ```
 # in an ELEVATED PowerShell
@@ -21,10 +21,18 @@ Get-Service MediaSystemOrchestrator
 Get-Content logs\service.log -Tail 20
 ```
 
-Nothing is broken while you wait: both Criticals affecting the runtime are
-**latent**, neither has fired, and the live secret store is correctly hardened.
-But CR-01's fix — the one that stops a failed stage wedging the pipeline
-forever — is not in the running process until this happens.
+**2026-08-27 — this did NOT happen on its own, and the note that said it would
+was wrong.** The 2026-08-25 state file recorded "machine shutdown; service will
+restart onto the fixed build at next boot". No boot occurred: `LastBootUpTime` is
+still 2026-08-25 16:40, and `logs/service.log` shows its last `Scheduler started`
+at `16:40:21` that day. The CR fixes landed at `22:06:58`. **The process has been
+up ~43 hours on the pre-fix build.**
+
+Do not assume a restart happened because a document said it was scheduled to.
+Check `Scheduler started` in the log against the commit time of the fix — that is
+the only pair of timestamps that settles it.
+
+One restart now picks up all five CR fixes *and* the pool fix below.
 
 ---
 
@@ -38,6 +46,63 @@ forever — is not in the running process until this happens.
 3. ~~Decide the TikTok adapter.~~ **DONE — `bridge`, 2026-08-25 (D-29).** Phase 2
    planning is unblocked. One gate carried into it: confirm the provider exposes the
    AI-disclosure flag REQ-002 requires. Reasoning below.
+
+---
+
+## 2026-08-27 session — what changed
+
+**Phase 2 discussion complete.** `02-CONTEXT.md` (D-30…D-45) and
+`02-DISCUSSION-LOG.md` are committed. Next: `/gsd:plan-phase 2`.
+
+**The provider gate carried in from D-29 was answered, and it changed the
+provider.** Ayrshare is **disqualified**: its docs state the API "only allows
+*setting* post-level options, not retrieving creator metadata" — no
+`creator_info` endpoint at all. `PublisherPort.creator_info()` exists precisely
+so no adapter can be written that structurally cannot make that call. **Zernio**
+passes both gates (`video_made_with_ai`, plus
+`GET /accounts/{id}/tiktok/creator-info` returning TikTok's own privacy enum) and
+is ~25× cheaper, which was a consequence and not the reason. See D-30.
+
+**Two places where a requirement, as literally written, does not fit the bridge
+path — both resolved in the open rather than papered over:**
+- **REQ-001's `PreToolUse` hook** names an enforcement point that does not exist
+  in Phase 2 (hooks fire on agent tool calls; agents are Phase 5). D-41: one guard
+  function, Phase 5's hook delegates to it.
+- **REQ-016's `X-Business-Use-Case-Usage` backoff** — through Zernio, Meta's
+  headers go to Zernio, not to us. D-45: honor what the bridge exposes and
+  **amend REQ-016 with the reasoning**. That amendment is not yet written.
+
+**Five `[M]` claims are load-bearing and unverified** — full detail in
+`02-CONTEXT.md` under Must Verify. The big one: Zernio's audited-client premise
+is a *vendor claim about how TikTok treats its own client*, and D-29's entire
+premise rests on it. D-32 pins the adapter to `SELF_ONLY` until one real public
+post is verified visible from a logged-out view.
+
+### A live defect, found and fixed: the pool handed out dead connections
+
+Between 08-25 and 08-27 the running service logged **43 job failures** in three
+bursts after long idle gaps — reaper sweeps, health checks and tracer triggers,
+all `OperationalError: server closed the connection unexpectedly`, each followed
+**afterwards** by `discarding closed connection: <Connection [BAD]>`.
+
+**The ordering was the bug.** Supabase's Session Pooler closes idle server-side
+connections, but a pooled connection does not learn it is dead until something
+writes to it. With no `check`, the pool handed the corpse to the caller, the
+caller's query raised, and only then did the pool discard it.
+
+Fixed in `db/client.py`: `check=ConnectionPool.check_connection`,
+`max_idle=300`, `max_lifetime=1800`. Pool construction extracted into
+`new_pool()` so the regression test runs against the real production kwargs
+rather than a hand-copied fixture that could drift.
+
+`tests/test_pool_staleness.py` carries **its own negative control** — the same
+`pg_terminate_backend` kill with `check=None`, asserting the caller *does* die.
+Note `conn.close()` does **not** reproduce this: the client must still believe
+the connection is alive, which is why the kill is issued from a second
+connection.
+
+**This is distinct from WR-02.** WR-02 is about holding a connection too long;
+this was about handing out a stale one. WR-02 remains an open gate on Phase 5.
 
 Then: `/gsd:verify-work 1` and `/gsd:code-review 1`, or go straight to
 `/gsd:discuss-phase 2`.
