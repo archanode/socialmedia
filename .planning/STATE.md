@@ -3,16 +3,16 @@ gsd_state_version: 1.0
 current_phase: 02
 current_phase_name: Publish path
 status: executing
-stopped_at: Completed 02-02-PLAN.md
-last_updated: "2026-08-27T16:40:49.974Z"
+stopped_at: Completed 02-03-PLAN.md
+last_updated: "2026-08-27T17:18:44.164Z"
 last_activity: 2026-08-27
 last_activity_desc: Phase 02 execution started
-state_head: 6645a413cd982f77b3ac9b80fe3236dbe3ecf02c
+state_head: f84f7021d09fc44b03e49caa8b77b1c2432df627
 progress:
   total_phases: 7
   completed_phases: 1
   total_plans: 14
-  completed_plans: 7
+  completed_plans: 9
   percent: 14
 ---
 
@@ -29,7 +29,7 @@ each brand, and acts on it.
 ## Current Position
 
 Phase: 02 (Publish path) — EXECUTING
-Plan: 3 of 8
+Plan: 4 of 8
 Status: Ready to execute
 VERIFIED (2026-08-25 09:15:24, ctx=SERVICE, user=MOBILEDESK$, fingerprint c256f17a5869 matching
 the interactive read -- LocalSystem decrypted the SAME secret, not merely a non-empty value).
@@ -106,6 +106,7 @@ Progress: [█░░░░░░░░░] 14%
 | Phase 01 P06 | 78min | 3 tasks | 17 files |
 | Phase 02 P01 | 32 min | 3 tasks | 12 files |
 | Phase 02 P02 | 28 min | 2 tasks | 2 files |
+| Phase 02 P03 | 31 min | 3 tasks | 10 files |
 
 ## Accumulated Context
 
@@ -176,6 +177,14 @@ Decisions are logged in PROJECT.md Key Decisions table. Locked at initialization
 - [Phase 02]: connectors/tiktok_oauth.py imports no urllib at all: httpx.QueryParams does the consent-URL encoding and the docs-mandated percent-decoding, so the module has exactly one HTTP stack
 - [Phase 02]: No httpx redacting log filter for the TikTok track (unlike notify/telegram.py): TikTok's secrets ride in a form-encoded BODY and httpx logs only the request line -- recorded as a reasoned absence so nobody reads it as an oversight
 - [Phase 02]: The direct-OAuth track's accounts/channel/asset rows are bootstrapped by the authorize verb only, under the slug direct-oauth-track, so a typo'd --credential-ref cannot silently create a second account and rotate the wrong one
+- [Phase 02]: Open Question 2 withdrawn, not hedged: Facebook DOES expose provenance_info.is_gen_ai [V] on the Page /photos edge; the unobserved claim is whether Zernio FORWARDS it, and that is what the ai_disclosure probe answers
+- [Phase 02]: DisclosureNotProbed subclasses BOTH CapabilityNotProbed and DisclosureNotSet so 'cannot prove the mechanism' lands in the same branch as 'does not disclose'; VisibilityNotProbed deliberately does not, because a silently-private post and an undisclosed post need different operator responses
+- [Phase 02]: VisibilityNotSet added: once a public_visibility probe row exists, 'not SELF_ONLY' stops refusing, so a TikTok payload naming no privacy_level would sail through the door D-32 just opened
+- [Phase 02]: The guard derives media_type from post_info rather than taking a new parameter -- D-41 marks the signature costly to change, and a parameter could be passed inconsistently with the payload it describes
+- [Phase 02]: A Facebook post is gated per media type present in mediaItems; a mixed carousel is two claims, because Meta documents provenance_info on /photos [V] and on no video edge [V-negative]
+- [Phase 02]: ops/submit.build_post_info refuses tiktok and facebook outright -- for those two a minimal payload omits privacy_level (REQ-032) or mediaItems (REQ-029), so 'minimal' and 'compliant' are mutually exclusive
+- [Phase 02]: publish/guard.py restates PRIVACY_LEVELS instead of importing from connectors/: an enforcement layer that depends on the layer it enforces can be disarmed by editing the latter; a test compares the two copies
+- [Phase 02]: capability_probes is NOT in conftest's truncate lists -- a snapshot/restore fixture protects operator evidence the suite would otherwise destroy against the live Supabase project
 
 ### Pending Todos
 
@@ -250,6 +259,6 @@ None yet.
 
 ## Session
 
-**Last session:** 2026-08-27T16:40:28.219Z
-**Stopped at:** Completed 02-02-PLAN.md
+**Last session:** 2026-08-27T17:18:22.266Z
+**Stopped at:** Completed 02-03-PLAN.md
 **Resume file:** None
