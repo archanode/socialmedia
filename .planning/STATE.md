@@ -3,16 +3,16 @@ gsd_state_version: 1.0
 current_phase: 02
 current_phase_name: Publish path
 status: executing
-stopped_at: Completed 02-04-PLAN.md
-last_updated: "2026-08-27T18:58:58.728Z"
+stopped_at: Completed 02-08-PLAN.md
+last_updated: "2026-08-27T19:45:10.381Z"
 last_activity: 2026-08-27
 last_activity_desc: Phase 02 execution started
-state_head: 1cb5bb416965a5d6d020f569c198603ba24cb298
+state_head: 07972962636a17815c7a4684ebe9e47b9d8af9c8
 progress:
   total_phases: 7
   completed_phases: 1
   total_plans: 14
-  completed_plans: 10
+  completed_plans: 11
   percent: 14
 ---
 
@@ -29,7 +29,7 @@ each brand, and acts on it.
 ## Current Position
 
 Phase: 02 (Publish path) — EXECUTING
-Plan: 5 of 8
+Plan: 6 of 8
 Status: Ready to execute
 VERIFIED (2026-08-25 09:15:24, ctx=SERVICE, user=MOBILEDESK$, fingerprint c256f17a5869 matching
 the interactive read -- LocalSystem decrypted the SAME secret, not merely a non-empty value).
@@ -108,6 +108,7 @@ Progress: [█░░░░░░░░░] 14%
 | Phase 02 P02 | 28 min | 2 tasks | 2 files |
 | Phase 02 P03 | 31 min | 3 tasks | 10 files |
 | Phase 02 P04 | 95 min | 3 tasks | 10 files |
+| Phase 02 P08 | 118 min | 3 tasks | 6 files |
 
 ## Accumulated Context
 
@@ -192,6 +193,9 @@ Decisions are logged in PROJECT.md Key Decisions table. Locked at initialization
 - [Phase 02]: PRODUCTION_PACKAGES is now asserted against the disk both ways; plan 02-01's publish/ escape proved a hand-maintained inclusion list decays silently, and Task 3 had recorded that history in a comment rather than a control
 - [Phase 02]: AnalyticsResult and RateLimit live in connectors/ports.py, not the live client -- a fake inventing its own shape proves nothing, and a fake importing the live client breaks the D-10 sibling design
 - [Phase 02]: No httpx redacting filter on the Zernio track: the key rides in a header, recorded as a reasoned absence and pinned by a test asserting the key never reaches a request URL
+- [Phase 02]: ops/submit.py's post_info_for() is the single production post_info construction site; hand-assembling a payload anywhere on the submit path is prohibited — REQ-029's Facebook link-post rejection lives ONLY in build_facebook_post_info -- unlike REQ-002 and REQ-032 the guard has no duplicate, so a bypass leaves the invariant unenforced everywhere and invisible to both unit tests and a live smoke
+- [Phase 02]: publish_item takes the approval's freshly-committed attempt ids; a marker written by this run's approval is not crash residue — Without it the recovery probe fires on the FIRST publish and the live ZernioPublisher (no published_post_id by design, 02-04) answers NeedsOperator -- nothing could ever publish through the production adapter. Hidden because every fake implements the probe.
+- [Phase 02]: A channel with no accounts.credential_ref gets an UnconfiguredAccount that raises on every port method, and is refused before approval — Preserves D-40 sibling isolation without ever handing the publish path a placeholder adapter that might appear to work
 
 ### Pending Todos
 
@@ -266,6 +270,6 @@ None yet.
 
 ## Session
 
-**Last session:** 2026-08-27T18:56:44.116Z
-**Stopped at:** Completed 02-04-PLAN.md
+**Last session:** 2026-08-27T19:45:10.266Z
+**Stopped at:** Completed 02-08-PLAN.md
 **Resume file:** None

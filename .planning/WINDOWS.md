@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 11
+open_count: 12
 waived_count: 0
 fixed_count: 0
-total_count: 11
-last_updated: 2026-08-27T18:49:28.038Z
+total_count: 12
+last_updated: 2026-08-27T19:45:25.099Z
 ---
 
 # Broken Windows Ledger
@@ -26,6 +26,7 @@ last_updated: 2026-08-27T18:49:28.038Z
 | 9 | 02 | stub | connectors/zernio_client.py | 196 | [ASSUMED] PUBLISH_POST_ID_PATHS and the 200-error-envelope markers — Zernio's response/error envelopes were not found (Open Question 7) | open |  | 2026-08-27T17:51:33.281Z |  |
 | 10 | 02 | stub | connectors/fakes/fake_zernio.py | 242 | PLACEHOLDER creator-info postingLimits/commercialContentTypes values and the PLACEHOLDER analytics values — key sets are CITED, values are not observed | open |  | 2026-08-27T17:51:33.714Z |  |
 | 11 | 02 | todo | tests/test_paging.py | 528 | The D-10 telegram-import ban walks its own hand-maintained package list, a second copy of the PRODUCTION_PACKAGES inclusion list that plan 02-04's new drift guard does not cover; a package added and listed in test_permission_discipline.py but not here silently stops being scanned for the import ban | open |  | 2026-08-27T18:49:28.038Z |  |
+| 12 | 02 | deviation | ops/submit.py |  | Facebook is unpublishable through the ops/submit.py CLI: build_facebook_post_info requires non-empty mediaItems and the CLI exposes no way to supply them (the asset URL only exists after the upload, which runs after the guard). Refused loudly at build time; Phase 3's generator resolves it. | open |  | 2026-08-27T19:45:25.099Z |  |
 
 ````json
 [
@@ -159,6 +160,18 @@ last_updated: 2026-08-27T18:49:28.038Z
     "status": "open",
     "reason": "",
     "recorded_at": "2026-08-27T18:49:28.038Z",
+    "resolved_at": null
+  },
+  {
+    "id": 12,
+    "kind": "deviation",
+    "phase": "02",
+    "file": "ops/submit.py",
+    "line": null,
+    "description": "Facebook is unpublishable through the ops/submit.py CLI: build_facebook_post_info requires non-empty mediaItems and the CLI exposes no way to supply them (the asset URL only exists after the upload, which runs after the guard). Refused loudly at build time; Phase 3's generator resolves it.",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-08-27T19:45:25.099Z",
     "resolved_at": null
   }
 ]
