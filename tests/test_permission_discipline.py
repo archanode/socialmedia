@@ -982,3 +982,99 @@ def test_the_production_scan_covers_the_modules_it_claims_to():
         "match themselves"
     )
     assert not any(".venv" in s for s in scanned)
+
+
+# ---------------------------------------------------------------------------
+# The inclusion list itself, guarded
+# ---------------------------------------------------------------------------
+#
+# `PRODUCTION_PACKAGES` is an inclusion list, and this module's own docstring
+# says an EXCLUSION list "silently stops covering a package somebody adds
+# later". The mirror-image failure is real and has already happened once: plan
+# 02-01 added the `publish/` package to the tree and to no inclusion list, and
+# every AST tripwire in this file went on passing while covering less than it
+# claimed. The prose comment on the `publish` entry above records that history;
+# a comment is not a control.
+#
+# So the list is checked against the disk. Nothing here needs an exclusion list
+# of its own: a directory is in scope when it CONTAINS Python source, which
+# `site/`, `backups/` and `logs/` do not, and dot-directories (`.venv`,
+# `.planning`, `.git`, `.gsd`) are skipped by name-prefix rather than by
+# enumeration. `tests` is the single named non-production Python package, and
+# naming it here -- rather than filtering it out inside the helper -- is what
+# makes the assertion an equality instead of a subset check.
+
+
+def top_level_python_dirs(root: pathlib.Path) -> set[str]:
+    """
+    Every top-level directory under `root` that contains Python source.
+
+    Takes `root` as a parameter so the negative control below can run the REAL
+    discovery over a planted tree -- the same reason `engagement_offenders`
+    takes a tree rather than reading the repo itself.
+    """
+    return {
+        entry.name
+        for entry in root.iterdir()
+        if entry.is_dir()
+        and not entry.name.startswith(".")
+        and any(entry.rglob("*.py"))
+    }
+
+
+def test_the_production_package_list_covers_every_package_on_disk():
+    """
+    The tripwires cannot be defeated by adding a package nobody listed.
+
+    Without this, `PRODUCTION_PACKAGES` is a promise maintained by memory, and
+    the REQ-003 engagement scan's claim that "a client module added in Phase 5
+    is covered the moment it lands" holds only for modules added INSIDE a
+    package that already exists. A Phase 5 `community/` package -- exactly where
+    a reply-to-comments feature would live, and therefore exactly where an
+    outbound-engagement method would be most tempting -- would land outside
+    every scan in this file and turn none of them red.
+
+    Failing loudly on an unlisted package forces the decision to be made and
+    written down, which is the only version of this that survives contact with
+    a future session in a hurry.
+    """
+    discovered = top_level_python_dirs(REPO_ROOT)
+    expected = set(PRODUCTION_PACKAGES) | {"tests"}
+
+    unlisted = discovered - expected
+    assert not unlisted, (
+        "Python package(s) on disk that no scan in this file covers: "
+        + ", ".join(sorted(unlisted))
+        + ". Add each to PRODUCTION_PACKAGES so the REQ-003 engagement scan, "
+        "the REQ-010 permission-mode scan and the SQL-composition scan reach "
+        "it -- or, if it is genuinely not production code, say so here with a "
+        "reason. Silence is what plan 02-01's `publish/` gap was made of."
+    )
+
+    missing = expected - discovered
+    assert not missing, (
+        "PRODUCTION_PACKAGES names package(s) that are not on disk: "
+        + ", ".join(sorted(missing))
+        + ". A renamed or deleted package leaves the list pointing at nothing "
+        "and rglob returning nothing, which is a scan that passes vacuously."
+    )
+
+
+def test_the_package_drift_check_would_catch_an_unlisted_package(tmp_path):
+    """
+    Negative control for the guard above -- it runs the real discovery helper.
+
+    Plants the exact shape of the 02-01 miss: a new top-level package holding
+    Python source, alongside a data-only directory and a dot-directory that
+    must both stay invisible.
+    """
+    (tmp_path / "connectors").mkdir()
+    (tmp_path / "connectors" / "ports.py").write_text("", encoding="utf-8")
+    (tmp_path / "community").mkdir()
+    (tmp_path / "community" / "replies.py").write_text("", encoding="utf-8")
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets" / "logo.png").write_bytes(b"")
+    (tmp_path / ".venv").mkdir()
+    (tmp_path / ".venv" / "vendored.py").write_text("", encoding="utf-8")
+
+    assert top_level_python_dirs(tmp_path) == {"connectors", "community"}
