@@ -23,3 +23,9 @@ backups/
 # vercel
 .vercel/
 node_modules/
+
+# GSD run-scoped state -- a pid, a session id and a timestamp, all of which are
+# true only for the process that wrote them. Committing either would hand the
+# next session a lock naming a pid that no longer exists.
+.gsd/
+.planning/milestone.lock

@@ -44,7 +44,7 @@ into a plan's `must_haves`.
   survives the compositing and encoding steps into the final artifact. A negative test asserts the
   publish hook rejects a payload with the flag absent or false.
 
-- [ ] **REQ-003**: No automated outbound engagement. Replies to comments on our own posts are
+- [x] **REQ-003**: No automated outbound engagement. Replies to comments on our own posts are
   permitted. Automated liking, following, or comment-spraying is an explicit, enforced platform
   violation with a documented enforcement ladder on TikTok `[V]`. Do not build it, ever, even if
   asked in a later session.
@@ -422,7 +422,7 @@ lands.
 | REQ-031 One session per stage | Phase 01 | — | Complete (01-05) |
 | REQ-001 Idempotent publishing | Phase 02 | — | Pending |
 | REQ-002 AI disclosure always set | Phase 02 (flag) | Phase 03 (C2PA embed) | Pending |
-| REQ-003 No automated outbound engagement | Phase 02 | Phase 05 (Community Manager) | Pending |
+| REQ-003 No automated outbound engagement | Phase 02 | Phase 05 (Community Manager) | Complete (02-04) |
 | REQ-015 Token lifecycle rotation | Phase 02 | — | Pending |
 | REQ-016 Metrics persisted continuously | Phase 02 | — | Pending |
 | REQ-029 Facebook redistribution only | Phase 02 | Phase 05 (calendar) | Pending |
@@ -445,7 +445,6 @@ lands.
 | REQ-023 Symmetric promotion/demotion + rollback | Phase 06 | — | Pending |
 | REQ-024 Platform step-change freeze | Phase 06 | — | Pending |
 | REQ-028 Autonomy graduation in code | Phase 07 | — | Pending |
-
 
 ### REQ-009 status detail (2026-08-24)
 

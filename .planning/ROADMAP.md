@@ -116,7 +116,7 @@ Posting API. Idempotency via `publications.idempotency_key` and the outbox patte
 written in the same transaction as approval). Pre-flight auth check before every scheduled post.
 Spec validation.
 
-**Plans**: 3/8 plans executed
+**Plans**: 4/8 plans executed
 
 Plans:
 **Wave 1**
@@ -127,7 +127,7 @@ Plans:
 **Wave 2** *(blocked on Wave 1 completion)*
 
 - [x] 02-03-PLAN.md — Payload builders + capability_probes migration + guard extension: disclosure structural on all three platforms, SELF_ONLY pin, link-post rejection (REQ-002, REQ-029, REQ-032)
-- [ ] 02-04-PLAN.md — Hand-written Zernio httpx client, full contract-grounded fake, REQ-003 AST tripwire with negative control (REQ-003, REQ-002)
+- [x] 02-04-PLAN.md — Hand-written Zernio httpx client, full contract-grounded fake, REQ-003 AST tripwire with negative control (REQ-003, REQ-002)
 
 **Wave 3** *(blocked on Wave 2 completion)*
 
@@ -366,7 +366,7 @@ verified, and what to change in the roadmap.
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Foundations and ops skeleton | 6/6 | In Progress|  |
-| 2. Publish path | 3/8 | In Progress|  |
+| 2. Publish path | 4/8 | In Progress|  |
 | 3. Generation pipeline | 0/TBD | Not started | - |
 | 4. Research engine | 0/TBD | Not started | - |
 | 5. Agent team and strategy cascade | 0/TBD | Not started | - |

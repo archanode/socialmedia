@@ -3,16 +3,16 @@ gsd_state_version: 1.0
 current_phase: 02
 current_phase_name: Publish path
 status: executing
-stopped_at: Completed 02-03-PLAN.md
-last_updated: "2026-08-27T17:18:44.164Z"
+stopped_at: Completed 02-04-PLAN.md
+last_updated: "2026-08-27T18:58:58.728Z"
 last_activity: 2026-08-27
 last_activity_desc: Phase 02 execution started
-state_head: f84f7021d09fc44b03e49caa8b77b1c2432df627
+state_head: 1cb5bb416965a5d6d020f569c198603ba24cb298
 progress:
   total_phases: 7
   completed_phases: 1
   total_plans: 14
-  completed_plans: 9
+  completed_plans: 10
   percent: 14
 ---
 
@@ -29,7 +29,7 @@ each brand, and acts on it.
 ## Current Position
 
 Phase: 02 (Publish path) — EXECUTING
-Plan: 4 of 8
+Plan: 5 of 8
 Status: Ready to execute
 VERIFIED (2026-08-25 09:15:24, ctx=SERVICE, user=MOBILEDESK$, fingerprint c256f17a5869 matching
 the interactive read -- LocalSystem decrypted the SAME secret, not merely a non-empty value).
@@ -107,6 +107,7 @@ Progress: [█░░░░░░░░░] 14%
 | Phase 02 P01 | 32 min | 3 tasks | 12 files |
 | Phase 02 P02 | 28 min | 2 tasks | 2 files |
 | Phase 02 P03 | 31 min | 3 tasks | 10 files |
+| Phase 02 P04 | 95 min | 3 tasks | 10 files |
 
 ## Accumulated Context
 
@@ -185,6 +186,12 @@ Decisions are logged in PROJECT.md Key Decisions table. Locked at initialization
 - [Phase 02]: ops/submit.build_post_info refuses tiktok and facebook outright -- for those two a minimal payload omits privacy_level (REQ-032) or mediaItems (REQ-029), so 'minimal' and 'compliant' are mutually exclusive
 - [Phase 02]: publish/guard.py restates PRIVACY_LEVELS instead of importing from connectors/: an enforcement layer that depends on the layer it enforces can be disarmed by editing the latter; a test compares the two copies
 - [Phase 02]: capability_probes is NOT in conftest's truncate lists -- a snapshot/restore fixture protects operator evidence the suite would otherwise destroy against the live Supabase project
+- [Phase 02]: The 02-01 forward obligation resolved by NOT implementing published_post_id -- Zernio documents no read surface keyed on a caller-supplied external reference, so the orchestrator's getattr misses by design, _probe_published raises NeedsOperator and the write-ahead marker survives; a probe built on the analytics endpoint would answer a different question and turn a known-uncertain state into a confidently wrong one
+- [Phase 02]: The REQ-003 AST tripwire scans EVERY production file, not just connectors/ -- a scan scoped to one package is defeated by moving a module out of it
+- [Phase 02]: comment and message are flagged only when the name's LEADING token is a creation verb, so reply_to_comment_on_own_post -- which REQ-003 explicitly permits -- stays legal; a guard that fires on the one permitted method is a guard somebody eventually loosens
+- [Phase 02]: PRODUCTION_PACKAGES is now asserted against the disk both ways; plan 02-01's publish/ escape proved a hand-maintained inclusion list decays silently, and Task 3 had recorded that history in a comment rather than a control
+- [Phase 02]: AnalyticsResult and RateLimit live in connectors/ports.py, not the live client -- a fake inventing its own shape proves nothing, and a fake importing the live client breaks the D-10 sibling design
+- [Phase 02]: No httpx redacting filter on the Zernio track: the key rides in a header, recorded as a reasoned absence and pinned by a test asserting the key never reaches a request URL
 
 ### Pending Todos
 
@@ -259,6 +266,6 @@ None yet.
 
 ## Session
 
-**Last session:** 2026-08-27T17:18:22.266Z
-**Stopped at:** Completed 02-03-PLAN.md
+**Last session:** 2026-08-27T18:56:44.116Z
+**Stopped at:** Completed 02-04-PLAN.md
 **Resume file:** None
