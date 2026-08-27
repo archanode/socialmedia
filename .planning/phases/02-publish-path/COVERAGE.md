@@ -82,7 +82,9 @@ and are unchanged.
 
 Every INTEGRATE row maps to a concrete plan: publish/creator-info/analytics to plans 02-01/02-03/
 02-04/02-05, the direct-OAuth rows to 02-02/02-06, Storage to plan 02-08 Task 2 (split out of
-02-01 for context budget; production builder wiring is 02-08 Task 1). Probe-gated rows are
+02-01 for context budget; production builder wiring is 02-08 Task 1, and the production
+per-account ZernioPublisher adapter factory — the default `adapters` for ops/submit and the
+collector's `production_client_factory` — is 02-08 Task 3 and 02-05 Task 1 respectively). Probe-gated rows are
 INTEGRATE-with-a-gate, not opt-outs: the code path exists and is tested; only the live permission
 is withheld until observation (D-32 pattern). REQ-003 rows appear explicitly on all three platform
 surfaces by design — the visible refusal is the coverage record working as intended.
