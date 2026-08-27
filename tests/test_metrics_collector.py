@@ -1,6 +1,16 @@
 """
 The metrics collector and its gap detector (REQ-016, D-42/43/44/45).
 
+The one test that matters most
+------------------------------
+`test_gap_detector_reads_rows_not_collector_ran`. Everything else here proves
+the collector does its job; that one proves the WATCHER cannot be fooled by a
+collector that runs, fails and reports having run -- Phase 1's CR-01 arriving in
+a new place. It carries its own mutation control: a detector variant keyed on
+the `metrics.collected` event is built inside the test and asserted to pass
+vacuously on the exact cycle that lost the data, so "our detector fires" is a
+claim with a counterexample attached rather than a green tick.
+
 Why the fake needs a numeric wrapper
 ------------------------------------
 `FakeZernioPublisher.get_analytics` returns Zernio's documented field names
@@ -15,7 +25,7 @@ inverted. A fake MORE capable than the live transport hides a broken production
 path behind green tests. Here the fake is LESS capable: if the live endpoint
 turns out to return numbers as strings, `_observations` records them under
 `skipped_non_numeric` and writes nothing -- and writing nothing is precisely
-what the gap detector pages about. The failure is loud, which is the only
+what `check_metric_gaps` pages about. The failure is loud, which is the only
 acceptable direction for an unobserved assumption.
 """
 
@@ -324,6 +334,11 @@ def test_sync_pending_skips_the_publication_without_a_finding(clean_b5_tables):
 
     assert (result.pending, result.rows_written, result.failed) == (1, 0, 0)
     assert metric_rows(conn) == []
+    assert check_kinds(conn) == []
+
+
+def check_kinds(conn, now=NOW) -> list[str]:
+    return kinds(collector.check_metric_gaps(conn, now=now))
 
 
 def test_all_platforms_failed_logs_metrics_fetch_failed(clean_b5_tables):
@@ -396,10 +411,15 @@ def test_zero_live_publications_is_clean(clean_b5_tables):
     conn = clean_b5_tables
 
     result = collector.collect_metrics(conn, lambda _p: NumericZernio(), now=NOW)
+    findings = collector.check_metric_gaps(conn, now=NOW)
+    notifier = FakeNotificationPort()
+    collector.page_findings(conn, findings, notifier)
 
     assert result == collector.CollectionResult(
         considered=0, collected=0, rows_written=0, pending=0, failed=0
     )
+    assert findings == []
+    assert notifier.pages == []
     assert metric_rows(conn) == []
     # The cycle still leaves a trace: "nothing to do" and "did not run" must be
     # distinguishable after the fact.
@@ -423,6 +443,157 @@ def test_the_taper_phase_does_not_collect_daily(clean_b5_tables):
     conn.execute("DELETE FROM metrics_timeseries WHERE publication_id = %s", (pub,))
     seed_reading(conn, pub, hours_ago=9 * 24)
     assert collector.collect_metrics(conn, lambda _p: client, now=NOW).collected == 1
+
+
+# ===========================================================================
+# Gap detection (D-43, CR-01)
+# ===========================================================================
+
+
+def test_gap_detection_tiers(clean_b5_tables):
+    """
+    D-43's two tiers, and the day boundary between flagged and not.
+
+    `[edge REQ-016/boundary]` a publication at/past maturation close with ZERO
+    readings is terminal -- REQ-004 will never be able to score it.
+    `[edge REQ-016/adjacency]` rows through today are clean; the SAME publication
+    with rows only through yesterday is a warning. The nearest neighbour on
+    either side of the boundary is what the tier rule has to get right, so both
+    are asserted on one publication rather than on two conveniently different
+    ones.
+    """
+    conn = clean_b5_tables
+
+    fresh = seed_publication(conn, handle="@fresh", published_days_ago=2)
+    seed_reading(conn, fresh, hours_ago=1)
+    assert collector.check_metric_gaps(conn, now=NOW) == [], (
+        "a publication with rows through today was flagged"
+    )
+
+    # Same publication, one day older reading: the adjacent case is a WARNING.
+    conn.execute("DELETE FROM metrics_timeseries WHERE publication_id = %s", (fresh,))
+    seed_reading(conn, fresh, hours_ago=30)
+    warnings = collector.check_metric_gaps(conn, now=NOW)
+    assert kinds(warnings) == ["metrics.gap"]
+    assert warnings[0].subject == str(fresh)
+
+    # Past the maturation window with nothing at all: ALERT.
+    matured = seed_publication(conn, handle="@matured", published_days_ago=5)
+    findings = collector.check_metric_gaps(conn, now=NOW)
+    by_subject = {f.subject: f.kind for f in findings}
+    assert by_subject[str(matured)] == "metrics.terminal_loss"
+    assert by_subject[str(fresh)] == "metrics.gap", (
+        "a still-backfillable miss escalated to the alert tier"
+    )
+
+    # Approaching the 90-day retention edge with holes: ALERT, even though rows
+    # exist -- what is missing there can never be recovered from anyone.
+    edge = seed_publication(conn, handle="@edge", published_days_ago=85)
+    seed_reading(conn, edge, hours_ago=10 * 24)
+    at_edge = {f.subject: f.kind for f in collector.check_metric_gaps(conn, now=NOW)}
+    assert at_edge[str(edge)] == "metrics.terminal_loss"
+
+
+def test_gap_detector_reads_rows_not_collector_ran(clean_b5_tables):
+    """
+    CR-01, with its own mutation control. `[edge REQ-016/ordering]`
+
+    The cycle here is the exact failure shape: the collector RUNS, every fetch
+    fails, `metrics.collected` is written saying so, and zero rows land. A
+    detector that asked "did the collector run" would see a job that ran on
+    schedule and report a healthy system on the one cycle that lost the data --
+    which is Phase 1's CR-01 verbatim, where a failing stage refreshed the
+    heartbeat that was supposed to reveal it.
+
+    Three assertions, escalating in strength:
+      1. ours fires
+      2. the event-keyed variant does NOT -- built here so the claim has a
+         counterexample attached instead of a green tick
+      3. the detector's own code contains no reference to `events` at all, so
+         the property is structural rather than a rule someone must remember
+    """
+    conn = clean_b5_tables
+    pub = seed_publication(conn, handle="@lost", published_days_ago=5)
+
+    findings = collector.metrics_job(
+        conn,
+        client_factory=lambda _p: AllPlatformsFailedZernio(platform="instagram"),
+        notifier=FakeNotificationPort(),
+        now=NOW,
+    )
+
+    ran = events(conn, "metrics.collected")
+    assert ran and ran[-1]["rows_written"] == 0, (
+        "the setup is wrong: the collector must have RUN and written nothing"
+    )
+    assert metric_rows(conn, pub) == []
+    assert kinds(findings) == ["metrics.terminal_loss"]
+
+    # 2. The mutation control. This is what a plausible-looking wrong detector
+    #    does, and it must NOT reproduce our result.
+    def detector_keyed_on_the_collector_having_run(conn) -> list[str]:
+        row = conn.execute(
+            "SELECT max(ts) FROM events WHERE category = 'metrics.collected'"
+        ).fetchone()
+        return [] if row and row[0] is not None else ["metrics.gap"]
+
+    assert detector_keyed_on_the_collector_having_run(conn) == [], (
+        "the mutation control was supposed to pass vacuously here; if it fires, "
+        "this test is no longer proving the difference it claims to prove"
+    )
+
+    # 3. Structural: no `events` anywhere in the detector's own source.
+    tree = ast.parse(
+        textwrap.dedent(inspect.getsource(collector.check_metric_gaps))
+    )
+    body = tree.body[0].body
+    if (
+        body
+        and isinstance(body[0], ast.Expr)
+        and isinstance(body[0].value, ast.Constant)
+    ):
+        body = body[1:]  # the docstring explains the rule; it is not code
+    literals = [
+        node.value
+        for stmt in body
+        for node in ast.walk(stmt)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    ]
+    assert not any("events" in text for text in literals), (
+        "check_metric_gaps names the events table; CR-01 requires it read rows"
+    )
+    assert "events" not in collector._LIVE_PUBLICATIONS_SQL.lower(), (
+        "the detector's query joins the event log -- it can now be fooled by "
+        "bookkeeping, which is the whole failure CR-01 names"
+    )
+
+
+def test_gap_finding_suppressed_within_cooldown(clean_b5_tables):
+    """
+    Findings are always logged; the PAGE is rate-limited to one per hour per key.
+
+    Alert fatigue is not cosmetic -- 144 identical pages a day gets the channel
+    muted, and a muted channel is a broken alert path for everything after it.
+    The finding still comes back on the second run, because the caller is asking
+    "what is wrong", not "what did we just shout about".
+    """
+    conn = clean_b5_tables
+    pub = seed_publication(conn, handle="@repeat", published_days_ago=2)
+    seed_reading(conn, pub, hours_ago=30)
+
+    first = FakeNotificationPort()
+    findings = collector.check_metric_gaps(conn, now=NOW)
+    collector.page_findings(conn, findings, first)
+    assert len(first.pages) == 1
+    assert findings[0].key == f"metrics.gap:{pub}"
+
+    second = FakeNotificationPort()
+    again = collector.check_metric_gaps(conn, now=NOW)
+    collector.page_findings(conn, again, second)
+
+    assert kinds(again) == ["metrics.gap"], "the finding disappeared, not just the page"
+    assert second.pages == [], "the same finding paged twice inside the cooldown"
+    assert len(events(conn, "metrics.finding")) == 2, "findings must always be logged"
 
 
 # ===========================================================================
@@ -494,6 +665,7 @@ def test_job_metrics_default_client_factory_constructs_zernio(
         yield conn
 
     monkeypatch.setattr(collector, "get_conn", fake_get_conn)
+    monkeypatch.setattr(collector, "build_notifier", FakeNotificationPort)
 
     job.func(now=NOW)
 

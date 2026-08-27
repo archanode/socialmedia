@@ -14,8 +14,7 @@ before the retention edge is permanent data loss -- not a delayed read.
 Two halves, and the second one is the point
 -------------------------------------------
 `collect_metrics` pulls per-post analytics through the Zernio bridge and writes
-raw observations. The gap detector that lands next in this module asks the
-only question that can catch it failing: did those rows APPEAR?
+raw observations. `check_metric_gaps` asks whether those rows APPEARED.
 
 The second half exists because the first half can fail in the one way that
 looks exactly like success: a collector that runs on schedule, logs that it ran,
@@ -27,15 +26,16 @@ forward verbatim:
     **The gap detector checks whether ROWS APPEARED, never whether the
     COLLECTOR RAN.**
 
-Mechanically that means the detector (next task, in this module) reads `max(collected_at)` per
+Mechanically that means `check_metric_gaps` reads `max(collected_at)` per
 publication out of `metrics_timeseries` and consults NO event, NO job-run
 timestamp and NO in-process counter. `ops/health.py`'s silent-stream check needs
 a `category NOT LIKE 'health.%'` clause to avoid watching a timestamp it
 refreshes itself; the equivalent here is stronger and structural -- the detector
 never touches the `events` table at all, so there is no bookkeeping for it to
-accidentally count. That property gets its own test, with a mutation control:
-a detector keyed on the `metrics.collected` event passes vacuously on the exact
-cycle that lost the data.
+accidentally count. `tests/test_metrics_collector.py::
+test_gap_detector_reads_rows_not_collector_ran` pins both the behaviour and the
+absence, including the mutation control: a detector keyed on the
+`metrics.collected` event passes vacuously on the exact cycle that lost the data.
 
 Tiering, because an alert channel that cries wolf is a broken alert channel
 --------------------------------------------------------------------------
@@ -97,6 +97,8 @@ import psycopg
 from connectors.ports import AnalyticsResult, PlatformError
 from connectors.zernio_client import RateLimited, ZernioPublisher
 from db.client import get_conn, log_event
+from notify import build_notifier
+from ops.health import COOLDOWN_MINUTES, Finding
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +109,7 @@ __all__ = [
     "MATURATION_DAYS",
     "RETENTION_DAYS",
     "TAPER_INTERVAL_DAYS",
+    "check_metric_gaps",
     "collect_metrics",
     "metrics_job",
     "production_client_factory",
@@ -160,6 +163,21 @@ DAILY_INTERVAL_HOURS = 20
 #: Grace added to the EXPECTED interval before the gap detector calls a reading
 #: overdue. Two hours of scheduler jitter is not a gap.
 OVERDUE_GRACE_HOURS = 2
+
+#: How close to the retention edge counts as "approaching" for the terminal
+#: tier. A week of runway: enough for an operator to notice and act, not so
+#: early that a taper-phase publication with one missed week alerts.
+RETENTION_EDGE_DAYS = RETENTION_DAYS - TAPER_INTERVAL_DAYS
+
+#: How long a terminal loss keeps being reported after it became permanent.
+#:
+#: Without a bound, a publication that lost its numbers alerts forever and
+#: nothing an operator does can ever clear it -- which is the alert-fatigue
+#: failure D-43 tiers to avoid, arriving through the back door of an
+#: unresolvable finding. The LOSS is not forgotten: every finding is written to
+#: `events` as `metrics.finding` and stays there. What expires is the paging,
+#: not the record.
+TERMINAL_REPORT_DAYS = 7
 
 #: Stop calling when the provider says this much budget is left. `remaining` is
 #: `None` when the header was absent, which means NOT OBSERVED and never zero --
@@ -567,7 +585,7 @@ def collect_metrics(
         )
 
     # Bookkeeping. The gap detector must never read this -- see the module
-    # docstring on CR-01.
+    # docstring and `check_metric_gaps`.
     log_event(
         conn,
         "metrics.collected",
@@ -593,6 +611,215 @@ def collect_metrics(
 
 
 # ---------------------------------------------------------------------------
+# Gap detection (D-43, CR-01)
+# ---------------------------------------------------------------------------
+
+
+def check_metric_gaps(
+    conn: psycopg.Connection, now: dt.datetime | None = None
+) -> list[Finding]:
+    """
+    Did rows APPEAR? -- never "did the collector run?" (CR-01).
+
+    Reuses `ops.health.Finding` so a metrics finding and a health finding are
+    the same object with the same `kind:subject` suppression key, and one paging
+    discipline covers both.
+
+    This function reads `publications`, `channels` and `metrics_timeseries`. It
+    reads no events, no job history and no in-process state. That is not an
+    oversight to be tidied up later -- it is the whole mechanism. A detector that
+    consulted `metrics.collected` would report a healthy cycle for the exact
+    failure it exists to catch: a collector that ran, wrote nothing, and said so.
+    """
+    moment = _now(now)
+    publications = _live_publications(
+        conn, moment, RETENTION_DAYS + TERMINAL_REPORT_DAYS
+    )
+    findings: list[Finding] = []
+
+    for pub in publications:
+        window = pub.maturation_days
+        hours = pub.hours_since_last(moment)
+        allowance = pub.expected_interval_hours + OVERDUE_GRACE_HOURS
+
+        if pub.readings == 0:
+            # Nothing has ever been written for this publication. Not yet a
+            # problem if it was published minutes ago -- the first reading is
+            # not late until a cadence interval has passed.
+            age_hours = pub.age_days * 24.0
+            if age_hours < allowance:
+                continue
+        elif hours is not None and hours <= allowance:
+            # Rows through today (or through this week, in the taper phase).
+            # Unflagged -- this is the adjacency boundary the tests pin.
+            continue
+
+        # --- alert tier: the loss is permanent or about to be ---------------
+        if pub.readings == 0 and pub.age_days >= window:
+            findings.append(
+                Finding(
+                    kind="metrics.terminal_loss",
+                    subject=str(pub.publication_id),
+                    title=(
+                        f"Publication {pub.publication_id} matured with no "
+                        f"metrics at all"
+                    ),
+                    body=(
+                        f"Publication {pub.publication_id} ({pub.platform}, "
+                        f"post {pub.platform_post_id}) is {pub.age_days:.1f} days "
+                        f"old -- past its {window}-day maturation window -- and "
+                        f"metrics_timeseries holds ZERO rows for it. REQ-004 "
+                        f"scores a post once its window closes, and there is "
+                        f"nothing to score. Instagram drops Insights after "
+                        f"{RETENTION_DAYS} days [V], so whatever is still "
+                        f"retrievable will not be for long."
+                    ),
+                    detail={
+                        "publication_id": pub.publication_id,
+                        "platform": pub.platform,
+                        "age_days": round(pub.age_days, 2),
+                        "maturation_days": window,
+                        "readings": 0,
+                    },
+                )
+            )
+            continue
+
+        if pub.age_days >= RETENTION_EDGE_DAYS:
+            findings.append(
+                Finding(
+                    kind="metrics.terminal_loss",
+                    subject=str(pub.publication_id),
+                    title=(
+                        f"Publication {pub.publication_id} is at the retention "
+                        f"edge with holes"
+                    ),
+                    body=(
+                        f"Publication {pub.publication_id} ({pub.platform}) is "
+                        f"{pub.age_days:.1f} days old and its last reading was "
+                        f"{_hours_phrase(hours)}. Instagram retains Insights for "
+                        f"{RETENTION_DAYS} days [V]; past that the missing "
+                        f"readings cannot be recovered from anyone. This is the "
+                        f"last window in which a backfill is still possible."
+                    ),
+                    detail={
+                        "publication_id": pub.publication_id,
+                        "platform": pub.platform,
+                        "age_days": round(pub.age_days, 2),
+                        "readings": pub.readings,
+                        "hours_since_last": (
+                            None if hours is None else round(hours, 2)
+                        ),
+                    },
+                )
+            )
+            continue
+
+        # --- warning tier: still backfillable ------------------------------
+        findings.append(
+            Finding(
+                kind="metrics.gap",
+                subject=str(pub.publication_id),
+                title=f"Publication {pub.publication_id} missed a metrics reading",
+                body=(
+                    f"Publication {pub.publication_id} ({pub.platform}) is on a "
+                    f"{int(pub.expected_interval_hours)}-hour cadence and its "
+                    f"last reading was {_hours_phrase(hours)}. The platform "
+                    f"still holds the number -- the next cycle recovers it. "
+                    f"Logged rather than escalated because the loss is not yet "
+                    f"permanent (D-43)."
+                ),
+                detail={
+                    "publication_id": pub.publication_id,
+                    "platform": pub.platform,
+                    "age_days": round(pub.age_days, 2),
+                    "readings": pub.readings,
+                    "expected_interval_hours": pub.expected_interval_hours,
+                    "hours_since_last": None if hours is None else round(hours, 2),
+                },
+            )
+        )
+
+    return findings
+
+
+def _hours_phrase(hours: float | None) -> str:
+    if hours is None:
+        return "never taken"
+    if hours < 48:
+        return f"{hours:.1f} hours ago"
+    return f"{hours / 24:.1f} days ago"
+
+
+# ---------------------------------------------------------------------------
+# Paging, with the health job's cooldown
+# ---------------------------------------------------------------------------
+
+
+def _suppressed_keys(conn: psycopg.Connection) -> set[str]:
+    """
+    Keys paged inside the cooldown window.
+
+    This is the ONLY place in this module that reads `events`, and it decides
+    whether to SHOUT -- never whether a finding exists. `check_metric_gaps` has
+    already returned by the time this runs, so no event can suppress a finding
+    into non-existence. Keeping the two apart is what makes CR-01 structural
+    rather than a rule someone has to remember.
+    """
+    rows = conn.execute(
+        "SELECT DISTINCT detail->>'key' FROM events "
+        "WHERE category = 'metrics.paged' "
+        "AND ts > now() - make_interval(mins => %s)",
+        (COOLDOWN_MINUTES,),
+    ).fetchall()
+    return {r[0] for r in rows if r[0]}
+
+
+def page_findings(
+    conn: psycopg.Connection, findings: Iterable[Finding], notifier: Any | None
+) -> None:
+    """
+    Log every finding; page about the ones not already shouted about this hour.
+
+    Findings are ALWAYS logged and pages are rate-limited, for `ops/health.py`'s
+    reason: alert fatigue is not cosmetic, it is the mechanism by which a working
+    pager becomes a broken one.
+    """
+    suppressed = _suppressed_keys(conn)
+    for finding in findings:
+        log_event(
+            conn,
+            "metrics.finding",
+            kind=finding.kind,
+            subject=finding.subject,
+            detail=finding.detail,
+        )
+        if finding.key in suppressed:
+            logger.info("finding %s suppressed by cooldown", finding.key)
+            continue
+        if notifier is None:
+            continue
+        try:
+            notifier.page(
+                finding.title,
+                finding.body,
+                kind=finding.kind,
+                subject=finding.subject,
+            )
+        except Exception as exc:  # noqa: BLE001 -- a dead pager must not stop the rest
+            logger.exception("failed to page about %s", finding.key)
+            log_event(
+                conn,
+                "metrics.page_failed",
+                title=finding.title,
+                page_error=f"{type(exc).__name__}: {exc}",
+                kind=finding.kind,
+            )
+        else:
+            log_event(conn, "metrics.paged", key=finding.key, kind=finding.kind)
+
+
+# ---------------------------------------------------------------------------
 # The scheduler entry point
 # ---------------------------------------------------------------------------
 
@@ -602,9 +829,9 @@ def metrics_job(
     client_factory: ClientFactory = production_client_factory,
     notifier: Any | None = None,
     now: dt.datetime | None = None,
-) -> CollectionResult | None:
+) -> list[Finding]:
     """
-    Run one collection cycle. Never raises into APScheduler.
+    Collect, then check for gaps, then page. Never raises into APScheduler.
 
     `client_factory` defaults to `production_client_factory` because THIS is the
     callable the scheduler registers -- if the default were absent or were a
@@ -613,21 +840,25 @@ def metrics_job(
     module level so the wiring is visible (and monkeypatchable) rather than
     hidden inside the function body.
 
-    The gap detector joins this job in the next task, deliberately in the same
-    run: the cycle that could have filled a hole is the one best placed to
-    notice it did not. `notifier` is accepted and unused until then -- it is the
-    edge the detector pages through, declared with the entry point rather than
-    bolted on later, so the scheduler's call site never has to change.
+    Gap detection runs AFTER collection and in the same job on purpose: the run
+    that could have filled a hole is the run best placed to notice it did not.
     """
     if conn is not None:
         return _run_cycle(conn, client_factory, notifier, now)
+
+    if notifier is None:
+        try:
+            notifier = build_notifier()
+        except Exception:  # noqa: BLE001 -- a missing pager must not stop collection
+            logger.exception("no notifier available; collecting without paging")
+            notifier = None
 
     try:
         with get_conn() as owned:
             return _run_cycle(owned, client_factory, notifier, now)
     except Exception:  # noqa: BLE001
         logger.exception("metrics collection failed")
-        return None
+        return []
 
 
 def _run_cycle(
@@ -635,12 +866,17 @@ def _run_cycle(
     client_factory: ClientFactory,
     notifier: Any | None,
     now: dt.datetime | None,
-) -> CollectionResult | None:
+) -> list[Finding]:
     try:
-        return collect_metrics(conn, client_factory, now)
+        collect_metrics(conn, client_factory, now)
     except Exception:  # noqa: BLE001
-        logger.exception("metrics collection cycle failed")
-        return None
+        # A collection that blew up is precisely when the gap check matters
+        # most. Letting the exception escape here would skip it -- the failure
+        # would be loud in the log and invisible in the alert channel.
+        logger.exception("metrics collection cycle failed; checking gaps anyway")
+    findings = check_metric_gaps(conn, now)
+    page_findings(conn, findings, notifier)
+    return findings
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -648,7 +884,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="report what a cycle would collect; write nothing",
+        help="check for gaps and report them; collect nothing, page nobody",
     )
     args = parser.parse_args(argv)
 
@@ -656,20 +892,14 @@ def main(argv: list[str] | None = None) -> int:
 
     with get_conn() as conn:
         if args.dry_run:
-            moment = _now(None)
-            due = [
-                p
-                for p in _live_publications(conn, moment, RETENTION_DAYS)
-                if _is_due(p, moment)
-            ]
-            for publication in due:
-                print(
-                    f"due  {publication.publication_id}  "
-                    f"{publication.platform}  {publication.platform_post_id}"
-                )
-            print(f"{len(due)} publication(s) due")
-            return 0
-        print(metrics_job(conn))
+            findings = check_metric_gaps(conn)
+        else:
+            findings = metrics_job(conn)
+
+    for finding in findings:
+        print(f"{finding.kind}  {finding.subject}  {finding.title}")
+    if not findings:
+        print("no metrics gaps")
     return 0
 
 
