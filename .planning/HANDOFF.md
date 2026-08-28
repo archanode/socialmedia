@@ -1,14 +1,48 @@
 # HANDOFF — read this first when you come back
 
-**Written:** 2026-08-25 16:05 · **Updated:** 2026-08-28 — Phase 2's code review
-ran at `deep` depth over 35 files. **19 findings: 3 Critical, 8 Warning, 8 Info.
-All 3 Criticals and all 8 Warnings are fixed, each with a regression test
-confirmed red first.** **Suite: 822 passing.**
-**State:** Phase 1 sealed. Phase 2 EXECUTING — every autonomous plan is done and
-reviewed. The two that remain (02-06, 02-07) are `autonomous: false` and open on
-operator-only external signups. **Next action: operator setup — see "TWO THINGS
-TO DO" below.**
-**Commits:** 124.
+**Written:** 2026-08-25 16:05 · **Updated:** 2026-08-28 — **Phase 2 UAT is done:
+61 tests, 60 PASSED, 1 BLOCKED, 0 pending.** Every test a human can judge has
+been judged. The one blocked test IS plan 02-07 and needs the Zernio account.
+Two gaps open (G-02-1 major, G-02-2 minor) — see the UAT section below.
+**State:** Phase 1 sealed. Phase 2 EXECUTING — every autonomous plan is done,
+reviewed and now UAT'd. The two that remain (02-06, 02-07) are
+`autonomous: false` and open on operator-only external signups. **Next action:
+operator setup — see "TWO THINGS TO DO" below.**
+**Commits:** 131.
+
+## 2026-08-28 session — the UAT
+
+Tests 1-8 driven interactively with the operator. Detail in `02-UAT.md`; the
+four things worth carrying:
+
+1. **Test 1 confirmed the service restart** that the 2026-08-27 note was still
+   waiting on — new `Scheduler started` at 16:38:34, all five jobs registered.
+   That outstanding item is closed.
+2. **G-02-1 (MAJOR, open).** The suite and the RUNNING orchestrator share one
+   Supabase project. `conftest.py` TRUNCATEs `pipeline_stages` while the live
+   tracer is mid-stage — it produced a real `LookupError` and a reaper
+   `PoolTimeout` during test 1. **Do not run pytest while
+   MediaSystemOrchestrator is Running** until the orchestrator takes the same
+   advisory lock, or the suite refuses to run against a live service, or the
+   suite gets its own project. This also revises an earlier call: a one-off
+   crash-test failure recorded as a "transient Supabase connection drop" is
+   better explained by this contention. It was not a network blip.
+3. **Two judgments changed the documents instead of rubber-stamping them.**
+   Test 5: COVERAGE note [3]'s recorded absence claimed Zernio documents *no*
+   read surface keyed on a caller-supplied reference — an API-wide claim resting
+   on six doc pages, with no API index ever fetched. Narrowed to what was
+   actually checked, and WINDOWS #16 now carries a ten-minute post-list-endpoint
+   lookup to 02-07: such an endpoint would permit a REAL recovery probe
+   (enumerate recent posts, match on caption or idempotency token), an
+   alternative the note never considered. Test 7: REQ-016's D-45 amendment was
+   judged honest — the proactive backoff really is implemented — and had its
+   delegation named: Meta rate-limit compliance is now Zernio's, and
+   unverifiable from our side.
+4. **G-02-2 (minor, open).** `connectors/tiktok_oauth.py --help` promises "no
+   verb ever prints a token value". True at HEAD — every print/log site touching
+   a token routes through `_fingerprint()` — but **no test guards it**, so an
+   added `print(access_token)` would leave the suite green while the CLI kept
+   promising the opposite. Closable with capsys per verb.
 
 ## 2026-08-28 session — the code review and its fixes
 
@@ -41,6 +75,12 @@ teardown ERROR with `discarding closed connection`; the immediate re-run was 822
 green and the test passes in isolation. Reads like a transient Supabase
 connection drop, i.e. the same neighbourhood as the pool-staleness defect
 already fixed once. Not chased. If it recurs, it is real.
+
+> **Revised 2026-08-28 by G-02-1.** It recurred, and it is real — but it was not
+> a network blip. The suite competes with the RUNNING orchestrator for one
+> Supabase project and one connection budget; test 1's run produced the same
+> `PoolTimeout` shape from the reaper. Contention with the live service is the
+> better explanation. Do not read the paragraph above as a resolved question.
 
 **Two Warning fixes were narrowed from what the review proposed**, with the
 reasoning at each site: WR-08's guard treats an absent `draft` as False (TikTok's

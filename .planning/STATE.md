@@ -3,11 +3,11 @@ gsd_state_version: 1.0
 current_phase: 02
 current_phase_name: Publish path
 status: executing
-stopped_at: Completed 02-05-PLAN.md
-last_updated: "2026-08-27T20:24:16.028Z"
-last_activity: 2026-08-27
-last_activity_desc: Phase 02 execution started
-state_head: 48707b488eb1ab28169ed01e0f55c950eb2a0bd5
+stopped_at: UAT 60/61 passed; test 8 blocked on the Zernio account
+last_updated: "2026-08-28T16:10:00.000Z"
+last_activity: 2026-08-28
+last_activity_desc: Phase 02 UAT -- 60 of 61 passed, 1 blocked, 2 gaps
+state_head: 5b4bef8992077b304b300c7fef7b1f0bec35ffc4
 progress:
   total_phases: 7
   completed_phases: 1
@@ -28,9 +28,25 @@ each brand, and acts on it.
 
 ## Current Position
 
-Phase: 02 (Publish path) — EXECUTING
+Phase: 02 (Publish path) — EXECUTING, UAT effectively done
 Plan: 7 of 8
-Status: Ready to execute
+Status: UAT 2026-08-28 -- 61 tests, 60 PASSED, 1 BLOCKED, 0 pending. Every test a human
+can judge has been judged. The one blocked test IS plan 02-07 and needs the Zernio account.
+
+Two gaps open. G-02-1 (MAJOR, unresolved): the suite and the RUNNING orchestrator share one
+Supabase project, and conftest's TRUNCATE damages live pipeline state -- do NOT run pytest
+while MediaSystemOrchestrator is Running until this is fixed. G-02-2 (minor): the tiktok_oauth
+CLI's own "no verb ever prints a token value" claim is true at HEAD but no test guards it.
+
+Two UAT judgments changed the documents rather than rubber-stamping them. Test 5: COVERAGE
+note [3]'s recorded absence was narrowed from an API-wide claim to "the six documented pages
+fetched 2026-08-27", and WINDOWS #16 now carries a ten-minute post-list-endpoint lookup to
+02-07 -- such an endpoint would permit a real recovery probe, an alternative the note never
+considered. Test 7: REQ-016's D-45 amendment was judged honest AND had its delegation named --
+Meta rate-limit compliance is delegated to Zernio and unverifiable from our side.
+
+--- everything below is earlier history, kept for the claims it carries ---
+
 VERIFIED (2026-08-25 09:15:24, ctx=SERVICE, user=MOBILEDESK$, fingerprint c256f17a5869 matching
 the interactive read -- LocalSystem decrypted the SAME secret, not merely a non-empty value).
 Reboot survival VERIFIED 2026-08-25: boot 16:40:01 local, scheduler started 16:40:21 under the
@@ -48,9 +64,10 @@ failed stage wedging its pipeline forever while suppressing the stall detector, 
 security claim on the live Privacy Policy that TikTok's reviewers would read. One submitted
 Critical was rejected as wrong and recorded as such.
 
-OUTSTANDING (needs elevation, operator only): restart MediaSystemOrchestrator so the running
-process picks up the fixes. It is currently on the pre-fix build. Nothing is broken meanwhile --
-both runtime Criticals are latent and neither has fired.
+~~OUTSTANDING: restart MediaSystemOrchestrator onto the fixed build.~~ RESOLVED 2026-08-28 at
+UAT test 1 -- the operator performed a stop/start and a NEW `Scheduler started` was logged at
+16:38:34 with all five jobs registered, later than the pre-test marker of 2026-08-27 23:32:10.
+Checked the way this file insists on: start-time against commit-time, not a document's word.
 
 Two deferred review warnings are GATES ON LATER PHASES, not backlog: WR-02 (Phase 5 must fix the
 pooled-connection lifetime before adding agent stages, or the reaper reaps live stages) and WR-07
@@ -59,7 +76,7 @@ pooled-connection lifetime before adding agent stages, or the reaper reaps live 
 Carried into discuss-phase 2: confirm the bridge provider exposes the AI-disclosure flag REQ-002
 requires, or the adapter is disqualified regardless of price. `post_info` is now a required
 parameter on PublisherPort.publish, so an adapter can no longer be written that omits it.
-Last activity: 2026-08-27 — Phase 02 execution started
+Last activity: 2026-08-28 — Phase 02 UAT (60/61 passed, 1 blocked)
 VALIDATED, 10/10 crash scenarios. Half B (live OAuth, SELF_ONLY publish, live rotation ×2)
 BLOCKED on a TikTok developer app and an HTTPS redirect URI. Three findings corrected into
 REQUIREMENTS.md — see Blockers below. Model config set: `fable` for planning agents,
