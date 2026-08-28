@@ -45,7 +45,7 @@ from connectors.fakes.fake_zernio import (
     FakeZernioPublisher,
 )
 from connectors.ports import AnalyticsResult, PlatformError, RateLimit
-from connectors.zernio_client import RateLimited
+from connectors.zernio_client import RateLimited, ZernioNotConfigured
 from metrics import collector
 
 UTC = dt.timezone.utc
@@ -751,3 +751,70 @@ def test_the_scheduler_registers_job_metrics_on_cron():
     }
     assert keywords["trigger"] == "cron"
     assert keywords["replace_existing"] is True
+
+
+# ---------------------------------------------------------------------------
+# WR-02 -- one publication's configuration failure must not discard the cycle
+# ---------------------------------------------------------------------------
+
+
+def test_an_unreadable_secret_on_one_publication_keeps_the_others_rows(clean_b5_tables):
+    """
+    WR-02. `collect_metrics` promises "one post whose sync failed must not stop
+    the other twenty from being collected". The `except` clause named three
+    types and `ZernioNotConfigured` -- what `ZernioPublisher._api_key()` raises
+    when the DPAPI store is unreadable -- is a plain RuntimeError, so it escaped.
+
+    Because the `executemany` sits AFTER the loop, an escape discarded every row
+    already fetched. Fifteen collected publications thrown away by the sixteenth,
+    at 04:15, with no `metrics.collected` event at all -- which makes "the
+    collector did not run" and "it ran and lost everything" the same thing in
+    the event log. That distinction is the one this module was built to keep.
+    """
+    conn = clean_b5_tables
+    first = seed_publication(conn, platform="instagram", post_id="ig-1", credential_ref="acct-1")
+    second = seed_publication(conn, platform="tiktok", post_id="tt-1", credential_ref="acct-2")
+
+    def factory(pub):
+        if pub.credential_ref == "acct-2":
+            raise ZernioNotConfigured("zernio_api_key is not readable")
+        return NumericZernio(platform=pub.platform)
+
+    result = collector.collect_metrics(conn, factory, now=NOW)
+
+    assert metric_rows(conn, first), "the first publication's rows were discarded"
+    assert metric_rows(conn, second) == []
+    assert result.failed == 1
+    assert result.collected == 1
+
+    failures = events(conn, "metrics.fetch_failed")
+    assert any(e["reason"] == "ZernioNotConfigured" for e in failures)
+
+
+def test_an_unexpected_escape_still_flushes_rows_and_says_so(clean_b5_tables):
+    """
+    The general defence behind the specific fix. Widening one `except` clause
+    answers the exception we know about; the flush-on-every-exit answers the
+    next one, which by definition is not in the clause.
+
+    The `metrics.collected` event is still written, carrying `aborted` so the
+    record does not claim a clean cycle. Silence would be the worse lie: the
+    gap detector reads ROWS, so it would page about publications whose readings
+    were actually fetched and then dropped on the floor.
+    """
+    conn = clean_b5_tables
+    first = seed_publication(conn, platform="instagram", post_id="ig-1", credential_ref="acct-1")
+    seed_publication(conn, platform="tiktok", post_id="tt-1", credential_ref="acct-2")
+
+    def factory(pub):
+        if pub.credential_ref == "acct-2":
+            raise MemoryError("something nobody enumerated")
+        return NumericZernio(platform=pub.platform)
+
+    with pytest.raises(MemoryError):
+        collector.collect_metrics(conn, factory, now=NOW)
+
+    assert metric_rows(conn, first), "rows fetched before the escape were lost"
+    collected = events(conn, "metrics.collected")
+    assert len(collected) == 1
+    assert collected[0]["aborted"] == "MemoryError"

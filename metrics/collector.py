@@ -95,7 +95,7 @@ from typing import Any, Callable, Iterable
 import psycopg
 
 from connectors.ports import AnalyticsResult, PlatformError
-from connectors.zernio_client import RateLimited, ZernioPublisher
+from connectors.zernio_client import RateLimited, ZernioNotConfigured, ZernioPublisher
 from db.client import get_conn, log_event
 from notify import build_notifier
 from ops.health import COOLDOWN_MINUTES, Finding
@@ -473,71 +473,109 @@ def collect_metrics(
     retry_after: float | None = None
     skipped_fields: set[str] = set()
 
-    for publication in due:
-        if not publication.platform_post_id:
-            # Nothing to ask about. A published row with no platform post id is
-            # a publish that half-landed; the publish path owns that, and
-            # guessing an id here would attribute numbers to the wrong post.
-            failed += 1
-            log_event(
-                conn,
-                "metrics.fetch_failed",
-                publication_id=publication.publication_id,
-                platform=publication.platform,
-                reason="no_platform_post_id",
-            )
-            continue
+    aborted: str | None = None
+    try:
+        for publication in due:
+            if not publication.platform_post_id:
+                # Nothing to ask about. A published row with no platform post id is
+                # a publish that half-landed; the publish path owns that, and
+                # guessing an id here would attribute numbers to the wrong post.
+                failed += 1
+                log_event(
+                    conn,
+                    "metrics.fetch_failed",
+                    publication_id=publication.publication_id,
+                    platform=publication.platform,
+                    reason="no_platform_post_id",
+                )
+                continue
 
-        key = (publication.credential_ref or "", publication.platform)
-        try:
-            if key not in clients:
-                clients[key] = client_factory(publication)
-            client = clients[key]
-            result = client.get_analytics(publication.platform_post_id)
-        except RateLimited as exc:
-            # D-45. `retry_after` is honored by stopping now and letting the next
-            # scheduled cycle pick the work up -- a daily cadence has a whole day
-            # of slack, so sleeping inside the job would buy nothing and would
-            # hold a pooled connection while doing it.
-            deferred = True
-            retry_after = getattr(exc, "retry_after", None)
-            log_event(
-                conn,
-                "metrics.deferred",
-                publication_id=publication.publication_id,
-                platform=publication.platform,
-                reason="rate_limited",
-                retry_after=retry_after,
-                remaining=len(due) - due.index(publication),
-            )
-            break
-        except (PlatformError, MetricsAccountNotConfigured, ValueError) as exc:
-            # 424 "all platforms failed" lands here, as does an unconfigured
-            # account and an unknown platform. Recorded per publication and the
-            # cycle continues.
-            failed += 1
-            log_event(
-                conn,
-                "metrics.fetch_failed",
-                publication_id=publication.publication_id,
-                platform=publication.platform,
-                reason=type(exc).__name__,
-                error=str(exc)[:500],
-            )
-            continue
+            key = (publication.credential_ref or "", publication.platform)
+            try:
+                if key not in clients:
+                    clients[key] = client_factory(publication)
+                client = clients[key]
+                result = client.get_analytics(publication.platform_post_id)
+            except RateLimited as exc:
+                # D-45. `retry_after` is honored by stopping now and letting the next
+                # scheduled cycle pick the work up -- a daily cadence has a whole day
+                # of slack, so sleeping inside the job would buy nothing and would
+                # hold a pooled connection while doing it.
+                deferred = True
+                retry_after = getattr(exc, "retry_after", None)
+                log_event(
+                    conn,
+                    "metrics.deferred",
+                    publication_id=publication.publication_id,
+                    platform=publication.platform,
+                    reason="rate_limited",
+                    retry_after=retry_after,
+                    remaining=len(due) - due.index(publication),
+                )
+                break
+            except (
+                PlatformError,
+                MetricsAccountNotConfigured,
+                ZernioNotConfigured,
+                ValueError,
+            ) as exc:
+                # 424 "all platforms failed" lands here, as does an unconfigured
+                # account and an unknown platform. Recorded per publication and the
+                # cycle continues.
+                #
+                # WR-02: ZernioNotConfigured is in this list because it is a plain
+                # RuntimeError, not a PlatformError -- it is what _api_key() raises
+                # when the DPAPI store under C:\ProgramData is momentarily
+                # unreadable, which is a per-account configuration fact, not a
+                # reason to abandon the other nineteen publications.
+                failed += 1
+                log_event(
+                    conn,
+                    "metrics.fetch_failed",
+                    publication_id=publication.publication_id,
+                    platform=publication.platform,
+                    reason=type(exc).__name__,
+                    error=str(exc)[:500],
+                )
+                continue
 
-        if result.pending:
-            # HTTP 202: accepted, still syncing `[CITED]`. The post exists and
-            # the numbers are not ready -- tomorrow's run gets them. Writing
-            # zeros here would be inventing observations, and treating it as a
-            # failure would make D-43 page about a reading that was merely early.
-            pending += 1
-            log_event(
-                conn,
-                "metrics.pending",
-                publication_id=publication.publication_id,
-                platform=publication.platform,
-            )
+            if result.pending:
+                # HTTP 202: accepted, still syncing `[CITED]`. The post exists and
+                # the numbers are not ready -- tomorrow's run gets them. Writing
+                # zeros here would be inventing observations, and treating it as a
+                # failure would make D-43 page about a reading that was merely early.
+                pending += 1
+                log_event(
+                    conn,
+                    "metrics.pending",
+                    publication_id=publication.publication_id,
+                    platform=publication.platform,
+                )
+                if _rate_limit_exhausted(result):
+                    deferred = True
+                    log_event(
+                        conn,
+                        "metrics.deferred",
+                        publication_id=publication.publication_id,
+                        platform=publication.platform,
+                        reason="rate_limit_remaining_exhausted",
+                        remaining_budget=result.rate_limit.remaining,
+                    )
+                    break
+                continue
+
+            numeric, skipped = _observations(result.payload)
+            skipped_fields.update(skipped)
+            for field, value in numeric.items():
+                # D-44: platform prefix + the provider's own field name, verbatim.
+                # NOT `zernio.*` -- the bridge is the transport, not the source, and
+                # a direct-adapter swap later must not orphan the history.
+                rows.append(
+                    (publication.publication_id, f"{publication.platform}.{field}",
+                     value, moment)
+                )
+            collected += 1
+
             if _rate_limit_exhausted(result):
                 deferred = True
                 log_event(
@@ -549,55 +587,40 @@ def collect_metrics(
                     remaining_budget=result.rate_limit.remaining,
                 )
                 break
-            continue
 
-        numeric, skipped = _observations(result.payload)
-        skipped_fields.update(skipped)
-        for field, value in numeric.items():
-            # D-44: platform prefix + the provider's own field name, verbatim.
-            # NOT `zernio.*` -- the bridge is the transport, not the source, and
-            # a direct-adapter swap later must not orphan the history.
-            rows.append(
-                (publication.publication_id, f"{publication.platform}.{field}",
-                 value, moment)
+    except Exception as exc:  # noqa: BLE001 -- re-raised immediately below
+        # WR-02. Widening one `except` clause answers the exception we know
+        # about; this answers the next one. Whatever escapes, the readings
+        # already fetched are written and the cycle says what happened.
+        aborted = type(exc).__name__
+        raise
+    finally:
+        if rows:
+            # One round trip for the whole cycle.
+            conn.cursor().executemany(
+                "INSERT INTO metrics_timeseries "
+                "(publication_id, metric_name, value, collected_at) "
+                "VALUES (%s, %s, %s, %s)",
+                rows,
             )
-        collected += 1
 
-        if _rate_limit_exhausted(result):
-            deferred = True
-            log_event(
-                conn,
-                "metrics.deferred",
-                publication_id=publication.publication_id,
-                platform=publication.platform,
-                reason="rate_limit_remaining_exhausted",
-                remaining_budget=result.rate_limit.remaining,
-            )
-            break
-
-    if rows:
-        # One round trip for the whole cycle.
-        conn.cursor().executemany(
-            "INSERT INTO metrics_timeseries "
-            "(publication_id, metric_name, value, collected_at) "
-            "VALUES (%s, %s, %s, %s)",
-            rows,
+        # Bookkeeping. The gap detector must never read this -- see the module
+        # docstring and `check_metric_gaps`. `aborted` exists so that a cycle
+        # that died partway is not recorded as a clean one; silence here would
+        # make "did not run" and "ran and lost everything" the same event.
+        log_event(
+            conn,
+            "metrics.collected",
+            considered=len(publications),
+            due=len(due),
+            collected=collected,
+            rows_written=len(rows),
+            pending=pending,
+            failed=failed,
+            deferred=deferred,
+            skipped_non_numeric=sorted(skipped_fields),
+            aborted=aborted,
         )
-
-    # Bookkeeping. The gap detector must never read this -- see the module
-    # docstring and `check_metric_gaps`.
-    log_event(
-        conn,
-        "metrics.collected",
-        considered=len(publications),
-        due=len(due),
-        collected=collected,
-        rows_written=len(rows),
-        pending=pending,
-        failed=failed,
-        deferred=deferred,
-        skipped_non_numeric=sorted(skipped_fields),
-    )
 
     return CollectionResult(
         considered=len(publications),
