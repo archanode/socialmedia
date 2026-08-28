@@ -57,6 +57,7 @@ __all__ = [
     "DisclosureNotSet",
     "PlatformUnknown",
     "PublishRefused",
+    "PublishedAsDraft",
     "VisibilityNotProbed",
     "VisibilityNotSet",
     "capability_probe_passed",
@@ -217,6 +218,25 @@ class VisibilityNotSet(PublishRefused):
     """
 
     reason = "visibility_not_set"
+
+
+class PublishedAsDraft(PublishRefused):
+    """
+    REQ-001-adjacent, WR-08: a TikTok payload whose `draft` is not False.
+
+    TikTok's `draft: True` sends the post to the Creator Inbox instead of
+    publishing it, and the response still carries a post id. Left unchecked,
+    `publications` records `status='published'` with a `platform_post_id` for a
+    post nobody can see -- a row that asserts something untrue about the world,
+    which is the same harm as an undisclosed publish arriving at a compliant-
+    looking log.
+
+    Refused here as well as in `build_tiktok_post_info` for the D-41 reason: the
+    builder is where a payload is USUALLY made, the guard is where every payload
+    passes. Zernio's envelope sends `settings.draft` and a top-level `draft`
+    together and which one it honours is [ASSUMED] -- an assumption is not
+    something to publish on.
+    """
 
 
 class DisclosureNotProbed(CapabilityNotProbed, DisclosureNotSet):
@@ -580,6 +600,31 @@ def _enforce_probe_gates(
 
     # (a) D-32 / REQ-032 -- TikTok visibility -------------------------------
     if platform == "tiktok":
+        # WR-08. Before visibility: a draft is not published at all, so asking
+        # who can see it is the wrong question.
+        #
+        # ABSENT is treated as False here, deliberately unlike privacy_level two
+        # lines down, which refuses when absent. The asymmetry is not sloppiness
+        # -- it tracks what the platform does with silence. A payload naming no
+        # privacy_level lets TikTok choose the visibility, which is the silent-
+        # visibility failure D-32 exists to catch. A payload naming no `draft`
+        # publishes: TikTok's default is not-a-draft, and Zernio's envelope sends
+        # a top-level `draft: False` besides. Requiring the key to be present
+        # would refuse every hand-made payload without closing any hole, and a
+        # guard that refuses safe things is a guard someone eventually loosens.
+        draft = post_info.get("draft", False) if isinstance(post_info, dict) else False
+        if draft is not False:
+            refuse(
+                PublishedAsDraft(
+                    f"post_info.draft is {draft!r}, not False. TikTok's draft "
+                    f"flag sends the post to the Creator Inbox instead of "
+                    f"publishing it while still returning a post id, so this "
+                    f"would write a publications row describing a post nobody "
+                    f"can see. Build the payload with "
+                    f"build_tiktok_post_info(), which sets draft=False."
+                ),
+                draft=draft,
+            )
         privacy_level = post_info.get("privacy_level") if isinstance(post_info, dict) else None
         if privacy_level not in PRIVACY_LEVELS:
             refuse(

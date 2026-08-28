@@ -43,6 +43,7 @@ from ops.record_probe import delete_probe, record_probe
 from publish.guard import (
     PRIVACY_LEVELS,
     SELF_ONLY,
+    PublishRefused,
     VisibilityNotProbed,
     VisibilityNotSet,
     capability_probe_passed,
@@ -400,3 +401,44 @@ def test_the_restore_is_idempotent_and_then_drops_the_disk_copy(clean_capability
     snapshot = write_probe_snapshot(saved)
     restore_probe_snapshot(conn, saved, snapshot)
     assert conn.execute("SELECT count(*) FROM capability_probes").fetchone() == (1,)
+
+
+# ---------------------------------------------------------------------------
+# WR-08 -- `draft` is an invariant-bearing field and was the one left unrefused
+# ---------------------------------------------------------------------------
+
+
+def test_the_tiktok_builder_refuses_a_draft_override():
+    """
+    WR-08. The builder refuses overrides that unset `video_made_with_ai`,
+    `content_preview_confirmed` and `express_consent_given`, and let `draft`
+    through -- the one field TIKTOK_FIELDS itself documents as "True sends to
+    Creator Inbox instead of publishing".
+    """
+    with pytest.raises(PlatformError) as exc:
+        build_tiktok_post_info(privacy_level=SELF_ONLY, draft=True)
+    assert "draft" in str(exc.value)
+
+    # draft=False is the value the builder already sets; restating it is legal.
+    assert build_tiktok_post_info(privacy_level=SELF_ONLY, draft=False)["draft"] is False
+
+
+def test_the_guard_refuses_a_tiktok_payload_that_is_a_draft(guarded):
+    """
+    The second half, and the reason the builder fix alone is not enough: REQ-002
+    and REQ-032 are enforced at the guard because a payload can arrive from
+    anywhere, and D-41 says there is exactly one door.
+
+    A draft that the bridge honours returns a post id and a 200. `publications`
+    then records status='published' with a platform_post_id for a post sitting
+    in the Creator Inbox that nobody can see -- a publication row describing a
+    post that was never published. Which of `settings.draft` and the top-level
+    `draft` Zernio honours is [ASSUMED], and an assumption is not a thing to
+    publish on.
+    """
+    with pytest.raises(PublishRefused) as exc:
+        _enforce(guarded, _tiktok_post_info(draft=True))
+    assert "draft" in str(exc.value).lower()
+
+    # The ordinary payload -- draft=False, as the builder sets it -- still passes.
+    assert _enforce(guarded, _tiktok_post_info(draft=False))

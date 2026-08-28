@@ -323,6 +323,20 @@ def build_tiktok_post_info(
     # our own policy. An override that unsets one produces a payload the
     # platform is entitled to reject and that we would have no defence for
     # having sent, so it is refused for the same reason the disclosure flag is.
+    # WR-08. `draft` belongs in this set and was the one left out. TIKTOK_FIELDS
+    # documents it as "True sends to Creator Inbox instead of publishing": a
+    # draft the bridge honours still answers 200 with a post id, so publications
+    # records status='published' and a platform_post_id for a post nobody can
+    # see. Not a disclosure field, but the same class of harm -- a row asserting
+    # something about the world that is not true.
+    if "draft" in overrides and overrides["draft"] is not False:
+        raise _refuse(
+            f"draft cannot be set (got {overrides['draft']!r}) -- True sends the "
+            "post to the Creator Inbox instead of publishing it, while the "
+            "response still carries a post id. A publication row would then "
+            "describe a post that was never published."
+        )
+
     for legal_field in ("content_preview_confirmed", "express_consent_given"):
         if legal_field in overrides and overrides[legal_field] is not True:
             raise _refuse(
@@ -544,11 +558,25 @@ def build_facebook_post_info(
 
     if "provenance_info" in overrides:
         supplied = overrides["provenance_info"]
-        if not isinstance(supplied, dict) or supplied.get("is_gen_ai") is not True:
+        # WR-01. BOTH sub-fields, not just the flag. Meta documents `is_gen_ai`
+        # and `provenance_type` as required together when provenance_info is
+        # present [V], and this override REPLACES the fully-formed object. A
+        # half-object passes every check we own -- guard._disclosed and
+        # fake_zernio._disclosed each resolve only is_gen_ai -- so it reaches
+        # Meta undisclosed while publications.ai_disclosed records True. A
+        # REQ-002 violation the forensic log calls compliant is worse than a
+        # loud one.
+        if (
+            not isinstance(supplied, dict)
+            or supplied.get("is_gen_ai") is not True
+            or supplied.get("provenance_type") not in FACEBOOK_PROVENANCE_TYPES
+        ):
             raise _refuse(
-                "provenance_info.is_gen_ai cannot be unset or falsified "
-                f"(got {supplied!r}) -- REQ-002 requires the AI-disclosure flag "
-                "on EVERY published item."
+                "provenance_info must carry BOTH is_gen_ai=True and a "
+                f"provenance_type from {FACEBOOK_PROVENANCE_TYPES} -- Meta "
+                "documents both as REQUIRED when provenance_info is present "
+                f"[V] (got {supplied!r}). REQ-002 requires the AI-disclosure "
+                "flag on EVERY published item."
             )
 
     if not disclosure_confirmed:

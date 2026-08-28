@@ -214,3 +214,29 @@ def test_a_mediaitems_override_alone_is_still_validated():
             mediaItems=[{"type": "link", "url": "https://zarzilla.com"}],
         )
     assert "REQ-029" in str(exc.value)
+
+
+def test_a_provenance_override_must_carry_both_required_subfields():
+    """
+    WR-01. Meta documents `is_gen_ai` AND `provenance_type` as both REQUIRED when
+    `provenance_info` is present [V]. The override check asserted only the first,
+    so `provenance_info={'is_gen_ai': True}` replaced the fully-formed object with
+    a half one.
+
+    It passes every downstream check for the same reason it was built wrong:
+    `publish/guard._disclosed` and `fake_zernio._disclosed` both resolve only
+    `is_gen_ai`. So the payload reaches Meta missing a documented-required
+    sub-field and either 4xxs, or is ignored while `publications.ai_disclosed`
+    records True -- a REQ-002 violation the forensic log reports as compliant.
+    """
+    with pytest.raises(PlatformError) as exc:
+        _fb(provenance_info={"is_gen_ai": True})
+    assert "provenance_type" in str(exc.value)
+
+    with pytest.raises(PlatformError):
+        _fb(provenance_info={"is_gen_ai": True, "provenance_type": "made-up"})
+
+    # The fully-formed override remains legal -- this refuses half-objects, not
+    # the seam itself.
+    built = _fb(provenance_info={"is_gen_ai": True, "provenance_type": "C2PA"})
+    assert built["provenance_info"] == {"is_gen_ai": True, "provenance_type": "C2PA"}
