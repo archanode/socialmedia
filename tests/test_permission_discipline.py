@@ -1178,3 +1178,46 @@ def test_the_known_secret_list_covers_every_entry_constant_in_production():
         "Either a module was deleted and the entry outlived it, or the name is "
         "misspelled in one of the two places."
     )
+
+
+def test_the_truncate_list_covers_every_table_in_the_schema(db_conn):
+    """
+    WR-06. The fourth inclusion list, and the one whose decay is hardest to
+    diagnose: a table nobody adds to `B5_TABLES` is simply never truncated
+    between tests.
+
+    Concretely: Phase 3 adds `generation_artifacts`. Its rows survive
+    `clean_b5_tables`. A generation test seeds three; a later, unrelated test
+    asserts "exactly one artifact for this item" and then passes or fails
+    depending on alphabetical collection order. That is the same "a red run
+    stops being evidence" problem the advisory lock in conftest was added to
+    solve, arriving through the other door -- and unlike the lock's symptom, it
+    reproduces on a single process, so the usual suspicion of concurrency
+    misleads whoever investigates.
+
+    Both directions, and the exclusions are NAMED rather than pattern-matched:
+    a silent filter is the same failure as a silent list.
+    """
+    from tests.conftest import B5_TABLES, NOT_TRUNCATED
+
+    on_disk = {
+        row[0]
+        for row in db_conn.execute(
+            "SELECT table_name FROM information_schema.tables "
+            "WHERE table_schema = 'public' AND table_type = 'BASE TABLE'"
+        ).fetchall()
+    }
+
+    untruncated = on_disk - set(B5_TABLES) - set(NOT_TRUNCATED)
+    assert not untruncated, (
+        f"tables exist that no fixture truncates: {sorted(untruncated)}. Rows "
+        "left in them leak between tests, and the resulting failure depends on "
+        "collection order. Add each to B5_TABLES, or to NOT_TRUNCATED with the "
+        "reason written down."
+    )
+
+    phantom = set(B5_TABLES) - on_disk
+    assert not phantom, (
+        f"B5_TABLES names tables that do not exist: {sorted(phantom)}. TRUNCATE "
+        "would raise on the first test to use the fixture."
+    )

@@ -97,6 +97,15 @@ B5_TABLES = (
     "assets",
 ) + OPS_TABLES
 
+# Tables that exist and are deliberately NOT truncated. Named, so that the
+# drift test below can tell "excluded on purpose" from "nobody noticed" --
+# which a pattern-based filter could not (WR-06).
+#
+# capability_probes holds observations a HUMAN made; it is snapshotted and
+# restored by clean_capability_probes instead. schema_migrations is migration
+# bookkeeping and truncating it would make the migrator replay everything.
+NOT_TRUNCATED = ("capability_probes", "schema_migrations")
+
 
 # Distinct from db/migrate.py's MIGRATION_LOCK_KEY: migrating and running the
 # suite are different exclusivities, and sharing one key would make a migration
