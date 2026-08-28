@@ -1,0 +1,480 @@
+---
+status: testing
+phase: 02-publish-path
+source: [02-01-SUMMARY.md, 02-02-SUMMARY.md, 02-03-SUMMARY.md, 02-04-SUMMARY.md, 02-05-SUMMARY.md, 02-08-SUMMARY.md]
+started: 2026-08-28T14:21:03Z
+updated: 2026-08-28T14:42:39Z
+---
+
+## Current Test
+
+number: 2
+name: [02-01 D12] submit CLI is the real entry point
+expected: |
+  Both `python ops/submit.py` and `python -m ops.submit` construct the real
+  connection and notifier, and now route through the WIRED production path.
+awaiting: user response
+
+## Tests
+
+### 1. Cold Start Smoke Test
+expected: Stop MediaSystemOrchestrator, start it from scratch. The scheduler boots with no errors, migrations are intact, and a primary query (pipeline_runs / events) returns live data. Catches startup races and silent seed failures that pass against warm state.
+result: pass
+evidence: |
+  Operator performed the stop/start. Verified from the log rather than from the
+  report: a NEW `Scheduler started` at 2026-08-28 16:38:34, later than the
+  pre-test marker of 2026-08-27 23:32:10, with all five jobs registered
+  (trigger:tracer, job:reaper, job:backup, job:health, job:metrics) and reap_job
+  executing successfully at 16:40:35. `python -m db.migrate` -> "no pending
+  migrations". `python -m ops.health --dry-run` -> "Healthy: no findings."
+  Two ERRORs at 15:47 and 16:16 predate the restart and are logged as G-02-1;
+  they are not cold-start defects.
+
+### 2. [02-01 D12] The submit CLI is the real entry point: both `python ops/submit.py` and `python -m ops.sub
+expected: Running `python ops/submit.py --help` and `python -m ops.submit --help` both work, and a real submit now goes through the WIRED production path (plan 02-08 landed) rather than exiting with the 'not wired yet' message. Without a Zernio account it should fail at the credential/adapter step, NOT at argument parsing.
+rationale: The exit path was exercised by hand this session and behaved as designed, but no automated test drives the CLI's argv surface. A human should re-run it after plan 02-08 flips production_defaults() from raising to returning, because that is the moment this command starts making real posts.
+result: [pending]
+
+### 3. [02-02 D12] The CLI exposes authorize / rotate / status / verify-persisted against the LIVE endpoint, 
+expected: `python -m connectors.tiktok_oauth --help` lists authorize / rotate / status / verify-persisted, and no verb prints a token value anywhere. The live verbs cannot run: there is no TikTok developer app yet (plan 02-06).
+rationale: Only `--help` and the module import are exercisable without credentials. Every live verb is blocked on a TikTok developer app that does not exist yet; plan 02-06 is where a human drives authorize/rotate/verify-persisted against the real endpoint, and that is the first moment the CLI's argv surface, the consent round trip and the state check actually run.
+result: [pending]
+
+### 4. [02-03 D11] The operator CLI records, lists and revokes probes, refusing empty evidence and reporting 
+expected: `python -m ops.record_probe --list` runs; recording with empty --evidence is refused; recording a duplicate reports it rather than silently overwriting an earlier observation.
+rationale: The importable insert path (record_probe/delete_probe) is covered by tests, but no automated test drives this CLI's argv surface. A human should exercise it directly at plan 02-07, because that is the moment its output is the basis for lifting the D-32 cap on a live account — and the wording of the flag-state print is what the operator will be reading when they decide.
+result: [pending]
+
+### 5. [02-04 D5] The 02-01 forward obligation on the D-14 recovery probe, resolved as a recorded absence ra
+expected: You accept that NOT implementing the D-14 recovery probe is correct: Zernio documents no read surface keyed on a caller-supplied reference, so any probe would answer a different question. A test can prove the absence; only a human can judge the absence is RIGHT.
+rationale: The test proves published_post_id is absent; it cannot prove the ABSENCE is correct. That claim rests on a reading of Zernio's documented read surfaces made from docs fetched 2026-08-27, and plan 02-07's live session is the first chance to see whether an undocumented lookup exists. A human should confirm the reasoning in COVERAGE.md's recorded-absence row before it hardens into an unexamined assumption.
+result: [pending]
+
+### 6. [02-04 D6] Zernio's [M] audited-client claim and the [ASSUMED] transport values (base URL, publish pa
+expected: You accept that Zernio's audited-client claim and the four [ASSUMED] transport values (base URL, publish path, auth header, response envelope) remain UNSETTLED and are carried to the ship gate in .planning/WINDOWS.md -- plan 02-07's first live call is the only thing that can resolve them.
+rationale: Nothing here settles them and nothing tries to. Five ledger entries in .planning/WINDOWS.md carry them to the ship gate; plan 02-07's first live authenticated call is the only thing that can resolve them, and a passing test cannot substitute for an observation.
+result: [pending]
+
+### 7. [02-05 D8] REQUIREMENTS.md records the D-45 REQ-016 amendment and REQ-015's broad pre-flight reading,
+expected: You agree the D-45 amendment to REQ-016 is HONEST -- that honoring what the bridge exposes really does preserve REQ-016's intent, given Meta's rate-limit headers go to Zernio and never to us. A command can prove the text is present; only you can judge it is not a rationalization.
+rationale: The command proves the amendment text is present; it cannot prove the amendment is HONEST -- that the substituted mechanism really does preserve REQ-016's intent on the bridge path, and that no other clause was weakened in passing. That is a reading a human has to make, and it is the exact judgment D-45 exists to force into the open. Read the REQ-016 blockquote against 02-CONTEXT.md D-45 before this hardens into an unexamined amendment.
+result: [pending]
+
+### 8. [02-08 D10] The wired publish path works against the LIVE Zernio API and a real Supabase bucket
+expected: The wired publish path works against the LIVE Zernio API and a real Supabase bucket. This cannot be tested without a Zernio account (plan 02-07).
+rationale: Every proof here runs against contract-grounded fakes and a stub storage client. The Zernio base URL, publish path, auth header shape and response envelope are all [ASSUMED] (02-RESEARCH A4 / Open Question 7), and no live authenticated call has been made — that is plan 02-07's job, and it is the only thing that can confirm this wiring reaches a real platform.
+result: [pending]
+
+### 9. [02-01 D1] One hand-written item publishes end to end to one Instagram channel through the real CLI-backed path (submit -> Telegram approval -> guard -> upload -
+expected: One hand-written item publishes end to end to one Instagram channel through the real CLI-backed path (submit -> Telegram approval -> guard -> upload -> adapter -> publications row) against the fake transport
+result: pass
+source: automated
+coverage_id: D1
+covered_by: tests/test_publish_idempotency.py#test_single_channel_publish_end_to_end
+
+### 10. [02-01 D2] The approval decision row and every per-channel begin_intent marker land in ONE committed transaction (D-39, REQ-001 same-transaction wording)
+expected: The approval decision row and every per-channel begin_intent marker land in ONE committed transaction (D-39, REQ-001 same-transaction wording)
+result: pass
+source: automated
+coverage_id: D2
+covered_by: tests/test_publish_idempotency.py#test_the_approval_decision_and_every_intent_share_one_transaction
+
+### 11. [02-01 D3] A crash between the platform call and the local record replays to exactly one platform post per channel (ROADMAP success criterion 2)
+expected: A crash between the platform call and the local record replays to exactly one platform post per channel (ROADMAP success criterion 2)
+result: pass
+source: automated
+coverage_id: D3
+covered_by: tests/test_publish_idempotency.py#test_crash_between_platform_call_and_record_replays_to_exactly_one_post, tests/test_publish_idempotency.py#test_crash_after_marker_before_platform_call_retries_cleanly, tests/test_publish_idempotency.py#test_a_timeout_that_actually_landed_is_not_double_posted
+
+### 12. [02-01 D4] A published (content_item_id, channel_id) pair is refused before any platform call; a failed row permits exactly one retry of that channel only (D-40)
+expected: A published (content_item_id, channel_id) pair is refused before any platform call; a failed row permits exactly one retry of that channel only (D-40)
+result: pass
+source: automated
+coverage_id: D4
+covered_by: tests/test_publish_idempotency.py#test_published_row_refuses_republish_but_failed_row_permits_retry, tests/test_publish_idempotency.py#test_crash_mid_fanout_retries_only_failed_channels
+
+### 13. [02-01 D5] idempotency_key is the byte-identical deterministic derivation f'{content_item_id}:{channel_id}', and a duplicate raises on the UNIQUE constraint
+expected: idempotency_key is the byte-identical deterministic derivation f'{content_item_id}:{channel_id}', and a duplicate raises on the UNIQUE constraint
+result: pass
+source: automated
+coverage_id: D5
+covered_by: tests/test_publish_idempotency.py#test_idempotency_key_is_deterministic, tests/test_publish_idempotency.py#test_duplicate_idempotency_key_raises, tests/test_publish_idempotency.py#test_second_begin_intent_for_same_channel_raises_already_in_flight
+
+### 14. [02-01 D6] Disclosure refusal is unconditional and side-effect free: absent and present-but-false refuse identically, an empty post_info refuses, and a refusal p
+expected: Disclosure refusal is unconditional and side-effect free: absent and present-but-false refuse identically, an empty post_info refuses, and a refusal produces no upload, no platform call, no marker and no publications row (REQ-002)
+result: pass
+source: automated
+coverage_id: D6
+covered_by: tests/test_publish_idempotency.py#test_rejects_missing_and_false_disclosure_identically, tests/test_publish_idempotency.py#test_empty_post_info_refused, tests/test_publish_idempotency.py#test_refusal_produces_zero_side_effects
+
+### 15. [02-01 D7] creator_info() pre-flight runs per channel under the platform-conditional contract: AccountStatusUnavailable is a logged graceful skip that lets the p
+expected: creator_info() pre-flight runs per channel under the platform-conditional contract: AccountStatusUnavailable is a logged graceful skip that lets the publish proceed; any other creator_info error fails that channel closed
+result: pass
+source: automated
+coverage_id: D7
+covered_by: tests/test_publish_idempotency.py#test_account_status_unavailable_is_logged_graceful_skip, tests/test_publish_idempotency.py#test_creator_info_other_error_fails_closed
+
+### 16. [02-01 D8] Telegram approval callbacks from any chat other than the operator's are ignored and logged; the item stays unpublished (T-01-23 / T-02-08)
+expected: Telegram approval callbacks from any chat other than the operator's are ignored and logged; the item stays unpublished (T-01-23 / T-02-08)
+result: pass
+source: automated
+coverage_id: D8
+covered_by: tests/test_publish_idempotency.py#test_a_spoofed_chat_approval_is_ignored
+
+### 17. [02-01 D9] publish/guard.py registers the concrete tool name publish_content_item with the REQ-010 gate at import (D-41, WR-07)
+expected: publish/guard.py registers the concrete tool name publish_content_item with the REQ-010 gate at import (D-41, WR-07)
+result: pass
+source: automated
+coverage_id: D9
+covered_by: tests/test_publish_idempotency.py#test_the_publish_tool_name_is_registered_with_the_gate_at_import
+
+### 18. [02-01 D10] FakeZernioPublisher is exported from connectors.fakes and passes the full fake x fail-mode matrix, including partial_write and placeholder-announcemen
+expected: FakeZernioPublisher is exported from connectors.fakes and passes the full fake x fail-mode matrix, including partial_write and placeholder-announcement discipline
+result: pass
+source: automated
+coverage_id: D10
+covered_by: tests/test_fakes.py#test_every_fake_in_the_package_is_in_the_matrix, tests/test_fakes.py#test_every_fake_honours_every_fail_mode
+
+### 19. [02-01 D11] All five Phase-2 secret names are registered in ops/store_secret.py KNOWN with descriptions in the existing style (D-22)
+expected: All five Phase-2 secret names are registered in ops/store_secret.py KNOWN with descriptions in the existing style (D-22)
+result: pass
+source: automated
+coverage_id: D11
+covered_by: python -c \"from ops.store_secret import KNOWN; assert not {'supabase_url','supabase_service_key','zernio_api_key','tiktok_client_key','tiktok_client_secret'} - set(KNOWN)\"
+
+### 20. [02-02 D1] Refresh rotation exercised twice against the mock transport leaves the persisted refresh token equal to the LAST one the transport issued (ROADMAP suc
+expected: Refresh rotation exercised twice against the mock transport leaves the persisted refresh token equal to the LAST one the transport issued (ROADMAP success criterion 4, mock half)
+result: pass
+source: automated
+coverage_id: D1
+covered_by: tests/test_tiktok_oauth.py#test_two_rotations_persist_last_issued_token
+
+### 21. [02-02 D2] A crash injected between 'refresh succeeded' and 'token persisted' leaves a DETECTED state on restart that escalates — durable event, operator page, m
+expected: A crash injected between 'refresh succeeded' and 'token persisted' leaves a DETECTED state on restart that escalates — durable event, operator page, marker retained — never a silent one
+result: pass
+source: automated
+coverage_id: D2
+covered_by: tests/test_tiktok_oauth.py#test_crash_between_refresh_and_persist_is_detected_and_escalates
+
+### 22. [02-02 D3] preflight() refreshes when now + 300s skew >= expiry: a token expiring exactly at the boundary refreshes, one second outside it does not
+expected: preflight() refreshes when now + 300s skew >= expiry: a token expiring exactly at the boundary refreshes, one second outside it does not
+result: pass
+source: automated
+coverage_id: D3
+covered_by: tests/test_tiktok_oauth.py#test_preflight_skew_boundary[300-True], tests/test_tiktok_oauth.py#test_preflight_skew_boundary[301-False]
+
+### 23. [02-02 D4] A refresh response returning the SAME refresh token as the one spent persists cleanly through the identical code path (the optimistic self-heal case)
+expected: A refresh response returning the SAME refresh token as the one spent persists cleanly through the identical code path (the optimistic self-heal case)
+result: pass
+source: automated
+coverage_id: D4
+covered_by: tests/test_tiktok_oauth.py#test_same_token_response_self_heals_through_identical_path
+
+### 24. [02-02 D5] A refresh response missing access_token or refresh_token is treated as failure: the marker stays and nothing partial is persisted
+expected: A refresh response missing access_token or refresh_token is treated as failure: the marker stays and nothing partial is persisted
+result: pass
+source: automated
+coverage_id: D5
+covered_by: tests/test_tiktok_oauth.py#test_missing_fields_in_response_leaves_marker[access_token], tests/test_tiktok_oauth.py#test_missing_fields_in_response_leaves_marker[refresh_token]
+
+### 25. [02-02 D6] New credentials are written BEFORE clear_intent; no code path can clear the marker with unpersisted tokens
+expected: New credentials are written BEFORE clear_intent; no code path can clear the marker with unpersisted tokens
+result: pass
+source: automated
+coverage_id: D6
+covered_by: tests/test_tiktok_oauth.py#test_credentials_are_written_before_clear_intent, tests/test_tiktok_oauth.py#test_crash_inside_the_clear_transaction_self_heals
+
+### 26. [02-02 D7] Expiry is computed once at persist time from expires_in into an absolute TIMESTAMPTZ in accounts.token_expires_at — no repeated now() drift
+expected: Expiry is computed once at persist time from expires_in into an absolute TIMESTAMPTZ in accounts.token_expires_at — no repeated now() drift
+result: pass
+source: automated
+coverage_id: D7
+covered_by: tests/test_tiktok_oauth.py#test_expiry_computed_once_absolute
+
+### 27. [02-02 D8] recover() run twice on the same marker resolves once and is a no-op the second time
+expected: recover() run twice on the same marker resolves once and is a no-op the second time
+result: pass
+source: automated
+coverage_id: D8
+covered_by: tests/test_tiktok_oauth.py#test_recover_twice_is_noop_second_time
+
+### 28. [02-02 D9] A second refresh attempt while a token_refresh marker is pending raises AlreadyInFlight — the same refresh token is never spent twice concurrently
+expected: A second refresh attempt while a token_refresh marker is pending raises AlreadyInFlight — the same refresh token is never spent twice concurrently
+result: pass
+source: automated
+coverage_id: D9
+covered_by: tests/test_tiktok_oauth.py#test_concurrent_refresh_raises_already_in_flight
+
+### 29. [02-02 D10] A TokenLifecycle built with no store argument reads and writes through ops.secrets (the D-22 production default), and a pre-flight that cannot obtain 
+expected: A TokenLifecycle built with no store argument reads and writes through ops.secrets (the D-22 production default), and a pre-flight that cannot obtain a fresh token aborts and pages before any platform call
+result: pass
+source: automated
+coverage_id: D10
+covered_by: tests/test_tiktok_oauth.py#test_default_store_is_machine_scoped_secrets, tests/test_tiktok_oauth.py#test_preflight_failure_pages_before_platform_call
+
+### 30. [02-02 D11] live_transport treats a 200 carrying a non-empty `error` as a failure, names the documented TikTok error code, and leaks no secret into the message; a
+expected: live_transport treats a 200 carrying a non-empty `error` as a failure, names the documented TikTok error code, and leaks no secret into the message; a good body passes through untouched
+result: pass
+source: automated
+coverage_id: D11
+covered_by: tests/test_tiktok_oauth.py#test_a_200_carrying_an_error_field_is_a_failure, tests/test_tiktok_oauth.py#test_a_successful_live_transport_returns_the_parsed_payload
+
+### 31. [02-03 D1] Every outbound payload for every platform carries that platform's disclosure field true (isAiGenerated / video_made_with_ai / provenance_info.is_gen_a
+expected: Every outbound payload for every platform carries that platform's disclosure field true (isAiGenerated / video_made_with_ai / provenance_info.is_gen_ai) or the build and the guard both refuse
+result: pass
+source: automated
+coverage_id: D1
+covered_by: tests/test_disclosure_guard.py#test_the_disclosure_flag_cannot_be_unset_or_falsified, tests/test_disclosure_guard.py#test_rejects_missing_disclosure, tests/test_disclosure_guard.py#test_a_flat_provenance_key_does_not_count_as_disclosure
+
+### 32. [02-03 D2] The TikTok payload builder pins privacy_level to SELF_ONLY until the D-32 capability probe row exists; passing flips a stored flag, not a code path
+expected: The TikTok payload builder pins privacy_level to SELF_ONLY until the D-32 capability probe row exists; passing flips a stored flag, not a code path
+result: pass
+source: automated
+coverage_id: D2
+covered_by: tests/test_visibility_probe.py#test_recording_the_probe_flips_the_outcome_with_no_restart, tests/test_visibility_probe.py#test_builder_refuses_non_self_only_until_the_probe_boolean_is_true
+
+### 33. [02-03 D3] Each of the three non-SELF_ONLY privacy enum values is refused while the probe flag is unset; SELF_ONLY passes [edge REQ-032/adjacency]
+expected: Each of the three non-SELF_ONLY privacy enum values is refused while the probe flag is unset; SELF_ONLY passes [edge REQ-032/adjacency]
+result: pass
+source: automated
+coverage_id: D3
+covered_by: tests/test_visibility_probe.py#test_guard_refuses_every_non_self_only_level_while_unprobed, tests/test_visibility_probe.py#test_guard_permits_self_only_while_unprobed
+
+### 34. [02-03 D4] A TikTok post_info with privacy_level absent is refused, never defaulted [edge REQ-032/empty]
+expected: A TikTok post_info with privacy_level absent is refused, never defaulted [edge REQ-032/empty]
+result: pass
+source: automated
+coverage_id: D4
+covered_by: tests/test_visibility_probe.py#test_builder_refuses_an_absent_privacy_level, tests/test_visibility_probe.py#test_guard_refuses_a_payload_that_names_no_valid_privacy_level
+
+### 35. [02-03 D5] The probe-flag check reads capability_probes at publish time, not import time — flipping or revoking the flag needs no process restart [edge REQ-032/o
+expected: The probe-flag check reads capability_probes at publish time, not import time — flipping or revoking the flag needs no process restart [edge REQ-032/ordering]
+result: pass
+source: automated
+coverage_id: D5
+covered_by: tests/test_visibility_probe.py#test_recording_the_probe_flips_the_outcome_with_no_restart
+
+### 36. [02-03 D6] A Facebook payload whose post medium is a link is refused at build time; a URL inside caption text is permitted [edge REQ-029/adjacency]
+expected: A Facebook payload whose post medium is a link is refused at build time; a URL inside caption text is permitted [edge REQ-029/adjacency]
+result: pass
+source: automated
+coverage_id: D6
+covered_by: tests/test_facebook_payload.py#test_rejects_link_post, tests/test_facebook_payload.py#test_rejects_a_media_item_whose_type_is_link, tests/test_facebook_payload.py#test_caption_url_permitted
+
+### 37. [02-03 D7] A Facebook payload with no mediaItems is refused — text-only and link-only posts cannot be built [edge REQ-029/empty]
+expected: A Facebook payload with no mediaItems is refused — text-only and link-only posts cannot be built [edge REQ-029/empty]
+result: pass
+source: automated
+coverage_id: D7
+covered_by: tests/test_facebook_payload.py#test_rejects_empty_media_items
+
+### 38. [02-03 D8] Link-post rejection fires at payload-build time, before the guard and before any Zernio call [edge REQ-029/ordering]
+expected: Link-post rejection fires at payload-build time, before the guard and before any Zernio call [edge REQ-029/ordering]
+result: pass
+source: automated
+coverage_id: D8
+covered_by: tests/test_facebook_payload.py#test_rejection_happens_at_build_time
+
+### 39. [02-03 D9] A Facebook publish is refused by the guard until an ai_disclosure probe row is observed working for that media type; a TikTok photo publish is refused
+expected: A Facebook publish is refused by the guard until an ai_disclosure probe row is observed working for that media type; a TikTok photo publish is refused likewise until video_made_with_ai is confirmed to apply to photo posts (Assumption A2)
+result: pass
+source: automated
+coverage_id: D9
+covered_by: tests/test_disclosure_guard.py#test_facebook_disclosure_path, tests/test_disclosure_guard.py#test_tiktok_photo_refused_until_probed, tests/test_disclosure_guard.py#test_a_facebook_photo_probe_does_not_lift_facebook_video
+
+### 40. [02-03 D10] capability_probes exists with the exact column set and UNIQUE constraint, migrates idempotently, and rows require non-empty evidence
+expected: capability_probes exists with the exact column set and UNIQUE constraint, migrates idempotently, and rows require non-empty evidence
+result: pass
+source: automated
+coverage_id: D10
+covered_by: .venv/Scripts/python.exe -m db.migrate (twice: applied 004, then 'no pending migrations'); information_schema column + pg_constraint check, tests/test_visibility_probe.py#test_a_probe_row_cannot_be_recorded_without_evidence
+
+### 41. [02-03 D12] 02-01's REQ-001 crash battery and the FAKES matrix still pass unchanged — the D-41 guard signature is unbroken by the extension
+expected: 02-01's REQ-001 crash battery and the FAKES matrix still pass unchanged — the D-41 guard signature is unbroken by the extension
+result: pass
+source: automated
+coverage_id: D12
+covered_by: .venv/Scripts/python.exe -m pytest tests/test_publish_idempotency.py tests/test_fakes.py -q (203 passed with the new files), tests/test_disclosure_guard.py#test_the_fake_and_the_guard_still_name_the_same_disclosure_field
+
+### 42. [02-04 D1] Hand-written narrow Zernio httpx client with exactly three request surfaces (creator_info, publish, get_analytics) and no vendor SDK
+expected: Hand-written narrow Zernio httpx client with exactly three request surfaces (creator_info, publish, get_analytics) and no vendor SDK
+result: pass
+source: automated
+coverage_id: D1
+covered_by: tests/test_fake_zernio.py#test_the_live_client_exposes_exactly_three_request_surfaces, tests/test_fake_zernio.py#test_the_live_client_satisfies_the_port_structurally, tests/test_permission_discipline.py#test_no_production_module_imports_the_vendor_publishing_sdk
+
+### 43. [02-04 D2] REQ-003 enforced as a machine-checked structural absence over every production module, with negative controls proving the scanner has teeth
+expected: REQ-003 enforced as a machine-checked structural absence over every production module, with negative controls proving the scanner has teeth
+result: pass
+source: automated
+coverage_id: D2
+covered_by: tests/test_permission_discipline.py#test_no_platform_client_exposes_engagement_methods, tests/test_permission_discipline.py#test_the_engagement_scanner_would_catch_a_planted_violation, tests/test_permission_discipline.py#test_the_engagement_scan_actually_reaches_the_platform_clients
+
+### 44. [02-04 D3] The client's transport invariants: call-time secret fetch, key never in a URL, 429/202/424 as distinct typed outcomes, post-id-present check on publis
+expected: The client's transport invariants: call-time secret fetch, key never in a URL, 429/202/424 as distinct typed outcomes, post-id-present check on publish
+result: pass
+source: automated
+coverage_id: D3
+covered_by: tests/test_fake_zernio.py#test_the_key_is_fetched_per_call_and_never_cached_on_the_instance, tests/test_fake_zernio.py#test_the_api_key_never_reaches_a_url, tests/test_fake_zernio.py#test_202_is_pending_and_424_is_all_platforms_failed
+
+### 45. [02-04 D4] Full contract-grounded Zernio fake: per-platform field vocabularies, TikTok creator-info-before-publish ordering, AccountStatusUnavailable on instagra
+expected: Full contract-grounded Zernio fake: per-platform field vocabularies, TikTok creator-info-before-publish ordering, AccountStatusUnavailable on instagram/facebook, REQ-002 refusal at the boundary
+result: pass
+source: automated
+coverage_id: D4
+covered_by: tests/test_fake_zernio.py — 115 Zernio-specific contract tests incl. test_tiktok_publish_before_creator_info_is_refused, test_publish_refuses_an_undisclosed_payload_on_every_platform, test_creator_info_raises_the_typed_recorded_absence, tests/test_fakes.py — the FAKES matrix across all four FailModes
+
+### 46. [02-05 D1] A scheduled daily collector writes metrics_timeseries rows for every live publication on its D-42 cadence
+expected: A scheduled daily collector writes metrics_timeseries rows for every live publication on its D-42 cadence
+result: pass
+source: automated
+coverage_id: D1
+covered_by: tests/test_metrics_collector.py#test_collector_writes_rows_for_every_live_publication, tests/test_metrics_collector.py#test_the_taper_phase_does_not_collect_daily
+
+### 47. [02-05 D2] Gap detection asks whether rows appeared (max(collected_at) per publication), never whether the collector ran (CR-01)
+expected: Gap detection asks whether rows appeared (max(collected_at) per publication), never whether the collector ran (CR-01)
+result: pass
+source: automated
+coverage_id: D2
+covered_by: tests/test_metrics_collector.py#test_gap_detector_reads_rows_not_collector_ran
+
+### 48. [02-05 D3] A publication past maturation close with zero readings is alert tier; a still-backfillable missed day is warning tier; rows through today are unflagge
+expected: A publication past maturation close with zero readings is alert tier; a still-backfillable missed day is warning tier; rows through today are unflagged
+result: pass
+source: automated
+coverage_id: D3
+covered_by: tests/test_metrics_collector.py#test_gap_detection_tiers, tests/test_metrics_collector.py#test_gap_finding_suppressed_within_cooldown
+
+### 49. [02-05 D4] A collector cycle with zero live publications writes zero rows and raises zero findings -- not an error
+expected: A collector cycle with zero live publications writes zero rows and raises zero findings -- not an error
+result: pass
+source: automated
+coverage_id: D4
+covered_by: tests/test_metrics_collector.py#test_zero_live_publications_is_clean
+
+### 50. [02-05 D5] Metric values stored DOUBLE PRECISION verbatim, metric_name is the provider's field name platform-prefixed (D-44)
+expected: Metric values stored DOUBLE PRECISION verbatim, metric_name is the provider's field name platform-prefixed (D-44)
+result: pass
+source: automated
+coverage_id: D5
+covered_by: tests/test_metrics_collector.py#test_metric_names_platform_prefixed_verbatim, tests/test_metrics_collector.py#test_a_stringified_number_is_recorded_as_skipped_not_coerced
+
+### 51. [02-05 D6] Zernio rate-limit signalling is parsed and honored proactively -- never discovered by hitting a 429 blind (D-45)
+expected: Zernio rate-limit signalling is parsed and honored proactively -- never discovered by hitting a 429 blind (D-45)
+result: pass
+source: automated
+coverage_id: D6
+covered_by: tests/test_metrics_collector.py#test_rate_limit_deferral_recorded
+
+### 52. [02-05 D7] The registered job:metrics callable's production-default client_factory constructs one real ZernioPublisher per (account, platform) from accounts.cred
+expected: The registered job:metrics callable's production-default client_factory constructs one real ZernioPublisher per (account, platform) from accounts.credential_ref, and sources its connection through db.client.get_conn
+result: pass
+source: automated
+coverage_id: D7
+covered_by: tests/test_metrics_collector.py#test_job_metrics_default_client_factory_constructs_zernio, tests/test_metrics_collector.py#test_the_scheduler_registers_job_metrics_on_cron
+
+### 53. [02-08 D1] The production submit path constructs every post_info through connectors/payload_builders, and nowhere else
+expected: The production submit path constructs every post_info through connectors/payload_builders, and nowhere else
+result: pass
+source: automated
+coverage_id: D1
+covered_by: tests/test_production_wiring.py#test_submit_path_calls_builder_per_platform, tests/test_production_wiring.py#test_ops_submit_builds_no_post_info_dict_of_its_own
+
+### 54. [02-08 D2] A Facebook link post driven through the real run_submit path is refused at build time with zero side effects (REQ-029 production enforcement)
+expected: A Facebook link post driven through the real run_submit path is refused at build time with zero side effects (REQ-029 production enforcement)
+result: pass
+source: automated
+coverage_id: D2
+covered_by: tests/test_production_wiring.py#test_facebook_link_post_refused_on_production_path
+
+### 55. [02-08 D3] Builder probe booleans come from capability_probe_passed, flipping in both directions from the DB with no restart
+expected: Builder probe booleans come from capability_probe_passed, flipping in both directions from the DB with no restart
+result: pass
+source: automated
+coverage_id: D3
+covered_by: tests/test_production_wiring.py#test_probe_booleans_flow_from_db
+
+### 56. [02-08 D4] upload_asset uploads to the content UUID key with content-type and upsert, and a retry to the same key succeeds
+expected: upload_asset uploads to the content UUID key with content-type and upsert, and a retry to the same key succeeds
+result: pass
+source: automated
+coverage_id: D4
+covered_by: tests/test_upload_step.py#test_the_object_key_is_the_content_uuid_verbatim, tests/test_upload_step.py#test_a_retried_upload_to_the_same_key_succeeds, tests/test_upload_step.py#test_both_mandatory_file_options_are_passed
+
+### 57. [02-08 D5] upload_asset is ops/submit.py's production default upload step; the 02-01 injectable seam still overrides it
+expected: upload_asset is ops/submit.py's production default upload step; the 02-01 injectable seam still overrides it
+result: pass
+source: automated
+coverage_id: D5
+covered_by: tests/test_production_wiring.py#test_production_default_upload_is_upload_asset, tests/test_production_wiring.py#test_an_injected_upload_still_overrides_the_default
+
+### 58. [02-08 D6] run_submit's default adapters are ZernioPublisher instances built per (account, platform) by production_adapters
+expected: run_submit's default adapters are ZernioPublisher instances built per (account, platform) by production_adapters
+result: pass
+source: automated
+coverage_id: D6
+covered_by: tests/test_production_wiring.py#test_production_path_constructs_zernio_per_account, tests/test_production_wiring.py#test_production_adapters_builds_real_instances_without_any_secret
+
+### 59. [02-08 D7] A channel whose account has no credential_ref fails closed with a typed error naming the remediation; siblings unaffected
+expected: A channel whose account has no credential_ref fails closed with a typed error naming the remediation; siblings unaffected
+result: pass
+source: automated
+coverage_id: D7
+covered_by: tests/test_production_wiring.py#test_a_channel_with_no_credential_ref_fails_closed_without_its_siblings, tests/test_production_wiring.py#test_an_unconfigured_account_refuses_every_port_method
+
+### 60. [02-08 D8] A first publish through an adapter with no published_post_id probe (i.e. the live ZernioPublisher) succeeds instead of returning needs_operator
+expected: A first publish through an adapter with no published_post_id probe (i.e. the live ZernioPublisher) succeeds instead of returning needs_operator
+result: pass
+source: automated
+coverage_id: D8
+covered_by: tests/test_production_wiring.py#test_first_publish_succeeds_without_a_published_post_id_probe
+
+### 61. [02-08 D9] publish/upload.py ships no deletion function (D-37/REQ-010)
+expected: publish/upload.py ships no deletion function (D-37/REQ-010)
+result: pass
+source: automated
+coverage_id: D9
+covered_by: tests/test_upload_step.py#test_the_module_ships_no_deletion_function
+
+## Summary
+
+total: 61
+passed: 54
+issues: 1
+pending: 7
+skipped: 0
+blocked: 0
+
+## Gaps
+
+- gap_id: G-02-1
+  truth: "Running the test suite must not damage the live orchestrator's state"
+  status: failed
+  reason: |
+    Surfaced during Test 1, not reported by the operator. The suite and the
+    RUNNING production service share one Supabase project. tests/conftest.py
+    TRUNCATEs pipeline_stages (in OPS_TABLES); the live tracer pipeline was
+    mid-stage in the same rows. Log, 2026-08-28 15:47:12:
+      LookupError: no pipeline_stages row with id 2
+        orchestrator/state_machine.py:313 complete_stage
+    and at 16:16:49 the reaper failed with
+      PoolTimeout: couldn't get a connection after 30.00 sec
+        db/client.py:227 get_conn
+    D-ITEM-01's pg_advisory_lock (conftest.py:157-186) coordinates pytest
+    sessions with EACH OTHER. The orchestrator never takes that lock, so the
+    coordination has a hole exactly where it matters most: the unattended
+    process this system exists to run.
+    Also revises an earlier call in this session -- a one-off failure of
+    test_crash_after_marker_before_platform_call_retries_cleanly was recorded as
+    a "transient Supabase connection drop". These two ERRORs make contention
+    with the live service the better explanation. It was not a network blip.
+  severity: major
+  test: 1
+  artifacts:
+    - path: "tests/conftest.py"
+      issue: "TRUNCATE of shared ops tables is not coordinated with the running service"
+    - path: "orchestrator/reaper.py"
+      issue: "pool exhaustion when the suite competes for the same Supabase connection budget"
+  missing:
+    - "The orchestrator takes the same advisory lock, or the suite refuses to run while the service is Running, or the suite gets its own Supabase project/schema"
+
