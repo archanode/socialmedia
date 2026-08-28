@@ -316,6 +316,15 @@ def _stale_intents(conn: psycopg.Connection) -> list[Finding]:
                     f"intent this old is not in flight -- it is the marker a "
                     f"crash left behind, and the side effect it covers is in an "
                     f"unknown state until someone reconciles it."
+                    + (
+                        # WR-07. A page that names no action is a page the
+                        # operator learns to scroll past, and this one fires on
+                        # every sweep forever until somebody acts. The verb
+                        # exists now; say so.
+                        "\n\nResolve with: python -m ops.publish_recover --list"
+                        if kind == "publish"
+                        else ""
+                    )
                 ),
                 detail={"kind": kind, "count": count, "oldest": oldest},
             )

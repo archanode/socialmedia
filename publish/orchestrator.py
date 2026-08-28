@@ -498,7 +498,13 @@ def _probe_published(adapter: Any, content_item_id: int, channel_id: int) -> str
             f"{content_item_id} on channel {channel_id}, but "
             f"{type(adapter).__name__} offers no published_post_id() probe. "
             f"Retrying blind could double-post (REQ-001); the marker is left in "
-            f"place and an operator must resolve it."
+            f"place for an operator to resolve. Look at the account, then run:\n"
+            f"  python -m ops.publish_recover --content-item {content_item_id} "
+            f"--channel {channel_id} --resolve published --post-id <id> "
+            f"--evidence <what you saw>\n"
+            f"  python -m ops.publish_recover --content-item {content_item_id} "
+            f"--channel {channel_id} --resolve not-published "
+            f"--evidence <what you saw>"
         )
     return probe(content_item_id, channel_id)
 
@@ -586,6 +592,11 @@ def _publish_one_channel(
                 platform=target.platform,
                 idempotency_key=key,
                 reason=str(exc),
+                # WR-07. The verb, in the event as well as in the message: an
+                # operator reading `intent.stale` in the log is not necessarily
+                # holding the exception text, and an alert that names no action
+                # is one they learn to scroll past.
+                resolve_with="python -m ops.publish_recover --list",
             )
             return ChannelResult(
                 target.channel_id, "needs_operator", error=str(exc)
