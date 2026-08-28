@@ -510,8 +510,23 @@ def build_facebook_post_info(
     ever get a probe row, and REQ-002 says we do not publish what we cannot
     disclose.
     """
-    if media_items is None and "mediaItems" in overrides:
-        media_items = overrides.pop("mediaItems")
+    if "mediaItems" in overrides:
+        # CR-02. The pop used to be conditional on `media_items is None`, so a
+        # caller passing BOTH lists had the positional one validated and the
+        # override one published -- `post_info.update(overrides)` at the bottom
+        # overwrote the validated list, and a Facebook LINK post came out of the
+        # function documented as REQ-029's sole enforcement point. Two lists
+        # means one of them is validated and the other is published, and nothing
+        # in the call says which; there is no safe ranking, only a refusal.
+        overrides = dict(overrides)
+        supplied = overrides.pop("mediaItems")
+        if media_items is not None and supplied is not media_items:
+            raise _refuse(
+                "pass media items EITHER as media_items= OR as mediaItems= in "
+                "overrides, never both -- two lists means one of them is "
+                "validated and the other is published."
+            )
+        media_items = supplied
 
     items = [] if media_items is None else _validate_media_items(
         media_items, platform="facebook"

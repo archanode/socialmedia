@@ -161,3 +161,56 @@ def test_a_valid_photo_post_builds_with_provenance():
     assert built["mediaItems"] == [PHOTO]
     assert built["provenance_info"]["is_gen_ai"] is True
     assert built["provenance_info"]["provenance_type"] == "C2PA"
+
+
+# ---------------------------------------------------------------------------
+# CR-02 -- the `**overrides` seam must not be able to outrun the validator
+# ---------------------------------------------------------------------------
+
+
+def test_a_mediaitems_override_cannot_smuggle_a_link_past_validation():
+    """
+    CR-02. Supplying BOTH `media_items=` and `mediaItems=` published the second
+    list while validating the first.
+
+    `media_items is None and "mediaItems" in overrides` meant the pop only ran
+    when no positional list was given; with both supplied, `_validate_media_items`
+    and `_reject_link_medium` ran against the photo, and the trailing
+    `post_info.update(overrides)` then replaced it with the link. A Facebook link
+    post -- the one shape REQ-029 exists to make unbuildable -- came out of the
+    function whose docstring calls itself the sole enforcement point.
+    """
+    with pytest.raises(PlatformError) as exc:
+        _fb(mediaItems=[{"type": "link", "url": "https://evil.example/article"}])
+    assert "REQ-029" in str(exc.value) or "never both" in str(exc.value)
+
+
+def test_two_media_lists_are_refused_rather_than_silently_ranked():
+    """
+    The general form. Two lists means one is validated and the other published,
+    and no reading of the call tells you which. Refusing is the only answer that
+    cannot be wrong; `**overrides` is the documented seam Phase 3's generator
+    will use, so this is the shape that must hold before it has callers.
+    """
+    with pytest.raises(PlatformError) as exc:
+        _fb(mediaItems=[PHOTO])
+    assert "never both" in str(exc.value)
+
+
+def test_a_mediaitems_override_alone_is_still_validated():
+    """
+    The seam stays usable -- overrides-only remains the supported call, and it
+    goes through the same validator rather than around it.
+    """
+    built = build_facebook_post_info(
+        disclosure_confirmed=True,
+        mediaItems=[PHOTO],
+    )
+    assert built["mediaItems"] == [PHOTO]
+
+    with pytest.raises(PlatformError) as exc:
+        build_facebook_post_info(
+            disclosure_confirmed=True,
+            mediaItems=[{"type": "link", "url": "https://zarzilla.com"}],
+        )
+    assert "REQ-029" in str(exc.value)
