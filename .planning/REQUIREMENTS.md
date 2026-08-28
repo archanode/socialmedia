@@ -205,6 +205,17 @@ into a plan's `must_haves`.
   > Recorded rather than silently satisfied, for the same reason as REQ-015's correction above: a
   > verification sentence that describes a mechanism the code cannot see is worse than no sentence,
   > because the next reader takes it as evidence the mechanism was tested.
+  >
+  > **What this amendment delegates (added 2026-08-28, UAT test 7).** Backing off against Zernio's
+  > budget is not the same as backing off against Meta's. On the bridge path, compliance with
+  > *Meta's* rate limits is **delegated to Zernio and cannot be verified from our side** — we do not
+  > see the header, so we cannot confirm the provider honors it, and Meta-side exhaustion reaches us
+  > only as whatever error Zernio chooses to return. This is defensible, because Zernio's budget is
+  > the only one our own calls can exhaust, and it is the honest reading of what changed: REQ-016's
+  > original clause was about Meta's limits specifically. Stated plainly so no later session reads
+  > this amendment as "we handle Meta's rate limits". What we handle is Zernio's. Revisit if the
+  > adapter ever moves to `api` (REQ-032), where the header becomes ours again and the original
+  > clause applies unamended.
 
   **Verification:** test asserts a scheduled collector writes `metrics_timeseries` rows for every
   live publication on its cadence, and that a gap in collection is surfaced as an alert rather than

@@ -3,18 +3,18 @@ status: testing
 phase: 02-publish-path
 source: [02-01-SUMMARY.md, 02-02-SUMMARY.md, 02-03-SUMMARY.md, 02-04-SUMMARY.md, 02-05-SUMMARY.md, 02-08-SUMMARY.md]
 started: 2026-08-28T14:21:03Z
-updated: 2026-08-28T15:52:00Z
+updated: 2026-08-28T16:04:00Z
 ---
 
 ## Current Test
 
-number: 7
-name: [02-05 D8] the D-45 amendment to REQ-016 is HONEST, not a rationalization
+number: 8
+name: [02-08 D10] the wired publish path works against the LIVE Zernio API
 expected: |
-  A judgment, not a command: that honoring what the bridge exposes really does
-  preserve REQ-016's intent, given Meta's rate-limit headers go to Zernio and
-  never to us -- and that no other clause was weakened in passing.
-awaiting: user response
+  BLOCKED, not pending on a judgment. Needs a Zernio account and a real
+  Supabase bucket (plan 02-07). Every proof to date runs against
+  contract-grounded fakes and a stub storage client.
+awaiting: operator signup -- see HANDOFF "TWO THINGS TO DO"
 
 ## Tests
 
@@ -207,12 +207,53 @@ evidence: |
 ### 7. [02-05 D8] REQUIREMENTS.md records the D-45 REQ-016 amendment and REQ-015's broad pre-flight reading,
 expected: You agree the D-45 amendment to REQ-016 is HONEST -- that honoring what the bridge exposes really does preserve REQ-016's intent, given Meta's rate-limit headers go to Zernio and never to us. A command can prove the text is present; only you can judge it is not a rationalization.
 rationale: The command proves the amendment text is present; it cannot prove the amendment is HONEST -- that the substituted mechanism really does preserve REQ-016's intent on the bridge path, and that no other clause was weakened in passing. That is a reading a human has to make, and it is the exact judgment D-45 exists to force into the open. Read the REQ-016 blockquote against 02-CONTEXT.md D-45 before this hardens into an unexamined amendment.
-result: [pending]
+result: pass
+evidence: |
+  Operator judged the amendment HONEST, and had one delegation written into it
+  that the amendment left unsaid.
+
+  The load-bearing claim was checked in code, not accepted from the blockquote.
+  The amendment rests on the PROACTIVE half carrying REQ-016's intent, and that
+  half is really implemented: metrics/collector.py:438 `_rate_limit_exhausted`
+  stops the cycle BEFORE a 429 when X-RateLimit-Remaining <= RATE_LIMIT_RESERVE
+  (1), logs `metrics.deferred` with the remaining budget, and breaks.
+  connectors/zernio_client.py:315 reads whatever X-RateLimit-* / Retry-After a
+  response carries.
+
+  Two details that distinguish this from a weakened clause dressed up. An absent
+  header yields None and is explicitly NOT exhaustion -- "not observed, never
+  zero" -- so it neither fabricates a stop nor invents a budget. And an
+  unparseable header returns None rather than 0, because "returning 0 would
+  claim we are out of budget". The code refuses to manufacture the observation
+  the requirement asks for, which is the opposite of what a rationalization
+  does.
+
+  What the amendment did NOT say, now added to REQ-016: backing off against
+  Zernio's budget is not backing off against Meta's. On the bridge path,
+  compliance with META's limits is DELEGATED to Zernio and unverifiable from our
+  side -- we never see the header, so we cannot confirm the provider honors it.
+  Defensible, because Zernio's budget is the only one our own calls can
+  exhaust; but REQ-016's original clause was about Meta's limits specifically,
+  and a later session could read the amendment as "we handle Meta's rate
+  limits" when what we handle is Zernio's. The added clause says so plainly and
+  points at REQ-032: if the adapter ever moves to `api`, the header becomes ours
+  again and the original clause applies unamended.
 
 ### 8. [02-08 D10] The wired publish path works against the LIVE Zernio API and a real Supabase bucket
 expected: The wired publish path works against the LIVE Zernio API and a real Supabase bucket. This cannot be tested without a Zernio account (plan 02-07).
 rationale: Every proof here runs against contract-grounded fakes and a stub storage client. The Zernio base URL, publish path, auth header shape and response envelope are all [ASSUMED] (02-RESEARCH A4 / Open Question 7), and no live authenticated call has been made — that is plan 02-07's job, and it is the only thing that can confirm this wiring reaches a real platform.
-result: [pending]
+result: blocked
+evidence: |
+  Not judgeable and not deferred by choice. It needs a Zernio account (API key
+  plus one connected Instagram, Facebook and TikTok brand account) and a real
+  Supabase bucket. Both are operator-only external signups; see HANDOFF
+  "TWO THINGS TO DO". This test IS plan 02-07, and 02-07 carries the phase goal
+  (ROADMAP criterion 1), so it is the one to do first if only one gets done.
+
+  Its first live authenticated call is also what resolves WINDOWS #6-#9 (the
+  four [ASSUMED] transport values accepted at test 6) and what gives the
+  ten-minute post-list endpoint lookup recorded as WINDOWS #16 at test 5 an API
+  reference to look at.
 
 ### 9. [02-01 D1] One hand-written item publishes end to end to one Instagram channel through the real CLI-backed path (submit -> Telegram approval -> guard -> upload -
 expected: One hand-written item publishes end to end to one Instagram channel through the real CLI-backed path (submit -> Telegram approval -> guard -> upload -> adapter -> publications row) against the fake transport
@@ -588,11 +629,11 @@ covered_by: tests/test_upload_step.py#test_the_module_ships_no_deletion_function
 ## Summary
 
 total: 61
-passed: 59
+passed: 60
 issues: 2
-pending: 2
+pending: 0
+blocked: 1
 skipped: 0
-blocked: 0
 
 ## Gaps
 
