@@ -89,6 +89,26 @@ class FakeNotificationPort(FakeAdapterBase):
         }
         self.approvals.append(request)
 
+        # Queue the operator's press so `poll_updates` has something to return.
+        # WR-03: queued HERE, which makes this fake instantaneous -- see
+        # SlowOperatorNotifier in tests/test_publish_idempotency.py for the
+        # subclass that models a human, and CR-01 for what the instantaneous
+        # version hid.
+        if self.decision is not None:
+            pending = getattr(self, "_pending_updates", [])
+            update_id = len(pending) + len(self.approvals)
+            pending.append(
+                {
+                    "update_id": update_id,
+                    "callback_query": {
+                        "id": f"cb-{update_id}",
+                        "data": f"{self.decision}:{content_item_id}",
+                        "message": {"chat": {"id": self.chat_id}},
+                    },
+                }
+            )
+            self._pending_updates = pending
+
         if self._partial:
             # Sent-looking, with no message to attach a callback to -- so the
             # approval can never be resolved and a caller that assumes it will
@@ -103,3 +123,61 @@ class FakeNotificationPort(FakeAdapterBase):
             "result": {"message_id": next(self._ids)},
             "request": request,
         }
+
+    # -- The approval conversation (WR-03) ---------------------------------
+    #
+    # These three exist because `publish/orchestrator._await_operator_decision`
+    # calls them. Before WR-03 the only object implementing them was a class
+    # local to one test module, so the SHARED fake satisfied
+    # `isinstance(..., NotificationPort)` and then crashed the publish path --
+    # after the approvals row had been written.
+    #
+    # Modelled on `notify/telegram.py`'s real semantics rather than on what is
+    # convenient. Two of those semantics are load-bearing:
+    #
+    #   * `poll_updates` returns updates from EVERY chat, because Telegram
+    #     delivers them from every chat the bot is in. `from_operator` is what
+    #     separates them (T-01-23). A fake that only ever produced operator
+    #     updates would make that gate untestable and therefore decorative.
+    #   * An acknowledged offset DROPS the update. Without that the poll loop
+    #     re-reads the same batch forever.
+    #
+    # `decision` is settable so a test can model a rejection or -- with None --
+    # an operator who never answers, which is the case CR-01 hid.
+
+    #: Which button the operator "presses". None means they never answer.
+    decision: str | None = "approve"
+    #: The chat the fake's updates arrive from; set to something else to model
+    #: a stranger who found the bot.
+    chat_id: int = 1
+    #: The chat `from_operator` recognises.
+    operator_chat: int = 1
+
+    def poll_updates(self, offset: int | None = None) -> list[dict[str, Any]]:
+        pending = getattr(self, "_pending_updates", [])
+        batch = [u for u in pending if offset is None or u["update_id"] >= offset]
+        self._pending_updates = [u for u in pending if u not in batch]
+        return batch
+
+    def answer_callback_query(
+        self, callback_query_id: str, text: str | None = None
+    ) -> dict:
+        self._record(
+            "answer_callback_query", callback_query_id=callback_query_id, text=text
+        )
+        return {"ok": True}
+
+    def from_operator(self, update: dict[str, Any]) -> bool:
+        # The same traversal notify/telegram.py performs.
+        for key in ("callback_query", "message", "edited_message"):
+            item = update.get(key)
+            if not isinstance(item, dict):
+                continue
+            chat = (
+                item.get("message", {}).get("chat")
+                if key == "callback_query"
+                else item.get("chat")
+            )
+            if isinstance(chat, dict) and str(chat.get("id")) == str(self.operator_chat):
+                return True
+        return False

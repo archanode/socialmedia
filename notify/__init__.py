@@ -75,6 +75,29 @@ class NullNotifier:
             "cannot be faked -- configure Telegram or do not ask."
         )
 
+    # The approval conversation (WR-03). These are unreachable in practice --
+    # `request_approval` raises before any of them can be called -- but they are
+    # on the port, and a class that satisfies `isinstance` while missing them is
+    # exactly the hole WR-03 was: the check passes and the publish path dies
+    # later, after the approvals row is written.
+    #
+    # They answer the way the null notifier answers everything: nothing was
+    # asked, so nothing was said. `from_operator` returns False rather than
+    # True, because the asymmetry in the class docstring applies here too -- a
+    # fabricated "yes, that was the operator" is the failure that publishes.
+
+    def poll_updates(self, offset: int | None = None) -> list[dict[str, Any]]:
+        logger.warning("poll_updates called on the null notifier; returning none")
+        return []
+
+    def answer_callback_query(
+        self, callback_query_id: str, text: str | None = None
+    ) -> dict:
+        return {"ok": False, "description": "null notifier: nothing to acknowledge"}
+
+    def from_operator(self, update: dict[str, Any]) -> bool:
+        return False
+
 
 def live_paging_disabled() -> bool:
     return os.environ.get(LIVE_PAGING_ENV, "").strip().lower() in _DISABLED_VALUES

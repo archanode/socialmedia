@@ -556,3 +556,62 @@ def test_no_module_outside_the_notify_package_imports_the_telegram_transport():
     assert offenders == [], (
         "the Telegram transport is imported outside notify/: " + "; ".join(offenders)
     )
+
+
+# ---------------------------------------------------------------------------
+# WR-03 -- the port must declare every method the publish path calls
+# ---------------------------------------------------------------------------
+
+
+def test_the_port_declares_every_method_the_publish_path_calls():
+    """
+    WR-03. `NotificationPort` declared `page` and `request_approval`.
+    `_await_operator_decision` calls `poll_updates`, `from_operator` and
+    `answer_callback_query` -- none of them on the port, none of them on the
+    shared fake. The only object implementing all five was `ApprovalNotifier`,
+    a class local to one test module.
+
+    So `isinstance(notifier, NotificationPort)` was True for an object that
+    crashes the publish path, and it crashes AFTER the approvals row is
+    INSERTed -- leaving the same permanently pending row CR-01 produced, from a
+    different direction. A Phase 5 tool wrapper or an operator debugging with
+    `run_submit(..., notifier=FakeNotificationPort())` is all it takes.
+    """
+    required = {"page", "request_approval", "poll_updates", "from_operator",
+                "answer_callback_query"}
+    assert required <= set(NotificationPort.__protocol_attrs__)
+
+
+def test_the_live_adapter_and_the_fake_agree_on_every_port_method():
+    """
+    The signature check, driven off the PORT rather than a hand-written tuple.
+
+    The tuple it replaces was itself an inclusion list of the kind this phase
+    kept getting bitten by: it named `page` and `request_approval`, so it went
+    on passing against a fake missing the three methods that matter most.
+    Iterating `__protocol_attrs__` means adding a method to the port is what
+    puts it under test, with nothing to remember.
+    """
+    for method in sorted(NotificationPort.__protocol_attrs__):
+        live = inspect.signature(getattr(TelegramNotifier, method))
+        fake = inspect.signature(getattr(FakeNotificationPort, method))
+        assert live == fake, f"{method}: live {live} != fake {fake}"
+
+
+def test_the_shared_fake_can_drive_a_whole_approval_conversation():
+    """
+    A fake that satisfies the port by raising `NotImplementedError` would pass
+    the two tests above and still crash the publish path. This one holds the
+    round trip: request, poll, recognise the operator, acknowledge.
+    """
+    fake = FakeNotificationPort()
+    fake.request_approval("publish this?", content_item_id=42)
+
+    updates = fake.poll_updates()
+    assert updates, "the queued approval card produced no update to poll"
+    assert fake.from_operator(updates[0]) is True
+    assert fake.answer_callback_query(updates[0]["callback_query"]["id"])["ok"]
+
+    # Offset acknowledgement drops what was already read -- the real semantics
+    # the poll loop's cursor depends on.
+    assert fake.poll_updates(updates[-1]["update_id"] + 1) == []

@@ -259,8 +259,24 @@ class NotificationPort(Protocol):
     except that it was sent -- and a caller that has to page an operator has
     already failed at whatever it was doing, so giving it a return value to
     branch on invites a second failure inside the failure path.
+
+    The three approval-conversation methods below are on the port because the
+    publish path CALLS them (WR-03). Leaving them off made
+    `isinstance(notifier, NotificationPort)` true for an object that crashes
+    `_await_operator_decision` -- and crashes it after the `approvals` row is
+    written, so the cost of the omission was a permanently pending approval
+    rather than a clean failure. A port that describes less than its consumers
+    require is not a narrower contract, it is a wrong one.
     """
 
     def page(self, title: str, body: str, **meta: Any) -> None: ...
 
     def request_approval(self, text: str, content_item_id: int) -> dict: ...
+
+    def poll_updates(self, offset: int | None = None) -> list[dict[str, Any]]: ...
+
+    def answer_callback_query(
+        self, callback_query_id: str, text: str | None = None
+    ) -> dict: ...
+
+    def from_operator(self, update: dict[str, Any]) -> bool: ...
