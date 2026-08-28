@@ -45,6 +45,8 @@ findings:
   info: 8
   total: 19
 status: issues_found
+blockers_resolved: 3
+blockers_resolved_at: 2026-08-28
 ---
 
 # Phase 2: Code Review Report
@@ -96,6 +98,14 @@ already flagged (`ops/store_secret.KNOWN`, `tests/conftest.B5_TABLES`), neither
 with the disk/schema assertion that `PRODUCTION_PACKAGES` now carries.
 
 ---
+
+> **RESOLUTION 2026-08-28.** All three Criticals are fixed and committed:
+> CR-01 `950994d`, CR-02 `b1300f5`, CR-03 `bc48772`. Each carries a regression
+> test confirmed RED against the pre-fix code. CR-03's first test was found to
+> pass against the unguarded version — it raised on the DELETE and never reached
+> the guard — and was rewritten around the quiet-failure case before being
+> trusted. Suite 797 → 806 passing. The 8 Warnings and 8 Infos below are NOT
+> addressed and remain open.
 
 ## Critical Issues
 
