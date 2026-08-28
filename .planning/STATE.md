@@ -45,6 +45,10 @@ fetched 2026-08-27", and WINDOWS #16 now carries a ten-minute post-list-endpoint
 considered. Test 7: REQ-016's D-45 amendment was judged honest AND had its delegation named --
 Meta rate-limit compliance is delegated to Zernio and unverifiable from our side.
 
+`phase uat-passed 2` independently parses 61 checks, 60 passing, blockers:
+["02-UAT.md: test 8 (blocked)"] -- `passed: false`, which is correct. The phase
+goal (ROADMAP criterion 1) is not proven until 02-07 publishes for real.
+
 --- everything below is earlier history, kept for the claims it carries ---
 
 VERIFIED (2026-08-25 09:15:24, ctx=SERVICE, user=MOBILEDESK$, fingerprint c256f17a5869 matching

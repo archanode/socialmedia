@@ -4,11 +4,14 @@
 61 tests, 60 PASSED, 1 BLOCKED, 0 pending.** Every test a human can judge has
 been judged. The one blocked test IS plan 02-07 and needs the Zernio account.
 Two gaps open (G-02-1 major, G-02-2 minor) — see the UAT section below.
+`phase uat-passed 2` agrees with the file: 61 checks, 60 passing, one blocker
+(`test 8 (blocked)`). It returns `passed: false`, correctly — the phase goal is
+not proven until 02-07 publishes for real.
 **State:** Phase 1 sealed. Phase 2 EXECUTING — every autonomous plan is done,
 reviewed and now UAT'd. The two that remain (02-06, 02-07) are
 `autonomous: false` and open on operator-only external signups. **Next action:
 operator setup — see "TWO THINGS TO DO" below.**
-**Commits:** 131.
+**Commits:** 135.
 
 ## 2026-08-28 session — the UAT
 
