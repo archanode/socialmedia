@@ -3,16 +3,17 @@ status: testing
 phase: 02-publish-path
 source: [02-01-SUMMARY.md, 02-02-SUMMARY.md, 02-03-SUMMARY.md, 02-04-SUMMARY.md, 02-05-SUMMARY.md, 02-08-SUMMARY.md]
 started: 2026-08-28T14:21:03Z
-updated: 2026-08-28T14:42:39Z
+updated: 2026-08-28T15:05:00Z
 ---
 
 ## Current Test
 
-number: 2
-name: [02-01 D12] submit CLI is the real entry point
+number: 3
+name: [02-02 D12] tiktok_oauth CLI exposes authorize / rotate / status / verify-persisted
 expected: |
-  Both `python ops/submit.py` and `python -m ops.submit` construct the real
-  connection and notifier, and now route through the WIRED production path.
+  `python -m connectors.tiktok_oauth --help` lists all four verbs and no verb
+  prints a token value. The live verbs cannot run: there is no TikTok developer
+  app yet (plan 02-06).
 awaiting: user response
 
 ## Tests
@@ -33,7 +34,39 @@ evidence: |
 ### 2. [02-01 D12] The submit CLI is the real entry point: both `python ops/submit.py` and `python -m ops.sub
 expected: Running `python ops/submit.py --help` and `python -m ops.submit --help` both work, and a real submit now goes through the WIRED production path (plan 02-08 landed) rather than exiting with the 'not wired yet' message. Without a Zernio account it should fail at the credential/adapter step, NOT at argument parsing.
 rationale: The exit path was exercised by hand this session and behaved as designed, but no automated test drives the CLI's argv surface. A human should re-run it after plan 02-08 flips production_defaults() from raising to returning, because that is the moment this command starts making real posts.
-result: [pending]
+result: pass
+evidence: |
+  Run against the LIVE Supabase project on 2026-08-28, operator driving the
+  console. Part A -- the argv surface: `-m ops.submit` prints
+  `--asset --file --kind {image,video} --caption --channels` plus
+  `--privacy-level` with all four TikTok values, and NOT the pre-02-08 "not
+  wired yet" exit.
+
+  Part B -- a real submit. `assets`/`channels` were empty (the suite truncates
+  both; see G-02-1), so one asset `uat-brand` and one Instagram channel
+  `@uat_brand_ig` were seeded with NO active `accounts` row -- which IS the
+  "no Zernio account" condition this test names. Instagram deliberately:
+  `build_instagram_post_info` needs no disclosure probe, so the run clears
+  refusal pass 1 and the refusal observed is the ADAPTER one.
+
+  The submit reached refusal pass 2 and refused channel 1 with
+  `account_not_configured`, printing the remediation (the UPDATE naming
+  channel_id 1 and the Zernio dashboard). Confirmed in the database rather than
+  from the console line:
+    content_items id=1 status='refused' uuid=feb792f4-a6ab-4678-afc4-4044cca0652e
+    content_variants  -> the 'hand-written' row exists, asset_path + caption set
+    publications 0, approvals 0, write_ahead_intents 0
+    events id=34 category='publish.refused' reason='account_not_configured'
+  Zero approvals and zero intent markers is the load-bearing half: refusal pass
+  2 runs BEFORE approval by design, so an unconfigured channel leaves nothing to
+  reconcile later. It failed at the credential/adapter step, not at argument
+  parsing -- which is exactly what the test asks.
+
+  Two operator-console notes, neither a code defect. `--channels @uat_brand_ig`
+  unquoted made PowerShell read `@` as the splatting operator and expand an
+  undefined variable, so argparse correctly reported a missing argument; quoting
+  fixes it. And the first verification query used `events.kind`, which does not
+  exist -- the table is (id, ts, category, detail).
 
 ### 3. [02-02 D12] The CLI exposes authorize / rotate / status / verify-persisted against the LIVE endpoint, 
 expected: `python -m connectors.tiktok_oauth --help` lists authorize / rotate / status / verify-persisted, and no verb prints a token value anywhere. The live verbs cannot run: there is no TikTok developer app yet (plan 02-06).
@@ -439,9 +472,9 @@ covered_by: tests/test_upload_step.py#test_the_module_ships_no_deletion_function
 ## Summary
 
 total: 61
-passed: 54
+passed: 55
 issues: 1
-pending: 7
+pending: 6
 skipped: 0
 blocked: 0
 
