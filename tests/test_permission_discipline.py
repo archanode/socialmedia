@@ -581,6 +581,15 @@ ENGAGEMENT_ACTION_TOKENS = (
     "unfri" + "end",
     "men" + "tion",
     "inv" + "ite",
+    # WR-04. `react` (not `reaction`, which is an object noun) and `engage`
+    # name the act with no read-only reading, so they belong here rather than
+    # in the verb+object pair -- `engage` names no object at all, which is
+    # precisely why the paired rule could never see it. `engagement`, the
+    # metrics noun, tokenizes to itself and is unaffected.
+    "re" + "act",
+    "re" + "acts",
+    "eng" + "age",
+    "inter" + "act",
 )
 
 # `comment` and `message` are NOT in the list above, and the omission is the
@@ -607,6 +616,12 @@ ENGAGEMENT_ACTION_TOKENS = (
 # reason, which is how a real rule gets weakened. Python's own convention puts
 # the verb first (`build_post_info`, `get_secret`), so reading position 0 is
 # reading the verb.
+# WR-04. The first eight verbs below were the original list; the eight after
+# them were added because a run of the real scanner over plausible violation
+# names flagged one of eight. `add_comment` and `add_reaction` are the most
+# natural spellings of exactly the feature REQ-003 forbids and were invisible.
+# A tripwire whose scope is airtight and whose vocabulary is not still reads,
+# to anyone running it, as "the tree is clean".
 ENGAGEMENT_CREATION_VERBS = (
     "se" + "nd",
     "cre" + "ate",
@@ -616,6 +631,14 @@ ENGAGEMENT_CREATION_VERBS = (
     "spr" + "ay",
     "bl" + "ast",
     "ma" + "ss",
+    "a" + "dd",
+    "p" + "ut",
+    "sub" + "mit",
+    "pu" + "sh",
+    "ma" + "ke",
+    "dr" + "op",
+    "ins" + "ert",
+    "au" + "to",
 )
 ENGAGEMENT_CREATION_OBJECTS = (
     "com" + "ment",
@@ -773,6 +796,18 @@ def test_the_engagement_scanner_would_catch_a_planted_violation(tmp_path):
     sample.write_text(
         # Forbidden -- one per shape the vocabulary covers.
         "def like(post_id): ...\n"
+        # WR-04. Every name below passed the first version of this scanner.
+        # `add_comment` and `add_reaction` are the most natural spellings of
+        # exactly the feature REQ-003 forbids, and both were invisible -- a
+        # tripwire that misses the obvious spelling is decoration.
+        "def add_comment(post_id, text): ...\n"
+        "def add_reaction(post_id, emoji): ...\n"
+        "def submit_comment(post_id, text): ...\n"
+        "def make_comment(post_id, text): ...\n"
+        "def push_message(user_id, text): ...\n"
+        "def insert_comment(post_id, text): ...\n"
+        "def engage(post_id): ...\n"
+        "def auto_react(post_id): ...\n"
         "def follow_user(user_id): ...\n"
         "async def unfollow(user_id): ...\n"
         "def sendDM(user_id, text): ...\n"
@@ -801,6 +836,14 @@ def test_the_engagement_scanner_would_catch_a_planted_violation(tmp_path):
         "post_comment",
         "auto_like_feed",
         "leave_comment",
+        "add_comment",
+        "add_reaction",
+        "submit_comment",
+        "make_comment",
+        "push_message",
+        "insert_comment",
+        "engage",
+        "auto_react",
     }, flagged
 
 
@@ -1083,3 +1126,55 @@ def test_the_package_drift_check_would_catch_an_unlisted_package(tmp_path):
     (tmp_path / ".venv" / "vendored.py").write_text("", encoding="utf-8")
 
     assert top_level_python_dirs(tmp_path) == {"connectors", "community"}
+
+
+def test_the_known_secret_list_covers_every_entry_constant_in_production():
+    """
+    WR-05. `ops/store_secret.KNOWN` is the fifth hand-maintained inclusion list
+    this phase has produced, and the third one found with no drift check.
+
+    The others decay quietly. This one decays into a wrong ANSWER: `--list`
+    prints "N of N set" by counting KNOWN, so a Phase 3 module that adds
+    `API_KEY_ENTRY = "higgsfield_api_key"` without touching KNOWN makes an
+    incomplete machine report itself complete. The operator finishes a rebuild,
+    starts the service, and the generation stage fails unattended at 3am -- told
+    it was ready by the tool whose whole job is answering that question.
+
+    Asserted in BOTH directions, like `PRODUCTION_PACKAGES`: an entry constant
+    with no KNOWN description, and a KNOWN key no production module reads, are
+    each a drift worth failing on.
+    """
+    from ops.store_secret import KNOWN
+
+    on_disk: dict[str, str] = {}
+    for path in production_files():
+        for node in ast.walk(parse(path)):
+            if not isinstance(node, ast.Assign):
+                continue
+            if not isinstance(node.value, ast.Constant) or not isinstance(
+                node.value.value, str
+            ):
+                continue
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id.endswith("_ENTRY"):
+                    on_disk[node.value.value] = f"{path.name}:{target.id}"
+
+    # `CANARY_ENTRY` in ops/verify_service_secret.py is an ALIAS -- it re-reads
+    # supabase_db_url to prove LocalSystem can decrypt the same secret the
+    # interactive user stored. Named here rather than filtered by a pattern,
+    # because a silent filter is the same failure mode as a silent inclusion.
+    aliases = {"supabase_db_url"}
+
+    missing_from_known = set(on_disk) - set(KNOWN)
+    assert not missing_from_known, (
+        "production reads secrets that `--list` does not know about, so it would "
+        f"report a machine complete while these are unset: "
+        f"{ {name: on_disk[name] for name in sorted(missing_from_known)} }"
+    )
+
+    unread = set(KNOWN) - set(on_disk) - aliases
+    assert not unread, (
+        f"KNOWN lists secrets no production module reads: {sorted(unread)}. "
+        "Either a module was deleted and the entry outlived it, or the name is "
+        "misspelled in one of the two places."
+    )
