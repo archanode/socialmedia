@@ -30,6 +30,7 @@ last_updated: 2026-08-27T20:21:03.256Z
 | 13 | 02 | unmet-truth | metrics/collector.py | 136 | MATURATION_DAYS['facebook']=3 is [ASSUMED]: mirrors Instagram because REQ-029 makes Facebook a redistribution channel. No primary source publishes a Facebook maturation window. | open |  | 2026-08-27T20:20:49.904Z |  |
 | 14 | 02 | unmet-truth | metrics/collector.py | 400 | The {'data': {...}} analytics envelope is [ASSUMED] (02-RESEARCH Open Question 7): no live Zernio response has been observed. _observations accepts both the wrapped and flat shapes so a wrong guess loses nothing, but the shape is unconfirmed until plan 02-07's live call. | open |  | 2026-08-27T20:21:02.843Z |  |
 | 15 | 02 | unmet-truth | metrics/collector.py | 1 | Zernio's analytics field names are [CITED] from docs.zernio.com, never observed live. metric_name values written to metrics_timeseries under D-44 inherit that provenance; if the live field names differ, historical rows carry doc-derived names. Confirm at the first live call (02-07). | open |  | 2026-08-27T20:21:03.256Z |  |
+| 16 | 02 | unmet-truth | .planning/phases/02-publish-path/COVERAGE.md |  | The recorded absence behind the missing published_post_id() recovery probe (COVERAGE note [3]) claims Zernio documents NO read surface keyed on a caller-supplied external reference. That is an API-wide claim resting on six doc pages fetched 2026-08-27 (/analytics/get-analytics, /guides/authentication, /guides/rate-limits, /platforms/{tiktok,instagram,facebook}); no API index or endpoint reference was ever fetched, and a post-list/history endpoint would live on a page nobody looked at. Such an endpoint would make a REAL probe possible -- enumerate the account's recent posts, match on caption or an embedded idempotency token -- an alternative the note never considers. At 02-07, with an account and a live API reference, look specifically for a post-list or post-history endpoint BEFORE this hardens into permanent design. Narrowed 2026-08-28 at UAT test 5. | open |  | 2026-08-28T15:45:00.000Z |  |
 
 ````json
 [
@@ -211,6 +212,18 @@ last_updated: 2026-08-27T20:21:03.256Z
     "status": "open",
     "reason": "",
     "recorded_at": "2026-08-27T20:21:03.256Z",
+    "resolved_at": null
+  },
+  {
+    "id": 16,
+    "kind": "unmet-truth",
+    "phase": "02",
+    "file": ".planning/phases/02-publish-path/COVERAGE.md",
+    "line": null,
+    "description": "The recorded absence behind the missing published_post_id() recovery probe (COVERAGE note [3]) claims Zernio documents NO read surface keyed on a caller-supplied external reference. That is an API-wide claim resting on six doc pages fetched 2026-08-27 (/analytics/get-analytics, /guides/authentication, /guides/rate-limits, /platforms/{tiktok,instagram,facebook}); no API index or endpoint reference was ever fetched, and a post-list/history endpoint would live on a page nobody looked at. Such an endpoint would make a REAL probe possible -- enumerate the account's recent posts, match on caption or an embedded idempotency token -- an alternative the note never considers. At 02-07, with an account and a live API reference, look specifically for a post-list or post-history endpoint BEFORE this hardens into permanent design. Narrowed 2026-08-28 at UAT test 5.",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-08-28T15:45:00.000Z",
     "resolved_at": null
   }
 ]

@@ -3,18 +3,18 @@ status: testing
 phase: 02-publish-path
 source: [02-01-SUMMARY.md, 02-02-SUMMARY.md, 02-03-SUMMARY.md, 02-04-SUMMARY.md, 02-05-SUMMARY.md, 02-08-SUMMARY.md]
 started: 2026-08-28T14:21:03Z
-updated: 2026-08-28T15:32:00Z
+updated: 2026-08-28T15:45:00Z
 ---
 
 ## Current Test
 
-number: 5
-name: [02-04 D5] the D-14 recovery probe, resolved as a recorded ABSENCE
+number: 6
+name: [02-04 D6] Zernio's [M] audited-client claim and the four [ASSUMED] transport values
 expected: |
-  A judgment, not a command: that NOT implementing the D-14 recovery probe is
-  RIGHT, because Zernio documents no read surface keyed on a caller-supplied
-  reference. A test proves the absence; only a human can judge the absence is
-  correct.
+  A judgment, not a command: that the audited-client claim and the four
+  [ASSUMED] transport values (base URL, publish path, auth header, response
+  envelope) remain UNSETTLED and are carried to the ship gate in WINDOWS.md --
+  plan 02-07's first live call is the only thing that can resolve them.
 awaiting: user response
 
 ## Tests
@@ -136,7 +136,46 @@ evidence: |
 ### 5. [02-04 D5] The 02-01 forward obligation on the D-14 recovery probe, resolved as a recorded absence ra
 expected: You accept that NOT implementing the D-14 recovery probe is correct: Zernio documents no read surface keyed on a caller-supplied reference, so any probe would answer a different question. A test can prove the absence; only a human can judge the absence is RIGHT.
 rationale: The test proves published_post_id is absent; it cannot prove the ABSENCE is correct. That claim rests on a reading of Zernio's documented read surfaces made from docs fetched 2026-08-27, and plan 02-07's live session is the first chance to see whether an undocumented lookup exists. A human should confirm the reasoning in COVERAGE.md's recorded-absence row before it hardens into an unexamined assumption.
-result: [pending]
+result: pass
+evidence: |
+  Operator accepted the REASONING and, on the recommendation below, narrowed the
+  CLAIM. Passed on the first, not the second.
+
+  The reasoning is sound and was verified against code, not just quoted from
+  COVERAGE.md. A probe on `get-analytics` needs a post id that only a successful
+  publish RESPONSE carries -- precisely what is lost in the crash the probe
+  exists for -- so it cannot be asked the question at all. Verified:
+  `ZernioPublisher` implements no `published_post_id`; publish/orchestrator.py
+  :494 `getattr` misses; :496 `_probe_published` raises NeedsOperator; the
+  write-ahead marker is left in place, nothing retried, and the log carries the
+  literal recovery command. Halting beats a probe that answers "how did that
+  post do" in place of "does a post exist" -- that substitution converts a
+  known-uncertain state into a confidently wrong one, which is the double-post
+  REQ-001 forbids.
+
+  What was NOT accepted as written: the note claimed Zernio documents no read
+  surface keyed on a caller-supplied reference -- an API-WIDE claim. Its whole
+  evidentiary base is six doc pages fetched 2026-08-27 (analytics,
+  authentication, rate-limits, and the three platform pages). No API index or
+  endpoint reference was ever fetched, so a post-list or post-history endpoint
+  would sit on a page nobody opened. And such an endpoint would permit a REAL
+  probe -- enumerate recent posts, match on caption or an embedded idempotency
+  token -- an alternative design considered nowhere in the phase. The note ruled
+  out the analytics endpoint and stopped, as though it were the only candidate.
+
+  Three actions taken rather than passing the overclaim through:
+    - COVERAGE.md note [3] narrowed to "on the six documented pages fetched
+      2026-08-27", naming them, and saying outright this is what was CHECKED and
+      not a survey of the API.
+    - The post-list alternative written into note [3] as a forward obligation.
+    - WINDOWS.md #16 (unmet-truth) carries it to the ship gate: at 02-07, with an
+      account and a live API reference, look for a post-list/history endpoint
+      BEFORE the absence hardens into permanent design.
+
+  The cost of being wrong is not abstract and lands on the operator: every crash
+  between the platform call and the local record halts that channel until a human
+  runs ops.publish_recover. Acceptable at Phase 2's one post; Phase 3 publishes
+  at volume, and that is when this decision is really tested.
 
 ### 6. [02-04 D6] Zernio's [M] audited-client claim and the [ASSUMED] transport values (base URL, publish pa
 expected: You accept that Zernio's audited-client claim and the four [ASSUMED] transport values (base URL, publish path, auth header, response envelope) remain UNSETTLED and are carried to the ship gate in .planning/WINDOWS.md -- plan 02-07's first live call is the only thing that can resolve them.
@@ -527,9 +566,9 @@ covered_by: tests/test_upload_step.py#test_the_module_ships_no_deletion_function
 ## Summary
 
 total: 61
-passed: 57
+passed: 58
 issues: 2
-pending: 4
+pending: 3
 skipped: 0
 blocked: 0
 
