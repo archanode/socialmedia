@@ -1051,3 +1051,73 @@ def test_a_pending_intent_with_no_probe_pages_instead_of_retrying(tracer):
     assert fake.publish_call_count(item_id, channel_id) == 0
     assert len(pending_intents(conn, KIND)) == 1, "the marker was cleared blind"
     assert len(_events(conn, "publish.needs_operator")) == 1
+
+
+class SlowOperatorNotifier(ApprovalNotifier):
+    """
+    An operator who is not holding their phone.
+
+    `ApprovalNotifier` queues the button-press *inside* `request_approval`, so
+    the very first `poll_updates` always has something to return -- a fake
+    strictly more responsive than any human, which is exactly the shape that
+    hides CR-01. This one withholds the answer for `silent_polls` polls first.
+
+    Empty is what a real long-poll returns: `notify/telegram.py` calls
+    `getUpdates` with `timeout=POLL_SECONDS` (30), so `[]` means "nothing in the
+    last 30 seconds", never "the operator declined".
+    """
+
+    def __init__(self, *args, silent_polls=3, **kw):
+        super().__init__(*args, **kw)
+        self.silent_polls = silent_polls
+        self.polls = 0
+
+    def poll_updates(self, offset=None) -> list[dict]:
+        self.polls += 1
+        if self.polls <= self.silent_polls:
+            return []
+        return super().poll_updates(offset)
+
+
+def test_an_operator_who_answers_late_still_approves(tracer):
+    """
+    CR-01. `max_polls` is the operator's window; an empty poll is not an answer.
+
+    Telegram long-polls for 30 seconds and returns `[]` when nothing happened.
+    Treating that as "no decision" collapsed `max_polls=10` to `max_polls=1` and
+    gave the operator ~30 seconds total -- after which their Approve tap reached
+    a process that had already raised `NotApproved` and left a permanently
+    pending `approvals` row plus an orphaned draft `content_item`.
+    """
+    conn, _asset_id, channel_id = tracer
+    fake = FakeZernioPublisher(platform="instagram")
+    notifier = SlowOperatorNotifier(silent_polls=3)
+
+    result = _submit(conn, adapters={channel_id: fake}, notifier=notifier, max_polls=10)
+
+    assert notifier.polls == 4, "the loop must keep polling through empty batches"
+    assert result.ok
+    assert [r.status for r in result.results] == ["published"]
+
+    decision = conn.execute("SELECT decision FROM approvals").fetchone()
+    assert decision == ("approved",)
+
+
+def test_the_operator_window_is_bounded_by_max_polls(tracer):
+    """
+    The other half of CR-01: not-answering must still terminate, and at the
+    documented bound. A loop that polls forever on empty is the opposite bug --
+    an unattended stage that never returns wedges its pipeline (the Phase 1
+    failure that suppressed the stall detector).
+    """
+    conn, _asset_id, channel_id = tracer
+    fake = FakeZernioPublisher(platform="instagram")
+    notifier = SlowOperatorNotifier(silent_polls=999)
+
+    with pytest.raises(NotApproved):
+        _submit(conn, adapters={channel_id: fake}, notifier=notifier, max_polls=4)
+
+    assert notifier.polls == 4, "polled fewer or more times than max_polls"
+    assert fake.calls == []
+    assert _publications(conn) == []
+    assert pending_intents(conn, KIND) == []

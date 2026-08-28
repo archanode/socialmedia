@@ -155,6 +155,10 @@ def _await_operator_decision(
     """
     Read `getUpdates` until the operator answers. Returns (decision, callback_id).
 
+    The operator's window is `max_polls * notify.telegram.POLL_SECONDS` -- the
+    poll count IS the timeout, because each `poll_updates` blocks for one
+    long-poll. An empty batch advances the count and nothing else.
+
     Two rules here are load-bearing and both come from `notify/telegram.py`:
 
     `offset` advances past EVERY update, including ones from other chats. The
@@ -174,9 +178,14 @@ def _await_operator_decision(
 
     for _ in range(max_polls):
         updates = notifier.poll_updates(offset)
-        if not updates:
-            break
-        for update in updates:
+        # An empty batch is Telegram saying "nothing in the last POLL_SECONDS",
+        # NOT "the operator declined". Breaking here capped the operator's whole
+        # window at one 30-second long-poll regardless of max_polls (CR-01) --
+        # their Approve tap then reached a process that had already raised
+        # NotApproved, leaving a permanently pending approvals row and an
+        # orphaned draft item. The loop is bounded by max_polls, and only by
+        # max_polls, so not-answering still terminates.
+        for update in updates or ():
             if not isinstance(update, dict):
                 continue
             update_id = update.get("update_id")
