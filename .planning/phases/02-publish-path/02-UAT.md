@@ -3,17 +3,17 @@ status: testing
 phase: 02-publish-path
 source: [02-01-SUMMARY.md, 02-02-SUMMARY.md, 02-03-SUMMARY.md, 02-04-SUMMARY.md, 02-05-SUMMARY.md, 02-08-SUMMARY.md]
 started: 2026-08-28T14:21:03Z
-updated: 2026-08-28T15:05:00Z
+updated: 2026-08-28T15:18:00Z
 ---
 
 ## Current Test
 
-number: 3
-name: [02-02 D12] tiktok_oauth CLI exposes authorize / rotate / status / verify-persisted
+number: 4
+name: [02-03 D11] operator CLI records, lists and revokes capability probes
 expected: |
-  `python -m connectors.tiktok_oauth --help` lists all four verbs and no verb
-  prints a token value. The live verbs cannot run: there is no TikTok developer
-  app yet (plan 02-06).
+  `python -m ops.record_probe --list` runs; recording with empty --evidence is
+  refused; recording a duplicate reports it rather than silently overwriting an
+  earlier observation.
 awaiting: user response
 
 ## Tests
@@ -71,7 +71,30 @@ evidence: |
 ### 3. [02-02 D12] The CLI exposes authorize / rotate / status / verify-persisted against the LIVE endpoint, 
 expected: `python -m connectors.tiktok_oauth --help` lists authorize / rotate / status / verify-persisted, and no verb prints a token value anywhere. The live verbs cannot run: there is no TikTok developer app yet (plan 02-06).
 rationale: Only `--help` and the module import are exercisable without credentials. Every live verb is blocked on a TikTok developer app that does not exist yet; plan 02-06 is where a human drives authorize/rotate/verify-persisted against the real endpoint, and that is the first moment the CLI's argv surface, the consent round trip and the state check actually run.
-result: [pending]
+result: pass
+evidence: |
+  Operator ran both exercisable commands on 2026-08-28.
+
+  `--help` lists all four verbs -- authorize, rotate, status,
+  verify-persisted -- plus `--credential-ref`, and states in its own
+  description: "Separate from the Zernio publish path, which never holds a
+  TikTok token. No verb ever prints a token value."
+
+  `status` runs read-only and refuses correctly:
+    "no accounts row with credential_ref='tiktok_direct_oauth'"
+  which is the right state -- there is no TikTok developer app yet, and that
+  absence is precisely what plan 02-06 is blocked on. authorize and rotate were
+  deliberately NOT run; driving them live is 02-06's job, not this test's.
+
+  What the commands proved vs. what was read: `--help` proves the verb surface.
+  It cannot prove the token claim, so the module's 34 print/log sites were
+  audited directly. Every site touching a token wraps it in `_fingerprint()`
+  (SHA-256 truncated to 16 hex chars, line 260); `rotate` prints only the
+  boolean `before != after` (line 1124); the authorize error path prints
+  "no code found in what you pasted" (line 1069) rather than echoing the paste.
+  The claim holds TODAY, by code discipline.
+
+  It is not GUARDED, and that is logged as G-02-2 below.
 
 ### 4. [02-03 D11] The operator CLI records, lists and revokes probes, refusing empty evidence and reporting 
 expected: `python -m ops.record_probe --list` runs; recording with empty --evidence is refused; recording a duplicate reports it rather than silently overwriting an earlier observation.
@@ -472,13 +495,38 @@ covered_by: tests/test_upload_step.py#test_the_module_ships_no_deletion_function
 ## Summary
 
 total: 61
-passed: 55
-issues: 1
-pending: 6
+passed: 56
+issues: 2
+pending: 5
 skipped: 0
 blocked: 0
 
 ## Gaps
+
+- gap_id: G-02-2
+  truth: "No tiktok_oauth verb prints a token value"
+  status: unguarded
+  reason: |
+    Surfaced while judging Test 3, not by a failing command. The claim is TRUE
+    at HEAD -- every print/log site touching a token routes through
+    `_fingerprint()` -- but nothing keeps it true. tests/test_tiktok_oauth.py
+    contains no assertion over what the verbs emit; its closest tests
+    (test_two_rotations_persist_last_issued_token,
+    test_same_token_response_self_heals_through_identical_path) are about
+    rotation persistence, not output.
+
+    So an edit that added `print(access_token)` would leave the suite green
+    while `--help` went on promising the opposite -- a false claim made by the
+    program about itself, in the exact place an operator would look to check.
+    Cheap to close: capsys over each verb, asserting no raw token substring
+    reaches stdout or stderr.
+  severity: minor
+  test: 3
+  artifacts:
+    - path: "tests/test_tiktok_oauth.py"
+      issue: "no test asserts the CLI's own 'no verb ever prints a token value' claim"
+  missing:
+    - "A capsys test per verb asserting no raw access_token or refresh_token substring is emitted"
 
 - gap_id: G-02-1
   truth: "Running the test suite must not damage the live orchestrator's state"
