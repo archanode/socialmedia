@@ -46,6 +46,7 @@ findings:
   total: 19
 status: issues_found
 blockers_resolved: 3
+warnings_resolved: 8
 blockers_resolved_at: 2026-08-28
 ---
 
@@ -105,7 +106,19 @@ with the disk/schema assertion that `PRODUCTION_PACKAGES` now carries.
 > pass against the unguarded version — it raised on the DELETE and never reached
 > the guard — and was rewritten around the quiet-failure case before being
 > trusted. Suite 797 → 806 passing. The 8 Warnings and 8 Infos below are NOT
-> addressed and remain open.
+> addressed. **UPDATE: all 8 Warnings are now resolved too** -- WR-01/WR-08
+> `cd513f6`, WR-02 `8c45052`, WR-04/WR-05 `485df04`, WR-06 `5b0ebbd`,
+> WR-03 `0d0206e`, WR-07 `6a64059`. Suite 797 -> 822 passing. The 8 Infos
+> below remain open.
+>
+> Two Warning fixes were narrowed from what this report proposed, and the
+> reasoning is at each site. WR-08's guard treats an ABSENT `draft` as
+> False rather than refusing it, because TikTok's silence means publish
+> while its silence on `privacy_level` means the platform chooses -- the
+> strict reading refused 11 legitimate payloads and closed no hole. WR-07
+> ships the operator verb but does NOT call `publish_item(..., attempts=None)`:
+> with no production probe there is nothing for it to ask, so the command
+> records the operator's own observation instead.
 
 ## Critical Issues
 
