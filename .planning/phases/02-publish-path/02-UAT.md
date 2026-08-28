@@ -3,17 +3,18 @@ status: testing
 phase: 02-publish-path
 source: [02-01-SUMMARY.md, 02-02-SUMMARY.md, 02-03-SUMMARY.md, 02-04-SUMMARY.md, 02-05-SUMMARY.md, 02-08-SUMMARY.md]
 started: 2026-08-28T14:21:03Z
-updated: 2026-08-28T15:18:00Z
+updated: 2026-08-28T15:32:00Z
 ---
 
 ## Current Test
 
-number: 4
-name: [02-03 D11] operator CLI records, lists and revokes capability probes
+number: 5
+name: [02-04 D5] the D-14 recovery probe, resolved as a recorded ABSENCE
 expected: |
-  `python -m ops.record_probe --list` runs; recording with empty --evidence is
-  refused; recording a duplicate reports it rather than silently overwriting an
-  earlier observation.
+  A judgment, not a command: that NOT implementing the D-14 recovery probe is
+  RIGHT, because Zernio documents no read surface keyed on a caller-supplied
+  reference. A test proves the absence; only a human can judge the absence is
+  correct.
 awaiting: user response
 
 ## Tests
@@ -99,7 +100,38 @@ evidence: |
 ### 4. [02-03 D11] The operator CLI records, lists and revokes probes, refusing empty evidence and reporting 
 expected: `python -m ops.record_probe --list` runs; recording with empty --evidence is refused; recording a duplicate reports it rather than silently overwriting an earlier observation.
 rationale: The importable insert path (record_probe/delete_probe) is covered by tests, but no automated test drives this CLI's argv surface. A human should exercise it directly at plan 02-07, because that is the moment its output is the basis for lifting the D-32 cap on a live account — and the wording of the flag-state print is what the operator will be reading when they decide.
-result: [pending]
+result: pass
+evidence: |
+  Operator drove all four sub-steps on 2026-08-28. Run under
+  `--platform uat-sandbox`, NOT `tiktok`, on purpose: `--platform` is free text
+  (lowercased, no allowlist) while `capability_probe_passed` looks up an exact
+  platform string, so a sandbox row is inert. A real tiktok/public_visibility
+  row would have armed REQ-032's live gate on throwaway UAT evidence -- and
+  `capability_probes` is in conftest's NOT_TRUNCATED set, so unlike every other
+  table here it would have survived the next pytest run and still been there
+  tomorrow.
+
+  `--list` on an empty table is the best output in this CLI. It does not report
+  emptiness, it reports what the emptiness CAUSES -- TikTok pinned to
+  SELF_ONLY (D-32), Facebook refused (REQ-002/OQ2), TikTok photo refused
+  (REQ-002/A2) -- and then states that this is the correct default, not an
+  error. That is the wording an operator reads at 02-07 while deciding whether
+  a cap comes off, and it answers the question they actually have.
+
+  Empty `--evidence` refused. Duplicate REPORTED, not applied: "ALREADY
+  RECORDED -- nothing changed", echoing back the FIRST observation's evidence
+  and verified_at (15:05:57) and naming --revoke as the way to supersede. The
+  later, weaker claim did not displace the observation a human actually made.
+
+  Confirmed in the database rather than from the console:
+    capability_probes -> [] after revoke; no residue in a NOT_TRUNCATED table
+    events id=35 'capability.probe_recorded' carrying the evidence text
+    events id=36 'capability.probe_revoked'
+  The duplicate attempt emitted NO event, which is right on a "nothing changed"
+  reading. Noted as an observation and not a gap: `publish.refused` DOES log a
+  refusal that changed nothing, so the two paths differ in convention. If an
+  audit ever needs "who tried to supersede an observation and when", this is
+  where that answer is missing.
 
 ### 5. [02-04 D5] The 02-01 forward obligation on the D-14 recovery probe, resolved as a recorded absence ra
 expected: You accept that NOT implementing the D-14 recovery probe is correct: Zernio documents no read surface keyed on a caller-supplied reference, so any probe would answer a different question. A test can prove the absence; only a human can judge the absence is RIGHT.
@@ -495,9 +527,9 @@ covered_by: tests/test_upload_step.py#test_the_module_ships_no_deletion_function
 ## Summary
 
 total: 61
-passed: 56
+passed: 57
 issues: 2
-pending: 5
+pending: 4
 skipped: 0
 blocked: 0
 
