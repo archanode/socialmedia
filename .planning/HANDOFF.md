@@ -1,15 +1,91 @@
 # HANDOFF — read this first when you come back
 
-**Written:** 2026-08-25 16:05 · **Updated:** 2026-08-27 — Phase 2 discussion is
-complete; `02-CONTEXT.md` holds D-30…D-45. A live pool-staleness defect was found
-and fixed. **Suite: 512 passing.**
-**State:** Phase 1 sealed. Phase 2 context gathered. **Next action:
-`/gsd:plan-phase 2`.**
-**Commits:** 56.
+**Written:** 2026-08-25 16:05 · **Updated:** 2026-08-28 — Phase 2's code review
+ran at `deep` depth over 35 files. **19 findings: 3 Critical, 8 Warning, 8 Info.
+All 3 Criticals and all 8 Warnings are fixed, each with a regression test
+confirmed red first.** **Suite: 822 passing.**
+**State:** Phase 1 sealed. Phase 2 EXECUTING — every autonomous plan is done and
+reviewed. The two that remain (02-06, 02-07) are `autonomous: false` and open on
+operator-only external signups. **Next action: operator setup — see "TWO THINGS
+TO DO" below.**
+**Commits:** 124.
+
+## 2026-08-28 session — the code review and its fixes
+
+`02-REVIEW.md` holds all 19 findings and records which are resolved. The three
+Criticals were each a live defect, not a style note:
+
+- **CR-01** — the approval loop broke on the first empty Telegram long-poll, so
+  `max_polls=10` gave the operator ~30 seconds, not ten polls. Past that their
+  Approve tap hit a process that had already raised `NotApproved`, leaving a
+  permanently pending `approvals` row and an orphaned draft item. No test caught
+  it because the fake queued the button-press *inside* `request_approval` — a
+  fake faster than any human.
+- **CR-02** — passing both `media_items=` and `mediaItems=` to
+  `build_facebook_post_info` validated the first and published the second. A
+  Facebook link post came out of REQ-029's sole enforcement point. Latent (no
+  caller passes both today), but `**overrides` is the seam Phase 3's generator
+  will use.
+- **CR-03** — `clean_capability_probes` held the operator's only copy of every
+  probe row in process memory between its DELETE and its `finally`.
+
+**The most useful thing in this session was a near-miss, not a fix.** CR-03's
+first regression test PASSED against the unguarded code — it raised on the
+DELETE and never reached the guard it claimed to protect. Only the mutation run
+caught it. If you take one habit from this session: run the mutation, always,
+even when the test looks obviously correct.
+
+**One flake seen once, then not reproduced.** A full-suite run had
+`test_crash_after_marker_before_platform_call_retries_cleanly` fail and a
+teardown ERROR with `discarding closed connection`; the immediate re-run was 822
+green and the test passes in isolation. Reads like a transient Supabase
+connection drop, i.e. the same neighbourhood as the pool-staleness defect
+already fixed once. Not chased. If it recurs, it is real.
+
+**Two Warning fixes were narrowed from what the review proposed**, with the
+reasoning at each site: WR-08's guard treats an absent `draft` as False (TikTok's
+silence means publish; its silence on `privacy_level` means the platform
+chooses), and WR-07 records the operator's observation rather than calling
+`publish_item(..., attempts=None)`, because with no production probe there is
+nothing for that path to ask.
+
+**New operator command:** `python -m ops.publish_recover --list` shows stuck
+publish markers and prints the exact command to resolve each one. It is now
+named in the `NeedsOperator` message, the `publish.needs_operator` event and the
+health page — previously all three said "an operator must resolve it" and named
+no verb.
+
+**D-ITEM-01 is already fixed** and can come off STATE.md's blocker list: the
+`pg_advisory_lock` is at `tests/conftest.py:157-186`.
 
 ---
 
-## ONE THING TO DO, and it needs elevation — STILL OUTSTANDING
+## TWO THINGS TO DO — both operator-only, neither is code
+
+Phase 2's build work is finished. What is left cannot be done by an agent: it is
+two external account registrations, each of which unblocks one plan.
+
+1. **A TikTok developer app** (client key + secret, redirect URI
+   `https://media-agency-ops.vercel.app/callback`) → unblocks **02-06**, the live
+   refresh-token rotation proof (REQ-015 / ROADMAP criterion 4). Walkthrough:
+   `.planning/spikes/002-tiktok-round-trip/CHECKLIST-human-steps.md`.
+2. **A Zernio account** (API key + one connected Instagram, Facebook and TikTok
+   brand account) → unblocks **02-07**, the first live publish (ROADMAP criterion
+   1 — the phase goal). Details in `02-07-PLAN.md` `user_setup`.
+
+Neither depends on the other; 02-07 carries the phase goal, so it is the one to
+do first if only one gets done.
+
+---
+
+## ~~ONE THING TO DO, and it needs elevation~~ — RESOLVED 2026-08-27 23:32
+
+**The service restart happened.** `logs/service.log` records `Scheduler started`
+at `2026-08-27 23:31:11` and `23:32:10`; the newest commit on the running build is
+`0c6c2f6` at `22:24:50` the same day. Start-time is later than commit-time, so the
+process is on the current build — checked the way the note below insists on, by
+comparing those two timestamps rather than by trusting a document. Original text
+kept below because the lesson in it is the point.
 
 **Restart the service so it runs the fixed code.** I cannot; the SCM refuses
 without elevation.
