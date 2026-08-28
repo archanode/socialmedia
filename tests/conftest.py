@@ -16,6 +16,7 @@ Isolation is therefore by truncation, not by rollback.
 
 from __future__ import annotations
 
+import json
 import os
 import pathlib
 import sys
@@ -34,6 +35,12 @@ if str(REPO_ROOT) not in sys.path:
 # is already this when pytest runs under the venv, but being explicit means a
 # test cannot accidentally launch a system Python that has none of the pins.
 VENV_PYTHON = REPO_ROOT / ".venv" / "Scripts" / "python.exe"
+
+# Where `clean_capability_probes` parks its durable snapshot (CR-03). Under
+# backups/ rather than a pytest tmp dir on purpose: a tmp dir is cleaned up by
+# the very process whose death is the failure mode being defended against, and
+# the operator needs to find this file without knowing pytest's layout.
+PROBE_SNAPSHOT_DIR = REPO_ROOT / "backups" / "capability_probes"
 
 # Every table this plan's tests own. Truncated together with CASCADE because
 # pipeline_stages -> pipeline_runs and dead_letter -> pipeline_stages are real
@@ -242,6 +249,50 @@ def clean_b5_tables(db_conn):
     return db_conn
 
 
+def write_probe_snapshot(saved) -> pathlib.Path:
+    """
+    Park the operator's probe rows on DISK before anything deletes them (CR-03).
+
+    Returns the path whether or not it was written -- an empty `saved` needs no
+    file, and the restore side treats a missing file as "nothing to put back".
+    """
+    snapshot = PROBE_SNAPSHOT_DIR / f"capability_probes-{os.getpid()}.json"
+    if saved:
+        PROBE_SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
+        snapshot.write_text(
+            json.dumps([list(row) for row in saved], default=str, indent=2),
+            encoding="utf-8",
+        )
+        print(f"[conftest] capability_probes snapshotted to {snapshot}")
+    return snapshot
+
+
+def restore_probe_snapshot(conn, saved, snapshot: pathlib.Path) -> None:
+    """
+    Put the rows back, idempotently, and only then drop the disk copy.
+
+    `ON CONFLICT DO NOTHING` makes a second run harmless, which is what lets the
+    snapshot file be a real recovery path rather than a souvenir. The unlink is
+    guarded on a COUNT read back from the database: if any INSERT raised -- a
+    stale pooled connection is the documented way that happens -- this function
+    propagates and the file survives for the operator.
+    """
+    conn.execute("DELETE FROM capability_probes")
+    for row in saved:
+        conn.execute(
+            "INSERT INTO capability_probes "
+            "(platform, capability, media_type, verified_at, evidence) "
+            "VALUES (%s, %s, %s, %s, %s) "
+            "ON CONFLICT (platform, capability, media_type) DO NOTHING",
+            row,
+        )
+    if not saved:
+        return
+    back = conn.execute("SELECT count(*) FROM capability_probes").fetchone()
+    if back and back[0] >= len(saved):
+        snapshot.unlink(missing_ok=True)
+
+
 @pytest.fixture()
 def clean_capability_probes(db_conn):
     """
@@ -268,23 +319,29 @@ def clean_capability_probes(db_conn):
     restores AFTER rather than only cleaning before, and it is the exception
     that proves the rule -- the rows being put back are not this test's leftover
     evidence, they are somebody else's.
+
+    CR-03: the snapshot is written to DISK before the DELETE, not held only in
+    this process's memory. Between the delete and the `finally` the rows existed
+    in exactly one place -- a Python list -- and anything that skips the finally
+    took the operator's evidence with it: a Ctrl-Break on Windows (SIGBREAK, not
+    KeyboardInterrupt in the main thread), an NSSM-triggered reboot, `pytest -x`
+    with a hard timeout, an OOM. So did the narrower case needing no kill at
+    all: the restore INSERTs run on a pooled connection, and a stale one (the
+    exact production failure `tests/test_pool_staleness.py` documents) raises
+    inside the finally. A snapshot you cannot survive losing does not belong in
+    RAM alone.
     """
     saved = db_conn.execute(
         "SELECT platform, capability, media_type, verified_at, evidence "
         "FROM capability_probes"
     ).fetchall()
+
+    snapshot = write_probe_snapshot(saved)
     db_conn.execute("DELETE FROM capability_probes")
     try:
         yield db_conn
     finally:
-        db_conn.execute("DELETE FROM capability_probes")
-        for row in saved:
-            db_conn.execute(
-                "INSERT INTO capability_probes "
-                "(platform, capability, media_type, verified_at, evidence) "
-                "VALUES (%s, %s, %s, %s, %s)",
-                row,
-            )
+        restore_probe_snapshot(db_conn, saved, snapshot)
 
 
 @pytest.fixture()

@@ -30,8 +30,12 @@ like a fact.
 
 from __future__ import annotations
 
+import json
+
+import psycopg
 import pytest
 
+from tests.conftest import restore_probe_snapshot, write_probe_snapshot
 from connectors import payload_builders
 from connectors.payload_builders import build_tiktok_post_info
 from connectors.ports import PlatformError
@@ -284,3 +288,115 @@ def test_a_probe_row_cannot_be_recorded_without_evidence(guarded):
                 evidence=evidence,
             )
     assert capability_probe_passed(conn, "tiktok", "public_visibility") is False
+
+
+# ---------------------------------------------------------------------------
+# CR-03 -- the operator's evidence must survive a process that never unwinds
+# ---------------------------------------------------------------------------
+
+ROW = ("tiktok", "public_visibility", "video", "2026-08-28T10:00:00+00:00",
+       "logged-out view of https://tiktok.com/@brand/video/123 showed the post")
+
+
+def test_the_probe_snapshot_lands_on_disk_before_the_delete(clean_capability_probes):
+    """
+    CR-03. The rows must exist somewhere other than this process's memory while
+    the table is empty. A Ctrl-Break, an NSSM reboot or an OOM skips the
+    `finally`; before this fix that took the operator's only copy with it, and
+    migration 004 says the sole way back is to publish another live post and
+    look at it again.
+    """
+    conn = clean_capability_probes
+    saved = [ROW]
+
+    snapshot = write_probe_snapshot(saved)
+    try:
+        assert snapshot.exists(), "the delete would have been the only copy"
+        assert json.loads(snapshot.read_text(encoding="utf-8")) == [list(ROW)]
+    finally:
+        snapshot.unlink(missing_ok=True)
+
+
+def test_a_restore_that_puts_nothing_back_leaves_the_snapshot_behind(
+    clean_capability_probes,
+):
+    """
+    The unlink is guarded on rows being READ BACK, not on the INSERTs having
+    been issued without raising.
+
+    That distinction is the whole fix. An exception anywhere in the restore
+    already leaves the file alone -- it propagates before the unlink either way,
+    so a raising connection proves nothing about the guard (the first version of
+    this test raised on the DELETE and passed against the unguarded code; it was
+    measuring nothing). The case that needs the guard is the quiet one: the
+    statements run, no error surfaces, and the rows are still not there --
+    `ON CONFLICT DO NOTHING` against a table someone else repopulated
+    differently, or a transaction that will not commit. Unlinking there is
+    silent data loss inside a green run.
+    """
+    saved = [ROW]
+    snapshot = write_probe_snapshot(saved)
+
+    class QuietlyEmptyConn:
+        """Accepts every write, then reports the table is still empty."""
+
+        def execute(self, query, params=None):
+            self.last = query
+            return self
+
+        def fetchone(self):
+            return (0,)
+
+    try:
+        restore_probe_snapshot(QuietlyEmptyConn(), saved, snapshot)
+        assert snapshot.exists(), (
+            "the rows never landed and the only other copy was deleted anyway"
+        )
+    finally:
+        snapshot.unlink(missing_ok=True)
+
+
+def test_a_raising_restore_also_leaves_the_snapshot_behind(clean_capability_probes):
+    """
+    The stale-pooled-connection case from `test_pool_staleness.py`, pinned for
+    completeness. This one holds by control flow rather than by the guard -- the
+    raise propagates before any unlink -- so it is here to stop someone
+    "simplifying" the unlink to a `finally`, which would break it.
+    """
+    saved = [ROW]
+    snapshot = write_probe_snapshot(saved)
+
+    class StaleConn:
+        def execute(self, *_a, **_kw):
+            raise psycopg.OperationalError("consuming input failed: server closed")
+
+    try:
+        with pytest.raises(psycopg.OperationalError):
+            restore_probe_snapshot(StaleConn(), saved, snapshot)
+        assert snapshot.exists(), "a failed restore deleted the only copy"
+    finally:
+        snapshot.unlink(missing_ok=True)
+
+
+def test_the_restore_is_idempotent_and_then_drops_the_disk_copy(clean_capability_probes):
+    """
+    Re-running the restore must be harmless -- that is what makes the snapshot a
+    recovery path an operator can use twice without thinking. Only once the rows
+    are read back from the database does the file go.
+    """
+    conn = clean_capability_probes
+    saved = [ROW]
+
+    snapshot = write_probe_snapshot(saved)
+    restore_probe_snapshot(conn, saved, snapshot)
+    assert not snapshot.exists(), "rows are back; the disk copy is redundant"
+
+    rows = conn.execute(
+        "SELECT platform, capability, media_type FROM capability_probes"
+    ).fetchall()
+    assert rows == [(ROW[0], ROW[1], ROW[2])]
+
+    # Second pass over the same rows: no duplicate-key error, same single row.
+    snapshot = write_probe_snapshot(saved)
+    restore_probe_snapshot(conn, saved, snapshot)
+    assert conn.execute("SELECT count(*) FROM capability_probes").fetchone() == (1,)
