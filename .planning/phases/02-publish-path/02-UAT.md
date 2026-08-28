@@ -3,18 +3,17 @@ status: testing
 phase: 02-publish-path
 source: [02-01-SUMMARY.md, 02-02-SUMMARY.md, 02-03-SUMMARY.md, 02-04-SUMMARY.md, 02-05-SUMMARY.md, 02-08-SUMMARY.md]
 started: 2026-08-28T14:21:03Z
-updated: 2026-08-28T15:45:00Z
+updated: 2026-08-28T15:52:00Z
 ---
 
 ## Current Test
 
-number: 6
-name: [02-04 D6] Zernio's [M] audited-client claim and the four [ASSUMED] transport values
+number: 7
+name: [02-05 D8] the D-45 amendment to REQ-016 is HONEST, not a rationalization
 expected: |
-  A judgment, not a command: that the audited-client claim and the four
-  [ASSUMED] transport values (base URL, publish path, auth header, response
-  envelope) remain UNSETTLED and are carried to the ship gate in WINDOWS.md --
-  plan 02-07's first live call is the only thing that can resolve them.
+  A judgment, not a command: that honoring what the bridge exposes really does
+  preserve REQ-016's intent, given Meta's rate-limit headers go to Zernio and
+  never to us -- and that no other clause was weakened in passing.
 awaiting: user response
 
 ## Tests
@@ -179,8 +178,31 @@ evidence: |
 
 ### 6. [02-04 D6] Zernio's [M] audited-client claim and the [ASSUMED] transport values (base URL, publish pa
 expected: You accept that Zernio's audited-client claim and the four [ASSUMED] transport values (base URL, publish path, auth header, response envelope) remain UNSETTLED and are carried to the ship gate in .planning/WINDOWS.md -- plan 02-07's first live call is the only thing that can resolve them.
-rationale: Nothing here settles them and nothing tries to. Five ledger entries in .planning/WINDOWS.md carry them to the ship gate; plan 02-07's first live authenticated call is the only thing that can resolve them, and a passing test cannot substitute for an observation.
-result: [pending]
+result: pass
+evidence: |
+  Operator accepted that these stay UNSETTLED. Verified the carrying is real
+  rather than asserted, since that is the whole substance of this test.
+
+  Each [ASSUMED] value is tagged inline at the line where it is hard-coded, and
+  each has a ledger entry pointing at that line:
+    connectors/zernio_client.py:153  API_BASE            -> WINDOWS #6
+    connectors/zernio_client.py:162  PUBLISH_PATH        -> WINDOWS #7
+    connectors/zernio_client.py:416  Authorization: Bearer -> WINDOWS #8
+    connectors/zernio_client.py:196  PUBLISH_POST_ID_PATHS / 200-error markers -> WINDOWS #9
+  All four open. The module's own header (lines 29-44) separates what is CITED
+  from what is ASSUMED before any code appears, and names 02-07 as the resolver.
+
+  The audited-client claim is tagged [M] in 02-RESEARCH with an explicit
+  instruction not to let planning language harden it, which is CLAUDE.md's
+  evidence discipline applied to the vendor claim the entire D-29 bridge
+  decision rests on.
+
+  Why this is a pass and not a deferral in disguise: the auth header is designed
+  to fail LOUDLY as a 401 on call one rather than degrade quietly, and the
+  response-envelope reader accepts both wrapped and flat shapes so a wrong guess
+  loses nothing. The assumptions are placed where being wrong is immediately
+  visible, not where it is survivable-but-silent. A passing test cannot
+  substitute for an observation, and nothing here pretends otherwise.
 
 ### 7. [02-05 D8] REQUIREMENTS.md records the D-45 REQ-016 amendment and REQ-015's broad pre-flight reading,
 expected: You agree the D-45 amendment to REQ-016 is HONEST -- that honoring what the bridge exposes really does preserve REQ-016's intent, given Meta's rate-limit headers go to Zernio and never to us. A command can prove the text is present; only you can judge it is not a rationalization.
@@ -566,9 +588,9 @@ covered_by: tests/test_upload_step.py#test_the_module_ships_no_deletion_function
 ## Summary
 
 total: 61
-passed: 58
+passed: 59
 issues: 2
-pending: 3
+pending: 2
 skipped: 0
 blocked: 0
 
