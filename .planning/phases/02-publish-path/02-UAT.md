@@ -3,7 +3,7 @@ status: testing
 phase: 02-publish-path
 source: [02-01-SUMMARY.md, 02-02-SUMMARY.md, 02-03-SUMMARY.md, 02-04-SUMMARY.md, 02-05-SUMMARY.md, 02-08-SUMMARY.md]
 started: 2026-08-28T14:21:03Z
-updated: 2026-08-28T16:04:00Z
+updated: 2026-08-30T00:00:00Z
 ---
 
 ## Current Test
@@ -630,7 +630,7 @@ covered_by: tests/test_upload_step.py#test_the_module_ships_no_deletion_function
 
 total: 61
 passed: 60
-issues: 2
+issues: 1
 pending: 0
 blocked: 1
 skipped: 0
@@ -639,7 +639,7 @@ skipped: 0
 
 - gap_id: G-02-2
   truth: "No tiktok_oauth verb prints a token value"
-  status: unguarded
+  status: resolved
   reason: |
     Surfaced while judging Test 3, not by a failing command. The claim is TRUE
     at HEAD -- every print/log site touching a token routes through
@@ -661,6 +661,50 @@ skipped: 0
       issue: "no test asserts the CLI's own 'no verb ever prints a token value' claim"
   missing:
     - "A capsys test per verb asserting no raw access_token or refresh_token substring is emitted"
+  resolution: |
+    RESOLVED 2026-08-30. `tests/test_tiktok_oauth_cli_output.py` -- 8 tests
+    covering all four verbs plus the marker-recovery branch, the
+    verify-persisted failure path (stderr) and the authorize refusal path.
+
+    Written as a PROPERTY, not an inventory: sentinel token values are planted
+    in every source a verb can draw one from (the secret store, the transport
+    response, the lifecycle's held token) and the assertion is that no sentinel
+    reaches stdout or stderr. A print site added tomorrow is covered without
+    anyone remembering to extend a list. A ninth test reads the parser itself
+    and fails if a verb is added without an output test -- the drift guard for
+    the guard, since drift is how this gap arose.
+
+    Every test also pins a POSITIVE marker (the fingerprint, the status block,
+    "Seeded open_id="). An absence-only assertion passes against a verb that
+    prints nothing or crashed early, which is the exact shape CR-03's first
+    regression test had.
+
+    MUTATION-VERIFIED, five leaks injected one at a time, each killed by the
+    test that claims to guard it: cmd_status printing held_refresh; cmd_rotate
+    printing the token it holds; cmd_verify_persisted printing to stdout;
+    cmd_authorize printing the granted access_token; and a token appended to
+    verify-persisted's `reasons` (the stderr path). Source restored and verified
+    byte-identical afterwards.
+
+    A separate file from test_tiktok_oauth.py on purpose: that module needs a
+    live database, this one needs none, so these stay runnable while G-02-1
+    makes the DB half unsafe to run.
+
+    ONE THING FOUND, not a defect but worth carrying: `cmd_verify_persisted`
+    prints each reason string VERBATIM to stderr, so on that path the no-token
+    promise is upheld by the PRODUCER, not the verb. It holds today --
+    `verify_persisted` builds every reason from fingerprints and a marker
+    attempt id (tiktok_oauth.py:882-893, read directly) -- but the verb
+    sanitizes nothing. A future reason string interpolating a raw token would
+    leak through, and no test of the VERB would catch it. Documented in the
+    test's own docstring so the next person to add a reason string knows they
+    are inside the contract.
+
+    Also learned, and recorded in the test: `parse_callback` treats ANY non-http
+    string as the code (tiktok_oauth.py:480-481), so a token pasted bare becomes
+    the `code` and is sent to the token endpoint. Not an output leak, so not
+    this gap's business, but it is why the refusal test uses a consent-denied
+    redirect URL rather than a bare paste to reach the "no code found" branch.
 
 - gap_id: G-02-1
   truth: "Running the test suite must not damage the live orchestrator's state"
