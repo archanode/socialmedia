@@ -96,6 +96,16 @@ everything (Brief §A1 `[V]`).
 **Success Criteria** (what must be TRUE):
 
   1. One hand-written item publishes successfully to Instagram, Facebook and TikTok.
+
+     > **Amended D-46 (operator, 2026-08-31): Instagram only, for now.** No TikTok account is
+     > connected, and Facebook is refused-closed by design until its AI-disclosure path is
+     > observed working (Open Question 2). So this criterion is met for **one platform of
+     > three**, and Phase 2 is complete *for Instagram* — a qualifier that must travel with any
+     > later claim that Phase 2 is done. TikTok is deferred out of the phase, not skipped:
+     > connecting an account and re-running restores the criterion as written. D-32's TikTok
+     > SELF_ONLY pin stays ARMED throughout — deferring TikTok writes no `capability_probes`
+     > row, so the gate stays closed rather than being loosened to accommodate this.
+
   2. Replaying the publish under simulated crash-between-call-and-record produces exactly one
      platform post per channel — proven by test, not by inspection.
 
@@ -104,6 +114,11 @@ everything (Brief §A1 `[V]`).
 
   4. TikTok refresh-token rotation is exercised twice and the persisted token matches the last
      issued one; a crash injected between refresh and persist leaves a recoverable state.
+
+     > **Still open, and unchanged by D-46.** This was already blocked on a TikTok developer app
+     > (plan 02-06), independently of whether a TikTok *brand* account is connected. The portable
+     > half is done and mock-proven; only the live half waits. D-46 does not defer this criterion,
+     > it was already deferred — noted so the two are not later confused for one.
 
   5. Metrics for the published items land in `metrics_timeseries` on schedule, and a collection gap
      raises an alert rather than passing silently.
@@ -137,7 +152,7 @@ Plans:
 
 **Wave 4** *(blocked on Wave 3 completion)*
 
-- [ ] 02-07-PLAN.md — Live Zernio bring-up, D-32 visibility probe, first live publishes to Instagram + TikTok; Facebook refused-closed until disclosure observed (REQ-032, REQ-002, REQ-029, REQ-001)
+- [ ] 02-07-PLAN.md — Live Zernio bring-up, first live publish to Instagram; Facebook refused-closed until disclosure observed; TikTok and the D-32 visibility probe DEFERRED per D-46 (REQ-032, REQ-002, REQ-029, REQ-001)
 
 ---
 

@@ -231,6 +231,38 @@ phase, that is noted inline; it does not widen this phase.
   assert a test that no longer means what it claims.
   — **Reversibility:** reversible.
 
+- **D-46 (operator, 2026-08-31):** **Phase 2 proves the publish path on Instagram alone. TikTok is
+  deferred out of Phase 2 entirely; Facebook stays refused-closed.**
+  The operator connected Instagram and Facebook to Zernio for the first brand and has no TikTok
+  account yet, and chose to proceed rather than wait. Testing stays on one brand deliberately.
+  **What this changes:** ROADMAP success criterion 1 asked for "Instagram, Facebook and TikTok";
+  02-07's must-haves asked for "Instagram and TikTok" and ordered a live SELF_ONLY TikTok post
+  *before* any public attempt. None of that is satisfiable now, so each is amended in place with
+  this decision cited, rather than left standing as a criterion nobody intends to meet.
+  **What is NOT proven as a result, stated plainly so it cannot be mistaken for done later:**
+  the D-32 public-visibility probe (TikTok-only) does not run; ROADMAP criterion 1 is met for one
+  platform of three; criterion 4 (rotation ×2) was already blocked on the dev app and stays
+  blocked. Phase 2 will be complete *for Instagram*, and calling it complete without that
+  qualifier would be the exact laundering `CLAUDE.md` warns about.
+  **What is NOT weakened, checked rather than assumed:** REQ-002 still binds — Instagram's
+  disclosure flag is set by `build_instagram_post_info`, which needs no probe. D-32's TikTok
+  SELF_ONLY pin stays ARMED, because deferring TikTok means no `capability_probes` row is written
+  and the gate simply stays closed; nothing is loosened to make this work. REQ-032's audit track
+  is unaffected — it always ran in parallel.
+  — **Reversibility:** fully reversible. Connecting a TikTok account and running the deferred
+  checks restores the original criteria; nothing here is a one-way door, unlike the live publish
+  it unblocks.
+
+- **D-47 (operator, 2026-08-31):** **Defer the Zernio support question on `provenance_info`
+  pass-through; verify manually later.**
+  02-07 Task 1 drafted a question to Zernio support about whether Meta's `provenance_info`
+  (`is_gen_ai` / `provenance_type`) is forwarded on the Facebook photo path. The operator chose to
+  skip the ticket and check by observation later. **Costs nothing that was load-bearing:** the
+  answer would have been `[M]` (a vendor claim) and could never by itself have lifted Facebook's
+  refusal, which requires an observed `ai_disclosure` probe row either way. Facebook therefore
+  stays refused-closed exactly as it already was.
+  — **Reversibility:** fully reversible; the drafted question is preserved in 02-07-PLAN.md Task 1.
+
 ### Claude's Discretion
 
 The operator chose the recommended option in all sixteen questions, so nothing was delegated
