@@ -13,9 +13,16 @@ closed. Only 02-06 remains, blocked on a TikTok developer app, which D-46 took
 off the critical path.
 **Merged to `main` and RESTARTED 2026-08-31 22:19** — the running orchestrator is
 on the reviewed build, verified by start-time against commit-time (detail below).
-**Next action: `/gsd:ship 2`.** The GSD sequence for phase 2 is otherwise
-complete: UAT 61/61, code review done, every finding fixed.
-**Commits:** 157.
+**Security verified 2026-08-31**: `02-SECURITY.md`, 20 threats, 20 closed,
+`threats_open: 0` — with four caveats recorded in its Deferred Verifications
+section, not absorbed into the zero. Read DV-1 before trusting it.
+**`/gsd:ship 2` is BLOCKED and the blocker is yours, not the code's:** plan
+**02-06** is unexecuted because it needs a **TikTok developer app**. That is why
+there is no `02-VERIFICATION.md`. Ship also has no remote to PR against.
+**Next action: register the TikTok developer app** —
+`.planning/spikes/002-tiktok-round-trip/CHECKLIST-human-steps.md` — or decide
+explicitly to descope 02-06 and ROADMAP criterion 4 out of phase 2.
+**Commits:** 159.
 
 ---
 

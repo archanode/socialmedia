@@ -3,10 +3,10 @@ gsd_state_version: 1.0
 current_phase: 02
 current_phase_name: Publish path
 status: executing
-stopped_at: "Code review 2 DONE, all 7 findings fixed, merged to main and service restarted onto it. Next is /gsd:ship 2."
-last_updated: "2026-08-31T20:25:00.000Z"
+stopped_at: "Security verified (20/20, threats_open 0). /gsd:ship 2 BLOCKED: no 02-VERIFICATION.md, because plan 02-06 is unexecuted and needs a TikTok developer app. Also no git remote, so the PR half of ship is inapplicable."
+last_updated: "2026-08-31T21:10:00.000Z"
 last_activity: 2026-08-31
-last_activity_desc: "Code review 2; all 7 findings fixed; merged to main; service restarted onto the reviewed build"
+last_activity_desc: "Code review 2 fixed and merged; security verified 20/20; ship blocked on 02-06 (TikTok dev app)"
 state_head: 8b09ef278527b99ee477842676528cbf03c2237c
 progress:
   total_phases: 7
@@ -94,8 +94,47 @@ the 2026-08-27 incident. The running orchestrator IS on the reviewed build.
 Still true: there is NO git remote. `main` on this disk is the only copy of the
 project.
 
-NEXT: /gsd:ship 2. The GSD sequence is otherwise complete for phase 2 -- UAT
-61/61 passed, code review done, every finding fixed.
+SECURITY VERIFIED 2026-08-31. `02-SECURITY.md` exists: 20 threats, 20 closed,
+threats_open 0, every CLOSED verdict carrying file:line evidence. The security
+ship gate now evaluates block:false. FOUR caveats are recorded in that file's
+"Deferred Verifications" section rather than absorbed into the zero -- most
+importantly DV-1: T-02-09 (token-rotation crash window) is closed on MOCK
+EVIDENCE ONLY, because the live two-rotation proof IS plan 02-06. Do not read
+threats_open:0 as proof that rotation survives a real crash.
+
+/gsd:ship 2 IS BLOCKED, and one blocker is not fixable without the operator.
+Preflight results:
+
+  - verification: MISSING. No 02-VERIFICATION.md; only `passed` may ship.
+  - security gate: PASSES now (was the second blocker; closed above).
+  - remote: NONE. No push target, so `gh pr create` has nothing to create
+    against; `gh` is also not installed. The PR half of ship is inapplicable
+    to this project as configured.
+  - working tree: .claude/settings.local.json modified (worktree-local).
+
+THE ROOT BLOCKER IS PLAN 02-06, UNEXECUTED. It has no SUMMARY, is marked
+`autonomous: false`, and its user_setup needs a TikTok developer app (client key
++ secret) that does not exist. That is why `implementation_complete: false` and
+why verification is missing. ROADMAP criterion 4 is explicitly still open and
+says D-46 does NOT defer it -- "it was already deferred, noted so the two are not
+later confused for one."
+
+TWO THINGS DELIBERATELY NOT DONE, and they should stay not-done:
+  1. `/gsd:execute-phase 2` was NOT run, though the tooling suggests it. It would
+     attempt 02-06, an operator-gated plan needing credentials nobody has.
+  2. No `passed` 02-VERIFICATION.md was written. With an in-scope plan unexecuted
+     and a roadmap criterion open, that is laundering an unproven claim into a
+     fact -- the precise failure the evidence discipline exists to prevent.
+
+SEALING ARTIFACTS: 02-UAT.md (61/61), 02-VALIDATION.md, 02-REVIEW.md,
+02-SECURITY.md (verified). MISSING: 02-VERIFICATION.md, gated on 02-06.
+Phase 1 has all four; phase 2 has three of four.
+
+NEXT: register the TikTok developer app -- walkthrough at
+`.planning/spikes/002-tiktok-round-trip/CHECKLIST-human-steps.md` -- which
+unblocks 02-06, then verification, then ship. Alternatively, decide explicitly to
+descope 02-06 and ROADMAP criterion 4 out of phase 2; that is an operator
+decision about scope, not something to infer.
 
 --- earlier position notes below ---
 
