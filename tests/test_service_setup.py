@@ -310,6 +310,82 @@ def test_verify_only_installs_the_canary_and_then_restores_the_orchestrator(
     )
 
 
+def test_verify_only_restores_the_service_even_when_a_step_fails_midway(script_text):
+    """
+    The restore must run from a `finally`, not as the next statement.
+
+    WR-10 (2026-08-31 review). Restoring SERVICE_AUTO_START closed the happy-path
+    recurrence of the reboot-survival regression, but not a mid-sequence failure
+    of the same block. `Invoke-Nssm` calls `Fail` (which exits) on any non-zero
+    nssm exit code, and `Start SERVICE_DEMAND_START` is applied BEFORE the
+    restore. A transient nssm failure in between -- a locked service database,
+    antivirus holding nssm.exe -- exited 1 with the orchestrator left on
+    demand-start AND pointed at the one-shot canary. The operator sees a red
+    error and concludes nothing happened; the next reboot comes back with no
+    orchestrator and nothing in any log.
+
+    `exit` unwinds through `finally` in PowerShell (verified directly, not
+    assumed), so routing the restore through one covers the failure path as well
+    as the happy path.
+
+    This asserts STRUCTURE, which is all a content test can reach -- it cannot
+    observe a real mid-run nssm failure. Its value is that it fails if someone
+    later flattens the `finally` back into a straight-line statement, which is
+    the drift that reintroduces the bug.
+
+    Asserted against CODE ONLY, with comment lines stripped first. The first
+    version of this test searched the raw text and matched the prose in the very
+    comment explaining the fix -- `Start SERVICE_DEMAND_START` appears there
+    hundreds of characters before the statement it describes, which inverted the
+    ordering check and failed against correct code. Same lesson as the bounded
+    slice above: do not run a substring search over a region you did not delimit.
+    """
+    verify_block = script_text.split("if ($VerifyOnly)", 1)[1].split("exit $verdict", 1)[0]
+    code = "\n".join(
+        line for line in verify_block.splitlines() if not line.lstrip().startswith("#")
+    )
+
+    # Checked before indexing so removing the guard fails with this sentence
+    # rather than a bare `ValueError: substring not found`, which tells whoever
+    # broke it nothing about what they broke.
+    for keyword in ("try", "finally"):
+        assert keyword in code, (
+            f"-VerifyOnly must wrap the canary in try/{keyword}: the restore has to run "
+            "even when an Invoke-Nssm step exits mid-sequence, or the service is left "
+            "on demand-start and pointed at the canary, dead after the next reboot"
+        )
+
+    opens_try = code.index("try")
+    demand_start = code.index("Start SERVICE_DEMAND_START")
+    finally_at = code.index("finally")
+    restore_auto = code.index("Start SERVICE_AUTO_START")
+
+    assert opens_try < demand_start < finally_at < restore_auto, (
+        "the canary's demand-start must be applied inside a `try` whose `finally` "
+        "restores auto-start; a restore that merely follows the mutation is skipped "
+        "by the `exit` inside Fail()"
+    )
+
+    # Everything the canary re-points must come back, not just the start type.
+    # A service left on `-m ops.verify_service_secret` boots into a one-shot
+    # instead of the orchestrator, which is exactly as silent as demand-start.
+    restore = code[finally_at:]
+    for setting in ('"-m orchestrator.main"', "AppExit Default Restart", "Start SERVICE_AUTO_START"):
+        assert setting in restore, f"the finally block must restore {setting}"
+
+    # The restore must NOT use Invoke-Nssm: that calls Fail -> exit, and an exit
+    # raised while unwinding an earlier exit would abandon the remaining restore
+    # steps and replace the operator's original error with a second one.
+    assert "Invoke-Nssm" not in restore, (
+        "the restore runs in a finally and must use bare `& $script:Nssm` so one "
+        "failed step cannot abort the rest of the restore"
+    )
+    assert "RESTORE INCOMPLETE" in restore, (
+        "a partial restore must be loud -- it leaves the machine in the state that "
+        "does not survive a reboot"
+    )
+
+
 # ---------------------------------------------------------------------------
 # The canary, in the only context a test can reach
 # ---------------------------------------------------------------------------

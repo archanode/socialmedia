@@ -121,10 +121,12 @@ from typing import Any
 import httpx
 
 from connectors.ports import (
+    POST_ID_PATHS,
     AccountStatusUnavailable,
     AnalyticsResult,
     PlatformError,
     RateLimit,
+    extract_post_id,
 )
 from ops.secrets import get_secret
 
@@ -238,19 +240,14 @@ TIMEOUT_SECONDS = 30.0
 #: the whole point: T-02-02 is a 200 whose post id we failed to find, and the
 #: dangerous outcome is recording `platform_post_id = None` as a success. Loud
 #: beats plausible.
-PUBLISH_POST_ID_PATHS: tuple[tuple[str, ...], ...] = (
-    # `[VERIFIED zernio.com/openapi.json v1.0.4, fetched 2026-08-31]` -- PostCreateResponse wraps the record in `post`, whose
-    # own id is `_id`. The 201 example shows `{"post": {"_id": "...", ...}}`.
-    ("post", "_id"),
-    ("post", "id"),
-    # Retained as fallbacks. The spec is authoritative for the shape, but this
-    # tuple is the one place a WRONG guess becomes a publish recorded with
-    # `platform_post_id = None`, so breadth here is cheap and narrowness is not.
-    ("data", "postId"),
-    ("data", "id"),
-    ("postId",),
-    ("id",),
-)
+#:
+#: ALIAS, not a second list (WINDOWS #21 / WR-09). The paths and the
+#: absence rule now live once, in `connectors/ports`, because this module and
+#: `publish/orchestrator` each used to own a copy and the copies disagreed on the
+#: first live publish -- recording `failed` for a post that had gone out. The
+#: name is kept because this module's error message names it and because it reads
+#: correctly at the call site; it is the same object.
+PUBLISH_POST_ID_PATHS: tuple[tuple[str, ...], ...] = POST_ID_PATHS
 
 #: [ASSUMED] Markers of a 200 that is actually a failure. Zernio's error envelope
 #: was not found either (Open Question 7), so this is a deliberately WIDE net
@@ -788,11 +785,11 @@ class ZernioPublisher:
 
     @staticmethod
     def _extract_post_id(payload: dict[str, Any]) -> Any:
-        for path in PUBLISH_POST_ID_PATHS:
-            value = _dig(payload, path)
-            if value is not None and value != "":
-                return value
-        return None
+        # Delegates to the ONE derivation in `connectors/ports` (WINDOWS #21).
+        # Kept as a method because callers and tests name it, and because the
+        # adapter is the layer that decides what an unreadable response MEANS --
+        # here, a loud `PublishResponseUnrecognised` rather than a silent None.
+        return extract_post_id(payload)
 
     # -- request surface 3 of 3: the metrics read ----------------------------
 

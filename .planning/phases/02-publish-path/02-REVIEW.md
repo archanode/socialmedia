@@ -58,8 +58,40 @@ findings:
   warning: 5
   info: 2
   total: 7
-status: issues_found
+resolved:
+  WR-09: fixed
+  WR-10: fixed
+  WR-11: fixed
+  WR-12: fixed
+  WR-13: fixed
+  IN-09: fixed        # falls out of WR-12 -- the function is gone
+  IN-10: open         # bucket-name drift test, not attempted this pass
+status: fixed
 ---
+
+> **All five Warnings fixed 2026-08-31**, suite 885 passing (was 871; 14 tests
+> added). Each fix is recorded under its finding below. IN-10 is left open
+> deliberately -- it was not in the requested scope and is a drift test, not a
+> defect. What changed, in one line each:
+>
+> - **WR-09** -- the two post-id extractors are now ONE derivation
+>   (`connectors.ports.extract_post_id`), not two lists held in step by a parity
+>   test. WINDOWS #21 can be closed.
+> - **WR-10** -- the `-VerifyOnly` canary runs in `try`/`finally`, so a
+>   mid-sequence nssm failure still restores the service.
+> - **WR-11** -- `_migrated_database` now refuses to run if the pool was already
+>   constructed, making the isolation guard's precondition enforced rather than
+>   conventional.
+> - **WR-12 / IN-09** -- `Test-ServiceLogonRight` deleted.
+> - **WR-13** -- the write-only OAuth `state` nonce is gone.
+>
+> One correction to WR-09's own reasoning, found while fixing it: the
+> orchestrator's extra candidates were **not** dead code. They are unreachable on
+> the Zernio path (the client raises first, as the finding says) but load-bearing
+> everywhere else -- `fakes/fake_tiktok` returns `data.publish_id`, a shape only
+> the orchestrator's list handled. The collapse therefore uses the UNION of the
+> two lists; narrowing to the client's, as the finding's "align the two lists"
+> remedy suggested, would have broken TikTok publishing.
 
 # Phase 2: Code Review Report
 

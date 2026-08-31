@@ -205,8 +205,21 @@ DEFAULT_CREDENTIAL_REF = "tiktok_direct_oauth"
 #: between the two writes is visible as a mismatch rather than as nothing.
 LAST_ISSUED_SUFFIX = ".last_issued_fp"
 
-#: Suffix of the entry holding the pending `state` parameter (T-02-11).
-OAUTH_STATE_SUFFIX = ".oauth_state"
+# There is deliberately no `.oauth_state` store entry any more. `cmd_authorize`
+# used to persist the pending `state` nonce and then compare the returned value
+# against its own in-process variable, never against what it had written -- so
+# the entry had no reader anywhere in the tree, accumulated one stale nonce per
+# `authorize` run, and read from the outside like a persisted CSRF control it
+# was not (WR-13, prior IN-02).
+#
+# The in-process comparison is the correct check for this flow: `authorize`
+# issues the nonce, prompts for the redirect URL and verifies the round trip in
+# one process. A two-invocation flow would not be helped by the entry either --
+# passing `--code` regenerates `state` before comparing, so it could never match
+# a nonce issued by an earlier run. Persisting it would have to come with that
+# flow actually existing.
+#
+# Entries left in the store by earlier versions are inert and can be deleted.
 
 #: REQ-015's pre-flight margin. A token that expires inside this window is
 #: refreshed rather than handed out.
@@ -1053,7 +1066,8 @@ def cmd_authorize(args: argparse.Namespace) -> int:
     except TikTokNotConfigured as exc:
         print(f"authorize: {exc}", file=sys.stderr)
         return 1
-    set_secret(args.credential_ref + OAUTH_STATE_SUFFIX, state)
+    # `state` stays in this variable and is compared below. It is NOT written to
+    # the secret store: see the note at OAUTH_STATE_SUFFIX's former definition.
 
     print("\nOpen this in a browser, approve, then read the /callback page:\n")
     print(url)

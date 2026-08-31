@@ -158,6 +158,42 @@ def _migrated_database():
     # SET FIRST, before anything can open a pool. `db/client` caches its pool, so
     # a single `get_conn()` earlier in collection would pin production for the
     # whole session and this guard would be checking a variable nobody reads.
+    #
+    # WR-11 (2026-08-31 review): that sentence was true and enforced by nothing.
+    # `get_pool()` caches its ConnectionPool in a module-level global the first
+    # time it is called, built from whatever `MEDIA_DB_SECRET_ENTRY` resolves to
+    # AT THAT MOMENT. Any import-time call into `db.client` -- a future test
+    # module, a plugin, another conftest -- runs during pytest's COLLECTION
+    # phase, which precedes every fixture including session-scoped autouse ones.
+    # It would pin `_pool` to the default entry (production, since
+    # `db_secret_entry()` falls back to KEYRING_DB_URL_ENTRY when the env var is
+    # unset) before this fixture ever runs. The DSN comparison below would then
+    # pass -- it compares secret-entry resolutions, not what `_pool` is already
+    # connected to -- and every later TRUNCATE would hit production silently.
+    #
+    # Nothing does this today; every module defers get_conn()/get_pool() to call
+    # time on purpose, and db/client.py's own docstring says so. But the property
+    # the isolation guard rests on was held by convention across the whole tree
+    # and by no code anywhere. This turns "nothing does this" into "nothing can
+    # do it silently", the same standard this file already applies to
+    # OPS_TABLES/B5_TABLES drift.
+    import db.client as _db_client
+
+    if _db_client._pool is not None:
+        pytest.exit(
+            "REFUSING TO RUN: db.client's connection pool was already constructed "
+            "before the test-database guard ran.\n"
+            "Something imported at collection time called get_conn()/get_pool(), "
+            "which pins the pool to whatever MEDIA_DB_SECRET_ENTRY resolved to at "
+            "that moment -- the PRODUCTION entry, since the guard below had not yet "
+            "redirected it. The DSN comparison cannot see this: it compares secret "
+            "entries, not the live pool, so the suite would truncate publications, "
+            "assets, channels and accounts on the production project while every "
+            "check reported clean.\n"
+            "Find the import-time database call and defer it to call time.",
+            returncode=1,
+        )
+
     _os.environ.setdefault(DB_SECRET_ENTRY_ENV, TEST_DB_SECRET_ENTRY)
     entry = _os.environ[DB_SECRET_ENTRY_ENV]
 

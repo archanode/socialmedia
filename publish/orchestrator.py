@@ -53,7 +53,7 @@ from typing import Any, Callable, Iterable, Sequence
 
 import psycopg
 
-from connectors.ports import AccountStatusUnavailable
+from connectors.ports import AccountStatusUnavailable, extract_post_id
 from db.client import log_event
 from db.outbox import CrashInjected, begin_intent, clear_intent, pending_intents
 from publish.guard import PublishRefused, enforce_publish_invariants, idempotency_key_for
@@ -341,42 +341,26 @@ def _platform_post_id(response: Any) -> str | None:
     detail (threat T-01-13: a 200-shaped body with the id absent is how a caller
     records a post that does not exist).
     """
-    if not isinstance(response, dict):
-        return None
-    candidates = ("postId", "post_id", "id", "publish_id", "_id")
-
-    # `[VERIFIED zernio.com/openapi.json v1.0.4]` PostCreateResponse wraps the
-    # record: {"post": {"_id": ...}, "message": ...}.
+    # COLLAPSED to the single derivation in `connectors/ports` (WINDOWS #21,
+    # closing WR-09). This function used to carry its own candidate list and its
+    # own absence rule, and on 2026-08-31 they disagreed with the adapter's: the
+    # first live publish SUCCEEDED, the adapter found the id at `post._id`, this
+    # returned None, and the system recorded `failed` for a post that is on
+    # Instagram. The record and the world disagreed -- the one direction REQ-001
+    # exists to prevent.
     #
-    # ADDED 2026-08-31 after the first live publish. It SUCCEEDED -- the post is
-    # on Instagram -- and this function returned None, so the system recorded
-    # `failed` and left an intent marker for a post that exists. The record and
-    # the world disagreed, which is the one direction REQ-001 exists to prevent.
+    # `tests/test_post_id_extractors_agree.py` guarded the two lists in step
+    # afterwards, but parity over two hand-kept lists only catches divergence on
+    # shapes somebody enumerated, and two gaps survived it: the lists were not
+    # symmetric, and they disagreed on whether a falsy-but-present id (integer
+    # `0`) counts. Sharing the derivation makes agreement structural instead of
+    # asserted.
     #
-    # The cause was two extractors with different vocabularies over the same
-    # payload: `ZernioPublisher._extract_post_id` found the id, this did not, and
-    # nothing compared them. That duplication is WINDOWS #21 and wants collapsing
-    # to one derivation; `tests/test_post_id_extractors_agree.py` keeps them
-    # honest until it happens, by asserting both answer identically on the real
-    # envelope.
-    wrapper = response.get("post")
-    if isinstance(wrapper, dict):
-        for key in candidates:
-            value = wrapper.get(key)
-            if value:
-                return str(value)
-
-    data = response.get("data")
-    if isinstance(data, dict):
-        for key in candidates:
-            value = data.get(key)
-            if value:
-                return str(value)
-    for key in candidates:
-        value = response.get(key)
-        if value:
-            return str(value)
-    return None
+    # Importing from `connectors.ports` keeps D-10's adapter-agnosticism: ports
+    # is the contract module this file already depends on, not a provider's
+    # transport.
+    value = extract_post_id(response)
+    return None if value is None else str(value)
 
 
 def _apply_publication(

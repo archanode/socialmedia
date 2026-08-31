@@ -158,48 +158,6 @@ function Test-ServiceExists {
 }
 
 # ---------------------------------------------------------------------------
-# "Log on as a service" -- verified, not assumed (RESEARCH assumption A3)
-# ---------------------------------------------------------------------------
-
-function Test-ServiceLogonRight {
-    param([string] $Account)
-    try {
-        $sid  = (New-Object Security.Principal.NTAccount($Account)).Translate(
-                    [Security.Principal.SecurityIdentifier]).Value
-        $temp = Join-Path $env:TEMP "media-userrights.inf"
-        Remove-Item $temp -ErrorAction SilentlyContinue
-        secedit /export /cfg $temp /areas USER_RIGHTS | Out-Null
-
-        # "I could not read the policy" and "the right is not granted" are
-        # DIFFERENT ANSWERS and must not collapse into the same $false.
-        #
-        # This previously returned $false whenever the export produced nothing,
-        # so a secedit failure printed a confident "NOT granted" warning. That
-        # happened for real: nssm granted the right and reported so on the very
-        # same run, while this function contradicted it. The operator then had
-        # two opposite claims and no way to tell which to believe -- and the
-        # actual fault was somewhere else entirely (a bad password).
-        #
-        # A check that reports a definite negative from an indeterminate result
-        # is worse than no check: it sends you to fix the wrong thing.
-        if (-not (Test-Path $temp)) {
-            Write-Warn "secedit produced no policy export -- cannot determine the right."
-            return $null
-        }
-        $line = Select-String -Path $temp -Pattern '^SeServiceLogonRight' -ErrorAction SilentlyContinue
-        Remove-Item $temp -ErrorAction SilentlyContinue
-
-        # The export succeeded but has no SeServiceLogonRight line at all: the
-        # right is genuinely granted to nobody. That IS a real negative.
-        if (-not $line) { return $false }
-        return $line.Line -match [regex]::Escape($sid)
-    } catch {
-        Write-Warn "could not read the user-rights policy: $($_.Exception.Message)"
-        return $null
-    }
-}
-
-# ---------------------------------------------------------------------------
 
 Assert-Elevated
 $script:Nssm = Resolve-Nssm
@@ -293,55 +251,100 @@ Write-Host "    it must still pass before the full install."
 if ($VerifyOnly) {
     Write-Step "Canary run: does the SERVICE context see the keyring secret?"
 
-    # Exit, not Restart, and demand-start: the canary is a one-shot. Under the
-    # production restart policy nssm would relaunch it forever.
-    Invoke-Nssm set $ServiceName AppParameters "-m ops.verify_service_secret"
-    Invoke-Nssm set $ServiceName AppExit Default Exit
-    Invoke-Nssm set $ServiceName Start SERVICE_DEMAND_START
-    Invoke-Nssm set $ServiceName AppEnvironmentExtra `
-        "$SubagentDepthVar=$SubagentDepth" "$SubagentConcurrentVar=$SubagentConcurrent" `
-        "MEDIA_SERVICE_CONTEXT=1"
-
-    & $script:Nssm start $ServiceName | Out-Null
-    Start-Sleep -Seconds 12
-    & $script:Nssm stop $ServiceName confirm | Out-Null
-
-    Write-Step "Restoring the service to the orchestrator"
-    Invoke-Nssm set $ServiceName AppParameters "-m orchestrator.main"
-    Invoke-Nssm set $ServiceName AppExit Default Restart
-    Invoke-Nssm set $ServiceName AppEnvironmentExtra `
-        "$SubagentDepthVar=$SubagentDepth" "$SubagentConcurrentVar=$SubagentConcurrent"
-
-    # Restore the START TYPE the canary changed. Added 2026-08-31 after a
-    # -VerifyOnly run left MediaSystemOrchestrator on SERVICE_DEMAND_START:
-    # the canary sets demand-start above so nssm cannot relaunch a one-shot
-    # forever, and SERVICE_AUTO_START was only re-applied by the FULL install
-    # path further down -- which -VerifyOnly exits before reaching.
+    # Everything below re-points the LIVE service definition at a one-shot canary
+    # and takes it off auto-start, so the restore runs in a `finally` rather than
+    # as the next statement.
     #
-    # The consequence was silent and serious. The service still existed and could
-    # still be started by hand, so nothing looked wrong; it simply would not come
-    # back after a reboot, which is the exact property REQ-014 and Phase 1's
-    # reboot-survival proof depend on. A machine that reboots for Windows Update
-    # at 3am would have come back with no orchestrator and no error anywhere.
+    # WR-10 (2026-08-31 review). The 2026-08-31 fix restored SERVICE_AUTO_START,
+    # but only on the happy path: `Invoke-Nssm` calls `Fail` on any non-zero nssm
+    # exit code, and `Start SERVICE_DEMAND_START` runs BEFORE the restore. A
+    # transient nssm failure in between -- a locked service database, antivirus
+    # holding nssm.exe, a concurrent invocation -- exited 1 with the orchestrator
+    # left demand-start AND pointed at the canary. The operator sees a red error
+    # and reasonably concludes nothing happened; in fact the next Windows Update
+    # reboot comes back with no orchestrator and no error anywhere. That is the
+    # same silent failure the fix was written to close, reached by a different
+    # door.
     #
-    # A "verify" that mutates start-up state is not read-only. Restoring it here
-    # rather than at the end of the full install keeps the change scoped to the
-    # block that made it.
-    Invoke-Nssm set $ServiceName Start SERVICE_AUTO_START
-    Write-Ok "Start type restored to SERVICE_AUTO_START"
+    # `Fail` exits rather than throws -- deliberately, see its own note -- and
+    # PowerShell runs `finally` blocks while unwinding an `exit`, so the restore
+    # still happens on that path. The `finally` restores the whole production
+    # definition, not just the start type: a service left pointed at
+    # `-m ops.verify_service_secret` boots into a one-shot instead of the
+    # orchestrator, which is just as silent.
+    try {
+        # Exit, not Restart, and demand-start: the canary is a one-shot. Under the
+        # production restart policy nssm would relaunch it forever.
+        Invoke-Nssm set $ServiceName AppParameters "-m ops.verify_service_secret"
+        Invoke-Nssm set $ServiceName AppExit Default Exit
+        Invoke-Nssm set $ServiceName Start SERVICE_DEMAND_START
+        Invoke-Nssm set $ServiceName AppEnvironmentExtra `
+            "$SubagentDepthVar=$SubagentDepth" "$SubagentConcurrentVar=$SubagentConcurrent" `
+            "MEDIA_SERVICE_CONTEXT=1"
 
-    Write-Step "What the service context found"
-    & $VenvPython -m ops.verify_service_secret --report
-    $verdict = $LASTEXITCODE
+        & $script:Nssm start $ServiceName | Out-Null
+        Start-Sleep -Seconds 12
+        & $script:Nssm stop $ServiceName confirm | Out-Null
 
-    Write-Host ""
-    Write-Host "    Raw result file: $LogDir\service_secret_check.json"
-    Write-Host "    Service log:     $LogFile"
-    if ($verdict -ne 0) {
-        Write-Warn "The service context did NOT read the secret. Do not proceed to"
-        Write-Warn "the full install until it does -- that is the failure this check"
-        Write-Warn "exists to catch before deployment rather than after."
+        Write-Step "What the service context found"
+        & $VenvPython -m ops.verify_service_secret --report
+        $verdict = $LASTEXITCODE
+
+        Write-Host ""
+        Write-Host "    Raw result file: $LogDir\service_secret_check.json"
+        Write-Host "    Service log:     $LogFile"
+        if ($verdict -ne 0) {
+            Write-Warn "The service context did NOT read the secret. Do not proceed to"
+            Write-Warn "the full install until it does -- that is the failure this check"
+            Write-Warn "exists to catch before deployment rather than after."
+        }
     }
+    finally {
+        # Restoring the service to the orchestrator.
+        #
+        # Bare `& $script:Nssm`, never `Invoke-Nssm`: the latter calls `Fail`,
+        # and a `Fail` raised while unwinding an earlier `exit` would replace the
+        # original error with this one and abandon the remaining restore steps.
+        # Each step therefore reports its own failure and the next one still
+        # runs -- a partial restore beats stopping at the first broken step.
+        #
+        # The START TYPE line is the 2026-08-31 regression fix: the canary sets
+        # demand-start above so nssm cannot relaunch a one-shot forever, and
+        # SERVICE_AUTO_START was only re-applied by the FULL install path, which
+        # -VerifyOnly exits before reaching. A "verify" that mutates start-up
+        # state is not read-only, and the damage is invisible until a reboot.
+        Write-Step "Restoring the service to the orchestrator"
+
+        $restoreFailures = @()
+
+        & $script:Nssm set $ServiceName AppParameters "-m orchestrator.main" | Out-Null
+        if ($LASTEXITCODE -ne 0) { $restoreFailures += "AppParameters (-m orchestrator.main)" }
+
+        & $script:Nssm set $ServiceName AppExit Default Restart | Out-Null
+        if ($LASTEXITCODE -ne 0) { $restoreFailures += "AppExit Default Restart" }
+
+        & $script:Nssm set $ServiceName AppEnvironmentExtra `
+            "$SubagentDepthVar=$SubagentDepth" "$SubagentConcurrentVar=$SubagentConcurrent" | Out-Null
+        if ($LASTEXITCODE -ne 0) { $restoreFailures += "AppEnvironmentExtra" }
+
+        & $script:Nssm set $ServiceName Start SERVICE_AUTO_START | Out-Null
+        if ($LASTEXITCODE -ne 0) { $restoreFailures += "Start SERVICE_AUTO_START" }
+
+        if ($restoreFailures.Count -gt 0) {
+            Write-Warn "RESTORE INCOMPLETE. Could not reset: $($restoreFailures -join '; ')"
+            Write-Warn "The service may still point at the canary and/or sit on demand-start."
+            Write-Warn "Both survive a reboot as a MISSING orchestrator with no error anywhere,"
+            Write-Warn "so do not leave the machine in this state. Fix it by re-running this"
+            Write-Warn "script WITHOUT -VerifyOnly, or by hand:"
+            Write-Warn "  nssm set $ServiceName AppParameters `"-m orchestrator.main`""
+            Write-Warn "  nssm set $ServiceName AppExit Default Restart"
+            Write-Warn "  nssm set $ServiceName Start SERVICE_AUTO_START"
+        }
+        else {
+            Write-Ok "Service restored to the orchestrator; Start type SERVICE_AUTO_START"
+        }
+    }
+
     exit $verdict
 }
 

@@ -180,6 +180,92 @@ class AnalyticsResult(NamedTuple):
     rate_limit: RateLimit
 
 
+# ---------------------------------------------------------------------------
+# Reading the post id out of a publish response -- ONE derivation
+# ---------------------------------------------------------------------------
+#
+# WINDOWS #21 / WR-09. This lived in two places with two vocabularies and they
+# disagreed on the first live publish, 2026-08-31: the post went out to
+# Instagram, `ZernioPublisher._extract_post_id` found its id at `post._id`,
+# `publish.orchestrator._platform_post_id` did not, and the system recorded a
+# `failed` publication for a post that exists. The record and the world
+# disagreed, which is the one direction REQ-001 exists to prevent.
+#
+# An agreement test held the two in step afterwards, but a parity test over two
+# hand-maintained lists is a weaker guarantee than one list: it can only catch
+# divergence on the shapes somebody thought to enumerate. Two real gaps survived
+# it -- the lists were not actually symmetric, and they disagreed on whether a
+# falsy-but-present id counts (below).
+#
+# It lives HERE, in the port contract both sides already depend on, rather than
+# in the Zernio adapter: `publish/orchestrator.py` must stay adapter-agnostic
+# (D-10) and already imports from this module, so this is a shared contract
+# rather than the orchestrator reaching into one provider's transport.
+#
+# The list is the UNION of what the two extractors accepted, not the narrower
+# one. Narrowing to the Zernio adapter's paths would have broken TikTok:
+# `connectors/fakes/fake_tiktok` returns `data.publish_id` `[V]`, a shape only
+# the orchestrator's side ever handled. That also corrects the review's reading
+# that the orchestrator's extra candidates were unreachable -- they are
+# unreachable on the ZERNIO path, because the client raises
+# `PublishResponseUnrecognised` first, and load-bearing on every other.
+POST_ID_PATHS: tuple[tuple[str, ...], ...] = (
+    # `[VERIFIED zernio.com/openapi.json v1.0.4]` -- PostCreateResponse wraps the
+    # record in `post`, whose own id is `_id`. Confirmed live on 2026-08-31.
+    # Spec-verified shapes are searched first.
+    ("post", "_id"),
+    ("post", "id"),
+    ("data", "postId"),
+    ("data", "id"),
+    ("postId",),
+    ("id",),
+    # `[V]` TikTok keys its publish id `publish_id` under `data`.
+    ("data", "publish_id"),
+    ("publish_id",),
+    # Remaining spellings the two extractors between them accepted. Retained as
+    # fallbacks: this tuple is the one place a WRONG guess becomes a publish
+    # recorded with `platform_post_id = None`, so breadth is cheap and narrowness
+    # is not.
+    ("post", "postId"),
+    ("post", "post_id"),
+    ("post", "publish_id"),
+    ("data", "post_id"),
+    ("data", "_id"),
+    ("post_id",),
+    ("_id",),
+)
+
+
+def extract_post_id(payload: Any) -> Any:
+    """
+    The platform's post id from a publish response, or None if it is not there.
+
+    Returns the value VERBATIM -- callers that need a string convert it, so this
+    stays honest about what the platform actually sent.
+
+    Absent means `None` or `""` and nothing else. The two extractors this
+    replaces disagreed here: one accepted a value on `is not None and != ""`,
+    the other on a plain truthiness test. An id of integer `0` was therefore
+    accepted by one and rejected by the other -- reproducing the exact
+    "success recorded as failed" outcome this whole derivation exists to close,
+    on a value neither side's tests covered. Zernio's ids are ObjectId strings
+    and cannot be `0`, but the next provider's need not be (D-29 keeps the
+    adapter swappable), so the rule is pinned rather than left to luck.
+    """
+    if not isinstance(payload, dict):
+        return None
+    for path in POST_ID_PATHS:
+        node: Any = payload
+        for key in path:
+            if not isinstance(node, dict):
+                node = None
+                break
+            node = node.get(key)
+        if node is not None and node != "":
+            return node
+    return None
+
+
 @runtime_checkable
 class PublisherPort(Protocol):
     """
