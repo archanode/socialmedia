@@ -1,19 +1,19 @@
 ---
 gsd_state_version: 1.0
-current_phase: 02
-current_phase_name: Publish path
-status: executing
-stopped_at: "Security verified (20/20, threats_open 0). /gsd:ship 2 BLOCKED: no 02-VERIFICATION.md, because plan 02-06 is unexecuted and needs a TikTok developer app. Also no git remote, so the PR half of ship is inapplicable."
-last_updated: "2026-08-31T21:10:00.000Z"
+current_phase: 3
+current_phase_name: Generation pipeline
+status: planning
+stopped_at: "PHASE 2 SHIPPED 2026-08-31. Phase 2.1 (TikTok) is next in roadmap order but operator-gated on a developer app; Phase 3 is the next ACTIONABLE phase and is gated by SPIKE-001."
+last_updated: "2026-08-31T21:20:00.000Z"
 last_activity: 2026-08-31
-last_activity_desc: "Code review 2 fixed and merged; security verified 20/20; ship blocked on 02-06 (TikTok dev app)"
-state_head: 8b09ef278527b99ee477842676528cbf03c2237c
+last_activity_desc: "Phase 2 shipped — verification passed 5/5, security 20/20, code review clean"
+state_head: 1f61ad30d917f6048b2758ab48018e723f8d6af7
 progress:
-  total_phases: 7
-  completed_phases: 1
+  total_phases: 8
+  completed_phases: 2
   total_plans: 14
   completed_plans: 13
-  percent: 14
+  percent: 25
 ---
 
 # Project State
@@ -24,11 +24,34 @@ See: .planning/PROJECT.md (updated 2026-08-24)
 
 **Core value:** The system produces honest, evidence-gated learning about what actually works for
 each brand, and acts on it.
-**Current focus:** Phase 02 — Publish path
+**Current focus:** Phase 03 — Generation pipeline (Phase 02 shipped 2026-08-31)
 
 ## Current Position
 
-Phase: 02 (Publish path) — EXECUTING. The phase GOAL is met.
+PHASE 2 IS SHIPPED, 2026-08-31. Verification `passed` (5/5 applicable criteria,
+criterion 4 recorded as descoped by D-48 rather than passed or omitted), security
+20/20 with threats_open 0, code review clean with all 7 findings fixed, UAT 61/61.
+`phase uat-passed 2 --require-verification` returns passed:true, blockers [].
+All four sealing artifacts now exist, matching Phase 1's standard.
+
+Phase: 3 (Generation pipeline) — the next ACTIONABLE phase, gated by SPIKE-001.
+
+> Phase 2.1 (TikTok publishing + live token rotation) sits between them in
+> roadmap order and is NOT started: it is operator-gated on a TikTok developer
+> app and a brand account, which is exactly why D-48 moved it out of Phase 2.
+> Do not treat Phase 3 starting as evidence 2.1 was abandoned — it is parked on
+> an external dependency, and `REQUIREMENTS.md` traces REQ-015 to it.
+
+> **`phase.complete 2` got the transition wrong and it was corrected by hand.**
+> It set `current_phase: 1` and "ready to plan Phase 1" — backwards, into a phase
+> sealed on 2026-08-25. Cause: Phase 1's ROADMAP checkbox had never been ticked
+> despite `phase uat-passed 1 --require-verification` returning passed with no
+> blockers and all four artifacts on disk, so the tool picked the first unticked
+> phase as "next". The checkbox is now ticked. The same run also corrupted two
+> lines of the historical UAT note below (rewriting "Plan: 7 of 8" and the
+> 60-passed/1-blocked status into "Not started"/"Ready to plan", orphaning the
+> sentence that followed); those were restored. Check this file's prose after any
+> `phase.complete` run.
 
 THE FIRST LIVE POST HAPPENED, 2026-08-31. One hand-written item published to
 Instagram through the real path -- submit -> Telegram approval -> guard -> upload
@@ -102,39 +125,39 @@ importantly DV-1: T-02-09 (token-rotation crash window) is closed on MOCK
 EVIDENCE ONLY, because the live two-rotation proof IS plan 02-06. Do not read
 threats_open:0 as proof that rotation survives a real crash.
 
-/gsd:ship 2 IS BLOCKED, and one blocker is not fixable without the operator.
-Preflight results:
+D-48 RESOLVED THE SHIP BLOCKER BY SCOPE, NOT BY FORCE. The operator descoped
+plan 02-06 and ROADMAP criterion 4 into a new Phase 2.1. 02-06-PLAN.md was
+`git mv`d to .planning/phases/02.1-tiktok-publishing/02.1-01-PLAN.md (git
+recorded a 91% rename; body unchanged, frontmatter re-homed with
+former_id: 02-06). REQ-015 now traces to Phase 2.1; REQ-032 splits, its
+structural parts staying with Phase 2. Criterion 4 KEEPS ITS NUMBER, struck
+through and pointing at its new home, because this file, HANDOFF.md and
+02-SECURITY.md all cite "criterion 4" by number -- renumbering would have
+silently repointed all three.
 
-  - verification: MISSING. No 02-VERIFICATION.md; only `passed` may ship.
-  - security gate: PASSES now (was the second blocker; closed above).
-  - remote: NONE. No push target, so `gh pr create` has nothing to create
-    against; `gh` is also not installed. The PR half of ship is inapplicable
-    to this project as configured.
-  - working tree: .claude/settings.local.json modified (worktree-local).
+That flipped implementation_complete false -> true (7 plans, 7 summaries), which
+unblocked verification, which unblocked the ship.
 
-THE ROOT BLOCKER IS PLAN 02-06, UNEXECUTED. It has no SUMMARY, is marked
-`autonomous: false`, and its user_setup needs a TikTok developer app (client key
-+ secret) that does not exist. That is why `implementation_complete: false` and
-why verification is missing. ROADMAP criterion 4 is explicitly still open and
-says D-46 does NOT defer it -- "it was already deferred, noted so the two are not
-later confused for one."
+THE ALTERNATIVE THAT WAS REJECTED, recorded because it was the tempting one:
+writing a passing 02-VERIFICATION.md while 02-06 sat unexecuted. That converts an
+unproven claim into a recorded fact, and a verification report is precisely the
+artifact a later session trusts INSTEAD OF re-checking. `/gsd:execute-phase 2`
+was likewise not run despite the tooling suggesting it -- it would have attempted
+an operator-gated plan needing credentials nobody has.
 
-TWO THINGS DELIBERATELY NOT DONE, and they should stay not-done:
-  1. `/gsd:execute-phase 2` was NOT run, though the tooling suggests it. It would
-     attempt 02-06, an operator-gated plan needing credentials nobody has.
-  2. No `passed` 02-VERIFICATION.md was written. With an in-scope plan unexecuted
-     and a roadmap criterion open, that is laundering an unproven claim into a
-     fact -- the precise failure the evidence discipline exists to prevent.
+SHIP STATUS: the GSD ship gates all pass -- verification `passed`, security
+block:false, tree clean apart from a worktree-local settings file. What does NOT
+exist is a PR: there is no git remote and no `gh` CLI, so ship's push-and-PR half
+is inapplicable to this project as configured. Shipping here means the phase is
+marked complete in ROADMAP and STATE and the branch is merged to main by hand.
 
-SEALING ARTIFACTS: 02-UAT.md (61/61), 02-VALIDATION.md, 02-REVIEW.md,
-02-SECURITY.md (verified). MISSING: 02-VERIFICATION.md, gated on 02-06.
-Phase 1 has all four; phase 2 has three of four.
+SEALING ARTIFACTS, now four of four and matching Phase 1's standard:
+02-UAT.md (61/61), 02-VALIDATION.md, 02-REVIEW.md, 02-SECURITY.md (20/20),
+02-VERIFICATION.md (passed, 5/5 applicable).
 
-NEXT: register the TikTok developer app -- walkthrough at
-`.planning/spikes/002-tiktok-round-trip/CHECKLIST-human-steps.md` -- which
-unblocks 02-06, then verification, then ship. Alternatively, decide explicitly to
-descope 02-06 and ROADMAP criterion 4 out of phase 2; that is an operator
-decision about scope, not something to infer.
+NEXT: Phase 3 is the next actionable phase, gated by SPIKE-001. Phase 2.1 waits
+on the operator registering a TikTok developer app -- walkthrough at
+`.planning/spikes/002-tiktok-round-trip/CHECKLIST-human-steps.md`.
 
 --- earlier position notes below ---
 
@@ -190,7 +213,7 @@ pooled-connection lifetime before adding agent stages, or the reaper reaps live 
 Carried into discuss-phase 2: confirm the bridge provider exposes the AI-disclosure flag REQ-002
 requires, or the adapter is disqualified regardless of price. `post_info` is now a required
 parameter on PublisherPort.publish, so an adapter can no longer be written that omits it.
-Last activity: 2026-08-28 — Phase 02 UAT (60/61 passed, 1 blocked)
+Last activity: 2026-08-31 — Phase 2 complete, transitioned to Phase 1
 VALIDATED, 10/10 crash scenarios. Half B (live OAuth, SELF_ONLY publish, live rotation ×2)
 BLOCKED on a TikTok developer app and an HTTPS redirect URI. Three findings corrected into
 REQUIREMENTS.md — see Blockers below. Model config set: `fable` for planning agents,
@@ -210,7 +233,7 @@ Progress: [█░░░░░░░░░] 14%
 
 **Velocity:**
 
-- Total plans completed: 0
+- Total plans completed: 7
 - Average duration: —
 - Total execution time: —
 
@@ -218,7 +241,7 @@ Progress: [█░░░░░░░░░] 14%
 
 | Phase | Plans | Total | Avg/Plan |
 |-------|-------|-------|----------|
-| - | - | - | - |
+| 2 | 7 | - | - |
 
 **Recent Trend:**
 
@@ -407,5 +430,5 @@ None yet.
 ## Session
 
 **Last session:** 2026-08-27T20:24:15.913Z
-**Stopped at:** Completed 02-05-PLAN.md
+**Stopped at:** Phase 2 complete, ready to plan Phase 1
 **Resume file:** None

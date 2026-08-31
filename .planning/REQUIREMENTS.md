@@ -25,7 +25,7 @@ These twelve are not preferences. They are what keeps this system from being dan
 self-deluding. Each gets automated verification under the nyquist gate, and each must be traceable
 into a plan's `must_haves`.
 
-- [ ] **REQ-001**: Idempotent publishing. Content gets a UUID at creation. The publish tool checks
+- [x] **REQ-001**: Idempotent publishing. Content gets a UUID at creation. The publish tool checks
   `publications` for `(content_id, channel)` before any platform API call, and that check lives in
   a `PreToolUse` hook, not a prompt. Outbox pattern: intent-to-publish written in the same
   transaction as approval. Double-posting must be structurally impossible.
@@ -33,7 +33,7 @@ into a plan's `must_haves`.
   write, reruns the publisher, and asserts exactly one platform post exists. `publications.idempotency_key`
   carries a UNIQUE constraint and the test asserts the second insert raises.
 
-- [ ] **REQ-002**: AI disclosure always set. Every published item sets the platform's AI-disclosure
+- [x] **REQ-002**: AI disclosure always set. Every published item sets the platform's AI-disclosure
   flag — on TikTok this is the boolean `is_aigc` inside `post_info` (pinned by SPIKE-002) — and
   carries C2PA metadata embedded at generation. Never build logic that hides or minimizes
   AI use. Non-disclosure is the only documented distribution penalty in this space — TikTok's first
@@ -244,7 +244,7 @@ into a plan's `must_haves`.
   **Verification:** test drives a deliberately failing artifact through each gate individually and
   asserts each blocks publication; asserts a near-duplicate of a recent post is caught by phash.
 
-- [ ] **REQ-029**: Facebook is a redistribution channel only. Cross-post the same Reels natively
+- [x] **REQ-029**: Facebook is a redistribution channel only. Cross-post the same Reels natively
   (uploaded, not shared as a link). No bespoke Facebook content calendar, no link posts. Facebook
   organic engagement averages **0.15%** across 25M posts / 130,683 Pages, roughly 17× below TikTok,
   and link posts score **0.05%** `[E]`.
@@ -264,7 +264,7 @@ into a plan's `must_haves`.
   **Verification:** test asserts each stage entry creates a fresh session and that no session id is
   persisted across a pipeline-run boundary.
 
-- [ ] **REQ-032**: TikTok audit readiness track. Public website live on the exact registered domain
+- [x] **REQ-032**: TikTok audit readiness track. Public website live on the exact registered domain
   with visibly linked Privacy Policy and Terms of Service; demo video covering the complete
   end-to-end flow for every requested scope; written justification per scope; the application framed
   as a media agency system operating brand accounts, because TikTok's stated disqualifier is apps

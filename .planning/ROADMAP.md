@@ -38,8 +38,8 @@ before replanning. See §"Spikes" below.
 
 Decimal phases appear between their surrounding integers in numeric order.
 
-- [ ] **Phase 1: Foundations and ops skeleton** - Repo, schema, state machine, scheduler, cost ledger, Telegram, service wrapper
-- [ ] **Phase 2: Publish path** - Instagram publishing, idempotency, disclosure, metrics (TikTok descoped to 2.1 by D-48; Facebook structurally unpublishable through the provider, WINDOWS #17)
+- [x] **Phase 1: Foundations and ops skeleton** - Repo, schema, state machine, scheduler, cost ledger, Telegram, service wrapper (completed 2026-08-25; checkbox ticked 2026-08-31 — it had been left unticked while the phase was sealed, which is what made `phase.complete 2` "advance" backwards into Phase 1)
+- [x] **Phase 2: Publish path** - Instagram publishing, idempotency, disclosure, metrics (TikTok descoped to 2.1 by D-48; Facebook structurally unpublishable through the provider, WINDOWS #17) (completed 2026-08-31)
 - [ ] **Phase 2.1: TikTok publishing and live token rotation** - OPERATOR-GATED on a TikTok developer app and a brand account. Carries what D-48 descoped from Phase 2
 - [ ] **Phase 3: Generation pipeline** - Higgsfield, images, compositing, shot assembly, five QA gates, C2PA
 - [ ] **Phase 4: Research engine** - Creative Center, YouTube, Trends, nodriver scrapers, identity isolation, outlier scoring
@@ -198,9 +198,11 @@ publish, and refresh-token rotation exercised twice with a crash injected betwee
 persist. Closes SPIKE-002 Half B.
 **Depends on**: Phase 2.
 **Gated by** — and this is the whole reason the phase exists separately:
+
   - a **TikTok developer app** (client key + secret, redirect URI
     `https://media-agency-ops.vercel.app/callback`). Walkthrough:
     `.planning/spikes/002-tiktok-round-trip/CHECKLIST-human-steps.md`
+
   - a **TikTok brand account** to publish to (D-46 — needed before the deferred truths in
     `02-07-PLAN.md` can be restored)
 
@@ -461,8 +463,8 @@ verified, and what to change in the roadmap.
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Foundations and ops skeleton | 6/6 | In Progress|  |
-| 2. Publish path | 6/8 | In Progress|  |
+| 1. Foundations and ops skeleton | 6/6 | Complete    | 2026-08-25 |
+| 2. Publish path | 7/7 | Complete    | 2026-08-31 |
 | 3. Generation pipeline | 0/TBD | Not started | - |
 | 4. Research engine | 0/TBD | Not started | - |
 | 5. Agent team and strategy cascade | 0/TBD | Not started | - |
