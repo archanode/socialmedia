@@ -109,7 +109,43 @@ UNTIL PROBED -- REQ-002 — whether `video_made_with_ai` applies to photo posts 
 
 **[5] `facebook.photo-post`**
 
-PROBE-GATED -- payload wired with `provenance_info` as if forwarded (Open Question 2 resolution); guard refuses until an ai_disclosure probe row is observed — REQ-002 stands unamended. Likeliest first-resolved Facebook channel.
+PROBE-GATED -- payload wired with `provenance_info` as if forwarded (Open Question 2 resolution); guard refuses until an ai_disclosure probe row is observed — REQ-002 stands unamended. ~~Likeliest first-resolved Facebook channel.~~
+
+> **Open Question 2 resolved NEGATIVE, 2026-08-31.** The "as if forwarded" wiring was an `[M]`
+> assumption made 2026-08-27. It is now contradicted by three independent observations:
+>
+> 1. `docs.zernio.com/platforms/facebook` documents **no** AI-disclosure field. Its request schema
+>    is `content`, `mediaItems`, `platforms`, `publishNow`, `facebookSettings`, and under
+>    `platformSpecificData`: `contentType`, `title`, `firstComment`, `pageId`, `facebookSettings`
+>    (`draft`, `carouselCards`, `carouselLink`, `textFormatPresetId`), `geoRestriction`. No
+>    `provenance_info`, no equivalent, no AI section.
+> 2. The Zernio **dashboard** offers no AI-disclosure toggle when posting a Facebook image —
+>    observed by the operator, 2026-08-31, on a real post.
+> 3. **Control run, so this is not a documentation-reading artifact:**
+>    `docs.zernio.com/platforms/instagram` documents `isAiGenerated` *and* a dedicated
+>    "AI-Generated Media Label" section. The same method finds Instagram's field and does not find
+>    Facebook's, because Facebook's is not there.
+>
+> Meta's side is not the problem: `provenance_info` on the Page `/photos` edge is `[V]`. The bridge
+> is the problem — it exposes no way to set it.
+>
+> **Consequence, stated plainly.** Facebook's status changes in KIND, not degree. It was "refused
+> until observed". It is now **"refused because the provider cannot disclose"**, and under REQ-002
+> that is not a gate awaiting evidence — the probe can never legitimately pass, because there is
+> nothing to observe working. Facebook is unpublishable through the Zernio bridge.
+>
+> **What would change this,** in decreasing order of cheapness: (a) Zernio support confirming an
+> UNDOCUMENTED passthrough — the D-47 question, which this finding makes decisive rather than
+> optional, and which must still be verified on the wire before any probe row is written; (b) Zernio
+> shipping the field; (c) publishing Facebook through a different path entirely. Note the standing
+> caveat from WINDOWS #16: no Zernio API *index* has ever been fetched, so "not in these pages" is
+> narrower than "not in the API" — but with the dashboard agreeing, two of the three plausible
+> hiding places are now checked.
+>
+> **Not changed, deliberately:** the guard, the builder, and REQ-002. Facebook was already
+> refused-closed and still is. This finding does not alter one line of behaviour — it corrects what
+> the refusal MEANS, so nobody later reads it as a formality waiting on a probe someone forgot to
+> record.
 **[6] `facebook.reel / video`**
 
 PROBE-GATED -- Meta documents NO provenance parameter for video [V-negative]; refused-closed until a disclosure path is observed for the media type. Cross-posted Reels are the REQ-029 use case once resolved.

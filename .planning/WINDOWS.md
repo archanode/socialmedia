@@ -31,6 +31,7 @@ last_updated: 2026-08-27T20:21:03.256Z
 | 14 | 02 | unmet-truth | metrics/collector.py | 400 | The {'data': {...}} analytics envelope is [ASSUMED] (02-RESEARCH Open Question 7): no live Zernio response has been observed. _observations accepts both the wrapped and flat shapes so a wrong guess loses nothing, but the shape is unconfirmed until plan 02-07's live call. | open |  | 2026-08-27T20:21:02.843Z |  |
 | 15 | 02 | unmet-truth | metrics/collector.py | 1 | Zernio's analytics field names are [CITED] from docs.zernio.com, never observed live. metric_name values written to metrics_timeseries under D-44 inherit that provenance; if the live field names differ, historical rows carry doc-derived names. Confirm at the first live call (02-07). | open |  | 2026-08-27T20:21:03.256Z |  |
 | 16 | 02 | unmet-truth | .planning/phases/02-publish-path/COVERAGE.md |  | The recorded absence behind the missing published_post_id() recovery probe (COVERAGE note [3]) claims Zernio documents NO read surface keyed on a caller-supplied external reference. That is an API-wide claim resting on six doc pages fetched 2026-08-27 (/analytics/get-analytics, /guides/authentication, /guides/rate-limits, /platforms/{tiktok,instagram,facebook}); no API index or endpoint reference was ever fetched, and a post-list/history endpoint would live on a page nobody looked at. Such an endpoint would make a REAL probe possible -- enumerate the account's recent posts, match on caption or an embedded idempotency token -- an alternative the note never considers. At 02-07, with an account and a live API reference, look specifically for a post-list or post-history endpoint BEFORE this hardens into permanent design. Narrowed 2026-08-28 at UAT test 5. | open |  | 2026-08-28T15:45:00.000Z |  |
+| 17 | 02 | unmet-truth | connectors/payload_builders.py |  | Open Question 2 resolved NEGATIVE 2026-08-31: Zernio exposes NO AI-disclosure field for Facebook. docs.zernio.com/platforms/facebook documents none (schema: content, mediaItems, platforms, publishNow, facebookSettings + platformSpecificData contentType/title/firstComment/pageId/facebookSettings/geoRestriction); the Zernio dashboard shows no toggle (operator-observed on a real post); and a CONTROL fetch of the Instagram page does find isAiGenerated plus an 'AI-Generated Media Label' section, so this is not a doc-reading artifact. Meta's provenance_info on the Page /photos edge is [V] -- the bridge is what cannot set it. build_facebook_post_info's 'wired as if Zernio forwards it' is therefore an [M] assumption now contradicted. CONSEQUENCE: under REQ-002 Facebook is unpublishable via the Zernio bridge -- not 'refused until observed' but 'refused because the provider cannot disclose', since the ai_disclosure probe can never legitimately pass. No behaviour changed: Facebook was already refused-closed. What would change it: (a) Zernio support confirming an undocumented passthrough (the deferred D-47 question, now decisive), still requiring on-the-wire verification before any probe row; (b) Zernio shipping the field; (c) a different publishing path for Facebook. Caveat per WINDOWS #16: no Zernio API index has ever been fetched. | open |  | 2026-08-31T00:00:00.000Z |  |
 
 ````json
 [
@@ -224,6 +225,18 @@ last_updated: 2026-08-27T20:21:03.256Z
     "status": "open",
     "reason": "",
     "recorded_at": "2026-08-28T15:45:00.000Z",
+    "resolved_at": null
+  },
+  {
+    "id": 17,
+    "kind": "unmet-truth",
+    "phase": "02",
+    "file": "connectors/payload_builders.py",
+    "line": null,
+    "description": "Open Question 2 resolved NEGATIVE 2026-08-31: Zernio exposes NO AI-disclosure field for Facebook. docs.zernio.com/platforms/facebook documents none (schema: content, mediaItems, platforms, publishNow, facebookSettings + platformSpecificData contentType/title/firstComment/pageId/facebookSettings/geoRestriction); the Zernio dashboard shows no toggle (operator-observed on a real post); and a CONTROL fetch of the Instagram page does find isAiGenerated plus an 'AI-Generated Media Label' section, so this is not a doc-reading artifact. Meta's provenance_info on the Page /photos edge is [V] -- the bridge is what cannot set it. build_facebook_post_info's 'wired as if Zernio forwards it' is therefore an [M] assumption now contradicted. CONSEQUENCE: under REQ-002 Facebook is unpublishable via the Zernio bridge -- not 'refused until observed' but 'refused because the provider cannot disclose', since the ai_disclosure probe can never legitimately pass. No behaviour changed: Facebook was already refused-closed. What would change it: (a) Zernio support confirming an undocumented passthrough (the deferred D-47 question, now decisive), still requiring on-the-wire verification before any probe row; (b) Zernio shipping the field; (c) a different publishing path for Facebook. Caveat per WINDOWS #16: no Zernio API index has ever been fetched.",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-08-31T00:00:00.000Z",
     "resolved_at": null
   }
 ]
