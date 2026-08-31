@@ -115,6 +115,7 @@ from publish.upload import public_url_for, upload_asset  # noqa: E402
 
 __all__ = [
     "AccountNotConfigured",
+    "AmbiguousChannel",
     "SubmitResult",
     "UnconfiguredAccount",
     "UnknownChannel",
@@ -128,6 +129,12 @@ __all__ = [
 ]
 
 CONTENT_KINDS = ("image", "video")
+
+#: Prefixes `--channels` accepts to disambiguate a handle used on more than one
+#: platform, e.g. `instagram:@ginrummysuper`. Only these words are treated as a
+#: qualifier: anything else before a colon is part of the handle, so a handle
+#: that happens to contain a colon still resolves.
+PLATFORM_HINTS = ("instagram", "facebook", "tiktok")
 
 #: `content_items.kind` -> the media_type vocabulary `capability_probes` and the
 #: payload builders use. Zernio and Meta say "image"; TikTok and the probe table
@@ -153,6 +160,21 @@ class UnsupportedPlatform(ValueError):
 
 class UnknownChannel(LookupError):
     """A requested channel handle does not exist on this asset."""
+
+
+class AmbiguousChannel(LookupError):
+    """
+    One handle matches more than one channel on this asset.
+
+    A brand legitimately uses the same @name on several platforms, so `channels`
+    has no uniqueness constraint on (asset_id, handle) and should not gain one.
+    That makes the ambiguity real rather than a data error, and it belongs to the
+    caller: qualify the handle as `platform:handle`.
+
+    Typed rather than a bare LookupError because the remedy is mechanical and a
+    caller matching on message text is a caller that breaks when someone rewords
+    a sentence -- the same reasoning as `AccountNotConfigured`.
+    """
 
 
 class AccountNotConfigured(RuntimeError):
@@ -383,22 +405,76 @@ def _resolve_channels(
     One query rather than one per handle -- Supabase is across the network, and
     per-row chatter is the cost model this project was told to design around.
     """
+    # A request may be bare (`@name`) or platform-qualified (`instagram:@name`).
+    # Qualification exists because a handle alone is not always unique on an
+    # asset -- see AmbiguousChannel below. Parsed on the FIRST colon only:
+    # handles themselves may contain colons, platforms may not.
+    wanted: list[tuple[str | None, str]] = []
+    for requested in handles:
+        text = str(requested).strip()
+        platform_hint: str | None = None
+        if ":" in text and not text.startswith("@"):
+            head, _, tail = text.partition(":")
+            if head.strip().lower() in PLATFORM_HINTS:
+                platform_hint, text = head.strip().lower(), tail.strip()
+        wanted.append((platform_hint, text))
+
     rows = conn.execute(
         "SELECT DISTINCT ON (c.id) c.id, c.platform, c.handle, acc.credential_ref "
         "FROM channels c "
         "LEFT JOIN accounts acc ON acc.channel_id = c.id AND acc.status = 'active' "
         "WHERE c.asset_id = %s AND c.handle = ANY(%s) "
         "ORDER BY c.id, acc.id",
-        (asset_id, list(handles)),
+        (asset_id, [h for _p, h in wanted]),
     ).fetchall()
 
-    by_handle = {row[2]: (row[0], row[1], row[3]) for row in rows}
-    missing = [h for h in handles if h not in by_handle]
+    # AMBIGUITY IS REFUSED, NOT RESOLVED. This used to be a dict comprehension
+    # keyed on the handle, which meant two channels sharing one handle on the
+    # same asset silently collapsed to whichever row came last -- and on
+    # 2026-08-31 that sent a post intended for Instagram to the FACEBOOK channel.
+    # It was caught only because Facebook happened to be refused-closed by
+    # REQ-002; with the disclosure probe recorded it would have published to the
+    # wrong platform and reported success.
+    #
+    # Same shape as CR-02: when two candidates exist and nothing in the call says
+    # which, there is no safe ranking, only a refusal. Handles are not unique per
+    # asset in the schema (`channels` has no such constraint) and making them
+    # unique would be wrong -- one brand legitimately uses the same @name on
+    # several platforms. So the ambiguity is real and belongs to the CALLER to
+    # resolve, by platform-qualifying the handle.
+    by_handle: dict[str, list[tuple[int, str, str | None]]] = {}
+    for channel_id, platform, handle, credential_ref in rows:
+        by_handle.setdefault(handle, []).append((channel_id, platform, credential_ref))
+
+    missing = [h for _p, h in wanted if h not in by_handle]
     if missing:
         raise UnknownChannel(
             f"asset {asset_id} has no channel(s) with handle(s) {missing!r}"
         )
-    return [by_handle[h] for h in handles]
+
+    resolved: list[tuple[int, str, str | None]] = []
+    for platform_hint, handle in wanted:
+        candidates = by_handle[handle]
+        if platform_hint is not None:
+            candidates = [c for c in candidates if c[1] == platform_hint]
+            if not candidates:
+                raise UnknownChannel(
+                    f"asset {asset_id} has no {platform_hint!r} channel with "
+                    f"handle {handle!r}"
+                )
+        if len(candidates) > 1:
+            detail = ", ".join(
+                f"{platform}:{handle} (channel {cid})" for cid, platform, _ in candidates
+            )
+            raise AmbiguousChannel(
+                f"handle {handle!r} matches {len(candidates)} channels on asset "
+                f"{asset_id}: {detail}. Refusing rather than picking one -- a "
+                f"post routed to the wrong platform is worse than a post that "
+                f"does not go out. Qualify it as 'platform:handle', e.g. "
+                f"'{candidates[0][1]}:{handle}'."
+            )
+        resolved.append(candidates[0])
+    return resolved
 
 
 def run_submit(
