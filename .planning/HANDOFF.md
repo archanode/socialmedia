@@ -1,17 +1,164 @@
 # HANDOFF — read this first when you come back
 
-**Written:** 2026-08-25 16:05 · **Updated:** 2026-08-31 — **THE FIRST LIVE POST
-HAPPENED.** One hand-written item published to Instagram through the real path:
+**Written:** 2026-08-25 16:05 · **Updated:** 2026-08-31 (later) — **THE FIRST
+LIVE POST HAPPENED**, and the code that made it happen has now been reviewed.
+One hand-written item published to Instagram through the real path:
 `ops.submit` → Telegram approval → guard → upload → Zernio → `publications`.
 `publications` id=2, `platform_post_id=6a958f886436ee94a86e110b`,
 `ai_disclosed=true`. REQ-002's disclosure flag is verified **on a real post**.
 That is ROADMAP criterion 1 as amended by D-46.
-**State:** Phase 1 sealed. Phase 2 — UAT **61/61**, `phase uat-passed 2` returns
-`passed: true`, no blockers, no open gaps. Suite **871 passing**, against its own
-database now. Only 02-06 remains, blocked on a TikTok developer app, which D-46
-took off the critical path. **Next action: `/gsd:code-review 2` — a lot of
-safety-critical code changed on 2026-08-31 and none of it has been reviewed.**
-**Commits:** 152.
+**State:** Phase 1 sealed. Phase 2 — UAT **61/61**, code review **done and every
+finding fixed**, suite **887 passing** against its own database. WINDOWS #21
+closed. Only 02-06 remains, blocked on a TikTok developer app, which D-46 took
+off the critical path.
+**Next action: merge this branch into `main` and restart the service — then
+`/gsd:ship 2`.** See the warning immediately below; it is the thing most likely
+to go wrong from here.
+**Commits:** 156.
+
+---
+
+## ⚠ READ FIRST — the fixes are not in the running build
+
+Everything from the last two sessions sits on branch
+**`worktree-g-02-2-capsys-token-tests`**, which is **four commits ahead of
+`main`**:
+
+```
+0ff9980  fix(02): pin the asset-bucket name against drift (IN-10)
+cd4259d  fix(02): close all five code-review Warnings; collapse the post-id extractors
+089bb1f  docs(02): second deep code review — prior 19 findings verified fixed, 7 new
+5d14982  docs(02): 02-07 summary, and bring HANDOFF/STATE up to the live publish
+```
+
+`main` is still at `56d916e`. **The service runs from the main checkout**, so the
+orchestrator currently executing has none of this — not the review fixes, and not
+even the previous session's 02-07 summary. There is **no git remote**, so nothing
+is backed up anywhere but this machine.
+
+This is the 2026-08-27 lesson in a new costume: that session assumed a restart
+had happened because a document said it was scheduled to, and the process ran 43
+hours on the pre-fix build. The equivalent mistake here is reading "all findings
+fixed" as "the running system is fixed." It is not. Merge, restart, and check
+`Scheduler started` in `logs/service.log` against the commit time of the merge —
+that pair of timestamps is the only thing that settles it.
+
+A worktree is also disposable. If this one is removed before the merge, all four
+commits go with it.
+
+**Running the suite from the worktree needs a venv first** — it has none, so two
+subprocess tests fail with `FileNotFoundError` on `.venv\Scripts\python.exe`:
+
+```
+cmd /c mklink /J .venv C:\Users\dangh\Projects\media\.venv
+```
+
+Remove it again with `cmd /c rmdir .venv` when done. Do **not** leave it: a
+recursive delete of the worktree that follows the junction would take the real
+venv with it.
+
+## 2026-08-31 session (later) — the second code review, and its two wrong remedies
+
+`/gsd:code-review 2` at **deep** depth over **49 files**: 0 Critical, 5 Warning,
+2 Info. All seven are now fixed. The reviewer also re-checked all 19 findings
+from the 2026-08-28 review by tracing each to its regression test rather than
+trusting the SUMMARY — all genuinely fixed. Suite **887 passing**, up from 871.
+
+**Two scoping notes worth keeping**, because both nearly cost coverage:
+
+1. **The SUMMARY frontmatter was missing 11 changed files** the git diff
+   surfaced — `install_service.ps1`, `verify_service_secret.py`,
+   `publish_recover.py`, `db/client.py` and four test files among them. That is
+   *exactly* the 2026-08-31 safety-critical set the review existed to cover.
+   Without the diff cross-check they would have been silently skipped. Do not
+   trust SUMMARY `key_files` as the review scope on its own.
+2. **The prior review ran at `deep`; config says `standard`.** Following config
+   would have quietly reduced rigour on a scope that had *grown*. 49 files is
+   under the resolver's 50-file downgrade threshold, so `deep` held. The old
+   report is preserved at `02-REVIEW-2026-08-28.md` because this file cites its
+   findings by ID and the reviewer overwrites `02-REVIEW.md`.
+
+### The thing to take from this session: a review's remedy is a claim, not an instruction
+
+**Two of the seven findings recommended a fix that would have made things
+worse.** Both were caught by checking the surrounding code before applying them.
+
+- **WR-09** said the orchestrator's extra post-id candidates were unreachable
+  dead code and proposed aligning the two lists — i.e. deleting them. They are
+  unreachable **only on the Zernio path**, because the client raises
+  `PublishResponseUnrecognised` first. `fakes/fake_tiktok` returns
+  `data.publish_id`, a shape **only** the orchestrator's list ever handled.
+  Narrowing would have broken TikTok publishing. The collapse uses the **union**.
+- **IN-10** said to import `publish.upload.BUCKET` into `ops/health` instead of
+  restating the literal. That would have **broken the check it was tidying**:
+  `_asset_bucket` imports `publish.upload` inside a `try` precisely because it
+  may be unimportable, and the first finding it can emit — "Asset storage is
+  unimportable" — reports itself under `BUCKET_SUBJECT`. Binding the two makes
+  `ops.health` itself unimportable in exactly that case, turning a reported
+  finding into an ImportError that takes down the whole sweep and loses the other
+  four checks. The duplication is load-bearing; the drift test shipped instead.
+
+Both corrections are recorded in `02-REVIEW.md` next to the findings. The
+reviewer was right about *what was wrong* in both cases and wrong about *what to
+do*, which is the useful distinction: findings are evidence, remedies are
+hypotheses.
+
+### WINDOWS #21 is closed — and the deferral reasoning was wrong
+
+The two post-id extractors are now one derivation:
+`connectors.ports.extract_post_id` + `POST_ID_PATHS`. Both call sites delegate,
+and `zernio_client.PUBLISH_POST_ID_PATHS` **aliases** the shared tuple rather
+than copying it (asserted with `is`).
+
+The entry said this was deferred because it needed a port contract change —
+`PublisherPort.publish`'s return shape is load-bearing for the fakes and every
+crash test, and the orchestrator must stay adapter-agnostic (D-10). **No contract
+change was needed.** `connectors/ports` is the module `publish/orchestrator`
+already imports; putting the derivation there satisfies both constraints at once.
+The deferral was wrong about the cost, not the goal — worth remembering the next
+time something is deferred as "needs a bigger change".
+
+The agreement test had also missed two real gaps, which is the argument against
+parity tests over hand-kept lists: the lists were not symmetric, and they
+disagreed on **absence** — one accepted a value on `is not None and != ""`, the
+other on plain truthiness, so an id of integer `0` was accepted by one and
+rejected by the other. That is the same success-recorded-as-failed outcome the
+whole fix exists to close, on a value no test named. Zernio's ids are ObjectId
+strings so it could not fire today; D-29 keeps the adapter swappable, so it is
+pinned rather than left to luck.
+
+### The other four fixes
+
+- **WR-10** — the `-VerifyOnly` canary now runs in `try`/`finally`. `Invoke-Nssm`
+  calls `Fail` (which exits) and demand-start is applied *before* the restore, so
+  any nssm hiccup in between left the orchestrator demand-start **and** pointed
+  at the one-shot canary: startable by hand, dead after a reboot, behind a red
+  error an operator reasonably reads as "nothing happened". The `finally`
+  restores the whole production definition, not just the start type, and uses
+  bare `& $script:Nssm` so one failed step cannot abort the rest. That PowerShell
+  runs `finally` on `exit` was **verified directly**, not assumed.
+- **WR-11** — `_migrated_database` now refuses to run if `db.client`'s pool was
+  already constructed. The G-02-1 isolation guard compares secret entries, not
+  the live pool, so an import-time `get_pool()` during collection would pin
+  production and every later TRUNCATE would hit it silently. The precondition was
+  held by convention across the whole tree and by no code anywhere.
+- **WR-12 / IN-09** — `Test-ServiceLogonRight` deleted. Dead since `ObjectName`
+  became LocalSystem, which has no logon right to verify.
+- **WR-13** — the OAuth `state` nonce is no longer written to the secret store.
+  It had no reader anywhere, accumulated one stale entry per `authorize` run, and
+  read like a persisted CSRF control while the real check compared an in-process
+  variable. The two-process flow it appeared to protect never worked anyway:
+  passing `--code` regenerates `state` before comparing.
+
+**Every new guarantee was mutation-verified**, per this file's own standing
+lesson — and the mutations earned their keep three times. One "obvious" test was
+green against broken code because `tuple()` of a tuple returns the *same object*,
+so the mutation was a no-op. A second test failed against *correct* code because
+it matched the word `Start SERVICE_DEMAND_START` in the comment explaining the
+fix, hundreds of characters before the statement it described — the same
+"substring search over a region you did not delimit" trap the neighbouring test
+already warns about, walked into anyway. Strip comments before asserting on
+script structure.
 
 ## 2026-08-31 session — the live publish, and the six defects it exposed
 

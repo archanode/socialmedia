@@ -3,11 +3,11 @@ gsd_state_version: 1.0
 current_phase: 02
 current_phase_name: Publish path
 status: executing
-stopped_at: First live publish DONE; UAT 61/61; next is /gsd:code-review 2
-last_updated: "2026-08-31T20:00:00.000Z"
+stopped_at: "Code review 2 DONE, all 7 findings fixed. Work sits on branch worktree-g-02-2-capsys-token-tests, 4 commits AHEAD of main. Merge, then /gsd:ship 2."
+last_updated: "2026-08-31T23:30:00.000Z"
 last_activity: 2026-08-31
-last_activity_desc: First live Instagram publish; six defects found and fixed
-state_head: 56d916e63752af4718c40181ca75fbd868c57841
+last_activity_desc: "Second deep code review; all 7 findings fixed; WINDOWS #21 closed"
+state_head: 0ff9980d44239d7d3151a2c71e334c8ba42e7e7b
 progress:
   total_phases: 7
   completed_phases: 1
@@ -57,9 +57,43 @@ calling an interactive terminal a service context. All fixed, all
 mutation-verified. Read HANDOFF's 2026-08-31 section before touching the publish
 path.
 
-NEXT: /gsd:code-review 2. A rewritten Zernio transport, a new channel-resolution
-path, two extractor changes, a health check and a database re-route all landed
-on 2026-08-31 without review.
+CODE REVIEW 2 IS DONE AND EVERY FINDING IS FIXED (2026-08-31, second pass).
+49 files at deep depth: 0 Critical, 5 Warning, 2 Info -- all 7 now closed. The
+reviewer also re-verified all 19 findings from the 2026-08-28 review by tracing
+each to its regression test rather than trusting the SUMMARY: all genuinely
+fixed. Suite 887 passing, up from 871. Every new guarantee mutation-verified.
+
+WINDOWS #21 IS CLOSED. The two post-id extractors are now ONE derivation
+(`connectors.ports.extract_post_id` + `POST_ID_PATHS`); both call sites delegate
+and `zernio_client.PUBLISH_POST_ID_PATHS` aliases the shared tuple rather than
+copying it. No port contract change was needed -- `connectors/ports` is the
+module `publish/orchestrator` ALREADY imports, so D-10 adapter-agnosticism holds
+with `PublisherPort.publish`'s return shape, the fakes and the crash tests all
+untouched. The deferral note was wrong about the cost, not the goal.
+
+TWO OF THE REVIEW'S OWN REMEDIES WERE WRONG and were corrected rather than
+applied. WR-09 said to align the two path lists or delete the orchestrator's
+extras as dead code -- but they are dead only on the ZERNIO path (the client
+raises first); `fakes/fake_tiktok` returns `data.publish_id`, which only the
+orchestrator handled, so narrowing would have broken TikTok publishing. The
+shared list is the UNION. IN-10 said to import `publish.upload.BUCKET` into
+`ops/health` -- that would have broken the check it was tidying, because
+`_asset_bucket` imports `publish.upload` inside a `try` precisely because it may
+be unimportable, and reports that failure under `BUCKET_SUBJECT`. Both
+corrections are recorded in 02-REVIEW.md. Read a review's remedy as a claim to
+check, not an instruction.
+
+!! THE FIXES ARE NOT IN THE RUNNING BUILD. All of this sits on branch
+`worktree-g-02-2-capsys-token-tests`, FOUR commits ahead of `main` (0ff9980,
+cd4259d, 089bb1f, and 5d14982 -- the previous session's 02-07 summary, which
+never reached main either). The service runs from the main checkout, so it is on
+56d916e and has none of it. There is no git remote, so nothing is pushed
+anywhere.
+
+NEXT: merge `worktree-g-02-2-capsys-token-tests` into main, restart the service
+onto it (checking `Scheduler started` against commit time, the way this file
+insists), then `/gsd:ship 2`. The GSD sequence is otherwise complete for phase 2:
+UAT 61/61 passed and code review is done.
 
 --- earlier position notes below ---
 
