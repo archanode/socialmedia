@@ -11,40 +11,48 @@ That is ROADMAP criterion 1 as amended by D-46.
 finding fixed**, suite **887 passing** against its own database. WINDOWS #21
 closed. Only 02-06 remains, blocked on a TikTok developer app, which D-46 took
 off the critical path.
-**Next action: merge this branch into `main` and restart the service — then
-`/gsd:ship 2`.** See the warning immediately below; it is the thing most likely
-to go wrong from here.
-**Commits:** 156.
+**Merged to `main` and RESTARTED 2026-08-31 22:19** — the running orchestrator is
+on the reviewed build, verified by start-time against commit-time (detail below).
+**Next action: `/gsd:ship 2`.** The GSD sequence for phase 2 is otherwise
+complete: UAT 61/61, code review done, every finding fixed.
+**Commits:** 157.
 
 ---
 
-## ⚠ READ FIRST — the fixes are not in the running build
+## ~~⚠ READ FIRST — the fixes are not in the running build~~ — RESOLVED 2026-08-31 22:19
 
-Everything from the last two sessions sits on branch
-**`worktree-g-02-2-capsys-token-tests`**, which is **four commits ahead of
-`main`**:
+**Merged and restarted. The running orchestrator IS on the reviewed build.**
+
+`main` fast-forwarded `56d916e..8b09ef2` (5 commits, 17 files, no merge commit
+and no conflict — `main` was a strict ancestor). The operator then restarted the
+service, and it was checked the way this file insists on rather than by trusting
+that the restart was ordered:
 
 ```
-0ff9980  fix(02): pin the asset-bucket name against drift (IN-10)
-cd4259d  fix(02): close all five code-review Warnings; collapse the post-id extractors
-089bb1f  docs(02): second deep code review — prior 19 findings verified fixed, 7 new
-5d14982  docs(02): 02-07 summary, and bring HANDOFF/STATE up to the live publish
+merge commit 8b09ef2   2026-08-31 22:04:57 +0200
+Scheduler started      2026-08-31 22:19:22      <- LATER, so it is the new build
+jobs registered        trigger:tracer, job:reaper, job:backup, job:health, job:metrics
 ```
 
-`main` is still at `56d916e`. **The service runs from the main checkout**, so the
-orchestrator currently executing has none of this — not the review fixes, and not
-even the previous session's 02-07 summary. There is **no git remote**, so nothing
-is backed up anywhere but this machine.
+Start-time against commit-time is the only pair that settles it. `Status:
+Running` does not: the service was `Running` for 43 hours on the pre-fix build in
+the 2026-08-27 incident, which is why the check is written this way.
 
-This is the 2026-08-27 lesson in a new costume: that session assumed a restart
-had happened because a document said it was scheduled to, and the process ran 43
-hours on the pre-fix build. The equivalent mistake here is reading "all findings
-fixed" as "the running system is fixed." It is not. Merge, restart, and check
-`Scheduler started` in `logs/service.log` against the commit time of the merge —
-that pair of timestamps is the only thing that settles it.
+`ops/install_service.ps1` also changed in this merge, but a plain
+`Restart-Service` does not re-read it — it relaunches the existing NSSM service
+definition. The script's changes (the `try`/`finally` restore, the deleted dead
+function) apply the next time `-VerifyOnly` or a full install is run. No
+reinstall was needed and none was done.
 
-A worktree is also disposable. If this one is removed before the merge, all four
-commits go with it.
+**Still true, and still worth knowing:** there is **no git remote**. Nothing is
+backed up anywhere but this machine, so `main` on this disk is the only copy of
+the whole project. A worktree is also disposable — anything committed only inside
+`.claude/worktrees/` dies with it. Merge before you finish, every time.
+
+One loose end noticed during the merge and deliberately not fixed: in the main
+checkout `.claude/worktrees/` is **untracked rather than ignored**, so a
+`git add -A` there would try to stage entire worktree copies (including a `.venv`
+if one is ever junctioned in). Adding it to `.gitignore` closes that off.
 
 **Running the suite from the worktree needs a venv first** — it has none, so two
 subprocess tests fail with `FileNotFoundError` on `.venv\Scripts\python.exe`:

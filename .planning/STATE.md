@@ -3,11 +3,11 @@ gsd_state_version: 1.0
 current_phase: 02
 current_phase_name: Publish path
 status: executing
-stopped_at: "Code review 2 DONE, all 7 findings fixed. Work sits on branch worktree-g-02-2-capsys-token-tests, 4 commits AHEAD of main. Merge, then /gsd:ship 2."
-last_updated: "2026-08-31T23:30:00.000Z"
+stopped_at: "Code review 2 DONE, all 7 findings fixed, merged to main and service restarted onto it. Next is /gsd:ship 2."
+last_updated: "2026-08-31T20:25:00.000Z"
 last_activity: 2026-08-31
-last_activity_desc: "Second deep code review; all 7 findings fixed; WINDOWS #21 closed"
-state_head: 0ff9980d44239d7d3151a2c71e334c8ba42e7e7b
+last_activity_desc: "Code review 2; all 7 findings fixed; merged to main; service restarted onto the reviewed build"
+state_head: 8b09ef278527b99ee477842676528cbf03c2237c
 progress:
   total_phases: 7
   completed_phases: 1
@@ -83,17 +83,19 @@ be unimportable, and reports that failure under `BUCKET_SUBJECT`. Both
 corrections are recorded in 02-REVIEW.md. Read a review's remedy as a claim to
 check, not an instruction.
 
-!! THE FIXES ARE NOT IN THE RUNNING BUILD. All of this sits on branch
-`worktree-g-02-2-capsys-token-tests`, FOUR commits ahead of `main` (0ff9980,
-cd4259d, 089bb1f, and 5d14982 -- the previous session's 02-07 summary, which
-never reached main either). The service runs from the main checkout, so it is on
-56d916e and has none of it. There is no git remote, so nothing is pushed
-anywhere.
+MERGED AND RESTARTED 2026-08-31 22:19. `main` fast-forwarded 56d916e..8b09ef2
+(5 commits, 17 files, strict ancestor so no merge commit and no conflict), and
+the service was restarted onto it. VERIFIED the way this project insists on --
+start-time against commit-time, not a document's word: merge commit 8b09ef2 at
+22:04:57, `Scheduler started` at 22:19:22, all five jobs registered. `Running`
+alone would prove nothing; it was Running for 43 hours on the pre-fix build in
+the 2026-08-27 incident. The running orchestrator IS on the reviewed build.
 
-NEXT: merge `worktree-g-02-2-capsys-token-tests` into main, restart the service
-onto it (checking `Scheduler started` against commit time, the way this file
-insists), then `/gsd:ship 2`. The GSD sequence is otherwise complete for phase 2:
-UAT 61/61 passed and code review is done.
+Still true: there is NO git remote. `main` on this disk is the only copy of the
+project.
+
+NEXT: /gsd:ship 2. The GSD sequence is otherwise complete for phase 2 -- UAT
+61/61 passed, code review done, every finding fixed.
 
 --- earlier position notes below ---
 
