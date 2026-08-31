@@ -65,14 +65,13 @@ resolved:
   WR-12: fixed
   WR-13: fixed
   IN-09: fixed        # falls out of WR-12 -- the function is gone
-  IN-10: open         # bucket-name drift test, not attempted this pass
+  IN-10: fixed
 status: fixed
 ---
 
-> **All five Warnings fixed 2026-08-31**, suite 885 passing (was 871; 14 tests
-> added). Each fix is recorded under its finding below. IN-10 is left open
-> deliberately -- it was not in the requested scope and is a drift test, not a
-> defect. What changed, in one line each:
+> **Every finding fixed 2026-08-31**, suite 887 passing (was 871; 16 tests
+> added). Each fix is recorded under its finding below. What changed, in one
+> line each:
 >
 > - **WR-09** -- the two post-id extractors are now ONE derivation
 >   (`connectors.ports.extract_post_id`), not two lists held in step by a parity
@@ -84,6 +83,21 @@ status: fixed
 >   conventional.
 > - **WR-12 / IN-09** -- `Test-ServiceLogonRight` deleted.
 > - **WR-13** -- the write-only OAuth `state` nonce is gone.
+> - **IN-10** -- `BUCKET_SUBJECT` vs `publish.upload.BUCKET` drift is now pinned
+>   by a test, and the duplication is documented as deliberate.
+>
+> A second correction, this one to IN-10's remedy. Its first option -- "import
+> and reference `publish.upload.BUCKET` directly" -- would have **broken the
+> check it was tidying.** `_asset_bucket` imports `publish.upload` inside a `try`
+> precisely because it may be unimportable, and the first finding it can emit,
+> "Asset storage is unimportable", reports itself under `BUCKET_SUBJECT`. Binding
+> the subject to that import makes `ops.health` itself unimportable in exactly
+> that case, turning a reported finding into an ImportError that takes the whole
+> sweep down and loses the other four checks with it. The literal therefore
+> stays, the reason is now written at its definition, and the finding's second
+> option -- the equality assertion -- is what shipped. A test for the
+> unimportable path was added alongside it, so the justification for keeping the
+> duplication is itself checked rather than merely asserted in a comment.
 >
 > One correction to WR-09's own reasoning, found while fixing it: the
 > orchestrator's extra candidates were **not** dead code. They are unreachable on

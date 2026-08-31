@@ -430,6 +430,21 @@ def _asset_bucket(conn: psycopg.Connection) -> list[Finding]:
 #: Constant subject: there is one bucket, so every sweep that finds it missing is
 #: the SAME alert. Without this the suppression key would vary and the operator
 #: would be paged on every sweep instead of once.
+#:
+#: A DELIBERATE second spelling of `publish.upload.BUCKET`, not an oversight
+#: (IN-10). The obvious tidy-up -- `BUCKET_SUBJECT = publish.upload.BUCKET` --
+#: would make this module import `publish.upload` at module level, and
+#: `_asset_bucket` imports it inside a `try` precisely because it may NOT be
+#: importable: the first finding it can emit is "Asset storage is unimportable",
+#: which needs this subject to report itself. Binding them would turn that
+#: finding into an ImportError that takes down the whole sweep, losing the other
+#: four checks along with it.
+#:
+#: So the duplication stays and the DRIFT is what gets caught:
+#: `tests/test_health_asset_bucket.py::test_the_subject_does_not_drift_from_the_real_bucket_name`
+#: asserts the two spellings are equal. Renaming the bucket in `publish/upload.py`
+#: turns that test red instead of silently leaving the suppression key on the old
+#: name while the finding titles name the new one.
 BUCKET_SUBJECT = "content-assets"
 
 CHECKS = (

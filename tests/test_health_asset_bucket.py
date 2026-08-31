@@ -116,3 +116,56 @@ def test_the_subject_is_constant_so_repeat_sweeps_are_one_alert(monkeypatch):
 
     assert first.subject == second.subject == BUCKET_SUBJECT
     assert first.key == second.key
+
+
+def test_the_subject_does_not_drift_from_the_real_bucket_name():
+    """
+    IN-10. The suppression subject and the bucket it describes are two spellings
+    of one fact, and only this asserts they agree.
+
+    The duplication is deliberate -- see the note at `BUCKET_SUBJECT`. Importing
+    `publish.upload.BUCKET` at `ops.health` module level would break the
+    "Asset storage is unimportable" finding, which needs a subject to report
+    itself WITH `publish.upload` unimportable. So the literal stays and the drift
+    is caught here instead.
+
+    Without this, renaming the bucket in `publish/upload.py` leaves the
+    suppression key on the old name while `_asset_bucket`'s finding titles (which
+    read the real `BUCKET`) name the new one: not broken, but an alert whose
+    subject no longer matches what it is about. The same "two spellings of one
+    fact" shape this phase already tracks drift tests for elsewhere.
+    """
+    assert BUCKET_SUBJECT == upload.BUCKET, (
+        "ops.health.BUCKET_SUBJECT and publish.upload.BUCKET name the same bucket "
+        "and have drifted apart. Update BUCKET_SUBJECT to match -- do NOT replace "
+        "it with an import of publish.upload, which is unimportable in exactly the "
+        "case the first finding exists to report."
+    )
+
+
+def test_storage_that_cannot_be_imported_is_a_finding_not_a_crash(monkeypatch):
+    """
+    The reason `BUCKET_SUBJECT` is a standalone literal, made real.
+
+    `_asset_bucket` imports `publish.upload` inside a `try` because it may not be
+    importable, and reports that as a finding rather than letting it take down the
+    sweep -- a health check that crashes loses the other four checks with it. That
+    path emits `BUCKET_SUBJECT`, so the subject cannot itself depend on the import
+    that just failed.
+
+    Asserted rather than argued: without this, the note at `BUCKET_SUBJECT`
+    explaining why the duplication must stay is a claim nothing checks, and the
+    next person to "tidy up" the literal has only a comment telling them not to.
+    """
+    import sys
+
+    class _Unimportable:
+        """A stub with no BUCKET/_client, so the `from ... import` raises."""
+
+    monkeypatch.setitem(sys.modules, "publish.upload", _Unimportable())
+
+    findings = _asset_bucket(None)
+
+    assert len(findings) == 1
+    assert findings[0].subject == BUCKET_SUBJECT
+    assert "unimportable" in findings[0].title.lower()
