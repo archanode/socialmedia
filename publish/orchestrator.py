@@ -48,6 +48,7 @@ failed -- the guard refuses the ones that succeeded, before any platform call.
 from __future__ import annotations
 
 import dataclasses
+import json
 from typing import Any, Callable, Iterable, Sequence
 
 import psycopg
@@ -342,7 +343,29 @@ def _platform_post_id(response: Any) -> str | None:
     """
     if not isinstance(response, dict):
         return None
-    candidates = ("postId", "post_id", "id", "publish_id")
+    candidates = ("postId", "post_id", "id", "publish_id", "_id")
+
+    # `[VERIFIED zernio.com/openapi.json v1.0.4]` PostCreateResponse wraps the
+    # record: {"post": {"_id": ...}, "message": ...}.
+    #
+    # ADDED 2026-08-31 after the first live publish. It SUCCEEDED -- the post is
+    # on Instagram -- and this function returned None, so the system recorded
+    # `failed` and left an intent marker for a post that exists. The record and
+    # the world disagreed, which is the one direction REQ-001 exists to prevent.
+    #
+    # The cause was two extractors with different vocabularies over the same
+    # payload: `ZernioPublisher._extract_post_id` found the id, this did not, and
+    # nothing compared them. That duplication is WINDOWS #21 and wants collapsing
+    # to one derivation; `tests/test_post_id_extractors_agree.py` keeps them
+    # honest until it happens, by asserting both answer identically on the real
+    # envelope.
+    wrapper = response.get("post")
+    if isinstance(wrapper, dict):
+        for key in candidates:
+            value = wrapper.get(key)
+            if value:
+                return str(value)
+
     data = response.get("data")
     if isinstance(data, dict):
         for key in candidates:
@@ -394,6 +417,43 @@ def _apply_publication(
     return apply
 
 
+#: How much of an unrecognised response body to keep in the event log. Enough to
+#: read the envelope's shape, bounded so a huge or hostile body cannot bloat
+#: `events`. The same 500-char discipline `zernio_client._scrub` already applies
+#: to error text.
+_PAYLOAD_LOG_LIMIT = 2000
+
+
+def _payload_of(exc: BaseException) -> str | None:
+    """
+    The response body an exception carried, as text, or None.
+
+    Exists because of a failure on 2026-08-31 that could not be diagnosed.
+    `PublishResponseUnrecognised` carries `payload=` and its message tells the
+    reader to "transcribe the real shape and correct PUBLISH_POST_ID_PATHS" --
+    but `_fail_channel` logged only `str(exc)`, so the shape was never written
+    down anywhere. The post had in fact published; the id was simply somewhere we
+    did not look, and nothing recorded where.
+
+    An instruction to inspect something, in a message logged instead of the thing
+    it tells you to inspect, is not a diagnostic. This closes that.
+    """
+    return _as_log_text(getattr(exc, "payload", None))
+
+
+def _as_log_text(payload: Any) -> str | None:
+    """One response body, rendered for `events.detail` and bounded."""
+    if payload is None:
+        return None
+    try:
+        text = json.dumps(payload, default=str)
+    except Exception:  # noqa: BLE001 -- a body we cannot serialise is still worth its repr
+        text = repr(payload)
+    if len(text) > _PAYLOAD_LOG_LIMIT:
+        text = text[:_PAYLOAD_LOG_LIMIT] + f"...[truncated, {len(text)} chars]"
+    return text
+
+
 def _fail_channel(
     conn: psycopg.Connection,
     content_item_id: int,
@@ -401,6 +461,7 @@ def _fail_channel(
     key: str,
     error: str,
     ai_disclosed: bool,
+    payload: str | None = None,
 ) -> ChannelResult:
     """
     Record this channel as failed and CONTINUE. The marker is deliberately left.
@@ -425,15 +486,18 @@ def _fail_channel(
         "WHERE publications.status <> 'published'",
         (content_item_id, target.channel_id, key, ai_disclosed, error),
     )
-    log_event(
-        conn,
-        "publish.failed",
-        content_item_id=content_item_id,
-        channel_id=target.channel_id,
-        platform=target.platform,
-        idempotency_key=key,
-        error=error,
-    )
+    detail: dict[str, Any] = {
+        "content_item_id": content_item_id,
+        "channel_id": target.channel_id,
+        "platform": target.platform,
+        "idempotency_key": key,
+        "error": error,
+    }
+    if payload is not None:
+        # The response body, when there was one. This is what makes an
+        # unrecognised envelope FIXABLE rather than merely reported.
+        detail["response_payload"] = payload
+    log_event(conn, "publish.failed", **detail)
     return ChannelResult(target.channel_id, "failed", error=error)
 
 
@@ -682,7 +746,15 @@ def _publish_one_channel(
             post_info=target.post_info,
         )
     except Exception as exc:  # noqa: BLE001 -- we do NOT know whether it landed
-        return _fail_channel(conn, content_item_id, target, key, str(exc), ai_disclosed)
+        return _fail_channel(
+            conn,
+            content_item_id,
+            target,
+            key,
+            str(exc),
+            ai_disclosed,
+            payload=_payload_of(exc),
+        )
 
     if crash_at == "after_post":
         raise CrashInjected("died after the platform accepted the post, before persist")
@@ -699,6 +771,11 @@ def _publish_one_channel(
             key,
             "platform returned no post id (partial write, T-01-13)",
             ai_disclosed,
+            # The body IS the diagnosis. On 2026-08-31 this branch fired on a
+            # post that had actually published, and without the payload there
+            # was no way to see the id was sitting at `post._id` -- a shape this
+            # module did not know. Logged so the next mismatch takes one look.
+            payload=_as_log_text(response),
         )
 
     clear_intent(

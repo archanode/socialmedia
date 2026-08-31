@@ -332,12 +332,113 @@ def _stale_intents(conn: psycopg.Connection) -> list[Finding]:
     return findings
 
 
+def _asset_bucket(conn: psycopg.Connection) -> list[Finding]:
+    """
+    Does the D-34 asset bucket exist, and is it public?
+
+    WINDOWS #19. On 2026-08-31 the bucket did not exist, nothing noticed, and the
+    first live publish failed at upload with `Bucket not found` -- AFTER the
+    operator had been paged and had approved the post on their phone. Health had
+    reported "Healthy: no findings" that morning.
+
+    Every other precondition is pre-flighted: the secret store, the schema, the
+    service. Storage was not, and it is the one whose absence is paid for at the
+    worst possible moment -- an approval spent on a post that then fails for a
+    reason unrelated to the post.
+
+    PUBLIC is checked as well as present, because a private bucket fails LATER
+    and more confusingly than a missing one: our upload succeeds, we hand Zernio
+    a URL, and the provider's fetch 400s with nothing on our side looking wrong.
+
+    Takes `conn` it does not use, to match the CHECKS signature. Network errors
+    are reported as findings rather than raised: a health check that crashes
+    takes down the sweep that would have reported the other four.
+    """
+    del conn  # signature-compatible with the other checks
+
+    try:
+        from publish.upload import BUCKET, _client
+    except Exception as exc:  # noqa: BLE001
+        return [
+            Finding(
+                kind="asset_bucket",
+                subject=BUCKET_SUBJECT,
+                title="Asset storage is unimportable",
+                body=f"publish.upload could not be imported: {exc!s}",
+            )
+        ]
+
+    try:
+        buckets = _client().storage.list_buckets()
+    except Exception as exc:  # noqa: BLE001
+        return [
+            Finding(
+                kind="asset_bucket",
+                subject=BUCKET_SUBJECT,
+                title="Cannot reach Supabase Storage",
+                body=(
+                    f"Listing buckets failed: {exc!s}. Publishing uploads every "
+                    f"asset here, so this fails the next publish after the "
+                    f"operator has already approved it."
+                ),
+            )
+        ]
+
+    found = None
+    for bucket in buckets:
+        name = getattr(bucket, "name", None) or (
+            bucket.get("name") if isinstance(bucket, dict) else None
+        )
+        if name == BUCKET:
+            found = bucket
+            break
+
+    if found is None:
+        return [
+            Finding(
+                kind="asset_bucket",
+                subject=BUCKET_SUBJECT,
+                title=f"Asset bucket {BUCKET!r} does not exist",
+                body=(
+                    f"D-34's public asset bucket is missing, so every publish "
+                    f"will fail at upload -- after the operator has approved it. "
+                    f"Create it as PUBLIC (D-35 accepts the world-readable "
+                    f"trade-off; the key is a v4 UUID)."
+                ),
+            )
+        ]
+
+    is_public = getattr(found, "public", None)
+    if is_public is None and isinstance(found, dict):
+        is_public = found.get("public")
+    if is_public is False:
+        return [
+            Finding(
+                kind="asset_bucket",
+                subject=BUCKET_SUBJECT,
+                title=f"Asset bucket {BUCKET!r} is not public",
+                body=(
+                    f"Uploads will succeed and the PROVIDER's fetch will fail, "
+                    f"which is harder to diagnose than a missing bucket. Zernio "
+                    f"requires media URLs be reachable with no authentication."
+                ),
+            )
+        ]
+    return []
+
+
+#: Constant subject: there is one bucket, so every sweep that finds it missing is
+#: the SAME alert. Without this the suppression key would vary and the operator
+#: would be paged on every sweep instead of once.
+BUCKET_SUBJECT = "content-assets"
+
 CHECKS = (
     _stalled_runs,
     _spend_refusals,
     _silent_event_stream,
     _unresolved_dead_letters,
     _stale_intents,
+    _asset_bucket,
 )
 
 
