@@ -1,17 +1,78 @@
 # HANDOFF — read this first when you come back
 
-**Written:** 2026-08-25 16:05 · **Updated:** 2026-08-28 — **Phase 2 UAT is done:
-61 tests, 60 PASSED, 1 BLOCKED, 0 pending.** Every test a human can judge has
-been judged. The one blocked test IS plan 02-07 and needs the Zernio account.
-Two gaps open (G-02-1 major, G-02-2 minor) — see the UAT section below.
-`phase uat-passed 2` agrees with the file: 61 checks, 60 passing, one blocker
-(`test 8 (blocked)`). It returns `passed: false`, correctly — the phase goal is
-not proven until 02-07 publishes for real.
-**State:** Phase 1 sealed. Phase 2 EXECUTING — every autonomous plan is done,
-reviewed and now UAT'd. The two that remain (02-06, 02-07) are
-`autonomous: false` and open on operator-only external signups. **Next action:
-operator setup — see "TWO THINGS TO DO" below.**
-**Commits:** 135.
+**Written:** 2026-08-25 16:05 · **Updated:** 2026-08-31 — **THE FIRST LIVE POST
+HAPPENED.** One hand-written item published to Instagram through the real path:
+`ops.submit` → Telegram approval → guard → upload → Zernio → `publications`.
+`publications` id=2, `platform_post_id=6a958f886436ee94a86e110b`,
+`ai_disclosed=true`. REQ-002's disclosure flag is verified **on a real post**.
+That is ROADMAP criterion 1 as amended by D-46.
+**State:** Phase 1 sealed. Phase 2 — UAT **61/61**, `phase uat-passed 2` returns
+`passed: true`, no blockers, no open gaps. Suite **871 passing**, against its own
+database now. Only 02-06 remains, blocked on a TikTok developer app, which D-46
+took off the critical path. **Next action: `/gsd:code-review 2` — a lot of
+safety-critical code changed on 2026-08-31 and none of it has been reviewed.**
+**Commits:** 152.
+
+## 2026-08-31 session — the live publish, and the six defects it exposed
+
+**Read this section before touching the publish path.** Six defects, three of
+them REQ-violating in production, and **not one was catchable by the 838 tests
+that were green when the session started.**
+
+1. **The publish envelope was wrong in almost every key** (`WINDOWS #18`), and
+   `isAiGenerated` sat under a `settings` key the API ignores. It would have been
+   silently dropped — the post published **unlabelled** while
+   `publications.ai_disclosed` recorded `True`. A REQ-002 violation the forensic
+   log calls compliant. **Found by a read-only pre-flight, before publishing.**
+   If you take one habit from this session: pre-flight the irreversible.
+2. **A post meant for Instagram resolved to the FACEBOOK channel.**
+   `_resolve_channels` keyed a dict on handle alone and the brand uses one @name
+   on both. Caught only because Facebook was refused-closed; with a disclosure
+   probe recorded it would have published to the wrong platform and reported
+   success. Ambiguous handles are now refused, with `platform:handle` to qualify.
+3. **The D-34 asset bucket did not exist** and `ops.health` said "Healthy: no
+   findings" that morning. It failed at upload *after* the operator had approved
+   on their phone (`WINDOWS #19`, now checked — exists AND public).
+4. **A successful publish was recorded as FAILED.** Two post-id extractors with
+   different vocabularies over one payload; the client found the id, the
+   orchestrator did not. The record and the world disagreed — the direction
+   REQ-001 exists to prevent. Reconciled via `ops/publish_recover` with evidence.
+   `WINDOWS #21`: they are guarded by an agreement test, not yet collapsed.
+5. **The test suite STOPPED the production service.** A test executes the real
+   installer, relying on an elevation guard that does not exist in an admin
+   shell. It left the service Stopped and on Manual start. Now skipped when
+   elevated.
+6. **`-VerifyOnly` silently broke reboot survival, and always had.** The canary
+   sets demand-start; only the full-install path restored auto-start, which
+   `-VerifyOnly` exits before reaching. The service still existed and still
+   started by hand — it just would not come back from a Windows Update reboot,
+   with no error anywhere.
+
+Plus a seventh, found while fixing the sixth: **`context_report` called an
+interactive terminal a service context** whenever `SESSIONNAME` was absent (it is,
+in some elevated shells). That is the one lie its own docstring says would
+"defeat the whole exercise" — an operator reads a canary claiming the SERVICE
+reached the secret, on a run that never left their shell. Service context is now
+established positively (session 0, the installer flag, LocalSystem), and
+`is_local_system` no longer compares against the literal `"%COMPUTERNAME%$"`,
+which could never match anything.
+
+**G-02-1 is closed, and it had become dangerous.** The suite now runs against its
+own Supabase project. `clean_b5_tables` TRUNCATEs `publications` — REQ-001's
+anti-double-post ledger — and once a real post existed, a `pytest` run would have
+erased the only record saying it had already gone out. Proven by capturing
+production row counts, running the full suite, and re-reading them: identical,
+published post id intact.
+
+**Facebook is structurally unpublishable through Zernio** (`WINDOWS #17`). Open
+Question 2 resolved NEGATIVE: no AI-disclosure field in the docs, the dashboard,
+or the full OpenAPI spec, while a control check finds Instagram's `isAiGenerated`
+documented with its own section. Under REQ-002 that is not "awaiting a probe" —
+it is awaiting a provider capability. Do not record a probe to unblock it.
+
+**Operator setup completed this session:** Zernio account + API key, Instagram
+and Facebook connected, `supabase_url`, the asset bucket, and a separate Supabase
+project for the suite (`supabase_db_url_test`).
 
 ## 2026-08-28 session — the UAT
 
@@ -103,21 +164,22 @@ no verb.
 
 ---
 
-## TWO THINGS TO DO — both operator-only, neither is code
+## ONE THING TO DO — operator-only, and it is no longer urgent
 
-Phase 2's build work is finished. What is left cannot be done by an agent: it is
-two external account registrations, each of which unblocks one plan.
+~~2. A Zernio account~~ **DONE 2026-08-31.** Account created, API key stored,
+Instagram and Facebook connected, and 02-07's live publish completed. The phase
+goal is met.
 
 1. **A TikTok developer app** (client key + secret, redirect URI
    `https://media-agency-ops.vercel.app/callback`) → unblocks **02-06**, the live
    refresh-token rotation proof (REQ-015 / ROADMAP criterion 4). Walkthrough:
    `.planning/spikes/002-tiktok-round-trip/CHECKLIST-human-steps.md`.
-2. **A Zernio account** (API key + one connected Instagram, Facebook and TikTok
-   brand account) → unblocks **02-07**, the first live publish (ROADMAP criterion
-   1 — the phase goal). Details in `02-07-PLAN.md` `user_setup`.
 
-Neither depends on the other; 02-07 carries the phase goal, so it is the one to
-do first if only one gets done.
+**D-46 took this off the critical path.** Phase 2 is complete *for Instagram*,
+and that qualifier must travel with any claim that Phase 2 is done — criterion 1
+is met for one platform of three. A TikTok BRAND account is also needed before
+the deferred truths in `02-07-PLAN.md` can be restored; the developer app alone
+only unblocks 02-06's token rotation.
 
 ---
 

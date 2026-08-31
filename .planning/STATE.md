@@ -3,16 +3,16 @@ gsd_state_version: 1.0
 current_phase: 02
 current_phase_name: Publish path
 status: executing
-stopped_at: UAT 60/61 passed; test 8 blocked on the Zernio account
-last_updated: "2026-08-28T16:10:00.000Z"
-last_activity: 2026-08-28
-last_activity_desc: Phase 02 UAT -- 60 of 61 passed, 1 blocked, 2 gaps
-state_head: 5b4bef8992077b304b300c7fef7b1f0bec35ffc4
+stopped_at: First live publish DONE; UAT 61/61; next is /gsd:code-review 2
+last_updated: "2026-08-31T20:00:00.000Z"
+last_activity: 2026-08-31
+last_activity_desc: First live Instagram publish; six defects found and fixed
+state_head: 56d916e63752af4718c40181ca75fbd868c57841
 progress:
   total_phases: 7
   completed_phases: 1
   total_plans: 14
-  completed_plans: 12
+  completed_plans: 13
   percent: 14
 ---
 
@@ -27,6 +27,41 @@ each brand, and acts on it.
 **Current focus:** Phase 02 — Publish path
 
 ## Current Position
+
+Phase: 02 (Publish path) — EXECUTING. The phase GOAL is met.
+
+THE FIRST LIVE POST HAPPENED, 2026-08-31. One hand-written item published to
+Instagram through the real path -- submit -> Telegram approval -> guard -> upload
+-> Zernio -> publications. publications id=2,
+platform_post_id=6a958f886436ee94a86e110b, ai_disclosed=true. REQ-002's
+disclosure flag verified ON A REAL POST. ROADMAP criterion 1, as amended by D-46.
+
+PHASE 2 IS COMPLETE *FOR INSTAGRAM*. That qualifier travels with any claim that
+Phase 2 is done: criterion 1 is met for one platform of three. Facebook is
+structurally unpublishable through Zernio (WINDOWS #17 -- no AI-disclosure field
+in docs, dashboard or the full OpenAPI spec, control-checked against Instagram's
+documented isAiGenerated). TikTok is deferred by D-46 and needs both a developer
+app and a brand account.
+
+UAT 61/61, `phase uat-passed 2` returns passed:true, no blockers, no open gaps.
+Suite 871 passing. G-02-1 and G-02-2 both closed.
+
+SIX DEFECTS found on 2026-08-31, three REQ-violating in production, none
+catchable by the 838 tests green at the time: the publish envelope wrong in
+almost every key with isAiGenerated silently dropped (WINDOWS #18); a post
+routed to the wrong platform by handle collision; the asset bucket missing while
+health said healthy (WINDOWS #19); a successful publish recorded as failed by
+two disagreeing extractors (WINDOWS #21); the test suite stopping the production
+service; and -VerifyOnly silently breaking reboot survival. Plus the canary
+calling an interactive terminal a service context. All fixed, all
+mutation-verified. Read HANDOFF's 2026-08-31 section before touching the publish
+path.
+
+NEXT: /gsd:code-review 2. A rewritten Zernio transport, a new channel-resolution
+path, two extractor changes, a health check and a database re-route all landed
+on 2026-08-31 without review.
+
+--- earlier position notes below ---
 
 Phase: 02 (Publish path) — EXECUTING, UAT effectively done
 Plan: 7 of 8

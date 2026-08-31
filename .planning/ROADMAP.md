@@ -152,7 +152,7 @@ Plans:
 
 **Wave 4** *(blocked on Wave 3 completion)*
 
-- [ ] 02-07-PLAN.md — Live Zernio bring-up, first live publish to Instagram; Facebook refused-closed until disclosure observed; TikTok and the D-32 visibility probe DEFERRED per D-46 (REQ-032, REQ-002, REQ-029, REQ-001)
+- [x] 02-07-PLAN.md — Live Zernio bring-up, first live publish to Instagram; Facebook refused-closed until disclosure observed; TikTok and the D-32 visibility probe DEFERRED per D-46 (REQ-032, REQ-002, REQ-029, REQ-001)
 
 ---
 
