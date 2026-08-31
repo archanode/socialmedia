@@ -1,10 +1,11 @@
 ---
 phase: 02-publish-path
-reviewed: 2026-08-28T00:00:00Z
+reviewed: 2026-08-31T00:00:00Z
 depth: deep
-files_reviewed: 35
+files_reviewed: 49
 files_reviewed_list:
   - connectors/fakes/__init__.py
+  - connectors/fakes/fake_notification.py
   - connectors/fakes/fake_tiktok.py
   - connectors/fakes/fake_zernio.py
   - connectors/payload_builders.py
@@ -15,724 +16,363 @@ files_reviewed_list:
   - db/migrations/004_capability_probes.sql
   - metrics/__init__.py
   - metrics/collector.py
+  - notify/__init__.py
+  - ops/health.py
+  - ops/install_service.ps1
+  - ops/publish_recover.py
   - ops/record_probe.py
+  - ops/seed_channels.py
   - ops/store_secret.py
   - ops/submit.py
+  - ops/verify_service_secret.py
   - orchestrator/scheduler.py
   - publish/__init__.py
   - publish/guard.py
   - publish/orchestrator.py
   - publish/upload.py
-  - .gitignore
   - tests/conftest.py
+  - tests/test_channel_resolution.py
   - tests/test_disclosure_guard.py
   - tests/test_facebook_payload.py
+  - tests/test_facebook_submit_payload.py
   - tests/test_fake_zernio.py
   - tests/test_fakes.py
+  - tests/test_health_asset_bucket.py
   - tests/test_metrics_collector.py
   - tests/test_paging.py
   - tests/test_permission_discipline.py
   - tests/test_pool_staleness.py
+  - tests/test_post_id_extractors_agree.py
   - tests/test_production_wiring.py
   - tests/test_publish_idempotency.py
+  - tests/test_publish_recover.py
+  - tests/test_service_setup.py
   - tests/test_tiktok_oauth.py
+  - tests/test_tiktok_oauth_cli_output.py
   - tests/test_tracer_pipeline.py
   - tests/test_upload_step.py
   - tests/test_visibility_probe.py
+  - .gitignore
 findings:
-  critical: 3
-  warning: 8
-  info: 8
-  total: 19
+  critical: 0
+  warning: 5
+  info: 2
+  total: 7
 status: issues_found
-blockers_resolved: 3
-warnings_resolved: 8
-blockers_resolved_at: 2026-08-28
 ---
 
 # Phase 2: Code Review Report
 
-**Reviewed:** 2026-08-28
+**Reviewed:** 2026-08-31
 **Depth:** deep
-**Files Reviewed:** 35
+**Files Reviewed:** 49
 **Status:** issues_found
 
 ## Summary
 
-I traced the publish path end to end (`ops/submit.run_submit` → `approve_and_begin`
-→ `publish_item` → `_publish_one_channel` → `adapter.publish`), the outbox
-primitive underneath it, the probe-then-trust gates, the metrics collector, and
-the AST tripwires.
+This is the second deep review of phase 2. I read the prior report
+(`02-REVIEW-2026-08-28.md`) first and treated its three Criticals and eight
+Warnings as claims to verify, not facts to restate. All eleven are genuinely
+fixed and each fix is backed by a regression test that plausibly would have
+been red against the prior code (I traced the logic by hand for each rather
+than trusting the SUMMARY's claim):
 
-**What holds up under attack.** REQ-002 is structurally enforced: `grep`ping the
-whole tree, `adapter.publish(` has exactly one call site
-(`publish/orchestrator.py:658`), and `enforce_publish_invariants` runs
-unconditionally above it with no override parameter and no early-return path. The
-`_preflight` `creator_info` call — the only other outbound call on the publish
-path — also sits below the guard. The REQ-001 marker discriminator
-(`fresh_attempt` vs `marker["attempt_id"]`) is correct: `begin_intent`'s UNIQUE
-index makes it impossible for a crash-residue marker and a this-run attempt id to
-coexist for the same key, so the "mistook residue for our own" failure mode the
-brief asked about is closed. The `db/client.py` pool-staleness fix is real, and
-`psycopg_pool.wait()` closes the pool itself on timeout, so there is no leak on
-the failed-construction path (I checked the installed source rather than
-assuming). D-ITEM-01's proposed `pg_advisory_lock` fix is **already implemented**
-in `tests/conftest.py:157-186` — see IN-08 for what it does and does not cover.
+- CR-01 (30-second approval window) -- `_await_operator_decision` now loops
+  the full `max_polls` range with no early `break` on an empty batch.
+- CR-02 (`mediaItems` override bypass) -- `build_facebook_post_info` now pops
+  and merges `overrides["mediaItems"]` before validating, and refuses the
+  ambiguous both-supplied case outright.
+- CR-03 (capability_probes destroyed on kill) -- `tests/conftest.py` now
+  writes a durable JSON snapshot to `backups/capability_probes/` *before* the
+  DELETE, and restores idempotently with `ON CONFLICT DO NOTHING`.
+- WR-01 through WR-08 -- verified individually; all read as fixed at the
+  lines the SUMMARY cites (provenance_info sub-fields, `ZernioNotConfigured`
+  widened + flush-on-abort in the metrics collector, `NotificationPort`'s
+  three approval methods, the engagement-verb vocabulary, `draft` added to
+  the TikTok refused-override set, etc).
 
-**What does not.** Three things must be fixed before this ships:
+I then reviewed the six 2026-08-31 defects named in the task brief plus the
+two specifically-flagged fragile claims. All eight are fixed:
 
-1. The operator-approval loop — the thing D-39 makes REQ-001's transaction hinge
-   on — gives the operator roughly **30 seconds**, not the `max_polls` the
-   signature advertises. Verified by execution. Every test passes because the
-   test fake queues the button-press before the first poll.
-2. REQ-029's *only* enforcement point can be bypassed with one keyword argument.
-   Verified by execution: a link media item reaches the built payload with
-   `_validate_media_items` and `_reject_link_medium` both skipped.
-3. `tests/conftest.py` `DELETE`s `capability_probes` — the table the project
-   designates as holding irreplaceable human observations — from the operator's
-   live Supabase project, holding the only copy in process memory.
+1. **Envelope keys** -- `connectors/zernio_client._publish_body` now splits
+   `post_info` into `content`/`mediaItems` (top-level) vs
+   `platformSpecificData` (everything else, including `isAiGenerated`), so
+   the disclosure flag rides where the (verified) OpenAPI spec puts it.
+2. **Ambiguous handle -> wrong platform** -- `ops/submit._resolve_channels`
+   now groups by handle into a list, refuses with `AmbiguousChannel` when
+   more than one candidate remains after platform-qualification, and names
+   both candidates in the message. `tests/test_channel_resolution.py` covers
+   the exact `@ginrummysuper` scenario plus the qualifier and colon-in-handle
+   edge cases.
+3. **D-34 bucket silently missing** -- `ops/health._asset_bucket` now checks
+   existence and public-ness against Supabase Storage's `list_buckets()`,
+   handles both attribute- and dict-shaped bucket records, and reports a
+   network failure as a `Finding` rather than raising (so it can't take the
+   other five checks down with it). `tests/test_health_asset_bucket.py`
+   covers missing, private, dict-shaped and unreachable.
+4. **Two post-id extractors disagreeing** -- see WR-09 below: fixed for the
+   real envelope and guarded by an equality test, but the guard has two
+   residual gaps worth recording rather than shipping silently past.
+5. **`test_service_setup.py` stopping the production service** -- the
+   destructive test is now gated by `skipif(_is_elevated(), ...)`, which is
+   the only correct fix available (there is no way to safely exercise the
+   elevated path from an automated suite).
+6. **`-VerifyOnly` breaking reboot survival** -- `install_service.ps1` now
+   restores `SERVICE_AUTO_START` explicitly inside the `-VerifyOnly` block,
+   and `test_verify_only_installs_the_canary_and_then_restores_the_orchestrator`
+   asserts it against the bounded slice (not a whole-file search that would
+   pass on the full-install occurrence). See WR-10 below for a partial-failure
+   gap in the same block that the fix didn't close.
+7. **`context_report` misreporting an elevated terminal as a service** --
+   `ran_under_service` is now established positively (session 0, the
+   installer's env flag, or LocalSystem identity) rather than inferred from
+   `SESSIONNAME`'s absence, with a regression test for the exact
+   no-SESSIONNAME-but-interactive case.
+8. **TikTok OAuth CLI token-leak claim** -- `tests/test_tiktok_oauth_cli_output.py`
+   plants sentinel tokens at every source a verb could read one from and
+   asserts absence from both stdout and stderr, for every verb the parser
+   exposes (verified via `test_every_verb_is_covered_by_a_no_token_test`,
+   which reads the parser's own subparser choices rather than trusting a
+   hand-kept list). I traced each of the four verbs by hand against the
+   sentinel fixture and found no gap.
+9. **G-02-1 (suite truncating production `publications`)** -- the fail-closed
+   guard resolves and *compares the DSN strings*, not the secret-entry names,
+   so pointing the test entry directly at the production entry, or at a
+   second entry that happens to resolve to the same URL, both trip the exit.
+   I did not find a path around it. The one residual risk is architectural
+   rather than a hole in the check itself -- see WR-11.
 
-Two further themes recur. **The REQ-003 tripwire is weaker than its docstring
-claims** — I fed it eight outbound-engagement method names and it caught one.
-And **the decaying-inclusion-list pattern has two more instances** beyond the one
-already flagged (`ops/store_secret.KNOWN`, `tests/conftest.B5_TABLES`), neither
-with the disk/schema assertion that `PRODUCTION_PACKAGES` now carries.
-
----
-
-> **RESOLUTION 2026-08-28.** All three Criticals are fixed and committed:
-> CR-01 `950994d`, CR-02 `b1300f5`, CR-03 `bc48772`. Each carries a regression
-> test confirmed RED against the pre-fix code. CR-03's first test was found to
-> pass against the unguarded version — it raised on the DELETE and never reached
-> the guard — and was rewritten around the quiet-failure case before being
-> trusted. Suite 797 → 806 passing. The 8 Warnings and 8 Infos below are NOT
-> addressed. **UPDATE: all 8 Warnings are now resolved too** -- WR-01/WR-08
-> `cd513f6`, WR-02 `8c45052`, WR-04/WR-05 `485df04`, WR-06 `5b0ebbd`,
-> WR-03 `0d0206e`, WR-07 `6a64059`. Suite 797 -> 822 passing. The 8 Infos
-> below remain open.
->
-> Two Warning fixes were narrowed from what this report proposed, and the
-> reasoning is at each site. WR-08's guard treats an ABSENT `draft` as
-> False rather than refusing it, because TikTok's silence means publish
-> while its silence on `privacy_level` means the platform chooses -- the
-> strict reading refused 11 legitimate payloads and closed no hole. WR-07
-> ships the operator verb but does NOT call `publish_item(..., attempts=None)`:
-> with no production probe there is nothing for it to ask, so the command
-> records the operator's own observation instead.
-
-## Critical Issues
-
-### CR-01: The operator-approval poll loop exits after ~30 seconds, not `max_polls`
-
-**File:** `publish/orchestrator.py:175-202` (the `if not updates: break` at 177-178)
-
-**Issue.** `_await_operator_decision` is documented as "Read `getUpdates` until the
-operator answers" and is parameterised `max_polls: int = 10`. It is not. The
-first `poll_updates` call that returns an empty list `break`s out of the loop.
-`notify/telegram.py:349` long-polls with `timeout=POLL_SECONDS` where
-`POLL_SECONDS = 30`, so Telegram returns `[]` after 30 seconds of nothing
-happening. `max_polls=10` therefore collapses to `max_polls=1`.
-
-Verified by execution against the real function with a notifier that returns `[]`
-for two polls and then the operator's approval:
-
-```
-decision: (None, None)
-polls actually made: 1 of max_polls=10
-```
-
-**Concrete failure scenario.** Operator runs
-`python -m ops.submit --asset brand --file hero.mp4 --kind video --caption "..." --channels @brand_ig`.
-Telegram delivers the Approve/Reject card. The operator is 45 seconds away from
-their phone. At t+30s `poll_updates` returns `[]`, the loop breaks, `decision` is
-`None`, and `approve_and_begin` raises `NotApproved`. Outcome:
-
-* nothing is published;
-* the `approvals` row is left with `decision = NULL, decided_at = NULL`
-  (deliberate, per lines 258-259) — so `idx_approvals_pending` accumulates a
-  permanently pending row nobody will ever decide;
-* `content_items.status` stays `'draft'`;
-* the operator then taps Approve and nothing happens, because no process is
-  polling any more;
-* a re-submit creates a **new** `content_item` with a new UUID and a new
-  idempotency key, so the first item's row and asset are orphaned.
-
-**Why no test catches it.** `ApprovalNotifier.request_approval`
-(`tests/test_publish_idempotency.py:107-122`) appends the callback to `_pending`
-*inside `request_approval`*, so the very first `poll_updates` always has
-something to return. The fake is more responsive than any human, and the branch
-is never taken. `test_a_spoofed_chat_approval_is_ignored` does reach the empty
-poll — but it *expects* `NotApproved`, so it passes either way.
-
-**Fix.**
-
-```python
-    for _ in range(max_polls):
-        updates = notifier.poll_updates(offset)
-        # An empty long-poll is Telegram saying "nothing yet", not "no answer
-        # coming". Breaking here caps the operator's window at one POLL_SECONDS
-        # window (30s) regardless of max_polls.
-        for update in updates or ():
-            ...
-    return None, None
-```
-
-and add a regression test whose notifier returns `[]` for the first N polls
-before answering, asserting the decision is still `"approve"`. Consider also
-recording the effective window in the Telegram message text
-(`max_polls * POLL_SECONDS`) so the operator knows how long they have.
-
----
-
-### CR-02: `build_facebook_post_info` — a `mediaItems` override bypasses REQ-029 and all shape validation
-
-**File:** `connectors/payload_builders.py:513-561` (specifically 513-520 and 561)
-
-**Issue.** The builder pops `mediaItems` out of `**overrides` **only when
-`media_items` is `None`**:
-
-```python
-if media_items is None and "mediaItems" in overrides:
-    media_items = overrides.pop("mediaItems")
-items = [] if media_items is None else _validate_media_items(media_items, platform="facebook")
-_reject_link_medium(overrides, items)
-...
-post_info = {"mediaItems": items, "provenance_info": {...}}
-post_info.update(overrides)          # <-- overrides["mediaItems"] wins here
-```
-
-When a caller passes **both** `media_items=[...]` and `mediaItems=[...]`, the
-override survives in `overrides`, `_validate_media_items` and
-`_reject_link_medium` both run against the *other* list, and the final
-`post_info.update(overrides)` replaces the validated list with the unvalidated
-one.
-
-Verified by execution:
-
-```
->>> build_facebook_post_info(media_items=[PHOTO], disclosure_confirmed=True,
-...     mediaItems=[{'type':'link','url':'https://evil.example/article'}])
-{'mediaItems': [{'type': 'link', 'url': 'https://evil.example/article'}],
- 'provenance_info': {'is_gen_ai': True, 'provenance_type': 'C2PA'}}
-```
-
-A Facebook **link post** was built. `ops/submit.py:29-38` and
-`tests/test_production_wiring.py:6-20` both state, at length, that this function
-is REQ-029's *sole* enforcement point and that there is no guard-level duplicate.
-`_reject_link_medium`'s own docstring says the media-item-typed-`link` shape is
-refused "one level down"; it is not, on this path.
-
-`build_instagram_post_info` (lines 435-439) handles exactly this case correctly —
-it re-validates `overrides["mediaItems"]`. The Facebook builder is the asymmetric
-one, and Facebook is the platform where the invariant lives.
-
-**Reachability, stated honestly.** No current production caller passes both:
-`ops.submit.post_info_for` calls `build_facebook_post_info(media_items=...,
-disclosure_confirmed=..., caption=...)`. So this is a latent bypass, not a live
-one. It matters anyway because (a) `**overrides` is the documented extension
-seam that Phase 3's generator will use, (b) the shape validation
-(`children` wrapper, missing `type`/`url`) is skipped on the same path, which
-turns a caught-here error into a bridge 4xx on the far side of an upload, and
-(c) `publish/guard.facebook_media_types` would derive `('link',)` and refuse for
-lack of a `('facebook','ai_disclosure','link')` probe — *until* an operator
-records the probe under `media_type='any'`, which is the ordinary thing to do,
-at which point the guard passes too.
-
-**Fix.** Merge the override before validating, and validate whatever wins:
-
-```python
-    if "mediaItems" in overrides:
-        overrides = dict(overrides)
-        supplied = overrides.pop("mediaItems")
-        if media_items is not None and supplied is not media_items:
-            raise _refuse(
-                "pass media items EITHER as media_items= OR as mediaItems= in "
-                "overrides, never both -- two lists means one of them is "
-                "validated and the other is published."
-            )
-        media_items = supplied
-```
-
-Add a regression test mirroring
-`tests/test_facebook_payload.py::test_rejects_a_media_item_whose_type_is_link`
-but routing the link through `mediaItems=` while `media_items=` carries a valid
-photo. Confirm it is red before the fix.
-
----
-
-### CR-03: The test suite deletes the operator's irreplaceable `capability_probes` evidence from the live database
-
-**File:** `tests/conftest.py:245-287`
-
-**Issue.** `clean_capability_probes` runs, against the operator's real Supabase
-project:
-
-```python
-saved = db_conn.execute("SELECT ... FROM capability_probes").fetchall()
-db_conn.execute("DELETE FROM capability_probes")
-try:
-    yield db_conn
-finally:
-    db_conn.execute("DELETE FROM capability_probes")
-    for row in saved:
-        db_conn.execute("INSERT INTO capability_probes ...", row)
-```
-
-Between the `DELETE` and the `finally`, the *only* copy of every probe row lives
-in a Python list inside the pytest process. `db/migrations/004_capability_probes.sql:53-59`
-states what those rows are: an operator's description of something they watched
-happen on the wire, recoverable only by publishing another live post and looking
-at it again. The fixture's own docstring acknowledges this and then does the
-delete anyway.
-
-**Concrete failure scenario.** The operator has recorded
-`('tiktok','public_visibility')` and `('facebook','ai_disclosure','photo')` after
-two live posts. A wave runs `pytest tests/test_disclosure_guard.py`. Partway
-through `test_a_mixed_facebook_carousel_needs_both_media_types_probed`, the run
-is killed — Ctrl-Break on Windows (which `SIGBREAK`s the process rather than
-raising `KeyboardInterrupt` in the main thread), an NSSM-triggered reboot, a
-`pytest -x --timeout` hard kill, or an OOM. The `finally` never runs. Both probe
-rows are gone. On the next scheduled run TikTok silently drops back to
-`SELF_ONLY` and every Facebook publish is refused, and the only remedy is to
-publish two more live posts and re-observe them.
-
-A narrower variant needs no kill at all: the restore `INSERT`s run on `db_conn`,
-a pooled connection. If that connection has gone stale (the exact production
-failure `tests/test_pool_staleness.py` documents) the restore raises inside
-`finally` and the rows are gone with a green-ish test run.
-
-This is not hypothetical caution — the same file at lines 137-156 records that
-concurrent runs already destroyed each other's rows once, and the fix chosen
-there was a lock, not a snapshot-in-memory.
-
-**Fix.** Do not delete rows you cannot recreate. Either:
-
-```python
-# Preferred: never touch the operator's rows. Scope the guard's read to a
-# test-owned marker, or run the probe-gated tests against a dedicated schema.
-```
-
-or, if the table must be emptied, make the snapshot durable first and restore
-idempotently:
-
-```python
-snapshot = tmp_path_factory.mktemp("probes") / "capability_probes.json"
-snapshot.write_text(json.dumps([...saved...], default=str), encoding="utf-8")
-print(f"[conftest] capability_probes snapshotted to {snapshot}")
-...
-finally:
-    for row in saved:
-        db_conn.execute(
-            "INSERT INTO capability_probes (...) VALUES (%s,%s,%s,%s,%s) "
-            "ON CONFLICT (platform, capability, media_type) DO NOTHING", row)
-```
-
-and add a session-scoped fixture that refuses to start the suite if
-`capability_probes` is non-empty and `GSD_TEST_ALLOW_PROBE_WIPE` is unset — the
-same fail-closed shape `build_notifier()` uses.
-
----
+**What is not fully closed.** Five Warnings and two Infos, below. None is a
+live double-post, undisclosed-publish, or data-loss path today; each is a
+gap in the *robustness* of a fix that is otherwise correct, or a previously
+known Info-level item that remains open. I have deliberately not
+re-classified any of them as Critical -- I traced each one for a concrete
+production trigger and none has one under the current call graph.
 
 ## Warnings
 
-### WR-01: A `provenance_info` override drops Meta's `[V]`-required `provenance_type`
+### WR-09: The post-id "agreement" fix is a parity test over two independently maintained candidate lists, and the two lists are not actually symmetric
 
-**File:** `connectors/payload_builders.py:530-537`
+**File:** `publish/orchestrator.py:333-379` (`_platform_post_id`) vs
+`connectors/zernio_client.py:241-253, 789-795` (`PUBLISH_POST_ID_PATHS` /
+`_extract_post_id`); guarded by `tests/test_post_id_extractors_agree.py`.
 
-**Issue.** The override check only asserts `supplied.get("is_gen_ai") is True`.
-`FACEBOOK_PROVENANCE_TYPES`'s own comment (lines 148-151) says "When
-`provenance_info` is present, `is_gen_ai` and `provenance_type` are both REQUIRED
-sub-fields `[V]`". The override then replaces the fully-formed object.
+**Issue.** The fix for the 2026-08-31 "successful publish recorded as
+failed" defect adds a fourth candidate group to the orchestrator's
+extractor and a `("post","_id")` path to the client's, and pins agreement
+with a test. Two things about the guard are weaker than they look:
 
-Verified: `build_facebook_post_info(media_items=[PHOTO], disclosure_confirmed=True,
-provenance_info={'is_gen_ai': True})` yields `provenance_info == {'is_gen_ai': True}`.
+1. **The candidate sets are not symmetric, and the asymmetric half is dead
+   code.** The client's `PUBLISH_POST_ID_PATHS` has no top-level
+   `("post_id",)`, `("publish_id",)` or `("_id",)` entry -- only
+   `("postId",)` and `("id",)` at the top level, plus the nested `post`/`data`
+   wrappers. The orchestrator's `_platform_post_id` searches
+   `("postId","post_id","id","publish_id","_id")` at every level including
+   top level. Because `ZernioPublisher.publish()` raises
+   `PublishResponseUnrecognised` (from its own, narrower search) *before*
+   the orchestrator ever sees the response, the orchestrator's extra
+   top-level candidates (`post_id`, `publish_id`, `_id`) can never fire in
+   production -- any response shaped to need them fails one layer earlier.
+   The "agreement" the test proves is therefore trivially satisfied on the
+   client's failure path and only genuinely exercised on the shapes the
+   client already accepts. This reproduces exactly the class of gap that
+   caused the original defect (two derivations, only one of which is
+   actually reachable) one level down.
 
-**Concrete failure.** The payload passes `publish/guard._disclosed` (which only
-resolves `provenance_info.is_gen_ai`), passes `fake_zernio._disclosed` for the
-same reason, and reaches Meta missing a documented-required sub-field — either a
-4xx nobody's tests predicted, or a silently ignored provenance block while
-`publications.ai_disclosed` records `True`. The second outcome is a REQ-002
-violation the forensic log reports as compliant.
+2. **The two extractors use different truthiness rules, and no test case
+   exercises the difference.** The client's `_dig` accepts a value when
+   `value is not None and value != ""`; the orchestrator's loop accepts a
+   value with a plain `if value:`. An id of integer `0` would be accepted by
+   the client (permitting the publish to complete without raising) and
+   rejected by every candidate in the orchestrator's search (falling through
+   to `_fail_channel` with "platform returned no post id (partial write,
+   T-01-13)") -- reproducing the exact "success recorded as failed" failure
+   this fix exists to close, on a value neither `test_the_two_extractors_never_disagree`
+   nor `test_neither_invents_an_id_when_the_body_has_none` includes. In
+   practice Zernio's ids are MongoDB ObjectId strings and can never be `0`
+   or empty, which is why this is a Warning and not a Critical -- but the
+   test suite currently has no case that would catch this class of
+   divergence if a future response shape (or a different provider, post
+   D-29) ever returned a falsy-but-valid identifier.
 
-`tests/test_disclosure_guard.py:135` parametrises over
-`{"is_gen_ai": False, "provenance_type": "C2PA"}`, `{}`, `None`, `False`,
-`"yes"` — every case *except* the one that passes.
+**Fix.** The code's own comments already name the durable fix (WINDOWS #21:
+collapse to one derivation, with the orchestrator reading the id the
+adapter already extracted rather than re-deriving it from the raw
+response). Short of that: align the two candidate lists exactly (add
+`post_id`/`publish_id`/`_id` to the client's top-level search, or delete
+them from the orchestrator's), and add a `0`/falsy-id parametrization to
+`test_the_two_extractors_never_disagree` so the truthiness divergence is
+pinned rather than merely unlikely.
 
-**Fix.**
+### WR-10: `install_service.ps1 -VerifyOnly` has no restore-on-failure between setting demand-start and restoring auto-start
 
-```python
-    if "provenance_info" in overrides:
-        supplied = overrides["provenance_info"]
-        if (
-            not isinstance(supplied, dict)
-            or supplied.get("is_gen_ai") is not True
-            or supplied.get("provenance_type") not in FACEBOOK_PROVENANCE_TYPES
-        ):
-            raise _refuse(
-                "provenance_info must carry BOTH is_gen_ai=True and a "
-                f"provenance_type from {FACEBOOK_PROVENANCE_TYPES} -- Meta "
-                f"documents both as REQUIRED when provenance_info is present [V] "
-                f"(got {supplied!r})."
-            )
-```
+**File:** `ops/install_service.ps1:293-331`
 
-### WR-02: `ZernioNotConfigured` escapes `collect_metrics`'s per-publication handler and aborts the whole cycle
+**Issue.** The fix for the 2026-08-31 reboot-survival regression adds an
+explicit `Invoke-Nssm set $ServiceName Start SERVICE_AUTO_START` at the end
+of the `-VerifyOnly` block (line 330), and it is correctly asserted by
+`test_verify_only_installs_the_canary_and_then_restores_the_orchestrator`
+against the bounded slice. But every `Invoke-Nssm` call in between --
+`AppParameters "-m ops.verify_service_secret"`, `AppExit Default Exit`,
+`Start SERVICE_DEMAND_START`, `AppEnvironmentExtra ...`, the restore's
+`AppParameters "-m orchestrator.main"`, `AppExit Default Restart`,
+`AppEnvironmentExtra ...` -- calls `Fail` (which does `exit 1`, per the
+script's own documented reasoning about why `throw` is wrong here) on a
+non-zero nssm exit code. `Start SERVICE_DEMAND_START` (line 300) runs
+*before* the restore line. If any `Invoke-Nssm` call after it and before
+line 330 fails -- a transient nssm hiccup, a locked service database, a
+concurrent `nssm` invocation -- the script exits 1 with the service still
+on `SERVICE_DEMAND_START`, which is exactly the state the 2026-08-31
+regression left it in: present, startable by hand, silently unable to
+survive a reboot. The fix closes the *happy-path* recurrence but not a
+mid-sequence failure of the same block it's patching.
 
-**File:** `metrics/collector.py:514` (the `except (PlatformError, MetricsAccountNotConfigured, ValueError)` clause), with `metrics/collector.py:578-585` and `connectors/zernio_client.py:234, 404-412`
+**Concrete failure scenario.** An operator runs `-VerifyOnly` while another
+process (a stuck `sc.exe`, a previous `nssm` invocation that hasn't
+released its handle, antivirus scanning `nssm.exe`) holds a lock nssm needs.
+`Invoke-Nssm set $ServiceName AppEnvironmentExtra ... "MEDIA_SERVICE_CONTEXT=1"`
+(line 301-303) fails after `SERVICE_DEMAND_START` has already been applied
+(line 300). The script exits 1. The operator sees a red error, assumes
+nothing happened, and moves on -- but the orchestrator service is now
+demand-start, and the next Windows Update reboot does not bring it back.
+No test exercises this path; `test_verify_only_installs_the_canary_and_then_restores_the_orchestrator`
+only reads script text and cannot observe a mid-run failure.
 
-**Issue.** `collect_metrics`'s docstring promises "Never raises for a single
-publication's failure: one post whose sync failed must not stop the other twenty
-from being collected". The `except` clause enumerates three types.
-`ZernioNotConfigured` — what `ZernioPublisher._api_key()` raises when
-`zernio_api_key` is absent or unreadable from the DPAPI store — is a plain
-`RuntimeError`. Confirmed: `issubclass(ZernioNotConfigured, PlatformError)` is
-`False`.
+**Fix.** Wrap the block from `Start SERVICE_DEMAND_START` through the
+canary run in `try { ... } finally { Invoke-Nssm set $ServiceName Start SERVICE_AUTO_START }`,
+or reorder so the demand-start / auto-start pair brackets only the
+`nssm start`/`stop` calls that are the actual point of the canary (which
+already run un-checked via bare `&` rather than `Invoke-Nssm`, so they
+already tolerate failure without exiting) rather than the surrounding
+`Invoke-Nssm set` calls that can `Fail()` out of the whole function.
 
-Because the `metrics_timeseries` `executemany` sits *after* the loop
-(lines 578-585), an escape discards every row the cycle has already fetched, and
-`log_event("metrics.collected", ...)` at line 589 never runs either.
+### WR-11: The G-02-1 database-isolation guard trusts that nothing constructs `db.client`'s pool before it runs, and nothing tests that this stays true
 
-**Concrete failure.** 04:15. Twenty live publications. Publications 1-15 are
-collected and their rows accumulate in `rows`. On publication 16 the DPAPI read
-fails transiently (the store lives in `C:\ProgramData\media-system`, ACLed; a
-concurrent ACL/AV touch is enough). `ZernioNotConfigured` propagates out of
-`collect_metrics`, `_run_cycle` catches it at line 872, logs, and calls
-`check_metric_gaps`. Fifteen sets of fetched readings are thrown away, there is
-no `metrics.collected` event at all (so "did not run" and "ran and lost
-everything" are indistinguishable in the event log — the exact CR-01 distinction
-this module was built to preserve), and the gap detector pages about twenty
-publications instead of five.
+**File:** `tests/conftest.py:149-248` vs `db/client.py:224-237` (`get_pool`)
 
-Recoverable the next day, which is why this is a WARNING and not a blocker — but
-the same escape near day 88 of the 90-day retention window is not recoverable.
+**Issue.** `_migrated_database` correctly sets `MEDIA_DB_SECRET_ENTRY` to the
+test entry (via `setdefault`, before opening any connection) and compares
+the *resolved DSN strings* of the test entry and the production entry,
+exiting if they match. That check is sound and I could not find a way
+around it as written. Its safety, however, depends entirely on nothing else
+in the process having already called `db.client.get_conn()` /
+`get_pool()` before this autouse session fixture executes -- `get_pool()`
+caches its `ConnectionPool` in a module-level global (`_pool`) the first
+time it is called, using whatever `MEDIA_DB_SECRET_ENTRY` resolves to *at
+that moment*. If any test module, plugin, or future conftest fixture has a
+module-level (import-time) call into `db.client`, it would run during
+pytest's collection phase -- which precedes all fixture execution,
+including session-scoped autouse ones -- and would pin `_pool` to whatever
+the *default* entry resolves to (production, since `db_secret_entry()`
+defaults to `KEYRING_DB_URL_ENTRY` when the env var is unset) before the
+guard has a chance to redirect it. The guard's own equality check would
+then pass (it compares secret-entry resolutions, not what `_pool` is
+already connected to), and every subsequent `TRUNCATE ... CASCADE` in
+`clean_b5_tables` would run against production silently.
 
-**Fix.** Widen the clause to the configuration errors this path can genuinely
-raise, and flush accumulated rows before letting anything escape:
+Today this is not exploitable: every module in the tree was deliberately
+written to defer `get_conn()`/`get_pool()` to call time rather than import
+time (the docstrings in `db/client.py` and `connectors/zernio_client.py`
+both call this out explicitly as intentional), and I did not find a
+counter-example. But the property that makes the isolation guard
+trustworthy -- "nothing touches the pool before this fixture runs" -- is
+enforced by convention across the whole codebase and by nobody's code, not
+by anything in `tests/conftest.py` itself.
 
-```python
-        except (PlatformError, MetricsAccountNotConfigured,
-                ZernioNotConfigured, ValueError) as exc:
-```
+**Fix.** Add a cheap assertion at the top of `_migrated_database`, before
+the `setdefault`, that `db.client._pool is None` -- failing loudly with a
+message naming the risk if some future import has already constructed it.
+That converts "nothing does this today" into "nothing can do this
+silently", which is the same standard this file already applies to
+`OPS_TABLES`/`B5_TABLES` drift (WR-06 in the prior review) and to the
+package-list inclusion tests in `test_permission_discipline.py`.
 
-plus wrap the loop in `try/finally` so `if rows: executemany(...)` and the
-`metrics.collected` event run on every exit path. A test: a `client_factory`
-that raises `ZernioNotConfigured` on the second of three publications, asserting
-the first publication's rows landed and `failed == 1`.
+### WR-12: `install_service.ps1`'s "log on as a service" evidence stops matching the moment `Test-ServiceLogonRight` is called against `LocalSystem`
 
-### WR-03: `NotificationPort` does not declare the three methods the publish path requires
+**File:** `ops/install_service.ps1:164-200`
 
-**File:** `connectors/ports.py:253-266`, consumed at `publish/orchestrator.py:176, 191, 247`
+**Issue.** `Test-ServiceLogonRight` is defined and its docstring/comment
+block describes a real incident (nssm granting the right while this
+function reported it not granted). It is not called anywhere in the
+current script body -- `grep`-confirmed: the only two identifiers matching
+`Test-ServiceLogonRight` are its definition and nothing else. This function
+is now dead code left over from the pre-amendment (`ObjectName ".\<operator>"`)
+design, where verifying `SeServiceLogonRight` for a *user* account was
+meaningful. Under the current `ObjectName LocalSystem` design, LocalSystem
+does not need `SeServiceLogonRight` at all (it is a builtin service
+identity, not a logon-right-gated account), so the function is not merely
+unused -- it would report a misleading "NOT granted" if reintroduced
+against `LocalSystem` without adaptation. This is Info-severity on its own
+(dead code), but it is the kind of leftover the project's own inclusion-list
+lesson (CLAUDE.md's "decaying inclusion list" pattern, called out three
+times already in the 2026-08-28 review) says gets rediscovered mid-incident
+rather than during a quiet cleanup.
 
-**Issue.** `NotificationPort` declares `page` and `request_approval`.
-`_await_operator_decision` calls `notifier.poll_updates(offset)`,
-`notifier.from_operator(update)` and `notifier.answer_callback_query(...)` — none
-of which are on the port. The shared fake `FakeNotificationPort` implements only
-`page` and `request_approval` (grep confirms). The only implementation of all
-five is `ApprovalNotifier`, a class local to `tests/test_publish_idempotency.py`.
+**Fix.** Delete `Test-ServiceLogonRight` (and the `secedit`-based dance it
+performs) now that `ObjectName` is a fixed builtin identity with no logon
+right to verify, or repoint it at whatever LocalSystem-specific check is
+actually meaningful and call it from the script body so `test_service_setup.py`
+has something to pin.
 
-`tests/test_paging.py::test_telegram_notifier_structurally_satisfies_the_notification_port`
-and `test_the_live_adapter_and_the_fake_have_identical_port_signatures` both pass
-against a notifier that would crash the publish path, because they only compare
-`page` and `request_approval`.
+### WR-13: `tiktok_oauth`'s OAuth `state` nonce is still written to the secret store and never read back (carried forward as open, prior IN-02)
 
-**Concrete failure.** A Phase 5 tool wrapper, or an operator debugging with
-`run_submit(..., notifier=FakeNotificationPort())`, gets past
-`request_approval` and dies at
-`AttributeError: 'FakeNotificationPort' object has no attribute 'poll_updates'`
-— *after* the `approvals` row has been INSERTed, leaving another permanently
-pending approval. `isinstance(notifier, NotificationPort)` was `True` the whole
-time.
+**File:** `connectors/tiktok_oauth.py:1056`
 
-**Fix.** Put the approval-conversation methods on the port (or on a second
-`ApprovalPort` Protocol that `publish/orchestrator` types against), implement
-them on `FakeNotificationPort`, and extend
-`test_the_live_adapter_and_the_fake_have_identical_port_signatures` to iterate
-`NotificationPort.__protocol_attrs__` rather than a hand-written
-`("page", "request_approval")` tuple — that tuple is itself an inclusion list of
-the kind this phase keeps getting bitten by.
+**Issue.** Unchanged since the 2026-08-28 review's IN-02: `cmd_authorize`
+calls `set_secret(args.credential_ref + OAUTH_STATE_SUFFIX, state)` and then
+verifies the returned `state` against the *local Python variable*, never
+against the value it just wrote. `OAUTH_STATE_SUFFIX` has no other reader
+anywhere in the tree (confirmed by grep against this revision). Every
+`authorize` invocation leaves one more stale nonce entry in the
+machine-scoped store, and the write itself provides no security property
+beyond what the in-process variable already provides -- it looks like a
+persisted CSRF control and is not one.
 
-### WR-04: The REQ-003 engagement tripwire misses most outbound-engagement name shapes
+I'm re-flagging this at Warning rather than Info this pass, because the
+prior review's own note ("do not leave a write-only secret that looks like
+a CSRF control") is still true two review cycles later and the phase is now
+closer to shipping the direct-OAuth track for real credential rotation --
+this is exactly the kind of thing that reads as "already handled" from the
+outside once REQ-015's other work is done.
 
-**File:** `tests/test_permission_discipline.py:610-627, 654-676`
-
-**Issue.** `ENGAGEMENT_CREATION_VERBS` is `send/create/leave/post/write/spray/blast/mass`
-and the object list is `comment(s)/message(s)/reaction/emoji`. A name is flagged
-only if its **leading** token is one of those eight verbs. I ran the real
-`engagement_offenders` helper over eight plausible violation names:
-
-```
-def add_comment / add_reaction / submit_comment / make_comment
-def push_message / drop_a_like_on / engage / auto_react
-  ->  flagged: ['drop_a_like_on:7']
-```
-
-Seven of eight pass. `add_comment` and `add_reaction` — the most natural names
-for exactly the feature REQ-003 forbids — are invisible to the scan. So is
-anything that does not name its object at all (`engage`, `interact`, `boost`), and
-so is an engagement call made inline inside an existing method rather than in a
-function of its own.
-
-The scan's *scope* is now genuinely robust (it walks all of `production_files()`,
-and `test_the_production_package_list_covers_every_package_on_disk` asserts
-`PRODUCTION_PACKAGES` against disk in both directions), so the "move a module out
-of `connectors/`" evasion the prompt asked about is closed. The remaining hole is
-purely the vocabulary.
-
-**Fix.** Add the missing creation verbs — `add`, `put`, `submit`, `push`, `make`,
-`drop`, `insert`, `auto` — and extend the negative control in
-`test_the_engagement_scanner_would_catch_a_planted_violation` with
-`add_comment`, `add_reaction`, `submit_comment`, `push_message`. Consider also
-recording, in the module comment, that a name-based scan cannot see an inline
-HTTP call, and pairing it with the positive-form assertion
-`test_the_live_client_exposes_exactly_three_request_surfaces` already in
-`tests/test_fake_zernio.py:633` — that one *would* catch `def engage`, and it
-should be applied to every platform client class, not just `ZernioPublisher`.
-
-### WR-05: `ops/store_secret.KNOWN` is an inclusion list with no drift check (3rd instance of the pattern)
-
-**File:** `ops/store_secret.py:58-95`
-
-**Issue.** `KNOWN` is a hand-maintained dict of the eight secret entries the
-system expects. Eight `*_ENTRY = "..."` constants exist in production code
-(`db/client.py:64`, `notify/telegram.py:77-78`, `publish/upload.py:88-89`,
-`connectors/zernio_client.py:171`, `connectors/tiktok_oauth.py:195-196`). They
-happen to match today. Nothing asserts that they do — `grep -rn "KNOWN" tests/`
-returns only `test_site_content.py`'s unrelated `KNOWN_PLACEHOLDERS`.
-
-This is the same shape as the `publish/` gap plan 02-01 hit and the `test_paging.py`
-package tuple already flagged, and `test_permission_discipline.py:1030-1065` shows
-exactly how to close it.
-
-**Concrete failure.** Phase 3 adds `connectors/higgsfield.py` with
-`API_KEY_ENTRY = "higgsfield_api_key"` and does not touch `KNOWN`. On a rebuild
-after a Windows reinstall the operator runs
-`python ops/store_secret.py --list`, reads **"8 of 8 set."**, and starts the
-service believing setup is complete. The generation stage fails at its first
-unattended run with a `NotConfigured` error, at 3am, from a setup tool that
-reported the machine complete.
-
-**Fix.** A test that walks `production_files()` for `ast.Assign` nodes whose
-target name ends in `_ENTRY` and whose value is a string constant, and asserts
-the set equals `set(KNOWN)` — with `CANARY_ENTRY` in `ops/verify_service_secret.py`
-listed as a named alias rather than filtered silently.
-
-### WR-06: `tests/conftest.py`'s `B5_TABLES`/`OPS_TABLES` are inclusion lists with no schema check (4th instance)
-
-**File:** `tests/conftest.py:47-91`
-
-**Issue.** Two hand-maintained table tuples, with `capability_probes` deliberately
-excluded and documented. Nothing compares them against
-`information_schema.tables`. Migration 005 adding a table that nobody adds here
-means that table is silently never truncated between tests.
-
-**Concrete failure.** Phase 3 adds `generation_artifacts`. Its rows survive
-`clean_b5_tables`. A generation test seeds three rows; a later, unrelated test
-asserts "exactly one artifact for this item" and passes or fails depending on
-alphabetical test collection order — the same "a red run stops being evidence"
-problem the advisory lock at lines 137-186 was added to solve, arriving from the
-other direction.
-
-**Fix.** Mirror `test_the_production_package_list_covers_every_package_on_disk`:
-
-```python
-def test_the_truncate_list_covers_every_table_in_the_schema(db_conn):
-    on_disk = {r[0] for r in db_conn.execute(
-        "SELECT table_name FROM information_schema.tables "
-        "WHERE table_schema = 'public' AND table_type = 'BASE TABLE'")}
-    # capability_probes holds operator evidence and is restored, not truncated;
-    # schema_migrations is migration bookkeeping.
-    deliberately_excluded = {"capability_probes", "schema_migrations"}
-    assert on_disk - set(B5_TABLES) - deliberately_excluded == set()
-    assert set(B5_TABLES) - on_disk == set()
-```
-
-### WR-07: A production pending `publish` marker is unresolvable — no probe, no caller, no command
-
-**File:** `publish/orchestrator.py:476-494, 699-778`; `connectors/zernio_client.py:71-101`
-
-**Issue.** Three facts compose into a dead end:
-
-1. `ZernioPublisher` deliberately implements no `published_post_id` probe
-   (asserted by `tests/test_fake_zernio.py:647`), so `_probe_published` always
-   raises `NeedsOperator` in production.
-2. `publish_item(..., attempts=None)` — the recovery-run entry point described in
-   the docstring at lines 723-729 — has **no production caller**. `grep` shows
-   `publish_item` is called from exactly one place, `ops/submit.py:531`, always
-   with `attempts=approval.attempts`.
-3. `_fail_channel` (lines 388-428) deliberately leaves the marker.
-
-So the ordinary case — a channel that times out — leaves a `write_ahead_intents`
-row that nothing will ever examine again. `ops/health._stale_intents` will report
-`intent.stale` for it indefinitely, and the `NeedsOperator` message
-(lines 487-493) tells the operator "an operator must resolve it" without naming a
-command, unlike `ops/record_probe.py` and `connectors/tiktok_oauth.py`, both of
-which print the exact invocation.
-
-**Concrete failure.** Instagram times out at 03:00. The post may or may not
-exist. The marker stays. At 03:10 and every subsequent health sweep,
-`intent.stale` fires. The operator has no CLI verb to inspect the marker, no way
-to ask the platform, and no way to clear it except hand-written SQL against
-Supabase — which is exactly the "clearing it blind" the design forbids. Within a
-week the operator learns to ignore `intent.stale`, which is the alert-fatigue
-failure D-43 spends a paragraph guarding against elsewhere in this same phase.
-
-**Fix.** Ship the operator verb this phase's own design implies — e.g.
-`python -m ops.publish_recover --content-item N [--channel M] --resolve published:<post_id> | --resolve not-published`
-— which either calls `publish_item(..., attempts=None)` (for adapters that grow a
-probe) or records the operator's own observation and clears the marker through
-`clear_intent` with the correct `attempt_id`. Name that command in the
-`NeedsOperator` message and in the `publish.needs_operator` event detail.
-
-### WR-08: `build_tiktok_post_info` refuses every invariant-bearing override except `draft`
-
-**File:** `connectors/payload_builders.py:326-358`
-
-**Issue.** The builder refuses overrides that unset `video_made_with_ai`,
-`content_preview_confirmed` and `express_consent_given`. It does not refuse
-`draft`, which `TIKTOK_FIELDS`'s own comment (line 126) documents as
-"True sends to Creator Inbox instead of publishing". `post_info.update(overrides)`
-at line 358 lets it through:
-
-```
->>> build_tiktok_post_info(privacy_level='SELF_ONLY', draft=True)
-{... 'draft': True, ...}
-```
-
-`connectors/zernio_client.publish` puts that dict under `"settings"` while also
-sending a top-level `"draft": False`. Which one the bridge honours is unknown —
-Zernio's request envelope is `[ASSUMED]` (`zernio_client.py:639-641`).
-
-**Concrete failure.** If the bridge honours `settings.draft`, the post lands in
-the Creator Inbox, the response still carries a post id, and
-`publications` records `status='published'` with a `platform_post_id` for a post
-nobody can see. `tests/test_fake_zernio.py:943-951` names this exact outcome —
-"a publish that silently becomes a draft is a publication row describing a post
-nobody can see" — and then only asserts the top-level key.
-
-Not reachable from `post_info_for` today (it passes no `draft`), so this is a
-WARNING rather than a blocker.
-
-**Fix.** Add `draft` to the refused-override set with the same message shape the
-legal fields use, and have `publish/guard._enforce_probe_gates` refuse a TikTok
-`post_info` whose `draft` is not `False` — the guard already reads `post_info`
-and needs no signature change.
-
----
+**Fix.** Either delete the write (the in-process comparison is correct and
+sufficient for the single-process CLI flow as implemented) or make the
+stored value the one actually checked, so a two-invocation flow (paste the
+code in a later process) is genuinely protected rather than looking like it
+is.
 
 ## Info
 
-### IN-01: `ops/store_secret.py --check` prints the last four characters of a secret
+### IN-09: `Test-ServiceLogonRight`'s own docstring is more current than the code around it
 
-**File:** `ops/store_secret.py:128`
+Covered under WR-12; recorded separately only because the fix (delete or
+adapt) is independent of whether the operator agrees the check itself is
+worth keeping in any form.
 
-`print("OK: %s is stored (%d chars, ends ...%s)" % (name, len(value), value[-4:]))`.
-For `supabase_db_url` this is harmless; for `zernio_api_key`,
-`supabase_service_key` (BYPASSRLS) and `telegram_bot_token` it puts four
-characters of the secret into the operator's terminal scrollback and shell
-transcript. The length is already sufficient to confirm "the right one is
-stored". Suggest a truncated SHA-256 fingerprint instead — the pattern
-`connectors/tiktok_oauth._fingerprint` already establishes in this codebase.
+### IN-10: `ops/health._asset_bucket` and `publish/upload.py` both hardcode the bucket name `"content-assets"` with no drift test
 
-### IN-02: The OAuth `state` nonce is written to the secret store and never read or deleted
+**File:** `ops/health.py:433` (`BUCKET_SUBJECT`) vs `publish/upload.py:86`
+(`BUCKET`)
 
-**File:** `connectors/tiktok_oauth.py:209, 1056`
+**Issue.** `ops/health.py` does not import `publish.upload.BUCKET` for its
+suppression-key subject; it restates the literal string
+`"content-assets"` as `BUCKET_SUBJECT`. `test_the_subject_is_constant_so_repeat_sweeps_are_one_alert`
+correctly asserts `BUCKET_SUBJECT` is stable across calls, but nothing
+asserts `BUCKET_SUBJECT == upload.BUCKET`. If the bucket is ever renamed in
+`publish/upload.py`, `_asset_bucket`'s own `title=f"Asset bucket {BUCKET!r} does not exist"`
+(which *does* read the real `BUCKET` via the dynamic import) would name the
+new bucket while the suppression key stays on the old name -- functionally
+harmless (a health check has a stable-but-now-misleading subject string
+rather than a broken one), but it's the same "two spellings of one fact"
+shape the project already tracks WR-05/WR-06-style drift tests for
+elsewhere in this phase.
 
-`cmd_authorize` does `set_secret(args.credential_ref + OAUTH_STATE_SUFFIX, state)`
-and then verifies against the local `state` variable, never against the stored
-one. `OAUTH_STATE_SUFFIX` has no other reader anywhere. Every `authorize` run
-leaves another stale nonce in the machine-scoped store. Either delete the write
-(the in-process comparison is correct for a single-process flow) or read the
-stored value back so the check survives a two-invocation flow — but do not leave
-a write-only secret that looks like a CSRF control.
-
-### IN-03: `CREATOR_INFO_URL`, `INIT_URL` and `STATUS_URL` are defined, exported, and unused
-
-**File:** `connectors/tiktok_oauth.py:148-150, 120-134`
-
-Three publish-surface URLs in `__all__` with no reader. They are legitimate
-transcription evidence, but as live module constants they advertise a direct
-publish path in a module the module docstring says carries "ONLY the OAuth /
-creator-info / publish-status surface". Move them into the docstring's cited
-block, or add the comment that they exist as transcription and that any code
-posting to `INIT_URL` must first pass `publish/guard.enforce_publish_invariants`.
-
-### IN-04: Two divergent derivations of "where is the post id"
-
-**File:** `publish/orchestrator.py:323-347` vs `connectors/zernio_client.py:208-213, 671-677`
-
-The orchestrator searches `("postId","post_id","id","publish_id")` in `data` then
-at the top level, using truthiness. The client searches
-`(("data","postId"),("data","id"),("postId",),("id",))` using
-`value is not None and value != ""`. `post_id` and `publish_id` are in one and
-not the other; integer `0` is accepted by one and rejected by the other. Both
-fail closed today (the client raises before the orchestrator sees the body), so
-there is no live divergence — but Open Question 7 will be answered once, and it
-should be answered in one place. Suggest the orchestrator import the client's
-tuple, or drop `_platform_post_id`'s search entirely and let the adapter own the
-extraction it already owns.
-
-### IN-05: `skipped_non_numeric` always contains `postId` and `lastUpdated`
-
-**File:** `metrics/collector.py:397-434, 599`
-
-`_observations` correctly refuses to coerce non-numeric values, and correctly
-reports the names it skipped. But `postId` and `lastUpdated` are non-numeric on
-every successful response, so every `metrics.collected` event carries them. The
-signal this field exists for — "the provider started returning numbers as
-strings" — arrives as two extra entries in a list that already has two. Suggest
-a `NON_METRIC_FIELDS` constant in the module (the test file already has one at
-`tests/test_metrics_collector.py:57`) excluded from `skipped` before logging, so
-a non-empty `skipped_non_numeric` means something.
-
-### IN-06: `ops/record_probe.CAPABILITIES` duplicates `publish/guard.CAPABILITY_*` with no drift test
-
-**File:** `ops/record_probe.py:66-76` vs `publish/guard.py:126-127`
-
-The capability names are written twice as free-standing strings. `cmd_record`
-warns on a name not in its own dict. If a third capability is added to the guard
-and not here, the operator recording a legitimate probe is told
-"A row under an unrecognised capability lifts nothing" — a false warning, which
-is how a real warning stops being read. The project already pays for deliberate
-duplication with drift tests (`test_the_fake_and_the_guard_name_the_same_disclosure_field`,
-`test_the_guard_and_the_builder_agree_on_the_privacy_enum`); this one has none.
-
-### IN-07: The TikTok photo disclosure gate depends on a caller-supplied `media_type`
-
-**File:** `publish/guard.py:626-633`
-
-`_enforce_probe_gates` decides whether Assumption A2's photo gate applies by
-reading `post_info.get("media_type")`. A hand-assembled TikTok photo payload that
-omits `media_type` (plausible if the bridge infers it from the media URL) sails
-past the gate carrying `video_made_with_ai` on a photo post — the exact A2 hole.
-Contrast the visibility gate, which refuses a payload that names *no*
-`privacy_level` (`VisibilityNotSet`) precisely so absence cannot be an escape.
-Low risk while `post_info_for` is the single construction site; worth the same
-absence-is-refused treatment if `media_type` is ever the only signal.
-
-### IN-08: D-ITEM-01 characterization — the advisory-lock fix is present; two residual gaps
-
-**File:** `tests/conftest.py:94-97, 137-186`
-
-For the record, since this was raised as an open defect: **the proposed fix is
-implemented.** `TEST_SUITE_LOCK_KEY = 0x6D6564_69610002` (distinct from
-`db/migrate.py`'s key), taken with `pg_try_advisory_lock` and then a blocking
-`pg_advisory_lock` on a dedicated non-pooled connection held for the whole
-session, released and closed in `finally`. Concurrent pytest processes now queue
-rather than interleave, so the `LookupError: no pipeline_runs row with id 2` /
-`DeadlockDetected` class of intermittent failure is closed.
-
-Two residual gaps worth recording rather than fixing now:
-
-* `GSD_TEST_NO_DB_LOCK=1` disables it, and nothing warns loudly in the run
-  output when it is set — a stale env var in a shell would silently restore the
-  original race, and the failures it produces are the ones that look like real
-  defects.
-* The lock protects against *concurrent* interference. It does not protect
-  against the destructive-fixture problem in CR-03, which is a single-process
-  hazard.
+**Fix.** `BUCKET_SUBJECT = "content-assets"` -> import and reference
+`publish.upload.BUCKET` directly, or add a one-line equality assertion
+alongside the existing suppression-key test.
 
 ---
 
-_Reviewed: 2026-08-28_
+_Reviewed: 2026-08-31_
 _Reviewer: Claude (gsd-code-reviewer)_
 _Depth: deep_
