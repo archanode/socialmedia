@@ -7,22 +7,31 @@ One hand-written item published to Instagram through the real path:
 `publications` id=2, `platform_post_id=6a958f886436ee94a86e110b`,
 `ai_disclosed=true`. REQ-002's disclosure flag is verified **on a real post**.
 That is ROADMAP criterion 1 as amended by D-46.
-**State:** Phase 1 sealed. Phase 2 — UAT **61/61**, code review **done and every
-finding fixed**, suite **887 passing** against its own database. WINDOWS #21
-closed. Only 02-06 remains, blocked on a TikTok developer app, which D-46 took
-off the critical path.
+**State:** Phases 1 and 2 both sealed. Suite **887 passing** against its own
+database; WINDOWS #21 closed.
 **Merged to `main` and RESTARTED 2026-08-31 22:19** — the running orchestrator is
 on the reviewed build, verified by start-time against commit-time (detail below).
-**Security verified 2026-08-31**: `02-SECURITY.md`, 20 threats, 20 closed,
-`threats_open: 0` — with four caveats recorded in its Deferred Verifications
-section, not absorbed into the zero. Read DV-1 before trusting it.
-**`/gsd:ship 2` is BLOCKED and the blocker is yours, not the code's:** plan
-**02-06** is unexecuted because it needs a **TikTok developer app**. That is why
-there is no `02-VERIFICATION.md`. Ship also has no remote to PR against.
-**Next action: register the TikTok developer app** —
-`.planning/spikes/002-tiktok-round-trip/CHECKLIST-human-steps.md` — or decide
-explicitly to descope 02-06 and ROADMAP criterion 4 out of phase 2.
-**Commits:** 159.
+Note the merge predates the last few `.planning/` commits; see the end of this
+header for what still needs merging.
+**PHASE 2 IS SHIPPED — 2026-08-31.** All four sealing artifacts exist, matching
+Phase 1's standard: UAT 61/61, VALIDATION, REVIEW (7/7 findings fixed), SECURITY
+(20/20, `threats_open: 0`), VERIFICATION (`passed`, 5/5 applicable criteria).
+`phase uat-passed 2 --require-verification` → `passed: true`, `blockers: []`.
+
+**D-48 unblocked it by scope, not by force.** Plan 02-06 and criterion 4 were
+descoped into a new **Phase 2.1**, operator-gated on a TikTok developer app. The
+plan was MOVED, not dropped — REQ-015 traces to Phase 2.1 now. The rejected
+alternative is recorded in D-48: writing a passing VERIFICATION.md with the plan
+unexecuted.
+
+**Read `02-SECURITY.md`'s Deferred Verifications before trusting `threats_open: 0`**
+— especially DV-1: T-02-09 is closed on MOCK evidence only, because the live
+rotation proof *is* the descoped plan.
+
+**Next action: `/gsd:plan-phase 3`** (Generation pipeline, gated by SPIKE-001).
+Phase 2.1 waits on the operator —
+`.planning/spikes/002-tiktok-round-trip/CHECKLIST-human-steps.md`.
+**Commits:** 163.
 
 ---
 
