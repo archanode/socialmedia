@@ -945,9 +945,16 @@ def test_the_publish_request_never_schedules_provider_side(secret):
     COVERAGE.md OPT-OUT: scheduling is ours (APScheduler + the state machine).
 
     A provider-side schedule would be a second source of truth for publish state,
-    and `draft: true` sends the post to a Creator Inbox instead of publishing it
-    -- a publish that silently becomes a draft is a publication row describing a
-    post nobody can see.
+    and a draft sends the post to a Creator Inbox instead of publishing it -- a
+    publish that silently becomes a draft is a publication row describing a post
+    nobody can see.
+
+    REWRITTEN 2026-08-31 against `zernio.com/openapi.json` v1.0.4. Its previous
+    assertions -- `body["draft"]`, `body["accountId"]`, `body["mediaUrl"]` --
+    pinned OUR GUESS at the envelope rather than the API's actual shape, so it
+    passed while every one of those keys was wrong. That is WINDOWS #18 in
+    miniature: a test written against the same assumption as the code confirms
+    only that the two agree.
     """
     seen = {}
 
@@ -955,12 +962,61 @@ def test_the_publish_request_never_schedules_provider_side(secret):
         import json as _json
 
         seen["body"] = _json.loads(request.content)
-        return httpx.Response(200, json={"data": {"postId": "p1"}})
+        return httpx.Response(200, json={"post": {"_id": "p1"}})
 
     client(handler=handler).publish(1, 2, ASSET_URL, TIKTOK_POST_INFO)
-    assert seen["body"]["draft"] is False
-    assert seen["body"]["accountId"] == "acct-1"
-    assert seen["body"]["mediaUrl"] == ASSET_URL
+    body = seen["body"]
+
+    # `[VERIFIED zernio.com/openapi.json v1.0.4]` POST /v1/posts.
+    assert body["isDraft"] is False
+    assert body["publishNow"] is True
+    assert body["platforms"] == [
+        {
+            "platform": "tiktok",
+            "accountId": "acct-1",
+            "platformSpecificData": {
+                k: v for k, v in TIKTOK_POST_INFO.items() if k != "caption"
+            },
+        }
+    ]
+    assert body["mediaItems"] == [{"type": "image", "url": ASSET_URL}]
+    assert "draft" not in body and "mediaUrl" not in body and "settings" not in body
+
+
+def test_the_disclosure_flag_lands_where_the_api_actually_reads_it(secret):
+    """
+    REQ-002 on the wire. The single most important assertion in this file.
+
+    `isAiGenerated` is a member of `InstagramPlatformData`, so the API reads it
+    at `platforms[].platformSpecificData`. Before 2026-08-31 the client nested it
+    under a `settings` key the API does not read, which meant it was SILENTLY
+    DROPPED: the post would publish unlabelled while `publications.ai_disclosed`
+    recorded True -- a REQ-002 violation the forensic log calls compliant.
+
+    Asserted positionally, not by "is the flag somewhere in the body". A flag in
+    the wrong place is indistinguishable from a flag absent, as far as Instagram
+    is concerned, and that is precisely the bug this pins.
+    """
+    seen = {}
+
+    def handler(request):
+        import json as _json
+
+        seen["body"] = _json.loads(request.content)
+        return httpx.Response(200, json={"post": {"_id": "p1"}})
+
+    client(platform="instagram", handler=handler, account_id="ig-1").publish(
+        content_item_id=1,
+        channel_id=2,
+        asset_path=ASSET_URL,
+        post_info={"isAiGenerated": True, "caption": "hello"},
+    )
+    body = seen["body"]
+    assert body["platforms"][0]["platformSpecificData"]["isAiGenerated"] is True
+    assert body["content"] == "hello"
+    # The caption is a TOP-LEVEL field, not platform data. If it leaks into
+    # platformSpecificData the API ignores it and the post publishes captionless.
+    assert "caption" not in body["platforms"][0]["platformSpecificData"]
 
 
 def test_the_live_client_refuses_an_unknown_platform_and_an_empty_account():

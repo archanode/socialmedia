@@ -150,22 +150,36 @@ logger = logging.getLogger(__name__)
 
 _REDACTION = "<redacted>"
 
-#: [ASSUMED] The API base URL is not in the docs fetched 2026-08-27 -- only the
-#: relative paths below are. Wrong value fails loudly on call one (DNS or 404),
-#: never silently. Confirmed or corrected by plan 02-07's first live call.
-API_BASE = "https://api.zernio.com"
+#: `[VERIFIED zernio.com/openapi.json v1.0.4, fetched 2026-08-31]` -- `servers[0].url`, corroborated by the spec's own
+#: readme ("Base URL: https://zernio.com/api/v1").
+#:
+#: CORRECTED 2026-08-31 from the [ASSUMED] `https://api.zernio.com`. That guess
+#: is worth remembering rather than just deleting: it ANSWERED, and answered with
+#: a genuine Zernio JSON error envelope, so a smoke test that only checked "did
+#: we reach something Zernio-shaped" would have passed on the wrong host. What
+#: caught it was reading the spec, not calling the API. See WINDOWS #18.
+API_BASE = "https://zernio.com/api"
 
 #: `[CITED]` docs.zernio.com/platforms/tiktok. The D-30 disqualification-gate
 #: endpoint: Ayrshare exposes no equivalent, which is what disqualified it.
-CREATOR_INFO_PATH = "/accounts/{account_id}/tiktok/creator-info"
+CREATOR_INFO_PATH = "/v1/accounts/{account_id}/tiktok/creator-info"
 
-#: [ASSUMED] The publish endpoint's path was not transcribed. `POST` to a
-#: collection is the shape every documented example implies, but the path itself
-#: is a guess and is tagged as one. Plan 02-07 corrects it.
-PUBLISH_PATH = "/posts"
+#: `[VERIFIED zernio.com/openapi.json v1.0.4, fetched 2026-08-31]` -- `POST /v1/posts`. The collection shape was guessed
+#: correctly; the `/v1` prefix was missing, which alone would have 404'd every
+#: publish. Plan 02-07 corrected it, as the original tag said it would.
+PUBLISH_PATH = "/v1/posts"
 
-#: `[CITED]` docs.zernio.com/analytics/get-analytics.
-ANALYTICS_PATH = "/analytics/get-analytics"
+#: `[VERIFIED zernio.com/openapi.json v1.0.4, fetched 2026-08-31]` -- `GET /v1/analytics`, which takes `postId` as a query
+#: parameter.
+#:
+#: CORRECTED 2026-08-31, and this correction matters more than the others because
+#: the old value was tagged `[CITED]`, not `[ASSUMED]`. It was transcribed from
+#: docs.zernio.com/analytics/get-analytics and the live API answers
+#: `{"error": "No such API endpoint: GET /analytics/get-analytics"}`. Documented
+#: and true are different claims; only the live call distinguished them. The
+#: `postId` PARAMETER name did survive, so the citation was not worthless -- just
+#: not sufficient.
+ANALYTICS_PATH = "/v1/analytics"
 
 #: The machine-scoped secret entry (D-22), registered in `ops/store_secret.py`.
 API_KEY_ENTRY = "zernio_api_key"
@@ -184,10 +198,29 @@ NO_ACCOUNT_STATUS_ENDPOINT = ("instagram", "facebook")
 #: `[CITED]` docs.zernio.com/guides/rate-limits. Surfaced so plan 02-05's
 #: collector can back off BEFORE a 429 rather than discovering the limit by
 #: hitting it (D-45: the requirement's intent, on the path the bridge left us).
+#: OBSERVED live 2026-08-31, and the observation needed a second look.
+#:
+#: On an UNAUTHENTICATED 401 or a 404 the API sends only `x-ratelimit-limit` and
+#: `x-ratelimit-window`. On an AUTHENTICATED 200 it sends `x-ratelimit-limit`,
+#: `x-ratelimit-remaining` and `x-ratelimit-reset`. The first reading suggested
+#: `remaining` was never sent -- which would have meant D-45's proactive backoff
+#: in `metrics/collector.py` could never fire -- and that conclusion was WRONG.
+#: It was drawn from error responses only. The real API supplies `remaining` on
+#: exactly the calls the collector makes, so the proactive half works.
+#:
+#: Recorded here because the near-miss is instructive: a header survey run
+#: against failures describes failures, not the path in production.
+#:
+#: `X-RateLimit-Window` is listed although nothing reads it yet.
+#: `_rate_limit_from` tolerates absence by design ("a header we cannot parse is
+#: a header we did not observe"), so a listed-but-unsent header costs nothing
+#: while an unlisted-but-sent one is silently ignored. Header lookup is
+#: case-insensitive through httpx, so the lowercase wire names match these.
 RATE_LIMIT_HEADERS = (
     "X-RateLimit-Limit",
     "X-RateLimit-Remaining",
     "X-RateLimit-Reset",
+    "X-RateLimit-Window",
     "Retry-After",
 )
 
@@ -206,6 +239,13 @@ TIMEOUT_SECONDS = 30.0
 #: dangerous outcome is recording `platform_post_id = None` as a success. Loud
 #: beats plausible.
 PUBLISH_POST_ID_PATHS: tuple[tuple[str, ...], ...] = (
+    # `[VERIFIED zernio.com/openapi.json v1.0.4, fetched 2026-08-31]` -- PostCreateResponse wraps the record in `post`, whose
+    # own id is `_id`. The 201 example shows `{"post": {"_id": "...", ...}}`.
+    ("post", "_id"),
+    ("post", "id"),
+    # Retained as fallbacks. The spec is authoritative for the shape, but this
+    # tuple is the one place a WRONG guess becomes a publish recorded with
+    # `platform_post_id = None`, so breadth here is cheap and narrowness is not.
     ("data", "postId"),
     ("data", "id"),
     ("postId",),
@@ -310,6 +350,92 @@ def _dig(payload: Any, path: tuple[str, ...]) -> Any:
             return None
         node = node.get(key)
     return node
+
+
+#: Keys the builders put in `post_info` that are TOP-LEVEL on the wire, not
+#: per-platform settings. Everything else in `post_info` is platform data.
+#:
+#: `[VERIFIED zernio.com/openapi.json v1.0.4]` -- `content` is the post caption
+#: and `mediaItems` is the top-level media array; `platformSpecificData` is the
+#: per-platform union (InstagramPlatformData et al) hanging off each entry of
+#: `platforms`.
+_TOP_LEVEL_FROM_POST_INFO = {"caption": "content", "mediaItems": "mediaItems"}
+
+#: `MediaItem.type` is an enum: image | video | gif | document `[VERIFIED]`.
+#: NOT "photo" -- that word belongs to `capability_probes` and TikTok, and the
+#: two vocabularies meet here. Mapping rather than renaming either side, because
+#: the probe table's "photo" rows are an operator's recorded observations and
+#: rewriting their vocabulary to suit a transport would be the tail wagging the
+#: dog.
+_MEDIA_TYPE_ON_THE_WIRE = {"photo": "image", "image": "image", "video": "video"}
+
+
+def _publish_body(
+    *, account_id: str, platform: str, asset_path: str, post_info: dict
+) -> dict:
+    """
+    The `POST /v1/posts` request body. `[VERIFIED zernio.com/openapi.json v1.0.4]`
+
+    Rewritten 2026-08-31. The previous envelope was `{accountId, platform,
+    mediaUrl, settings, draft}` and every one of those keys was wrong; the API
+    takes `{content, mediaItems, platforms[{platform, accountId,
+    platformSpecificData}], publishNow, isDraft}`.
+
+    The reason this is a function rather than a dict literal is the disclosure
+    flag. `isAiGenerated` is a member of `InstagramPlatformData`, so it must land
+    inside `platforms[0].platformSpecificData`. Nested under the old `settings`
+    key -- which the API does not read -- it was silently dropped, and an
+    Instagram post would have gone out UNLABELLED while `publications
+    .ai_disclosed` recorded True. REQ-002 violated in a way the forensic log
+    calls compliant. Splitting the payload is therefore an invariant-bearing
+    step, and it gets a named function and a test rather than being inlined.
+
+    `post_info` still arrives from `connectors/payload_builders.py` unchanged --
+    that module remains REQ-029's sole enforcement point and REQ-002's
+    construction site. This function only RELOCATES its keys onto the wire
+    format; it adds nothing, removes nothing, and refuses to guess.
+    """
+    settings = dict(post_info)
+
+    content = settings.pop("caption", None)
+    media_items = settings.pop("mediaItems", None)
+    if media_items is None:
+        # The single-asset path: the orchestrator uploaded one file and passes
+        # its public URL separately. Facebook supplies its own list (built by
+        # `build_facebook_post_info`, which needs the media at BUILD time for
+        # REQ-029); Instagram does not.
+        media_items = [{"type": "image", "url": asset_path}]
+
+    normalised = []
+    for item in media_items:
+        entry = dict(item)
+        raw = str(entry.get("type", "")).strip().lower()
+        entry["type"] = _MEDIA_TYPE_ON_THE_WIRE.get(raw, raw)
+        entry.setdefault("url", asset_path)
+        normalised.append(entry)
+
+    target: dict[str, Any] = {"platform": platform, "accountId": account_id}
+    if settings:
+        # Whatever the builder produced that is not top-level IS platform data --
+        # isAiGenerated, provenance_info, privacy_level, contentType. Passed
+        # through rather than allowlisted: an allowlist here would silently drop
+        # a field a builder deliberately set, which is the exact failure being
+        # fixed.
+        target["platformSpecificData"] = settings
+
+    body: dict[str, Any] = {
+        "mediaItems": normalised,
+        "platforms": [target],
+        # `publishNow` + `isDraft: False`. Provider-side scheduling stays an
+        # explicit OPT-OUT (COVERAGE.md): APScheduler and the pipeline state
+        # machine own timing, and a provider-side schedule would be a second
+        # source of truth for publish state.
+        "publishNow": True,
+        "isDraft": False,
+    }
+    if content is not None:
+        body["content"] = content
+    return body
 
 
 def _rate_limit_from(headers: Any) -> RateLimit:
@@ -636,20 +762,12 @@ class ZernioPublisher:
         DOES refuse is a response it cannot read a post id out of -- because that
         is the failure only the transport can see.
         """
-        body = {
-            # [ASSUMED] the request envelope's key names. The `post_info`
-            # CONTENTS are cited per platform (`connectors/payload_builders.py`
-            # transcribes those); the wrapper around them is not, hence the tag.
-            "accountId": self.account_id,
-            "platform": self.platform,
-            "mediaUrl": asset_path,
-            "settings": dict(post_info),
-            # `draft: False` always. Provider-side scheduling is an explicit
-            # OPT-OUT in COVERAGE.md: APScheduler plus the pipeline state machine
-            # own timing, and a provider-side schedule would be a second source
-            # of truth for publish state.
-            "draft": False,
-        }
+        body = _publish_body(
+            account_id=self.account_id,
+            platform=self.platform,
+            asset_path=asset_path,
+            post_info=post_info,
+        )
         payload, _status, _rate = self._request("POST", PUBLISH_PATH, json_body=body)
 
         post_id = self._extract_post_id(payload)
@@ -680,7 +798,14 @@ class ZernioPublisher:
 
     def get_analytics(self, post_id: str) -> AnalyticsResult:
         """
-        `GET /analytics/get-analytics?postId=...` `[CITED]`.
+        `GET /v1/analytics?postId=...` `[VERIFIED zernio.com/openapi.json v1.0.4]`.
+
+        The path was corrected 2026-08-31. It had been `/analytics/get-analytics`
+        tagged `[CITED]`, transcribed from the docs page of that name, and the
+        live API returns "No such API endpoint" for it. The `postId` PARAMETER
+        survived the correction, so the citation was partly right -- which is the
+        useful lesson: transcription from documentation is not verification, and
+        a `[CITED]` tag says where a claim came from, never that it is true.
 
         `postId` accepts Zernio's own post id or the platform's external post id,
         auto-resolved `[CITED]`. Results are cached ~60 minutes server-side, so a
