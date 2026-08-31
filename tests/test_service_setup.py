@@ -278,7 +278,15 @@ def test_verify_only_installs_the_canary_and_then_restores_the_orchestrator(
     assert '"-m ops.verify_service_secret"' in verify_block
     assert "AppExit Default Exit" in verify_block, "the canary must not be restarted"
     assert "MEDIA_SERVICE_CONTEXT=1" in verify_block
-    restore = verify_block.split("Restoring", 1)[1]
+    # Bounded at `exit $verdict`, which is where the -VerifyOnly branch ends.
+    #
+    # Splitting on "Restoring" alone runs to the END OF FILE and swallows the
+    # full-install section, whose own `Start SERVICE_AUTO_START` would satisfy
+    # the assertion below while verify-only stayed broken. The first version of
+    # this test had exactly that flaw -- it was written with a comment warning
+    # against it -- and a mutation run caught it. Bound the slice; do not trust
+    # a substring search over a region you did not delimit.
+    restore = verify_block.split("Restoring", 1)[1].split("exit $verdict", 1)[0]
     assert '"-m orchestrator.main"' in restore
     assert "AppExit Default Restart" in restore
 
@@ -383,11 +391,77 @@ def test_the_report_distinguishes_an_interactive_run_from_a_service_run():
     with mock.patch.dict(os.environ, service_like, clear=True):
         assert verify_service_secret.context_report()["ran_under_service"] is True
 
-    # And without the explicit flag, purely on the absence of a session.
+    # A MISSING SESSIONNAME, ON ITS OWN, IS NOT A SERVICE CONTEXT.
+    #
+    # This assertion used to demand the opposite -- "purely on the absence of a
+    # session" -- and so encoded the bug rather than catching it. On 2026-08-31
+    # an operator's elevated PowerShell had no SESSIONNAME, and `context_report`
+    # duly announced `ran_under_service: true` from a terminal. That is the one
+    # lie this module's own docstring says would "defeat the whole exercise":
+    # the operator reads a canary claiming the SERVICE could reach the secret,
+    # on the strength of a run that never left their shell, and ships an
+    # untested deployment.
+    #
+    # Service context is now established POSITIVELY -- session 0, the installer's
+    # env flag, or LocalSystem identity -- and anything else resolves to
+    # interactive, which is the safe direction.
     no_session = {k: v for k, v in os.environ.items() if k != "SESSIONNAME"}
     no_session.pop(verify_service_secret.SERVICE_CONTEXT_ENV, None)
     with mock.patch.dict(os.environ, no_session, clear=True):
+        report = verify_service_secret.context_report()
+        assert report["session_name"] is None
+        assert report["ran_under_service"] is False, (
+            "an interactive shell without SESSIONNAME must NOT be reported as a "
+            "service context -- that is the failure mode this check exists to "
+            "prevent, and it reports success"
+        )
+
+
+def test_session_zero_is_a_service_context(monkeypatch):
+    """
+    The affirmative signal. Windows isolates services in session 0 and nothing
+    interactive runs there, so it identifies a service without depending on an
+    environment variable somebody may not have inherited.
+    """
+    import os
+    from unittest import mock
+
+    monkeypatch.setattr(verify_service_secret, "_session_id", lambda: 0)
+    stripped = {k: v for k, v in os.environ.items() if k != "SESSIONNAME"}
+    stripped.pop(verify_service_secret.SERVICE_CONTEXT_ENV, None)
+    with mock.patch.dict(os.environ, stripped, clear=True):
         assert verify_service_secret.context_report()["ran_under_service"] is True
+
+
+def test_an_undeterminable_session_resolves_to_interactive(monkeypatch):
+    """
+    `_session_id` returns None when the API is unavailable. Unknown must mean
+    interactive: a service run misreported as interactive asks somebody to check
+    again, while the reverse hides an untested deployment behind a green tick.
+    """
+    monkeypatch.setattr(verify_service_secret, "_session_id", lambda: None)
+    assert verify_service_secret.context_report()["ran_under_service"] is False
+
+
+def test_the_machine_account_is_recognised_as_local_system(monkeypatch):
+    """
+    `is_local_system` compared USERNAME against the LITERAL string
+    "%COMPUTERNAME%$" -- an unexpanded placeholder that can never match anything.
+    The service actually runs as WORKGROUP\\MOBILEDESK$, so LocalSystem detection
+    had never once fired, and this module exists to catch precisely the case
+    where ObjectName was not applied.
+    """
+    monkeypatch.setenv("COMPUTERNAME", "MOBILEDESK")
+    monkeypatch.setenv("USERNAME", "MOBILEDESK$")
+    report = verify_service_secret.context_report()
+    assert report["is_local_system"] is True
+    assert report["ran_under_service"] is True
+
+    monkeypatch.setenv("USERNAME", "SYSTEM")
+    assert verify_service_secret.context_report()["is_local_system"] is True
+
+    monkeypatch.setenv("USERNAME", "dangh")
+    assert verify_service_secret.context_report()["is_local_system"] is False
 
 
 def test_the_canary_result_file_lands_somewhere_gitignored():

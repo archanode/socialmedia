@@ -98,6 +98,31 @@ def _fingerprint(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()[:FINGERPRINT_CHARS]
 
 
+def _session_id() -> int | None:
+    """
+    This process's Windows session id, or None if it cannot be determined.
+
+    Session 0 is where Windows isolates services; nothing interactive runs there
+    (Session 0 Isolation, since Vista). It is therefore the one AFFIRMATIVE
+    signal for a service context that does not depend on an environment variable
+    somebody may or may not have inherited.
+
+    Returns None rather than guessing on non-Windows or if the call fails, and
+    the caller treats None as "not established" -- which resolves to interactive,
+    the safe direction.
+    """
+    try:
+        import ctypes
+
+        session = ctypes.c_ulong()
+        ok = ctypes.windll.kernel32.ProcessIdToSessionId(
+            ctypes.windll.kernel32.GetCurrentProcessId(), ctypes.byref(session)
+        )
+        return int(session.value) if ok else None
+    except Exception:  # noqa: BLE001 -- not Windows, or the API is unavailable
+        return None
+
+
 def context_report() -> dict:
     """
     Describe the security context this process is running in.
@@ -109,19 +134,42 @@ def context_report() -> dict:
     username = os.environ.get("USERNAME") or ""
     session_name = os.environ.get("SESSIONNAME")
     service_flag = os.environ.get(SERVICE_CONTEXT_ENV) == "1"
+    is_local_system = username.upper() in ("SYSTEM", f"{os.environ.get('COMPUTERNAME', '')}$".upper())
+    session_id = _session_id()
 
     return {
         "username": username,
         "userdomain": os.environ.get("USERDOMAIN"),
-        # Interactive logons get a SESSIONNAME ("Console", "RDP-Tcp#0"). A
-        # service does not. Absence is therefore evidence of a service context,
-        # and presence is strong evidence against one.
+        # Reported because it is useful context, NOT because it decides anything.
+        # See the note on `ran_under_service` below.
         "session_name": session_name,
         "service_env_flag": service_flag,
+        "session_id": session_id,
         # The failure this file exists to catch, named explicitly: if the
         # service is running as LocalSystem, ObjectName was not applied.
-        "is_local_system": username.upper() in ("SYSTEM", "%COMPUTERNAME%$"),
-        "ran_under_service": bool(service_flag or session_name is None),
+        "is_local_system": is_local_system,
+        # ESTABLISHED POSITIVELY, never inferred from an absence.
+        #
+        # This used to be `service_flag or session_name is None`, reasoning that
+        # interactive logons get a SESSIONNAME and services do not. The second
+        # half is true; the FIRST half is not. On 2026-08-31 an elevated
+        # PowerShell with no SESSIONNAME made this report `ran_under_service:
+        # true` from a terminal -- which is precisely the lie the test suite's
+        # own comment says "would make the elevated check look already-done" and
+        # "defeat the whole exercise". The operator would have read a canary
+        # saying the SERVICE context could reach the secret, on the strength of a
+        # run that never left their shell.
+        #
+        # The three signals below are affirmative. Session 0 is the definitive
+        # one: Windows isolates services there and nothing interactive lives in
+        # it. `service_flag` is set by the installer on the service's own
+        # environment. LocalSystem identity is the third.
+        #
+        # When none of them holds, the answer is FALSE -- the safe direction. An
+        # interactive run misreported as a service run hides an untested
+        # deployment; a service run misreported as interactive merely asks
+        # someone to check again.
+        "ran_under_service": bool(service_flag or is_local_system or session_id == 0),
         "pid": os.getpid(),
         "executable": sys.executable,
         "cwd": os.getcwd(),
