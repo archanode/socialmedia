@@ -26,7 +26,7 @@ last_updated: 2026-08-27T20:21:03.256Z
 | 9 | 02 | stub | connectors/zernio_client.py | 196 | [ASSUMED] PUBLISH_POST_ID_PATHS and the 200-error-envelope markers — Zernio's response/error envelopes were not found (Open Question 7) | open |  | 2026-08-27T17:51:33.281Z |  |
 | 10 | 02 | stub | connectors/fakes/fake_zernio.py | 242 | PLACEHOLDER creator-info postingLimits/commercialContentTypes values and the PLACEHOLDER analytics values — key sets are CITED, values are not observed | open |  | 2026-08-27T17:51:33.714Z |  |
 | 11 | 02 | todo | tests/test_paging.py | 528 | The D-10 telegram-import ban walks its own hand-maintained package list, a second copy of the PRODUCTION_PACKAGES inclusion list that plan 02-04's new drift guard does not cover; a package added and listed in test_permission_discipline.py but not here silently stops being scanned for the import ban | open |  | 2026-08-27T18:49:28.038Z |  |
-| 12 | 02 | deviation | ops/submit.py |  | Facebook is unpublishable through the ops/submit.py CLI: build_facebook_post_info requires non-empty mediaItems and the CLI exposes no way to supply them (the asset URL only exists after the upload, which runs after the guard). Refused loudly at build time; Phase 3's generator resolves it. | open |  | 2026-08-27T19:45:25.099Z |  |
+| 12 | 02 | deviation | ops/submit.py |  | Facebook is unpublishable through the ops/submit.py CLI: build_facebook_post_info requires non-empty mediaItems and the CLI exposes no way to supply them (the asset URL only exists after the upload, which runs after the guard). Refused loudly at build time; Phase 3's generator resolves it. | resolved | RESOLVED 2026-08-31. publish/upload.py gains public_url_for(), which derives the URL the later upload will return without uploading: the object key IS the content UUID (D-35), the UUID exists before any payload is built, and get_public_url is a local string construction. ops/submit.py's Facebook branch uses it to supply mediaItems. No reordering -- a refused channel still reaches storage never. Derived ONLY in the Facebook branch: build_instagram_post_info appends mediaItems whenever given any, and Instagram's payload is built without them, so deriving in run_submit would have changed the live payload of the one channel about to make a real post. tests/test_facebook_submit_payload.py, 8 tests, mutation-verified on all four load-bearing claims (Instagram unchanged, the REQ-002 gate still refuses, the video media type is not hardcoded to photo, an explicit media_items list is not overridden). Facebook remains refused-closed by its DISCLOSURE gate, which is untouched -- that is REQ-002 and needs an observed ai_disclosure probe row, not a code change. | 2026-08-27T19:45:25.099Z | 2026-08-31T00:00:00.000Z
 | 13 | 02 | unmet-truth | metrics/collector.py | 136 | MATURATION_DAYS['facebook']=3 is [ASSUMED]: mirrors Instagram because REQ-029 makes Facebook a redistribution channel. No primary source publishes a Facebook maturation window. | open |  | 2026-08-27T20:20:49.904Z |  |
 | 14 | 02 | unmet-truth | metrics/collector.py | 400 | The {'data': {...}} analytics envelope is [ASSUMED] (02-RESEARCH Open Question 7): no live Zernio response has been observed. _observations accepts both the wrapped and flat shapes so a wrong guess loses nothing, but the shape is unconfirmed until plan 02-07's live call. | open |  | 2026-08-27T20:21:02.843Z |  |
 | 15 | 02 | unmet-truth | metrics/collector.py | 1 | Zernio's analytics field names are [CITED] from docs.zernio.com, never observed live. metric_name values written to metrics_timeseries under D-44 inherit that provenance; if the live field names differ, historical rows carry doc-derived names. Confirm at the first live call (02-07). | open |  | 2026-08-27T20:21:03.256Z |  |
@@ -100,7 +100,7 @@ last_updated: 2026-08-27T20:21:03.256Z
     "phase": "02",
     "file": "connectors/zernio_client.py",
     "line": 153,
-    "description": "[ASSUMED] API_BASE — Zernio's API base URL was not in the docs fetched 2026-08-27; resolves on plan 02-07's first live call",
+    "description": "[ASSUMED] API_BASE \u2014 Zernio's API base URL was not in the docs fetched 2026-08-27; resolves on plan 02-07's first live call",
     "status": "open",
     "reason": "",
     "recorded_at": "2026-08-27T17:51:32.031Z",
@@ -112,7 +112,7 @@ last_updated: 2026-08-27T20:21:03.256Z
     "phase": "02",
     "file": "connectors/zernio_client.py",
     "line": 162,
-    "description": "[ASSUMED] PUBLISH_PATH — the publish endpoint path was not transcribed; resolves on plan 02-07's first live call",
+    "description": "[ASSUMED] PUBLISH_PATH \u2014 the publish endpoint path was not transcribed; resolves on plan 02-07's first live call",
     "status": "open",
     "reason": "",
     "recorded_at": "2026-08-27T17:51:32.457Z",
@@ -136,7 +136,7 @@ last_updated: 2026-08-27T20:21:03.256Z
     "phase": "02",
     "file": "connectors/zernio_client.py",
     "line": 196,
-    "description": "[ASSUMED] PUBLISH_POST_ID_PATHS and the 200-error-envelope markers — Zernio's response/error envelopes were not found (Open Question 7)",
+    "description": "[ASSUMED] PUBLISH_POST_ID_PATHS and the 200-error-envelope markers \u2014 Zernio's response/error envelopes were not found (Open Question 7)",
     "status": "open",
     "reason": "",
     "recorded_at": "2026-08-27T17:51:33.281Z",
@@ -148,7 +148,7 @@ last_updated: 2026-08-27T20:21:03.256Z
     "phase": "02",
     "file": "connectors/fakes/fake_zernio.py",
     "line": 242,
-    "description": "PLACEHOLDER creator-info postingLimits/commercialContentTypes values and the PLACEHOLDER analytics values — key sets are CITED, values are not observed",
+    "description": "PLACEHOLDER creator-info postingLimits/commercialContentTypes values and the PLACEHOLDER analytics values \u2014 key sets are CITED, values are not observed",
     "status": "open",
     "reason": "",
     "recorded_at": "2026-08-27T17:51:33.714Z",
@@ -173,10 +173,10 @@ last_updated: 2026-08-27T20:21:03.256Z
     "file": "ops/submit.py",
     "line": null,
     "description": "Facebook is unpublishable through the ops/submit.py CLI: build_facebook_post_info requires non-empty mediaItems and the CLI exposes no way to supply them (the asset URL only exists after the upload, which runs after the guard). Refused loudly at build time; Phase 3's generator resolves it.",
-    "status": "open",
-    "reason": "",
+    "status": "resolved",
+    "reason": "RESOLVED 2026-08-31. publish/upload.py gains public_url_for(), which derives the URL the later upload will return without uploading: the object key IS the content UUID (D-35), the UUID exists before any payload is built, and get_public_url is a local string construction. ops/submit.py's Facebook branch uses it to supply mediaItems. No reordering -- a refused channel still reaches storage never. Derived ONLY in the Facebook branch: build_instagram_post_info appends mediaItems whenever given any, and Instagram's payload is built without them, so deriving in run_submit would have changed the live payload of the one channel about to make a real post. tests/test_facebook_submit_payload.py, 8 tests, mutation-verified on all four load-bearing claims (Instagram unchanged, the REQ-002 gate still refuses, the video media type is not hardcoded to photo, an explicit media_items list is not overridden). Facebook remains refused-closed by its DISCLOSURE gate, which is untouched -- that is REQ-002 and needs an observed ai_disclosure probe row, not a code change.",
     "recorded_at": "2026-08-27T19:45:25.099Z",
-    "resolved_at": null
+    "resolved_at": "2026-08-31T00:00:00.000Z"
   },
   {
     "id": 13,

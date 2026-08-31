@@ -74,6 +74,7 @@ __all__ = [
     "SUPABASE_URL_ENTRY",
     "StorageNotConfigured",
     "UploadRefused",
+    "public_url_for",
     "upload_asset",
 ]
 
@@ -145,6 +146,57 @@ def _content_type(file_path: str, mime_type: str | None) -> str:
     return guessed
 
 
+def _object_key(content_uuid: str) -> str:
+    """
+    The object key, which IS the content UUID (D-35), validated once.
+
+    Extracted so `upload_asset` and `public_url_for` cannot derive it
+    differently. Two copies of "what is this object called" is two chances for
+    the URL written into a Facebook payload to name an object the upload never
+    creates -- and that divergence would surface as a post referencing a 404,
+    on the far side of an approval.
+    """
+    key = str(content_uuid or "").strip()
+    if not key:
+        raise UploadRefused(
+            "content_uuid is required and is never generated here: the object "
+            "key IS the idempotency mechanism (D-35), so a key invented at "
+            "upload time would make every retry a new object."
+        )
+    return key
+
+
+def public_url_for(content_uuid: str, *, client: Any = None) -> str:
+    """
+    The URL `upload_asset` WILL return for this content, derived without uploading.
+
+    Why this exists (WINDOWS #12). `build_facebook_post_info` requires
+    `mediaItems` as `{type, url}` at BUILD time -- REQ-029 is enforced by knowing
+    there is real media and what kind, and that check happens before the operator
+    is asked. But the upload runs inside the publish path, deliberately AFTER the
+    guard, so a refused payload never reaches storage. Without this helper those
+    two facts contradict each other and Facebook is unpublishable through
+    `ops/submit.py` at all, which is exactly what WINDOWS #12 recorded.
+
+    They stop contradicting because the key is deterministic. The object key is
+    the content UUID, the UUID exists the moment the `content_items` row does --
+    before any payload is built -- and `get_public_url` is a local string
+    construction over (project URL, bucket, key) with no network call. So the URL
+    is knowable in advance and is the SAME url the later upload returns, because
+    both go through `_object_key` and the same bucket.
+
+    What this does NOT do, deliberately: it uploads nothing and creates nothing.
+    Until the publish path runs its upload, this URL 404s. That is correct --
+    a channel refused before approval must leave no object behind (D-35's public,
+    permanent, unguessable-in-practice URLs are an accepted risk precisely
+    because refused content never gets one), and a publish that fails at upload
+    fails before the platform is ever called.
+    """
+    key = _object_key(content_uuid)
+    storage = (client if client is not None else _client()).storage.from_(BUCKET)
+    return storage.get_public_url(key)
+
+
 def upload_asset(
     content_uuid: str,
     file_path: str | None,
@@ -166,13 +218,7 @@ def upload_asset(
     deliberately no way to inject the URL or the service key: both come from the
     machine-scoped store at call time (D-22).
     """
-    key = str(content_uuid or "").strip()
-    if not key:
-        raise UploadRefused(
-            "content_uuid is required and is never generated here: the object "
-            "key IS the idempotency mechanism (D-35), so a key invented at "
-            "upload time would make every retry a new object."
-        )
+    key = _object_key(content_uuid)
     if not file_path:
         raise UploadRefused(
             f"no asset path for content {key}: the selected content_variants row "

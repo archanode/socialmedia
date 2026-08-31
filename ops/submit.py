@@ -111,7 +111,7 @@ from publish.orchestrator import (  # noqa: E402
     approve_and_begin,
     publish_item,
 )
-from publish.upload import upload_asset  # noqa: E402
+from publish.upload import public_url_for, upload_asset  # noqa: E402
 
 __all__ = [
     "AccountNotConfigured",
@@ -244,6 +244,7 @@ def post_info_for(
     kind: str,
     media_items: Sequence[dict] | None = None,
     privacy_level: str = SELF_ONLY,
+    content_uuid: str | None = None,
 ) -> dict:
     """
     THE production payload construction site. Dispatch only -- it builds nothing.
@@ -290,10 +291,33 @@ def post_info_for(
         )
 
     if platform_key == "facebook":
+        # WINDOWS #12, closed. Facebook's builder needs mediaItems as
+        # {type, url} at BUILD time -- REQ-029 is enforced by knowing there is
+        # real media and what kind -- but the upload runs after the guard, so
+        # no URL exists yet. `public_url_for` resolves that without reordering
+        # anything: the object key IS the content UUID (D-35), the UUID exists
+        # before this call, and the URL is a local construction over (project
+        # URL, bucket, key). Same value the later upload returns, derived from
+        # the same `_object_key`.
+        #
+        # Derived HERE and not in `run_submit`, so it reaches ONLY Facebook.
+        # Instagram's builder appends `mediaItems` to its payload whenever it is
+        # given any, and its payload is currently built without them; adding
+        # them would change what goes on the wire for the one channel about to
+        # make a real post. A fix for Facebook must not edit Instagram's
+        # payload as a side effect.
+        items = media_items
+        if items is None and content_uuid:
+            items = [
+                {
+                    "type": _media_type_for_kind(kind) or "photo",
+                    "url": public_url_for(content_uuid),
+                }
+            ]
         return build_facebook_post_info(
-            media_items=media_items,
+            media_items=items,
             disclosure_confirmed=_facebook_disclosure_confirmed(
-                conn, media_items=media_items, kind=kind
+                conn, media_items=items, kind=kind
             ),
             caption=caption,
         )
@@ -469,6 +493,7 @@ def run_submit(
                 kind=kind,
                 media_items=media_items,
                 privacy_level=privacy_level,
+                content_uuid=content_uuid,
             )
         except PlatformError as exc:
             refusals[channel_id] = _refuse_channel(
