@@ -51,6 +51,13 @@ PROBE_SNAPSHOT_DIR = REPO_ROOT / "backups" / "capability_probes"
 # test is, by design, indistinguishable from a real crash, so the next test to
 # call begin_intent for the same key would fail with AlreadyInFlight for reasons
 # that have nothing to do with what it was testing.
+#: The secret entry holding the SUITE's own database. Set as the default for
+#: `MEDIA_DB_SECRET_ENTRY` before any pool opens; an explicit env var still wins,
+#: which is what lets a future CI point somewhere else without editing this file.
+#: The fail-closed check below refuses to run if it resolves to production
+#: anyway, so overriding it cannot quietly re-create G-02-1.
+TEST_DB_SECRET_ENTRY = "supabase_db_url_test"
+
 OPS_TABLES = (
     "dead_letter",
     "pipeline_stages",
@@ -128,18 +135,57 @@ def _migrated_database():
     # package -- which took the whole suite from 502 passing to 502 collection
     # errors, silently, because nothing re-ran it. Read through the same
     # accessor db/client.py uses so the two cannot diverge again.
+    import os as _os
+
     from ops.secrets import get_secret, store_location
 
-    from db.client import KEYRING_DB_URL_ENTRY, KEYRING_SERVICE, close_pool
+    from db.client import (
+        DB_SECRET_ENTRY_ENV,
+        KEYRING_DB_URL_ENTRY,
+        KEYRING_SERVICE,
+        close_pool,
+    )
 
-    if not get_secret(KEYRING_DB_URL_ENTRY):
+    # -- G-02-1: the suite gets its OWN database, fail-closed ------------------
+    #
+    # The cleanup fixtures below TRUNCATE `publications` -- REQ-001's
+    # anti-double-post ledger -- along with `assets`, `channels` and `accounts`.
+    # Against the production project that erases the operator's channel config
+    # and the only record saying a post already went out, after which a resubmit
+    # has nothing telling it to refuse. Once a real post exists, that is not
+    # inconvenience, it is a live double-post waiting for someone to run pytest.
+    #
+    # SET FIRST, before anything can open a pool. `db/client` caches its pool, so
+    # a single `get_conn()` earlier in collection would pin production for the
+    # whole session and this guard would be checking a variable nobody reads.
+    _os.environ.setdefault(DB_SECRET_ENTRY_ENV, TEST_DB_SECRET_ENTRY)
+    entry = _os.environ[DB_SECRET_ENTRY_ENV]
+
+    if not get_secret(entry):
         pytest.exit(
-            f"Missing secret {KEYRING_DB_URL_ENTRY!r} in the machine-scoped "
-            f"secret store (service {KEYRING_SERVICE!r}, {store_location()}).\n"
-            f"This is the user_setup step for plan 01-01. Store the Supabase "
-            f"SESSION POOLER URI (port 5432) with:\n"
-            f"    .venv\\Scripts\\python.exe ops/store_secret.py "
-            f"{KEYRING_DB_URL_ENTRY}",
+            f"Missing secret {entry!r} in the machine-scoped secret store "
+            f"(service {KEYRING_SERVICE!r}, {store_location()}).\n"
+            f"The suite runs against its OWN Supabase project so it cannot "
+            f"truncate production data (G-02-1). Store that project's SESSION "
+            f"POOLER URI (port 5432) with:\n"
+            f"    .venv\\Scripts\\python.exe ops/store_secret.py {entry}",
+            returncode=1,
+        )
+
+    # The guard that matters. Comparing the RESOLVED DSNs, not the entry names:
+    # two entries can hold the same connection string, and it is the string that
+    # decides which database gets truncated. A pointer check would pass while
+    # both pointed at production.
+    if get_secret(entry) == get_secret(KEYRING_DB_URL_ENTRY):
+        pytest.exit(
+            f"REFUSING TO RUN: {entry!r} resolves to the SAME database as "
+            f"{KEYRING_DB_URL_ENTRY!r}.\n"
+            f"The cleanup fixtures TRUNCATE publications, assets, channels and "
+            f"accounts. Against production that erases the operator's channel "
+            f"configuration and REQ-001's record of what has already been "
+            f"published -- after which a resubmit can double-post to a live "
+            f"brand account.\n"
+            f"Point {entry!r} at a separate Supabase project.",
             returncode=1,
         )
 

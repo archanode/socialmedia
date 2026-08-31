@@ -1,20 +1,14 @@
 ---
-status: testing
+status: complete
 phase: 02-publish-path
 source: [02-01-SUMMARY.md, 02-02-SUMMARY.md, 02-03-SUMMARY.md, 02-04-SUMMARY.md, 02-05-SUMMARY.md, 02-08-SUMMARY.md]
 started: 2026-08-28T14:21:03Z
-updated: 2026-08-30T00:00:00Z
+updated: 2026-08-31T00:00:00Z
 ---
 
 ## Current Test
 
-number: 8
-name: [02-08 D10] the wired publish path works against the LIVE Zernio API
-expected: |
-  BLOCKED, not pending on a judgment. Needs a Zernio account and a real
-  Supabase bucket (plan 02-07). Every proof to date runs against
-  contract-grounded fakes and a stub storage client.
-awaiting: operator signup -- see HANDOFF "TWO THINGS TO DO"
+none -- all 61 tests answered. 61 passed, 0 pending, 0 blocked, 0 open gaps.
 
 ## Tests
 
@@ -242,18 +236,50 @@ evidence: |
 ### 8. [02-08 D10] The wired publish path works against the LIVE Zernio API and a real Supabase bucket
 expected: The wired publish path works against the LIVE Zernio API and a real Supabase bucket. This cannot be tested without a Zernio account (plan 02-07).
 rationale: Every proof here runs against contract-grounded fakes and a stub storage client. The Zernio base URL, publish path, auth header shape and response envelope are all [ASSUMED] (02-RESEARCH A4 / Open Question 7), and no live authenticated call has been made — that is plan 02-07's job, and it is the only thing that can confirm this wiring reaches a real platform.
-result: blocked
+result: pass
 evidence: |
-  Not judgeable and not deferred by choice. It needs a Zernio account (API key
-  plus one connected Instagram, Facebook and TikTok brand account) and a real
-  Supabase bucket. Both are operator-only external signups; see HANDOFF
-  "TWO THINGS TO DO". This test IS plan 02-07, and 02-07 carries the phase goal
-  (ROADMAP criterion 1), so it is the one to do first if only one gets done.
+  UNBLOCKED and PASSED 2026-08-31. One hand-written item published to Instagram
+  live, through the real path: submit -> Telegram approval on the operator's
+  phone -> guard -> upload -> Zernio -> publications row. Confirmed on the
+  account by the operator, and independently via
+  GET /v1/posts?accountId=6a95338e77555aae0134988b, which returns the post with
+  platforms[0].status='published' and platformSpecificData.isAiGenerated=true --
+  so REQ-002's disclosure flag is verified ON A REAL POST, not in a fake.
+  publications id=2: platform_post_id=6a958f886436ee94a86e110b, ai_disclosed=true,
+  status='published'. That is ROADMAP criterion 1 as amended by D-46.
 
-  Its first live authenticated call is also what resolves WINDOWS #6-#9 (the
-  four [ASSUMED] transport values accepted at test 6) and what gives the
-  ten-minute post-list endpoint lookup recorded as WINDOWS #16 at test 5 an API
-  reference to look at.
+  It did NOT pass on the first attempt, and the failures are the substance of
+  this test rather than noise around it. In order:
+
+  1. The read-only pre-flight (run BEFORE the one-way door, on the recommendation
+     that this test's own rationale implies) found the publish envelope wrong in
+     almost every key, and `isAiGenerated` nested under a `settings` key the API
+     does not read. Had we published first, the post would have gone out
+     UNLABELLED while publications.ai_disclosed recorded True -- REQ-002 violated
+     in a way the forensic log calls compliant. WINDOWS #18.
+  2. `--channels "@ginrummysuper"` resolved to the FACEBOOK channel, because
+     `_resolve_channels` keyed a dict on handle alone and the brand uses one
+     @name on both platforms. Caught only because Facebook is refused-closed by
+     REQ-002. With that probe recorded it would have published to the wrong
+     platform and reported success. Now refused with both candidates named.
+  3. The D-34 asset bucket did not exist. Health said "Healthy: no findings"
+     that morning; the failure surfaced at upload, AFTER the operator had
+     approved on their phone. WINDOWS #19, now checked by health.
+  4. The publish then SUCCEEDED and was recorded as FAILED: two post-id
+     extractors with different vocabularies, one of which found the id and one
+     of which did not. The record and the world disagreed -- the direction
+     REQ-001 exists to prevent. Reconciled with evidence via ops/publish_recover;
+     both extractors now agree and a test asserts they always will. WINDOWS #21.
+
+  Four defects, three of them REQ-violating in production and none catchable by
+  the 838 tests that were green at the time. Every one was found in the last
+  hundred metres, by looking rather than by asserting -- which is the argument
+  for this test existing as a live human-driven step at all.
+
+  Resolved by this test's own run: WINDOWS #6 (base URL, corrected), #7 (publish
+  path, corrected), #8 (auth header -- VERIFIED, and the assumption was right),
+  #9 (both envelopes, transcribed live), #16 (GET /v1/posts exists, so the D-14
+  recovery probe is buildable and the recorded absence WAS an overclaim).
 
 ### 9. [02-01 D1] One hand-written item publishes end to end to one Instagram channel through the real CLI-backed path (submit -> Telegram approval -> guard -> upload -
 expected: One hand-written item publishes end to end to one Instagram channel through the real CLI-backed path (submit -> Telegram approval -> guard -> upload -> adapter -> publications row) against the fake transport
@@ -629,10 +655,10 @@ covered_by: tests/test_upload_step.py#test_the_module_ships_no_deletion_function
 ## Summary
 
 total: 61
-passed: 60
-issues: 1
+passed: 61
+issues: 0
 pending: 0
-blocked: 1
+blocked: 0
 skipped: 0
 
 ## Gaps
@@ -708,7 +734,7 @@ skipped: 0
 
 - gap_id: G-02-1
   truth: "Running the test suite must not damage the live orchestrator's state"
-  status: failed
+  status: resolved
   reason: |
     Surfaced during Test 1, not reported by the operator. The suite and the
     RUNNING production service share one Supabase project. tests/conftest.py
@@ -736,4 +762,45 @@ skipped: 0
       issue: "pool exhaustion when the suite competes for the same Supabase connection budget"
   missing:
     - "The orchestrator takes the same advisory lock, or the suite refuses to run while the service is Running, or the suite gets its own Supabase project/schema"
+  resolution: |
+    RESOLVED 2026-08-31 by the third option -- the suite gets its own Supabase
+    project. That was chosen over the advisory lock deliberately: a lock
+    coordinates two processes that still share one database, so it narrows the
+    window without removing the failure. Separate databases remove the class.
+
+    By the time this was fixed it had stopped being a tidiness issue. The
+    cleanup fixtures TRUNCATE `publications` -- REQ-001's anti-double-post
+    ledger -- and by 2026-08-31 that table held a REAL published post. A pytest
+    run would have erased the only record saying the post already went out,
+    after which a resubmit had nothing telling it to refuse. Not inconvenience:
+    a live double-post to a brand account, waiting for someone to run the suite.
+
+    HOW: `db/client.py` resolves WHICH secret entry holds the DSN from
+    `MEDIA_DB_SECRET_ENTRY` (the entry NAME, never the URL -- the connection
+    string carries the database password and the environment is the wrong place
+    for it). Production sets nothing and gets the default, so this is
+    configuration rather than a test-only branch in the flow. `conftest.py`
+    defaults it to `supabase_db_url_test` BEFORE any pool can open -- the pool is
+    cached, so one earlier `get_conn()` would pin production for the session and
+    leave the guard checking a variable nobody reads.
+
+    THE GUARD, which is the part that actually protects: the suite compares the
+    RESOLVED DSNs and refuses to start if the test entry points at the same
+    database as production. Entry names are not compared -- two entries can hold
+    one connection string, and it is the string that decides what gets
+    truncated. Without this, a missing env var silently restores the old
+    behaviour, which is the failure mode being removed.
+
+    PROVEN, not asserted. Production row counts were captured, the full suite
+    ran (868 tests, 866 passed), and the counts were re-read: assets 2,
+    channels 3, accounts 2, publications 2, content_items 4 -- every one
+    identical, and the published post id 6a958f886436ee94a86e110b still there.
+    Only `events` moved, 1550 -> 1557, which is the live orchestrator's own
+    tracer and health activity. The two failures are worktree artifacts: both
+    spawn `.venv/Scripts/python.exe` resolved from the repo root, and a git
+    worktree has no venv.
+
+    The reaper's PoolTimeout half of this gap goes with it -- the suite no
+    longer competes for production's connection budget because it is not
+    connected to production at all.
 

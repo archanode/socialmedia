@@ -63,6 +63,27 @@ from psycopg_pool import ConnectionPool
 KEYRING_SERVICE = "media-system"
 KEYRING_DB_URL_ENTRY = "supabase_db_url"
 
+#: Env var naming WHICH secret entry holds the DSN. The NAME, never the URL --
+#: the connection string carries the database password, and putting it in the
+#: environment would hand it to every child process and every crash dump.
+#:
+#: Exists because the suite and the live orchestrator shared one Supabase project
+#: (G-02-1), and `tests/conftest.py` TRUNCATEs `publications` -- REQ-001's
+#: anti-double-post ledger -- along with `assets`, `channels` and `accounts`.
+#: Once a real post existed, a `pytest` run could erase the only record saying
+#: "this was already published", and the next submit would have nothing to refuse.
+#:
+#: This is configuration, not a test-only branch: production sets nothing and
+#: gets the default. Nothing in the flow asks "am I under test".
+DB_SECRET_ENTRY_ENV = "MEDIA_DB_SECRET_ENTRY"
+
+
+def db_secret_entry() -> str:
+    """Which secret entry the DSN comes from. Default is production."""
+    import os
+
+    return (os.environ.get(DB_SECRET_ENTRY_ENV) or "").strip() or KEYRING_DB_URL_ENTRY
+
 # Single-operator scale. The Supabase free-tier pooler allows 200 connections,
 # so 5 is not close to any ceiling -- it is small because a small pool makes a
 # connection leak show up immediately as pool exhaustion instead of quietly
@@ -124,13 +145,14 @@ def _fetch_db_url() -> str:
     Never returns it to anywhere but the pool constructor, and never includes
     the value in an exception -- the value contains the database password.
     """
-    url = get_secret(KEYRING_DB_URL_ENTRY)
+    entry = db_secret_entry()
+    url = get_secret(entry)
     if not url:
         raise SecretMissing(
-            f"No {KEYRING_DB_URL_ENTRY!r} found in the machine-scoped secret store "
+            f"No {entry!r} found in the machine-scoped secret store "
             f"under service {KEYRING_SERVICE!r} ({store_location()}).\n"
             f"Store it with:  .venv\\Scripts\\python.exe ops/store_secret.py "
-            f"{KEYRING_DB_URL_ENTRY}\n"
+            f"{entry}\n"
             f"Use the Supabase SESSION POOLER URI (port 5432) -- not the Direct "
             f"Connection (IPv6-only, unreachable here) and not the Transaction "
             f"Pooler (port 6543, breaks prepared statements and advisory locks)."
