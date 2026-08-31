@@ -263,6 +263,37 @@ phase, that is noted inline; it does not widen this phase.
   stays refused-closed exactly as it already was.
   — **Reversibility:** fully reversible; the drafted question is preserved in 02-07-PLAN.md Task 1.
 
+- **D-48 (operator, 2026-08-31):** **Descope plan 02-06 and success criterion 4 out of Phase 2,
+  into a new Phase 2.1 "TikTok publishing and live token rotation".**
+  Criterion 4 (TikTok refresh-token rotation exercised twice, crash-recoverable) and its plan had
+  been blocked since 2026-08-24 on a TikTok developer app only the operator can register. By
+  2026-08-31 they were the *only* thing keeping Phase 2 from sealing: Instagram had been
+  publishing live for a week, UAT was 61/61, the code review was done with all seven findings
+  fixed, and security verified 20/20. Holding a finished phase open on an unobtainable external
+  dependency buys nothing.
+
+  **What this decision is NOT.** It does not declare criterion 4 satisfied, and it does not drop
+  REQ-015 or REQ-032 — both now trace to Phase 2.1 in `REQUIREMENTS.md`, and `02-06-PLAN.md` was
+  **moved** (`git mv` → `.planning/phases/02.1-tiktok-publishing/02.1-01-PLAN.md`), not deleted.
+  Criterion 4's *number* is retained in the Phase 2 list, struck through and pointing at its new
+  home, because `STATE.md`, `HANDOFF.md` and `02-SECURITY.md` all cite "criterion 4" by number and
+  renumbering would silently repoint every one of them.
+
+  **The alternative that was rejected**, explicitly: writing a passing `02-VERIFICATION.md` with
+  the plan still unexecuted. That would have converted an unproven claim into a recorded fact —
+  the precise failure `CLAUDE.md`'s evidence discipline exists to prevent, and worse here than
+  elsewhere because a verification report is exactly the artifact a later session trusts instead
+  of re-checking. Descoping states the same shortfall out loud instead of hiding it.
+
+  This supersedes the note under criterion 4 that "D-46 does not defer this criterion". That was
+  true when written — D-46 deferred the TikTok *account*; D-48 defers this, separately and
+  deliberately.
+
+  — **Reversibility:** fully reversible. Registering the developer app un-gates Phase 2.1 and the
+  plan executes as written; nothing about it was rewritten to fit the move. If the operator would
+  rather TikTok return to Phase 2, moving the file back and un-striking the criterion restores the
+  prior state exactly — `02-SECURITY.md` DV-1 already records what live rotation would upgrade.
+
 ### Claude's Discretion
 
 The operator chose the recommended option in all sixteen questions, so nothing was delegated

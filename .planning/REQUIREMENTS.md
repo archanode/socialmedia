@@ -463,10 +463,10 @@ lands.
 | REQ-001 Idempotent publishing | Phase 02 | — | Pending |
 | REQ-002 AI disclosure always set | Phase 02 (flag) | Phase 03 (C2PA embed) | Pending |
 | REQ-003 No automated outbound engagement | Phase 02 | Phase 05 (Community Manager) | Complete (02-04) |
-| REQ-015 Token lifecycle rotation | Phase 02 | — | Pending |
+| REQ-015 Token lifecycle rotation | Phase 02.1 (moved from 02 by D-48) | Phase 02 built the portable half | Pending — portable half done and mock-proven (02-02); LIVE two-rotation proof is Phase 02.1, operator-gated on a TikTok developer app |
 | REQ-016 Metrics persisted continuously | Phase 02 | — | Complete (02-05, amended per D-45) |
 | REQ-029 Facebook redistribution only | Phase 02 | Phase 05 (calendar) | Pending |
-| REQ-032 TikTok audit readiness | Phase 02 | starts in parallel at Phase 01 | Pending |
+| REQ-032 TikTok audit readiness | Phase 02 (structural) + Phase 02.1 (live audit half, D-48) | starts in parallel at Phase 01 | Pending — 02-03/02-07/02-08 carry the structural parts; the live-audit half moved to Phase 02.1 with the developer app it depends on |
 | REQ-018 Five pre-publish QA gates | Phase 03 | — | Pending |
 | REQ-025 Programmatic text compositing | Phase 03 | — | Pending |
 | REQ-026 Controlled audio rights | Phase 03 | — | Pending |

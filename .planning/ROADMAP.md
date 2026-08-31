@@ -39,7 +39,8 @@ before replanning. See §"Spikes" below.
 Decimal phases appear between their surrounding integers in numeric order.
 
 - [ ] **Phase 1: Foundations and ops skeleton** - Repo, schema, state machine, scheduler, cost ledger, Telegram, service wrapper
-- [ ] **Phase 2: Publish path** - Meta and TikTok publishing, idempotency, disclosure, token lifecycle, metrics
+- [ ] **Phase 2: Publish path** - Instagram publishing, idempotency, disclosure, metrics (TikTok descoped to 2.1 by D-48; Facebook structurally unpublishable through the provider, WINDOWS #17)
+- [ ] **Phase 2.1: TikTok publishing and live token rotation** - OPERATOR-GATED on a TikTok developer app and a brand account. Carries what D-48 descoped from Phase 2
 - [ ] **Phase 3: Generation pipeline** - Higgsfield, images, compositing, shot assembly, five QA gates, C2PA
 - [ ] **Phase 4: Research engine** - Creative Center, YouTube, Trends, nodriver scrapers, identity isolation, outlier scoring
 - [ ] **Phase 5: Agent team and strategy cascade** - Seven standing agents, ephemeral scouts, binding constraints, decorrelated tactics
@@ -90,9 +91,20 @@ everything (Brief §A1 `[V]`).
 
 ### Phase 2: Publish path
 
-**Goal**: A hand-written post publishes to all three channels, cannot be double-published under retry, and its metrics come back three days later. Everything upstream of this is worthless until it works.
+**Goal**: A hand-written post publishes to a live channel, cannot be double-published under retry, and its metrics come back three days later. Everything upstream of this is worthless until it works.
+
+> **Goal amended by D-46 and D-48.** It read "to all three channels". Facebook turned out to be
+> structurally unpublishable through the provider — no AI-disclosure field exists in its docs,
+> dashboard or OpenAPI spec, so REQ-002 cannot be satisfied there at all (WINDOWS #17). TikTok
+> moved to Phase 2.1. What Phase 2 actually proves is the PATH — submit → approval → guard →
+> upload → provider → `publications` — end to end against a real platform, which it does for
+> Instagram. The "three channels" claim is not quietly dropped: it is now Phase 2.1's for
+> TikTok, and blocked on the provider for Facebook.
+
 **Depends on**: Phase 1. **Gated by SPIKE-002.**
-**Requirements**: REQ-001, REQ-002, REQ-003, REQ-015, REQ-016, REQ-029, REQ-032
+**Requirements**: REQ-001, REQ-002, REQ-003, REQ-016, REQ-029, REQ-032
+*(REQ-015 moved to Phase 2.1 by D-48. REQ-032 stays — 02-03/02-07/02-08 carry its
+non-TikTok-live parts; its live-audit half is also Phase 2.1's.)*
 **Success Criteria** (what must be TRUE):
 
   1. One hand-written item publishes successfully to Instagram, Facebook and TikTok.
@@ -112,13 +124,32 @@ everything (Brief §A1 `[V]`).
   3. Every outbound payload carries the platform's AI-disclosure flag set true; a payload with the
      flag absent is rejected by the `PreToolUse` hook.
 
-  4. TikTok refresh-token rotation is exercised twice and the persisted token matches the last
-     issued one; a crash injected between refresh and persist leaves a recoverable state.
+  4. ~~TikTok refresh-token rotation is exercised twice and the persisted token matches the last
+     issued one; a crash injected between refresh and persist leaves a recoverable state.~~
+     **DESCOPED OUT OF PHASE 2 → moved verbatim to Phase 2.1, criterion 1 (D-48, operator,
+     2026-08-31).**
 
-     > **Still open, and unchanged by D-46.** This was already blocked on a TikTok developer app
-     > (plan 02-06), independently of whether a TikTok *brand* account is connected. The portable
-     > half is done and mock-proven; only the live half waits. D-46 does not defer this criterion,
-     > it was already deferred — noted so the two are not later confused for one.
+     > The number is retained rather than closed up, because `STATE.md`, `HANDOFF.md` and
+     > `02-SECURITY.md` all refer to "criterion 4" by number; renumbering would silently
+     > repoint every one of them.
+     >
+     > **What D-48 did and did not decide.** It moved this criterion to its own phase; it did
+     > NOT declare it satisfied, and it did NOT drop REQ-015 or REQ-032. Both requirements now
+     > trace to Phase 2.1 in `REQUIREMENTS.md`. The portable half is done and mock-proven
+     > (`connectors/tiktok_oauth.py`, crash battery in `tests/test_outbox.py`); only the live
+     > half waits, and `02-SECURITY.md` DV-1 records that T-02-09 is therefore closed on mock
+     > evidence only.
+     >
+     > **Why it moved.** It had been blocked since 2026-08-24 on a TikTok developer app that
+     > only the operator can register, and it was the sole thing keeping Phase 2 from sealing
+     > while Instagram publishing had been live and reviewed for a week. Blocking a finished
+     > phase on an unobtainable external dependency buys nothing; the honest move is to name
+     > the remainder as its own gated phase rather than to leave Phase 2 permanently ajar or to
+     > write a verification report that claims more than is true.
+     >
+     > This supersedes the earlier note here that D-46 "does not defer this criterion". That
+     > was accurate when written — D-46 deferred the TikTok *account*, not this. D-48 defers
+     > this, deliberately and separately.
 
   5. Metrics for the published items land in `metrics_timeseries` on schedule, and a collection gap
      raises an alert rather than passing silently.
@@ -131,7 +162,7 @@ Posting API. Idempotency via `publications.idempotency_key` and the outbox patte
 written in the same transaction as approval). Pre-flight auth check before every scheduled post.
 Spec validation.
 
-**Plans**: 6/8 plans executed
+**Plans**: 7/7 plans executed (was 6/8 — 02-06 descoped to Phase 2.1 by D-48)
 
 Plans:
 **Wave 1**
@@ -147,12 +178,62 @@ Plans:
 **Wave 3** *(blocked on Wave 2 completion)*
 
 - [x] 02-05-PLAN.md — Metrics collector + tiered gap detector + scheduler wiring + D-45 REQ-016 amendment (REQ-016)
-- [ ] 02-06-PLAN.md — Live TikTok rotation ×2 (operator-gated: dev app + OAuth consent) closing SPIKE-002 Half B (REQ-015, REQ-032)
+- [→] ~~02-06-PLAN.md~~ — **DESCOPED to Phase 2.1 by D-48** (2026-08-31), where it is `02.1-01-PLAN.md`. Live TikTok rotation ×2, operator-gated on a developer app + OAuth consent, closing SPIKE-002 Half B (REQ-015, REQ-032). The file was MOVED, not deleted — `.planning/phases/02.1-tiktok-publishing/`.
 - [x] 02-08-PLAN.md — Production wiring: payload builders into ops/submit.py (spy-pinned REQ-029/REQ-002/REQ-032 enforcement on the real path) + Supabase upload step as production default (REQ-029, REQ-002, REQ-032)
 
 **Wave 4** *(blocked on Wave 3 completion)*
 
 - [x] 02-07-PLAN.md — Live Zernio bring-up, first live publish to Instagram; Facebook refused-closed until disclosure observed; TikTok and the D-32 visibility probe DEFERRED per D-46 (REQ-032, REQ-002, REQ-029, REQ-001)
+
+---
+
+### Phase 2.1: TikTok publishing and live token rotation
+
+**Created by D-48 (operator, 2026-08-31)** to hold what was descoped out of Phase 2. Nothing here
+is new work invented at descope time — it is Phase 2's criterion 4 and plan 02-06, moved intact so
+that a finished phase is not held open by an external dependency nobody on this side can supply.
+
+**Goal**: Prove the TikTok half of the publish path against the real platform: one `SELF_ONLY`
+publish, and refresh-token rotation exercised twice with a crash injected between refresh and
+persist. Closes SPIKE-002 Half B.
+**Depends on**: Phase 2.
+**Gated by** — and this is the whole reason the phase exists separately:
+  - a **TikTok developer app** (client key + secret, redirect URI
+    `https://media-agency-ops.vercel.app/callback`). Walkthrough:
+    `.planning/spikes/002-tiktok-round-trip/CHECKLIST-human-steps.md`
+  - a **TikTok brand account** to publish to (D-46 — needed before the deferred truths in
+    `02-07-PLAN.md` can be restored)
+
+Both are operator-only. Do not plan around them; the phase simply waits.
+
+**Requirements**: REQ-015, REQ-032 (live-audit half)
+**Success Criteria** (what must be TRUE):
+
+  1. TikTok refresh-token rotation is exercised twice and the persisted token matches the last
+     issued one; a crash injected between refresh and persist leaves a recoverable state.
+
+     > Moved verbatim from Phase 2 criterion 4 by D-48. This is the criterion that upgrades
+     > `02-SECURITY.md`'s DV-1: T-02-09 is presently closed on MOCK evidence only, because the
+     > write-ahead design has never met a real timeout, a real TikTok error shape, or clock
+     > skew. Mock transports cannot exhibit those.
+
+  2. One hand-written item publishes to TikTok, completing Phase 2 criterion 1's "all three
+     channels" for the TikTok third. (Facebook's third is blocked on the provider, not here —
+     WINDOWS #17.)
+
+  3. The D-32 logged-out visibility probe records a real observation, replacing the SELF_ONLY
+     pin that `publish/guard.py` currently holds closed. Until then the guard refuses, which is
+     the correct fail-closed state (`02-SECURITY.md` DV-2).
+
+Scope detail: TikTok Content Posting API via the direct-OAuth track already ported and
+mock-proven in 02-02 (`connectors/tiktok_oauth.py`). The portable half is DONE; only the live
+half is outstanding. Restore the deferred truths listed in `02-07-PLAN.md` as part of this phase.
+
+**Plans**: 0/1 executed
+
+Plans:
+
+- [ ] 02.1-01-PLAN.md — Live TikTok rotation ×2 (operator-gated: dev app + OAuth consent) closing SPIKE-002 Half B (REQ-015, REQ-032). *Moved from `02-06-PLAN.md` by D-48; frontmatter re-homed, body unchanged.*
 
 ---
 
