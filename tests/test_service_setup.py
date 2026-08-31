@@ -214,12 +214,40 @@ def test_the_repo_root_is_not_resolved_during_parameter_binding(script_text):
     assert "$PSScriptRoot" in script_text
 
 
+def _is_elevated() -> bool:
+    """True when this process is running as Administrator."""
+    try:
+        import ctypes
+
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:  # noqa: BLE001 -- not Windows, or the call is unavailable
+        return False
+
+
 @pytest.mark.slow
+@pytest.mark.skipif(
+    _is_elevated(),
+    reason=(
+        "This test EXECUTES the real installer and relies on the elevation guard "
+        "to stop it. In an elevated shell there is no guard, and the script runs: "
+        "on 2026-08-31 a `pytest` run from an admin PowerShell reconfigured the "
+        "live MediaSystemOrchestrator, left it STOPPED, and changed its start type "
+        "to Manual -- silently breaking the reboot survival Phase 1 verified. "
+        "Skipped rather than made safe, because there is no safe way to run an "
+        "installer against a production service."
+    ),
+)
 def test_both_invocation_forms_refuse_cleanly_when_not_elevated():
     """
-    Executes the real script, which is safe because it cannot get past the
-    elevation guard here -- and that is exactly what is being asserted. This is
-    the only part of the installer a test can legitimately run.
+    Executes the real script, relying on the elevation guard to stop it.
+
+    The guard IS the safety mechanism, so this can only run where the guard will
+    fire -- an unelevated shell. The skipif above enforces that; the docstring
+    used to claim the script "cannot get past the elevation guard here", which was
+    an assumption about the operator's terminal, not a property of the test.
+
+    An assumption about the environment, written as a safety argument, is how a
+    test suite ends up stopping a production service.
     """
     for argv in (
         ["powershell.exe", "-NoProfile", "-File", str(SCRIPT), "-VerifyOnly"],
@@ -253,6 +281,25 @@ def test_verify_only_installs_the_canary_and_then_restores_the_orchestrator(
     restore = verify_block.split("Restoring", 1)[1]
     assert '"-m orchestrator.main"' in restore
     assert "AppExit Default Restart" in restore
+
+    # The START TYPE must be restored too, inside the -VerifyOnly block.
+    #
+    # Regression, 2026-08-31. The canary sets SERVICE_DEMAND_START so nssm cannot
+    # relaunch a one-shot forever, and SERVICE_AUTO_START was only re-applied by
+    # the FULL install path, which -VerifyOnly exits before reaching. A verify run
+    # therefore left MediaSystemOrchestrator on Manual: still present, still
+    # startable by hand, and silently unable to come back from a reboot -- the
+    # property REQ-014 and Phase 1's reboot-survival proof rest on.
+    #
+    # Asserted against the -VerifyOnly block specifically, not the whole script,
+    # because the full install already sets it and a whole-file search would pass
+    # on that occurrence while verify-only stayed broken. That is exactly how this
+    # went unnoticed.
+    assert "Start SERVICE_AUTO_START" in restore, (
+        "-VerifyOnly must restore SERVICE_AUTO_START. A verify mode that mutates "
+        "the service's start type is not read-only, and the damage is invisible "
+        "until the next reboot does not bring the orchestrator back."
+    )
 
 
 # ---------------------------------------------------------------------------

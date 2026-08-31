@@ -312,6 +312,24 @@ if ($VerifyOnly) {
     Invoke-Nssm set $ServiceName AppEnvironmentExtra `
         "$SubagentDepthVar=$SubagentDepth" "$SubagentConcurrentVar=$SubagentConcurrent"
 
+    # Restore the START TYPE the canary changed. Added 2026-08-31 after a
+    # -VerifyOnly run left MediaSystemOrchestrator on SERVICE_DEMAND_START:
+    # the canary sets demand-start above so nssm cannot relaunch a one-shot
+    # forever, and SERVICE_AUTO_START was only re-applied by the FULL install
+    # path further down -- which -VerifyOnly exits before reaching.
+    #
+    # The consequence was silent and serious. The service still existed and could
+    # still be started by hand, so nothing looked wrong; it simply would not come
+    # back after a reboot, which is the exact property REQ-014 and Phase 1's
+    # reboot-survival proof depend on. A machine that reboots for Windows Update
+    # at 3am would have come back with no orchestrator and no error anywhere.
+    #
+    # A "verify" that mutates start-up state is not read-only. Restoring it here
+    # rather than at the end of the full install keeps the change scoped to the
+    # block that made it.
+    Invoke-Nssm set $ServiceName Start SERVICE_AUTO_START
+    Write-Ok "Start type restored to SERVICE_AUTO_START"
+
     Write-Step "What the service context found"
     & $VenvPython -m ops.verify_service_secret --report
     $verdict = $LASTEXITCODE
