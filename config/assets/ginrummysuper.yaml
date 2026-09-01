@@ -255,19 +255,70 @@ content_pillars:
 
 # -------------------------------------------------------- visual identity
 visual_identity:
-  status: OWNER_INPUT_REQUIRED
+  status: PARTIAL          # reference library located; brand SPEC still missing
+
+  # ------------------------------------------------------------------ the library
+  approved_creative_library:
+    source: miro
+    board_url: "https://miro.com/app/board/uXjVJvTUQts="
+    verified: "2026-09-01 — read via the Miro API, 732 items / 309 images"
+    structure:
+      # Three top-level sections, each split the same way, with a green
+      # "LAST APPROVED IMAGES / VIDEOS" marker band.
+      - "GOOGLE ADS  → [UI] Images, [ANIM] Videos"
+      - "FACEBOOK ADS → [UI] Images, [ANIM] Videos"
+      - "POSTS        → [UI] General Posts, [UI] Holidays"
+    relevance: |
+      POSTS / [UI] General Posts and [UI] Holidays are the directly relevant
+      sections — approved ORGANIC social creative, as opposed to the ad units in
+      the other two. The Holidays frame maps onto the `whats_on` content pillar
+      almost exactly.
+    naming_convention: |
+      Observed: `SM_Post_Halloween_1080x1350.png`, `SM_Post_Spooky_Deal_1080x1350.png`
+      — `SM_Post_<theme>_<width>x<height>.png`. 1080×1350 is Instagram's 4:5
+      portrait, which is the working size for feed posts here.
+
+  # ------------------------------------------------- ⚠ NOT a runtime asset source
+  runtime_constraint: |
+    MIRO CANNOT SERVE THE PUBLISH PATH. Verified, not assumed: `image_get_url`
+    returns a SIGNED CloudFront link carrying `Expires=1788282616` —
+    2026-09-01T17:10:16Z, about 17 hours after it was issued — plus a
+    `Signature` and `Key-Pair-Id`. The underlying `api.miro.com/v2/...` form
+    needs API auth besides.
+
+    The provider fetches media URLs UNAUTHENTICATED and they must stay
+    reachable, which is the whole reason D-34 puts published assets in a PUBLIC
+    Supabase bucket. Handing Zernio a Miro link would either 403 immediately or
+    — worse — work in testing and then rot, turning a published post's media
+    into a dead link some hours later, with nothing on our side looking wrong.
+
+    So the flow is: Miro is where humans approve and where style is referenced;
+    `publish/upload.py` puts the actual bytes in Supabase and that public URL is
+    what crosses the boundary. Anything that wants a Miro asset at build time
+    must DOWNLOAD and RE-UPLOAD it, never link it.
+
   known_public_assets:
     - "App icon + store screenshots (iOS id1485220209, Play com.zarzilla.GinRummy)"
     - "zarzilla.com/games/gin-rummy-super key art"
+
   known_palette_fragment:
     # from the GRS email HTML spec — likely the closest thing to a codified brand palette
     background: "#160B33"
     cta_gradient: ["#7AE830", "#2EA313"]
-  needed:
-    - "logo lockups (light/dark, horizontal/stacked), SVG + PNG"
-    - "full palette with hex + usage rules"
-    - "type stack + licence scope for social use"
-    - "canonical file location (Drive folder ID, or a repo path) so the poster can resolve assets at build time"
+
+  # --------------------------------------------------------------- still missing
+  still_needed:
+    # The board is an approved-OUTPUT library, not a brand SPEC. It shows what
+    # good looks like; it does not state the rules. Phase 3's compositing needs
+    # the rules, because it generates new artwork rather than re-posting old.
+    - "logo lockups (light/dark, horizontal/stacked), SVG + PNG — not on the board"
+    - "full palette with hex + usage rules — only the two email-spec fragments above"
+    - "type stack + licence scope for social use — licence matters, the system will set type programmatically"
+  note: |
+    The board DOES answer the old "canonical file location" question for
+    REFERENCE imagery, which was the ask. It does not answer it for BUILD-TIME
+    brand assets — see runtime_constraint. Those two needs were conflated in the
+    original brief entry and are now separated.
 
 # ------------------------------------------------------------------ budget
 monthly_budget_cap:
