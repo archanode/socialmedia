@@ -101,6 +101,18 @@ PRIVACY_LEVELS = (
 #: that this value is a decision and not a spelling.
 SELF_ONLY = "SELF_ONLY"
 
+#: D-49: the AI disclosure Facebook publishes carry in the caption, because the
+#: provider exposes no structured field for it (WINDOWS #17).
+#:
+#: RESTATED from `publish/guard.py`, not imported, for exactly the reason
+#: PRIVACY_LEVELS above is restated: the guard must not import from the layer it
+#: guards, or it can be disarmed by editing that layer. Two copies is the
+#: deliberate cost, and the drift is caught rather than hoped away —
+#: `tests/test_disclosure_guard.py::test_the_caption_marker_does_not_drift`,
+#: the same treatment `tests/test_visibility_probe.py` gives PRIVACY_LEVELS.
+AI_DISCLOSURE_CAPTION_MARKER = "made with ai"
+CAPTION_KEY = "caption"
+
 #: `[CITED]` docs.zernio.com/platforms/tiktok, fetched 2026-08-27. Field names
 #: cross-verified against CONTEXT.md D-30's independently-recorded list.
 #:
@@ -579,18 +591,42 @@ def build_facebook_post_info(
                 "flag on EVERY published item."
             )
 
+    # D-49 (operator, 2026-09-01) replaces the probe requirement with a CAPTION
+    # requirement. The builder half of REQ-002 exists so that a non-disclosing
+    # payload cannot be CONSTRUCTED, not merely rejected later -- so this must
+    # move in step with `publish/guard.py` or the two halves disagree about what
+    # "disclosed" means, which is the WINDOWS #21 defect in a new place.
+    #
+    # `disclosure_confirmed` is retained and still defaults False, but it no
+    # longer means "a probe row exists". It now means the caller has confirmed
+    # the caption carries the disclosure. Kept rather than deleted because it is
+    # the explicit acknowledgement that stops a caller reaching REQ-002's one
+    # unobserved platform by accident.
+    caption_text = overrides.get(CAPTION_KEY)
+    caption_text = caption_text if isinstance(caption_text, str) else ""
+    if AI_DISCLOSURE_CAPTION_MARKER not in caption_text.casefold():
+        raise _refuse(
+            f"REQ-002: this Facebook publish is refused because its caption does "
+            f"not carry the AI disclosure. It must contain "
+            f"{AI_DISCLOSURE_CAPTION_MARKER!r} (case-insensitive); got "
+            f"{caption_text[:120]!r}. Zernio exposes no structured "
+            f"AI-disclosure field for Facebook (WINDOWS #17, Open Question 2 "
+            f"resolved NEGATIVE), so on this platform the CAPTION is the "
+            f"disclosure mechanism -- there is no flag elsewhere covering for "
+            f"it. `provenance_info` is still sent below because Meta documents "
+            f"it [V] and it costs nothing to be right if Zernio ever forwards "
+            f"it; it is simply not something we can prove arrives."
+        )
+
     if not disclosure_confirmed:
         raise _refuse(
-            "REQ-002: this Facebook publish is refused because no "
-            "('facebook','ai_disclosure') capability_probes row exists for this "
-            "media type. Meta documents `provenance_info` on the Page /photos "
-            "edge [V], but D-29 routes publishing through Zernio and whether "
-            "Zernio FORWARDS it is [M] -- unobserved. The operator's 2026-08-27 "
-            "decision was explicit: do not amend REQ-002, refuse rather than "
-            "publish undisclosed. Record the probe with `python -m "
-            "ops.record_probe --platform facebook --capability ai_disclosure "
-            "--media-type photo --evidence ...` once it is seen working on the "
-            "wire."
+            "REQ-002: this Facebook publish is refused because the caller did "
+            "not pass disclosure_confirmed=True. Since D-49 that flag asserts "
+            "the CAPTION carries the disclosure (checked independently above), "
+            "not that a capability_probes row exists. It is deliberately not "
+            "defaulted: Facebook is the one platform whose structured "
+            "disclosure field is unobserved on our path, and reaching it by "
+            "accident is the thing this argument exists to prevent."
         )
 
     post_info: dict[str, Any] = {

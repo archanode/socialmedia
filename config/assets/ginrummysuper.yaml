@@ -77,19 +77,28 @@ channels:
     db_channel_id: 5
     status: active
     followers: 35000          # [V] public page header, 2026-09-01
+    disclosure_via: caption   # D-49, 2026-09-01
     note: |
       The brief calls Facebook the PRIMARY platform for this 45+ US female
-      cohort, and it holds the largest owned audience at 35K.
+      cohort, and it holds the largest owned audience at 35K — 19× Instagram's
+      1,885. Competitor research agrees from a second direction: the direct
+      rivals run Facebook and not Instagram.
 
-      ⚠ AND WE CANNOT PUBLISH TO IT. Zernio exposes no AI-disclosure field for
-      Facebook (WINDOWS #17), so REQ-002 cannot be satisfied and the guard
-      refuses it closed. This is a provider capability gap, not a setting.
+      ✅ UNBLOCKED 2026-09-01 (D-49). Facebook was refused-closed because Zernio
+      exposes no AI-disclosure field (WINDOWS #17, now fixed). Disclosure now
+      lives in the CAPTION and is enforced at both REQ-002 points — the guard
+      refuses a publish whose caption lacks "made with ai", and the builder
+      refuses to construct one.
 
-      THIS IS NOW THE MOST IMPORTANT UNBLOCKED PROBLEM IN THE PROJECT: the
-      strategy's primary channel and largest audience is the one channel the
-      publish path cannot reach. Worth reconsidering the provider on this basis
-      alone — D-29 chose Zernio partly on price, before Facebook was known to be
-      structurally unpublishable through it.
+      ⚠ EVERY FACEBOOK CAPTION MUST CARRY THE DISCLOSURE. This is not advisory:
+      a caption without it is refused before any platform call. Whatever writes
+      Facebook captions — the CMO, the Copywriter, a human — must include it, and
+      `never_say` below must never be read as licence to drop it.
+
+      Note the interaction with the compliance block: the caption is also where
+      the blocked_terms filter applies. One string now carries both the mandatory
+      disclosure and the prohibited-term check, so the QA gate must run both over
+      it and not treat "passes never_say" as "ready to publish".
   - platform: tiktok
     handle:                   # [ ] none exists
     status: not_connected

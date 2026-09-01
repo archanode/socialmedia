@@ -33,10 +33,18 @@ from connectors.ports import PlatformError
 PHOTO = {"type": "image", "url": "https://example.supabase.co/storage/v1/object/public/a.jpg"}
 
 
+#: D-49: a Facebook caption must carry the AI disclosure or the builder refuses.
+#: Defaulted here so each test breaks only the thing it means to break — a test
+#: that fails on a missing disclosure while trying to assert something about link
+#: rejection tells you nothing about link rejection.
+DISCLOSED_CAPTION = "Deck reveal. Made with AI."
+
+
 def _fb(**kw):
     """Build a Facebook payload that is valid apart from whatever the test breaks."""
     kw.setdefault("media_items", [PHOTO])
     kw.setdefault("disclosure_confirmed", True)
+    kw.setdefault("caption", DISCLOSED_CAPTION)
     return build_facebook_post_info(**kw)
 
 
@@ -89,7 +97,7 @@ def test_caption_url_permitted():
     builder that refused captions containing "https://" would be enforcing a
     rule nobody wrote while the actual rule stayed enforceable by spelling.
     """
-    built = _fb(caption="new drop is live -- link in bio https://zarzilla.com")
+    built = _fb(caption="new drop is live -- link in bio https://zarzilla.com. Made with AI.")
     assert "https://zarzilla.com" in built["caption"]
     assert built["mediaItems"] == [PHOTO]
     # And the medium is genuinely still media, not a link.
@@ -204,6 +212,7 @@ def test_a_mediaitems_override_alone_is_still_validated():
     """
     built = build_facebook_post_info(
         disclosure_confirmed=True,
+        caption=DISCLOSED_CAPTION,
         mediaItems=[PHOTO],
     )
     assert built["mediaItems"] == [PHOTO]

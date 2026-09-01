@@ -127,6 +127,20 @@ SELF_ONLY = "SELF_ONLY"
 CAPABILITY_PUBLIC_VISIBILITY = "public_visibility"
 CAPABILITY_AI_DISCLOSURE = "ai_disclosure"
 
+#: D-49 (operator, 2026-09-01). The AI disclosure Facebook publishes carry IN THE
+#: CAPTION, because the provider exposes no structured field for it.
+#:
+#: Matched case-insensitively as a substring, so "Made with AI", "made with ai"
+#: and "... — Made with AI." all satisfy it. Deliberately a plain phrase and not
+#: a regex: this string is the entire REQ-002 mechanism on this platform, and a
+#: regex is a thing that can be subtly wrong in a way a literal cannot.
+AI_DISCLOSURE_CAPTION_MARKER = "made with ai"
+
+#: Where the caption lives in `post_info`. One name, because the builders and the
+#: guard disagreeing about which key holds the caption is the WINDOWS #21 defect
+#: in a new place — two readings of one payload, silently different.
+CAPTION_KEY = "caption"
+
 
 class PublishRefused(Exception):
     """
@@ -663,11 +677,50 @@ def _enforce_probe_gates(
     # a probe requirement there would be caution wearing evidence's clothes.
     gated_media_types: tuple[str, ...] = ()
     if platform == "facebook":
-        # EVERY Facebook publish, of every media type. Meta documents the field
-        # [V] but D-29 publishes through Zernio, whose Facebook docs expose none
-        # -- so whether it is forwarded is [M] and unobserved (Open Question 2).
-        # The operator's decision was explicit: do not amend REQ-002, refuse.
-        gated_media_types = facebook_media_types(post_info)
+        # D-49 (operator, 2026-09-01) REPLACES the probe requirement here.
+        #
+        # WAS: every Facebook publish refused, because Zernio exposes no
+        # structured AI-disclosure field and an unobserved mechanism cannot be
+        # trusted (WINDOWS #17, Open Question 2 resolved NEGATIVE). That refusal
+        # was correct and it blocked the asset's PRIMARY channel and largest
+        # audience — 35K followers against Instagram's 1.9K — indefinitely,
+        # waiting on a provider capability that does not exist.
+        #
+        # NOW: disclosure happens IN THE CAPTION, and this gate verifies it.
+        #
+        # Why this satisfies REQ-002 rather than bending it. The invariant
+        # requires that every published item DISCLOSES, and forbids logic that
+        # hides or minimizes AI use. It does not mandate a particular transport
+        # for the disclosure — a caption a human reads discloses at least as
+        # plainly as a boolean a human never sees. What it forbids is publishing
+        # undisclosed, and this refuses exactly that.
+        #
+        # It is also STRICTER than the probe it replaces, in the way that counts.
+        # A probe row is recorded ONCE and then trusted forever; this is checked
+        # on EVERY publish, against the actual bytes about to go out. The rejected
+        # alternative — publish undisclosed and rely on Meta's automatic labelling
+        # — depends on a third party detecting embedded provenance we do not yet
+        # emit (REQ-002's C2PA half is Phase 3), so it is an assumption about
+        # someone else's system where this is a fact about ours.
+        caption = post_info.get(CAPTION_KEY) if isinstance(post_info, dict) else None
+        caption_text = caption if isinstance(caption, str) else ""
+        if AI_DISCLOSURE_CAPTION_MARKER not in caption_text.casefold():
+            refuse(
+                DisclosureNotSet(
+                    f"Facebook publishes disclose in the CAPTION (D-49), and this "
+                    f"caption does not. It must contain "
+                    f"{AI_DISCLOSURE_CAPTION_MARKER!r} (case-insensitive); got "
+                    f"{caption_text[:120]!r}. Zernio exposes no structured "
+                    f"AI-disclosure field for Facebook (WINDOWS #17), so the "
+                    f"caption IS the REQ-002 mechanism on this platform — there "
+                    f"is no flag elsewhere that could be covering for it. Add the "
+                    f"disclosure to the caption; do not remove this check."
+                ),
+                capability=CAPABILITY_AI_DISCLOSURE,
+                media_type="caption",
+            )
+        # Falls through with gated_media_types empty: the caption check above IS
+        # the Facebook disclosure gate now, so no probe row is required.
     elif platform == "tiktok":
         raw = post_info.get("media_type") if isinstance(post_info, dict) else None
         if raw and str(raw).strip().lower() == "photo":

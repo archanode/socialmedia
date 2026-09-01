@@ -21,19 +21,40 @@ The asymmetry between platforms is evidence-shaped, not preference-shaped:
              applies to PHOTO carousels is unconfirmed (A2), so photo posts are
              refused until an observation says otherwise.
   facebook   Meta documents `provenance_info` on the Page /photos edge `[V]`,
-             but whether ZERNIO forwards it is `[M]` and unobserved. So every
-             Facebook publish is refused until a probe row exists.
+             but whether ZERNIO forwards it is `[M]` and unobserved — Open
+             Question 2 resolved NEGATIVE: no such field exists in Zernio's docs,
+             dashboard or OpenAPI spec (WINDOWS #17). So the disclosure lives in
+             the CAPTION, and both halves check for it (D-49, 2026-09-01).
 
 That last one is the point of the whole design: a field existing in a vendor's
 documentation is not the same claim as the field working on our path, and this
 project's evidence discipline does not let the second be inferred from the
 first.
+
+D-49 did not weaken that. It answered it. From 2026-08-27 the honest response to
+"we cannot prove Facebook disclosure arrives" was to refuse every Facebook
+publish — correct, and it left the asset's largest audience (35K, against
+Instagram's 1.9K) unreachable on a provider capability that does not exist and
+was never going to. The caption is a disclosure mechanism we CAN prove arrives,
+because we write it into the bytes ourselves.
+
+It is also stricter than what it replaced: a probe row was recorded once and
+trusted forever, while the caption is checked on every publish against the
+payload about to go out. `provenance_info` is still sent — Meta documents it and
+it costs nothing to be right if Zernio ever forwards it — so Facebook now
+discloses twice, and the half we can guarantee is the one a human reads.
 """
 
 from __future__ import annotations
 
 import pytest
 
+from connectors.payload_builders import (
+    AI_DISCLOSURE_CAPTION_MARKER as builders_marker,
+)
+from connectors.payload_builders import (
+    CAPTION_KEY as builders_caption_key,
+)
 from connectors.payload_builders import (
     build_facebook_post_info,
     build_instagram_post_info,
@@ -43,12 +64,15 @@ from connectors.fakes.fake_zernio import DISCLOSURE_FIELDS as FAKE_DISCLOSURE_FI
 from connectors.ports import PlatformError
 from ops.record_probe import record_probe
 from publish.guard import (
+    AI_DISCLOSURE_CAPTION_MARKER,
+    CAPTION_KEY,
     DISCLOSURE_FIELDS,
     CapabilityNotProbed,
     DisclosureNotProbed,
     DisclosureNotSet,
     PublishRefused,
     VisibilityNotProbed,
+    capability_probe_passed,
     enforce_publish_invariants,
 )
 
@@ -64,6 +88,10 @@ def _build_instagram(**overrides):
 
 
 def _build_facebook(**overrides):
+    # D-49: the caption carries the disclosure on Facebook, so the builder
+    # refuses without it. Defaulted so a test breaking `provenance_info` fails
+    # on provenance, not on a missing caption it never meant to omit.
+    overrides.setdefault("caption", "Deck reveal. Made with AI.")
     return build_facebook_post_info(
         media_items=[PHOTO], disclosure_confirmed=True, **overrides
     )
@@ -138,19 +166,49 @@ def test_facebook_provenance_is_set_and_cannot_be_falsified():
         assert "REQ-002" in str(exc.value)
 
 
-def test_facebook_is_refused_entirely_until_the_disclosure_probe_exists():
+def test_facebook_builder_refuses_without_disclosure_confirmed():
     """
     Absent and false `disclosure_confirmed` refuse identically.
 
-    The operator's 2026-08-27 decision was explicit -- do NOT amend REQ-002 --
-    so the honest state for a platform whose disclosure path is unobserved is
-    'we do not publish there yet', not 'we publish and hope'.
+    D-49 CHANGED WHAT THIS FLAG MEANS but not that it is required. It used to
+    assert "a capability_probes row exists"; it now asserts "the caption carries
+    the disclosure". It is still not defaulted, and deliberately so: Facebook is
+    the one platform whose STRUCTURED disclosure field is unobserved on our path,
+    so reaching it by accident is the thing this argument exists to prevent.
+
+    A compliant caption is supplied here so the refusal under test is the flag,
+    not the caption — the caption has its own test below.
     """
     for kwargs in ({}, {"disclosure_confirmed": False}, {"disclosure_confirmed": None}):
         with pytest.raises(PlatformError) as exc:
-            build_facebook_post_info(media_items=[PHOTO], **kwargs)
+            build_facebook_post_info(
+                media_items=[PHOTO], caption="Made with AI.", **kwargs
+            )
         assert "REQ-002" in str(exc.value)
-        assert "ai_disclosure" in str(exc.value)
+
+
+def test_facebook_builder_refuses_an_undisclosed_caption():
+    """
+    D-49, the builder half. A non-disclosing Facebook payload cannot be BUILT.
+
+    The guard catches a hand-assembled payload; this catches one built through
+    the sanctioned path. Neither makes the other redundant — a builder only
+    constrains callers who use it, a guard only rejects what somebody already
+    built, and REQ-002 says EVERY published item.
+    """
+    for caption in (None, "", "Deck reveal today.", "made with love"):
+        kwargs = {} if caption is None else {"caption": caption}
+        with pytest.raises(PlatformError) as exc:
+            build_facebook_post_info(
+                media_items=[PHOTO], disclosure_confirmed=True, **kwargs
+            )
+        assert "REQ-002" in str(exc.value)
+        assert AI_DISCLOSURE_CAPTION_MARKER in str(exc.value)
+
+    ok = build_facebook_post_info(
+        media_items=[PHOTO], disclosure_confirmed=True, caption="Made with AI."
+    )
+    assert ok["provenance_info"]["is_gen_ai"] is True
 
 
 def test_tiktok_photo_is_refused_until_the_photo_disclosure_probe_exists():
@@ -317,102 +375,151 @@ def test_a_flat_provenance_key_does_not_count_as_disclosure(guarded):
         assert exc.value.reason == "disclosure_not_set"
 
 
-def test_facebook_disclosure_path(guarded):
-    """
-    Refused with no probe row; permitted with one plus `provenance_info`.
+#: The caption every Facebook publish must carry (D-49). Imported rather than
+#: retyped -- a test asserting its own copy of the marker would pass while the
+#: guard checked a different string, which is the two-spellings-of-one-fact
+#: defect this project has already paid for three times.
+_FB_DISCLOSED_CAPTION = f"Knock at the right moment. {AI_DISCLOSURE_CAPTION_MARKER}."
 
-    Both directions, because only the pair proves the gate is a stored flag.
-    The refusal is NOT about the payload -- it discloses correctly -- it is
-    about the mechanism: Meta documents the field `[V]`, D-29 publishes through
-    Zernio, and whether Zernio forwards it is `[M]` and unobserved. The
-    operator's 2026-08-27 decision was to refuse rather than amend REQ-002.
-    """
-    conn = guarded
-    disclosed = {
-        "provenance_info": {"is_gen_ai": True, "provenance_type": "C2PA"},
-        "mediaItems": [PHOTO],
+#: Facebook now carries the disclosure TWICE, and both are required.
+#:
+#: `provenance_info` is the structural flag Meta documents on the Page /photos
+#: edge `[V]`. D-49 did NOT remove it, and the distinction matters: the open
+#: question was only ever whether ZERNIO FORWARDS it, never whether it is the
+#: right thing to send. Dropping it because the provider might discard it would
+#: be exactly the "logic that hides or minimizes AI use" REQ-002 forbids, and it
+#: would silently break the day Zernio adds the field.
+#:
+#: So: the flag is what we SEND, the caption is what a human READS, and the
+#: caption is the half we can prove arrives. Belt and braces, on the one platform
+#: where the mechanism is unobserved.
+_FB_PROVENANCE = {"is_gen_ai": True, "provenance_type": "C2PA"}
+
+
+def _fb(caption, items=None):
+    """A Facebook payload that satisfies the structural flag, so the caption is what varies."""
+    return {
+        "provenance_info": dict(_FB_PROVENANCE),
+        "caption": caption,
+        "mediaItems": items if items is not None else [PHOTO],
     }
 
-    with pytest.raises(DisclosureNotProbed) as exc:
-        _enforce(conn, "facebook", disclosed)
-    assert exc.value.reason == "disclosure_not_probed"
-    assert _last_refusal(conn)["media_type"] == "photo"
 
-    # Fail-closed by inheritance: the obvious `except DisclosureNotSet` catches
-    # "we cannot prove the mechanism", exactly as it catches PlatformUnknown.
-    assert isinstance(exc.value, DisclosureNotSet)
-    assert isinstance(exc.value, CapabilityNotProbed)
+def test_the_caption_marker_does_not_drift():
+    """
+    The guard and the builder each hold their own copy. They must agree.
 
-    record_probe(
-        conn,
-        platform="facebook",
-        capability="ai_disclosure",
-        media_type="photo",
-        evidence=(
-            "Zernio forwarded provenance_info on post fb_123; the Page post "
-            "showed Meta's AI-info label on 2026-09-04"
-        ),
-    )
+    Restated rather than imported on purpose — `publish/guard.py` must not import
+    from `connectors/`, or the guard can be disarmed by editing the thing it
+    guards. That is the same argument PRIVACY_LEVELS makes, and it gets the same
+    treatment: two copies, and a test that fails the moment they diverge.
+
+    Drift here is not cosmetic. If the builder required "made with ai" and the
+    guard checked for something else, every Facebook publish would be refused by
+    a guard reading a caption the builder had just correctly written — or worse
+    in the other direction, the guard would pass a caption the builder never
+    checked.
+    """
+    assert AI_DISCLOSURE_CAPTION_MARKER == builders_marker
+    assert CAPTION_KEY == builders_caption_key
+
+
+def test_facebook_requires_the_disclosure_in_the_caption(guarded):
+    """
+    D-49, both directions. The caption IS the REQ-002 mechanism on Facebook.
+
+    REPLACES the probe gate. Until 2026-09-01 every Facebook publish was refused
+    outright: Zernio exposes no structured AI-disclosure field (WINDOWS #17), and
+    an unobserved mechanism cannot be trusted. That refusal was correct and it
+    blocked the asset's PRIMARY channel and largest audience -- 35K followers
+    against Instagram's 1.9K -- on a provider capability that does not exist.
+
+    The operator's decision was to disclose in the caption instead. That is not
+    a relaxation of REQ-002: the invariant requires that every item DISCLOSES and
+    forbids hiding AI use, and a caption a human reads discloses at least as
+    plainly as a boolean a human never sees. It is checked on EVERY publish
+    against the bytes about to go out, where a probe row was recorded once and
+    trusted forever.
+
+    Both directions asserted, because only the pair proves it is a real gate
+    rather than a comment.
+    """
+    conn = guarded
+    undisclosed = _fb("Knock at the right moment.")
+    with pytest.raises(DisclosureNotSet) as exc:
+        _enforce(conn, "facebook", undisclosed)
+    assert exc.value.reason == "disclosure_not_set"
+
+    disclosed = _fb(_FB_DISCLOSED_CAPTION)
     assert _enforce(conn, "facebook", disclosed) == "701:702"
 
 
-def test_a_facebook_photo_probe_does_not_lift_facebook_video(guarded):
+def test_facebook_caption_disclosure_is_case_insensitive(guarded):
     """
-    Meta's own docs split exactly here, so our gate does too.
+    "Made with AI" is how a human writes it; the check must not be brittle.
 
-    `provenance_info` is documented on the Page `/photos` edge `[V]` and appears
-    in NO writable parameter list for `/videos` or the Reels finish phase
-    `[V-negative]`. Letting a photo observation lift video would be inventing a
-    generalization the primary source refuses to make.
-    """
-    conn = guarded
-    record_probe(
-        conn,
-        platform="facebook",
-        capability="ai_disclosure",
-        media_type="photo",
-        evidence="photo path observed working",
-    )
-    video_post = {
-        "provenance_info": {"is_gen_ai": True, "provenance_type": "C2PA"},
-        "mediaItems": [{"type": "video", "url": "https://x/a.mp4"}],
-    }
-    with pytest.raises(DisclosureNotProbed) as exc:
-        _enforce(conn, "facebook", video_post)
-    assert _last_refusal(conn)["media_type"] == "video"
-    assert exc.value.reason == "disclosure_not_probed"
-
-
-def test_a_mixed_facebook_carousel_needs_both_media_types_probed(guarded):
-    """
-    A mixed post is two claims, not one that is "probably fine".
-
-    Probing only the photo half and publishing a mixed carousel would publish an
-    undisclosed video inside a post we recorded as compliant.
+    A gate that accepted only one casing would be failed by correct content and
+    would eventually be loosened by someone in a hurry -- which is how a REQ-002
+    control gets removed for a reason that looks like a typo fix.
     """
     conn = guarded
-    mixed = {
-        "provenance_info": {"is_gen_ai": True, "provenance_type": "C2PA"},
-        "mediaItems": [PHOTO, {"type": "video", "url": "https://x/a.mp4"}],
-    }
-    record_probe(
-        conn,
-        platform="facebook",
-        capability="ai_disclosure",
-        media_type="photo",
-        evidence="photo path observed working",
-    )
-    with pytest.raises(DisclosureNotProbed):
-        _enforce(conn, "facebook", mixed)
+    for caption in (
+        "Made with AI",
+        "made with ai",
+        "MADE WITH AI",
+        "Deck reveal today - Made with AI.",
+    ):
+        assert _enforce(conn, "facebook", _fb(caption)) == "701:702", caption
 
-    record_probe(
-        conn,
-        platform="facebook",
-        capability="ai_disclosure",
-        media_type="video",
-        evidence="video path observed working too",
-    )
-    assert _enforce(conn, "facebook", mixed) == "701:702"
+
+def test_facebook_refuses_a_missing_or_non_string_caption(guarded):
+    """
+    Absence must refuse, not pass by accident.
+
+    The dangerous direction is a payload with NO caption key at all reaching a
+    substring check and evaluating against something falsy without raising. On
+    Facebook there is no flag elsewhere covering for it, so a silent pass here
+    publishes undisclosed AI content to a 35K-follower page.
+    """
+    conn = guarded
+    for bad in ({}, {"caption": None}, {"caption": 42}, {"caption": ""}):
+        post = {"provenance_info": dict(_FB_PROVENANCE), "mediaItems": [PHOTO], **bad}
+        with pytest.raises(DisclosureNotSet):
+            _enforce(conn, "facebook", post)
+
+
+def test_facebook_no_longer_needs_a_probe_row(guarded):
+    """
+    The probe requirement is GONE for Facebook, and that is deliberate.
+
+    Recorded as a test rather than a comment because the old gate's absence is
+    otherwise invisible: someone reading `guard.py` months from now sees a
+    caption check and might "restore" the probe gate they remember, silently
+    re-blocking the primary channel. With a disclosed caption and NO probe row
+    of any kind, the publish must succeed.
+    """
+    conn = guarded
+    assert not capability_probe_passed(conn, "facebook", "ai_disclosure", "photo")
+    assert _enforce(conn, "facebook", _fb(_FB_DISCLOSED_CAPTION)) == "701:702"
+
+
+def test_facebook_caption_gate_covers_every_media_type(guarded):
+    """
+    One caption, whole post -- unlike the probe gate it replaces.
+
+    The old gate was per-media-type because Meta's docs split photo from video.
+    The caption does not: it is one string attached to the whole post, so a mixed
+    carousel is covered by one disclosure rather than needing two observations.
+    That is a real simplification and it is asserted so it cannot be mistaken for
+    an oversight.
+    """
+    conn = guarded
+    video = {"type": "video", "url": "https://x/a.mp4"}
+    for items in ([PHOTO], [video], [PHOTO, video]):
+        assert _enforce(conn, "facebook", _fb(_FB_DISCLOSED_CAPTION, items)) == "701:702"
+
+        with pytest.raises(DisclosureNotSet):
+            _enforce(conn, "facebook", _fb("no disclosure here", items))
 
 
 def test_tiktok_photo_refused_until_probed(guarded):

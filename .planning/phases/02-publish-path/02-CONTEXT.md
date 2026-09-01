@@ -294,6 +294,40 @@ phase, that is noted inline; it does not widen this phase.
   rather TikTok return to Phase 2, moving the file back and un-striking the criterion restores the
   prior state exactly — `02-SECURITY.md` DV-1 already records what live rotation would upgrade.
 
+- **D-49 (operator, 2026-09-01):** **Facebook discloses AI in the CAPTION. WINDOWS #17
+  closed; Facebook is publishable again.**
+  The absence finding is unchanged and still correct: Zernio exposes no AI-disclosure field
+  for Facebook in its docs, dashboard or full OpenAPI spec. What changed is the conclusion.
+  Refusing every Facebook publish was right on 2026-08-27 and left the asset's LARGEST
+  audience unreachable — 35K followers against Instagram's 1,885, on the platform the brand
+  brief independently names as primary for this 45+ US cohort, and which competitor research
+  independently found is where the direct rivals actually post. Three lines of evidence, one
+  blocked channel, waiting on a provider capability that does not exist and was never coming.
+
+  **Why this is not an amendment to REQ-002.** The invariant requires that every published
+  item DISCLOSES and forbids logic that hides or minimizes AI use. It does not mandate a
+  transport for the disclosure. A caption a human reads discloses at least as plainly as a
+  boolean a human never sees, and it is the half we can prove arrives, because we write it
+  into the bytes ourselves. Enforced at BOTH REQ-002 enforcement points — the guard refuses a
+  publish whose caption lacks `made with ai`, and the builder refuses to construct one — so
+  the file's own two-halves design is preserved rather than half-moved.
+
+  **It is STRICTER than what it replaces.** A probe row is recorded once and trusted forever;
+  the caption is checked on every publish against the payload about to go out.
+  `provenance_info` is still sent, because Meta documents it `[V]` and it costs nothing to be
+  right if Zernio ever forwards it — so Facebook now discloses twice, and the guaranteed half
+  is the one a person can see.
+
+  **The rejected alternative, recorded because it was the one proposed:** publish undisclosed
+  and rely on Meta's automatic AI labelling. That labelling works substantially off embedded
+  provenance signals — C2PA/IPTC travelling with the image — and REQ-002's C2PA half is Phase
+  3 work we have not built. So it would have been an assumption about a third party's system
+  standing in for a fact about our own, on the one invariant whose failure mode is a
+  documented distribution penalty. Embedding C2PA is what would make that argument true, and
+  it is now worth pulling forward.
+  — **Reversibility:** fully reversible. Restoring the probe gate is a revert; the
+  `capability_probes` machinery is untouched and still gates TikTok.
+
 ### Claude's Discretion
 
 The operator chose the recommended option in all sixteen questions, so nothing was delegated

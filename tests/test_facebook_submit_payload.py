@@ -125,7 +125,7 @@ def test_facebook_builds_once_the_probe_exists(derived_url):
     post_info = submit.post_info_for(
         _FakeConn(True),
         platform="facebook",
-        caption="hi",
+        caption="Knock at the right moment. Made with AI.",
         kind="image",
         content_uuid=UUID,
     )
@@ -147,7 +147,7 @@ def test_video_kind_derives_the_video_media_type(derived_url):
     post_info = submit.post_info_for(
         _FakeConn(True),
         platform="facebook",
-        caption="hi",
+        caption="Knock at the right moment. Made with AI.",
         kind="video",
         content_uuid=UUID,
     )
@@ -168,7 +168,7 @@ def test_an_explicit_media_items_list_is_not_overridden(derived_url):
     post_info = submit.post_info_for(
         _FakeConn(True),
         platform="facebook",
-        caption="hi",
+        caption="Knock at the right moment. Made with AI.",
         kind="image",
         media_items=supplied,
         content_uuid=UUID,
