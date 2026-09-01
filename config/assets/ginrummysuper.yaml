@@ -1,0 +1,189 @@
+# Asset onboarding record — Brief §B8 schema, one file per brand.
+#
+# STATUS: PARTIAL. Started 2026-09-01. Do not run a real cycle against this yet.
+#
+# Every field below carries an evidence tag, and the tags are load-bearing exactly
+# as they are everywhere else in this project:
+#
+#   [V] verified against a primary source (the production database, or the
+#       publisher's own store listing / site) — safe to treat as fact
+#   [M] mixed / inferred — a reasonable reading that NOTHING has confirmed. The
+#       system must not treat these as facts, and the CMO must not plan on them.
+#   [ ] UNANSWERED — operator input required. Left empty rather than guessed.
+#
+# The temptation here is to fill the blanks with plausible marketing prose. That
+# would be the worst possible failure for this file: the roster is the input the
+# whole strategy cascade reads, and an invented audience or goal would be
+# optimized toward for months before anyone noticed it was never true.
+
+slug: ginrummysuper           # [V] production DB, assets.id=6
+name: Gin Rummy Super         # [V] App Store / Google Play listing (DB holds "Ginrummysuper")
+
+# ---------------------------------------------------------------------------
+# What this is
+# ---------------------------------------------------------------------------
+
+vertical: |
+  [V] Mobile gaming — free-to-play social card games.
+  "Gin Rummy Super: Fun Card Game", published by Zarzilla Games.
+  Google Play package `com.zarzilla.GinRummy`; also on the iOS App Store.
+  Publisher self-describes as "Best Mobile Games - Social Card Games" (zarzilla.com).
+  Store listing: casino-styled two-player Gin Rummy to 100 points, with rewards,
+  levels and a global leaderboard. Stated "100% Free to Play with no pay-to-win
+  and no forced purchases."
+
+audience:                     # [ ] UNANSWERED — operator input required.
+  # Brief §B8 asks for "who, specifically — demographics, interests, where they
+  # already are". The store listing implies a casual card-game player, but that is
+  # a product description, not an audience definition, and the difference is the
+  # whole value of this field. Needed: age skew, geography, and — most usefully —
+  # WHERE THEY ALREADY ARE, because that decides channel weighting.
+
+goal:                         # [ ] UNANSWERED — operator input required.
+  # Vocabulary is fixed by §B8: installs | awareness | community | sales | wishlists.
+  # `installs` is the obvious guess for a F2P mobile title [M], but this is a
+  # strategic choice with real consequences: it sets the north-star metric, which
+  # sets what Stage 6's learning loop optimizes toward for the life of the asset.
+  # Guessing it would be the single most expensive wrong assumption in this file.
+
+north_star_metric:            # [ ] UNANSWERED — follows directly from `goal`.
+  # "the one number that means this asset is working". Note the constraint the
+  # rest of the system imposes: it must be measurable from what we can actually
+  # observe. Platform metrics land in `metrics_timeseries`; INSTALLS DO NOT —
+  # they live in the app stores, which this system has no connector for. If the
+  # goal is installs, name the observable proxy here too, or Stage 6 optimizes a
+  # number it cannot see.
+
+# ---------------------------------------------------------------------------
+# Where it publishes
+# ---------------------------------------------------------------------------
+
+channels:                     # [V] production DB, channels table
+  - platform: instagram
+    handle: "@ginrummysuper"
+    db_channel_id: 4
+    status: active
+    note: |
+      [V] The live publish path. `publications` id=2,
+      platform_post_id=6a958f886436ee94a86e110b, ai_disclosed=true,
+      published 2026-08-31. This is the only channel proven end to end.
+  - platform: facebook
+    handle: "@ginrummysuper"
+    db_channel_id: 5
+    status: active
+    note: |
+      [V] Seeded and active in the DB, but STRUCTURALLY UNPUBLISHABLE today.
+      The bridge provider exposes no AI-disclosure field for Facebook (WINDOWS #17),
+      so REQ-002 cannot be satisfied and the guard refuses it closed. Not a bug and
+      not a setting — a provider capability gap. Do not plan Facebook volume.
+  - platform: tiktok
+    handle:                   # [ ] UNANSWERED — does a TikTok account exist?
+    status: not_connected
+    note: |
+      No TikTok channel row exists. Phase 2.1 is gated on both a developer app and
+      a brand account (D-46/D-48). If no account exists yet, creating one is a
+      prerequisite, not a task.
+
+existing_following:           # [ ] UNANSWERED — operator input required, per channel.
+  instagram:                  # null if new
+  facebook:
+  tiktok:
+  # Worth real accuracy: this is the baseline every growth claim is measured
+  # against. `channels.follower_tier` in the DB is NULL for all rows.
+
+# ---------------------------------------------------------------------------
+# How it sounds and looks
+# ---------------------------------------------------------------------------
+
+voice:                        # [ ] UNANSWERED — operator input required.
+  adjectives: []              # 3–5
+  never_say: []               # two concrete "we never say this" examples
+  # The `never_say` examples matter more than the adjectives. Adjectives are easy
+  # to satisfy vacuously; a prohibition is checkable. `assets.voice_ref` is NULL.
+
+visual_identity:              # [ ] UNANSWERED — operator input required.
+  palette:
+  type:
+  logo_files:
+  reference_imagery:
+  # Phase 3's compositing needs real files, not descriptions.
+
+content_pillars: []           # [ ] UNANSWERED — 3–5 recurring themes.
+  # §B8 says this is an initial guess the CMO will revise, so it is the one field
+  # here where a rough operator answer is genuinely enough to start.
+
+# ---------------------------------------------------------------------------
+# Competitors — "the single most valuable input here" (§B8)
+# ---------------------------------------------------------------------------
+#
+# §B8 wants 5–15 HANDLES. What follows is a researched CANDIDATE list, not a
+# finished one, and it is deliberately split by evidence quality.
+#
+# Why the split, and why no handle is invented: Stage 1's outlier scoring is only
+# as good as the accounts it scores against, and a handle that does not exist —
+# or belongs to someone else — does not fail loudly. It silently contributes
+# nothing, or contributes another brand's performance as if it were a competitor's,
+# and every downstream posterior inherits the error. A short verified list beats a
+# long plausible one.
+
+competitors:
+  # --- handle VERIFIED against the publisher's own listing -------------------
+  verified:
+    - handle: "@solitaire_cash"
+      product: "Solitaire Cash (Papaya Gaming)"
+      why: Cash-competition card game; adjacent monetization model, same casual card audience.
+      evidence: "[V] official account linked from the Google Play listing"
+    - handle: "@skipbo_mobile"
+      product: "Skip-Bo: Solitaire Card Game (Mattel163)"
+      why: Licensed casual card game, comparable production values and audience.
+      evidence: "[V] official account linked from the Google Play listing"
+
+  # --- DIRECT competitors, product verified, HANDLE NOT YET CONFIRMED --------
+  # These are the closest competitors by product — same genre, several literally
+  # the same game. Their store listings are [V]; their social handles are not, and
+  # are left blank rather than guessed. Confirming each is ~10 minutes on-platform
+  # and is the highest-value remaining step in this file.
+  handle_unconfirmed:
+    - product: "Gin Rummy Plus (Zynga)"
+      handle:
+      why: The most direct competitor — same game, major publisher, large install base.
+      evidence: "[V] zynga.com/games/gin-rummy-plus, App Store id1068095192"
+    - product: "Gin Rummy Stars (BBUM Games)"
+      handle:
+      why: Direct genre competitor, `com.bbumgames.rummystars`.
+      evidence: "[V] Google Play listing"
+    - product: "Gin Rummy Classic (MobilityWare)"
+      handle:
+      why: Direct genre competitor from an established solitaire/card publisher.
+      evidence: "[V] Google Play `com.mobilityware.GinRummySolitaire`"
+    - product: "Rummy Plus (Zynga / Peak Games)"
+      handle:
+      why: Adjacent rummy variant, same publisher family as Gin Rummy Plus.
+      evidence: "[V] zynga.com/games/rummy-plus, `net.peakgames.mobile.rummi.android`"
+
+  # --- operator judgment ----------------------------------------------------
+  # Add any competitor you actually watch that research would not surface —
+  # regional rummy titles, or a studio whose social output you rate. §B8 wants
+  # 5–15; there are 6 candidates above, so this is not yet a finished list.
+
+# ---------------------------------------------------------------------------
+# Guardrails
+# ---------------------------------------------------------------------------
+
+constraints:                  # [ ] UNANSWERED — operator input required, and this one is legal.
+  # Needed at minimum, for a real-money-adjacent card game:
+  #   - age rating, and which platforms' ad policies apply
+  #   - gambling / "casino" positioning limits. The store listing says
+  #     "casino styled" and "100% Free to Play with no pay-to-win, no forced
+  #     purchases" [V] — claims the content must not contradict, and which
+  #     interact with Meta's and TikTok's gambling-adjacent ad rules
+  #   - jurisdictions to avoid
+  #   - any claim about winnings, odds, or skill-vs-chance
+  # This is the field where a wrong answer is a compliance problem, not a
+  # performance problem. Do not let the CMO infer it.
+
+monthly_budget_cap:           # [ ] UNANSWERED — blocked upstream.
+  # CLAUDE.md lists per-asset budget allocation as blocked on the roster existing.
+  # With one asset the split is trivial; it needs the TOTAL cap, which is an
+  # operator number. REQ-009 enforces whatever goes here in code, so a placeholder
+  # is not harmless — it would be enforced.
