@@ -195,8 +195,19 @@ existing_following:
     followers: 35000            # verified 2026-09-01, public page header ("35K followers", 43 following)
     note: "Page bio CTA is a Singular link (gin.sng.link/D2ghj/1517/2ixb). 6 reviews, 100% recommend."
   instagram:
-    handle: "@ginrummysuper"   # FB page also lists 'ginrummy_super' — confirm which is live
-    followers: OWNER_INPUT_REQUIRED   # login-walled; pull from Meta Business Suite
+    handle: "@ginrummysuper"          # [V] CONFIRMED LIVE by operator, 2026-09-01
+    followers: 1885                   # [V] operator, 2026-09-01
+    handle_ambiguity_resolved: |
+      The FB page also lists 'ginrummy_super'. Operator confirms `ginrummysuper`
+      is the live account — which matches the DB row (channels.id=4) and the
+      handle that actually published on 2026-08-31. No DB change needed.
+      Recorded because an unresolved second handle was a live route to the same
+      mis-resolution defect that sent an Instagram post to Facebook.
+    scale_note: |
+      1,885 followers against Facebook's 35,000 — Instagram is ~5% of the owned
+      audience. This corroborates the audience block ("Instagram skews lower for
+      this cohort") and the competitor finding (direct rivals run Facebook, not
+      Instagram) from a third direction. All three agree.
   other: OWNER_INPUT_REQUIRED         # TikTok / YouTube / Pinterest handles if any exist
 
 # ------------------------------------------------------------------- voice
@@ -251,8 +262,18 @@ visual_identity:
 
 # ------------------------------------------------------------------ budget
 monthly_budget_cap:
-  value_eur: OWNER_INPUT_REQUIRED
-  # REQ-009 is a hard gate — do NOT ship a placeholder. Set this before first paid run.
+  value_eur: 500              # [V] operator, 2026-09-01
+  # REQ-009 is a hard gate and this is now a REAL number, so it will be enforced
+  # in code the moment the guard reads it. Two things that follow:
+  #
+  #   - The €500 must cover paid amplification AND creative tooling spend. The
+  #     Higgsfield Ultra subscription is a fixed monthly cost against it, and
+  #     `generation_budget` above records the credit economics: a daily
+  #     video+image cadence is ~300 credits/mo, comfortably inside Ultra.
+  #   - Organic posting spends ~0 in ad budget but still burns generation
+  #     credits. Meter them separately, per the enforcement notes below, or a
+  #     purely organic month looks free while consuming the thing that is
+  #     actually scarce.
   enforcement_notes:
     - "Cap must cover: paid boost/amplification + any creative tooling API spend."
     - "Organic-only posting costs ~0 in ad spend but still consumes API quota — meter separately."
