@@ -4,9 +4,129 @@ idea: autonomous-multi-brand-media
 name: higgsfield-economics
 type: standard
 validates: "Given the Higgsfield API, when credit cost per model per second and real max duration are measured, then the Plus-tier floor assumption is confirmed or refuted"
-verdict: PARTIAL
+verdict: CONFIRMED
 related: []
-tags: [higgsfield, generation, phase-03, cost-model, desk-research]
+tags: [higgsfield, generation, phase-03, cost-model, desk-research, mcp]
+---
+
+# ⚠ READ THIS SECTION FIRST — 2026-09-01 UPDATE SUPERSEDES MUCH OF WHAT FOLLOWS
+
+Two things changed after the original desk research below was written. Both are
+corrections to *my* conclusions, not to the brief, and the original text is kept
+underneath so the reasoning that was wrong stays inspectable.
+
+## 1. We are not using the Cloud API at all — operator, 2026-09-01
+
+The research below concluded that API keys come from `cloud.higgsfield.ai`, a
+separate product, and that the brief's consumer-tier assumption was therefore
+"aimed at the wrong product". **That was right about the Cloud API and wrong as a
+conclusion about this project.**
+
+The operator has a purchased **Higgsfield Studio** (consumer) package and drives
+it through **MCP / CLI**, not through Cloud API keys. So the consumer subscription
+IS the correct product to price, and the brief was aiming at the right one after
+all. My "wrong product" framing is withdrawn.
+
+The integration path is `[V]` from higgsfield.ai/mcp and /cli, read in-browser:
+
+  - **MCP endpoint:** `https://mcp.higgsfield.ai/mcp` — added as a connector.
+  - **CLI:** `npm i -g @higgsfield/cli`, then `higgsfield auth login`
+    (completes sign-in **in a browser it opens**), then companion skills via
+    `npx skills add higgsfield-ai/skills`.
+  - **Claude Code is explicitly a supported client** for both, alongside ChatGPT,
+    Cursor, Grok, OpenClaw, Hermes.
+  - A 3-day free trial with 100 credits is offered on MCP connect.
+
+> **THE UNRESOLVED ARCHITECTURAL PROBLEM, and it is the same shape as TikTok's.**
+> `higgsfield auth login` is an INTERACTIVE BROWSER SIGN-IN. This system runs
+> unattended as a LocalSystem Windows service under REQ-010 (`dontAsk`, no
+> human at a callback). Whether the CLI persists a durable credential afterwards
+> — and where, and for how long, and what happens when it expires at 3am — is
+> **unknown and is now the highest-value open question in this spike.** It is
+> REQ-015's problem wearing a different hat: a credential that silently dies is
+> the failure mode this project already ranks as its most dangerous.
+> Do not plan Phase 3 around MCP/CLI until this is answered.
+
+## 2. The credit costs are PUBLISHED, and I have them `[V]`
+
+The pricing page defeated `WebFetch` (JS shell) but renders fine in a browser.
+Read 2026-09-01 from `higgsfield.ai/pricing`. This converts the spike's central
+question from "needs measuring" to "published, verify by spot-check".
+
+**Plans** (annual billing, EUR, ex-VAT — note the brief assumed USD):
+
+| Plan | Price/mo (annual) | Price/mo (monthly) | Credits/mo |
+|---|---|---|---|
+| Free | — | — | limited use |
+| Starter | €19 | €19 | 270 |
+| **Plus** | **€47** | €59 | **1,200** |
+| Ultra | €99 | €129 | 3,000 / 6,000 / 9,000 |
+
+**THE BRIEF'S ASSUMPTION IS CONFIRMED.** It assumed Plus at ~$39–49/mo is the
+floor `[M]`. Plus is **€47/mo billed annually** — inside that range. The
+load-bearing assumption of the whole cost model holds.
+
+**THE CATCH THAT MATTERS MOST — verbatim from the pricing page:**
+
+> *"Unlimited models and Free Generations on plans are accessible only via
+> higgsfield.ai and are **not accessible on MCP/CLI**, Canvas or Supercomputer."*
+
+Every "unlimited Nano Banana Pro / Kling 3.0" perk advertised on the plans is
+**void on our integration path**. Automated generation draws from the fixed
+monthly credit allowance and nothing else. Any cost model that assumed the
+unlimited tiers would be wrong by an unbounded factor, and this single sentence
+is the reason to read a pricing page rather than a pricing blog.
+
+**Per-model credit costs `[V]`** (excerpt — the page lists ~90 video and ~20
+image models; these are the ones relevant to us):
+
+*Images (per image):*
+
+| Model | Credits |
+|---|---|
+| **Higgsfield Soul 2.0** | **0.12** |
+| Higgsfield Soul / Reve / Soul Inpaint | 0.25 |
+| Wan 2.2 | 0.5 |
+| Nano Banana / Seedream / GPT Image / FLUX.2 Pro | 1 |
+| **Nano Banana Pro** | **2** |
+| Nano Banana Pro 4K | 4 |
+
+*Video (per 5s unless stated):*
+
+| Model | Credits |
+|---|---|
+| Seedance 1.5 480p | 1 |
+| Seedance 1.5 720p | 3 |
+| **Kling 3.0 720p** | **7** |
+| **Kling 3.0 1080p** | **8** |
+| Kling 3.0 4K | 30 |
+| Sora 2 720p | 10 / 4s |
+| Seedance 2.0 720p / 1080p / 4K | 22 / 45 / 110 |
+| Google Veo 3.1 1080p | 29 / 4s |
+
+**What this means in posts.** On Plus (1,200 credits/mo), a daily cadence of one
+1080p 5s Kling 3.0 video plus one Nano Banana Pro image per day costs
+`30×8 + 30×2 = 300 credits/mo` — **25% of the allowance**, leaving room for ~4×
+that volume or for the exploration quota REQ-012 requires. Starter's 270 credits
+would NOT cover that cadence. **Plus is genuinely the floor, exactly as the brief
+said, and for the volume the brief had in mind.**
+
+## What is still genuinely unmeasured
+
+The spike's remaining questions are narrower than they were, and one is new:
+
+- [ ] **Does `higgsfield auth login` persist a credential that survives unattended
+      operation?** NEW, and now the blocker. See the warning above.
+- [ ] Does a real generation charge what the table says? (spot-check, 1 image)
+- [ ] Is 9:16 output clean at 1080×1920? Higgsfield's own CLI example advertises
+      "a finished 9:16 video", so the aspect ratio is supported `[M]`; the
+      QUALITY question is unanswered.
+- [ ] Real wall-clock time per generation — matters for the scheduler, not cost.
+- [ ] **Which tier is the operator's purchased package?** Unknown, and it sets
+      the actual monthly credit budget. Asked.
+
+The original desk research follows, unedited.
+
 ---
 
 # Spike 001: Higgsfield economics

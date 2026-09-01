@@ -117,8 +117,8 @@ audit track.
 Python. Claude Agent SDK. **Supabase Postgres** as the system of record (see the deviation note
 below). APScheduler plus an explicit state machine in
 `pipeline_runs`/`pipeline_stages` — durability lives in the database, not the scheduler. FastAPI +
-HTMX + Jinja2. Telegram bot for approvals. Tailscale. NSSM for the Windows service. A machine-scoped DPAPI store for secrets (deviation 3 below). Higgsfield official Python SDK (`higgsfield-client`) for video. Seedream 4.5 and Nano
-Banana Pro for images. nodriver for scraping, in a separate worker process. Pillow or Satori for
+HTMX + Jinja2. Telegram bot for approvals. Tailscale. NSSM for the Windows service. A machine-scoped DPAPI store for secrets (deviation 3 below). ~~Higgsfield official Python SDK (`higgsfield-client`) for video~~ → **Higgsfield Studio via MCP/CLI (deviation 5 below, operator 2026-09-01)**. Nano
+Banana Pro for images — ~~Seedream 4.5~~, see deviation 5. nodriver for scraping, in a separate worker process. Pillow or Satori for
 compositing, ffmpeg for video, Whisper locally for transcription. Pydantic for all structured output.
 
 ### Deviations from Brief §B4, operator-approved 2026-08-24
@@ -151,6 +151,26 @@ The brief is still the source of truth for *reasoning*. These three points overr
    contract-grounded fake — request/response shapes copied from real API docs, with failure modes
    configurable. Swapping in a live adapter is a transport change and nothing else. Precedent:
    SPIKE-002's `live_tiktok.py` reuses the same `TokenStore` proven against the mock.
+
+5. **Generation goes through Higgsfield STUDIO via MCP/CLI, not the Cloud API SDK.** Operator,
+   2026-09-01. The stack line above named `higgsfield-client`, the official Python SDK for the
+   Cloud API at `cloud.higgsfield.ai`. The operator has a purchased **Studio** (consumer)
+   package instead and drives it through the MCP connector (`https://mcp.higgsfield.ai/mcp`) or
+   the CLI (`npm i -g @higgsfield/cli`); Claude Code is a supported client for both. SPIKE-001
+   CONFIRMED the brief's Plus-tier floor on that product — €47/mo annual, 1,200 credits.
+
+   Three consequences, and the third is not yet solved:
+   - **Do not build against `higgsfield-client`.** It is the wrong product's SDK.
+   - **"Unlimited" model perks do not apply.** Higgsfield states plainly that unlimited and free
+     generations are unavailable on MCP/CLI, so automated generation always draws fixed credits.
+     Cost models must use the per-model credit table, never the unlimited tiers.
+   - **The credential is not yet known to survive unattended operation.** `higgsfield auth login`
+     is an interactive browser sign-in, and this system runs as a LocalSystem service under
+     REQ-010 with nobody at a callback. This is REQ-015's failure mode in new clothes — a
+     credential that dies silently at 3am — and it must be answered before Phase 3 plans around
+     it. Model choice is also live: the stack named Seedream 4.5, but the vendor now lists
+     Seedream 5.0 Lite while the SDK example uses `seedream/v4`. Resolve against the live model
+     list; do not pin a version from memory.
 
 **TikTok publishing adapter — DECIDED 2026-08-25 (D-29): `bridge`.** Phase 2 publishes through a
 provider's pre-approved app (Zernio ~$6/account or Ayrshare $149/mo, both `[M]` — verify live).
