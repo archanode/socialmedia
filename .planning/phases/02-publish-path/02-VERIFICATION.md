@@ -354,5 +354,58 @@ deviating).
 
 ---
 
+## Addendum, 2026-09-01 — the Criterion 5 timing caveat, resolved by observation
+
+The report's one open caveat was that no `metrics_timeseries` row existed for the live post,
+attributed to timing rather than to a defect. That was a prediction. It has now been checked
+against production, read-only, and the prediction held — with one correction and one genuinely
+new fact.
+
+**What the cycle actually did** (`events`, production, read 2026-09-01):
+
+```
+2026-09-01 02:15:04  metrics.pending    {'platform': 'instagram', 'publication_id': 2}
+2026-09-01 02:15:04  metrics.collected  {'due': 1, 'considered': 1, 'pending': 1,
+                                         'collected': 0, 'failed': 0, 'rows_written': 0,
+                                         'aborted': None, 'deferred': False}
+```
+
+The live publication was **considered** and was **due**, and the provider answered `pending` —
+Zernio's HTTP 202 "accepted, still syncing". `failed: 0`. `metrics_timeseries` still holds zero
+rows.
+
+**This is the designed behaviour, now observed live for the first time.** `connectors/ports.py`
+makes `pending` a first-class outcome rather than an exception precisely so a collector cannot
+treat "come back later" and "this failed" identically — collapsing them would let D-43's gap
+detector record a permanent-looking gap for a reading that was merely early. Until today that
+reasoning had only ever run against a fake. It has now run against a real 202 for a real post,
+and the collector did the right thing with it.
+
+**Not a correction after all — a units mismatch, and worth keeping.** The cycle fired at
+**02:15 UTC** while this report said 04:15. Neither number is wrong: `METRICS_HOUR = 4`
+(`metrics/collector.py:195`) is correct, and `scheduler.add_job(..., trigger="cron", ...)`
+(`orchestrator/scheduler.py:151-157`) passes **no `timezone=`**, so APScheduler uses the
+machine's local zone — +0200 here. 04:15 local *is* 02:15 UTC, and `events.ts` stores UTC. The
+report compared a local-time constant against a UTC timestamp.
+
+The latent consequence, recorded rather than fixed: because the trigger is local-time, the UTC
+firing moment **moves by an hour across DST**. Harmless for a daily cadence — nothing here
+depends on a fixed UTC offset — but any future check that asserts a UTC firing time will break
+twice a year, and the failure will look like a missed job rather than a clock change.
+
+**What this does NOT yet prove**, and must not be read as proving: that a metrics row is ever
+written. `pending` resolving into real numbers is still unobserved. If it stays `pending`
+indefinitely, D-43's gap detector should eventually fire — and *that* firing, or a first real
+row, is the observation that finally closes Criterion 5 end to end. Re-check after the next
+cycle or two.
+
+**Unrelated minor observation, not chased:** `metrics.collected` events exist for 08-29, 08-31
+and 09-01 but not 08-30, against a daily cadence. Most likely the desktop was simply off — this
+is a machine that sleeps — but it is recorded here rather than assumed, because "the job silently
+did not run" and "the machine was off" look identical from inside the database.
+
+---
+
 *Verified: 2026-08-31*
 *Verifier: Claude (gsd-verifier)*
+*Addendum: 2026-09-01, live read-only production check*
