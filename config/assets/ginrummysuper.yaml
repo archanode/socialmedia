@@ -126,45 +126,106 @@ content_pillars: []           # [ ] UNANSWERED — 3–5 recurring themes.
 # and every downstream posterior inherits the error. A short verified list beats a
 # long plausible one.
 
+# >>> THE FINDING, confirmed 2026-09-01: THE DIRECT COMPETITORS ARE NOT ON
+# >>> INSTAGRAM. Three of the four closest competitors — including the single
+# >>> closest, Zynga's Gin Rummy Plus — link NO game-specific Instagram account
+# >>> from their own publisher pages. Only Gin Rummy Stars has one.
+#
+# Stated precisely, because the precise version and the sloppy version license
+# different decisions: the publishers' own pages link no game-specific Instagram.
+# That is not the same as proving none exists — an unlinked account is possible.
+# What it does establish is that Instagram is not where these publishers point
+# their players, while they DO link game-specific Facebook accounts.
+#
+# Two readings, and this file does not choose between them:
+#   (a) OPPORTUNITY — the niche is underexploited on Instagram, and @ginrummysuper
+#       is early rather than late.
+#   (b) RISK — the niche does not work on Instagram and the incumbents already
+#       learned that, which is why they spend their effort on Facebook.
+#
+# Both are testable and neither is established. Under REQ-011 this is exactly the
+# shape a strategy hypothesis should take — disconfirmable, KPI-tied, time-bounded —
+# so it belongs in the first strategy as a claim under test, NOT here as a fact.
+#
+# The operational consequence is immediate, though: Stage 1's outlier scoring on
+# Instagram has almost no direct-competitor signal to score against. The Instagram
+# competitor set has to lean on ADJACENT casual card titles (the two verified
+# below), or the scoring is comparing this asset to an empty set.
+
 competitors:
-  # --- handle VERIFIED against the publisher's own listing -------------------
-  verified:
+  # --- Instagram handle CONFIRMED -------------------------------------------
+  instagram_confirmed:
+    - handle: "@ginrummystars"
+      product: "Gin Rummy Stars (BBUM Games)"
+      tier: direct
+      why: |
+        The ONLY direct gin-rummy competitor with a game-specific Instagram
+        presence. Highest-value account in this list by some distance: same game,
+        same audience, and the only one whose Instagram output is comparable.
+      evidence: |
+        [V] instagram.com/ginrummystars serves the page title
+        "Gin Rummy Stars (@ginrummystars) • Instagram photos and videos" —
+        the handle exists under that display name.
+        [M] "official account", ~81K followers — from search summaries, NOT
+        confirmed: the profile body is a JS wall and served no bio or count.
     - handle: "@solitaire_cash"
       product: "Solitaire Cash (Papaya Gaming)"
-      why: Cash-competition card game; adjacent monetization model, same casual card audience.
-      evidence: "[V] official account linked from the Google Play listing"
+      tier: adjacent
+      why: Cash-competition card game; adjacent monetization, same casual card audience.
+      evidence: "[V] official account linked from its Google Play listing"
     - handle: "@skipbo_mobile"
       product: "Skip-Bo: Solitaire Card Game (Mattel163)"
+      tier: adjacent
       why: Licensed casual card game, comparable production values and audience.
-      evidence: "[V] official account linked from the Google Play listing"
+      evidence: "[V] official account linked from its Google Play listing"
 
-  # --- DIRECT competitors, product verified, HANDLE NOT YET CONFIRMED --------
-  # These are the closest competitors by product — same genre, several literally
-  # the same game. Their store listings are [V]; their social handles are not, and
-  # are left blank rather than guessed. Confirming each is ~10 minutes on-platform
-  # and is the highest-value remaining step in this file.
-  handle_unconfirmed:
+  # --- direct competitors with NO game-specific Instagram --------------------
+  # A recorded absence, in this project's usual sense: checked, negative, and
+  # written down so nobody re-checks it or quietly assumes a handle exists.
+  # Their Facebook accounts ARE game-specific and confirmed — worth tracking for
+  # competitive intelligence even though we cannot publish to Facebook ourselves
+  # (WINDOWS #17), because what a competitor POSTS is readable regardless.
+  no_instagram_presence:
     - product: "Gin Rummy Plus (Zynga)"
-      handle:
-      why: The most direct competitor — same game, major publisher, large install base.
-      evidence: "[V] zynga.com/games/gin-rummy-plus, App Store id1068095192"
-    - product: "Gin Rummy Stars (BBUM Games)"
-      handle:
-      why: Direct genre competitor, `com.bbumgames.rummystars`.
-      evidence: "[V] Google Play listing"
-    - product: "Gin Rummy Classic (MobilityWare)"
-      handle:
-      why: Direct genre competitor from an established solitaire/card publisher.
-      evidence: "[V] Google Play `com.mobilityware.GinRummySolitaire`"
+      tier: direct
+      instagram: null           # [V] none linked from zynga.com/games/gin-rummy-plus
+      facebook: "facebook.com/GinRummyPlus"     # [V] same page
+      twitter: "twitter.com/ginrummyplus"       # [V] same page
+      note: |
+        The closest competitor of all — same game, major publisher, large install
+        base — and it runs no game-specific Instagram. Zynga's only Instagram is
+        the corporate @zynga. If one competitor's absence should inform strategy,
+        it is this one.
     - product: "Rummy Plus (Zynga / Peak Games)"
-      handle:
-      why: Adjacent rummy variant, same publisher family as Gin Rummy Plus.
-      evidence: "[V] zynga.com/games/rummy-plus, `net.peakgames.mobile.rummi.android`"
+      tier: adjacent
+      instagram: null           # [V] none linked from zynga.com/games/rummy-plus
+      facebook: "facebook.com/rummyplus"        # [V] same page
+    - product: "Gin Rummy Classic (MobilityWare)"
+      tier: direct
+      instagram: null           # [V] no game-specific account on mobilityware.com/gin-rummy
+      company_instagram: "@mobilityware"        # [V] company-level only
+      company_facebook: "facebook.com/mobilitywaregames"  # [V]
+      note: |
+        MobilityWare links social at the COMPANY level only. @mobilityware is a
+        publisher feed across a whole portfolio, so its performance is not
+        comparable to a single-title account — track it as context, never score
+        this asset against it as if it were a like-for-like competitor.
 
-  # --- operator judgment ----------------------------------------------------
-  # Add any competitor you actually watch that research would not surface —
-  # regional rummy titles, or a studio whose social output you rate. §B8 wants
-  # 5–15; there are 6 candidates above, so this is not yet a finished list.
+  # --- still open -----------------------------------------------------------
+  # §B8 wants 5–15 handles. Three Instagram handles are confirmed, and only ONE
+  # of them is a direct competitor. That is a thin set for outlier scoring.
+  #
+  # Worth adding, and needing operator judgment rather than research:
+  #   - regional rummy titles (the Indian rummy market is large and social-native)
+  #     that would not surface in a US-centric search
+  #   - any studio whose social output you actually rate, in or out of genre
+  #   - if reading (a) above is the bet, adjacent casual-game accounts that ARE
+  #     working on Instagram, to borrow format from rather than to compete with
+  #
+  # Also worth ten minutes: check whether @ginrummystars is on TikTok. Search
+  # suggested tiktok.com/@ginrummystars but the page served no profile content,
+  # so it is UNCONFIRMED and deliberately not recorded above. It matters for
+  # Phase 2.1.
 
 # ---------------------------------------------------------------------------
 # Guardrails
