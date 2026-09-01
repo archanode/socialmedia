@@ -39,20 +39,40 @@ audience:                     # [ ] UNANSWERED — operator input required.
   # whole value of this field. Needed: age skew, geography, and — most usefully —
   # WHERE THEY ALREADY ARE, because that decides channel weighting.
 
-goal:                         # [ ] UNANSWERED — operator input required.
-  # Vocabulary is fixed by §B8: installs | awareness | community | sales | wishlists.
-  # `installs` is the obvious guess for a F2P mobile title [M], but this is a
-  # strategic choice with real consequences: it sets the north-star metric, which
-  # sets what Stage 6's learning loop optimizes toward for the life of the asset.
-  # Guessing it would be the single most expensive wrong assumption in this file.
+goal: installs                # [V] operator decision, 2026-09-01
 
-north_star_metric:            # [ ] UNANSWERED — follows directly from `goal`.
-  # "the one number that means this asset is working". Note the constraint the
-  # rest of the system imposes: it must be measurable from what we can actually
-  # observe. Platform metrics land in `metrics_timeseries`; INSTALLS DO NOT —
-  # they live in the app stores, which this system has no connector for. If the
-  # goal is installs, name the observable proxy here too, or Stage 6 optimizes a
-  # number it cannot see.
+north_star_metric:            # [V] operator decision, 2026-09-01 — with an OPEN dependency
+  metric: installs_attributed_to_social
+  measured_via: tracking_link
+  status: DEPENDENCY_NOT_YET_WIRED
+  note: |
+    The operator chose `installs` AND resolved the measurement problem rather than
+    accepting a proxy: a tracking link attributes installs to social, so the real
+    goal is directly observable instead of inferred. That is the right answer and
+    it is better than the proxy this file originally asked for.
+
+    But it is NOT yet true of the system, and the gap must not be papered over.
+    Installs still do not land in `metrics_timeseries`; nothing in this codebase
+    reads an attribution source today. Until that connector exists, Stage 6 has a
+    north-star metric it cannot read — which is the same failure as choosing an
+    unobservable metric, just with a known fix.
+
+    WHAT IS NEEDED, and it is a real piece of Phase 3+/6 work, not a config line:
+      - the attribution source named and credentialed (an MCP server for the
+        mobile-attribution platform appears to be available to this operator's
+        Claude sessions, which is the obvious candidate — CONFIRM before assuming)
+      - a decision on where attributed installs are stored. `metrics_timeseries`
+        is keyed on `publication_id`, so a per-post attribution maps onto it
+        cleanly IF the tracking link is per-post. A single campaign-wide link
+        does NOT map, and would need its own table.
+      - REQ-016's collection guarantees extended to cover it, or the gap detector
+        will never notice attribution data going stale.
+
+    DESIGN NOTE the operator should weigh now, because it is cheap now and
+    expensive later: a PER-POST tracking link makes install attribution a
+    first-class per-post metric, which is exactly what Stage 6's percentile
+    scoring and Thompson sampling need. One shared link collapses every post into
+    one number and makes the learning loop blind to which content actually works.
 
 # ---------------------------------------------------------------------------
 # Where it publishes
@@ -244,17 +264,57 @@ competitors:
 # Guardrails
 # ---------------------------------------------------------------------------
 
-constraints:                  # [ ] UNANSWERED — operator input required, and this one is legal.
-  # Needed at minimum, for a real-money-adjacent card game:
-  #   - age rating, and which platforms' ad policies apply
-  #   - gambling / "casino" positioning limits. The store listing says
-  #     "casino styled" and "100% Free to Play with no pay-to-win, no forced
-  #     purchases" [V] — claims the content must not contradict, and which
-  #     interact with Meta's and TikTok's gambling-adjacent ad rules
-  #   - jurisdictions to avoid
-  #   - any claim about winnings, odds, or skill-vs-chance
-  # This is the field where a wrong answer is a compliance problem, not a
-  # performance problem. Do not let the CMO infer it.
+constraints:                  # [V] operator decision, 2026-09-01
+  age_rating: "18+"
+
+  positioning: |
+    Gin Rummy Super is a SOCIAL CARD GAME. Never imply gambling.
+
+  never_say:
+    - "anything relating to real money"
+    - "anything about pay-to-win"
+    - "anything about gambling"
+    - "the word 'casino' — banned outright, in any context"
+
+  jurisdictions_excluded:
+    - india                   # the only geographic limit; no others needed on social
+
+  topics_off_limits: []       # operator: nothing further
+
+  # >>> CONFLICT WITH THE PUBLIC STORE LISTING — resolve before generating content.
+  #
+  # These constraints contradict the game's own published marketing, verbatim:
+  #
+  #   - the store listing describes the game as "casino styled" `[V]`, and this
+  #     asset now bans the word "casino" outright
+  #   - the store listing claims "100% Free to Play with no pay-to-win and no
+  #     forced purchases" `[V]`, and this asset bans claims about pay-to-win —
+  #     including, read literally, the DENIAL of it
+  #
+  # This is not pedantry. Two concrete ways it bites:
+  #   1. Stage 1 research and the CMO will read the store listing as source
+  #      material for voice and positioning. It will hand them "casino styled" as
+  #      an approved-sounding phrase drawn from the brand's own copy.
+  #   2. Repurposing store copy into a caption is the single most obvious content
+  #      shortcut, and here it produces a banned word on the first try.
+  #
+  # The likely intent — INFERRED, not confirmed — is that SOCIAL content must
+  # avoid gambling framing even where the store listing uses it, because ad and
+  # organic policy on Meta/TikTok is stricter than app-store policy, and because
+  # "casino styled" reads differently in a feed than on a store page.
+  #
+  # OPERATOR: confirm which reading is right, because they diverge in practice:
+  #   (a) the ban is SOCIAL-ONLY; the store listing stands as-is  <- assumed
+  #   (b) the store listing itself should change to match
+  #   (c) "no pay-to-win" may still be SAID as a positive (it is a selling point),
+  #       and only accusatory/comparative pay-to-win framing is banned
+  # Until confirmed, the strictest reading is enforced: none of it is said.
+
+  enforcement_note: |
+    These are prohibitions, which is what makes them enforceable — a checkable
+    "never" beats an aspirational "always". The `casino` ban in particular is a
+    literal string check and should become one at the QA gate, not a hope placed
+    in a prompt (REQ-018's five pre-publish gates, Phase 3).
 
 monthly_budget_cap:           # [ ] UNANSWERED — blocked upstream.
   # CLAUDE.md lists per-asset budget allocation as blocked on the roster existing.
