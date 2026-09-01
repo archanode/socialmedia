@@ -79,10 +79,23 @@ channels:                     # [V] production DB, channels table
   - platform: tiktok
     handle:                   # [ ] UNANSWERED — does a TikTok account exist?
     status: not_connected
+    route: zernio_bridge       # operator decision, 2026-09-01
     note: |
-      No TikTok channel row exists. Phase 2.1 is gated on both a developer app and
-      a brand account (D-46/D-48). If no account exists yet, creating one is a
-      prerequisite, not a task.
+      No TikTok channel row exists yet.
+
+      ROUTE DECIDED 2026-09-01 (operator): TikTok will publish through ZERNIO,
+      the same bridge Instagram already uses — not through the direct-OAuth track.
+      This is D-29's `bridge` adapter applied to TikTok rather than an exception
+      to it.
+
+      The consequence is that Phase 2.1 gets substantially cheaper, and its stated
+      prerequisites are now WRONG in our own roadmap. Publishing via the bridge
+      means this system never holds a TikTok refresh token at all, so:
+        - a TikTok DEVELOPER APP is no longer a prerequisite for publishing
+        - REQ-015's live two-rotation proof is not on the publishing path either;
+          it belongs to the direct `api` track, which D-29 keeps as the endgame
+        - what IS still needed: a TikTok BRAND ACCOUNT, connected to Zernio
+      Do not chase the developer app for publishing. See ROADMAP Phase 2.1.
 
 existing_following:           # [ ] UNANSWERED — operator input required, per channel.
   instagram:                  # null if new

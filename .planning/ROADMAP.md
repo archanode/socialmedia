@@ -197,16 +197,39 @@ that a finished phase is not held open by an external dependency nobody on this 
 publish, and refresh-token rotation exercised twice with a crash injected between refresh and
 persist. Closes SPIKE-002 Half B.
 **Depends on**: Phase 2.
-**Gated by** — and this is the whole reason the phase exists separately:
 
-  - a **TikTok developer app** (client key + secret, redirect URI
-    `https://media-agency-ops.vercel.app/callback`). Walkthrough:
-    `.planning/spikes/002-tiktok-round-trip/CHECKLIST-human-steps.md`
+> **ROUTE CHANGED 2026-09-01 (operator): TikTok publishes through ZERNIO, not through the
+> direct-OAuth track.** This is D-29's `bridge` decision applied to TikTok rather than an
+> exception to it, and it makes this phase substantially cheaper than written below.
+>
+> Publishing via the bridge means **this system never holds a TikTok refresh token**. So:
+>
+>   - a **TikTok developer app is NO LONGER a prerequisite for publishing.** The gate below is
+>     superseded for the publishing goal. Do not chase it.
+>   - **REQ-015's live two-rotation proof leaves the publishing path entirely.** It belongs to
+>     the direct `api` track, which D-29 keeps as the endgame and REQ-032's audit gates. It
+>     stays a real requirement — it is simply no longer what stands between us and a TikTok
+>     post. `02-SECURITY.md` DV-1 (T-02-09 closed on mock evidence only) is unchanged by this
+>     and stays open against the `api` track.
+>   - the phase's plan `02.1-01-PLAN.md` is written for the DIRECT track and is therefore no
+>     longer the plan for the publishing goal. Re-plan before executing it.
+>
+> **What is still needed:** a **TikTok brand account, connected to Zernio** — and confirmation
+> that Zernio exposes TikTok's AI-disclosure field, which under REQ-002 is a disqualifier if
+> absent. That check is not optional: Facebook already failed exactly this test (WINDOWS #17,
+> no disclosure field → structurally unpublishable), and TikTok is the platform where
+> non-disclosure carries a documented distribution penalty `[E]`.
+
+**Gated by** ~~a **TikTok developer app** (client key + secret, redirect URI
+`https://media-agency-ops.vercel.app/callback`), walkthrough
+`.planning/spikes/002-tiktok-round-trip/CHECKLIST-human-steps.md`~~ — **superseded for
+publishing by the route change above; still required if the direct `api` track is ever
+pursued** — and:
 
   - a **TikTok brand account** to publish to (D-46 — needed before the deferred truths in
-    `02-07-PLAN.md` can be restored)
+    `02-07-PLAN.md` can be restored), now additionally **connected to Zernio**
 
-Both are operator-only. Do not plan around them; the phase simply waits.
+Operator-only. Do not plan around it; the phase simply waits.
 
 **Requirements**: REQ-015, REQ-032 (live-audit half)
 **Success Criteria** (what must be TRUE):
