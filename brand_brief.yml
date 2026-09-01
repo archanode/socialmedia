@@ -1,0 +1,28 @@
+# MOVED 2026-09-01 → config/assets/ginrummysuper.yaml
+#
+# This file's full content was merged into the canonical asset record at
+# `config/assets/ginrummysuper.yaml`, which is where the system looks for asset
+# config and where the §B8 onboarding schema lives.
+#
+# Nothing was lost. The brand and compliance blocks were copied byte-for-byte,
+# with two exceptions, both recorded in place at `never_say`:
+#
+#   TWO YAML SYNTAX DEFECTS WERE FIXED. As written, this file DID NOT PARSE.
+#   `never_say.winnings_and_value` and `gambling_harm_tropes` used
+#   `- "term" / "term" / "term"` — a quoted scalar followed by more text, which
+#   YAML rejects. The whole document failed to load because of it.
+#
+#   That mattered more than a formatting nit: `never_say` is the pre-publish
+#   reject filter. Unparseable, it could never have been loaded by anything, so
+#   the most safety-critical block in the asset record would have been inert
+#   while reading as covered. Every term is preserved verbatim; only the syntax
+#   changed, and the terms were split from the prose rules so a substring filter
+#   can actually consume them.
+#
+# Deliberately left as a pointer rather than deleted, so anyone who knows this
+# path finds the new one. Safe to remove once that is no longer a concern.
+#
+# Do not re-add asset content here. Two files describing one asset drift, and
+# this project has already paid for that three times.
+
+moved_to: config/assets/ginrummysuper.yaml
