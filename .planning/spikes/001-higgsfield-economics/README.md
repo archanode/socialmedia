@@ -96,10 +96,56 @@ already ranks as *"the highest-probability silent outage in the whole system"*:
 - [ ] **Does the CLI refresh unattended, or bounce to a browser on expiry?** If
       it bounces, unattended generation dies every 24 hours.
 
-**The experiment is free and needs no credits:** the token expires
-2026-09-02T21:27:32Z. Run any read-only CLI command after that and re-read the
-file. `refresh_token` changed → it rotates. Browser opens → unattended is dead
-without a workaround.
+### MEASURED 2026-09-02T21:43Z — 16 minutes PAST the stated expiry
+
+An authenticated API call **succeeded with a nominally expired access token, and
+no refresh occurred.**
+
+```
+$ higgsfield workspace list          # must hit the API; returns real data
+ID                                    NAME     PLAN   CREDITS  SELECTED
+61dac200-4177-4923-ac0f-92e5d43da429  Private  ultra  1132.5
+
+credentials.json afterwards: UNCHANGED
+  LastWriteTime  09/01/2026 23:27:33   (unchanged)
+  expires_at     1788384452 = 2026-09-02T21:27:32Z   (in the PAST, unchanged)
+  access fp      369c30627435          (unchanged)
+  refresh fp     cfef2fadfb82          (unchanged)
+```
+
+**What this settles `[V]`:**
+
+- **The CLI does NOT bounce to an interactive browser sign-in at expiry.** That
+  was the worst case for unattended operation and it did not happen.
+- **`expires_at` is softer than the field implies.** The server accepted the
+  token past it. Whatever drives a refresh, it is not the CLI eagerly checking
+  that timestamp — the file was not touched at all.
+- Plan confirmed **ultra**; balance 1132.5 credits.
+
+**What is STILL unobserved:** a refresh has never happened, so whether the
+refresh token ROTATES single-use remains unknown. We have not seen the event, and
+short of `auth logout` + `login` — which proves login works, not what happens at
+expiry — there is no cheap way to force it.
+
+> **RECOMMENDATION FOR PHASE 3: design as if it rotates, and stop waiting for the
+> observation.** The costs are asymmetric and that settles it without the
+> measurement. If the refresh does NOT rotate, putting the credential file behind
+> the write-ahead marker pattern costs a few lines and some indirection. If it
+> DOES rotate and we did not, a crash in the rotation window loses the account
+> until a human re-authenticates in a browser — on a system whose whole point is
+> running unattended, and whose own ledger already ranks this exact failure as
+> "the highest-probability silent outage".
+>
+> The pattern is built and crash-proven in `connectors/tiktok_oauth.py` across 10
+> scenarios. Reusing it is cheaper than continuing to wait for an event that may
+> not occur for days, and cheaper than being wrong about it once.
+
+**Two corrections to my own instructions, recorded because both wasted a cycle:**
+`higgsfield account` is a command GROUP, not a leaf — it prints help and never
+authenticates, which is why the first attempt left the file untouched and looked
+like a finding. The leaf is `account status`, and even that fails early on
+`No workspace selected` before reaching the API. `workspace list` is the verb that
+actually exercises auth. Use it for any future credential probe.
 
 Do not finalise Phase 3's generation design until those two are answered. The
 ACCESS question that used to sit here is closed.
