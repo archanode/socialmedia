@@ -278,6 +278,52 @@ visual_identity:
       — `SM_Post_<theme>_<width>x<height>.png`. 1080×1350 is Instagram's 4:5
       portrait, which is the working size for feed posts here.
 
+    # ------------------------------------------------------------------------
+    pillar_coverage_gap: |
+      ⚠ THE LIBRARY SERVES ONE PILLAR. Every approved social post sampled is a
+      SEASONAL PROMO — the `whats_on` pillar. Nothing supports `play_smarter`,
+      which is the LARGEST pillar at 30% of target mix.
+
+      Evidence — five 4:5 social posts sampled 2026-09-02, filenames read from
+      their download URLs:
+        SM_Post_Halloween_1080x1350.png
+        SM_Post_Spooky_Deal_1080x1350.png
+        SM_Post_Cyber_Frenzy_1080x1350.png
+        SM_Post_Black_friday_fortune_1080x1350.png
+        SM_Post_New_Year_Puzzle.png
+
+      HONEST SCOPE: that is 5 of 309 images, selected by the 4:5 aspect ratio
+      that marks the social-post format. Five for five is a strong signal, not a
+      census. Someone should confirm across the whole [UI] General Posts frame
+      before this is treated as settled — but plan on it being true.
+
+      CONSEQUENCE FOR PHASE 3, and it is not a small one. Roughly 55% of the
+      intended mix has NO existing creative behind it:
+
+        play_smarter   0.30   <- no creative found
+        whats_on       0.25   <- the library is entirely this
+        collections    0.20   <- plausibly served; not verified
+        community      0.15   <- no creative found
+        card_culture   0.10   <- no creative found
+
+      So generated creative is not an efficiency for those pillars, it is the
+      ONLY source. Phase 3's generator is on the critical path for the majority
+      of the content plan, not a nice-to-have layered over an existing library.
+
+    compliance_caveat: |
+      ⚠ THIS LIBRARY PREDATES THE COMPLIANCE BLOCK BELOW. It was approved before
+      the never_say filter and the casino-word policy existed, so approval on the
+      board is NOT evidence of compliance under the current rules.
+
+      Two sampled filenames already sit close to the line: `Black_friday_fortune`
+      and `Cyber_Frenzy`. Neither hits a literal blocked term, but "fortune" is
+      adjacent to exactly the gambling framing `gambling_positioning` bans, and
+      the rule there is about FRAMING rather than spelling.
+
+      Before any of this creative is reused or fed to the CMO as reference, it
+      needs a pass against the current rules — including the image text, which no
+      filter here reads. A caption filter does not see words baked into a PNG.
+
   # ------------------------------------------------- ⚠ NOT a runtime asset source
   runtime_constraint: |
     MIRO CANNOT SERVE THE PUBLISH PATH. Verified, not assumed: `image_get_url`
