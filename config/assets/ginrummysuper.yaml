@@ -103,6 +103,26 @@ channels:
     handle:                   # [ ] none exists
     status: not_connected
     route: zernio_bridge      # operator, 2026-09-01
+    sequencing: prove_meta_first   # operator, 2026-09-02 (D-51)
+    sequencing_note: |
+      D-51: TikTok is NOT connected until the system has run on the Facebook page
+      and the Instagram account and produced GOOD RESULTS. Ordering, not delay:
+
+        - It puts the proof on the channel that matters. Facebook holds 35,000
+          followers against Instagram's 1,885, and both the audience research and
+          the competitor pattern say this niche lives there.
+        - It avoids opening a third channel while the first two are unproven.
+          Every platform added before the loop works multiplies the surface on
+          which a defect reaches a real audience.
+        - Competitor research makes TikTok a GREENFIELD bet — none of ~15
+          competitors runs one — and greenfield is the wrong first bet on an
+          unproven system with no cohort for Stage 1 to score against.
+
+      CONSEQUENCE: Phase 2.1 is now gated on RESULTS, not merely on an account.
+      "Good results" is undefined today and should be pinned to the north-star
+      metric BEFORE it becomes a judgement made in hindsight — installs
+      attributed to social, which needs the per-post Singular links that do not
+      exist yet. That dependency now sits on the critical path to TikTok.
     note: |
       Publishes via Zernio, not direct OAuth — so no TikTok developer app is
       needed and REQ-015's live rotation leaves the publishing path. See ROADMAP
