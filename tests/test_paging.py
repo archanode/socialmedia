@@ -46,6 +46,20 @@ from notify.telegram import (
     TelegramNotifier,
 )
 
+# WINDOWS #11: the D-10 import-ban scan below derives its package list from THE
+# canonical one rather than keeping a second copy. Imported from the module that
+# owns it and guards it — `test_the_production_package_list_covers_every_package_on_disk`
+# fails if a package on disk is missing from it, so that one guard now protects
+# this scan too.
+from tests.test_permission_discipline import PRODUCTION_PACKAGES
+
+#: The transport itself. Excluded from the scan because the ban is on importing
+#: `notify.telegram` from OUTSIDE `notify/` — the package is allowed to import
+#: its own module. Named rather than inlined so the test can assert it is
+#: actually present in PRODUCTION_PACKAGES; a silent no-op exclusion would make
+#: the scan flag the transport's own files.
+TRANSPORT_PACKAGE = "notify"
+
 # Imported for its import-time side effect: it populates STAGE_REGISTRY with the
 # tracer bodies. Without it `collect` and `report` have no body, every run
 # dead-letters on the first stage, and the "a healthy run pages nobody" test
@@ -524,23 +538,24 @@ def test_no_module_outside_the_notify_package_imports_the_telegram_transport():
 
     repo_root = pathlib.Path(__file__).resolve().parent.parent
     offenders = []
-    # "publish" and "metrics" join the list with the packages Phase 2 adds -- a
-    # guard keyed to the packages that existed when it was written silently
-    # stops covering the next one (the WR-07 failure shape). `metrics/` matters
-    # here specifically: the collector pages the operator about a collection gap
-    # through the composition root's factory, which is exactly the shape that
-    # becomes an import of the transport if somebody "simplifies" it.
-    for package in (
-        "agents",
-        "config",
-        "connectors",
-        "db",
-        "metrics",
-        "orchestrator",
-        "ops",
-        "publish",
-        "tools",
-    ):
+    # WINDOWS #11. This used to walk its OWN hand-maintained tuple of packages --
+    # a second copy of PRODUCTION_PACKAGES that the drift guard in
+    # test_permission_discipline.py does not cover. A package added and correctly
+    # listed THERE silently stopped being scanned HERE, which is the same
+    # decaying-inclusion-list shape that list's own docstring warns about, one
+    # level up: the guard against a stale list was itself keyed to a stale list.
+    #
+    # Now derived. Adding a package to PRODUCTION_PACKAGES extends this scan
+    # automatically, and the existing
+    # `test_the_production_package_list_covers_every_package_on_disk` is what
+    # keeps THAT list honest — so there is one list, one guard, and no second
+    # promise maintained by memory.
+    assert TRANSPORT_PACKAGE in PRODUCTION_PACKAGES, (
+        f"{TRANSPORT_PACKAGE!r} is not in PRODUCTION_PACKAGES, so excluding it "
+        f"below is a no-op and this scan would flag the transport's own modules "
+        f"as offenders. The exclusion and the list have drifted apart."
+    )
+    for package in (p for p in PRODUCTION_PACKAGES if p != TRANSPORT_PACKAGE):
         for path in sorted((repo_root / package).rglob("*.py")):
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for node in ast.walk(tree):
