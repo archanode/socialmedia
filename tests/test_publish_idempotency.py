@@ -1121,3 +1121,95 @@ def test_the_operator_window_is_bounded_by_max_polls(tracer):
     assert fake.calls == []
     assert _publications(conn) == []
     assert pending_intents(conn, KIND) == []
+
+
+# ---------------------------------------------------------------------------
+# WINDOWS #20 -- "we never called the platform" is not "we cannot tell"
+# ---------------------------------------------------------------------------
+
+
+class FailingUpload:
+    """An upload step that raises, exactly as the missing D-34 bucket did."""
+
+    def __init__(self, message="Bucket not found"):
+        self.message = message
+        self.calls = 0
+
+    def __call__(self, content_uuid, asset_path):
+        self.calls += 1
+        raise RuntimeError(self.message)
+
+
+def test_an_upload_failure_clears_the_marker_because_the_platform_was_never_called(
+    tracer,
+):
+    """
+    WINDOWS #20. The upload runs BEFORE `adapter.publish`, so a failure there is
+    not ambiguous: nothing was sent and no post can exist.
+
+    On 2026-08-31 this left a pending marker for key '3:4' that needed manual
+    `ops/publish_recover` resolution — operator busywork on a case the code could
+    settle itself, and it compounds because `ZernioPublisher` implements no
+    `published_post_id` probe, so every such marker is cleared by hand.
+
+    Asserted together, because the pair is the claim: the channel FAILED, and no
+    marker was left behind.
+    """
+    conn, _asset_id, channel_id = tracer
+    fake = FakeZernioPublisher(platform="instagram")
+    upload = FailingUpload()
+
+    result = _submit(conn, adapters={channel_id: fake}, upload=upload)
+
+    assert not result.ok
+    assert [r.status for r in result.results] == ["failed"]
+    assert upload.calls == 1
+
+    # No POST was attempted — that is what licenses the clear.
+    #
+    # Note the precision: `fake.calls` is NOT empty. The mandatory `creator_info`
+    # pre-flight runs before the upload, so the adapter has been touched. But
+    # creator_info is a READ that cannot create anything, and the question the
+    # marker exists to answer is "might a post exist?". Asserting on `publish`
+    # specifically says what is actually meant; asserting `fake.calls == []`
+    # would be asserting something false about a system that is behaving
+    # correctly.
+    published = [c for c in fake.calls if c["method"] == "publish"]
+    assert published == [], "adapter.publish ran despite the upload failing"
+
+    # The row records the failure...
+    rows = _publications(conn)
+    assert len(rows) == 1
+    assert rows[0]["status"] == "failed"
+    assert "upload failed" in rows[0]["error"]
+
+    # ...and NO marker is left for an operator to resolve by hand.
+    assert pending_intents(conn, KIND) == [], (
+        "an upload failure left a write-ahead marker; the platform was never "
+        "called, so there is nothing uncertain to preserve"
+    )
+
+
+def test_a_platform_failure_still_leaves_the_marker(tracer):
+    """
+    The other half, and the one that must NOT change.
+
+    A failure at or after `adapter.publish` IS ambiguous — a timeout is a request
+    that may well have landed — so the marker stays and the next run probes.
+    Without this test, "clear the marker on failure" could be widened to every
+    failure and the suite would stay green while REQ-001's evidence was being
+    thrown away.
+    """
+    conn, _asset_id, channel_id = tracer
+    fake = FakeZernioPublisher(platform="instagram", fail_mode="timeout")
+
+    result = _submit(conn, adapters={channel_id: fake})
+
+    assert not result.ok
+    assert [r.status for r in result.results] == ["failed"]
+
+    pending = pending_intents(conn, KIND)
+    assert len(pending) == 1, (
+        "a platform-call failure cleared its marker; whether the post landed is "
+        "unknown, and the marker is the only evidence an attempt was in flight"
+    )

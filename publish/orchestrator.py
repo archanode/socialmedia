@@ -438,6 +438,39 @@ def _as_log_text(payload: Any) -> str | None:
     return text
 
 
+def _apply_failed_publication(
+    content_item_id: int,
+    target: ChannelTarget,
+    key: str,
+    error: str,
+    ai_disclosed: bool,
+) -> Callable[[psycopg.Connection], None]:
+    """
+    The failed-row write, as a callable so it can run inside `clear_intent`.
+
+    Same SQL the leave-the-marker path runs directly; extracted so the
+    never-reached-the-platform path can write the row and delete the marker in
+    ONE transaction, exactly as the success path does. Two writes in two
+    transactions would leave a window where the row says failed and the marker
+    still says in-flight, which is the state this whole change exists to stop
+    producing.
+    """
+
+    def apply(conn: psycopg.Connection) -> None:
+        conn.execute(
+            "INSERT INTO publications "
+            "(content_item_id, channel_id, idempotency_key, ai_disclosed, status, error) "
+            "VALUES (%s, %s, %s, %s, 'failed', %s) "
+            "ON CONFLICT (idempotency_key) DO UPDATE SET "
+            "  status = 'failed', "
+            "  error = EXCLUDED.error "
+            "WHERE publications.status <> 'published'",
+            (content_item_id, target.channel_id, key, ai_disclosed, error),
+        )
+
+    return apply
+
+
 def _fail_channel(
     conn: psycopg.Connection,
     content_item_id: int,
@@ -446,30 +479,49 @@ def _fail_channel(
     error: str,
     ai_disclosed: bool,
     payload: str | None = None,
+    clear_attempt: str | None = None,
 ) -> ChannelResult:
     """
-    Record this channel as failed and CONTINUE. The marker is deliberately left.
+    Record this channel as failed and CONTINUE.
 
-    Left because we do not know whether the platform processed the request -- a
-    timeout is a request that may well have landed. Clearing the marker here
-    would erase the only evidence that an attempt was in flight, and the next
-    run would re-publish blind. With the marker intact the next run probes.
+    THE MARKER IS LEFT BY DEFAULT, and cleared only when the caller can prove the
+    platform was never called (`clear_attempt`).
+
+    Left by default because we usually do not know whether the platform processed
+    the request -- a timeout is a request that may well have landed. Clearing it
+    then would erase the only evidence an attempt was in flight, and the next run
+    would re-publish blind. With the marker intact the next run probes.
+
+    WINDOWS #20: that blanket rule was wrong for failures BEFORE the platform
+    call. On 2026-08-31 the upload step failed because the D-34 bucket did not
+    exist. Zernio was never contacted, so whether a post exists was not ambiguous
+    -- it did not -- yet the marker for key '3:4' was left pending and needed
+    manual `ops/publish_recover` resolution. The rule treated "we never called
+    the platform" identically to "we called it and cannot tell", and only the
+    second is genuinely uncertain. The cost is operator busywork on a case the
+    code can settle itself, and it compounds because `ZernioPublisher` implements
+    no `published_post_id` probe, so every such marker is resolved by hand.
+
+    `clear_attempt` is the attempt id, passed ONLY from sites that are provably
+    upstream of `adapter.publish`. It is opt-in rather than inferred: a future
+    call site added between the upload and the platform call would otherwise
+    inherit "clear" by default, and the direction that fails safe is leaving a
+    marker that was not needed, never clearing one that was.
 
     The `WHERE publications.status <> 'published'` clause on the upsert is
     defence in depth: the guard refuses a published pair long before this runs,
     but a published row overwritten as `failed` would be a record contradicting a
     post that exists, and that is the one direction this system must never move.
     """
-    conn.execute(
-        "INSERT INTO publications "
-        "(content_item_id, channel_id, idempotency_key, ai_disclosed, status, error) "
-        "VALUES (%s, %s, %s, %s, 'failed', %s) "
-        "ON CONFLICT (idempotency_key) DO UPDATE SET "
-        "  status = 'failed', "
-        "  error = EXCLUDED.error "
-        "WHERE publications.status <> 'published'",
-        (content_item_id, target.channel_id, key, ai_disclosed, error),
+    write_failed_row = _apply_failed_publication(
+        content_item_id, target, key, error, ai_disclosed
     )
+    if clear_attempt is not None:
+        # Row written and marker deleted in one transaction (D-13), so there is
+        # no window in which they disagree.
+        clear_intent(conn, KIND, key, clear_attempt, write_failed_row)
+    else:
+        write_failed_row(conn)
     detail: dict[str, Any] = {
         "content_item_id": content_item_id,
         "channel_id": target.channel_id,
@@ -717,8 +769,20 @@ def _publish_one_channel(
     try:
         url = public_url()
     except Exception as exc:  # noqa: BLE001 -- an upload failure fails this channel
+        # WINDOWS #20. The ONLY site that clears the marker, because it is the
+        # only failure that is provably upstream of `adapter.publish`: the
+        # upload has not returned a URL, so the platform has not been handed
+        # anything and cannot have made a post. "It did not happen" is a fact
+        # here, not a guess, so the operator should not be asked to confirm it
+        # by hand.
         return _fail_channel(
-            conn, content_item_id, target, key, f"upload failed: {exc!s}", ai_disclosed
+            conn,
+            content_item_id,
+            target,
+            key,
+            f"upload failed: {exc!s}",
+            ai_disclosed,
+            clear_attempt=attempt,
         )
 
     # -- the side effect, with NO transaction open ---------------------------
