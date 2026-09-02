@@ -310,19 +310,83 @@ visual_identity:
       ONLY source. Phase 3's generator is on the critical path for the majority
       of the content plan, not a nice-to-have layered over an existing library.
 
+    # ------------------------------------------------------------------------
+    # The library is ALSO a seasonal calendar. Operator's point, 2026-09-02, and
+    # a better read than treating it only as an asset store: these filenames are
+    # a record of which seasonal moments this brand ACTUALLY runs, which is
+    # precisely the input the `whats_on` pillar needs to build a schedule from.
+    seasonal_calendar_observed:
+      # Named social posts found by sampling, 2026-09-02. Month is inferred from
+      # the occasion, not stated on the board.
+      - occasion: Halloween
+        month: october
+        assets: ["SM_Post_Halloween_1080x1350.png", "SM_Post_Spooky_Deal_1080x1350.png"]
+      - occasion: Black Friday
+        month: november
+        assets: ["SM_Post_Black_friday_fortune_1080x1350.png"]
+      - occasion: Cyber Monday
+        month: november_december
+        assets: ["SM_Post_Cyber_Frenzy_1080x1350.png"]
+      - occasion: Christmas
+        month: december
+        assets: ["SM_Post_Santas_lucky_Puzzle_1080x1350.png"]
+      - occasion: New Year
+        month: december_january
+        assets: ["SM_Post_New_Year_Puzzle.png"]
+      - occasion: "feature promo (not seasonal)"
+        month: null
+        assets: ["SM_Post_Poker_Slot_mini-game_1080x1350_1_CTA.png"]
+
+    seasonal_calendar_reading: |
+      THE PROVEN RHYTHM IS Q4-LOADED. Every seasonal beat found sits between
+      October and January: Halloween → Black Friday → Cyber Monday → Christmas →
+      New Year. Nothing was found for February through September.
+
+      Two consequences for the schedule:
+
+        1. From a September start the next proven beat is HALLOWEEN, roughly
+           eight weeks out — comfortable lead time, and the one moment with two
+           existing approved assets behind it.
+        2. Feb–Sep has no established seasonal rhythm to inherit. That is either
+           a real gap in the brand's calendar or simply creative that was not
+           sampled. Either way the CMO should not assume a year-round seasonal
+           cadence exists; for most of the year the calendar has to come from the
+           other pillars, which is where the coverage gap above bites hardest.
+
+      SAMPLE SIZE, stated plainly: 7 named files out of 309 images. Several
+      sampled images carry no meaningful filename at all (`image.png`), so a
+      fuller pass over the [UI] General Posts frame would sharpen this. Treat the
+      Q4 cluster as established and the Feb–Sep absence as unconfirmed.
+
     compliance_caveat: |
       ⚠ THIS LIBRARY PREDATES THE COMPLIANCE BLOCK BELOW. It was approved before
       the never_say filter and the casino-word policy existed, so approval on the
       board is NOT evidence of compliance under the current rules.
 
-      Two sampled filenames already sit close to the line: `Black_friday_fortune`
-      and `Cyber_Frenzy`. Neither hits a literal blocked term, but "fortune" is
-      adjacent to exactly the gambling framing `gambling_positioning` bans, and
-      the rule there is about FRAMING rather than spelling.
+      THIS IS NOT THEORETICAL. Sampling turned up:
 
-      Before any of this creative is reused or fed to the CMO as reference, it
-      needs a pass against the current rules — including the image text, which no
-      filter here reads. A caption filter does not see words baked into a PNG.
+        SM_Post_Poker_Slot_mini-game_1080x1350_1_CTA.png
+
+      A post promoting a POKER SLOT mini-game. `slots` is on
+      `blocked_terms_social`, and `gambling_positioning.must_never_imply`
+      forbids implying GRS "is a casino, or a stand-in / warm-up / training
+      ground for real gambling". A slot-machine mini-game promoted on social is
+      the clearest possible instance of the thing that block exists to prevent —
+      and note the filename says `_CTA`, so it was built to drive action.
+
+      Also close to the line: `Black_friday_fortune` and `Santas_lucky_Puzzle`
+      both lean on luck/fortune framing, and `Cyber_Frenzy` on urgency. None hits
+      a literal blocked term — the rule is about FRAMING, not spelling, which is
+      exactly why a substring filter cannot be the whole control.
+
+      REQUIRED BEFORE ANY REUSE: a human pass over this creative against the
+      current rules. Two things make it more than a formality —
+        - the mini-game asset suggests there may be a whole class of
+          gambling-adjacent feature promos in the library, not one stray file
+        - NO FILTER HERE READS IMAGE TEXT. A caption filter cannot see the words
+          baked into a PNG, so image review is human-only until something reads
+          pixels. The most dangerous asset is one whose filename is innocent and
+          whose artwork is not.
 
   # ------------------------------------------------- ⚠ NOT a runtime asset source
   runtime_constraint: |
