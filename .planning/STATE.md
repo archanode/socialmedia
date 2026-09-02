@@ -3,11 +3,11 @@ gsd_state_version: 1.0
 current_phase: 3
 current_phase_name: Generation pipeline
 status: planning
-stopped_at: "PHASE 2 SHIPPED 2026-08-31. Phase 2.1 (TikTok) is next in roadmap order but operator-gated on a developer app; Phase 3 is the next ACTIONABLE phase and is gated by SPIKE-001."
-last_updated: "2026-08-31T21:20:00.000Z"
-last_activity: 2026-08-31
-last_activity_desc: "Phase 2 shipped — verification passed 5/5, security 20/20, code review clean"
-state_head: 1f61ad30d917f6048b2758ab48018e723f8d6af7
+stopped_at: "SPIKE-001 CONFIRMED, so Phase 3 is UNGATED on cost. One question remains before planning it: does the Higgsfield refresh token rotate? Operator runs `higgsfield account` after 2026-09-02 23:27 local; then re-read ~/.config/higgsfield/credentials.json and compare the fingerprints recorded in the spike."
+last_updated: "2026-09-02T21:55:00.000Z"
+last_activity: 2026-09-02
+last_activity_desc: "SPIKE-001 confirmed; D-49 Facebook caption disclosure; D-50 all media generated; 9 windows closed"
+state_head: a99cf208fcac0662c2bb7e64e4dbc593ebb12066
 progress:
   total_phases: 8
   completed_phases: 2
@@ -34,7 +34,92 @@ criterion 4 recorded as descoped by D-48 rather than passed or omitted), securit
 `phase uat-passed 2 --require-verification` returns passed:true, blockers [].
 All four sealing artifacts now exist, matching Phase 1's standard.
 
-Phase: 3 (Generation pipeline) — the next ACTIONABLE phase, gated by SPIKE-001.
+Phase: 3 (Generation pipeline) — the next ACTIONABLE phase. **SPIKE-001 is now
+CONFIRMED, so Phase 3 is UNGATED on cost.** One question stands between here and
+`/gsd:plan-phase 3`; see the 2026-09-02 block immediately below.
+
+## 2026-09-02 — what changed since Phase 2 shipped
+
+**SPIKE-001 CONFIRMED. The brief's Plus-tier floor holds.** Plus is €47/mo annual
+for 1,200 credits, inside the assumed ~$39–49. Per-model credit costs turned out
+to be PUBLISHED, not needing measurement — the pricing page serves `WebFetch` a
+JS shell but renders in a browser, which is why desk research stalled and a
+browser settled it. Kling 3.0 1080p = 8 credits/5s, Nano Banana Pro = 2/image. A
+daily video+image cadence is ~300 credits/mo. The operator is on **Ultra**.
+
+Two corrections came with it, both recorded in the spike rather than quietly
+swapped: we do NOT use the Cloud API (the operator drives Higgsfield Studio via
+MCP/CLI, so `higgsfield-client` is the wrong product's SDK — CLAUDE.md deviation
+5), and "unlimited" model perks are explicitly unavailable on MCP/CLI, so
+automation always draws fixed credits.
+
+**THE ONE OPEN QUESTION BEFORE PLANNING PHASE 3.** Credential ACCESS is solved —
+a SYSTEM-run canary read AND parsed the operator's plaintext token file, whose
+ACL already grants SYSTEM FullControl. It is user-scoped by LOCATION, not
+encryption, so this is NOT deviation 3's DPAPI wall and the fix is a path. What
+remains is REQ-015's actual failure mode: a **24-hour access token plus a refresh
+token, rewritten in place by the CLI**. If the refresh rotates single-use, a
+crash mid-rotation loses the account until a human re-authenticates in a browser,
+and an in-place file write has no transactional guarantee. The write-ahead marker
+in `connectors/tiktok_oauth.py` is the built, crash-proven pattern if so.
+→ Operator runs `higgsfield account` after 23:27 local, then compare the token
+fingerprints recorded in `.planning/spikes/001-higgsfield-economics/README.md`.
+
+**D-49: Facebook is publishable again.** Disclosure lives in the CAPTION, enforced
+at BOTH REQ-002 points — the guard refuses a publish whose caption lacks
+`made with ai`, and the builder refuses to construct one. Stricter than the probe
+it replaced: a probe row is trusted forever, a caption is checked every publish.
+WINDOWS #17 closed. This unblocked the asset's LARGEST channel — 35K followers
+against Instagram's 1,885.
+
+**D-50: every post carries NEWLY GENERATED media.** Never republish a Miro asset;
+they may be a style basis only. This makes Phase 3's generator the ONLY source of
+publishable media for every pillar, not an efficiency layer — and it makes
+REQ-002's C2PA half both achievable and obligatory.
+
+**BROKEN WINDOWS: 15 open → 6.** Closed #3 (stale), #4, #5, #11, #17, #20. The
+one worth knowing: **#4 was the root cause of the 2026-08-31 defect.** The Zernio
+fake returned an invented `{"data": {"postId"}}` wrapper while production returns
+`{"post": {"_id"}}`, so every test using it proved the wrong thing. Now grounded
+in the verified envelope. The six remaining are all blocked on Phase 7, a TikTok
+account, or a live analytics response.
+
+**ASSET ROSTER essentially complete** at `config/assets/ginrummysuper.yaml` — one
+canonical record, merged from the operator's compliance-grade brand brief. Goal
+`installs`, north-star via an EXISTING Singular link, €500/mo cap, 18+ and the
+full never-say filter. Still missing: logo/palette/type files, and TikTok/YouTube
+handles if any exist.
+
+> **The brand brief did not parse as YAML when supplied.** `never_say` — the
+> pre-publish reject filter — used `- "a" / "b" / "c"`, which YAML rejects, so
+> the whole document failed to load and the most safety-critical block would have
+> been inert while reading as covered. Fixed, every term preserved; 28 terms now
+> load.
+
+**SPIKE-003 desk research done, verdict PARTIAL — and its premise was wrong.** The
+"90% benchmark" is a SUCCESS rate, not a block rate, and TikTok/Instagram were
+among that benchmark's EASY cases (all seven tools passed). It does not predict
+our failure mode, which is sustained paced volume. The live half should establish
+our own absolute number rather than confirm someone else's. Also measured:
+**`nodriver` does not import on Python 3.14** (raw 0xB1 byte, upstream issue
+#2293, open since February) — patchable, but do not plan Phase 4 assuming the
+decided scraper works out of the box.
+
+**RESEARCH LANDED** in `.planning/research/`: an extended competitor set (every
+handle cited to a primary source; none invented) and a proposed Feb–Sep seasonal
+calendar. Two findings changed decisions — **the TikTok competitor cohort is
+EMPTY**, so Stage 1 outlier scoring would have nothing to score against there;
+and the Instagram absence is **big-brand behaviour**, not a niche norm.
+
+**CARRY INTO PHASE 3 PLANNING:** the QA gate must read IMAGES, not only captions.
+St Patrick's iconography IS the banned luck framing while its copy passes every
+text filter, and Grandparents Day's natural image is a grandchild, which the 18+
+rule forbids and a naive prompt will produce. After D-50 every image comes from a
+prompt somebody writes. Also: the blocked-term filter is substring-based today,
+so `bet` trips "better" and `stake` trips "mistake" — it needs word-boundary
+matching before it gates anything at volume.
+
+--- position as of 2026-08-31 below ---
 
 > Phase 2.1 (TikTok publishing + live token rotation) sits between them in
 > roadmap order and is NOT started: it is operator-gated on a TikTok developer
@@ -155,9 +240,14 @@ SEALING ARTIFACTS, now four of four and matching Phase 1's standard:
 02-UAT.md (61/61), 02-VALIDATION.md, 02-REVIEW.md, 02-SECURITY.md (20/20),
 02-VERIFICATION.md (passed, 5/5 applicable).
 
-NEXT: Phase 3 is the next actionable phase, gated by SPIKE-001. Phase 2.1 waits
-on the operator registering a TikTok developer app -- walkthrough at
-`.planning/spikes/002-tiktok-round-trip/CHECKLIST-human-steps.md`.
+~~NEXT: Phase 3 is the next actionable phase, gated by SPIKE-001. Phase 2.1 waits
+on the operator registering a TikTok developer app.~~ **BOTH HALVES SUPERSEDED —
+see the 2026-09-02 block at the top of this file.** SPIKE-001 is now CONFIRMED,
+so Phase 3 is ungated on cost; and D-48's route change means Phase 2.1 needs a
+TikTok BRAND ACCOUNT connected to Zernio, NOT a developer app — publishing
+through the bridge means this system never holds a TikTok token at all.
+Struck rather than deleted because a stale "NEXT:" is worse than stale history:
+history is read as past, a NEXT is read as an instruction.
 
 --- earlier position notes below ---
 

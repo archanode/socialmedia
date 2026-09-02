@@ -28,10 +28,69 @@ unexecuted.
 — especially DV-1: T-02-09 is closed on MOCK evidence only, because the live
 rotation proof *is* the descoped plan.
 
-**Next action: `/gsd:plan-phase 3`** (Generation pipeline, gated by SPIKE-001).
-Phase 2.1 waits on the operator —
-`.planning/spikes/002-tiktok-round-trip/CHECKLIST-human-steps.md`.
-**Commits:** 163.
+**Commits:** 163 at that point; **187 as of 2026-09-02.**
+
+---
+
+## 2026-09-02 — READ THIS BEFORE `/gsd:plan-phase 3`
+
+**SPIKE-001 is CONFIRMED, so Phase 3 is ungated on cost.** The brief's Plus-tier
+floor holds (€47/mo annual, 1,200 credits; the operator is on **Ultra**). Credit
+costs turned out to be PUBLISHED rather than needing measurement — the pricing
+page serves `WebFetch` a JS shell but renders in a browser, which is why desk
+research stalled and a browser settled it in one pass.
+
+**ONE QUESTION STANDS BETWEEN HERE AND PLANNING PHASE 3, and it is REQ-015 in new
+clothes.** Higgsfield's credential is a **24-hour access token plus a refresh
+token, in a plaintext file the CLI rewrites in place**. Access is solved — a
+SYSTEM-run canary read AND parsed it, and the ACL already grants SYSTEM
+FullControl, so it is user-scoped by LOCATION not encryption and the fix is a
+path, not architecture. What is unknown is whether the refresh **rotates
+single-use**. If it does, a crash between Higgsfield issuing a new pair and the
+file being rewritten loses the account until a human re-authenticates in a
+browser — and an in-place file write carries no transactional guarantee at all.
+
+→ **The experiment is free and needs no credits.** Run `higgsfield account` after
+23:27 local on 2026-09-02, then compare the token fingerprints recorded in
+`.planning/spikes/001-higgsfield-economics/README.md`. Both fingerprints change =
+it rotates, and Phase 3 must put that file behind the write-ahead marker pattern
+already built and crash-proven in `connectors/tiktok_oauth.py`. A browser opening
+= unattended generation dies every 24 hours.
+
+**Two decisions reshaped the phase before it starts:**
+
+- **D-49 — Facebook publishes again.** Disclosure lives in the CAPTION, enforced
+  at both REQ-002 points. WINDOWS #17 closed. This unblocked the LARGEST channel:
+  35K followers against Instagram's 1,885.
+- **D-50 — every post carries NEWLY GENERATED media.** Miro assets are a style
+  basis only, never republished. So the generator is the ONLY source of
+  publishable media for every pillar — Phase 3 is on the critical path for the
+  whole content plan, not an efficiency layer over a library.
+
+**Carry into planning, because all three are cheap now and expensive later:**
+
+1. **The QA gate must read IMAGES, not just captions.** St Patrick's iconography
+   IS the banned luck framing while its copy passes every text filter;
+   Grandparents Day's natural image is a grandchild, which the 18+ rule forbids
+   and a naive prompt WILL produce. After D-50, every image comes from a prompt
+   somebody writes.
+2. **The blocked-term filter is substring-based**, so `bet` trips "better" and
+   `stake` trips "mistake". It needs word-boundary matching before it gates
+   anything at volume, or somebody in a hurry will weaken the list instead.
+3. **Per-post Singular attribution.** The north-star metric is
+   installs-attributed-to-social and the link already exists in production — but
+   as ONE link in a page bio, which attributes to the channel, not the post.
+   Stage 6 cannot tell which content works without per-post links, and adding
+   them at publish time is far easier than retrofitting.
+
+**Phase 4 note:** `nodriver` — the decided scraper — **does not import on Python
+3.14** (raw 0xB1 byte, upstream issue #2293, open since February). Patchable in
+one line, but do not plan around it working out of the box. SPIKE-003's desk half
+is done and found its own premise wrong: the "90% benchmark" is a SUCCESS rate,
+and our two targets were its easy cases.
+
+**Still operator-blocked:** TikTok brand account (Phase 2.1), logo/palette/type
+files, and the live measurement halves of both spikes.
 
 ---
 
