@@ -145,10 +145,44 @@ competitors:
       instagram: null
       company_instagram: "@mobilityware"
       note: "Portfolio feed, not a single-title account. Context only — never score against it like-for-like."
+  # Extended 2026-09-02 across ~15 products. Full list, every handle cited to a
+  # primary source with a date: `.planning/research/competitors-ginrummysuper.md`.
+  # Not inlined here because that file also records the products whose handles
+  # could NOT be verified and where the search looked, which is the half that
+  # stops the same ground being re-covered.
+  research_extension: ".planning/research/competitors-ginrummysuper.md"
+
+  tiktok_cohort: |
+    ⚠ EMPTY. Zero of ~15 competitors checked — direct, adjacent or regional —
+    link a TikTok account from any primary source.
+
+    This bears directly on the pending TikTok-via-Zernio work (D-48 route
+    decision). Stage 1's outlier scoring works by comparing this asset against a
+    cohort; on TikTok there is no cohort to compare against. Publishing there
+    would be flying without the instrument the research engine is built around.
+
+    Not an argument against TikTok — a new-audience play can be right precisely
+    where incumbents are absent, and that is the same shape as the Instagram
+    reading below. It IS an argument against expecting Stage 1 to guide it. If
+    TikTok proceeds, its early strategy is a REQ-011 hypothesis under test rather
+    than something outlier scoring can inform, and it should be resourced and
+    measured accordingly.
+
   finding: |
     Three of the four closest competitors — including Zynga's Gin Rummy Plus, the
     same game from a major publisher — link NO game-specific Instagram from their
     own pages, while they DO link game-specific Facebook.
+
+    SHARPENED 2026-09-02 across ~15 products, and the sharper version disagrees
+    with the first reading. This is not a NICHE norm — it is BIG-BRAND behaviour.
+    Every counter-instance found (a card title that DOES run a game Instagram) is
+    Mattel, Playtika, Papaya or the Rummikub brand; every small and mid publisher
+    runs Facebook or nothing.
+
+    So the question is not "does this niche work on Instagram" but "is a
+    game-specific Instagram something only a big marketing budget sustains". That
+    is a different and more useful question, and it now agrees with the audience
+    research from a fourth independent direction.
 
     That lands differently now the brief is in. The audience block independently
     says Facebook is the native platform for this 45+ US female cohort and
@@ -398,6 +432,32 @@ visual_identity:
       sampled images carry no meaningful filename at all (`image.png`), so a
       fuller pass over the [UI] General Posts frame would sharpen this. Treat the
       Q4 cluster as established and the Feb–Sep absence as unconfirmed.
+
+    proposed_feb_sep_fill: ".planning/research/seasonal-calendar-ginrummysuper.md"
+    proposed_feb_sep_note: |
+      A PROPOSAL, not a decision — the CMO revises pillars and the operator has
+      not signed this off. Deliberately not shaped like the Q4 deal-frenzy
+      rhythm: that texture is wrong for a 45+ cohort and leans on the urgency
+      framing the compliance block distrusts.
+
+      Two things from it worth reading even if the calendar itself is rejected:
+
+      1. MOTHER'S DAY is the strongest slot, because the 45–70 female core IS the
+         honoree. The brand celebrates its own audience directly instead of
+         marketing at gift-buyers — which is a different posture from every other
+         occasion on the list.
+      2. ST PATRICK'S IS REJECTED, and the reason generalises: its entire
+         iconography — luck, four-leaf clovers, pots of gold — IS the framing
+         `gambling_positioning` bans. An occasion can be non-compliant through
+         its VISUAL language while its copy passes every text filter, and after
+         D-50 every image is generated from a prompt someone writes.
+
+      The same file also flags GRANDPARENTS DAY as risky-but-runnable on grounds
+      that matter more than they look: the natural image for it is teaching a
+      grandchild, the hard 18+ rule forbids minors in creative, and a naive
+      generation prompt WILL produce children. That is now a live hazard rather
+      than a hypothetical, and it is the clearest example so far of why the QA
+      gate needs to read IMAGES and not only captions.
 
     compliance_caveat: |
       ⚠ THIS LIBRARY PREDATES THE COMPLIANCE BLOCK BELOW. It was approved before

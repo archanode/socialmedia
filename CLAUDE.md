@@ -118,7 +118,7 @@ Python. Claude Agent SDK. **Supabase Postgres** as the system of record (see the
 below). APScheduler plus an explicit state machine in
 `pipeline_runs`/`pipeline_stages` — durability lives in the database, not the scheduler. FastAPI +
 HTMX + Jinja2. Telegram bot for approvals. Tailscale. NSSM for the Windows service. A machine-scoped DPAPI store for secrets (deviation 3 below). ~~Higgsfield official Python SDK (`higgsfield-client`) for video~~ → **Higgsfield Studio via MCP/CLI (deviation 5 below, operator 2026-09-01)**. Nano
-Banana Pro for images — ~~Seedream 4.5~~, see deviation 5. nodriver for scraping, in a separate worker process. Pillow or Satori for
+Banana Pro for images — ~~Seedream 4.5~~, see deviation 5. nodriver for scraping, in a separate worker process — **⚠ it does not currently import on this project's Python; see the SPIKE-003 note below.** Pillow or Satori for
 compositing, ffmpeg for video, Whisper locally for transcription. Pydantic for all structured output.
 
 ### Deviations from Brief §B4, operator-approved 2026-08-24
@@ -188,6 +188,16 @@ collapses the Brief §A2 requirement that the publishing identity have no browse
 surface. **One gate before Phase 2 wires it:** confirm the provider exposes the platform
 AI-disclosure flag through its API. REQ-002 is an invariant — a provider that cannot set it
 disqualifies itself, regardless of price.
+
+**SPIKE-003 note — `nodriver` does not import on Python 3.14 (measured 2026-09-02).** `nodriver`
+0.50.3 fails at import with a `SyntaxError`: a raw `0xB1` byte in `nodriver/cdp/network.py` with no
+encoding declaration. Upstream issue #2293, open since 2026-02 and still unfixed two releases later;
+independently confirmed, not taken on trust. A one-line encoding declaration fixes it, so this is a
+patch rather than a re-decision — **but do not plan Phase 4 assuming the decided scraper works out
+of the box.** `camoufox` 0.5.5 and `zendriver` 0.16.0 both import clean on 3.14.3; `zendriver` is a
+`nodriver` fork that exists because upstream restricts contributions, and it is **AGPL-3.0**, which
+is a licensing decision this project has not made. Full detail and the live-measurement protocol:
+`.planning/spikes/003-scraper-viability/README.md`.
 
 **Rejected deliberately in Brief §B4** — do not add without arguing it explicitly first: Celery,
 Temporal, Prefect, Dagster, Redis, any vector database, React or any frontend framework,
