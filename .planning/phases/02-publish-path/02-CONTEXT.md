@@ -328,6 +328,32 @@ phase, that is noted inline; it does not widen this phase.
   — **Reversibility:** fully reversible. Restoring the probe gate is a revert; the
   `capability_probes` machinery is untouched and still gates TikTok.
 
+- **D-50 (operator, 2026-09-02):** **Every published post carries NEWLY GENERATED media.
+  Never republish a Miro asset as-is.** Existing assets — logo, key art, an approved post —
+  may be used as a BASIS for a new generation (style reference, image-to-image input, brand
+  furniture), never as the published bytes.
+
+  **This binds Phase 3 more than Phase 2**, and is recorded here only to keep the decision
+  log continuous. Three consequences worth carrying forward:
+
+  1. **The generator is on the critical path for every post, not most of them.** The earlier
+     finding was that ~55% of the content mix had no existing creative behind it. This makes
+     it 100%, including `whats_on` where a library asset already exists. Phase 3 is not an
+     efficiency layer over a library; it is the only source of publishable media.
+  2. **REQ-002's C2PA half becomes achievable and obligatory together.** Every image is ours
+     at the moment of creation, so provenance can be embedded at generation exactly as the
+     invariant requires. That also retires D-49's rejected alternative properly: Meta's
+     automatic labelling reads embedded provenance, and after this rule there will always be
+     some to read.
+  3. **It closes the library's compliance exposure as a PUBLISHING risk and leaves it as a
+     REFERENCE risk.** `SM_Post_Poker_Slot_mini-game_..._CTA.png` can no longer reach a feed
+     by any sanctioned path. But a generator handed that asset as a style basis could
+     reproduce the framing, so gambling-adjacent creative must not be passed to the generator
+     as reference either.
+
+  — **Reversibility:** fully reversible as policy, but note it is now also load-bearing for
+  the C2PA plan above; reverting would reopen the "nothing to detect" gap D-49 recorded.
+
 ### Claude's Discretion
 
 The operator chose the recommended option in all sixteen questions, so nothing was delegated

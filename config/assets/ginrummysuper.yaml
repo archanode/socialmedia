@@ -257,6 +257,47 @@ content_pillars:
 visual_identity:
   status: PARTIAL          # reference library located; brand SPEC still missing
 
+  # ==========================================================================
+  # D-50 (operator, 2026-09-02) — MEDIA IS ALWAYS NEWLY GENERATED. HARD RULE.
+  # ==========================================================================
+  media_origin_policy:
+    rule: "Every published post carries NEWLY GENERATED media. Never republish a Miro asset as-is."
+    reference_use_permitted: |
+      Miro assets — logo, key art, an existing post — may be used as a BASIS or
+      reference FOR a new generation (style reference, image-to-image input,
+      brand furniture). They may never be the published bytes themselves.
+    consequences:
+      - |
+        PHASE 3'S GENERATOR IS NOT OPTIONAL FOR ANY POST. The earlier finding was
+        that 55% of the content mix had no existing creative; this makes it 100%.
+        Generation is the only path to a publishable image, for every pillar
+        including `whats_on` where a library asset already exists.
+      - |
+        REQ-002's C2PA half becomes achievable AND obligatory in the same move.
+        Every image is ours at the moment of creation, so provenance metadata can
+        be embedded at generation exactly as REQ-002 requires — which is what
+        would make Meta's automatic AI labelling work rather than hoped-for
+        (see D-49's rejected alternative).
+      - |
+        The compliance problem in the existing library stops being a publishing
+        risk. `SM_Post_Poker_Slot_mini-game_..._CTA.png` and anything like it can
+        never reach a feed by this path, because nothing from the board is ever
+        published directly. It remains a REFERENCE risk: a generator handed that
+        asset as a style basis could reproduce the framing. Do not pass
+        gambling-adjacent creative to the generator as reference.
+      - |
+        Credit cost is now a per-post floor, not an occasional expense. At
+        verified rates (Nano Banana Pro 2 credits/image, Kling 3.0 1080p 8
+        credits/5s) a daily image post is ~60 credits/month; the Ultra plan
+        absorbs that easily. Cost is not the constraint — the constraint is the
+        unresolved Higgsfield credential lifecycle.
+    supersedes: |
+      Any reading of `approved_creative_library` as a source of publishable
+      assets. Its role is REFERENCE ONLY: style, brand furniture, and the
+      seasonal calendar recorded below. That was already true technically —
+      Miro's URLs are signed and expire in ~17h — but this makes it policy rather
+      than a workaround, which is a stronger and clearer rule.
+
   # ------------------------------------------------------------------ the library
   approved_creative_library:
     source: miro
