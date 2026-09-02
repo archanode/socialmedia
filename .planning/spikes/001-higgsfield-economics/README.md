@@ -37,15 +37,72 @@ The integration path is `[V]` from higgsfield.ai/mcp and /cli, read in-browser:
     Cursor, Grok, OpenClaw, Hermes.
   - A 3-day free trial with 100 credits is offered on MCP connect.
 
-> **THE UNRESOLVED ARCHITECTURAL PROBLEM, and it is the same shape as TikTok's.**
-> `higgsfield auth login` is an INTERACTIVE BROWSER SIGN-IN. This system runs
-> unattended as a LocalSystem Windows service under REQ-010 (`dontAsk`, no
-> human at a callback). Whether the CLI persists a durable credential afterwards
-> — and where, and for how long, and what happens when it expires at 3am — is
-> **unknown and is now the highest-value open question in this spike.** It is
-> REQ-015's problem wearing a different hat: a credential that silently dies is
-> the failure mode this project already ranks as its most dangerous.
-> Do not plan Phase 3 around MCP/CLI until this is answered.
+### The credential: measured 2026-09-01/02, not assumed
+
+`higgsfield auth login` is an interactive browser sign-in, and this system runs
+unattended as LocalSystem under REQ-010 with nobody at a callback. That framing
+was right; the conclusion I drew from it was wrong, and the measurement is worth
+more than the prediction was.
+
+**WHERE IT LANDS** `[V]` — `C:\Users\dangh\.config\higgsfield\credentials.json`,
+263 bytes, **plaintext JSON, no DPAPI, no encryption**:
+
+```
+auth_version   = 2
+access_token   = <36 chars>
+refresh_token  = <48 chars>
+expires_at     = 1788384452   ->  2026-09-02T21:27:32Z
+token_type     = bearer
+scope          = <42 chars>
+```
+
+**ACCESS: SOLVED — it is a PATH problem, not a permission wall** `[V]`. A
+scheduled task run as `NT AUTHORITY\SYSTEM` on 2026-09-02 reported:
+
+```
+whoami                 : nt authority\system
+USERPROFILE            : C:\WINDOWS\system32\config\systemprofile
+operator file readable : True          <- and it PARSED the JSON, not merely stat'd it
+own profile exists     : False
+```
+
+The file's ACL already grants `NT AUTHORITY\SYSTEM` FullControl, so the service
+principal can read the operator's credential today. It simply resolves `~` to
+`C:\WINDOWS\system32\config\systemprofile` and finds nothing there.
+
+> **My original prediction was WRONG and is recorded here rather than quietly
+> replaced.** I expected a repeat of deviation 3 — `keyring` → Credential Manager
+> is DPAPI in USER scope, so only the storing account can decrypt it, which is
+> what forced the machine-scoped store. I assumed a Node CLI would hit the same
+> wall. It does not: the credential is user-scoped by LOCATION, not by
+> ENCRYPTION, and that is a far cheaper problem. Plaintext is worse for secrecy
+> and better for portability, and here portability is what was in doubt.
+>
+> The fix is mundane — point the CLI at the operator's path (env var, or a copy
+> into SYSTEM's profile, or read the file and inject the token). No architecture
+> changes on this account.
+
+**WHAT IS STILL OPEN, and it is now the real question** — the credential is a
+**24-hour access token with a refresh token**, persisted as a file the CLI
+rewrites in place. That is structurally identical to TikTok, which this project
+already ranks as *"the highest-probability silent outage in the whole system"*:
+
+- [ ] **Does the refresh token ROTATE (single-use)?** If yes, a crash between
+      Higgsfield issuing a new pair and the file being rewritten loses the
+      account until a human re-authenticates in a browser — REQ-015 verbatim, and
+      a plain in-place file write has no transactional guarantee whatever. Phase
+      3 would need that file behind the same write-ahead marker as
+      `connectors/tiktok_oauth.py`, which is already built and crash-proven.
+- [ ] **Does the CLI refresh unattended, or bounce to a browser on expiry?** If
+      it bounces, unattended generation dies every 24 hours.
+
+**The experiment is free and needs no credits:** the token expires
+2026-09-02T21:27:32Z. Run any read-only CLI command after that and re-read the
+file. `refresh_token` changed → it rotates. Browser opens → unattended is dead
+without a workaround.
+
+Do not finalise Phase 3's generation design until those two are answered. The
+ACCESS question that used to sit here is closed.
 
 ## 2. The credit costs are PUBLISHED, and I have them `[V]`
 

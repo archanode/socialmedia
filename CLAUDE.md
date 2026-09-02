@@ -164,11 +164,18 @@ The brief is still the source of truth for *reasoning*. These three points overr
    - **"Unlimited" model perks do not apply.** Higgsfield states plainly that unlimited and free
      generations are unavailable on MCP/CLI, so automated generation always draws fixed credits.
      Cost models must use the per-model credit table, never the unlimited tiers.
-   - **The credential is not yet known to survive unattended operation.** `higgsfield auth login`
-     is an interactive browser sign-in, and this system runs as a LocalSystem service under
-     REQ-010 with nobody at a callback. This is REQ-015's failure mode in new clothes — a
-     credential that dies silently at 3am — and it must be answered before Phase 3 plans around
-     it. Model choice is also live: the stack named Seedream 4.5, but the vendor now lists
+   - **Credential ACCESS is solved; credential LIFECYCLE is not.** Measured 2026-09-02, not
+     assumed. `higgsfield auth login` writes plaintext JSON to
+     `C:\Users\<operator>\.config\higgsfield\credentials.json`, and a SYSTEM-run canary
+     confirmed LocalSystem can read AND parse it — the ACL grants SYSTEM FullControl. It is
+     user-scoped by LOCATION, not encryption, so this is NOT the DPAPI wall deviation 3 hit;
+     pointing the CLI at that path is enough. **What remains open is REQ-015's actual failure
+     mode:** the file holds a 24-HOUR access token plus a refresh token and the CLI rewrites it
+     in place. If the refresh rotates single-use, a crash mid-rotation loses the account until
+     a human re-authenticates in a browser, and an in-place file write gives no transactional
+     guarantee. Answer that before Phase 3 designs generation around it; the write-ahead marker
+     in `connectors/tiktok_oauth.py` is the built, crash-proven pattern if it does rotate.
+     Model choice is also live: the stack named Seedream 4.5, but the vendor now lists
      Seedream 5.0 Lite while the SDK example uses `seedream/v4`. Resolve against the live model
      list; do not pin a version from memory.
 
