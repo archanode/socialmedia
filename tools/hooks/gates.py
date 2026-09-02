@@ -81,8 +81,46 @@ def register_gated_tool(*tool_names: str) -> None:
 
 
 def reset_gated_tools() -> None:
-    """Drop every registration. Test-support only."""
+    """
+    Drop EVERY registration, including production's. Test-support only.
+
+    ⚠ WINDOWS #5. This is a blunt instrument and it has already been misused. A
+    test that registered one name and called this in its `finally` also dropped
+    `publish/guard.py`'s import-time `publish_content_item` registration — for
+    the REST OF THE PYTEST SESSION, because the registry is module-global and
+    imports happen once. Later in-process gate assertions then ran against a
+    disarmed registry, quietly rather than loudly.
+
+    That is the worst shape a test-support helper can have: it makes OTHER tests
+    wrong, silently, at a distance, and the further away the victim the less
+    likely anyone connects it back.
+
+    Prefer `temporarily_gated()` below, which cannot do this. Use this only to
+    reset to a genuinely empty registry, and only when nothing else in the
+    session depends on the production registrations.
+    """
     _registered.clear()
+
+
+@contextlib.contextmanager
+def temporarily_gated(*tool_names: str) -> Iterator[None]:
+    """
+    Register names for the duration of the block, then remove EXACTLY those.
+
+    The safe counterpart to `reset_gated_tools()`. Registrations that were
+    already present — production's included — are untouched on the way in and
+    still present on the way out, so a test can no longer disarm the gate for
+    everything that runs after it.
+
+    Idempotent about names already registered: it removes only what it added, so
+    nesting or overlapping with a production registration cannot delete one.
+    """
+    added = {n.lower() for n in tool_names} - _registered
+    _registered.update(added)
+    try:
+        yield
+    finally:
+        _registered.difference_update(added)
 
 
 @contextlib.contextmanager

@@ -262,8 +262,11 @@ async def test_gate_does_not_over_block(tool_name):
 async def test_registering_a_real_tool_name_gates_it():
     """Phase 2 registers concrete tool names; the gate must pick them up."""
     assert not is_gated("post_to_channel")
-    gates.register_gated_tool("post_to_channel")
-    try:
+    # WINDOWS #5: was `register_gated_tool` + `reset_gated_tools()` in a finally,
+    # which cleared the WHOLE registry — including publish/guard.py's import-time
+    # `publish_content_item` — for the rest of the pytest session. This scopes the
+    # registration to the block and removes only what it added.
+    with gates.temporarily_gated("post_to_channel"):
         assert is_gated("post_to_channel")
         result = await gate_privileged_tools(
             pre_tool_use("post_to_channel", {}),
@@ -271,9 +274,50 @@ async def test_registering_a_real_tool_name_gates_it():
             None,
         )
         assert decision(result) == "deny"
-    finally:
-        gates.reset_gated_tools()
     assert not is_gated("post_to_channel")
+
+
+async def test_a_scoped_registration_does_not_disarm_an_existing_one():
+    """
+    WINDOWS #5, the regression — and it must NOT be written against the
+    production name, for a reason worth stating.
+
+    The obvious version of this test asserts `publish_content_item` survives.
+    That assertion cannot fail: `is_gated` falls back to `_GATE_RE`, which
+    matches the `publish` token, so the production name stays gated even with a
+    completely empty registry. Written that way the test passes whether the
+    registry is cleared or not — which is exactly what a mutation run proved when
+    the first draft of this test survived a deliberate `_registered.clear()`.
+
+    THAT ALSO NARROWS WINDOWS #5 ITSELF, and the narrower truth is the useful
+    one. `reset_gated_tools()` never did disarm `publish_content_item`; the
+    pattern still covered it. What it disarms is any REGISTERED name the pattern
+    does NOT match — a concrete Phase 5 tool called `share_item` or
+    `post_to_channel`, registered precisely because the pattern cannot guess it.
+    Those are the registrations that exist only in `_registered`, and those are
+    the ones a session-wide clear silently drops.
+
+    So the test uses such a name. `sentinel_tool` is gated by registration alone.
+    """
+    assert not is_gated("sentinel_tool"), "the pattern must not cover this name"
+    gates.register_gated_tool("sentinel_tool")
+    try:
+        assert is_gated("sentinel_tool")
+
+        with gates.temporarily_gated("some_other_tool"):
+            assert is_gated("some_other_tool")
+            assert is_gated("sentinel_tool"), (
+                "entering a scoped registration dropped an existing one"
+            )
+
+        assert not is_gated("some_other_tool"), "the scoped name outlived its block"
+        assert is_gated("sentinel_tool"), (
+            "leaving the scope dropped a registration it did not add — the "
+            "WINDOWS #5 defect, which cleared the whole registry on exit"
+        )
+    finally:
+        # Remove only what this test added, practising what the fix preaches.
+        gates._registered.discard("sentinel_tool")
 
 
 async def test_approval_token_is_not_agent_supplied():
