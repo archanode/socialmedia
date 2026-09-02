@@ -235,7 +235,7 @@ def test_the_ordering_rule_is_not_applied_where_no_endpoint_exists(platform):
     which is the mirror-image error of skipping TikTok's.
     """
     fake = FakeZernioPublisher(platform=platform)
-    assert publish(fake)["data"]["postId"] is not None
+    assert publish(fake)["post"]["_id"] is not None
 
 
 # ---------------------------------------------------------------------------
@@ -349,7 +349,7 @@ def test_an_unconfirmed_field_name_is_not_refused():
     inventing a shape, pointed the other way.
     """
     fake = FakeZernioPublisher(platform="instagram")
-    assert publish(fake, caption="hello")["data"]["postId"] is not None
+    assert publish(fake, caption="hello")["post"]["_id"] is not None
 
 
 @pytest.mark.parametrize("level", ["PUBLIC", "public_to_everyone", "", 0])
@@ -445,7 +445,7 @@ def test_instagram_does_not_require_media_items():
     "we did not transcribe it" is not "it is forbidden".
     """
     fake = FakeZernioPublisher(platform="instagram")
-    assert publish(fake)["data"]["postId"] is not None
+    assert publish(fake)["post"]["_id"] is not None
 
 
 def test_the_transcribed_vocabularies_match_the_payload_builders():
@@ -542,9 +542,10 @@ def test_analytics_partial_write_nulls_the_identifying_field():
     "call",
     [
         lambda: FakeZernioPublisher(platform="tiktok").creator_info(),
-        lambda: publish(make("tiktok")),
-        lambda: publish(FakeZernioPublisher(platform="instagram")),
-        lambda: publish(FakeZernioPublisher(platform="facebook")),
+        # The three publish envelopes were removed on 2026-09-02: they are no
+        # longer untranscribed. Confirmed against the live 201 on 2026-08-31,
+        # and the fake now returns that shape — see
+        # test_the_publish_envelope_is_grounded below.
         lambda: FakeZernioPublisher(platform="tiktok").get_analytics("p").payload,
         lambda: FakeZernioPublisher(
             platform="tiktok", analytics_pending=True
@@ -1024,3 +1025,58 @@ def test_the_live_client_refuses_an_unknown_platform_and_an_empty_account():
         ZernioPublisher(account_id="a", platform="threads")
     with pytest.raises(ValueError):
         ZernioPublisher(account_id="   ", platform="tiktok")
+
+
+def test_the_publish_envelope_is_grounded_not_placeholder():
+    """
+    WINDOWS #4. The fake returns the REAL PostCreateResponse, not an invention.
+
+    Why this test exists at all: until 2026-09-02 the fake returned
+    `{"data": {"postId": ...}}` — an honestly-labelled PLACEHOLDER, written when
+    the envelope was unknown. That placeholder is why the 2026-08-31 defect
+    survived 838 green tests. Every test using this fake exercised `data.postId`
+    while production returned `post._id`; the orchestrator could not read the real
+    shape and recorded a SUCCESSFUL publish as failed.
+
+    The fake was not wrong about a detail. It was proving the wrong thing — the
+    exact failure `connectors/ports.py` names in its own docstring: "a fake that
+    invents its own shape proves nothing."
+
+    So this asserts the shape AND the absence of the placeholder marker. The
+    second half matters: a `_shape: PLACEHOLDER` on a transcribed envelope would
+    be the inverse lie, announcing uncertainty about something now observed.
+    """
+    fake = FakeZernioPublisher(platform="instagram")
+    body = publish(fake, caption="deadwood tips")
+
+    # The verified envelope: PostCreateResponse wraps the record in `post`,
+    # whose own id is `_id`. Confirmed against the live 201 on 2026-08-31.
+    assert "post" in body, "the fake no longer returns the real wrapper"
+    assert body["post"]["_id"] is not None
+    assert body["message"] == "Post created successfully"
+
+    # And NOT the invented wrapper that caused the defect.
+    assert "data" not in body, (
+        "the fake returned `data` — the invented wrapper production never sends, "
+        "and the shape that let the 2026-08-31 extractor mismatch through"
+    )
+    assert "_shape" not in body, (
+        "a transcribed envelope must not claim to be a PLACEHOLDER"
+    )
+
+
+def test_the_partial_write_envelope_is_also_the_real_shape():
+    """
+    T-01-13's fake failure must look like production's, or it tests nothing.
+
+    A partial write that arrives in an invented wrapper is not a partial write
+    this system will ever meet. The mode exists to prove a caller refuses a
+    200-shaped body whose id is absent; that only means something if the body is
+    the one a real 200 would carry.
+    """
+    fake = FakeZernioPublisher(platform="instagram", fail_mode="partial_write")
+    body = publish(fake)
+
+    assert "post" in body
+    assert body["post"]["_id"] is None, "partial_write must null the REAL id field"
+    assert "data" not in body

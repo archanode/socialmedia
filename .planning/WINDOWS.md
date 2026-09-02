@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 10
+open_count: 8
 waived_count: 0
-fixed_count: 11
+fixed_count: 13
 total_count: 21
-last_updated: 2026-09-02T18:00:00.000Z
+last_updated: 2026-09-02T20:00:00.000Z
 ---
 
 # Broken Windows Ledger
@@ -17,8 +17,8 @@ last_updated: 2026-09-02T18:00:00.000Z
 |----|-------|------|------|------|-------------|--------|--------|-------------|-------------|
 | 1 | 01 | stub | notify/telegram.py |  | Approval scaffolding (request_approval/poll_updates/answer_callback_query/from_operator) is unconsumed until Phase 7 | open |  | 2026-08-24T19:47:43.869Z |  |
 | 2 | 01 | stub | ops/backup.py |  | Backups are written but never restore-tested; manifest records restore_verified: false. Phase 7 owns restore-and-verify. | open |  | 2026-08-24T19:47:44.255Z |  |
-| 3 | 02 | stub | ops/submit.py |  | production_defaults() raises ProductionWiringIncomplete instead of returning the real (adapter_for, upload) pair -- intentional per plan 02-01; plan 02-08 wires both, plan 02-04 supplies the adapter | open |  | 2026-08-27T16:12:12.720Z |  |
-| 4 | 02 | stub | connectors/fakes/fake_zernio.py |  | PLACEHOLDER response/error envelopes and error_status=None -- Zernio's envelopes were not in the docs fetched 2026-08-27 (RESEARCH Open Question 7); plan 02-03 grounds the full contract | open |  | 2026-08-27T16:12:13.191Z |  |
+| 3 | 02 | stub | ops/submit.py |  | production_defaults() raises ProductionWiringIncomplete instead of returning the real (adapter_for, upload) pair -- intentional per plan 02-01; plan 02-08 wires both, plan 02-04 supplies the adapter | fixed | RESOLVED — STALE, closed 2026-09-02. The entry describes code that no longer exists: grep finds no `production_defaults` and no `ProductionWiringIncomplete` anywhere in the tree. Plan 02-08 replaced them with `production_adapters` exactly as this entry predicted it would. Nothing to fix; the window simply outlived its subject and was never closed. Recorded rather than deleted so the ledger shows it was checked, not forgotten. | 2026-08-27T16:12:12.720Z | 2026-09-02T00:00:00.000Z |
+| 4 | 02 | stub | connectors/fakes/fake_zernio.py |  | PLACEHOLDER response/error envelopes and error_status=None -- Zernio's envelopes were not in the docs fetched 2026-08-27 (RESEARCH Open Question 7); plan 02-03 grounds the full contract | fixed | RESOLVED 2026-09-02. The fake now returns the REAL PostCreateResponse — {post: {_id, userId, content, mediaItems, platforms, status, createdAt}, message} — verified against the live 201 on 2026-08-31, replacing the invented {data: {postId}} wrapper. THIS WAS NOT COSMETIC: that placeholder is why the 2026-08-31 defect survived 838 green tests. Every test using the fake exercised data.postId while production returned post._id, so the orchestrator's extractor could not read the real shape and recorded a SUCCESSFUL publish as failed. The fake was not wrong about a detail, it was proving the wrong thing — the exact failure connectors/ports.py names in its own docstring: 'a fake that invents its own shape proves nothing'. partial_write now nulls the REAL `_id` rather than an invented key, so T-01-13's fake failure looks like production's. The publish envelope was removed from both PLACEHOLDER-announcement parametrize lists, because claiming PLACEHOLDER on a transcribed envelope is the inverse lie. Two new tests pin the shape AND the absence of the marker; mutation-verified — reverting the fake reddens six tests. Suite 891 passing (893 minus 4 retired placeholder cases plus 2 new). STILL PLACEHOLDER and correctly so: the creator-info wrapper and the analytics envelope, both still untranscribed. | 2026-08-27T16:12:13.191Z | 2026-09-02T00:00:00.000Z |
 | 5 | 02 | todo | tests/test_invariants_guard.py |  | reset_gated_tools() in a finally block drops Phase 2's publish_content_item registration for the rest of the pytest session; in-process gate assertions elsewhere would be quietly false rather than red | open |  | 2026-08-27T16:12:13.620Z |  |
 | 6 | 02 | stub | connectors/zernio_client.py | 153 | [ASSUMED] API_BASE — Zernio's API base URL was not in the docs fetched 2026-08-27; resolves on plan 02-07's first live call | fixed | CORRECTED 2026-08-31. API_BASE was [ASSUMED] https://api.zernio.com; the spec's servers[0].url is https://zernio.com/api. Worth remembering rather than just deleting: the wrong host ANSWERED, with a genuine Zernio JSON error envelope, so a smoke test checking only 'did we reach something Zernio-shaped' would have passed. Reading the spec caught it, not calling the API. | 2026-08-27T17:51:32.031Z | 2026-08-31T00:00:00.000Z
 | 7 | 02 | stub | connectors/zernio_client.py | 162 | [ASSUMED] PUBLISH_PATH — the publish endpoint path was not transcribed; resolves on plan 02-07's first live call | fixed | CORRECTED 2026-08-31. PUBLISH_PATH was /posts; the real path is POST /v1/posts. The collection shape was guessed correctly and the /v1 prefix was missing, which alone would have 404'd every publish. Confirmed by a live publish that reached Instagram. | 2026-08-27T17:51:32.457Z | 2026-08-31T00:00:00.000Z
@@ -70,10 +70,10 @@ last_updated: 2026-09-02T18:00:00.000Z
     "file": "ops/submit.py",
     "line": null,
     "description": "production_defaults() raises ProductionWiringIncomplete instead of returning the real (adapter_for, upload) pair -- intentional per plan 02-01; plan 02-08 wires both, plan 02-04 supplies the adapter",
-    "status": "open",
-    "reason": "",
+    "status": "fixed",
+    "reason": "RESOLVED \u2014 STALE, closed 2026-09-02. The entry describes code that no longer exists: grep finds no `production_defaults` and no `ProductionWiringIncomplete` anywhere in the tree. Plan 02-08 replaced them with `production_adapters` exactly as this entry predicted it would. Nothing to fix; the window simply outlived its subject and was never closed. Recorded rather than deleted so the ledger shows it was checked, not forgotten.",
     "recorded_at": "2026-08-27T16:12:12.720Z",
-    "resolved_at": null
+    "resolved_at": "2026-09-02T00:00:00.000Z"
   },
   {
     "id": 4,
@@ -82,10 +82,10 @@ last_updated: 2026-09-02T18:00:00.000Z
     "file": "connectors/fakes/fake_zernio.py",
     "line": null,
     "description": "PLACEHOLDER response/error envelopes and error_status=None -- Zernio's envelopes were not in the docs fetched 2026-08-27 (RESEARCH Open Question 7); plan 02-03 grounds the full contract",
-    "status": "open",
-    "reason": "",
+    "status": "fixed",
+    "reason": "RESOLVED 2026-09-02. The fake now returns the REAL PostCreateResponse \u2014 {post: {_id, userId, content, mediaItems, platforms, status, createdAt}, message} \u2014 verified against the live 201 on 2026-08-31, replacing the invented {data: {postId}} wrapper. THIS WAS NOT COSMETIC: that placeholder is why the 2026-08-31 defect survived 838 green tests. Every test using the fake exercised data.postId while production returned post._id, so the orchestrator's extractor could not read the real shape and recorded a SUCCESSFUL publish as failed. The fake was not wrong about a detail, it was proving the wrong thing \u2014 the exact failure connectors/ports.py names in its own docstring: 'a fake that invents its own shape proves nothing'. partial_write now nulls the REAL `_id` rather than an invented key, so T-01-13's fake failure looks like production's. The publish envelope was removed from both PLACEHOLDER-announcement parametrize lists, because claiming PLACEHOLDER on a transcribed envelope is the inverse lie. Two new tests pin the shape AND the absence of the marker; mutation-verified \u2014 reverting the fake reddens six tests. Suite 891 passing (893 minus 4 retired placeholder cases plus 2 new). STILL PLACEHOLDER and correctly so: the creator-info wrapper and the analytics envelope, both still untranscribed.",
     "recorded_at": "2026-08-27T16:12:13.191Z",
-    "resolved_at": null
+    "resolved_at": "2026-09-02T00:00:00.000Z"
   },
   {
     "id": 5,

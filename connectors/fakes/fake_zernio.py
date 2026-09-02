@@ -137,6 +137,15 @@ __all__ = [
 # `channels.platform` convention already established by `tests/test_outbox.py`.
 PLATFORMS = ("instagram", "facebook", "tiktok")
 
+#: Filler for the fields of the real PostCreateResponse we do not model.
+#:
+#: These two are SHAPE, not data: their presence and type are what production
+#: sends, and no caller reads them. They are deliberately obvious as fakes —
+#: a plausible-looking ObjectId here would be a value someone might one day
+#: mistake for an observation.
+FAKE_USER_ID = "fake-user-000000000000000000"
+FAKE_CREATED_AT = "2026-01-01T00:00:00.000Z"
+
 #: Platform -> the field in `post_info` carrying the AI-disclosure flag.
 #:
 #: This is a SECOND copy of the mapping `publish/guard.py` holds, and the
@@ -603,17 +612,53 @@ class FakeZernioPublisher(FakeAdapterBase):
         self._fail_if_configured()
 
         if self._partial:
-            # PLACEHOLDER envelope, id nulled. Threat T-01-13.
-            return {"data": {"postId": None}, "_shape": "PLACEHOLDER"}
+            # T-01-13: a 200-shaped body with the id absent. Now the REAL
+            # envelope with `_id` nulled, not an invented wrapper — a partial
+            # write that does not look like production is not a partial write
+            # this system will ever meet.
+            return {
+                "post": {
+                    "userId": FAKE_USER_ID,
+                    "content": "",
+                    "mediaItems": [],
+                    "platforms": [{"platform": self.platform, "status": "published"}],
+                    "status": "published",
+                    "_id": None,
+                    "createdAt": FAKE_CREATED_AT,
+                },
+                "message": "Post created successfully",
+            }
 
         self.published[(content_item_id, channel_id)] = post_id
+        # `[VERIFIED zernio.com/openapi.json v1.0.4]`, confirmed against the live
+        # 201 on 2026-08-31 by creating a draft with no platforms and reading the
+        # body. PostCreateResponse wraps the record in `post`, whose own id is
+        # `_id`.
+        #
+        # GROUNDED 2026-09-02 (WINDOWS #4). This used to return
+        # `{"data": {"postId": ...}}` — an invented wrapper, honestly labelled
+        # PLACEHOLDER because the real envelope was unknown when it was written.
+        #
+        # That placeholder is why the 2026-08-31 defect survived 838 green tests.
+        # Every test using this fake exercised `data.postId`, while production
+        # returned `post._id`; the orchestrator's extractor could not read the
+        # real shape and recorded a SUCCESSFUL publish as failed. The fake was not
+        # wrong about a detail — it was proving the wrong thing, which is exactly
+        # the failure `connectors/ports.py` names in its own docstring: "a fake
+        # that invents its own shape proves nothing".
+        #
+        # The envelope is no longer unknown, so it is no longer guessed.
         return {
-            # PLACEHOLDER: the envelope around the id is not transcribed.
-            # `postId` is the parameter name Zernio's analytics endpoint accepts
-            # `[CITED: docs.zernio.com/analytics/get-analytics]`, so it is the
-            # least-invented key available -- but the wrapper is not claimed.
-            "data": {"postId": post_id},
-            "_shape": "PLACEHOLDER",
+            "post": {
+                "userId": FAKE_USER_ID,
+                "content": post_info.get("caption", "") if isinstance(post_info, dict) else "",
+                "mediaItems": post_info.get("mediaItems", []) if isinstance(post_info, dict) else [],
+                "platforms": [{"platform": self.platform, "status": "published"}],
+                "status": "published",
+                "_id": post_id,
+                "createdAt": FAKE_CREATED_AT,
+            },
+            "message": "Post created successfully",
         }
 
     # -- the metrics read (D-42/44, REQ-016) ---------------------------------

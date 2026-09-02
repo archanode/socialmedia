@@ -111,7 +111,9 @@ FAKES = {
         "factory": FakeZernioPublisher,
         "port": PublisherPort,
         "primary": _zernio_primary,
-        "id_path": ("data", "postId"),
+        # GROUNDED 2026-09-02 (WINDOWS #4): the fake returns the real
+        # PostCreateResponse now, verified against the live 201.
+        "id_path": ("post", "_id"),
     },
     "fake_generation": {
         "factory": FakeGenerationBackend,
@@ -498,12 +500,13 @@ def test_the_factory_forwards_the_fail_mode():
     [
         lambda: FakeGenerationBackend().submit({"prompt": "x"}),
         lambda: FakeResearchBackend().fetch({"topic": "x"}),
-        # Zernio's publish and creator-info ENVELOPES were not found in the docs
-        # fetched 2026-08-27 (02-RESEARCH Open Question 7). The field names
-        # inside them are cited; the wrapper is not, and says so.
-        lambda: FakeZernioPublisher().publish(
-            1, 2, "https://example.invalid/a.jpg", {"isAiGenerated": True}
-        ),
+        # Zernio's PUBLISH envelope was removed from this list on 2026-09-02:
+        # it is no longer untranscribed. It was confirmed against the live 201
+        # on 2026-08-31 and the fake now returns the real shape, so claiming
+        # PLACEHOLDER would be the inverse lie — announcing uncertainty about
+        # something now observed. See test_the_publish_envelope_is_grounded.
+        #
+        # creator-info STAYS: its wrapper is still untranscribed.
         lambda: FakeZernioPublisher(platform="tiktok").creator_info(),
     ],
 )
