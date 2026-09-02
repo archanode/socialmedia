@@ -122,10 +122,43 @@ credentials.json afterwards: UNCHANGED
   that timestamp — the file was not touched at all.
 - Plan confirmed **ultra**; balance 1132.5 credits.
 
-**What is STILL unobserved:** a refresh has never happened, so whether the
-refresh token ROTATES single-use remains unknown. We have not seen the event, and
-short of `auth logout` + `login` — which proves login works, not what happens at
-expiry — there is no cheap way to force it.
+### ROTATION OBSERVED 2026-09-02T23:44 — IT ROTATES. `[V]`
+
+The paragraph that stood here said rotation was unobserved and recommended
+designing as if it rotated on an asymmetric-cost argument. **It is no longer a
+recommendation.** A later read-only command triggered a real refresh, and the
+file was compared against the fingerprints recorded above:
+
+```
+                  before (21:43)     after (23:44)
+LastWriteTime     09/01 23:27:33  →  09/02 23:44:23     rewritten
+expires_at        2026-09-02T21:27:32Z → 2026-09-03T21:44:23Z   new 24h window
+access_token fp   369c30627435    →  c63a8b3d20a3       CHANGED
+refresh_token fp  cfef2fadfb82    →  9d60fe070a7a       CHANGED   <-- THE ANSWER
+```
+
+**The refresh token is SINGLE-USE ROTATING**, confirmed by two independent reads
+of the same file against a baseline captured before the event. This is TikTok's
+failure mode exactly, on a second provider:
+
+> a crash between Higgsfield issuing the new pair and the file being rewritten
+> loses the account until a human re-authenticates in a browser — on a system
+> whose entire purpose is running unattended.
+
+And the CLI persists it with a **plain in-place file write**, which carries no
+transactional guarantee whatever. There is no marker, no fsync ordering we
+control, and no way to tell after a crash whether the pair on disk is the live
+one.
+
+**PHASE 3 MUST put this file behind the write-ahead marker pattern in
+`connectors/tiktok_oauth.py`** — built, and crash-proven across 10 scenarios for
+precisely this shape. That is now a requirement, not caution.
+
+Note what this also does to `02-SECURITY.md` DV-1. That entry records T-02-09 as
+closed on MOCK evidence only, against the TikTok track. The same class of defect
+is now CONFIRMED live on the Higgsfield track, which raises rather than lowers
+the value of the mock-proven design — the pattern was right, and here is a second
+provider that needs it.
 
 > **RECOMMENDATION FOR PHASE 3: design as if it rotates, and stop waiting for the
 > observation.** The costs are asymmetric and that settles it without the
