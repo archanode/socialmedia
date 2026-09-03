@@ -3,7 +3,7 @@ REQ-018's five QA gates, cheapest-first, into `content_variants.qa_json`.
 
 Order is the design
 --------------------
-    spec        Pillow reads a header.                      free, microseconds
+    spec        Pillow reads a header / ffprobe reads a cut. free, ms
     phash       imagehash over a small recent window.        free, milliseconds
     vision_qa   \\_ ONE Haiku 4.5 structured call.            cents, seconds
     aesthetic   /
@@ -172,6 +172,66 @@ GATE_MAX_BUDGET_USD = 0.25
 #: moderation. Not a tuning knob -- changing it is changing a project decision.
 GATE_MODEL = "claude-haiku-4-5"
 
+# ---------------------------------------------------------------------------
+# The VIDEO spec table (REQ-018's `ffprobe` clause)
+# ---------------------------------------------------------------------------
+
+#: Container suffixes this module treats as video.
+VIDEO_SUFFIXES = frozenset({".mp4", ".mov", ".webm", ".m4v"})
+
+#: Exact target resolution for a published cut.
+#:
+#: EXACT here, unlike the image gate's aspect-plus-bounds two hundred lines up,
+#: and the difference is authorship rather than inconsistency. The image gate
+#: was loosened because the VENDOR chooses the dimensions -- the same job type
+#: returned 1536x1536 and 2048x2048 on consecutive live runs, and an exact
+#: whitelist against a number we do not control is a gate that fires for reasons
+#: unrelated to publishability. Here WE run the encoder: `generation/assembly.py`
+#: scales and pads every clip to exactly 1080x1920, so an off-size cut means our
+#: own pipeline misbehaved, which is precisely what a gate should catch.
+VIDEO_WIDTH = 1080
+VIDEO_HEIGHT = 1920
+
+#: Required codecs. H.264 video + AAC audio is the intersection every one of the
+#: three channels accepts without a server-side transcode.
+VIDEO_CODEC = "h264"
+AUDIO_CODEC = "aac"
+
+#: An audio STREAM is required even when the content is silent (REQ-026's
+#: silent-cut path muxes an `anullsrc` track). A cut with no audio stream at all
+#: is treated differently by each platform's player and by at least one of them
+#: as a malformed upload -- so "silent" means a silent track, not no track.
+REQUIRE_AUDIO_STREAM = True
+
+#: Per-channel duration and size limits, as table ROWS.
+#:
+#: `default` is the intersection, and it is what an unspecified channel is
+#: judged against -- deliberately the STRICTEST row rather than the most
+#: permissive. An unknown channel judged leniently is a gate that gets weaker
+#: every time somebody adds a platform and forgets the table.
+#:
+#: `[M]`, not `[V]`: these are the published limits as of 03-RESEARCH, and
+#: platform limits change. They are engineering bounds on our own encoder, not
+#: a restatement of a contract -- the publisher that knows the channel is still
+#: the authority at post time.
+VIDEO_LIMITS: dict[str, dict[str, float]] = {
+    "default": {"min_duration_s": 3.0, "max_duration_s": 60.0, "max_bytes": 287 * 1024 * 1024},
+    "tiktok": {"min_duration_s": 3.0, "max_duration_s": 600.0, "max_bytes": 287 * 1024 * 1024},
+    "instagram": {"min_duration_s": 3.0, "max_duration_s": 90.0, "max_bytes": 300 * 1024 * 1024},
+    "facebook": {"min_duration_s": 3.0, "max_duration_s": 90.0, "max_bytes": 300 * 1024 * 1024},
+}
+
+#: Where in the cut the still handed to the phash and vision gates is taken.
+#:
+#: The honest limitation, stated here rather than discovered later: gates 2-5
+#: judge ONE FRAME of a 15-30 second cut. A defect that appears only at 0:12
+#: passes them. This is the same trade the image path already makes at a
+#: different axis (`QA_INSPECTION_MAX_EDGE` judges a downscale), and it is
+#: recorded as a known stub for a later plan rather than papered over --
+#: multi-frame sampling multiplies the model calls by the sample count, which is
+#: a cost decision an operator should make deliberately.
+VIDEO_STILL_TS = 1.0
+
 
 class ToolUnavailable(RuntimeError):
     """A gate needs a tool this machine does not have. Names the plan that adds it."""
@@ -213,17 +273,115 @@ class GateResult:
 # ---------------------------------------------------------------------------
 
 
-def _gate_spec(image_path: pathlib.Path, **_: Any) -> GateResult:
-    if image_path.suffix.lower() in (".mp4", ".mov", ".webm", ".m4v"):
-        # Not a soft skip. A video silently passing an image spec check is the
-        # exact shape of a gate that reports green while checking nothing.
+def is_video(path: pathlib.Path | str) -> bool:
+    """Container-suffix test. One definition, used by every branch below."""
+    return pathlib.Path(path).suffix.lower() in VIDEO_SUFFIXES
+
+
+def _gate_spec_video(video_path: pathlib.Path, *, platform: str | None = None) -> GateResult:
+    """
+    REQ-018's `ffprobe` clause: codec, resolution, duration and size, hard-coded.
+
+    Every violation is NAMED and they are all collected -- the gate does not
+    stop at the first. A verdict reading "failed" tells an operator to go
+    looking; a verdict reading "video codec 'vp9' != h264; resolution 1280x720
+    != 1080x1920" tells them what the encoder did.
+
+    `ToolUnavailable` is still raised when ffprobe is absent, and it is still a
+    RAISE rather than a skip. 03-01 wrote that branch because a video silently
+    passing an image spec check is a gate that reports green while checking
+    nothing; the tool being installed does not change what should happen when it
+    is not.
+    """
+    from generation import assembly
+    from ops.install_ffmpeg import FfmpegUnavailable
+
+    try:
+        data = assembly.probe(video_path)
+    except FfmpegUnavailable as exc:
         raise ToolUnavailable(
-            f"{image_path.name} is video and the spec gate's video branch needs "
-            f"ffprobe, which is not installed on this machine. Plan 03-05 "
-            f"installs it and implements the branch (03-RESEARCH 'Environment "
-            f"Availability'). Refusing to report a verdict this gate did not "
-            f"reach."
+            f"{video_path.name} is video and the spec gate needs ffprobe: "
+            f"{exc}. Refusing to report a verdict this gate did not reach."
+        ) from exc
+    except assembly.AssemblyError as exc:
+        # The tool ran and could not read the file. That is a FAILED artifact,
+        # not an unavailable gate, and the distinction is the whole point of
+        # keeping `ToolUnavailable` above: "we could not check" and "we checked
+        # and it is broken" must never collapse into one verdict. A cut ffprobe
+        # cannot parse is one no platform will either.
+        return GateResult(
+            gate="spec",
+            passed=False,
+            detail={
+                "kind": "video",
+                "violations": [f"unreadable by ffprobe: {exc}"[:500]],
+            },
         )
+
+    limits = VIDEO_LIMITS.get((platform or "").lower(), VIDEO_LIMITS["default"])
+    streams = data.get("streams", [])
+    video = next((s for s in streams if s.get("codec_type") == "video"), {})
+    audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    container = data.get("format", {})
+
+    violations: list[str] = []
+
+    codec = video.get("codec_name")
+    if codec != VIDEO_CODEC:
+        violations.append(f"video codec {codec!r} != {VIDEO_CODEC!r}")
+
+    width = int(video.get("width") or 0)
+    height = int(video.get("height") or 0)
+    if (width, height) != (VIDEO_WIDTH, VIDEO_HEIGHT):
+        violations.append(
+            f"resolution {width}x{height} != {VIDEO_WIDTH}x{VIDEO_HEIGHT}"
+        )
+
+    if REQUIRE_AUDIO_STREAM and audio is None:
+        violations.append(
+            "no audio stream (a silent cut still carries a silent AAC track; "
+            "no track at all is a malformed upload on at least one channel)"
+        )
+    elif audio is not None and audio.get("codec_name") != AUDIO_CODEC:
+        violations.append(
+            f"audio codec {audio.get('codec_name')!r} != {AUDIO_CODEC!r}"
+        )
+
+    duration = float(container.get("duration") or 0.0)
+    if duration < limits["min_duration_s"]:
+        violations.append(f"duration {duration:.2f}s below {limits['min_duration_s']}s")
+    if duration > limits["max_duration_s"]:
+        violations.append(f"duration {duration:.2f}s above {limits['max_duration_s']}s")
+
+    file_bytes = video_path.stat().st_size
+    if file_bytes > limits["max_bytes"]:
+        violations.append(f"{file_bytes} bytes exceeds {int(limits['max_bytes'])}")
+
+    return GateResult(
+        gate="spec",
+        passed=not violations,
+        detail={
+            "kind": "video",
+            "format": container.get("format_name"),
+            "video_codec": codec,
+            "audio_codec": audio.get("codec_name") if audio else None,
+            "width": width,
+            "height": height,
+            "duration_s": round(duration, 3),
+            "bytes": file_bytes,
+            # WHICH row was applied, recorded in the verdict. Two runs failing
+            # the same cut for different durations is otherwise unreadable.
+            "limits": platform.lower() if platform and platform.lower() in VIDEO_LIMITS else "default",
+            "violations": violations,
+        },
+    )
+
+
+def _gate_spec(
+    image_path: pathlib.Path, *, platform: str | None = None, **_: Any
+) -> GateResult:
+    if is_video(image_path):
+        return _gate_spec_video(image_path, platform=platform)
 
     violations: list[str] = []
     with Image.open(image_path) as im:
@@ -539,6 +697,29 @@ def inspection_copy(image_path: pathlib.Path) -> pathlib.Path:
     return out
 
 
+def video_still(video_path: pathlib.Path, *, at_s: float = VIDEO_STILL_TS) -> pathlib.Path:
+    """
+    One frame of a cut, as a JPEG, for the gates that can only read a picture.
+
+    phash, vision_qa, aesthetic and safety all take an image. Rather than give
+    each of them a video-shaped variant, the cut is reduced ONCE to a still and
+    the four gates are unchanged -- which also means the image path's behaviour
+    is untouched, and its tests keep guarding it.
+
+    See `VIDEO_STILL_TS` for the limitation this accepts: four of the five gates
+    judge one frame of a 15-30 second cut.
+    """
+    import tempfile
+
+    from generation import assembly
+
+    out = (
+        pathlib.Path(tempfile.mkdtemp(prefix="qa-still-"))
+        / f"still-{video_path.stem}.jpg"
+    )
+    return assembly.extract_cover(video_path, out, at_s=at_s)
+
+
 def _gate_vision_and_aesthetic(
     image_path: pathlib.Path,
     *,
@@ -712,13 +893,20 @@ def run_gates(
                     "reason": f"not run: gate {after!r} already failed",
                 }
 
-    spec = _gate_spec(path)
+    spec = _gate_spec(path, platform=platform)
     record(spec)
     if not spec.passed:
         skip_rest("spec")
         return verdicts
 
-    phash = _gate_phash(path, conn=conn, asset_id=asset_id)
+    # A video is reduced to one still HERE, after the spec gate and before every
+    # gate that can only read a picture. After the spec gate on purpose: the
+    # spec gate is the one that reads the cut ITSELF, and extracting a frame
+    # from a file whose codec or resolution is already wrong would spend an
+    # ffmpeg call to produce a still nobody will look at.
+    judged = video_still(path) if is_video(path) else path
+
+    phash = _gate_phash(judged, conn=conn, asset_id=asset_id)
     record(phash)
     if not phash.passed:
         skip_rest("phash")
@@ -726,7 +914,7 @@ def run_gates(
 
     # Downscaled ONCE and shared by both model gates. Doing it per gate would
     # pay the resize twice to produce two identical files.
-    inspect_path = inspection_copy(path)
+    inspect_path = inspection_copy(judged)
 
     vision, aesthetic = _gate_vision_and_aesthetic(
         inspect_path, classifier=classifier, brand_colors=brand_colors

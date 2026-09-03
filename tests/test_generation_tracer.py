@@ -388,19 +388,30 @@ def test_a_skipped_gate_is_not_a_pass():
     assert all_passed({name: {"passed": True} for name in qa_gates.GATE_ORDER})
 
 
-def test_the_video_spec_branch_refuses_rather_than_reporting_green(tmp_path):
+def test_the_video_spec_branch_blocks_an_unreadable_cut_rather_than_reporting_green(
+    tmp_path,
+):
     """
-    ffprobe is not installed. The gate says so instead of passing.
+    A video silently satisfying an IMAGE spec check is a gate that reports green
+    while checking nothing -- worse than no gate, because it is believed.
 
-    A video silently satisfying an image spec check is the exact shape of a gate
-    that reports green while checking nothing -- worse than no gate, because it
-    is believed.
+    03-01 wrote this as `pytest.raises(ToolUnavailable)` because ffprobe was not
+    installed and 03-05 was named as the plan that would install it. It now IS
+    installed, so the same file exercises the real branch: ffprobe runs, cannot
+    parse the bytes, and the gate returns a FAILED verdict.
+
+    The distinction the rewrite preserves is the one that matters. "We could not
+    check" (`ToolUnavailable`, still raised when ffprobe is absent -- see
+    `tests/test_qa_gates_spec.py`) and "we checked and it is broken" are
+    different answers, and collapsing them is how a gate starts passing things.
     """
     clip = tmp_path / "clip.mp4"
     clip.write_bytes(b"not really a video")
-    with pytest.raises(qa_gates.ToolUnavailable) as excinfo:
-        qa_gates._gate_spec(clip)
-    assert "03-05" in str(excinfo.value)
+
+    verdict = qa_gates._gate_spec(clip)
+    assert verdict.passed is False
+    assert verdict.detail["kind"] == "video"
+    assert any("unreadable by ffprobe" in v for v in verdict.detail["violations"])
 
 
 # ---------------------------------------------------------------------------
