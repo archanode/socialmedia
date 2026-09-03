@@ -248,6 +248,22 @@ def _snapshot() -> dict[str, Any]:
     }
 
 
+def _usable(snapshot: dict[str, Any]) -> bool:
+    """
+    Is this snapshot a credential we could actually authenticate with?
+
+    MISSING and TORN are ONE class and this is where they are unified. They
+    were not, and the gap was real: `_snapshot` reports an absent file as
+    `{"present": False}` rather than as unreadable, so a credential file that
+    VANISHED across a call fell through to the difference branch and got logged
+    as `higgsfield.credential_rotated` -- a reassuring name for an account that
+    had just become unusable, and one that an alert rule tuned to ignore routine
+    rotations would swallow. From the caller's side the two states are
+    identical: there is no token here, page a human.
+    """
+    return bool(snapshot.get("present")) and not snapshot.get("unreadable")
+
+
 def call_with_credential_watch(
     fn: Callable[..., T],
     *args: Any,
@@ -278,7 +294,7 @@ def call_with_credential_watch(
         # docstring: the correlated-failure case is the one this exists for.
         after = _snapshot()
 
-        if after.get("unreadable") and not before.get("unreadable"):
+        if _usable(before) and not _usable(after):
             torn = CredentialsTorn(
                 f"credentials.json became unreadable across an hf.exe call"
                 f"{f' ({context})' if context else ''} -- the signature of a "
@@ -293,11 +309,29 @@ def call_with_credential_watch(
             # cause and an operator needs it. `from None` is never right here.
             raise torn from raised
 
-        if before != after and not before.get("unreadable"):
+        # Both snapshots usable, and something moved. Only here can the change
+        # be CHARACTERIZED -- a transition out of missing/torn has no "before"
+        # token to compare against, and calling it a rotation would report a
+        # token that never existed as having changed. (MISSING -> USABLE is
+        # `higgsfield auth login` doing its job, not an incident.)
+        elif _usable(before) and _usable(after) and before != after:
+            # The refresh token surviving is the WHOLE difference. An access
+            # token renewed against an unchanged refresh token is the routine
+            # event; a changed refresh token is the one that can strand the
+            # account if a crash lands in its window (REQ-015). Logging both
+            # under one category buries the dangerous event in the noise of the
+            # routine one -- and an operator who mutes the noisy category mutes
+            # both. Note the evidence boundary: ROTATION is `[V]` (measured
+            # 2026-09-03, both fingerprints changed across a live refresh).
+            # Whether the predecessor refresh token is INVALIDATED -- true
+            # single-use -- is UNCONFIRMED, and nothing here claims it.
+            rotated = before.get("refresh_fp") != after.get("refresh_fp")
             if conn is not None:
                 _log(
                     conn,
-                    "higgsfield.credential_rotated",
+                    "higgsfield.credential_rotated"
+                    if rotated
+                    else "higgsfield.access_token_refreshed",
                     context=context,
                     call_raised=type(raised).__name__ if raised else None,
                     before=before,
