@@ -283,6 +283,29 @@ generation_budget:
       Nano Banana Pro    2 credits / image
       Soul 2.0        0.12 credits / image
     A daily video+image cadence is ~300 credits/mo. Comfortable on Ultra.
+  shared_pool: |
+    THE CREDIT POOL IS SHARED WITH THE OPERATOR'S MANUAL STUDIO USE, and the
+    cadence maths above quietly assumed this system was its only consumer.
+
+    [V] 2026-09-03, operator-confirmed: the balance fell 1132.5 -> 912.99 in
+    about a day. Phase 3's plans accounted for 0.60 of that. The other ~219
+    credits were the operator generating in Studio by hand — entirely legitimate,
+    and entirely invisible to `cost_ledger`, which only ever sees calls this
+    system makes.
+
+    Why this is a REQ-009 gap and not bookkeeping: a guard that authorises spend
+    by summing its OWN ledger against a cap will happily approve a generation
+    stage while the real pool is already drained. The refusal REQ-009 promises
+    then never fires, and the run instead dies mid-cycle on a hard vendor error —
+    the ungraceful version of exactly the outcome the cap exists to prevent. One
+    day of ordinary manual use moved ~19% of the monthly allowance.
+
+    So the guard must reconcile against the LIVE vendor balance before launching
+    a stage, not only against its ledger sum. `workspace list --json` reports
+    `credits` in one cheap call; 03-01's tracer already parses that envelope.
+    The ledger remains the right instrument for ATTRIBUTING spend per asset and
+    agent — it is simply not a measure of what remains.
+
   caution: |
     "Unlimited" model perks are explicitly NOT available on MCP/CLI, so every
     automated generation draws from the fixed allowance. Never budget against the
