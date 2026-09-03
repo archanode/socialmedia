@@ -372,3 +372,236 @@ def test_each_scanned_package_actually_exists(package: str):
         f"{package!r} is in SCANNED_PACKAGES but not on disk -- the scan is "
         f"quietly covering less than it says"
     )
+
+
+# ---------------------------------------------------------------------------
+# 5. No copy object's text ever becomes a generation prompt
+# ---------------------------------------------------------------------------
+#
+# WHY THIS EXISTS ON TOP OF EVERYTHING ABOVE
+# -------------------------------------------
+# Section 1 proves `build_generation_brief` is the ONLY prompt constructor.
+# `generation/briefs.py` proves that constructor refuses text-render PHRASINGS.
+# Neither proves the thing that actually matters once a copywriter exists: that
+# no caption, headline or CTA is ever handed to the choke point AS the scene
+# prompt.
+#
+# `_TEXT_RENDER_MARKERS` is a fixed literal deny-list. A headline reading
+# "Deal yourself in this Sunday" contains not one of its phrases, so passing it
+# as `scene_prompt` sails through the builder, reaches the image model as a
+# scene description, and gets rendered as lettering -- precisely the outcome
+# REQ-025 exists to prevent, arrived at by a route the deny-list cannot see.
+# One control gates PHRASING; this one gates DATA FLOW. REQ-025 needs both, and
+# until plan 03-04 there was no copy object for the second one to be about.
+
+from generation.copy import CopySet  # noqa: E402  (section-local by design)
+
+#: Attribute/key names that carry human-readable copy.
+#:
+#: DERIVED from the schema, not typed out. A fixed literal list would be the
+#: same mistake one layer up: it would silently stop covering a field somebody
+#: adds to `CopySet` next quarter, and the gap would be invisible. The extras
+#: are names for the same content used elsewhere in the tree
+#: (`content_variants.caption_text`) plus the synonyms a future call site would
+#: plausibly reach for.
+COPY_FIELD_NAMES = frozenset(CopySet.model_fields) | {
+    "caption_text",
+    "headline",
+    "body",
+    "copy_text",
+    "cta_text",
+}
+
+#: Local names that ARE a copy object rather than one of its fields.
+COPY_OBJECT_NAMES = frozenset({"copy", "copyset", "copy_set", "copyobj", "copy_obj"})
+
+#: `build_generation_brief(job_type, scene_prompt, **params)`
+SCENE_PROMPT_PARAM = "scene_prompt"
+SCENE_PROMPT_POSITION = 1
+
+
+def _scene_prompt_arg(node: ast.Call):
+    """The node passed as `scene_prompt`, positionally or by keyword."""
+    for kw in node.keywords:
+        if kw.arg == SCENE_PROMPT_PARAM:
+            return kw.value
+    if len(node.args) > SCENE_PROMPT_POSITION:
+        return node.args[SCENE_PROMPT_POSITION]
+    return None
+
+
+def _describe_copy_source(node, tainted: set[str]) -> str | None:
+    """
+    Name the reason `node` is copy text, or None if it is not.
+
+    Several shapes, because there are several ways to spell one mistake:
+    `copy.caption`, `copy["caption"]`, a bare `headline` local, a name assigned
+    from any of those earlier in the same scope, and the same smuggled inside an
+    f-string alongside a legitimate scene description.
+    """
+    if isinstance(node, ast.Attribute):
+        if node.attr in COPY_FIELD_NAMES:
+            return f"attribute .{node.attr}"
+        base = node.value
+        if isinstance(base, ast.Name) and base.id.lower() in COPY_OBJECT_NAMES:
+            return f"attribute .{node.attr} on copy object {base.id!r}"
+        if isinstance(base, ast.Name) and base.id in tainted:
+            return f"attribute .{node.attr} on CopySet-valued {base.id!r}"
+    if isinstance(node, ast.Subscript):
+        key = node.slice
+        if (
+            isinstance(key, ast.Constant)
+            and isinstance(key.value, str)
+            and key.value in COPY_FIELD_NAMES
+        ):
+            return f"subscript [{key.value!r}]"
+    if isinstance(node, ast.Name):
+        if node.id in COPY_FIELD_NAMES:
+            return f"local named {node.id!r}"
+        if node.id in tainted:
+            return f"local {node.id!r} bound from copy text"
+    if isinstance(node, ast.JoinedStr):
+        for value in node.values:
+            if isinstance(value, ast.FormattedValue):
+                inner = _describe_copy_source(value.value, tainted)
+                if inner:
+                    return f"f-string interpolating {inner}"
+    return None
+
+
+def _tainted_names(scope) -> set[str]:
+    """
+    Names in this scope holding copy text or a copy object.
+
+    Two settling passes, deliberately shallow. It catches the realistic accident
+    -- `prompt = copy.caption` two lines above the call -- without pretending to
+    be a dataflow analysis. What it cannot follow, a reviewer has to; the
+    direct-shape checks cover every spelling that needs no hop at all.
+    """
+    tainted: set[str] = set()
+    for _ in range(2):
+        for node in ast.walk(scope):
+            if not isinstance(node, ast.Assign):
+                continue
+            targets = [t.id for t in node.targets if isinstance(t, ast.Name)]
+            if not targets:
+                continue
+            if (
+                isinstance(node.value, ast.Call)
+                and _call_name(node.value) == "generate_copy"
+            ):
+                tainted.update(targets)
+            elif _describe_copy_source(node.value, tainted):
+                tainted.update(targets)
+    return tainted
+
+
+def find_copy_into_scene_prompt(tree, label: str) -> list[str]:
+    """
+    Every place a copy field reaches `build_generation_brief`'s scene prompt.
+
+    Split out from the test so the checker can be exercised against a KNOWN
+    violation. An AST tripwire that has never been shown catching anything is a
+    tripwire nobody has tested -- and this project has already caught five
+    vacuous tests by asking that question.
+    """
+    violations: list[str] = []
+    scopes = [
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Module))
+    ]
+    # A call inside a function is walked twice -- once from the Module scope and
+    # once from the function's own -- so one violation would be reported twice.
+    # Reported findings are what a person reads under pressure; a duplicated
+    # line invites the reading "there are two problems here".
+    seen: set[int] = set()
+    for scope in scopes:
+        tainted = _tainted_names(scope)
+        for node in ast.walk(scope):
+            if not (isinstance(node, ast.Call) and _call_name(node) == BUILDER):
+                continue
+            if id(node) in seen:
+                continue
+            arg = _scene_prompt_arg(node)
+            if arg is None:
+                continue
+            reason = _describe_copy_source(arg, tainted)
+            if reason:
+                seen.add(id(node))
+                violations.append(f"{label}:{node.lineno} {BUILDER}(... {reason} ...)")
+    return violations
+
+
+def test_no_copy_field_is_ever_passed_as_a_generation_scene_prompt():
+    """REQ-025's data-flow half. Section header says why the deny-list cannot."""
+    violations: list[str] = []
+    for path in scanned_files():
+        violations.extend(find_copy_into_scene_prompt(parse(path), relative(path)))
+
+    assert not violations, (
+        "REQ-025: text reaches pixels EXCLUSIVELY through Pillow compositing. A "
+        "CopySet field passed as a scene prompt asks the image model to draw the "
+        "words, in wording the text-render deny-list cannot recognise. Offending "
+        "call sites:\n  " + "\n  ".join(violations)
+    )
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "def f(copy_set):\n"
+        "    return build_generation_brief('t2i', copy_set.caption)\n",
+        "def f(c):\n    return build_generation_brief('t2i', c.hook)\n",
+        "def f(c):\n    return build_generation_brief('t2i', scene_prompt=c.cta)\n",
+        "def f(headline):\n    return build_generation_brief('t2i', headline)\n",
+        "def f(d):\n    return build_generation_brief('t2i', d['caption_text'])\n",
+        "def f(c):\n    p = c.caption\n    return build_generation_brief('t2i', p)\n",
+        "def f(conn):\n"
+        "    cs = generate_copy(conn)\n"
+        "    return build_generation_brief('t2i', cs.whatever)\n",
+        "def f(c):\n"
+        "    return build_generation_brief('t2i', f'a card table, {c.caption}')\n",
+    ],
+)
+def test_the_dataflow_checker_actually_catches_a_violation(snippet):
+    """
+    Non-vacuity, built in rather than asserted in a summary.
+
+    The test above passes on a tree containing no violation AND on a checker
+    that cannot see one. Only this tells those apart -- and enumerating the
+    spellings means a checker narrowed to just `.caption` fails here instead of
+    passing quietly.
+    """
+    found = find_copy_into_scene_prompt(ast.parse(snippet), "<synthetic>")
+    assert found, f"the checker missed a real violation:\n{snippet}"
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "def f(job_type, scene_prompt, **p):\n"
+        "    return build_generation_brief(job_type, scene_prompt, **p)\n",
+        "def f():\n"
+        "    scene = 'an autumn card table still life, no people'\n"
+        "    return build_generation_brief('t2i', scene)\n",
+    ],
+)
+def test_the_dataflow_checker_does_not_cry_wolf(snippet):
+    """
+    The other direction, and it matters as much. A checker that flags the
+    legitimate call site gets suppressed, and a suppressed control is worse than
+    an absent one because it reads as covered -- the argument
+    `generation/briefs.py` already makes about false refusals in its deny-list.
+    """
+    assert find_copy_into_scene_prompt(ast.parse(snippet), "<synthetic>") == []
+
+
+def test_the_forbidden_field_list_tracks_the_schema():
+    """
+    Derived, not typed out. A field added to `CopySet` is covered on the next
+    run with no edit here -- which is the whole difference between this list and
+    the fixed marker list it exists to compensate for.
+    """
+    for field in CopySet.model_fields:
+        assert field in COPY_FIELD_NAMES
