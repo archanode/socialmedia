@@ -116,16 +116,23 @@ from publish.upload import public_url_for, upload_asset  # noqa: E402
 __all__ = [
     "AccountNotConfigured",
     "AmbiguousChannel",
+    "NoSelectedVariant",
     "SubmitResult",
     "UnconfiguredAccount",
     "UnknownChannel",
     "UnsupportedPlatform",
+    "VariantGateFailed",
+    "VariantNotGated",
+    "VariantNotGenerated",
+    "VariantNotPublishable",
     "build_post_info",
     "cmd_submit",
+    "cmd_submit_variant",
     "main",
     "post_info_for",
     "production_adapters",
     "run_submit",
+    "submit_variant",
 ]
 
 CONTENT_KINDS = ("image", "video")
@@ -152,6 +159,51 @@ BUILDER_REQUIRED_PLATFORMS = {
     "tiktok": "REQ-032/D-32 -- privacy_level must be present and is never defaulted",
     "facebook": "REQ-029 -- a post with no mediaItems is text-only or link-only",
 }
+
+
+class VariantNotPublishable(RuntimeError):
+    """
+    A pipeline-made item cannot be published as it stands.
+
+    One base with four subclasses rather than four unrelated types, so
+    `except VariantNotPublishable: refuse` is correct for every reason a variant
+    can be unpublishable -- including reasons added later. Same inheritance
+    argument as `db/spend_guard.SpendCapNotConfigured`: a caller who handles the
+    obvious case must not be left with the dangerous one escaping.
+
+    These RAISE rather than returning a refused `ChannelResult`, because they
+    are properties of the ITEM. A payload refusal is per-channel and its
+    siblings can still publish (D-40); an ungated variant is unpublishable
+    everywhere, and reporting that as three per-channel refusals would bury the
+    single fact under a fan-out.
+    """
+
+    #: Machine-readable refusal code, logged and consumed by the operator UI.
+    reason = "variant_not_publishable"
+
+
+class NoSelectedVariant(VariantNotPublishable):
+    """No selected variant, or one with no bytes or no caption."""
+
+    reason = "no_selected_variant"
+
+
+class VariantNotGated(VariantNotPublishable):
+    """`qa_json` is missing one of REQ-018's five gate verdicts."""
+
+    reason = "qa_gates_incomplete"
+
+
+class VariantGateFailed(VariantNotPublishable):
+    """A gate ran and refused, or was skipped."""
+
+    reason = "qa_gate_failed"
+
+
+class VariantNotGenerated(VariantNotPublishable):
+    """The media has no `generation_jobs` lineage -- D-50 forbids publishing it."""
+
+    reason = "not_pipeline_generated"
 
 
 class UnsupportedPlatform(ValueError):
@@ -649,6 +701,271 @@ def run_submit(
     )
 
 
+def submit_variant(
+    conn: Any,
+    *,
+    content_item_id: int,
+    channel_handles: Sequence[str],
+    notifier: Any,
+    adapter_for: Callable[[ChannelTarget, str | None], Any] | None = None,
+    upload: Callable[[str, str | None], str] | None = None,
+    privacy_level: str = SELF_ONLY,
+    crash_at: str | None = None,
+    max_polls: int = 10,
+) -> SubmitResult:
+    """
+    Approve and publish an EXISTING pipeline-made item's selected variant.
+
+    The variant-aware twin of `run_submit`, and the difference is one line of
+    intent: `run_submit` INSERTS the `content_items` and `content_variants` rows
+    it publishes, which is exactly what this must not do. The rows already
+    exist, the bytes already exist, the gates already ran and the words were
+    already judged. Creating a second variant here would publish something the
+    gates never saw.
+
+    Everything downstream is unchanged: the same payload construction site, the
+    same guard, the same approval, the same `publish_item`. Phase 3 FEEDS the
+    publish path; it does not modify it, so a generated post and a hand-written
+    one travel identically from `approve_and_begin` onward.
+
+    Four structural refusals run BEFORE `approve_and_begin` (T-03-21). They are
+    early for the same reason `run_submit`'s payload and adapter refusals are:
+    an operator must never be paged to authorise a post that cannot legally or
+    structurally happen. Each raises rather than returning a refused result,
+    because unlike a per-channel refusal these are properties of the ITEM and
+    no channel could succeed.
+
+    Raises:
+        NoSelectedVariant: nothing is selected, or it has no bytes/caption.
+        VariantNotGated: `qa_json` is missing one of the five REQ-018 gates.
+        VariantGateFailed: a gate ran and refused, or was skipped.
+        VariantNotGenerated: the media has no `generation_jobs` lineage (D-50).
+    """
+    if not channel_handles:
+        raise ValueError("at least one channel handle is required")
+
+    item = _publishable_variant(conn, content_item_id)
+
+    resolved = _resolve_channels(conn, item["asset_id"], channel_handles)
+
+    # -- refusal pass 1: the payload ----------------------------------------
+    # Identical to `run_submit`'s, deliberately: `post_info_for` is the ONLY
+    # construction site, and REQ-029 is enforced there and nowhere else on the
+    # publish path. A variant-specific payload branch would be a second place
+    # for that to be got wrong -- and the one whose tests nobody has written.
+    targets: list[ChannelTarget] = []
+    refusals: dict[int, ChannelResult] = {}
+    for channel_id, platform, _credential_ref in resolved:
+        try:
+            post_info = post_info_for(
+                conn,
+                platform=platform,
+                caption=item["caption"],
+                kind=item["kind"],
+                privacy_level=privacy_level,
+                content_uuid=item["content_uuid"],
+            )
+        except PlatformError as exc:
+            refusals[channel_id] = _refuse_channel(
+                conn,
+                content_item_id=content_item_id,
+                channel_id=channel_id,
+                platform=platform,
+                reason="payload_refused",
+                error=str(exc),
+            )
+            continue
+        targets.append(
+            ChannelTarget(
+                channel_id=channel_id, platform=platform, post_info=post_info
+            )
+        )
+
+    # -- refusal pass 2: the adapter ----------------------------------------
+    adapters = _adapters_for(conn, targets, resolved, adapter_for)
+    publishable: list[ChannelTarget] = []
+    for target in targets:
+        adapter = adapters.get(target.channel_id)
+        if isinstance(adapter, UnconfiguredAccount):
+            refusals[target.channel_id] = _refuse_channel(
+                conn,
+                content_item_id=content_item_id,
+                channel_id=target.channel_id,
+                platform=target.platform,
+                reason="account_not_configured",
+                error=adapter.reason,
+            )
+            continue
+        publishable.append(target)
+
+    if not publishable:
+        conn.execute(
+            "UPDATE content_items SET status = %s WHERE id = %s",
+            ("refused", content_item_id),
+        )
+        return SubmitResult(
+            content_item_id=content_item_id,
+            content_uuid=item["content_uuid"],
+            approval=None,
+            results=_in_request_order(resolved, refusals, []),
+        )
+
+    approval = approve_and_begin(
+        conn, content_item_id, publishable, notifier, max_polls=max_polls
+    )
+
+    conn.execute(
+        "UPDATE content_items SET status = %s WHERE id = %s",
+        ("approved", content_item_id),
+    )
+
+    results = publish_item(
+        conn,
+        content_item_id,
+        publishable,
+        adapters,
+        upload if upload is not None else upload_asset,
+        crash_at=crash_at,
+        attempts=approval.attempts,
+    )
+    return SubmitResult(
+        content_item_id=content_item_id,
+        content_uuid=item["content_uuid"],
+        approval=approval,
+        results=_in_request_order(resolved, refusals, results),
+    )
+
+
+def _publishable_variant(conn: Any, content_item_id: int) -> dict:
+    """
+    Read the selected variant and refuse anything unpublishable. One query.
+
+    The gate enforcement here is the LAST place a machine-made artifact can be
+    stopped, and it is structural rather than advisory: `qa_gates.all_passed` is
+    the authority, so a future change to what "passed" means cannot be bypassed
+    by the enumerated reasons below going stale. The enumeration exists only so
+    the refusal names WHICH gate for an operator.
+    """
+    # `qa_gates` is imported here, not at module scope, deliberately. This
+    # module is Phase 2's publish entry point and every other import in it is a
+    # publish-path dependency; a top-level generation import would make the
+    # hand-written `run_submit` path depend on the generation package being
+    # loadable, which is a coupling the CLI does not need.
+    from generation.qa_gates import COMPLIANCE_KEY, GATE_ORDER, all_passed
+
+    row = conn.execute(
+        """
+        SELECT ci.asset_id, ci.uuid::text, ci.kind,
+               cv.id, cv.asset_path, cv.caption_text, cv.qa_json,
+               cv.generation_job_id,
+               EXISTS (
+                 SELECT 1 FROM generation_jobs gj
+                  WHERE gj.id = cv.generation_job_id
+                    AND gj.variant_id = cv.id
+               ) AS has_lineage
+          FROM content_items ci
+          LEFT JOIN content_variants cv
+            ON cv.content_item_id = ci.id AND cv.is_selected
+         WHERE ci.id = %s
+         ORDER BY cv.id
+         LIMIT 1
+        """,
+        (content_item_id,),
+    ).fetchone()
+    if row is None:
+        raise LookupError(f"no content_items row with id={content_item_id}")
+
+    (
+        asset_id,
+        content_uuid,
+        kind,
+        variant_id,
+        asset_path,
+        caption_text,
+        qa_json,
+        generation_job_id,
+        has_lineage,
+    ) = row
+
+    if variant_id is None:
+        raise NoSelectedVariant(
+            f"content item {content_item_id} has no selected variant. "
+            f"`is_selected` is computed from the gates and from nothing else, "
+            f"so 'nothing is selected' means either the gates have not run or "
+            f"they refused -- neither is a state to publish from."
+        )
+    if not asset_path:
+        raise NoSelectedVariant(
+            f"variant {variant_id} has no asset_path. There are no bytes to "
+            f"publish; the pipeline writes this column only after the upload."
+        )
+    if not (caption_text or "").strip():
+        raise NoSelectedVariant(
+            f"variant {variant_id} has no caption_text. D-49 puts the AI "
+            f"disclosure in the CAPTION, so publishing an empty one would drop "
+            f"the only disclosure control this project actually trusts."
+        )
+
+    # D-50, and it is the reason this function exists at all. Library media --
+    # a Miro reference asset, a stock image, anything a human dropped into the
+    # bucket -- is a STYLE BASIS and is never republished. The only evidence
+    # that bytes came out of this pipeline is a generation_jobs row pointing at
+    # this exact variant, so that is what is required. A hand-written post from
+    # `run_submit` has no such row and is correctly refused here: `run_submit`
+    # remains its path.
+    if generation_job_id is None or not has_lineage:
+        raise VariantNotGenerated(
+            f"variant {variant_id} has no generation_jobs lineage "
+            f"(generation_job_id={generation_job_id!r}). Only media this "
+            f"pipeline generated may be published (D-50): library and reference "
+            f"assets are a style basis, never a post. Use `run_submit` for a "
+            f"hand-made item, which records itself as hand-made."
+        )
+
+    verdicts = qa_json if isinstance(qa_json, dict) else {}
+    missing = [gate for gate in GATE_ORDER if gate not in verdicts]
+    if missing:
+        raise VariantNotGated(
+            f"variant {variant_id} is missing gate verdicts {missing}. A gate "
+            f"that never ran is not a gate that passed -- REQ-018's whole edge "
+            f"case is that 'we did not get around to checking' must not read as "
+            f"a pass."
+        )
+    refused = [
+        gate
+        for gate in GATE_ORDER
+        if verdicts[gate].get("passed") is not True or verdicts[gate].get("skipped")
+    ]
+    if refused:
+        raise VariantGateFailed(
+            f"variant {variant_id} failed or skipped gates {refused}. A skipped "
+            f"gate counts as a failure here for the same reason a missing one "
+            f"does."
+        )
+    if verdicts.get(COMPLIANCE_KEY, {}).get("passed") is False:
+        raise VariantGateFailed(
+            f"variant {variant_id}'s caption failed the compliance filter. The "
+            f"words are as publishable-or-not as the picture."
+        )
+    if not all_passed(verdicts):
+        # The single authority, checked last. The enumerations above are for the
+        # operator's message; this is what actually decides, so a future change
+        # to `all_passed` cannot be routed around by an enumeration that has
+        # quietly gone out of date.
+        raise VariantGateFailed(
+            f"variant {variant_id} does not satisfy qa_gates.all_passed."
+        )
+
+    return {
+        "asset_id": asset_id,
+        "content_uuid": content_uuid,
+        "kind": kind,
+        "variant_id": variant_id,
+        "asset_path": asset_path,
+        "caption": caption_text,
+    }
+
+
 def _refuse_channel(
     conn: Any,
     *,
@@ -887,18 +1204,48 @@ def cmd_submit(args: argparse.Namespace) -> int:
     return 0 if result.ok else 1
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        prog="ops.submit",
-        description="Submit one hand-written item to the publish path (D-38).",
-    )
-    parser.add_argument("--asset", required=True, help="asset slug")
-    parser.add_argument("--file", required=True, help="local path to the asset file")
-    parser.add_argument("--kind", required=True, choices=list(CONTENT_KINDS))
-    parser.add_argument("--caption", required=True, help="caption text")
-    parser.add_argument(
-        "--channels", required=True, help="comma-separated channel handles"
-    )
+def cmd_submit_variant(args: argparse.Namespace) -> int:
+    handles = [h.strip() for h in args.channels.split(",") if h.strip()]
+    if not handles:
+        print(
+            "submit-variant: --channels must name at least one channel handle",
+            file=sys.stderr,
+        )
+        return 1
+
+    with get_conn() as conn:
+        notifier = build_notifier()
+        try:
+            result = submit_variant(
+                conn,
+                content_item_id=args.content_item_id,
+                channel_handles=handles,
+                notifier=notifier,
+                privacy_level=args.privacy_level,
+            )
+        except VariantNotPublishable as exc:
+            # Printed with its reason CODE as well as its message: an operator
+            # scripting around this needs something stable to branch on, and
+            # the prose is written for a human.
+            print(f"submit-variant: refused ({exc.reason}): {exc}", file=sys.stderr)
+            return 2
+
+    for channel in result.results:
+        print(
+            "  channel %s: %s%s"
+            % (
+                channel.channel_id,
+                channel.status,
+                f" ({channel.platform_post_id})" if channel.platform_post_id else "",
+            )
+        )
+        if channel.error:
+            print("      %s" % channel.error)
+    print("content_item_id=%s uuid=%s" % (result.content_item_id, result.content_uuid))
+    return 0 if result.ok else 1
+
+
+def _add_privacy_level(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--privacy-level",
         dest="privacy_level",
@@ -912,7 +1259,65 @@ def main(argv: list[str] | None = None) -> int:
             "instead of recording one."
         ),
     )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="ops.submit",
+        description="Submit an item to the publish path (D-38).",
+    )
+    # Subcommands with a DEFAULT: `ops/submit.py --asset ... --file ...` is what
+    # Phase 2's operator instructions, its tests and its HANDOFF notes all say,
+    # and silently breaking every one of them to add a second verb would be a
+    # regression dressed as tidiness. So bare flags still mean `submit`, and
+    # `submit-variant` is reached by naming it.
+    sub = parser.add_subparsers(dest="command")
+
+    for owner in (parser, sub.add_parser("submit", help="publish a hand-made file")):
+        owner.add_argument("--asset", help="asset slug")
+        owner.add_argument("--file", help="local path to the asset file")
+        owner.add_argument("--kind", choices=list(CONTENT_KINDS))
+        owner.add_argument("--caption", help="caption text")
+        owner.add_argument("--channels", help="comma-separated channel handles")
+        _add_privacy_level(owner)
+
+    variant = sub.add_parser(
+        "submit-variant",
+        help=(
+            "publish an EXISTING pipeline-made item's selected variant. Creates "
+            "no rows: the gates already judged these bytes and this caption."
+        ),
+    )
+    variant.add_argument(
+        "--content-item-id",
+        dest="content_item_id",
+        type=int,
+        required=True,
+        help="content_items.id of the generated item",
+    )
+    variant.add_argument(
+        "--channels", required=True, help="comma-separated channel handles"
+    )
+    _add_privacy_level(variant)
+
     args = parser.parse_args(argv)
+
+    if args.command == "submit-variant":
+        return cmd_submit_variant(args)
+
+    missing = [
+        flag
+        for flag, value in (
+            ("--asset", args.asset),
+            ("--file", args.file),
+            ("--kind", args.kind),
+            ("--caption", args.caption),
+            ("--channels", args.channels),
+        )
+        if not value
+    ]
+    if missing:
+        parser.error(f"submit requires {', '.join(missing)}")
     return cmd_submit(args)
 
 

@@ -1,0 +1,508 @@
+r"""
+`submit_variant`: the variant-aware entry point, and the four structural refusals.
+
+What this is for
+-----------------
+`run_submit` INSERTS the `content_items` and `content_variants` rows it
+publishes -- correct for a hand-written post, and exactly wrong for a generated
+one, where the rows, the bytes, the caption and the five gate verdicts already
+exist. Publishing through `run_submit` would create a SECOND variant carrying
+media the gates never judged.
+
+So the guarantee this file pins is not "a post goes out". It is T-03-21: media
+that the pipeline did not generate, or that the gates did not clear, is
+STRUCTURALLY unpublishable through this path -- and the refusals happen before
+`approve_and_begin`, so the operator is never paged to authorise a post that
+cannot happen.
+
+Everything downstream is deliberately untouched. Phase 3 FEEDS the publish path
+(D-36); it does not modify it. `post_info_for` remains the only construction
+site, `publish/guard.py` remains the enforcement point, and the assertions here
+are made against what the ADAPTER received -- a builder-only assertion cannot
+tell a wired path from an unwired one.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+import ops.submit as submit_module
+from connectors.fakes.fake_zernio import FakeZernioPublisher
+from generation.qa_gates import COMPLIANCE_KEY, GATE_ORDER
+from ops.record_probe import record_probe
+from ops.submit import (
+    NoSelectedVariant,
+    VariantGateFailed,
+    VariantNotGated,
+    VariantNotGenerated,
+    VariantNotPublishable,
+    submit_variant,
+)
+from publish.guard import DISCLOSURE_FIELDS
+
+from tests.test_publish_idempotency import (  # reuse 02-01's proven doubles
+    ApprovalNotifier,
+    RecordingUpload,
+    _seed_asset,
+    _seed_channel,
+    adapter_factory,
+)
+
+CAPTION = "A calm Sunday hand of gin rummy. Made with AI."
+ASSET_URL = "https://fake.supabase.invalid/storage/v1/object/public/content-assets/x.jpg"
+
+
+def passing_verdicts(**overrides) -> dict:
+    """All five REQ-018 gates passing, plus a passing caption verdict."""
+    verdicts = {
+        gate: {"passed": True, "skipped": False, "detail": {}} for gate in GATE_ORDER
+    }
+    verdicts[COMPLIANCE_KEY] = {"passed": True, "verdict": "allow"}
+    verdicts.update(overrides)
+    return verdicts
+
+
+def seed_generated_item(
+    conn,
+    asset_id,
+    *,
+    qa_json=None,
+    caption=CAPTION,
+    asset_path=ASSET_URL,
+    is_selected=True,
+    with_lineage=True,
+    kind="image",
+):
+    """
+    A content item as the GENERATION STAGE leaves it: an item, a selected
+    variant with bytes, a caption and verdicts, and a generation_jobs row
+    proving the media came out of this pipeline.
+    """
+    item_id = conn.execute(
+        "INSERT INTO content_items (asset_id, kind, status) "
+        "VALUES (%s, %s, 'generated') RETURNING id",
+        (asset_id, kind),
+    ).fetchone()[0]
+    variant_id = conn.execute(
+        "INSERT INTO content_variants "
+        "(content_item_id, label, asset_path, caption_text, qa_json, is_selected) "
+        "VALUES (%s, 'v1', %s, %s, %s, %s) RETURNING id",
+        (
+            item_id,
+            asset_path,
+            caption,
+            json.dumps(passing_verdicts() if qa_json is None else qa_json),
+            is_selected,
+        ),
+    ).fetchone()[0]
+    if with_lineage:
+        job_id = conn.execute(
+            "INSERT INTO generation_jobs "
+            "(variant_id, provider, model, status) "
+            "VALUES (%s, 'higgsfield', 'text2image_soul_v2', 'completed') "
+            "RETURNING id",
+            (variant_id,),
+        ).fetchone()[0]
+        conn.execute(
+            "UPDATE content_variants SET generation_job_id = %s WHERE id = %s",
+            (job_id, variant_id),
+        )
+    return item_id, variant_id
+
+
+@pytest.fixture()
+def generated(clean_b5_tables, clean_capability_probes):
+    """
+    One asset with an Instagram and a Facebook channel, and one generated item.
+
+    `clean_capability_probes` is required even by tests that never mention a
+    probe: a real probe row the operator recorded would otherwise lift a gate a
+    refusal test is asserting, and the test would pass for a reason unrelated to
+    the code.
+    """
+    conn = clean_b5_tables
+    asset_id = _seed_asset(conn)
+    channels = {
+        "instagram": _seed_channel(
+            conn, asset_id, "@gen_ig", platform="instagram", account="zernio-ig"
+        ),
+        "facebook": _seed_channel(
+            conn, asset_id, "@gen_fb", platform="facebook", account="zernio-fb"
+        ),
+    }
+    item_id, variant_id = seed_generated_item(conn, asset_id)
+    return conn, asset_id, channels, item_id, variant_id
+
+
+def drive(conn, item_id, *, handles, adapters, upload=None, notifier=None):
+    return submit_variant(
+        conn,
+        content_item_id=item_id,
+        channel_handles=list(handles),
+        notifier=notifier or ApprovalNotifier(),
+        adapter_for=adapter_factory(adapters),
+        upload=upload if upload is not None else RecordingUpload(),
+    )
+
+
+def adapter_post_info(fake, content_item_id, channel_id):
+    for call in fake.calls:
+        if (
+            call["method"] == "publish"
+            and call["content_item_id"] == content_item_id
+            and call["channel_id"] == channel_id
+        ):
+            return call["post_info"]
+    return None
+
+
+# ---------------------------------------------------------------------------
+# 1. The happy path: the VARIANT's words and the VARIANT's media
+# ---------------------------------------------------------------------------
+
+
+def test_a_gated_variant_publishes_with_its_own_caption_and_media(generated):
+    """
+    The caption on the wire is the variant's `caption_text`, byte-identical.
+
+    Not "a caption", and not one this function composed. The string that reaches
+    the platform must be the exact string the compliance filter judged and the
+    gates recorded a verdict on -- any transformation between here and there
+    means something unjudged was published.
+    """
+    conn, _asset_id, channels, item_id, variant_id = generated
+    channel_id = channels["instagram"]
+    fake = FakeZernioPublisher(platform="instagram")
+    upload = RecordingUpload()
+
+    result = drive(
+        conn, item_id, handles=("@gen_ig",), adapters={channel_id: fake}, upload=upload
+    )
+
+    assert [r.status for r in result.results] == ["published"]
+    shipped = adapter_post_info(fake, item_id, channel_id)
+    assert shipped["caption"] == CAPTION
+    assert shipped[DISCLOSURE_FIELDS["instagram"]] is True
+
+    # The bytes uploaded are the VARIANT's asset_path, resolved by the publish
+    # path itself -- this function does not pass media in, and must not.
+    assert upload.calls == [(result.content_uuid, ASSET_URL)]
+
+    rows = conn.execute(
+        "SELECT status, platform_post_id, ai_disclosed FROM publications "
+        "WHERE content_item_id = %s",
+        (item_id,),
+    ).fetchall()
+    assert len(rows) == 1
+    assert rows[0][0] == "published"
+    assert rows[0][1]
+    assert rows[0][2] is True
+
+
+def test_it_creates_no_second_variant_and_no_second_item(generated):
+    """
+    The one-line difference from `run_submit`, and the reason this exists.
+
+    `run_submit` inserts the rows it publishes. Doing that here would attach a
+    fresh variant -- with no qa_json and no lineage -- to an item whose gates
+    already ran, and the post would go out carrying media nothing judged.
+    """
+    conn, asset_id, channels, item_id, variant_id = generated
+    channel_id = channels["instagram"]
+
+    drive(
+        conn,
+        item_id,
+        handles=("@gen_ig",),
+        adapters={channel_id: FakeZernioPublisher(platform="instagram")},
+    )
+
+    assert (
+        conn.execute(
+            "SELECT count(*) FROM content_items WHERE asset_id = %s", (asset_id,)
+        ).fetchone()[0]
+        == 1
+    )
+    variants = conn.execute(
+        "SELECT id FROM content_variants WHERE content_item_id = %s", (item_id,)
+    ).fetchall()
+    assert [v[0] for v in variants] == [variant_id]
+
+
+# ---------------------------------------------------------------------------
+# 2. The four structural refusals (T-03-21) -- all BEFORE the operator is paged
+# ---------------------------------------------------------------------------
+
+
+def _refusal_case(conn, asset_id, **kwargs):
+    item_id, _variant_id = seed_generated_item(conn, asset_id, **kwargs)
+    return item_id
+
+
+def test_refused_when_no_variant_is_selected(generated):
+    """
+    `is_selected` is computed from `all_passed` and from nothing else, so
+    "nothing is selected" means the gates either did not run or refused.
+    """
+    conn, asset_id, channels, _item, _variant = generated
+    item_id = _refusal_case(conn, asset_id, is_selected=False)
+    with pytest.raises(NoSelectedVariant):
+        drive(conn, item_id, handles=("@gen_ig",), adapters={})
+
+
+@pytest.mark.parametrize("missing_field", ["asset_path", "caption"])
+def test_refused_when_the_variant_has_no_bytes_or_no_caption(generated, missing_field):
+    """
+    An empty caption is not cosmetic: D-49 puts the AI disclosure IN the caption,
+    and that is the disclosure control this project actually trusts -- the
+    self-signed C2PA manifest is explicitly not one.
+    """
+    conn, asset_id, _channels, _item, _variant = generated
+    item_id = _refusal_case(conn, asset_id, **{missing_field: None})
+    with pytest.raises(NoSelectedVariant):
+        drive(conn, item_id, handles=("@gen_ig",), adapters={})
+
+
+@pytest.mark.parametrize("absent_gate", list(GATE_ORDER))
+def test_refused_when_any_one_of_the_five_gates_is_missing(generated, absent_gate):
+    """
+    Parametrised over `GATE_ORDER` itself rather than over a typed-out list, so
+    a sixth gate is covered here the moment it is added.
+
+    A missing verdict is refused for the reason `all_passed` gives: "we did not
+    get around to checking" is not a pass, and a missing key and a failed gate
+    are indistinguishable to anyone querying the column later.
+    """
+    conn, asset_id, _channels, _item, _variant = generated
+    verdicts = passing_verdicts()
+    del verdicts[absent_gate]
+    item_id = _refusal_case(conn, asset_id, qa_json=verdicts)
+    with pytest.raises(VariantNotGated, match=absent_gate):
+        drive(conn, item_id, handles=("@gen_ig",), adapters={})
+
+
+def test_refused_when_the_safety_gate_failed(generated):
+    conn, asset_id, _channels, _item, _variant = generated
+    item_id = _refusal_case(
+        conn,
+        asset_id,
+        qa_json=passing_verdicts(safety={"passed": False, "detail": {"nsfw": True}}),
+    )
+    with pytest.raises(VariantGateFailed, match="safety"):
+        drive(conn, item_id, handles=("@gen_ig",), adapters={})
+
+
+def test_refused_when_a_gate_was_SKIPPED_rather_than_failed(generated):
+    """
+    Skipped is not passed. The gate engine short-circuits after a cheap failure,
+    so a skipped expensive gate is the normal companion of a failure -- and if
+    skipped read as pass here, the one artifact whose cheap gate refused would
+    be the one that sailed through.
+    """
+    conn, asset_id, _channels, _item, _variant = generated
+    item_id = _refusal_case(
+        conn,
+        asset_id,
+        qa_json=passing_verdicts(aesthetic={"passed": True, "skipped": True}),
+    )
+    with pytest.raises(VariantGateFailed, match="aesthetic"):
+        drive(conn, item_id, handles=("@gen_ig",), adapters={})
+
+
+def test_refused_when_the_caption_failed_compliance(generated):
+    """The words are as publishable-or-not as the picture."""
+    conn, asset_id, _channels, _item, _variant = generated
+    verdicts = passing_verdicts()
+    verdicts[COMPLIANCE_KEY] = {"passed": False, "verdict": "deny"}
+    item_id = _refusal_case(conn, asset_id, qa_json=verdicts)
+    with pytest.raises(VariantGateFailed):
+        drive(conn, item_id, handles=("@gen_ig",), adapters={})
+
+
+def test_refused_when_the_media_has_no_generation_lineage(generated):
+    """
+    D-50. Library and reference assets -- a Miro board image, stock, anything a
+    human dropped into the bucket -- are a STYLE BASIS and are never
+    republished. The only evidence that bytes came out of this pipeline is a
+    `generation_jobs` row pointing at this exact variant, so that is what is
+    required.
+    """
+    conn, asset_id, _channels, _item, _variant = generated
+    item_id = _refusal_case(conn, asset_id, with_lineage=False)
+    with pytest.raises(VariantNotGenerated):
+        drive(conn, item_id, handles=("@gen_ig",), adapters={})
+
+
+def test_a_lineage_row_belonging_to_ANOTHER_variant_does_not_count(generated):
+    """
+    The lax version of the D-50 check -- "generation_job_id is not null" -- is
+    satisfied by a FK pointed anywhere. Requiring the job to belong to THIS
+    variant is what makes the column evidence rather than decoration.
+    """
+    conn, asset_id, _channels, _item, other_variant = generated
+    borrowed = conn.execute(
+        "SELECT id FROM generation_jobs WHERE variant_id = %s", (other_variant,)
+    ).fetchone()[0]
+    item_id, variant_id = seed_generated_item(conn, asset_id, with_lineage=False)
+    conn.execute(
+        "UPDATE content_variants SET generation_job_id = %s WHERE id = %s",
+        (borrowed, variant_id),
+    )
+    with pytest.raises(VariantNotGenerated):
+        drive(conn, item_id, handles=("@gen_ig",), adapters={})
+
+
+def test_a_hand_written_run_submit_variant_is_refused_here(generated):
+    """
+    Not a gap -- the point. `run_submit` records a hand-made post AS hand-made
+    (no lineage, no verdicts), and that post's path is `run_submit`. This
+    entry point publishes machine-made media only, and the two do not overlap.
+    """
+    conn, asset_id, _channels, _item, _variant = generated
+    item_id = conn.execute(
+        "INSERT INTO content_items (asset_id, kind, status) "
+        "VALUES (%s, 'image', 'draft') RETURNING id",
+        (asset_id,),
+    ).fetchone()[0]
+    conn.execute(
+        "INSERT INTO content_variants "
+        "(content_item_id, label, asset_path, caption_text, is_selected) "
+        "VALUES (%s, 'hand-written', %s, %s, true)",
+        (item_id, r"C:\clips\hero.jpg", "a hand-written post"),
+    )
+    with pytest.raises(VariantNotPublishable):
+        drive(conn, item_id, handles=("@gen_ig",), adapters={})
+
+
+@pytest.mark.parametrize(
+    "refusal", [NoSelectedVariant, VariantNotGated, VariantGateFailed, VariantNotGenerated]
+)
+def test_every_refusal_shares_one_catchable_base(refusal):
+    """
+    So `except VariantNotPublishable: refuse` is correct for every reason -- and
+    for reasons added later. Siblings would let a new refusal escape the handler
+    the CLI and the orchestrator already wrote.
+    """
+    assert issubclass(refusal, VariantNotPublishable)
+    assert refusal.reason != VariantNotPublishable.reason
+
+
+# ---------------------------------------------------------------------------
+# 3. A refusal leaves NO trace on the outside world
+# ---------------------------------------------------------------------------
+
+
+def test_a_refused_variant_produces_no_approval_no_intent_and_no_upload(generated):
+    """
+    The refusals sit before `approve_and_begin` for a reason an operator feels:
+    being woken to authorise a post that structurally cannot happen. And an
+    upload that ran before the refusal would already have put an ungated asset
+    in a world-readable bucket.
+    """
+    conn, asset_id, channels, _item, _variant = generated
+    item_id = _refusal_case(conn, asset_id, with_lineage=False)
+    notifier = ApprovalNotifier()
+    upload = RecordingUpload()
+
+    with pytest.raises(VariantNotGenerated):
+        submit_variant(
+            conn,
+            content_item_id=item_id,
+            channel_handles=["@gen_ig"],
+            notifier=notifier,
+            adapter_for=adapter_factory({channels["instagram"]: object()}),
+            upload=upload,
+        )
+
+    assert notifier.requests == []
+    assert upload.calls == []
+    for table in ("approvals", "publications"):
+        assert (
+            conn.execute(
+                f"SELECT count(*) FROM {table} WHERE content_item_id = %s", (item_id,)
+            ).fetchone()[0]
+            == 0
+        )
+    assert (
+        conn.execute("SELECT count(*) FROM write_ahead_intents").fetchone()[0] == 0
+    )
+
+
+# ---------------------------------------------------------------------------
+# 4. CR-02: exactly one media-items spelling reaches the builder
+# ---------------------------------------------------------------------------
+
+
+def test_the_facebook_payload_carries_exactly_one_media_items_spelling(
+    generated, monkeypatch
+):
+    """
+    The CR-02 pin, asserted on the REAL path.
+
+    `build_facebook_post_info` takes `media_items` as a named parameter AND
+    accepts `**overrides`, where the wire spelling `mediaItems` would ride
+    through as an opaque passenger. Passing both is not a duplicate -- the
+    override wins after validation, so the two spellings can carry DIFFERENT
+    media and the post ships whichever one happened to be applied last. The
+    outbound payload must therefore contain the wire spelling once and the
+    python spelling never.
+    """
+    conn, _asset_id, channels, item_id, _variant = generated
+    record_probe(
+        conn,
+        platform="facebook",
+        capability="ai_disclosure",
+        media_type="photo",
+        evidence="test fixture: provenance_info observed forwarded",
+    )
+    channel_id = channels["facebook"]
+    fake = FakeZernioPublisher(platform="facebook")
+
+    seen: list[dict] = []
+    real = submit_module.build_facebook_post_info
+
+    def spy(**kwargs):
+        # The BUILDER's own arguments, before it merges anything: this is where
+        # both spellings would be visible if both were passed.
+        seen.append(dict(kwargs))
+        return real(**kwargs)
+
+    monkeypatch.setattr(submit_module, "build_facebook_post_info", spy)
+
+    result = drive(conn, item_id, handles=("@gen_fb",), adapters={channel_id: fake})
+
+    assert len(seen) == 1
+    assert "media_items" in seen[0]
+    assert "mediaItems" not in seen[0], (
+        "both media-items spellings reached the builder; the override would "
+        "silently win over the validated parameter"
+    )
+
+    shipped = adapter_post_info(fake, item_id, channel_id)
+    assert shipped is not None
+    assert "media_items" not in shipped
+    assert isinstance(shipped["mediaItems"], list) and shipped["mediaItems"]
+    assert [r.status for r in result.results] == ["published"]
+
+
+# ---------------------------------------------------------------------------
+# 5. The CLI verb
+# ---------------------------------------------------------------------------
+
+
+def test_the_cli_exposes_submit_variant_without_breaking_submit():
+    """
+    Phase 2's operator instructions, tests and HANDOFF all type
+    `ops/submit.py --asset ... --file ...`. Adding a verb must not invalidate
+    any of them, so bare flags still mean `submit`.
+    """
+    import argparse
+
+    with pytest.raises(SystemExit):
+        submit_module.main(["submit-variant", "--channels", "@gen_ig"])
+
+    # And `submit` still refuses to run half-specified rather than defaulting.
+    with pytest.raises(SystemExit):
+        submit_module.main(["--asset", "x"])
