@@ -3,11 +3,10 @@ gsd_state_version: 1.0
 current_phase: 3
 current_phase_name: Generation pipeline
 status: executing
-stopped_at: Completed 03-05-PLAN.md
-last_updated: "2026-09-03T17:36:49.218Z"
+stopped_at: "03-06-PLAN.md IN PROGRESS — Task 1 done, Task 2 half done, Task 3 not started"
+last_updated: "2026-09-03T21:10:00.000Z"
 last_activity: 2026-09-03
-last_activity_desc: "03-03 DONE: both HANDOFF traps closed. The safety gate reads the IMAGE -- a luck-iconography render is blocked by live Haiku while its caption passes every filter, and a generated grandchild hard-fails. The blocked-term filter is word-boundary and yaml-driven; the naive version the plan specified would have silently lost plural coverage while passing every bet/better test. Suite 1,152 passing (was 1,014). 0.24 credits."
-state_head: 550e00c23f559e39a8fabfdbd873ebc732493c6a
+last_activity_desc: "03-06 PARTIAL (see 03-06-PROGRESS.md, NOT a SUMMARY). Generation is now a crash-resumable, spend-guarded pipeline stage, and REQ-009's shared-pool gap is closed: the guard reconciles against the LIVE vendor balance before a stage launches, and an UNREADABLE balance refuses rather than reading as plenty. submit_variant added with four structural refusals before approve_and_begin. Suite 1,432 passing non-slow (was 1,368), zero credits. BLOCKED: config/assets/brand/ginrummysuper/ does not exist — load_brand_kit raises BrandKitIncomplete naming ['body_font','headline_font','logo','palette'], and nothing was faked past it. Task 3's two live Instagram posts are not started and are operator-gated twice over."
 progress:
   total_phases: 8
   completed_phases: 2
@@ -66,6 +65,63 @@ site that never writes a row, so Phase 05 must still carry its own proof.
 
 **Next:** wave 2 (`03-02`, `03-03`). `03-02` builds the Higgsfield fake against
 the verbatim envelopes now committed at `tests/fixtures/generation/`.
+
+## 2026-09-03 — 03-06 IS PARTIAL, and must not be recorded as done
+
+Read `.planning/phases/03-generation-pipeline/03-06-PROGRESS.md`. It is a
+progress note, deliberately not a SUMMARY, because the plan cannot finish today.
+
+**Done and committed:** the generation stage (`fd3118f`, `5945bf3`) and
+`submit_variant` (`e827615`). Suite **1,432 passing non-slow**, 0 failing, zero
+credits spent.
+
+**The REQ-009 gap the operator surfaced on 2026-09-03 is closed.** The credit
+pool is shared with manual Studio use — ~219 credits, ~19% of the monthly
+allowance, moved in one day with no `cost_ledger` row — so a guard summing its
+own ledger authorises a stage against a drained pool and the run then dies
+mid-cycle on a vendor error instead of refusing gracefully. `check_credit_floor`
+now reconciles against the live `workspace list` balance before a stage launches;
+all three of its refusals subclass `SpendCapExceeded`, so the state machine's
+existing handler pages and leaves the run resumable unedited; and **an unreadable
+balance refuses** rather than becoming "plenty of credits". A permitted launch
+logs `spend.reconciled` with the live balance beside the ledger sum, which is the
+only place the shared-pool drift is ever visible.
+
+**BLOCKED on the operator, and nothing was faked past it.** Measured, not assumed:
+
+```
+load_brand_kit('ginrummysuper')
+  -> BrandKitIncomplete: missing ['body_font', 'headline_font', 'logo', 'palette']
+     under config\assets\brand\ginrummysuper
+```
+
+That list IS the delivery request — the loader generates it from what it looks
+for, so it cannot drift from the code. 03-04 built that refusal precisely so an
+off-brand render cannot succeed quietly, and substituting a placeholder logo or a
+free font would defeat the control it exists to provide. `submit_variant` needs
+no kit, which is why it was separable and shipped whole.
+
+**Task 3 — the two live Instagram posts — is NOT STARTED.** It is irreversible,
+outward-facing to 1,885 followers, and gated on both the real kit and explicit
+operator approval.
+
+**Three open operator decisions, surfaced and deliberately not settled:**
+
+1. `higgsfield_credit_usd_rate: 0.033` remains **UNRATIFIED** (carried verbatim
+   from 03-01). Reversible by construction — raw credits live in
+   `generation_jobs.request_json.cost` with `rate_ratified: false`.
+2. `higgsfield_credit_reserve_floor` is **NEW and ships `null`, fail-closed**: the
+   credit balance below which no generation stage may launch, i.e. the headroom
+   left for hand use. Not an engineering number, so none was invented. Two
+   framings written into `invariants.yaml` and neither chosen — **per-asset**
+   (matching the €500/mo framing) or **portfolio** (matching how Higgsfield
+   actually meters, since the pool is not divided by asset).
+3. Per-asset €500/mo cap vs a portfolio guard (03-RESEARCH Open Question 2),
+   unchanged. Same shape as (2) and probably one decision.
+
+The `generation` scheduler trigger ships **disabled** (`generation_trigger_enabled:
+false`, T-03-22): stage 4 is the first stage that spends money per tick, and the
+calendar deciding what a post is about is Phase 5's.
 
 ## 2026-09-03 — 03-03 DONE: both carried-forward traps are closed
 

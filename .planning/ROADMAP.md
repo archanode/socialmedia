@@ -293,7 +293,7 @@ for overlays, ffmpeg for video overlays / audio mixing / caption burn-in, local 
 transcription. Higgsfield's ~15s per-clip ceiling is why assembly exists: engagement rate peaks at
 15–30s and reach at 120–180s `[E]`, so a single clip lands below both.
 
-**Plans**: 5/6 plans executed
+**Plans**: 5/6 plans executed (03-06 partial — Tasks 1 and 2a committed; 2b and 3 operator-gated)
 
 Plans:
 **Wave 1**
@@ -312,7 +312,11 @@ Plans:
 
 **Wave 4** *(blocked on Wave 3)*
 
-- [ ] 03-06-PLAN.md — Generation as a resumable spend-guarded pipeline stage, submit_variant publish entry, real brand kit; criteria 1 AND 5 live — one machine-generated image post and one assembled video post publish, C2PA verified on re-downloaded bytes; surfaces the credit-rate and per-asset-cap governance questions (REQ-018, REQ-002, REQ-009)
+- [ ] 03-06-PLAN.md — **IN PROGRESS, partial** (see `03-06-PROGRESS.md`). Generation as a resumable spend-guarded pipeline stage, submit_variant publish entry, real brand kit; criteria 1 AND 5 live — one machine-generated image post and one assembled video post publish, C2PA verified on re-downloaded bytes; surfaces the credit-rate and per-asset-cap governance questions (REQ-018, REQ-002, REQ-009)
+  - [x] Task 1 — the resumable, live-balance-guarded generation stage (`fd3118f`, `5945bf3`)
+  - [x] Task 2a — `submit_variant` and its four structural refusals (`e827615`)
+  - [ ] Task 2b — the real brand kit. **BLOCKED on operator delivery:** `config/assets/brand/ginrummysuper/` does not exist; `load_brand_kit` raises `BrandKitIncomplete` naming `['body_font','headline_font','logo','palette']`
+  - [ ] Task 3 — criteria 1 and 5 live. **NOT STARTED**, gated on Task 2b and on explicit operator approval (two irreversible posts to a live account)
 
 ---
 
