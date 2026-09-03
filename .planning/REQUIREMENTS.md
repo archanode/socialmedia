@@ -95,6 +95,13 @@ into a plan's `must_haves`.
   refused; asserts every SDK query carries `max_budget_usd`; asserts both env caps are set at
   process start. Anthropic's own production system saw agents spawn 50+ subagents for simple
   queries, so these caps are required config, not hardening.
+  **Status after 03-01:** the guard and both env caps are done (Phase 01), and Phase 03's
+  generation call sites now carry their own ledger proof -- `tests/test_generation_cost_ledger.py`
+  asserts the row is written BEFORE the platform call (mutation-verified: moving the write after
+  `submit` fails that test while every presence-only assertion stays green) and that an over-cap
+  ledger refuses before any subprocess runs. Still open: Phase 05's call sites do not exist yet,
+  and this requirement fails OPEN on any call site that never writes a row -- which is why each
+  spending phase must carry its own proof rather than inheriting this one.
 
 - [x] **REQ-010**: Unattended permission discipline. `dontAsk` mode with explicit allowlists. Never
   `default` — a headless agent stalls forever waiting for a callback nobody answers. Never
@@ -243,6 +250,14 @@ into a plan's `must_haves`.
   1080×1920, H.264+AAC, duration and file size within platform limits).
   **Verification:** test drives a deliberately failing artifact through each gate individually and
   asserts each blocks publication; asserts a near-duplicate of a recent post is caught by phash.
+  **Status after 03-01:** engine built and running live on the image path -- five verdicts into
+  `content_variants.qa_json`, cheapest-first, short-circuiting, and `all_passed` treats a skipped
+  gate as a failure so a variant failing ANY gate is never selected. NOT yet complete against the
+  contract above: deliberately-failing artifacts exist for the SPEC gate (wrong dimensions) and the
+  SAFETY gate (`contains_minor`), but not yet for `garbled_text`, the aesthetic floor, or a real
+  phash near-duplicate, and the spec gate's VIDEO branch raises `ToolUnavailable` until 03-05
+  installs ffprobe. Left unchecked deliberately: "the gates run" is not "each gate was proven to
+  block".
 
 - [x] **REQ-029**: Facebook is a redistribution channel only. Cross-post the same Reels natively
   (uploaded, not shared as a link). No bespoke Facebook content calendar, no link posts. Facebook
@@ -288,7 +303,7 @@ into a plan's `must_haves`.
 
 ### Generation
 
-- [ ] **REQ-025**: Text, logo and CTA composited programmatically, never baked in by the image
+- [x] **REQ-025**: Text, logo and CTA composited programmatically, never baked in by the image
   model. Even the best text-rendering model is probabilistic; misspellings and kerning artifacts
   recur at scale, and an unattended pipeline cannot tolerate a non-zero per-post chance of garbled
   text reaching a feed (Brief §A4). Compositing gives 100% brand-font fidelity, is nearly free, and
@@ -454,21 +469,21 @@ lands.
 | Requirement | Phase | Also enforced in | Status |
 |-------------|-------|------------------|--------|
 | REQ-008 Invariants read-only | Phase 01 | — | Complete (01-05) |
-| REQ-009 Spend capped in code | Phase 01 | Phase 03, Phase 05 | **Partial** — see note |
+| REQ-009 Spend capped in code | Phase 01 | Phase 03, Phase 05 | **Partial** — see note; Phase 03's generation call sites now carry their own ledger-ordering proof (03-01), which is what the note asks each spending phase for |
 | REQ-010 Permission discipline | Phase 01 | — | Complete (01-05) |
 | REQ-014 Crash-resume state machine | Phase 01 | — | Complete (01-01) |
 | REQ-027 Versioned strategies | Phase 01 (schema) | Phase 05, Phase 06 | Complete (01-03) |
 | REQ-030 Structured output everywhere | Phase 01 | all phases | Complete (01-05) |
 | REQ-031 One session per stage | Phase 01 | — | Complete (01-05) |
 | REQ-001 Idempotent publishing | Phase 02 | — | Pending |
-| REQ-002 AI disclosure always set | Phase 02 (flag) | Phase 03 (C2PA embed) | Pending |
+| REQ-002 AI disclosure always set | Phase 02 (flag) | Phase 03 (C2PA embed) | **Partial** — flag done (02-04); C2PA embed done (03-01), embedded-and-internally-verifiable `[V]`. Whether a platform surfaces a label from our self-signed issuer is `[M]`, untested, and NOT claimed — D-49's caption route remains the control |
 | REQ-003 No automated outbound engagement | Phase 02 | Phase 05 (Community Manager) | Complete (02-04) |
 | REQ-015 Token lifecycle rotation | Phase 02.1 (moved from 02 by D-48) | Phase 02 built the portable half | Pending — portable half done and mock-proven (02-02); LIVE two-rotation proof is Phase 02.1, operator-gated on a TikTok developer app |
 | REQ-016 Metrics persisted continuously | Phase 02 | — | Complete (02-05, amended per D-45) |
 | REQ-029 Facebook redistribution only | Phase 02 | Phase 05 (calendar) | Pending |
 | REQ-032 TikTok audit readiness | Phase 02 (structural) + Phase 02.1 (live audit half, D-48) | starts in parallel at Phase 01 | Pending — 02-03/02-07/02-08 carry the structural parts; the live-audit half moved to Phase 02.1 with the developer app it depends on |
-| REQ-018 Five pre-publish QA gates | Phase 03 | — | Pending |
-| REQ-025 Programmatic text compositing | Phase 03 | — | Pending |
+| REQ-018 Five pre-publish QA gates | Phase 03 | — | **Partial** (03-01) — all five gates run cheapest-first on the image path and a failing gate never selects a variant; the spec gate's VIDEO branch raises `ToolUnavailable` until 03-05 installs ffprobe |
+| REQ-025 Programmatic text compositing | Phase 03 | — | Complete (03-01) — `build_generation_brief` refuses text-render instructions and an AST tripwire proves it is the only prompt constructor; both mutation-verified |
 | REQ-026 Controlled audio rights | Phase 03 | — | Pending |
 | REQ-013 Identity isolation | Phase 04 | — | Pending |
 | REQ-017 Selector-first + LLM self-heal | Phase 04 | — | Pending |

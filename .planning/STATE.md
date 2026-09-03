@@ -2,17 +2,17 @@
 gsd_state_version: 1.0
 current_phase: 3
 current_phase_name: Generation pipeline
-status: planning
-stopped_at: "Phase 3 is PLANNED and the plan check PASSES: 6 plans, 4 waves, after one revision cycle that closed 4 blockers and 3 warnings. Execution is blocked on ONE two-minute operator action -- the package-legitimacy sign-off at 03-01 Task 1, a blocking-human checkpoint that is deliberately not auto-approvable because c2pa-python performs REQ-002 compliance-critical write. Operator confirms four PyPI registry pages (Pillow 12.3.0, imagehash 4.3.2, c2pa-python 0.37.8 -> contentauth, faster-whisper 1.2.1) and replies approved; then /gsd:execute-phase 3 runs Waves 1-3 unattended. Brand asset files block only 03-06 Task 2 at the end. ffmpeg is NOT a blocker -- 03-05 acquires it automatically."
-last_updated: "2026-09-03T09:30:00.000Z"
+status: executing
+stopped_at: Completed 03-01-PLAN.md
+last_updated: "2026-09-03T11:29:06.942Z"
 last_activity: 2026-09-03
-last_activity_desc: "Phase 3 planned and PASSING: 6 plans, 4 waves; refresh rotation confirmed [V]; C2PA signing measured; suite fixed to run from a worktree, 892 passing"
-state_head: df4d58e24ae675d2cf311de9c7c0bb05d4803331
+last_activity_desc: "03-01 DONE: the generation tracer works end to end live -- one real image through brief, hf.exe, composite, five QA gates, C2PA and upload for 0.12 credits. Running it found four things the plan/RESEARCH had wrong. Suite 954 passing (was 892)."
+state_head: d6e6c645f5c4d371645557a79b8c94b935c19c9d
 progress:
   total_phases: 8
   completed_phases: 2
   total_plans: 20
-  completed_plans: 13
+  completed_plans: 14
   percent: 25
 ---
 
@@ -41,13 +41,31 @@ so the credential goes behind the write-ahead marker pattern and unattended
 generation survives. Six plans across four waves, plan check **PASS** after one
 revision cycle that closed 4 blockers and 3 warnings.
 
-**One two-minute operator action blocks execution** — the package-legitimacy
-sign-off at `03-01` Task 1. It is a `blocking-human` checkpoint and deliberately
-not auto-approvable: `c2pa-python` performs REQ-002's compliance-critical write.
-This session independently pulled and ran that wheel, which establishes the
-artifact works but not that it is the one the CAI publishes — self-approving a
-supply-chain control on the strength of having tested the binary is the move the
-control exists to prevent. See the 2026-09-03 block in HANDOFF.md.
+**03-01 IS DONE (2026-09-03).** The operator approved the package-legitimacy
+checkpoint on PyPI publish attestations — Pillow and c2pa-python are both
+ATTESTED to their real repos, which is what actually resolved c2pa-python's
+"no-repository" flag. All four packages pinned; three installed.
+
+The tracer then ran end to end on live infrastructure: brief → `hf.exe`
+submit/poll → Pillow composite → five QA gates against real Haiku 4.5 → C2PA
+embed → upload → a selected `content_variants` row. 0.12 credits, $0.0040, 73s.
+Suite 954 passing, up from 892.
+
+**Doing it for real found four things the plan and RESEARCH had wrong**, each of
+which would otherwise have shipped: the submit envelope is an array of bare id
+strings (not an object); the vendor picks the image dimensions, so the planned
+exact-dimension spec whitelist rejected our own correct output; c2pa renames the
+assertion label to `c2pa.actions.v2` on read-back; and a 1MB image overruns the
+Agent SDK's transport. Full detail in `03-01-SUMMARY.md`.
+
+**Two honest downgrades were recorded rather than papered over.** REQ-018 and
+REQ-009 were auto-checked complete by the tooling and have been UNCHECKED:
+REQ-018's own contract wants a deliberately-failing artifact through EACH gate
+and 03-01 has them for spec and safety only, and REQ-009 fails open on any call
+site that never writes a row, so Phase 05 must still carry its own proof.
+
+**Next:** wave 2 (`03-02`, `03-03`). `03-02` builds the Higgsfield fake against
+the verbatim envelopes now committed at `tests/fixtures/generation/`.
 
 ## 2026-09-02 — what changed since Phase 2 shipped
 
@@ -263,7 +281,7 @@ history is read as past, a NEXT is read as an instruction.
 --- earlier position notes below ---
 
 Phase: 02 (Publish path) — EXECUTING, UAT effectively done
-Plan: 7 of 8
+Plan: 8 of 8
 Status: UAT 2026-08-28 -- 61 tests, 60 PASSED, 1 BLOCKED, 0 pending. Every test a human
 can judge has been judged. The one blocked test IS plan 02-07 and needs the Zernio account.
 
@@ -328,7 +346,7 @@ REQUIREMENTS.md — see Blockers below. Model config set: `fable` for planning a
 | SPIKE-002 TikTok round trip | Phase 2 | PARTIAL — half A validated, half B blocked |
 | SPIKE-003 Scraper viability | Phase 4 | Not run |
 
-Progress: [█░░░░░░░░░] 14%
+Progress: [███░░░░░░░] 25%
 
 ## Performance Metrics
 
@@ -365,6 +383,7 @@ Progress: [█░░░░░░░░░] 14%
 | Phase 02 P04 | 95 min | 3 tasks | 10 files |
 | Phase 02 P08 | 118 min | 3 tasks | 6 files |
 | Phase 02 P05 | 55 min | 3 tasks | 9 files |
+| Phase 3 P01 | 95min | 3 tasks | 26 files |
 
 ## Accumulated Context
 
@@ -455,6 +474,9 @@ Decisions are logged in PROJECT.md Key Decisions table. Locked at initialization
 - [Phase 02]: The metrics gap detector reads no events table at all, rather than filtering metrics.% out of an event query — CR-01 becomes structural instead of a rule someone must remember; an AST test asserts check_metric_gaps names no event log, and the mutation control (a detector keyed on metrics.collected) is written inside the test and shown to pass vacuously
 - [Phase 02]: A terminal_loss finding stops paging after 7 days while the metrics.finding event stays forever — An unresolvable finding that alerts forever is the same alert-fatigue failure D-43 tiers to avoid, arriving through a different door. The loss is recorded permanently; only the shouting expires
 - [Phase 02]: Non-numeric analytics values are named under skipped_non_numeric and never coerced — If Zernio returns numbers as strings the collector writes nothing and the gap detector pages -- the 02-08 lesson inverted, a fake LESS capable than the live transport makes an unobserved assumption fail loud instead of green
+- [Phase 3]: Spec gate checks aspect ratio + edge bounds, not an exact dimension whitelist -- the vendor normalizes dimensions (1536 at quality 1.5k, 2048 at 2k) and the planned whitelist rejected the pipeline's own correct output on the first live run (03-01)
+- [Phase 3]: qa_gates reaches Haiku through orchestrator.agent_stage.run_structured_call, not claude_agent_sdk.query -- the 'query lives in exactly one module' tripwire was obeyed by adding a second caller-facing function in the sanctioned module rather than widening the tripwire's allowed set (03-01)
+- [Phase 3]: higgsfield_credit_usd_rate = 0.033 is the CONSERVATIVE bound and is recorded UNRATIFIED; raw credits are preserved in generation_jobs.request_json so 03-06 can recompute all history under whatever pricing model the operator ratifies (03-01)
 
 ### Pending Todos
 
@@ -530,6 +552,6 @@ None yet.
 
 ## Session
 
-**Last session:** 2026-08-27T20:24:15.913Z
-**Stopped at:** Phase 2 complete, ready to plan Phase 1
+**Last session:** 2026-09-03T11:28:53.965Z
+**Stopped at:** Completed 03-01-PLAN.md
 **Resume file:** None

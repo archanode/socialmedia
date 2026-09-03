@@ -293,12 +293,12 @@ for overlays, ffmpeg for video overlays / audio mixing / caption burn-in, local 
 transcription. Higgsfield's ~15s per-clip ceiling is why assembly exists: engagement rate peaks at
 15–30s and reach at 120–180s `[E]`, so a single clip lands below both.
 
-**Plans**: 6 plans
+**Plans**: 1/6 plans executed
 
 Plans:
 **Wave 1**
 
-- [ ] 03-01-PLAN.md — Tracer: one live image through brief gate → hf.exe adapter (credential watch, cost ledger) → composite → five gates → C2PA-last → upload → variant row; package-legitimacy checkpoint; REQ-025 AST tripwire (REQ-025, REQ-009, REQ-002, REQ-018)
+- [x] 03-01-PLAN.md — Tracer: one live image through brief gate → hf.exe adapter (credential watch, cost ledger) → composite → five gates → C2PA-last → upload → variant row; package-legitimacy checkpoint; REQ-025 AST tripwire (REQ-025, REQ-009, REQ-002, REQ-018)
 
 **Wave 2** *(blocked on Wave 1)*
 
@@ -506,7 +506,7 @@ verified, and what to change in the roadmap.
 |-------|----------------|--------|-----------|
 | 1. Foundations and ops skeleton | 6/6 | Complete    | 2026-08-25 |
 | 2. Publish path | 7/7 | Complete    | 2026-08-31 |
-| 3. Generation pipeline | 0/TBD | Not started | - |
+| 3. Generation pipeline | 1/6 | In Progress|  |
 | 4. Research engine | 0/TBD | Not started | - |
 | 5. Agent team and strategy cascade | 0/TBD | Not started | - |
 | 6. Learning loop | 0/TBD | Not started | - |
