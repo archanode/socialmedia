@@ -42,6 +42,56 @@ north_star_metric:            # [V] operator — and the dependency is now RESOL
     publish time is the design that makes the north-star metric usable, and it
     belongs in the publish path, not bolted on later.
 
+    ✅ RESOLVED in code 2026-09-03 (plan 03-04). See the `attribution:` block
+    below for the parameter and its citation. The remaining unknown is not the
+    link, it is the READ path — see that block's `unverified` note.
+
+# ------------------------------------------------------------- attribution
+# Per-post tracking links (D-51). Read by generation/attribution.py.
+attribution:
+  provider: singular
+
+  # [V] The live bio-CTA link, recorded verbatim from `north_star_metric.evidence`
+  # above — this is the SAME link, written as an absolute URL because
+  # `urlsplit` reads a scheme-less "gin.sng.link/..." as a path and would build
+  # a relative reference no caption can click.
+  #
+  # ⚠ OPERATOR CONFIRMATION OUTSTANDING. The plan lists this under `user_setup`:
+  # the operator should confirm from Singular → Attribution → Manage Links that
+  # this is the link they want per-post traffic attributed against, rather than
+  # a new one created for the purpose. The value here is not invented — it is
+  # the one already published in the page bio — but "already live" and
+  # "deliberately chosen for this" are different claims.
+  base_url: "https://gin.sng.link/D2ghj/1517/2ixb"
+
+  # [V] Verified 2026-09-03 against Singular's own documentation, "Tracking Link
+  # Parameters" (support.singular.net article 360018879491, fetched via the
+  # Zendesk Help Center API — the HTML is behind a bot challenge):
+  #
+  #   - `pcrid` is listed under "Granularity Parameters" as "The ID of the
+  #     creative", mapping to the reporting field `creative_id`. That is the
+  #     dimension Stage 6 groups by; a parameter absent from reporting
+  #     attributes nothing we can read back.
+  #   - The locked-short-link section states that parameters not already set in
+  #     the base link — "including granularity parameters like pcn, pcid, pcrn"
+  #     — "can still be appended as new values". Appending is documented, not a
+  #     trick.
+  #
+  # `_p` (passthrough) was considered and REJECTED: the same doc defines it as
+  # feeding Deep Link configuration, "to pass things like promo codes or
+  # affiliate/influencer names". It rides into the app and is not a reporting
+  # breakdown, so a UUID there is invisible to the report Stage 6 reads.
+  per_post_param: pcrid
+
+  unverified: |
+    [M] — that Singular's reporting for THIS account exposes `creative_id` as a
+    groupable dimension on organic (non-network) link traffic. The PARAMETER is
+    [V] from vendor docs; that this specific plan and link type surface it in
+    the Reporting API is a claim about this account's configuration. It can only
+    be settled by building a link, clicking it, and reading the report back —
+    a live check with a real install in it, which belongs to the plan that wires
+    Stage 6. Do not present the read path as proven.
+
 meta:
   asset_id: grs
   legal_entity: "Medialogix Limited (t/a Zarzilla Games), Zejtun, Malta"
@@ -59,6 +109,11 @@ channels:
     handle: "@ginrummysuper"
     db_channel_id: 4
     status: active
+    # D-51 — Instagram captions do NOT linkify. A URL here is dead text that
+    # costs characters and reads as a mistake. The per-post link is still BUILT
+    # and stored on the variant row so Stage 6 has the identifier; surfacing it
+    # (bio rotation, story sticker) is a Stage-5/7 concern.
+    link_in_caption: false
     note: |
       [V] The proven live path. `publications` id=2,
       platform_post_id=6a958f886436ee94a86e110b, ai_disclosed=true, 2026-08-31.
@@ -78,6 +133,7 @@ channels:
     status: active
     followers: 35000          # [V] public page header, 2026-09-01
     disclosure_via: caption   # D-49, 2026-09-01
+    link_in_caption: true     # D-51 — Facebook captions linkify.
     note: |
       The brief calls Facebook the PRIMARY platform for this 45+ US female
       cohort, and it holds the largest owned audience at 35K — 19× Instagram's

@@ -406,6 +406,7 @@ def generate_copy(
     asset_slug: str,
     platform: str,
     occasion_brief: str,
+    content_uuid: str | None = None,
     attribution_url: str | None = None,
     model_call: Callable[..., Any] | None = None,
     max_budget_usd: float | None = None,
@@ -508,11 +509,28 @@ def generate_copy(
             dead_letter_id=dl,
         ) from exc
 
+    # D-51. `content_uuid` builds the per-post link; an explicit
+    # `attribution_url` overrides it (the pipeline already holds one, and
+    # rebuilding it here would be a second construction of one string).
+    #
+    # `attribution_for_post` returns the URL AND whether this channel puts it in
+    # the caption. Instagram gets a link built and stored but not written into
+    # the caption, because Instagram captions do not linkify -- a dead URL there
+    # costs characters and reads as a mistake.
+    caption_link = attribution_url
+    if caption_link is None and content_uuid:
+        from generation.attribution import attribution_for_post
+
+        url, in_caption = attribution_for_post(
+            asset_slug, content_uuid, platform=platform
+        )
+        caption_link = url if in_caption else None
+
     caption = assemble_caption(
         copy_set,
         platform=platform,
         rules=rules,
-        attribution_url=attribution_url,
+        attribution_url=caption_link,
     )
 
     verdict = compliance.check_caption(

@@ -1,0 +1,236 @@
+"""
+Per-post attribution links (D-51): which POST drove the install, not which page.
+
+The problem this closes
+------------------------
+The north-star metric is `installs_attributed_to_social`, and the attribution
+infrastructure already exists in production: the Facebook page bio CTA is a live
+Singular link. But it is ONE link in a bio, so every install it reports is
+attributed to "the Facebook page". Stage 6's percentile scoring and Thompson
+sampling need to know which CONTENT worked; handed one number for the whole
+channel they cannot rank anything, and the learning loop optimises against a
+signal with no variance in it.
+
+D-51 moved this onto the critical path from the other direction too: TikTok
+waits until the system has produced good results on Meta, and "good results"
+is a claim nobody can evaluate without per-post attribution.
+
+Which Singular parameter, and why -- CITED, not guessed
+--------------------------------------------------------
+Verified 2026-09-03 against Singular's own documentation, "Tracking Link
+Parameters", article 360018879491, fetched through the Zendesk Help Center API
+(support.singular.net's HTML is behind a bot challenge; the API serves the same
+article body):
+
+    https://support.singular.net/hc/en-us/articles/360018879491-Tracking-Link-Parameters
+
+Two findings from that page decided it:
+
+  1. `pcrid` is documented under "Granularity Parameters" as "The ID of the
+     creative", and the page maps it to the reporting field `creative_id`. That
+     is the dimension Stage 6 will group by, which is the whole requirement --
+     a parameter that does not appear as a reporting dimension attributes
+     nothing we can read back.
+
+  2. The same page's section on locked short links states that parameters not
+     already set in the base link -- "including granularity parameters like
+     `pcn`, `pcid`, `pcrn`" -- "can still be appended as new values". So
+     appending a granularity parameter to the existing bio link is the
+     documented mechanism, not a trick.
+
+`_p`, the "passthrough" parameter, was considered and REJECTED. The plan
+suggested defaulting to "Singular's documented passthrough parameter", but the
+same doc defines `_p` as feeding Deep Link and Deferred Deep Link configuration
+-- "customized to pass things like promo codes or affiliate/influencer names".
+It rides into the app; it is not a reporting breakdown. A UUID in `_p` would be
+invisible to exactly the report Stage 6 reads.
+
+`pcrn` (Creative NAME, reporting field `creative_name`) is the human-readable
+sibling and is deliberately NOT set here. One post is one creative and its
+identity is the UUID; a second parameter carrying a prettier version of the same
+fact is a second record of it, and the two would drift the first time a caption
+was edited.
+
+WHAT IS STILL UNVERIFIED, and must not be read as settled
+-----------------------------------------------------------
+`[M]` -- that Singular's reporting for THIS account exposes `creative_id` as a
+groupable dimension on organic (non-network) link traffic. The parameter is
+documented `[V]`; that our specific Singular plan and link type surface it in
+the Reporting API is a claim about this account's configuration, and it can only
+be confirmed by building a link, clicking it, and reading the report back. That
+is a live check with a real install in it, and it belongs to the plan that wires
+Stage 6 -- not to a docstring here. Until then this module builds a
+documented-correct link and says plainly that the read path is untested.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+from generation import compliance
+
+#: Singular's creative-ID granularity parameter. See the module docstring.
+DEFAULT_PER_POST_PARAM = "pcrid"
+
+#: The asset-record key this module reads. Named as a constant because
+#: `AttributionNotConfigured` quotes it, and an error that names the wrong key
+#: sends an operator to the wrong file.
+CONFIG_KEY = "attribution"
+BASE_URL_KEY = f"{CONFIG_KEY}.base_url"
+
+
+class AttributionNotConfigured(RuntimeError):
+    """
+    No usable base link for this asset. Names the config key that is missing.
+
+    Raised rather than returning None. A `None` link has two silent readings --
+    "this channel does not want one" and "nobody configured one" -- and the
+    second must never render as the first: a post published with no attribution
+    is a post Stage 6 cannot score, and it looks identical to a healthy one
+    until somebody asks why a whole week has no data.
+    """
+
+    def __init__(self, asset_slug: str, key: str, detail: str) -> None:
+        self.asset_slug = asset_slug
+        self.key = key
+        super().__init__(
+            f"no attribution base link for asset {asset_slug!r}: {detail}. "
+            f"Set `{key}` in the asset record. This is OPERATOR-SUPPLIED -- the "
+            f"live link is the one already in the Facebook page bio, found under "
+            f"Singular -> Attribution -> Manage Links. Refusing to guess: a "
+            f"fabricated tracking link publishes a dead CTA."
+        )
+
+
+@dataclasses.dataclass(frozen=True)
+class AttributionConfig:
+    """One asset's attribution wiring, read from its record."""
+
+    asset_slug: str
+    provider: str
+    base_url: str
+    per_post_param: str
+    #: Platforms whose CAPTION carries the link. Read from the channels block,
+    #: not hardcoded: Instagram captions do not linkify, so a URL there is dead
+    #: text that costs characters and looks like a mistake.
+    caption_link_platforms: frozenset[str]
+
+
+def load_attribution_config(asset_slug: str) -> AttributionConfig:
+    """
+    Read the asset record's attribution block, or raise naming what is missing.
+
+    Goes through `compliance.load_asset_record`, which is the single reader of
+    that file -- a second `yaml.safe_load` here would be a second reader of one
+    document.
+    """
+    record = compliance.load_asset_record(asset_slug)
+    block = record.get(CONFIG_KEY)
+    if not isinstance(block, dict):
+        raise AttributionNotConfigured(
+            asset_slug, CONFIG_KEY, f"the `{CONFIG_KEY}` block is absent"
+        )
+
+    base_url = str(block.get("base_url") or "").strip()
+    if not base_url:
+        raise AttributionNotConfigured(
+            asset_slug, BASE_URL_KEY, "it is empty or absent"
+        )
+    parsed = urlsplit(base_url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        # A scheme-less "gin.sng.link/..." is how the link appears in prose in
+        # the record, and `urlsplit` reads it as a PATH -- so the built link
+        # would be a relative reference that no caption can click.
+        raise AttributionNotConfigured(
+            asset_slug,
+            BASE_URL_KEY,
+            f"{base_url!r} is not an absolute http(s) URL",
+        )
+
+    caption_platforms = {
+        str(ch["platform"]).strip().lower()
+        for ch in (record.get("channels") or ())
+        if isinstance(ch, dict) and ch.get("platform") and ch.get("link_in_caption")
+    }
+
+    return AttributionConfig(
+        asset_slug=asset_slug,
+        provider=str(block.get("provider") or "singular").strip().lower(),
+        base_url=base_url,
+        per_post_param=str(block.get("per_post_param") or DEFAULT_PER_POST_PARAM),
+        caption_link_platforms=frozenset(caption_platforms),
+    )
+
+
+def build_attribution_url(
+    base_url: str,
+    content_uuid: str,
+    *,
+    param: str | None = None,
+) -> str:
+    """
+    Append the per-post identifier to `base_url`. Deterministic, byte-identical.
+
+    An EXISTING query string is preserved rather than clobbered: the operator's
+    bio link may already carry campaign parameters, and dropping them would
+    silently re-attribute traffic that already worked. An existing value for
+    `param` itself is REPLACED, not duplicated -- two `pcrid`s in one URL is a
+    link whose attribution depends on which one the vendor reads last.
+    """
+    if not content_uuid or not str(content_uuid).strip():
+        raise ValueError(
+            "content_uuid is required. A per-post link with no post in it is "
+            "the channel-level link this function exists to replace."
+        )
+    key = param or DEFAULT_PER_POST_PARAM
+    parsed = urlsplit(base_url)
+
+    # `keep_blank_values` so an existing `?foo=` survives as `foo=` rather than
+    # vanishing -- dropping a parameter the operator set is not this function's
+    # decision to make.
+    pairs = [
+        (k, v)
+        for k, v in parse_qsl(parsed.query, keep_blank_values=True)
+        if k != key
+    ]
+    pairs.append((key, str(content_uuid).strip()))
+
+    return urlunsplit(
+        (
+            parsed.scheme,
+            parsed.netloc,
+            parsed.path,
+            urlencode(pairs),
+            parsed.fragment,
+        )
+    )
+
+
+def attribution_for_post(
+    asset_slug: str, content_uuid: str, *, platform: str
+) -> tuple[str, bool]:
+    """
+    Return `(url, include_in_caption)` for one post on one channel.
+
+    Both halves always: the URL is recorded on the variant row for EVERY
+    channel, because Stage 6 needs the identifier regardless of how the link
+    reaches a human. Whether it also goes in the caption is a per-channel
+    policy -- Facebook linkifies, Instagram does not, and surfacing it there
+    (bio rotation, a story sticker) is a Stage-5/7 concern this function
+    deliberately does not decide.
+    """
+    config = load_attribution_config(asset_slug)
+    url = build_attribution_url(
+        config.base_url, content_uuid, param=config.per_post_param
+    )
+    return url, platform.strip().lower() in config.caption_link_platforms
+
+
+def attribution_url_for_variant(conn: Any, variant_id: int) -> str | None:
+    """Read back what was stored. Small, but it keeps the column name in one place."""
+    row = conn.execute(
+        "SELECT attribution_url FROM content_variants WHERE id = %s", (variant_id,)
+    ).fetchone()
+    return None if row is None else row[0]

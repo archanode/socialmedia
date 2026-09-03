@@ -204,6 +204,7 @@ def generate_variant(
     cta: str,
     caption: str | None = None,
     platform: str | None = None,
+    attribution_url: str | None = None,
     label: str = "v1",
     classifier: Callable[..., Any] | None = None,
     port: Any = None,
@@ -397,12 +398,19 @@ def generate_variant(
     asset_url = do_upload(content_uuid, str(signed))
 
     # -- 7. Record -----------------------------------------------------------
+    # `attribution_url` is stored as PUBLISHED, not recomputed on read (D-51).
+    # If the base link is ever rotated or the parameter renamed, a recomputed
+    # URL would silently stop matching the one a real human clicked, and the
+    # rows it fails to match are historical installs that then attribute to
+    # nothing.
     conn.execute(
         "UPDATE content_variants SET asset_path = %s, caption_text = %s, "
-        "qa_json = %s, is_selected = %s, generation_job_id = %s WHERE id = %s",
+        "attribution_url = %s, qa_json = %s, is_selected = %s, "
+        "generation_job_id = %s WHERE id = %s",
         (
             asset_url,
             caption,
+            attribution_url,
             _json(verdicts),
             selected,
             generation_job_id,

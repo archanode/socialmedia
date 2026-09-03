@@ -77,9 +77,17 @@ B5_SCHEMA: dict[str, frozenset[str]] = {
         "content_item_id hook_type format topic_cluster cta_type "
         "length_bucket time_block uses_trend_audio template_id".split()
     ),
+    # `attribution_url` is NOT in Brief §B5. It is a deliberate, documented
+    # extension added by migration 005 (D-51, plan 03-04), and it is recorded
+    # here rather than exempted because this test's whole value is that the
+    # schema stays described by its specification -- an extension nobody wrote
+    # down is indistinguishable from a schema quietly drifting, which is the
+    # exact failure the set-equality check exists to catch. Adding the name here
+    # is the discharge; loosening the assertion to a subset check would not be.
+    # Rationale for the column lives in db/migrations/005_attribution_url.sql.
     "content_variants": frozenset(
         "id content_item_id label asset_path caption_text generation_job_id "
-        "qa_json is_selected".split()
+        "qa_json is_selected attribution_url".split()
     ),
     "generation_jobs": frozenset(
         "id variant_id provider model request_json cost_usd status "
