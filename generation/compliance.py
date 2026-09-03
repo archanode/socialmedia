@@ -143,6 +143,16 @@ class ComplianceRules:
     review_terms: tuple[str, ...]
     prose_rules: tuple[str, ...]
     must_never_imply: tuple[str, ...]
+    #: `gambling_positioning.may_lean_on` -- the framings the record APPROVES.
+    #:
+    #: Carried on the same object as the prohibitions on purpose. A copywriter
+    #: prompt built only from `never_say` tells a model what not to write and
+    #: leaves it to invent the rest, which is how a compliant-but-wrong framing
+    #: ("play for real stakes with real people") gets generated and then caught
+    #: at the filter instead of never being written. The record already states
+    #: the approved ceiling; the prompt should quote it rather than paraphrase.
+    may_lean_on: tuple[str, ...]
+    topics_off_limits: tuple[str, ...]
     min_target_age: int
     creative_rule: str
     caption_disclosure_platforms: frozenset[str]
@@ -184,6 +194,46 @@ class ComplianceVerdict:
 # ---------------------------------------------------------------------------
 
 _cache: dict[str, ComplianceRules] = {}
+_record_cache: dict[str, dict] = {}
+
+
+def load_asset_record(asset_slug: str, *, refresh: bool = False) -> dict:
+    """
+    Parse one asset's yaml record. The ONE reader of that file in this package.
+
+    Public and cached because more than one thing needs the record and each of
+    them needing its own `yaml.safe_load` would be a second reader of one file
+    -- which is how two components end up disagreeing about what the record
+    says. `generation/copy.py` wants `voice` and `content_pillars`; this module
+    wants `never_say` and `gambling_positioning`; both go through here.
+
+    Raises `ComplianceRulesUnloadable` for a missing file or a parse error. The
+    permissive path is deliberately absent -- see the module docstring.
+    """
+    if not refresh and asset_slug in _record_cache:
+        return _record_cache[asset_slug]
+
+    path = ASSETS_DIR / f"{asset_slug}.yaml"
+    if not path.exists():
+        raise ComplianceRulesUnloadable(
+            f"no asset record at {path}. Compliance rules cannot be defaulted."
+        )
+    try:
+        # safe_load, never load. Same reasoning as config/settings.py: a YAML
+        # parser that can construct arbitrary Python objects has no business
+        # switched on in a governance file's reader.
+        parsed = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise ComplianceRulesUnloadable(
+            f"{path} did not parse: {exc}. This is the failure mode the asset "
+            f"record's own `never_say` comment records -- a syntax error once "
+            f"made the whole file unloadable while the filter looked present."
+        ) from exc
+    if not isinstance(parsed, dict):
+        raise ComplianceRulesUnloadable(f"{path} did not parse to a mapping")
+
+    _record_cache[asset_slug] = parsed
+    return parsed
 
 
 def _require(mapping: Any, key: str, path: str) -> Any:
@@ -231,24 +281,7 @@ def load_compliance_rules(
     if not refresh and asset_slug in _cache:
         return _cache[asset_slug]
 
-    path = ASSETS_DIR / f"{asset_slug}.yaml"
-    if not path.exists():
-        raise ComplianceRulesUnloadable(
-            f"no asset record at {path}. Compliance rules cannot be defaulted."
-        )
-    try:
-        # safe_load, never load. Same reasoning as config/settings.py: a YAML
-        # parser that can construct arbitrary Python objects has no business
-        # switched on in a governance file's reader.
-        parsed = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except yaml.YAMLError as exc:
-        raise ComplianceRulesUnloadable(
-            f"{path} did not parse: {exc}. This is the failure mode the asset "
-            f"record's own `never_say` comment records -- a syntax error once "
-            f"made the whole file unloadable while the filter looked present."
-        ) from exc
-    if not isinstance(parsed, dict):
-        raise ComplianceRulesUnloadable(f"{path} did not parse to a mapping")
+    parsed = load_asset_record(asset_slug, refresh=refresh)
 
     never_say = _require(parsed, "never_say", asset_slug)
     positioning = _require(parsed, "gambling_positioning", asset_slug)
@@ -300,6 +333,18 @@ def load_compliance_rules(
         prose_rules=tuple(prose),
         must_never_imply=tuple(
             str(x).strip() for x in (positioning.get("must_never_imply") or ())
+        ),
+        # `_require`d, not `.get`-with-default. An asset record whose approved
+        # framings are missing would silently produce a copywriter prompt with
+        # prohibitions and no permissions, and a model given only prohibitions
+        # invents the positive half -- which is the exact failure the record's
+        # `fair_play_and_opponents` rule calls the HIGHEST EXPOSURE ITEM.
+        may_lean_on=tuple(
+            str(x).strip()
+            for x in _require(positioning, "may_lean_on", "gambling_positioning")
+        ),
+        topics_off_limits=tuple(
+            str(x).strip() for x in (parsed.get("topics_off_limits") or ())
         ),
         min_target_age=int(age.get("min_target_age", 18)),
         creative_rule=str(age.get("creative_rule", "")),

@@ -1,0 +1,672 @@
+"""
+The copywriter: bounded, schema-gated, compliance-gated, disclosure-injected.
+
+What this file is actually defending
+-------------------------------------
+Four independent things, and they fail in different directions:
+
+  1. The model's answer is a SHAPE, not a string. A response that does not
+     validate is dead-lettered (REQ-030), not crashed on and not half-used.
+  2. The model's words are not trusted. `check_caption` runs over the exact
+     string that would be published, and a non-PASS verdict dead-ends the copy.
+  3. Facebook's disclosure does not depend on the model remembering it (D-49).
+  4. The prompt hands the model the record's APPROVED framings and its
+     prohibitions -- and names the blocked terms only inside a delimited
+     prohibition block, because a prompt that lists "casino" without saying
+     "never" is a prompt that taught the model to write it.
+
+Every model call here is a stub. The seam is `model_call`, and the whole point
+of the design is that the pipeline around the call is testable without one.
+"""
+
+from __future__ import annotations
+
+import json
+from decimal import Decimal
+
+import pytest
+from pydantic import BaseModel
+
+from generation import compliance, copy as copy_mod
+from generation.copy import (
+    DISCLOSURE_SENTENCE,
+    PROHIBITION_CLOSE,
+    PROHIBITION_OPEN,
+    CopyGenerationFailed,
+    CopyRefused,
+    CopySet,
+    OccasionBriefRefused,
+    assemble_caption,
+    build_copy_prompt,
+    generate_copy,
+    refuse_blocked_brief,
+)
+
+ASSET = "ginrummysuper"
+
+BRIEF = (
+    "Grandparents Day is on Sunday. One warm post about playing a hand with "
+    "someone you love."
+)
+
+
+# ---------------------------------------------------------------------------
+# Fixtures
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def rules():
+    return compliance.load_compliance_rules(ASSET, refresh=True)
+
+
+@pytest.fixture()
+def asset_row(clean_b5_tables, db_conn):
+    """An `assets` row whose slug matches the real yaml record."""
+    return db_conn.execute(
+        "INSERT INTO assets (slug, name, vertical, status) "
+        "VALUES (%s, 'Gin Rummy Super', 'mobile gaming', 'active') RETURNING id",
+        (ASSET,),
+    ).fetchone()[0]
+
+
+def stub(**overrides):
+    """A `model_call` returning one fixed CopySet. Records the prompt it saw."""
+    payload = {
+        "hook": "Deal yourself in",
+        "caption": "Deal, meld, knock. Gin Rummy Super is free to play.",
+        "cta": "Play free today",
+        "hashtags": ["ginrummy", "cardgames"],
+    }
+    payload.update(overrides)
+
+    def _call(prompt, schema, **_kwargs):
+        _call.prompt = prompt
+        _call.schema = schema
+        return schema.model_validate(payload)
+
+    _call.prompt = None
+    _call.schema = None
+    return _call
+
+
+def raw_stub(payload):
+    """A `model_call` returning an UNVALIDATED dict -- the REQ-030 path."""
+
+    def _call(prompt, schema, **_kwargs):
+        return payload
+
+    return _call
+
+
+# ---------------------------------------------------------------------------
+# 1. The happy path and the schema
+# ---------------------------------------------------------------------------
+
+
+def test_generate_copy_returns_a_validated_copyset(asset_row, db_conn):
+    result = generate_copy(
+        db_conn,
+        asset_slug=ASSET,
+        platform="instagram",
+        occasion_brief=BRIEF,
+        model_call=stub(),
+    )
+    assert isinstance(result, CopySet)
+    assert result.hook == "Deal yourself in"
+    assert result.cta == "Play free today"
+    assert result.hashtags == ["ginrummy", "cardgames"]
+
+
+def test_the_returned_caption_is_the_string_that_gets_published(asset_row, db_conn):
+    """
+    Not the model's body -- the ASSEMBLED string, hashtags folded in.
+
+    If the returned caption were only the body, every publisher would have to
+    re-append the hashtags and the disclosure, which puts a second copy of the
+    published string in the system. `assemble_caption` runs once.
+    """
+    result = generate_copy(
+        db_conn,
+        asset_slug=ASSET,
+        platform="instagram",
+        occasion_brief=BRIEF,
+        model_call=stub(),
+    )
+    assert "#ginrummy" in result.caption
+    assert "#cardgames" in result.caption
+    assert result.caption.startswith("Deal, meld, knock.")
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"hook": "Deal yourself in"},  # missing caption/cta entirely
+        {"hook": "x", "caption": "y", "cta": "z"},  # every field under its floor
+        {
+            "hook": "Deal yourself in",
+            "caption": "Deal, meld, knock. Free to play.",
+            "cta": "Play free today",
+            "hashtags": "not-a-list",
+        },
+    ],
+)
+def test_a_response_failing_the_schema_is_dead_lettered_not_crashed(
+    asset_row, db_conn, bad
+):
+    """
+    REQ-030: bad structured output is an ORDINARY outcome, not an exception
+    escaping into the scheduler. It lands in `dead_letter` with the validation
+    errors attached, and the raise is this module's own typed one.
+    """
+    before = db_conn.execute("SELECT count(*) FROM dead_letter").fetchone()[0]
+
+    with pytest.raises(CopyGenerationFailed) as excinfo:
+        generate_copy(
+            db_conn,
+            asset_slug=ASSET,
+            platform="instagram",
+            occasion_brief=BRIEF,
+            model_call=raw_stub(bad),
+        )
+
+    assert excinfo.value.reason == "schema_validation_failed"
+    after = db_conn.execute("SELECT count(*) FROM dead_letter").fetchone()[0]
+    assert after == before + 1
+
+    payload = db_conn.execute(
+        "SELECT error_payload FROM dead_letter WHERE id = %s",
+        (excinfo.value.dead_letter_id,),
+    ).fetchone()[0]
+    if isinstance(payload, str):
+        payload = json.loads(payload)
+    assert payload["requirement"] == "REQ-030"
+    assert payload["schema"] == "CopySet"
+    assert payload["details"], "the validation errors must survive to the row"
+
+
+def test_a_model_call_that_raises_is_also_dead_lettered(asset_row, db_conn):
+    """
+    The production seam RAISES `StructuredCallFailed` for a dead transport, an
+    empty structured_output, or the SDK giving up after retries. All three are
+    the same class of outcome as a schema miss and take the same route.
+    """
+
+    def exploding(prompt, schema, **_kwargs):
+        raise RuntimeError("the stream ended with no ResultMessage")
+
+    with pytest.raises(CopyGenerationFailed) as excinfo:
+        generate_copy(
+            db_conn,
+            asset_slug=ASSET,
+            platform="instagram",
+            occasion_brief=BRIEF,
+            model_call=exploding,
+        )
+    assert excinfo.value.reason == "structured_call_failed"
+    assert excinfo.value.dead_letter_id is not None
+
+
+# ---------------------------------------------------------------------------
+# 2. Compliance dead-ends the copy
+# ---------------------------------------------------------------------------
+
+
+def test_a_jackpot_caption_is_denied_and_never_returned(asset_row, db_conn):
+    """
+    The plan's named case. `jackpot` is in `blocked_terms_social`, so the
+    verdict is DENY and the bad copy is not returned as usable ANYWHERE -- not
+    as a return value, not on the exception as a usable object. What survives is
+    the verdict and a dead_letter row holding the refused text for an operator.
+    """
+    with pytest.raises(CopyRefused) as excinfo:
+        generate_copy(
+            db_conn,
+            asset_slug=ASSET,
+            platform="instagram",
+            occasion_brief=BRIEF,
+            model_call=stub(caption="Hit the jackpot with tonight's tournament."),
+        )
+
+    verdict = excinfo.value.verdict
+    assert verdict.status == compliance.DENY
+    assert verdict.selectable is False
+    assert "blocked_term:jackpot" in verdict.reasons
+
+    payload = db_conn.execute(
+        "SELECT error_payload FROM dead_letter WHERE id = %s",
+        (excinfo.value.dead_letter_id,),
+    ).fetchone()[0]
+    if isinstance(payload, str):
+        payload = json.loads(payload)
+    assert "jackpot" in payload["caption"]
+
+
+def test_a_review_verdict_also_dead_ends(asset_row, db_conn):
+    """
+    REVIEW is fail-closed for unattended publishing. There is no human in the
+    loop at 3am, so "needs a human" and "cannot publish" are the same outcome --
+    but the verdict carried on the exception still says which it was.
+    """
+    with pytest.raises(CopyRefused) as excinfo:
+        generate_copy(
+            db_conn,
+            asset_slug=ASSET,
+            platform="instagram",
+            occasion_brief=BRIEF,
+            model_call=stub(caption="Exchange a card and keep the run going."),
+        )
+    assert excinfo.value.verdict.status == compliance.REVIEW
+
+
+def test_the_highest_exposure_claim_is_refused(asset_row, db_conn):
+    """
+    The record calls `fair_play_and_opponents` its HIGHEST EXPOSURE ITEM: bot
+    segments vary by streak and purchase history, so "no bots" is a factual
+    claim the live config contradicts.
+
+    This test is deliberately asymmetric and says so. The term filter catches
+    the wording that shares a token with the blocked lists; a paraphrase of the
+    same claim in words no list contains ("every table is real people") is NOT
+    caught here and is not claimed to be -- that is the safety gate's prose
+    rubric and, ultimately, the reason the rule is quoted into the prompt at all.
+    """
+    with pytest.raises(CopyRefused):
+        generate_copy(
+            db_conn,
+            asset_slug=ASSET,
+            platform="instagram",
+            occasion_brief=BRIEF,
+            model_call=stub(
+                caption="No wager, no bet, just real players at every table."
+            ),
+        )
+
+
+# ---------------------------------------------------------------------------
+# 3. D-49: the disclosure is structural
+# ---------------------------------------------------------------------------
+
+
+def test_facebook_gets_the_disclosure_even_when_the_model_omits_it(
+    asset_row, db_conn
+):
+    result = generate_copy(
+        db_conn,
+        asset_slug=ASSET,
+        platform="facebook",
+        occasion_brief=BRIEF,
+        model_call=stub(caption="Deal, meld, knock. Free to play, always."),
+    )
+    assert compliance.AI_DISCLOSURE_CAPTION_MARKER in result.caption.casefold()
+    assert DISCLOSURE_SENTENCE in result.caption
+
+
+def test_instagram_does_not_get_the_injection(asset_row, db_conn):
+    """
+    Per-channel, read from the record's `disclosure_via`, not hardcoded. Only
+    Facebook carries `disclosure_via: caption` today; injecting everywhere would
+    make the control look present on channels whose policy nobody checked.
+    """
+    result = generate_copy(
+        db_conn,
+        asset_slug=ASSET,
+        platform="instagram",
+        occasion_brief=BRIEF,
+        model_call=stub(caption="Deal, meld, knock. Free to play, always."),
+    )
+    assert DISCLOSURE_SENTENCE not in result.caption
+
+
+def test_the_injection_is_idempotent(rules):
+    """A model that wrote the phrase itself does not get a second copy."""
+    written = CopySet(
+        hook="Deal yourself in",
+        caption="Deal, meld, knock. Made with AI, played by people.",
+        cta="Play free today",
+        hashtags=[],
+    )
+    caption = assemble_caption(written, platform="facebook", rules=rules)
+    assert caption.casefold().count("made with ai") == 1
+    assert DISCLOSURE_SENTENCE not in caption
+
+
+def test_the_disclosure_sentence_satisfies_the_marker_all_three_checks_use():
+    """
+    The sentence and the marker are separate constants; this is what stops them
+    from drifting apart. All three independent copies of the phrase are compared
+    -- `publish/guard.py` (the refusal at the boundary),
+    `connectors/payload_builders.py` (the builder's refusal) and
+    `generation/compliance.py` (this side) -- because a reworded sentence that
+    stops disclosing must be a test failure here, not a refusal at publish time.
+    """
+    from connectors.payload_builders import (
+        AI_DISCLOSURE_CAPTION_MARKER as BUILDER_MARKER,
+    )
+    from publish.guard import AI_DISCLOSURE_CAPTION_MARKER as GUARD_MARKER
+
+    assert compliance.AI_DISCLOSURE_CAPTION_MARKER == GUARD_MARKER == BUILDER_MARKER
+    assert GUARD_MARKER in DISCLOSURE_SENTENCE.casefold()
+
+
+def test_an_unknown_platform_is_refused_before_any_spend(asset_row, db_conn):
+    calls = []
+
+    def watcher(prompt, schema, **_kwargs):
+        calls.append(prompt)
+        return schema.model_validate(
+            {"hook": "a b c", "caption": "0123456789ab", "cta": "go", "hashtags": []}
+        )
+
+    with pytest.raises(ValueError, match="unknown platform"):
+        generate_copy(
+            db_conn,
+            asset_slug=ASSET,
+            platform="threads",
+            occasion_brief=BRIEF,
+            model_call=watcher,
+        )
+    assert calls == []
+    assert db_conn.execute("SELECT count(*) FROM cost_ledger").fetchone()[0] == 0
+
+
+# ---------------------------------------------------------------------------
+# 4. The prompt quotes the record
+# ---------------------------------------------------------------------------
+
+
+def test_the_prompt_carries_every_approved_framing(rules):
+    prompt = build_copy_prompt(
+        rules, platform="facebook", occasion_brief=BRIEF, voice=None
+    )
+    assert rules.may_lean_on, "the record must supply approved framings"
+    for claim in rules.may_lean_on:
+        assert claim in prompt, f"may_lean_on entry missing from the prompt: {claim}"
+
+
+def test_the_prompt_carries_every_must_never_imply_rule(rules):
+    prompt = build_copy_prompt(
+        rules, platform="facebook", occasion_brief=BRIEF, voice=None
+    )
+    for item in rules.must_never_imply:
+        assert item in prompt
+
+
+@pytest.mark.parametrize(
+    "needle",
+    [
+        "HIGHEST EXPOSURE",  # fair_play_and_opponents
+        "cognitive",  # health_and_cognition (the Lumosity trap)
+        "skill-vs-chance",  # skill_vs_chance
+    ],
+)
+def test_the_prompt_carries_the_prose_rules_a_term_list_cannot_express(
+    rules, needle
+):
+    """
+    Parametric spot-check over the prose half of `never_say`. The term filter
+    cannot express "do not litigate skill-vs-chance"; only the prompt can, which
+    is why the prose rules have to reach it.
+    """
+    prompt = build_copy_prompt(
+        rules, platform="facebook", occasion_brief=BRIEF, voice=None
+    )
+    assert needle in prompt
+
+
+def test_no_blocked_term_appears_in_the_PERMISSIVE_half_of_the_prompt(rules):
+    """
+    The positional control, drawn where it is actually meaningful.
+
+    "No blocked term appears anywhere in the prompt" is NOT the property to
+    want, and the first version of this test asserted it and failed correctly.
+    The record's own rules name the words they forbid -- "never imply ...
+    wagering, betting, staking, or 'the house'", "off-limits: real-money
+    gambling, sportsbooks, casinos" -- and the only way to quote those rules
+    without the words is to paraphrase them, which would put a second, softer
+    copy of the compliance record in the prompt. That is the exact defect
+    `build_safety_prompt` was written to avoid.
+
+    The property that IS worth defending: no blocked term appears in the half of
+    the prompt that tells the model what it MAY write. A forbidden word in the
+    approved-framings list, the brand voice, or the per-post brief is an
+    instruction; the same word inside the prohibition block is a constraint.
+    """
+    prompt = build_copy_prompt(
+        rules, platform="facebook", occasion_brief=BRIEF, voice=None
+    )
+    open_at = prompt.index(PROHIBITION_OPEN)
+    close_at = prompt.index(PROHIBITION_CLOSE)
+    permissive = prompt[:open_at] + prompt[close_at + len(PROHIBITION_CLOSE) :]
+
+    offenders = [
+        (term, compliance.term_pattern(term).search(permissive).group(0))
+        for term in (*rules.deny_terms, *rules.review_terms)
+        if compliance.term_pattern(term).search(permissive)
+    ]
+    assert not offenders, (
+        f"blocked terms named in the PERMISSIVE half of the prompt: "
+        f"{offenders}. A forbidden word where nothing says 'never' is "
+        f"instruction, not constraint."
+    )
+
+
+def test_the_prohibition_block_is_not_empty(rules):
+    """
+    Non-vacuity guard for the test above. If the markers ever ended up adjacent
+    -- a refactor that moves the rules out from between them -- the permissive
+    region would become the whole prompt and the positional test would start
+    failing loudly rather than passing vacuously. This asserts the other
+    direction: the block genuinely contains the prohibitions.
+    """
+    prompt = build_copy_prompt(
+        rules, platform="facebook", occasion_brief=BRIEF, voice=None
+    )
+    open_at = prompt.index(PROHIBITION_OPEN)
+    close_at = prompt.index(PROHIBITION_CLOSE)
+    block = prompt[open_at:close_at]
+    for term in rules.deny_terms:
+        assert compliance.term_pattern(term).search(block), (
+            f"{term!r} is in the record's deny list but never reaches the "
+            f"prompt's prohibition block"
+        )
+
+
+# ---------------------------------------------------------------------------
+# 4b. The brief is input, and input gets a gate
+# ---------------------------------------------------------------------------
+
+
+def test_a_brief_naming_a_blocked_term_is_refused(rules):
+    """
+    The brief is the only part of this prompt that is neither the record nor the
+    module. It lands in the permissive half as an instruction, so a brief saying
+    "push the jackpot event" would outrank the term list telling the model to
+    avoid the word. Refused at construction, like a text-render instruction.
+    """
+    with pytest.raises(OccasionBriefRefused) as excinfo:
+        refuse_blocked_brief("Push the jackpot event hard this week.", rules)
+    assert excinfo.value.term == "jackpot"
+    assert excinfo.value.matched == "jackpot"
+
+
+def test_the_brief_gate_uses_the_same_patterns_as_the_caption_filter(rules):
+    """
+    Not a second, looser reading of the same lists. Inflections and the phrase
+    separator both carry, because both come from `compliance.term_pattern`.
+    """
+    with pytest.raises(OccasionBriefRefused):
+        refuse_blocked_brief("Lean into the payouts angle.", rules)
+    with pytest.raises(OccasionBriefRefused):
+        refuse_blocked_brief("Something about cash-out week.", rules)
+    # And the boundary holds in the other direction: the filter's whole reason
+    # for using word boundaries is that "better" is not "bet".
+    refuse_blocked_brief("A better hand than yesterday. No mistake there.", rules)
+
+
+def test_a_refused_brief_costs_nothing(asset_row, db_conn):
+    calls = []
+
+    def watcher(prompt, schema, **_kwargs):
+        calls.append(prompt)
+        raise AssertionError("the model must never be reached")
+
+    with pytest.raises(OccasionBriefRefused):
+        generate_copy(
+            db_conn,
+            asset_slug=ASSET,
+            platform="facebook",
+            occasion_brief="Big jackpot energy for the weekend.",
+            model_call=watcher,
+        )
+    assert calls == []
+    assert db_conn.execute("SELECT count(*) FROM cost_ledger").fetchone()[0] == 0
+
+
+def test_the_variable_half_of_the_prompt_comes_last(rules):
+    """
+    Static-content-first is a caching requirement, not a style: the cache is a
+    prefix match, so a brief that lands in the middle makes every call pay full
+    price for a prefix that was identical.
+    """
+    prompt = build_copy_prompt(
+        rules, platform="facebook", occasion_brief=BRIEF, voice=None
+    )
+    assert prompt.index(BRIEF) > prompt.index(PROHIBITION_CLOSE)
+    assert prompt.rstrip().endswith(BRIEF.strip())
+
+
+def test_two_posts_for_one_asset_share_a_byte_identical_prefix(rules):
+    a = build_copy_prompt(rules, platform="facebook", occasion_brief="Brief one.")
+    b = build_copy_prompt(rules, platform="facebook", occasion_brief="Brief two.")
+    prefix_a = a[: a.index("Brief one.")]
+    prefix_b = b[: b.index("Brief two.")]
+    assert prefix_a == prefix_b
+
+
+def test_the_prompt_states_the_disclosure_requirement_only_where_it_applies(rules):
+    fb = build_copy_prompt(rules, platform="facebook", occasion_brief=BRIEF)
+    ig = build_copy_prompt(rules, platform="instagram", occasion_brief=BRIEF)
+    assert compliance.AI_DISCLOSURE_CAPTION_MARKER in fb
+    assert compliance.AI_DISCLOSURE_CAPTION_MARKER not in ig
+
+
+# ---------------------------------------------------------------------------
+# 5. REQ-009: the ledger
+# ---------------------------------------------------------------------------
+
+
+def test_a_cost_ledger_row_is_written_per_call(asset_row, db_conn):
+    generate_copy(
+        db_conn,
+        asset_slug=ASSET,
+        platform="instagram",
+        occasion_brief=BRIEF,
+        model_call=stub(),
+    )
+    rows = db_conn.execute(
+        "SELECT agent_role, provider, category, amount_usd FROM cost_ledger "
+        "WHERE asset_id = %s",
+        (asset_row,),
+    ).fetchall()
+    assert len(rows) == 1
+    role, provider, category, amount = rows[0]
+    assert (role, provider, category) == ("copywriter", "anthropic", "llm")
+    assert amount == Decimal("0.0200")
+
+
+def test_the_ledger_row_exists_BEFORE_the_model_call_is_entered(asset_row, db_conn):
+    """
+    Ordering, not presence. A row written after the call is present on every
+    happy path and absent on exactly the path where the tokens were spent
+    anyway -- which is the whole failure mode REQ-009's breaker exists for. The
+    only way to test ordering is to look from INSIDE the call.
+    """
+    seen: list[int] = []
+
+    def observing(prompt, schema, **_kwargs):
+        seen.append(
+            db_conn.execute(
+                "SELECT count(*) FROM cost_ledger WHERE asset_id = %s",
+                (asset_row,),
+            ).fetchone()[0]
+        )
+        return schema.model_validate(
+            {
+                "hook": "Deal yourself in",
+                "caption": "Deal, meld, knock. Free to play.",
+                "cta": "Play free today",
+                "hashtags": [],
+            }
+        )
+
+    generate_copy(
+        db_conn,
+        asset_slug=ASSET,
+        platform="instagram",
+        occasion_brief=BRIEF,
+        model_call=observing,
+    )
+    assert seen == [1], (
+        "the ledger row must already exist when the model call is entered; "
+        f"observed {seen}"
+    )
+
+
+def test_a_dead_lettered_call_keeps_its_ledger_row(asset_row, db_conn):
+    """The tokens were spent whether or not the answer was usable."""
+    with pytest.raises(CopyGenerationFailed):
+        generate_copy(
+            db_conn,
+            asset_slug=ASSET,
+            platform="instagram",
+            occasion_brief=BRIEF,
+            model_call=raw_stub({"hook": "only this"}),
+        )
+    assert (
+        db_conn.execute(
+            "SELECT count(*) FROM cost_ledger WHERE asset_id = %s", (asset_row,)
+        ).fetchone()[0]
+        == 1
+    )
+
+
+# ---------------------------------------------------------------------------
+# 6. The model assignment is the locked one
+# ---------------------------------------------------------------------------
+
+
+def test_the_copywriter_model_is_sonnet():
+    """
+    CLAUDE.md's model table is locked: Sonnet for the Copywriter. A test rather
+    than a comment because the cheap edit under deadline pressure is to swap it,
+    and the cost consequence of that swap is invisible until the bill arrives.
+    """
+    assert copy_mod.COPY_MODEL == "claude-sonnet-5"
+
+
+def test_the_call_is_bounded_not_an_agent_loop():
+    """
+    Structurally: the default seam routes through `run_structured_call`, which
+    is one prompt, one schema, one answer. It has no tool surface and no turn
+    loop, so "bounded" is a property of the function it calls rather than a
+    promise in a docstring.
+    """
+    import inspect
+
+    source = inspect.getsource(copy_mod._default_model_call)
+    assert "run_structured_call" in source
+    assert "run_agent_stage" not in source
+
+    from orchestrator.agent_stage import run_structured_call
+
+    params = inspect.signature(run_structured_call).parameters
+    assert "max_budget_usd" in params
+    assert not any(p in params for p in ("tools", "allowed_tools", "max_turns"))
+
+
+def test_the_schema_is_a_pydantic_model_with_bounded_fields():
+    assert issubclass(CopySet, BaseModel)
+    for name in ("hook", "caption", "cta"):
+        constraints = CopySet.model_fields[name].metadata
+        assert constraints, f"{name} is an unbounded string, which is not a schema"
