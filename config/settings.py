@@ -117,6 +117,41 @@ def get_exploration_floor() -> float:
     return float(value)
 
 
+def get_higgsfield_credit_usd_rate() -> Decimal:
+    """
+    USD per Higgsfield credit, for the REQ-009 ledger. Fail-closed -- raises.
+
+    Same shape and the same reason as `get_spend_cap`: an unset rate is not a
+    free generation. Without this number a generation cannot be priced, and a
+    generation that cannot be priced must not run -- an unpriced call is one the
+    spend breaker cannot see, which is the one failure mode REQ-009 exists to
+    prevent.
+
+    `Decimal(str(...))`, never `Decimal(float)`: this multiplies a credit count
+    and lands in `cost_ledger.amount_usd`, a NUMERIC column that is summed over
+    thousands of rows and compared against a threshold. Binary float error
+    accumulates in exactly that operation, which is why the schema refuses
+    DOUBLE PRECISION there and why the reader refuses it here.
+    """
+    value = load_invariants().get("higgsfield_credit_usd_rate")
+    if value is None:
+        raise InvariantNotSet(
+            "higgsfield_credit_usd_rate is null in config/invariants.yaml. "
+            "Generation is billed in credits, so without a conversion no "
+            "generation call can write a cost_ledger row -- and a call the "
+            "spend breaker cannot see is exactly what REQ-009 forbids. This is "
+            "fail-closed on purpose."
+        )
+    rate = Decimal(str(value))
+    if rate < 0:
+        raise InvariantNotSet(
+            f"higgsfield_credit_usd_rate is {value!r}. A negative rate would "
+            f"credit the ledger back under the cap, which the cost_ledger CHECK "
+            f"constraint already refuses at the database."
+        )
+    return rate
+
+
 def get_evidence_thresholds() -> dict[str, Any]:
     """Evidence minimums for promotion. Empty dict is a legitimate value."""
     return dict(load_invariants().get("evidence_thresholds") or {})

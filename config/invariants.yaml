@@ -28,6 +28,31 @@
 spend_cap_usd: 300
 spend_cap_window_days: 7
 
+# --- Higgsfield credit -> USD (REQ-009, feeds the same breaker) --------------
+# Generation is billed in CREDITS against a monthly subscription allowance, not
+# in dollars per call, so `cost_ledger.amount_usd` needs a conversion and the
+# conversion is a governance number rather than an engineering one.
+#
+# Derivation: Higgsfield Ultra is $99/month on the annual plan against a
+# 3,000-credit base tier -> $0.033/credit.
+#
+# This is the CONSERVATIVE bound and the direction is deliberate. Higher tiers
+# of the same subscription grant 6,000 and 9,000 credits for the same money, so
+# the true marginal rate is at most this and usually less. Overestimating spend
+# makes the REQ-009 breaker trip EARLY; underestimating makes it trip late,
+# which is the only direction that costs real money. A circuit breaker is
+# allowed to be pessimistic.
+#
+# UNRATIFIED, and the plan says so out loud rather than pretending otherwise
+# (03-RESEARCH Open Question 1): credits are a sunk subscription resource, so
+# whether a generation's TRUE marginal cost is this derived USD figure, $0, or
+# something needing its own ledger column is an operator governance call that
+# plan 03-06 puts in front of the operator. The mechanism here is reversible by
+# construction -- raw credits are preserved verbatim in
+# generation_jobs.request_json under "cost", so any USD figure can be recomputed
+# from history without re-running a single generation.
+higgsfield_credit_usd_rate: 0.033
+
 # --- Evidence thresholds (REQ-027 / the learning loop) ----------------------
 # Minimum evidence a hypothesis must accumulate before it may be promoted.
 # Empty until the learning phase defines the metrics it is thresholding.
