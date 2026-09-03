@@ -581,6 +581,137 @@ def even_caption_windows(
     )
 
 
+# ---------------------------------------------------------------------------
+# Transcript-derived caption timing (faster-whisper)
+# ---------------------------------------------------------------------------
+
+#: How far ahead of the cursor a line's opening word may be found.
+#:
+#: Bounded so that a mis-transcribed word cannot cause a line to match something
+#: much later in the audio -- a caption that appears twenty words after it was
+#: spoken is worse than one on an even split, because it looks deliberate.
+_ALIGN_LOOKAHEAD_WORDS = 12
+
+
+@dataclasses.dataclass(frozen=True)
+class TranscribedWord:
+    """One word and when it was spoken. The only shape alignment needs."""
+
+    text: str
+    start_s: float
+    end_s: float
+
+
+def _normalize_word(text: str) -> str:
+    return "".join(c for c in text.lower() if c.isalnum())
+
+
+# ---------------------------------------------------------------------------
+# There is NO default transcriber, and that is a measurement, not an omission
+# ---------------------------------------------------------------------------
+#
+# The plan specified faster-whisper 1.2.1 for this, it was approved at 03-01's
+# legitimacy checkpoint, and it was installed here. It installs clean on this
+# machine's Python 3.14.3 -- cp314 wheels throughout, no source build -- and
+# then:
+#
+#     WhisperModel("tiny", device="cpu", compute_type="int8")
+#     -> Windows fatal exception: access violation      (exit 139)
+#
+# MEASURED 2026-09-03, reproducibly, both under pytest and in a bare script,
+# with ctranslate2 4.8.2. The model downloads fine; the crash is in native model
+# loading, and it took the whole interpreter with it.
+#
+# That is why there is no `transcriber=None -> import faster_whisper` default
+# here, and the reason is specific rather than squeamish. **A segfault is not an
+# exception.** The `try/except` below cannot catch it, `finally` does not run,
+# and the process is gone -- so a fallback advertised as "any transcription
+# failure lands on the even split" would be FALSE for the one failure this
+# machine actually produces. A guarantee that holds for the failures you
+# imagined and not the one you measured is worse than no guarantee, because it
+# gets relied on. In an unattended scheduler this is a 3am process death with no
+# Python traceback anywhere.
+#
+# The alignment logic below is kept, tested and mutation-verified, because it is
+# correct and the seam costs nothing. What is NOT shipped is a default that can
+# hard-kill the service. A working transcriber -- a fixed ctranslate2, a
+# different backend, or whisper behind a subprocess boundary where a crashed
+# child is an exit code the parent can read -- plugs straight in.
+#
+# This is the same shape as CLAUDE.md's SPIKE-003 note on `nodriver`: a package
+# that installs and does not run. Recorded the same way, so the next plan does
+# not rediscover it.
+
+
+def caption_windows_from_audio(
+    audio_path: pathlib.Path | str,
+    lines: Sequence[str],
+    *,
+    total_duration_s: float,
+    transcriber: Any = None,
+) -> tuple[CaptionLine, ...]:
+    """
+    Align known caption lines to when they were actually spoken.
+
+    With no `transcriber` this returns `even_caption_windows` immediately -- see
+    the block above for why there is no default one. Supply a callable taking a
+    path and returning `TranscribedWord`s to get real alignment.
+
+    Falls back to `even_caption_windows` -- whole, never partly -- if the
+    transcript cannot be produced or any line cannot be located in it.
+
+    **All or nothing, on purpose.** Mixing aligned lines with evenly-spaced ones
+    produces captions that are right for a while and then quietly wrong, which
+    is harder to notice and harder to diagnose than captions that are uniformly
+    approximate. A partial alignment also tends to overlap, and two captions on
+    screen at once is a defect a viewer sees immediately and a test does not.
+    """
+    if not lines:
+        return ()
+
+    if transcriber is None:
+        return even_caption_windows(lines, total_duration_s)
+
+    try:
+        words = list(transcriber(audio_path))
+    except Exception:  # noqa: BLE001 - any transcription failure is the same answer
+        return even_caption_windows(lines, total_duration_s)
+
+    if not words:
+        return even_caption_windows(lines, total_duration_s)
+
+    aligned: list[CaptionLine] = []
+    cursor = 0
+    for line in lines:
+        tokens = [t for t in (_normalize_word(w) for w in line.split()) if t]
+        if not tokens:
+            return even_caption_windows(lines, total_duration_s)
+
+        start_index = None
+        limit = min(len(words), cursor + _ALIGN_LOOKAHEAD_WORDS)
+        for index in range(cursor, limit):
+            if _normalize_word(words[index].text) == tokens[0]:
+                start_index = index
+                break
+        if start_index is None:
+            return even_caption_windows(lines, total_duration_s)
+
+        end_index = min(start_index + len(tokens) - 1, len(words) - 1)
+        aligned.append(
+            CaptionLine(
+                text=line,
+                start_s=words[start_index].start_s,
+                # The word's end, not the next word's start: a caption that
+                # lingers into the following line's first syllable reads as a
+                # bug even though the numbers look fine.
+                end_s=max(words[end_index].end_s, words[start_index].start_s + 0.2),
+            )
+        )
+        cursor = end_index + 1
+
+    return tuple(aligned)
+
+
 def _mux_and_caption(
     source: pathlib.Path,
     dest: pathlib.Path,

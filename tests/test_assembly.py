@@ -453,3 +453,148 @@ def test_even_caption_windows_tile_the_whole_duration():
 
 def test_even_caption_windows_of_nothing_is_nothing():
     assert assembly.even_caption_windows([], 18.0) == ()
+
+
+# ---------------------------------------------------------------------------
+# Transcript-derived caption timing
+# ---------------------------------------------------------------------------
+
+
+def words(*spec):
+    """`("deal", 1.0, 1.4)` -> a TranscribedWord. The transcriber's output shape."""
+    return [assembly.TranscribedWord(text=t, start_s=s, end_s=e) for t, s, e in spec]
+
+
+def test_captions_are_timed_to_when_the_words_were_actually_spoken():
+    """
+    The point of transcribing at all: an even split drifts from speech.
+
+    The seam is injected, so this tests the ALIGNMENT -- which is the part with
+    the interesting failure modes -- without a model download.
+    """
+    transcript = words(
+        ("Deal", 1.0, 1.4),
+        ("yourself", 1.4, 1.9),
+        ("in", 1.9, 2.1),
+        ("Meld", 4.0, 4.4),
+        ("and", 4.4, 4.6),
+        ("knock", 4.6, 5.2),
+    )
+    result = assembly.caption_windows_from_audio(
+        "unused.mp3",
+        ["Deal yourself in", "Meld and knock"],
+        total_duration_s=18.0,
+        transcriber=lambda path: transcript,
+    )
+
+    assert [(round(c.start_s, 2), round(c.end_s, 2)) for c in result] == [
+        (1.0, 2.1),
+        (4.0, 5.2),
+    ]
+    # Nowhere near the even split, which is the whole reason to do this.
+    assert result[0].end_s < 9.0
+
+
+def test_punctuation_and_case_do_not_break_alignment():
+    """Whisper returns 'Deal,' where the script says 'Deal'."""
+    transcript = words(("Deal,", 1.0, 1.4), ("MELD!", 2.0, 2.6))
+    result = assembly.caption_windows_from_audio(
+        "unused.mp3",
+        ["deal", "Meld"],
+        total_duration_s=10.0,
+        transcriber=lambda path: transcript,
+    )
+    assert round(result[0].start_s, 2) == 1.0
+    assert round(result[1].start_s, 2) == 2.0
+
+
+def test_an_unmatchable_line_falls_back_WHOLLY_to_the_even_split():
+    """
+    All or nothing, and the reason is what partial alignment looks like.
+
+    Captions that are right for a while and then quietly wrong are harder to
+    notice and harder to diagnose than uniformly approximate ones -- and a
+    partial alignment tends to overlap, putting two captions on screen at once,
+    which a viewer sees immediately and a test does not.
+    """
+    transcript = words(("Deal", 1.0, 1.4), ("yourself", 1.4, 1.9))
+    lines = ["Deal yourself", "something never spoken"]
+    result = assembly.caption_windows_from_audio(
+        "unused.mp3", lines, total_duration_s=18.0, transcriber=lambda path: transcript
+    )
+
+    assert result == assembly.even_caption_windows(lines, 18.0)
+
+
+def test_a_transcription_failure_falls_back_rather_than_crashing():
+    """
+    A missing model or an unreadable track must not fail a whole generation.
+
+    The captions are the content on a muted feed; approximate windows publish,
+    and an exception does not.
+    """
+
+    def broken(path):
+        raise RuntimeError("could not download the model")
+
+    lines = ["one", "two"]
+    result = assembly.caption_windows_from_audio(
+        "unused.mp3", lines, total_duration_s=12.0, transcriber=broken
+    )
+    assert result == assembly.even_caption_windows(lines, 12.0)
+
+
+def test_an_empty_transcript_falls_back():
+    lines = ["one", "two"]
+    assert assembly.caption_windows_from_audio(
+        "unused.mp3", lines, total_duration_s=12.0, transcriber=lambda path: []
+    ) == assembly.even_caption_windows(lines, 12.0)
+
+
+def test_alignment_never_looks_arbitrarily_far_ahead():
+    """
+    A mis-transcribed word must not let a line match something much later.
+
+    A caption that appears twenty words after it was spoken looks deliberate,
+    which is worse than one on an even split. The lookahead bound is what stops
+    it, so the fallback fires instead.
+    """
+    transcript = words(*[(f"filler{i}", float(i), float(i) + 0.4) for i in range(40)])
+    transcript += words(("target", 40.0, 40.5))
+    lines = ["target"]
+
+    result = assembly.caption_windows_from_audio(
+        "unused.mp3", lines, total_duration_s=45.0, transcriber=lambda path: transcript
+    )
+    assert result == assembly.even_caption_windows(lines, 45.0)
+
+
+def test_with_no_transcriber_the_windows_are_the_even_split():
+    """
+    There is no default transcriber, and this pins that as a decision.
+
+    faster-whisper 1.2.1 installs clean on this machine's Python 3.14.3 and then
+    SEGFAULTS constructing a WhisperModel -- `Windows fatal exception: access
+    violation`, exit 139, measured 2026-09-03 both under pytest and in a bare
+    script with ctranslate2 4.8.2.
+
+    A segfault is not an exception. The fallback in
+    `caption_windows_from_audio` cannot catch it, so a default that imported
+    faster-whisper would advertise a guarantee that is false for the one failure
+    this machine actually produces -- and in an unattended scheduler that is a
+    3am process death with no traceback. See the block above the function.
+
+    This test exists so that restoring a default transcriber is a deliberate act
+    that turns something red, rather than a tidy-up somebody does on a Friday.
+    """
+    lines = ["one", "two", "three"]
+    assert assembly.caption_windows_from_audio(
+        "unused.mp3", lines, total_duration_s=18.0
+    ) == assembly.even_caption_windows(lines, 18.0)
+
+    assert not hasattr(assembly, "transcribe_words"), (
+        "a default transcriber is back. faster-whisper segfaults on this "
+        "Python; if that has been fixed or replaced, prove it in a slow test "
+        "and update the block above caption_windows_from_audio -- do not "
+        "re-add a default whose failure mode kills the process."
+    )

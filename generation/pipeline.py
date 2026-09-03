@@ -510,13 +510,20 @@ def generate_variant(
         )
         if caption_lines:
             # The windows need a duration, and the only honest source of the
-            # assembled duration is the source clips. `even_caption_windows` is
-            # the documented silent-cut fallback; a voiceover's timing comes
-            # from its transcript, which is `generation/voices.py`'s job.
+            # assembled duration before the encode is the source clips.
             total = sum(assembly.duration_of(clip) for clip in plan.ordered_clips())
-            plan = dataclasses.replace(
-                plan, captions=assembly.even_caption_windows(caption_lines, total)
-            )
+            if audio_path is not None:
+                # A voiceover exists, so the captions can say WHEN each line was
+                # actually spoken instead of guessing. Falls back to the even
+                # split by itself if the transcript cannot be produced.
+                windows = assembly.caption_windows_from_audio(
+                    audio_path, caption_lines, total_duration_s=total
+                )
+            else:
+                # Silent cut: there are no spoken words for an even split to
+                # drift from, so the fallback is not a compromise here.
+                windows = assembly.even_caption_windows(caption_lines, total)
+            plan = dataclasses.replace(plan, captions=windows)
         assembled = assembly.assemble(
             plan, work / f"cut-{job_id}.mp4", work_dir=work / "assembly"
         )

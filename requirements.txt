@@ -70,8 +70,36 @@ Pillow==12.3.0
 imagehash==4.3.2
 c2pa-python==0.37.8
 
-# Transcription for caption timing (REQ-026). Approved at the same checkpoint
-# but NOT installed by plan 03-01 -- plan 03-05 is its first consumer and owns
-# the install. Pinned here so the version an operator approved is the version
-# that later lands, rather than whatever is latest on the day 03-05 runs.
-faster-whisper==1.2.1
+# faster-whisper==1.2.1 -- DELIBERATELY NOT INSTALLED. Measured, not assumed.
+#
+# Approved at 03-01's legitimacy checkpoint and pinned here for plan 03-05, its
+# intended first consumer (transcript-derived caption timing). 03-05 installed
+# it, used it, and took it back out. What happened, on 2026-09-03:
+#
+#   * it INSTALLS clean on this machine's Python 3.14.3 -- cp314 wheels
+#     throughout, no source build, which was the live risk worth checking;
+#   * and then `WhisperModel("tiny", device="cpu", compute_type="int8")`
+#     dies with `Windows fatal exception: access violation`, exit 139,
+#     with ctranslate2 4.8.2. Reproduced under pytest and in a bare script.
+#     The model downloads fine; the crash is in native model loading.
+#
+# It is removed rather than pinned-and-guarded because A SEGFAULT IS NOT AN
+# EXCEPTION: no `try/except` catches it, `finally` does not run, and the process
+# is gone. A caption-timing call that can hard-kill an unattended scheduler at
+# 3am, with no Python traceback anywhere, is a worse trade than captions on an
+# even split -- which is what `generation/assembly.py` now does, and which is
+# correct for a silent cut anyway.
+#
+# Leaving the pin active would also make `pip install -r requirements.txt` pull
+# ~500MB (ctranslate2, onnxruntime, av, tokenizers, huggingface-hub) that
+# nothing can use.
+#
+# The seam is still there: `caption_windows_from_audio(..., transcriber=...)`
+# takes any callable returning word timestamps, and the alignment logic behind
+# it is tested and mutation-verified. A fixed ctranslate2, a different backend,
+# or whisper behind a SUBPROCESS boundary -- where a crashed child is an exit
+# code the parent can read -- plugs straight in.
+#
+# Same shape as CLAUDE.md's SPIKE-003 note on `nodriver`: a package that
+# installs and does not run. Recorded here so the next plan does not
+# rediscover it.
