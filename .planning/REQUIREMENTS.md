@@ -243,7 +243,7 @@ into a plan's `must_haves`.
   produces a working replacement, and records the event; asserts a malformed-but-non-empty response
   also triggers heal rather than being ingested.
 
-- [x] **REQ-018**: Five pre-publish QA gates. Vision-model QA against a rubric (garbled text,
+- [ ] **REQ-018**: Five pre-publish QA gates. Vision-model QA against a rubric (garbled text,
   artifacts, warped logos, brand-color match); CLIP-based aesthetic score with a 1–10 gate;
   safety/NSFW moderation as a hard gate; perceptual-hash duplicate detection against a rolling
   window of recent posts per asset; `ffprobe` spec validation against a hard-coded table (9:16,
@@ -272,6 +272,24 @@ into a plan's `must_haves`.
   no deliberately-failing artifact for a gate that cannot run, and the ROADMAP criterion 03-03 was
   written against covers only the image half. Closing the requirement on the strength of the
   criterion would be promoting partial evidence to a completed claim.
+  **Status after 03-05:** the `ffprobe` clause is MET. ffmpeg/ffprobe 9.0.1-essentials are
+  installed at `C:\ProgramData\media-system\ffmpeg\bin\` by `ops/install_ffmpeg.py`, the spec
+  gate's video branch validates codec / resolution / audio-stream presence / duration / file size
+  against the hard-coded table, and FIVE deliberately-failing artifacts are driven through it as
+  real encodes rather than mocked probe responses: 1280x720, VP9, no-audio-stream, 1.5s, and a
+  four-violation pile-up, plus a corrupt file. `ToolUnavailable` is preserved for a genuinely
+  absent ffprobe so "we could not check" never collapses into "we checked and it is broken".
+  **STILL PARTIAL, and the reason is now a different one -- read it before checking this box.**
+  On the VIDEO lane only the SPEC gate has a deliberately-failing artifact. The other four gates
+  DO run on video, and a failing verdict does leave `is_selected` false (asserted), but they judge
+  a SINGLE STILL extracted at `VIDEO_STILL_TS`, and none has been driven with a video-specific
+  failing artifact. The concrete gap that matters for this asset: a cut whose frame at 0:01 is
+  clean and whose gambling iconography appears at 0:12 passes the safety gate, whose 18+ floor is
+  a hard rule with no override path. That is a real publish-harm scenario, not a theoretical one.
+  Closing it needs multi-frame sampling, which multiplies the model calls by the sample count and
+  is therefore an operator cost decision rather than an executor's. Recorded as a Known Stub in
+  `03-05-SUMMARY.md`. Four executors have now declined to check this box; each time for a
+  different, narrower reason, which is the ledger working.
 
 - [x] **REQ-029**: Facebook is a redistribution channel only. Cross-post the same Reels natively
   (uploaded, not shared as a link). No bespoke Facebook content calendar, no link posts. Facebook
@@ -326,7 +344,7 @@ into a plan's `must_haves`.
   render-this-text instruction, and that final artifacts' text layers originate from the compositing
   step.
 
-- [ ] **REQ-026**: Audio rights we control. Platform-native music libraries are structurally
+- [x] **REQ-026**: Audio rights we control. Platform-native music libraries are structurally
   unusable here: TikTok's Commercial Music Library is cleared for TikTok only and clearance is lost
   the moment audio is cross-posted or downloaded for external editing; full consumer libraries are
   personal-use only for Business accounts, with real copyright-strike exposure `[V]`. Since this
@@ -334,6 +352,24 @@ into a plan's `must_haves`.
   **Verification:** test asserts no publish payload references a platform-native audio id, and that
   every video artifact's audio track traces to a controlled-rights source recorded in
   `generation_jobs`.
+  **Status after 03-05: COMPLETE.** Both clauses hold, and the enforcement is structural rather
+  than conventional. `generation/assembly.py` accepts `audio_source` as the `SILENT` sentinel or
+  `generation_job:<id>` and REFUSES anything else at plan CONSTRUCTION -- before any clip is
+  generated, so the control fires before the money rather than after it. `generation/voices.py`
+  is the only producer of the second shape and returns `audio_source`/`audio_path` as a pair, so
+  the rights trace is not something a caller has to remember to compose. The `generation_jobs` row
+  carries the script, `voice_id`, `voice_type` and an explicit `audio_rights: generated` key.
+  The payload clause is an AST scan (`tests/test_audio_rights.py`) over `generation/`,
+  `connectors/` and `publish/`, delimited to exclude prose -- `assembly`'s own refusal message
+  names TikTok's Commercial Music Library in order to forbid it, and a scan flagging that would
+  have exactly one available fix: stop explaining the rule. Mutation-verified by adding a real
+  `music_id` key to `connectors/payload_builders.py` (scan went red) and by turning the audio
+  refusal into a no-op (2 red). The scan's own coverage is checked: any package containing a
+  payload builder must be in `SCANNED_PACKAGES`.
+  Live proof: one real TTS line through `text2speech_v2` (0.15 credits quoted by dry run, balance
+  912.99 -> 912.84 -- exactly as quoted). Silence is a first-class option and the default, not a
+  degraded mode: most feed video is watched muted, and treating silence as a last resort is what
+  pushes people toward a music library.
 
 ### Learning Loop
 
@@ -496,9 +532,9 @@ lands.
 | REQ-016 Metrics persisted continuously | Phase 02 | — | Complete (02-05, amended per D-45) |
 | REQ-029 Facebook redistribution only | Phase 02 | Phase 05 (calendar) | Pending |
 | REQ-032 TikTok audit readiness | Phase 02 (structural) + Phase 02.1 (live audit half, D-48) | starts in parallel at Phase 01 | Pending — 02-03/02-07/02-08 carry the structural parts; the live-audit half moved to Phase 02.1 with the developer app it depends on |
-| REQ-018 Five pre-publish QA gates | Phase 03 | — | **Partial** (03-01, 03-03) — the IMAGE half is complete: all five gates block a deliberately-failing artifact driven individually, three of them proven against live Haiku 4.5, plus the yaml-driven caption compliance filter. The spec gate's VIDEO branch still raises `ToolUnavailable` until 03-05 installs ffprobe, so the requirement's ffprobe clause is unmet |
+| REQ-018 Five pre-publish QA gates | Phase 03 | — | **Partial** (03-01, 03-03, 03-05) — the IMAGE half is complete and the **ffprobe clause is now MET**: ffmpeg/ffprobe 9.0.1 installed to the machine-scoped path, the video spec branch validates the hard-coded table, and five deliberately-failing artifacts (1280x720, VP9, no-audio, 1.5s, four-violation) are driven through it as real encodes. Still Partial for a narrower reason: on the VIDEO lane only the SPEC gate has a failing artifact — the other four judge a single extracted still, so a defect appearing at 0:12 passes, which matters most for the safety gate's hard 18+ floor. Multi-frame sampling is an operator cost decision |
 | REQ-025 Programmatic text compositing | Phase 03 | — | Complete (03-01) — `build_generation_brief` refuses text-render instructions and an AST tripwire proves it is the only prompt constructor; both mutation-verified |
-| REQ-026 Controlled audio rights | Phase 03 | — | Pending |
+| REQ-026 Controlled audio rights | Phase 03 | — | **Complete** (03-05) — generated-or-silent enforced structurally at `AssemblyPlan` construction (before any spend), `generation/voices.py` the sole producer of a `generation_job:<id>` audio source, and an AST scan over `generation/`/`connectors/`/`publish/` for platform-native audio ids, delimited to exclude the prose that forbids them. Both mutation-verified; one live TTS line proved the trace end to end |
 | REQ-013 Identity isolation | Phase 04 | — | Pending |
 | REQ-017 Selector-first + LLM self-heal | Phase 04 | — | Pending |
 | REQ-007 Agents never grade themselves | Phase 05 | Phase 06 (scorecards) | Pending |

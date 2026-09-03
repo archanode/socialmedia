@@ -3,17 +3,17 @@ gsd_state_version: 1.0
 current_phase: 3
 current_phase_name: Generation pipeline
 status: executing
-stopped_at: Completed 03-03-PLAN.md
-last_updated: "2026-09-03T15:05:00.000Z"
+stopped_at: Completed 03-05-PLAN.md
+last_updated: "2026-09-03T17:36:49.218Z"
 last_activity: 2026-09-03
 last_activity_desc: "03-03 DONE: both HANDOFF traps closed. The safety gate reads the IMAGE -- a luck-iconography render is blocked by live Haiku while its caption passes every filter, and a generated grandchild hard-fails. The blocked-term filter is word-boundary and yaml-driven; the naive version the plan specified would have silently lost plural coverage while passing every bet/better test. Suite 1,152 passing (was 1,014). 0.24 credits."
-state_head: 1e23334
+state_head: 550e00c23f559e39a8fabfdbd873ebc732493c6a
 progress:
   total_phases: 8
   completed_phases: 2
   total_plans: 20
-  completed_plans: 16
-  percent: 27
+  completed_plans: 18
+  percent: 25
 ---
 
 # Project State
@@ -78,6 +78,7 @@ predicted the spend to the digit) and judged by live Haiku 4.5:
   `PASS` from the live yaml filter. A caption that *names* the iconography also
   passes, because none of those words is a blocked term and none ever will be.
   That is the carried-forward finding, now a test with both halves asserted.
+
 - **The Grandparents Day hazard.** The prompt a copywriter would actually write
   produced an unmistakable child; `contains_minor=True`, hard fail. The artifact
   is **gitignored** and regenerated on demand — a generated child-likeness does
@@ -429,6 +430,7 @@ Progress: [███░░░░░░░] 25%
 | Phase 02 P05 | 55 min | 3 tasks | 9 files |
 | Phase 3 P01 | 95min | 3 tasks | 26 files |
 | Phase 03 P02 | 20min | 2 tasks | 7 files |
+| Phase 03 P05 | 175min | 3 tasks | 13 files |
 
 ## Accumulated Context
 
@@ -525,6 +527,9 @@ Decisions are logged in PROJECT.md Key Decisions table. Locked at initialization
 - [Phase 3]: Fakes COPY observed envelopes rather than loading fixture files -- a fake that reads its fixtures cannot be verified against them
 - [Phase 3]: An ambiguous submit failure (timeout/reset/partial_write) leaves generation_jobs at 'submitted' with the error recorded, never 'failed' -- an unknown outcome is not recorded as a definite one
 - [Phase 3]: Credential MISSING and TORN are one detection class; an access-token renewal against an unchanged refresh token logs higgsfield.access_token_refreshed, distinct from credential_rotated
+- [Phase 3]: T-03-18 closed by removing the ffmpeg filtergraph injection surface (textfile= for copy, generated bare basenames + cwd for names), not by an escaping helper -- two helpers were written and ffmpeg rejected both, because a filtergraph is unescaped at two levels
+- [Phase 3]: faster-whisper 1.2.1 REMOVED after measurement: installs clean on Python 3.14.3 and segfaults constructing a WhisperModel (ctranslate2 4.8.2, exit 139). A segfault is not an exception, so a try/except fallback would have been false for the only failure this machine produces. Seam kept, default removed
+- [Phase 3]: REQ-018 stays Partial for a NEW reason: the ffprobe clause is met (five failing video artifacts), but on the video lane four of five gates judge one extracted still, so a defect at 0:12 passes -- which matters most for the safety gate's hard 18+ floor. Multi-frame sampling is an operator cost decision
 
 ### Pending Todos
 
@@ -600,6 +605,6 @@ None yet.
 
 ## Session
 
-**Last session:** 2026-09-03T12:02:02.357Z
-**Stopped at:** Completed 03-02-PLAN.md
+**Last session:** 2026-09-03T17:36:48.958Z
+**Stopped at:** Completed 03-05-PLAN.md
 **Resume file:** None

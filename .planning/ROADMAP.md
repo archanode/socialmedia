@@ -293,7 +293,7 @@ for overlays, ffmpeg for video overlays / audio mixing / caption burn-in, local 
 transcription. Higgsfield's ~15s per-clip ceiling is why assembly exists: engagement rate peaks at
 15–30s and reach at 120–180s `[E]`, so a single clip lands below both.
 
-**Plans**: 3/6 plans executed
+**Plans**: 5/6 plans executed
 
 Plans:
 **Wave 1**
@@ -307,8 +307,8 @@ Plans:
 
 **Wave 3** *(blocked on Wave 2)*
 
-- [ ] 03-04-PLAN.md — Machine copy (compliance-gated, D-49 disclosure-injected), brand-kit loader + full compositing layouts, per-post Singular attribution links (REQ-025, REQ-002, D-51)
-- [ ] 03-05-PLAN.md — ffmpeg/ffprobe acquisition to ProgramData, shot assembly (15–30s, hook-first, burned captions, cover frame) WIRED into generate_variant's video branch with C2PA-last proven on encoded mp4, controlled-rights audio, spec gate video branch (REQ-018, REQ-026)
+- [x] 03-04-PLAN.md — Machine copy (compliance-gated, D-49 disclosure-injected), brand-kit loader + full compositing layouts, per-post Singular attribution links (REQ-025, REQ-002, D-51)
+- [x] 03-05-PLAN.md — ffmpeg/ffprobe acquisition to ProgramData, shot assembly (15–30s, hook-first, burned captions, cover frame) WIRED into generate_variant's video branch with C2PA-last proven on encoded mp4, controlled-rights audio, spec gate video branch (REQ-018, REQ-026)
 
 **Wave 4** *(blocked on Wave 3)*
 
@@ -506,7 +506,7 @@ verified, and what to change in the roadmap.
 |-------|----------------|--------|-----------|
 | 1. Foundations and ops skeleton | 6/6 | Complete    | 2026-08-25 |
 | 2. Publish path | 7/7 | Complete    | 2026-08-31 |
-| 3. Generation pipeline | 2/6 | In Progress|  |
+| 3. Generation pipeline | 5/6 | In Progress|  |
 | 4. Research engine | 0/TBD | Not started | - |
 | 5. Agent team and strategy cascade | 0/TBD | Not started | - |
 | 6. Learning loop | 0/TBD | Not started | - |

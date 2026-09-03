@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 11
+open_count: 14
 waived_count: 0
 fixed_count: 16
-total_count: 27
-last_updated: 2026-09-03T13:00:23.516Z
+total_count: 30
+last_updated: 2026-09-03T17:37:15.361Z
 ---
 
 # Broken Windows Ledger
@@ -42,6 +42,9 @@ last_updated: 2026-09-03T13:00:23.516Z
 | 25 | 3 | stub | generation/pipeline.py |  | Bounded sleep poll loop rather than stage-tick resume; job id is durable in generation_jobs so nothing is lost, 03-06 converts it | open |  | 2026-09-03T11:28:38.671Z |  |
 | 26 | 3 | unmet-truth | .planning/phases/03-generation-pipeline/03-01-SUMMARY.md |  | REQ-018 not fully met: deliberately-failing artifacts exist for the spec and safety gates only, not for garbled_text, the aesthetic floor, or a real phash near-duplicate | fixed | RESOLVED 2026-09-03 by plan 03-03. All three named gaps are closed and each artifact is driven individually: garbled_text by a Pillow-composited garbled headline judged LIVE by Haiku 4.5, with a correctly-spelled twin as the control (a one-directional live assertion would pass against a classifier hardwired to True); the aesthetic floor by a live test asserting a flat text card scores BELOW AESTHETIC_MIN_SCORE, so the floor is shown to discriminate rather than merely exist; and phash by a real near-duplicate -- one composition re-encoded at JPEG q95 vs q40, different bytes, caught inside the distance threshold, which is the case a digest would miss and the reason this is a perceptual hash. NARROWER THAN IT LOOKS, and deliberately so: this closes the IMAGE half only. REQ-018's own text also names ffprobe video spec validation, and that branch still raises ToolUnavailable -- tracked separately as WINDOWS #22, which stays OPEN until 03-05 installs ffprobe. REQ-018 therefore remains Partial in REQUIREMENTS.md. Closing this entry is not closing the requirement, and the two were kept apart on purpose. | 2026-09-03T11:28:39.068Z | 2026-09-03T12:59:19.151Z |
 | 27 | 3 | stub | generation/pipeline.py |  | generate_variant does not pass caption/platform/asset_slug to run_gates, so the caption compliance filter is wired and fully tested at the run_gates seam but never runs in the live pipeline. Nothing upstream produces a caption yet (the Copywriter is Phase 5) and passing asset_slug needs a slug lookup from content_items.asset_id. publish/guard.py still enforces D-49 independently, so this is unwired coverage, not an open hole. Plan 03-04 is the first to have a real caption to route. | open |  | 2026-09-03T13:00:23.516Z |  |
+| 28 | 03 | stub | generation/qa_gates.py |  | Video gates 2-5 judge ONE frame at VIDEO_STILL_TS; a defect appearing at 0:12 passes, incl. the safety gate's hard 18+ floor. Keeps REQ-018 Partial | open |  | 2026-09-03T17:37:05.030Z |  |
+| 29 | 03 | stub | generation/assembly.py |  | No default transcriber for caption timing: faster-whisper segfaults on Python 3.14.3 / ctranslate2 4.8.2. Windows fall back to the even split until a working backend exists | open |  | 2026-09-03T17:37:12.390Z |  |
+| 30 | 03 | stub | generation/pipeline.py |  | generate_variant accepts audio_source/audio_path but does not call generate_voiceover itself; wiring the TTS call inside the video lane is 03-06 | open |  | 2026-09-03T17:37:15.361Z |  |
 
 ````json
 [
@@ -367,6 +370,42 @@ last_updated: 2026-09-03T13:00:23.516Z
     "status": "open",
     "reason": "",
     "recorded_at": "2026-09-03T13:00:23.516Z",
+    "resolved_at": null
+  },
+  {
+    "id": 28,
+    "kind": "stub",
+    "phase": "03",
+    "file": "generation/qa_gates.py",
+    "line": null,
+    "description": "Video gates 2-5 judge ONE frame at VIDEO_STILL_TS; a defect appearing at 0:12 passes, incl. the safety gate's hard 18+ floor. Keeps REQ-018 Partial",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-09-03T17:37:05.030Z",
+    "resolved_at": null
+  },
+  {
+    "id": 29,
+    "kind": "stub",
+    "phase": "03",
+    "file": "generation/assembly.py",
+    "line": null,
+    "description": "No default transcriber for caption timing: faster-whisper segfaults on Python 3.14.3 / ctranslate2 4.8.2. Windows fall back to the even split until a working backend exists",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-09-03T17:37:12.390Z",
+    "resolved_at": null
+  },
+  {
+    "id": 30,
+    "kind": "stub",
+    "phase": "03",
+    "file": "generation/pipeline.py",
+    "line": null,
+    "description": "generate_variant accepts audio_source/audio_path but does not call generate_voiceover itself; wiring the TTS call inside the video lane is 03-06",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-09-03T17:37:15.361Z",
     "resolved_at": null
   }
 ]
