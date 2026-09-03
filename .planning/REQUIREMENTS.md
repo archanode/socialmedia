@@ -258,6 +258,20 @@ into a plan's `must_haves`.
   phash near-duplicate, and the spec gate's VIDEO branch raises `ToolUnavailable` until 03-05
   installs ffprobe. Left unchecked deliberately: "the gates run" is not "each gate was proven to
   block".
+  **Status after 03-03:** the IMAGE half of the verification contract is closed. Every one of the
+  five gates now blocks a deliberately-failing artifact, driven individually: spec (800x600, 03-01),
+  phash (one composition re-encoded at q95 vs q40 -- a real near-duplicate, not an identical file),
+  vision_qa (a Pillow-composited garbled headline, judged LIVE, with a correctly-spelled twin as the
+  control), aesthetic (a flat text card scoring below the floor, judged LIVE), and safety (a
+  generated minor and a luck-iconography image, both judged LIVE and both blocked, the latter while
+  its caption passes every blocked term). `generation/compliance.py` adds the caption half: yaml-
+  driven word-boundary term matching with DENY/REVIEW tiers and D-49's Facebook disclosure.
+  STILL NOT COMPLETE, and deliberately still unchecked: this requirement's own text names `ffprobe`
+  spec validation against a video table (9:16, 1080x1920, H.264+AAC, duration and file size). The
+  spec gate's VIDEO branch still raises `ToolUnavailable`; **plan 03-05** installs ffprobe. There is
+  no deliberately-failing artifact for a gate that cannot run, and the ROADMAP criterion 03-03 was
+  written against covers only the image half. Closing the requirement on the strength of the
+  criterion would be promoting partial evidence to a completed claim.
 
 - [x] **REQ-029**: Facebook is a redistribution channel only. Cross-post the same Reels natively
   (uploaded, not shared as a link). No bespoke Facebook content calendar, no link posts. Facebook
@@ -482,7 +496,7 @@ lands.
 | REQ-016 Metrics persisted continuously | Phase 02 | — | Complete (02-05, amended per D-45) |
 | REQ-029 Facebook redistribution only | Phase 02 | Phase 05 (calendar) | Pending |
 | REQ-032 TikTok audit readiness | Phase 02 (structural) + Phase 02.1 (live audit half, D-48) | starts in parallel at Phase 01 | Pending — 02-03/02-07/02-08 carry the structural parts; the live-audit half moved to Phase 02.1 with the developer app it depends on |
-| REQ-018 Five pre-publish QA gates | Phase 03 | — | **Partial** (03-01) — all five gates run cheapest-first on the image path and a failing gate never selects a variant; the spec gate's VIDEO branch raises `ToolUnavailable` until 03-05 installs ffprobe |
+| REQ-018 Five pre-publish QA gates | Phase 03 | — | **Partial** (03-01, 03-03) — the IMAGE half is complete: all five gates block a deliberately-failing artifact driven individually, three of them proven against live Haiku 4.5, plus the yaml-driven caption compliance filter. The spec gate's VIDEO branch still raises `ToolUnavailable` until 03-05 installs ffprobe, so the requirement's ffprobe clause is unmet |
 | REQ-025 Programmatic text compositing | Phase 03 | — | Complete (03-01) — `build_generation_brief` refuses text-render instructions and an AST tripwire proves it is the only prompt constructor; both mutation-verified |
 | REQ-026 Controlled audio rights | Phase 03 | — | Pending |
 | REQ-013 Identity isolation | Phase 04 | — | Pending |

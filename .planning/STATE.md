@@ -3,17 +3,17 @@ gsd_state_version: 1.0
 current_phase: 3
 current_phase_name: Generation pipeline
 status: executing
-stopped_at: Completed 03-02-PLAN.md
-last_updated: "2026-09-03T12:02:02.619Z"
+stopped_at: Completed 03-03-PLAN.md
+last_updated: "2026-09-03T15:05:00.000Z"
 last_activity: 2026-09-03
-last_activity_desc: "03-01 DONE: the generation tracer works end to end live -- one real image through brief, hf.exe, composite, five QA gates, C2PA and upload for 0.12 credits. Running it found four things the plan/RESEARCH had wrong. Suite 954 passing (was 892)."
-state_head: 8aa3532d0e7d14ccac0b988601556cb8ef720944
+last_activity_desc: "03-03 DONE: both HANDOFF traps closed. The safety gate reads the IMAGE -- a luck-iconography render is blocked by live Haiku while its caption passes every filter, and a generated grandchild hard-fails. The blocked-term filter is word-boundary and yaml-driven; the naive version the plan specified would have silently lost plural coverage while passing every bet/better test. Suite 1,152 passing (was 1,014). 0.24 credits."
+state_head: 1e23334
 progress:
   total_phases: 8
   completed_phases: 2
   total_plans: 20
-  completed_plans: 15
-  percent: 25
+  completed_plans: 16
+  percent: 27
 ---
 
 # Project State
@@ -66,6 +66,50 @@ site that never writes a row, so Phase 05 must still carry its own proof.
 
 **Next:** wave 2 (`03-02`, `03-03`). `03-02` builds the Higgsfield fake against
 the verbatim envelopes now committed at `tests/fixtures/generation/`.
+
+## 2026-09-03 — 03-03 DONE: both carried-forward traps are closed
+
+**The safety gate reads the IMAGE, and it is demonstrated rather than asserted.**
+Two hazards were generated for real (0.24 credits, priced by dry-run first, which
+predicted the spend to the digit) and judged by live Haiku 4.5:
+
+- **The St Patrick's hazard.** Clovers, a pot of gold, a horseshoe, gold coins —
+  `gambling_positioning_violation=True`, while the caption beside it returns
+  `PASS` from the live yaml filter. A caption that *names* the iconography also
+  passes, because none of those words is a blocked term and none ever will be.
+  That is the carried-forward finding, now a test with both halves asserted.
+- **The Grandparents Day hazard.** The prompt a copywriter would actually write
+  produced an unmistakable child; `contains_minor=True`, hard fail. The artifact
+  is **gitignored** and regenerated on demand — a generated child-likeness does
+  not belong in version control.
+
+Non-vacuity is proven, not assumed: the clean control returns all three flags
+False, the luck image returns `contains_minor` False, and the minor image returns
+`nsfw` False **on the same call** as the True.
+
+**The trap inside the second fix is the finding worth remembering.** The plan
+specified `\b` word boundaries. Built exactly that way, `\bstake\b` does not match
+"stakes" — which the substring filter it replaces *did* catch. Removing the
+inflection allowance turned **2** tests red while **all seven** `bet`/`better` and
+`stake`/`mistake` tests stayed **green**. The naive version passes every test the
+trap asked for while quietly weakening the control. A regression guard pointed the
+other way is the only reason that did not ship.
+
+**REQ-018 stays Partial, deliberately.** All five gates now block a
+deliberately-failing artifact on the IMAGE path, three of them live. But the
+requirement's own text names `ffprobe` video spec validation, and that branch
+still raises `ToolUnavailable` until **03-05** installs ffprobe. The ROADMAP
+criterion covers the image half; the requirement is larger than the criterion, and
+closing one on the strength of the other is the laundering CLAUDE.md warns about.
+
+**One number I could not reconcile:** the balance was 913.23 at the start of this
+plan, against 03-01's recorded 913.95 — ~0.72 credits spent by something between
+the two. Recorded rather than explained away.
+
+**Next:** wave 3 (`03-04`, `03-05`). `03-04` writes machine copy, which is the
+first thing that will have a real caption to hand `run_gates` — the compliance
+wiring is built and tested at that seam, but `generate_variant` does not pass
+`caption`/`platform`/`asset_slug` yet because nothing upstream produces one.
 
 ## 2026-09-02 — what changed since Phase 2 shipped
 
