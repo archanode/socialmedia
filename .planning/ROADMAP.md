@@ -353,11 +353,16 @@ fallback, in a separate worker process with the browser recycled every N jobs an
 contexts capped at 1–2. Five-layer pattern tagging (topic cluster / viewer job / hook type /
 structure / packaging) with the 5–10 examples across 2–3 creators floor before a pattern is trusted.
 
-**Plans**: TBD
+**Plans**: 6 plans
 
 Plans:
 
-- [ ] 04-01: TBD at `/gsd:plan-phase 4`
+- [ ] 04-01-PLAN.md — Package-legitimacy checkpoint + tracer: live TikTok Creative Center -> staged trend_signals -> minimal paged digest (criterion 5)
+- [ ] 04-02-PLAN.md — Outlier scoring with min-n refusal, five-layer tagging, full traceable digest (criteria 1, 4)
+- [ ] 04-03-PLAN.md — worker_scraper process boundary, durable nodriver 3.14 patch, REQ-013 identity harness (criterion 3, non-proxy clauses; egress fail-closed)
+- [ ] 04-04-PLAN.md — Selector store + REQ-017 self-heal (validate-before-persist) + scrape ingest seam (criterion 2)
+- [ ] 04-05-PLAN.md — YouTube Data API ingestion (key-gated live) + isolated optional Google Trends (egress-gated)
+- [ ] 04-06-PLAN.md — Research pipeline stage, weekly trigger behind flag, canary, live run with asserted skip-reason inventory
 
 ---
 

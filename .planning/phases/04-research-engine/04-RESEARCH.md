@@ -568,6 +568,10 @@ before being treated as a locked decision.
    and the brief both say "separate worker process," but not how it is supervised on this
    single-desktop, LocalSystem-service deployment. Recommendation: decide this explicitly in
    planning rather than let an executor improvise it.
+   > **RESOLVED (plan 04-03):** orchestrator-launched subprocess per job batch with an
+   > allowlist-constructed environment — no second service, no polling daemon; durability stays in
+   > `pipeline_runs`/`pipeline_stages` on the orchestrator side. Rationale recorded in 04-03's
+   > objective.
 
 2. **Does TikTok Creative Center publish or imply any rate limit for the no-login surface?**
    Nothing was found this session beyond "free and open... no login needed for basics." Recommend
@@ -575,20 +579,33 @@ before being treated as a locked decision.
    observed, and treat any 429/403 response as the actual discovery mechanism — mirroring the
    project's own D-45 precedent (parse and honor whatever rate-limit signal a response carries,
    rather than assuming one exists or doesn't).
+   > **RESOLVED (plan 04-01):** as recommended — once-daily cadence constant, proactive
+   > 429/Retry-After honoring per D-45, backoff tested.
 
 3. **Zendriver's AGPL-3.0 license.** CLAUDE.md states explicitly: *"this is a licensing decision
    this project has not made."* Surfaced here, not resolved — per the phase's own explicit
    instruction not to decide it in research.
+   > **RESOLVED: deliberately deferred to operator.** zendriver is neither approved nor installed
+   > (04-01 Task 1 records it flagged-not-decided; 04-03 carries a MUST-NOT-install prohibition
+   > until the AGPL decision is made).
 
 4. **When does the operator buy a residential proxy, and from which provider?** SPIKE-003's live
    half has still not run. This phase's task ordering should not block on it (see Environment
    Availability) — the proxy-dependent work should be the last task, not a blocking first one.
+   > **RESOLVED: deliberately deferred to operator.** Plans 04-03/04-06 ship the fail-closed
+   > refusal harness (`EgressIsolationUnverifiable`) with skip-marked live tests whose skip
+   > reasons are themselves asserted; the purchase converts them to live assertions with zero
+   > code change. Declared as `user_setup` in both plans.
 
 5. **Is Google Trends worth building for v1 at all**, given the brief's own framing of it as "a
    small maintenance item"? Consider shipping the phase without it — TikTok Creative Center +
    YouTube may be sufficient trend coverage for the first real cycle — and revisiting Trends only
    if a concrete gap shows up in practice, rather than building a fragile module against a
    near-certain-to-break undocumented endpoint speculatively.
+   > **RESOLVED (plan 04-05):** built, but as an isolated optional module that is structurally
+   > load-bearing for nothing (an AST scan proves zero consumers), degrades to `TrendsUnavailable`
+   > on any deviation, and refuses to run at all without an isolated research egress — so it is
+   > dormant until the proxy purchase and criterion 5 never depends on it.
 
 ## Environment Availability
 
