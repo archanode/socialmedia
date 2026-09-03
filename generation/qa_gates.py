@@ -120,9 +120,21 @@ MAX_IMAGE_BYTES = 8 * 1024 * 1024
 #: the phash gate starts producing false duplicates on legitimately similar
 #: still lifes, THAT is the observation that should move it, not a guess.
 #:
+#: An ENGINEERING DEFAULT an operator may tune. It is not an evidence-derived
+#: fact and nothing downstream may read it as one. Written here rather than in
+#: `config/invariants.yaml` on purpose: the invariants file is the governance
+#: layer, and a dedup radius is a tuning knob, not a circuit breaker.
 PHASH_DUPLICATE_DISTANCE = 5
 
 #: How many recent variants of the same asset a new one is compared against.
+#:
+#: Also an ENGINEERING DEFAULT, and the same disclaimer applies. 40 is roughly a
+#: month of daily posting for one asset -- chosen because that is the horizon
+#: over which a repeat would be NOTICED by a human scrolling the feed, which is
+#: the property the gate is standing in for. It is not derived from any measured
+#: audience-memory figure, and there is no such figure in this project's
+#: evidence base. When repetition complaints or false duplicates show up in real
+#: cohort data, that is what should move this number.
 PHASH_WINDOW = 40
 
 #: Aesthetic floor on the model's 1-10 scale. `[M]`, a prior under test.
@@ -296,11 +308,36 @@ def _gate_phash(
         )
 
     window = _recent_hashes(conn, asset_id)
-    distances = [
-        current - imagehash.hex_to_hash(h)
-        for h in window
-        if len(h) == len(str(current))
-    ]
+    distances: list[int] = []
+    unreadable: list[str] = []
+    for stored in window:
+        try:
+            candidate = imagehash.hex_to_hash(stored)
+            if candidate.hash.shape != current.hash.shape:
+                raise ValueError(
+                    f"stored hash is {candidate.hash.size} bits, current is "
+                    f"{current.hash.size}"
+                )
+            distances.append(current - candidate)
+        except (ValueError, TypeError) as exc:
+            # DEGRADED, not fatal, and never silent.
+            #
+            # A stored hash that cannot be parsed is one comparison lost, not a
+            # reason to abort a generation that is otherwise fine -- crashing
+            # here would let one bad historical row block every future post for
+            # that asset. But skipping it QUIETLY is how a dedup window erodes
+            # to nothing while still reporting a window size: the gate keeps
+            # passing and nobody learns why. So the row is skipped, counted in
+            # the verdict, and logged with its own event category.
+            unreadable.append(stored)
+            _log_event(
+                conn,
+                "generation.phash_hash_unreadable",
+                asset_id=asset_id,
+                stored=stored[:32],
+                error=str(exc),
+            )
+
     nearest = min(distances) if distances else None
     duplicate = nearest is not None and nearest <= PHASH_DUPLICATE_DISTANCE
 
@@ -309,11 +346,26 @@ def _gate_phash(
         passed=not duplicate,
         detail={
             "hash": str(current),
+            # `window` is what was READ; `compared` is what was usable. Reporting
+            # only the first would let a window of forty unreadable rows look
+            # like forty real comparisons.
             "window": len(window),
+            "compared": len(distances),
+            "unreadable": len(unreadable),
             "min_distance": nearest,
             "threshold": PHASH_DUPLICATE_DISTANCE,
         },
     )
+
+
+def _log_event(conn: Any, category: str, **detail: Any) -> None:
+    """Forensic event that must never break the gate it describes."""
+    try:
+        from db.client import log_event
+
+        log_event(conn, category, **detail)
+    except Exception:  # noqa: BLE001 - diagnostics must not mask the real fault
+        pass
 
 
 # ---------------------------------------------------------------------------
