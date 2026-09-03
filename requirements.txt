@@ -35,3 +35,43 @@ supabase==2.31.0
 
 # config/invariants.yaml parser (Brief §B3/§B6 immutable governance layer).
 PyYAML==6.0.3
+
+# --- Phase 3, the generation pipeline ----------------------------------------
+#
+# All four were flagged [SUS] by the package-legitimacy screen in 03-RESEARCH.md
+# and cleared by a blocking-human checkpoint (plan 03-01 Task 1) on 2026-09-03,
+# because SUS stays SUS until a human has looked -- and c2pa-python in
+# particular performs REQ-002's compliance-critical write.
+#
+# What the flag actually was, recorded so nobody re-litigates it from the table
+# alone: the screen's downloads-data source was unreachable in this environment,
+# so EVERY package it checked came back `weeklyDownloads: null` /
+# `unknown-downloads` -- including Pillow. That is one tooling outage, not four
+# independent findings. c2pa-python additionally drew "too-new" (fired on the
+# LATEST release's date, against 70+ releases of history) and "no-repository"
+# (PyPI metadata declares no repo URL).
+#
+# Operator verification, 2026-09-03 -- PyPI publish attestations, which bind a
+# release to the exact repo and workflow that built it and are stronger evidence
+# than a repository URL an uploader can type in freely:
+#   Pillow       12.3.0  ATTESTED  github.com/python-pillow/Pillow  (wheels.yml)
+#   c2pa-python   0.37.8 ATTESTED  github.com/contentauth/c2pa-python (build.yml,
+#                                  env pypipublish) -- this is what resolves the
+#                                  "no-repository" flag: the link is established
+#                                  by the attestation, not by an eyeball.
+#   imagehash     4.3.2  no attestation (predates adoption); page declares
+#                                  JohannesBuchner/imagehash, 21 releases, BSD-2
+#   faster-whisper 1.2.1 no attestation; page declares SYSTRAN/faster-whisper,
+#                                  21 releases, MIT
+# All four are the current latest on the index. c2pa-python especially: a plain
+# web search still surfaces 0.2.1, seventy-odd releases stale -- pin from the
+# registry, never from a search result.
+Pillow==12.3.0
+imagehash==4.3.2
+c2pa-python==0.37.8
+
+# Transcription for caption timing (REQ-026). Approved at the same checkpoint
+# but NOT installed by plan 03-01 -- plan 03-05 is its first consumer and owns
+# the install. Pinned here so the version an operator approved is the version
+# that later lands, rather than whatever is latest on the day 03-05 runs.
+faster-whisper==1.2.1
