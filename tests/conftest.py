@@ -34,7 +34,18 @@ if str(REPO_ROOT) not in sys.path:
 # The venv interpreter, used for every subprocess a test launches. sys.executable
 # is already this when pytest runs under the venv, but being explicit means a
 # test cannot accidentally launch a system Python that has none of the pins.
+#
+# REPO_ROOT is the WORKTREE root when the suite runs from one, and a worktree has
+# no .venv of its own -- the venv lives in the main checkout. Falling back to
+# sys.executable keeps the guarantee the explicit path was buying: it is the
+# interpreter pytest itself is running under, so it has the pins by
+# construction. What the explicit path defends against is a test hardcoding some
+# OTHER interpreter, and that is still impossible. Resolve once here rather than
+# at each call site -- two of the four sites had the fallback and two did not,
+# which is why the suite failed only inside a worktree.
 VENV_PYTHON = REPO_ROOT / ".venv" / "Scripts" / "python.exe"
+if not VENV_PYTHON.exists():
+    VENV_PYTHON = pathlib.Path(sys.executable)
 
 # Where `clean_capability_probes` parks its durable snapshot (CR-03). Under
 # backups/ rather than a pytest tmp dir on purpose: a tmp dir is cleaned up by

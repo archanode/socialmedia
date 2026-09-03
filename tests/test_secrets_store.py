@@ -22,6 +22,7 @@ import subprocess
 import pytest
 
 from ops import secrets
+from tests.conftest import VENV_PYTHON
 
 
 @pytest.fixture()
@@ -72,8 +73,7 @@ def test_values_survive_a_second_process_reading_the_same_file(temp_store):
         "print(secrets.get_secret('beta'))"
     ) % (str(secrets.Path(__file__).resolve().parent.parent), str(temp_store))
     out = subprocess.run(
-        [str(secrets.Path(__file__).resolve().parent.parent / ".venv/Scripts/python.exe"),
-         "-c", code],
+        [str(VENV_PYTHON), "-c", code],
         capture_output=True, text=True, timeout=60,
     )
     assert out.returncode == 0, out.stderr
