@@ -242,3 +242,92 @@ def run_agent_stage_sync(*args: Any, **kwargs: Any) -> BaseModel | None:
     import asyncio
 
     return asyncio.run(run_agent_stage(*args, **kwargs))
+
+
+class StructuredCallFailed(RuntimeError):
+    """A bounded structured call produced no usable output. Never a pass."""
+
+
+def run_structured_call(
+    prompt: str,
+    schema: type[BaseModel],
+    *,
+    system_prompt: str | None = None,
+    model: str | None = None,
+    max_budget_usd: float | None = None,
+    query_fn: Callable[..., Any] | None = None,
+) -> BaseModel:
+    """
+    One bounded, schema-constrained model call. No stage, no dead letter, no run.
+
+    Why this lives HERE rather than in the package that needs it
+    -------------------------------------------------------------
+    `tests/test_permission_discipline.py` asserts that the SDK's `query`
+    entrypoint appears in exactly one module, and it is right to: "every query
+    carries a budget and a schema" is only checkable if the call sites are
+    enumerable. Phase 3's QA gates needed a model call and importing `query`
+    into `generation/qa_gates.py` would have broken that -- the tempting fix
+    being to widen the tripwire's allowed set, which converts a structural
+    guarantee into a list somebody appends to.
+
+    So the second CALLER gets a second FUNCTION here instead. The tripwire
+    keeps passing for the reason it was written, not because it was told about
+    an exception.
+
+    Why it is not `run_agent_stage`
+    ---------------------------------
+    That function OWNS the terminal transition of a `pipeline_stages` row -- it
+    calls `complete_stage`/`fail_stage` and requires a claimed stage. A QA gate
+    is not a stage; it is one bounded question asked several times inside a
+    stage that already exists. Reusing it would mean inventing a stage row per
+    gate, and the stage machine would then be recording five transitions for
+    one unit of work.
+
+    Why it RAISES where `run_agent_stage` returns None
+    ----------------------------------------------------
+    `run_agent_stage` routes every failure to `dead_letter` because a stage
+    that fails must leave the run resumable. A gate has no such row to write
+    to, and the caller MUST NOT be able to mistake a failed call for a pass --
+    a QA gate that silently returns "fine" when the model never answered is the
+    worst possible failure in this file's neighbourhood. So it raises, and
+    `generation/qa_gates.py` lets it abort the variant.
+    """
+    import asyncio
+
+    query_fn = query_fn or _default_query_fn()
+    options = build_agent_options(
+        output_schema=json_schema(schema),
+        max_budget_usd=max_budget_usd,
+        system_prompt=system_prompt,
+        model=model,
+    )
+
+    async def _drive() -> BaseModel:
+        result: ResultMessage | None = None
+        async for message in query_fn(prompt=prompt, options=options):
+            if isinstance(message, ResultMessage):
+                result = message
+        if result is None:
+            raise StructuredCallFailed(
+                "the stream ended with no ResultMessage -- the transport died. "
+                "Silence is not success."
+            )
+        if result.subtype != "success":
+            raise StructuredCallFailed(
+                f"the call returned subtype {result.subtype!r} "
+                f"(REQ-030: max structured-output retries, budget or turns)."
+            )
+        if not result.structured_output:
+            raise StructuredCallFailed(
+                "the call succeeded with empty structured_output, which looks "
+                "like success from a distance and carries no answer."
+            )
+        try:
+            return schema.model_validate(result.structured_output)
+        except ValidationError as exc:
+            raise StructuredCallFailed(
+                f"output failed {schema.__name__} validation: "
+                f"{exc.errors(include_url=False)}"
+            ) from exc
+
+    return asyncio.run(_drive())

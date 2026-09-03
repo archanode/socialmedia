@@ -349,45 +349,31 @@ def _default_classifier(
     functions. Open-ended deliberation per post is how QA cost comes to scale
     with post volume times fifteen.
 
+    Goes through `orchestrator.agent_stage.run_structured_call`, NOT the SDK's
+    `query` directly. `tests/test_permission_discipline.py` asserts that `query`
+    appears in exactly one module, which is what makes "every query carries a
+    budget and a schema" checkable rather than merely claimed. Importing it here
+    would have broken that tripwire, and widening the tripwire's allowed set to
+    accommodate this file would have converted a structural guarantee into a
+    list somebody appends to.
+
+    `run_structured_call` RAISES rather than returning None on a failed call.
+    That is the property this gate needs: a QA gate that quietly returns "fine"
+    when the model never answered is the worst failure available here.
+
     Kept as a module-level function rather than inlined so `run_gates`'
     `classifier` seam has exactly one production default to point at, and so
-    the unit tests can substitute a stub without the SDK installed or an API
-    key present.
+    the unit tests can substitute a stub without the SDK or a key present.
     """
-    import asyncio
+    from orchestrator.agent_stage import run_structured_call
 
-    from claude_agent_sdk import ResultMessage, query
-
-    from agents.options import build_agent_options
-    from agents.schemas import json_schema
-
-    options = build_agent_options(
-        output_schema=json_schema(schema),
-        max_budget_usd=GATE_MAX_BUDGET_USD,
-        model=GATE_MODEL,
-        # No `extra_allowed`. `Read` is already in READ_ONLY_TOOLS, and a gate
-        # that inspects one image needs nothing beyond it -- the narrowest
-        # allowlist that can do the job.
+    return run_structured_call(
+        f"Inspect the image at {image_path}. Read it, then answer.",
+        schema,
         system_prompt=prompt,
+        model=GATE_MODEL,
+        max_budget_usd=GATE_MAX_BUDGET_USD,
     )
-
-    async def _run() -> BaseModel:
-        result: ResultMessage | None = None
-        async for message in query(
-            prompt=f"Inspect the image at {image_path}. Read it, then answer.",
-            options=options,
-        ):
-            if isinstance(message, ResultMessage):
-                result = message
-        if result is None or not result.structured_output:
-            raise RuntimeError(
-                "the QA classifier returned no structured output. REQ-030 "
-                "treats that as a failed gate, not as a pass -- the caller "
-                "must not interpret this as approval."
-            )
-        return schema.model_validate(result.structured_output)
-
-    return asyncio.run(_run())
 
 
 def inspection_copy(image_path: pathlib.Path) -> pathlib.Path:

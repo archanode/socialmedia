@@ -52,6 +52,12 @@ PRODUCTION_PACKAGES = (
     "config",
     "connectors",
     "db",
+    # Phase 3's generation pipeline. Added in the same commit that creates the
+    # package, for the third time and the same reason: this package shells out
+    # to a vendor binary and makes model calls, so a scan that silently stopped
+    # covering it would be missing the two things in this tree most worth
+    # scanning.
+    "generation",
     # Plan 02-05's metrics warehouse. Listed in the same commit that creates the
     # package, which is what the drift check below exists to force: the previous
     # two packages (`publish`, then this one) both proved that "add it to the
