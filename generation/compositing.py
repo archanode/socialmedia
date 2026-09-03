@@ -6,92 +6,233 @@ this module is what makes that refusal affordable, because the text still has to
 appear and it appears here -- rendered by a font engine that spells correctly
 every time, in the brand's own typeface, at a position we chose.
 
-Deliberately minimal. One layout, one safe-margin rule, no template system: the
-layout engine is plan 03-04's job and building half of it here would be building
-it twice. What this must get right today is the CONTRACT -- take a background
-plus a brand kit, return a path to composited bytes -- so that 03-04 replaces
-the body without touching the pipeline.
+Two entry points, and the difference between them is the canvas:
+
+  `composite_image`  keeps the model's own canvas and draws on it. This is
+                     03-01's tracer path and the pipeline's default; the spec
+                     gate judges aspect and edge bounds, and the vendor chooses
+                     the dimensions.
+
+  `composite_layout` produces a NAMED PLATFORM FORMAT -- 4:5 feed, 9:16 story,
+                     1:1 square -- at exact pixel dimensions, cover-fitting the
+                     background into it.
+
+Both draw through the same renderer, so a change to how text is laid out cannot
+apply to one and not the other.
 
 Output is JPEG at quality 90 and that number is not arbitrary either: these
 bytes are the input to C2PA signing, and the signature binds to exactly them.
 Anything that re-encodes afterwards destroys the manifest (03-TOOLING-PROBE.md
 §4), so this module is the LAST place a pixel may change.
+
+Text never overflows, and never silently
+------------------------------------------
+`_fit_text_block` wraps first and shrinks second, down to a floor. Wrapping
+alone is not enough -- a long headline wraps into more lines than the safe area
+has room for and runs off the bottom edge, which Pillow does without complaint
+because drawing outside the canvas is not an error. Shrinking alone is not
+enough either: it drives a long headline to unreadable sizes rather than using
+the width it has. The floor matters most: below it the text is not legible, so
+the renderer stops shrinking and CLIPS the overflowing lines rather than
+rendering an illegible smear. A visibly truncated headline is a defect a human
+spots in one glance; a 6px one is a defect nobody sees until it is published.
 """
 
 from __future__ import annotations
 
-import dataclasses
 import pathlib
 
 from PIL import Image, ImageDraw, ImageFont
+
+from generation.brand_kit import BrandKit
+
+#: Re-exported so `from generation.compositing import BrandKit` keeps working.
+#:
+#: An alias, NOT a second definition. The class moved to `generation/brand_kit.py`
+#: when the loader was written, because a dataclass in one module and a loader
+#: for it in another that each described the kit's shape would be two records of
+#: one fact -- the defect this project has paid for three times.
+__all__ = [
+    "BrandKit",
+    "LAYOUTS",
+    "Layout",
+    "composite_image",
+    "composite_layout",
+]
 
 #: Fraction of the shorter edge kept clear of content on every side.
 #:
 #: 6% is a compromise, recorded as such: platform-agnostic safe areas do not
 #: exist -- Reels crops differently from a feed post, which crops differently
-#: from a Story -- so this is a single conservative inset rather than a claim
-#: about any platform's chrome. Per-surface safe areas belong in 03-04 with the
-#: layout system that can express them.
+#: from a Story. This is the default for `composite_image`, which does not know
+#: what surface its output is for. Named layouts override it with their own.
 SAFE_MARGIN_RATIO = 0.06
 
 #: JPEG quality for the final composite. See the module docstring.
 JPEG_QUALITY = 90
 
+#: Smallest point size the renderer will shrink to before clipping instead.
+#:
+#: ENGINEERING DEFAULT, not an evidence-derived figure -- there is no measured
+#: legibility floor in this project's evidence base and inventing one would be
+#: exactly the folklore CLAUDE.md warns about. It is expressed as a fraction of
+#: the canvas height so it scales with format, and it is set where a headline
+#: stops being a headline.
+MIN_HEADLINE_RATIO = 0.028
+MIN_CTA_RATIO = 0.020
 
-@dataclasses.dataclass(frozen=True)
-class BrandKit:
+
+class Layout:
     """
-    The visual constants one asset composites with.
+    One named output format. Plain class, frozen by convention via `LAYOUTS`.
 
-    A frozen dataclass rather than a dict so a typo is an AttributeError at the
-    call site instead of a silently-missing logo in a published image.
-
-    `font_path=None` falls back to Pillow's bundled scalable default (Aileron,
-    open-licensed, ships inside the pinned wheel). That keeps the tracer
-    reproducible with no font committed to the repo and no license question,
-    while a real asset supplies its own -- brand typography is not optional in
-    production, it is just not something a fixture needs to assert.
+    `safe_margin_ratio` is per-format because the reason for a margin differs by
+    surface: a feed post is inset for composition, a story is inset because the
+    top and bottom bands are covered by platform chrome. A single shared number
+    would be wrong for at least one of them, and the wrongness is invisible
+    until someone looks at a phone.
     """
 
-    logo_path: pathlib.Path | None = None
-    font_path: pathlib.Path | None = None
-    palette: dict[str, str] = dataclasses.field(default_factory=dict)
+    __slots__ = ("name", "width", "height", "safe_margin_ratio", "logo_width_ratio")
 
-    def color(self, role: str, default: str) -> str:
-        return self.palette.get(role, default)
+    def __init__(
+        self,
+        name: str,
+        width: int,
+        height: int,
+        *,
+        safe_margin_ratio: float,
+        logo_width_ratio: float = 0.18,
+    ) -> None:
+        self.name = name
+        self.width = width
+        self.height = height
+        self.safe_margin_ratio = safe_margin_ratio
+        self.logo_width_ratio = logo_width_ratio
+
+    @property
+    def size(self) -> tuple[int, int]:
+        return (self.width, self.height)
+
+    def __repr__(self) -> str:  # pragma: no cover - diagnostics only
+        return f"Layout({self.name!r}, {self.width}x{self.height})"
 
 
-def _font(kit: BrandKit, size: int) -> ImageFont.FreeTypeFont:
-    if kit.font_path is not None:
-        return ImageFont.truetype(str(kit.font_path), size=size)
+#: The three formats this system publishes.
+#:
+#: Dimensions are the platforms' own published maxima for each aspect, which is
+#: why they are pixel-exact rather than derived from a ratio: uploading a 4:5 at
+#: some other size means the platform resamples it, and a resample after our
+#: last write is a resample the C2PA signature did not see.
+LAYOUTS: dict[str, Layout] = {
+    "feed": Layout("feed", 1080, 1350, safe_margin_ratio=0.06),
+    # Wider inset top and bottom: Stories and Reels put UI over both bands.
+    "story": Layout("story", 1080, 1920, safe_margin_ratio=0.09),
+    "square": Layout("square", 1080, 1080, safe_margin_ratio=0.06),
+}
+
+
+def _font(kit: BrandKit, size: int, *, body: bool = False) -> ImageFont.FreeTypeFont:
+    path = kit.body_font() if body else kit.font_path
+    if path is not None:
+        return ImageFont.truetype(str(path), size=size)
     return ImageFont.load_default(size=size)
 
 
-def _draw_text_block(
+def _wrap(
     draw: ImageDraw.ImageDraw,
     text: str,
-    *,
     font: ImageFont.FreeTypeFont,
-    fill: str,
     max_width: int,
-    left: int,
-    top: int,
-    line_gap: int,
-) -> int:
-    """Wrap `text` to `max_width` and draw it. Returns the bottom y coordinate."""
-    words = text.split()
+) -> list[str]:
+    """
+    Greedy word wrap to `max_width`.
+
+    A single word wider than `max_width` is emitted on its own line rather than
+    dropped or split mid-glyph: it will be handled by the shrink pass, and if it
+    survives that it is a real content problem an operator should see, not one
+    the renderer should hide by hyphenating somewhere arbitrary.
+    """
     lines: list[str] = []
     current = ""
-    for word in words:
+    for word in text.split():
         candidate = f"{current} {word}".strip()
-        if draw.textlength(candidate, font=font) <= max_width or not current:
+        if not current or draw.textlength(candidate, font=font) <= max_width:
             current = candidate
         else:
             lines.append(current)
             current = word
     if current:
         lines.append(current)
+    return lines
 
+
+def _line_height(font: ImageFont.FreeTypeFont, line_gap_ratio: float) -> int:
+    """
+    Uniform advance per line, from the FONT's metrics, not per-line bboxes.
+
+    Using each line's own bbox height -- which this module used to do -- makes
+    the leading depend on whether a line happens to contain a descender, so
+    "Deal yourself in" and "Play a hand" sit at different spacings in the same
+    block. Ascent+descent is constant for the face and is what leading means.
+    """
+    ascent, descent = font.getmetrics()
+    return int((ascent + descent) * (1.0 + line_gap_ratio))
+
+
+def _fit_text_block(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    *,
+    kit: BrandKit,
+    body: bool,
+    max_width: int,
+    max_height: int,
+    start_size: int,
+    min_size: int,
+    line_gap_ratio: float,
+) -> tuple[ImageFont.FreeTypeFont, list[str]]:
+    """
+    Wrap, then shrink until the block fits. Returns the font and its lines.
+
+    Wrap-then-shrink, in that order, because they fail differently: wrapping
+    alone runs a long headline off the bottom edge (Pillow draws outside the
+    canvas without complaint), and shrinking alone makes a headline tiny while
+    the width beside it goes unused.
+
+    At `min_size` the loop stops and the caller CLIPS. Continuing to shrink
+    would keep the text inside the canvas and make it illegible, which turns a
+    defect a human spots instantly into one nobody sees until it is published.
+    """
+    size = max(start_size, min_size)
+    font = _font(kit, size, body=body)
+    lines = _wrap(draw, text, font, max_width)
+
+    while size > min_size:
+        if len(lines) * _line_height(font, line_gap_ratio) <= max_height:
+            break
+        # 8% steps: fine enough that the chosen size is close to the largest
+        # that fits, coarse enough to converge in a handful of iterations.
+        size = max(min_size, int(size * 0.92))
+        font = _font(kit, size, body=body)
+        lines = _wrap(draw, text, font, max_width)
+
+    max_lines = max(1, max_height // max(1, _line_height(font, line_gap_ratio)))
+    return font, lines[:max_lines]
+
+
+def _draw_lines(
+    draw: ImageDraw.ImageDraw,
+    lines: list[str],
+    *,
+    font: ImageFont.FreeTypeFont,
+    fill: str,
+    left: int,
+    top: int,
+    line_gap_ratio: float,
+) -> int:
+    """Draw pre-wrapped lines. Returns the bottom y coordinate."""
+    step = _line_height(font, line_gap_ratio)
     y = top
     for line in lines:
         # A 2px offset shadow rather than a full scrim box. The background is a
@@ -100,9 +241,150 @@ def _draw_text_block(
         # a composited headline becomes unreadable.
         draw.text((left + 2, y + 2), line, font=font, fill="#00000099")
         draw.text((left, y), line, font=font, fill=fill)
-        bbox = font.getbbox(line)
-        y += (bbox[3] - bbox[1]) + line_gap
+        y += step
     return y
+
+
+def _draw_text_block(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    *,
+    kit: BrandKit,
+    body: bool = False,
+    fill: str,
+    max_width: int,
+    max_height: int,
+    left: int,
+    top: int,
+    start_size: int,
+    min_size: int,
+    line_gap_ratio: float = 0.25,
+) -> int:
+    """Fit `text` into the box and draw it. Returns the bottom y coordinate."""
+    font, lines = _fit_text_block(
+        draw,
+        text,
+        kit=kit,
+        body=body,
+        max_width=max_width,
+        max_height=max_height,
+        start_size=start_size,
+        min_size=min_size,
+        line_gap_ratio=line_gap_ratio,
+    )
+    return _draw_lines(
+        draw,
+        lines,
+        font=font,
+        fill=fill,
+        left=left,
+        top=top,
+        line_gap_ratio=line_gap_ratio,
+    )
+
+
+def _paste_logo(
+    canvas: Image.Image, kit: BrandKit, *, margin: int, width_ratio: float
+) -> None:
+    """Bottom-right, inside the same margin as the text. No-op without a logo."""
+    if kit.logo_path is None or not pathlib.Path(kit.logo_path).is_file():
+        return
+    logo = Image.open(kit.logo_path).convert("RGBA")
+    target_w = max(1, int(canvas.width * width_ratio))
+    scale = target_w / logo.width
+    logo = logo.resize((target_w, max(1, int(logo.height * scale))))
+    # `logo` is its own mask so transparency composites rather than painting a
+    # black box.
+    canvas.paste(
+        logo,
+        (canvas.width - margin - logo.width, canvas.height - margin - logo.height),
+        logo,
+    )
+
+
+def _render(
+    canvas: Image.Image,
+    *,
+    brand_kit: BrandKit,
+    headline: str,
+    cta: str,
+    safe_margin_ratio: float,
+    logo_width_ratio: float,
+) -> Image.Image:
+    """
+    Draw headline, CTA and logo onto `canvas` in place. Shared by both entry
+    points, so a change to how text is laid out cannot apply to one and not the
+    other.
+    """
+    width, height = canvas.size
+    margin = int(min(width, height) * safe_margin_ratio)
+    content_width = width - 2 * margin
+
+    draw = ImageDraw.Draw(canvas)
+
+    # The headline gets the top third; the CTA gets a band under it. Reserving
+    # the space UP FRONT rather than letting the headline take what it wants is
+    # what stops a long headline from pushing the CTA off the canvas -- the CTA
+    # is the thing the post is for.
+    headline_box_h = int(height * 0.34)
+    cta_box_h = int(height * 0.14)
+
+    bottom = _draw_text_block(
+        draw,
+        headline,
+        kit=brand_kit,
+        fill=brand_kit.color("headline", "#FFFFFF"),
+        max_width=content_width,
+        max_height=headline_box_h,
+        left=margin,
+        top=margin,
+        start_size=max(24, int(height * 0.065)),
+        min_size=max(12, int(height * MIN_HEADLINE_RATIO)),
+    )
+    _draw_text_block(
+        draw,
+        cta,
+        kit=brand_kit,
+        body=True,
+        fill=brand_kit.color("cta", "#F5C542"),
+        max_width=content_width,
+        max_height=cta_box_h,
+        left=margin,
+        # The clamp is DEFENCE IN DEPTH, not the active control, and a mutation
+        # proved it: removing `min(...)` left all 31 compositing tests green,
+        # because `_fit_text_block` already clips the headline to its box so
+        # `bottom` can never exceed `margin + headline_box_h`. Kept because it
+        # is free and it is the thing that still holds if the clip regresses --
+        # but nobody should read it as the reason the CTA survives a long
+        # headline. That reason is the clip.
+        top=min(bottom + int(height * 0.02), margin + headline_box_h),
+        start_size=max(18, int(height * 0.038)),
+        min_size=max(10, int(height * MIN_CTA_RATIO)),
+    )
+
+    _paste_logo(canvas, brand_kit, margin=margin, width_ratio=logo_width_ratio)
+    return canvas
+
+
+def _cover(source: Image.Image, size: tuple[int, int]) -> Image.Image:
+    """
+    Scale to COVER `size`, then centre-crop. Never letterboxes, never distorts.
+
+    Cover rather than fit because the alternative is bars, and bars on a social
+    post read as a mistake. Centre-crop rather than smart-crop because a saliency
+    crop is a model call per image for a background we chose the composition of
+    -- the scene prompt asks for a still life, and a still life survives a centre
+    crop.
+    """
+    target_w, target_h = size
+    scale = max(target_w / source.width, target_h / source.height)
+    resized = source.resize(
+        (max(1, round(source.width * scale)), max(1, round(source.height * scale))),
+        Image.LANCZOS,
+    )
+    left = (resized.width - target_w) // 2
+    top = (resized.height - target_h) // 2
+    return resized.crop((left, top, left + target_w, top + target_h))
 
 
 def composite_image(
@@ -129,47 +411,54 @@ def composite_image(
     # the failure is an OSError deep inside save() that names the mode, not the
     # cause.
     background = Image.open(source).convert("RGB")
-    width, height = background.size
-    margin = int(min(width, height) * SAFE_MARGIN_RATIO)
-    content_width = width - 2 * margin
-
-    draw = ImageDraw.Draw(background)
-    headline_font = _font(brand_kit, max(24, int(height * 0.065)))
-    cta_font = _font(brand_kit, max(18, int(height * 0.038)))
-
-    bottom = _draw_text_block(
-        draw,
-        headline,
-        font=headline_font,
-        fill=brand_kit.color("headline", "#FFFFFF"),
-        max_width=content_width,
-        left=margin,
-        top=margin,
-        line_gap=int(headline_font.size * 0.25),
+    _render(
+        background,
+        brand_kit=brand_kit,
+        headline=headline,
+        cta=cta,
+        safe_margin_ratio=SAFE_MARGIN_RATIO,
+        logo_width_ratio=0.18,
     )
-    _draw_text_block(
-        draw,
-        cta,
-        font=cta_font,
-        fill=brand_kit.color("cta", "#F5C542"),
-        max_width=content_width,
-        left=margin,
-        top=bottom + int(headline_font.size * 0.4),
-        line_gap=int(cta_font.size * 0.25),
-    )
-
-    if brand_kit.logo_path is not None and pathlib.Path(brand_kit.logo_path).is_file():
-        logo = Image.open(brand_kit.logo_path).convert("RGBA")
-        target_w = max(1, int(width * 0.18))
-        scale = target_w / logo.width
-        logo = logo.resize((target_w, max(1, int(logo.height * scale))))
-        # Bottom-right, inside the same margin as the text. `logo` is its own
-        # mask so transparency composites rather than painting a black box.
-        background.paste(
-            logo,
-            (width - margin - logo.width, height - margin - logo.height),
-            logo,
-        )
-
     background.save(dest, format="JPEG", quality=JPEG_QUALITY)
+    return dest
+
+
+def composite_layout(
+    background_path: str | pathlib.Path,
+    out_path: str | pathlib.Path,
+    *,
+    layout: str | Layout,
+    brand_kit: BrandKit,
+    headline: str,
+    cta: str,
+) -> pathlib.Path:
+    """
+    Render one NAMED PLATFORM FORMAT at exact pixel dimensions.
+
+    `layout` is a key of `LAYOUTS` or a `Layout`. The background is cover-fitted
+    into the format -- never letterboxed, never distorted -- and the text is laid
+    out inside that format's own safe margin.
+
+    Unlike `composite_image`, the output size is ours rather than the vendor's.
+    That is the point: a story is 1080x1920 or it is not a story, and a platform
+    that has to resample our bytes resamples them AFTER the C2PA signature was
+    computed over them.
+    """
+    spec = LAYOUTS[layout] if isinstance(layout, str) else layout
+
+    source = pathlib.Path(background_path)
+    dest = pathlib.Path(out_path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+
+    # RGB, unconditionally -- see `composite_image` for why.
+    canvas = _cover(Image.open(source).convert("RGB"), spec.size)
+    _render(
+        canvas,
+        brand_kit=brand_kit,
+        headline=headline,
+        cta=cta,
+        safe_margin_ratio=spec.safe_margin_ratio,
+        logo_width_ratio=spec.logo_width_ratio,
+    )
+    canvas.save(dest, format="JPEG", quality=JPEG_QUALITY)
     return dest

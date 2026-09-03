@@ -1,0 +1,35 @@
+# SYNTHETIC brand kit -- a fixture, not Gin Rummy Super's real brand.
+#
+# This directory is the SHAPE the operator delivers against. `load_brand_kit`
+# enumerates exactly these entries, and `BrandKitIncomplete` names the ones that
+# are absent, so the delivery request is generated from the code rather than
+# transcribed into an email that then drifts from it.
+#
+# Contents and their provenance:
+#
+#   fonts/headline.otf, fonts/body.otf
+#       Aileron Regular, by Sora Sagano. Public domain (CC0). These are the
+#       bytes Pillow bundles for `ImageFont.load_default`, extracted to real
+#       files so the loader has real files to find.
+#
+#       They are BYTE-IDENTICAL to each other, deliberately. The fixture exists
+#       to exercise the loader's enumeration and the renderer's font loading,
+#       not to assert that two typefaces look different -- and committing a
+#       second real typeface would mean committing a second licence question
+#       for no test value. Production supplies two distinct faces; nothing in
+#       the loader assumes they differ.
+#
+#   logo.png
+#       Generated, RGBA with a real alpha channel so the compositing paste path
+#       exercises transparency instead of pasting an opaque rectangle.
+#
+# The palette below mirrors the two hex fragments the real asset record carries
+# under `visual_identity.known_palette_fragment`, which is all the codified
+# brand colour that exists today. See generation/brand_kit.py for why the
+# palette lives in this file rather than being read out of the asset yaml.
+
+palette:
+  background: "#160B33"
+  headline: "#FFFFFF"
+  cta: "#7AE830"
+  accent: "#2EA313"
