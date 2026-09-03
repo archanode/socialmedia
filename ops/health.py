@@ -60,6 +60,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import logging
+import pathlib
 import sys
 from typing import Any
 
@@ -447,6 +448,78 @@ def _asset_bucket(conn: psycopg.Connection) -> list[Finding]:
 #: name while the finding titles name the new one.
 BUCKET_SUBJECT = "content-assets"
 
+#: Constant subject, for the same suppression reason as `BUCKET_SUBJECT`: there
+#: is one toolchain, so every sweep that finds it missing is the SAME alert.
+FFMPEG_SUBJECT = "ffmpeg-toolchain"
+
+
+def _ffmpeg_toolchain(conn: psycopg.Connection) -> list[Finding]:
+    """
+    Are ffmpeg AND ffprobe usable at the machine-scoped path?
+
+    WINDOWS #19 again, one dependency over. The asset bucket taught that a
+    precondition which is approved but never pre-flighted gets paid for at the
+    worst possible moment. This is the same shape: the operator signed off the
+    media toolchain, and without a check the first symptom would be a video
+    generation dying at the spec gate -- after the credits for the clips were
+    already spent.
+
+    ffprobe is checked SEPARATELY from ffmpeg rather than as one "is it
+    installed" boolean, because the realistic partial state is exactly that one:
+    every convenience wrapper (`imageio-ffmpeg`, most portable bundles) ships
+    ffmpeg and omits ffprobe, and ffprobe is the one REQ-018 gate 5 needs. A
+    check that passes on ffmpeg alone would report green on the machine state
+    most likely to break the gate.
+
+    Takes `conn` it does not use, to match the CHECKS signature. Never raises:
+    a health check that crashes takes down the sweep that would have reported
+    the other findings.
+    """
+    del conn  # signature-compatible with the other checks
+
+    try:
+        from ops.install_ffmpeg import MANUAL_FALLBACK, toolchain_status
+
+        status = toolchain_status()
+    except Exception as exc:  # noqa: BLE001
+        return [
+            Finding(
+                kind="ffmpeg_toolchain",
+                subject=FFMPEG_SUBJECT,
+                title="The ffmpeg toolchain check could not run",
+                body=f"ops.install_ffmpeg was unusable: {exc!s}",
+            )
+        ]
+
+    if status["present"]:
+        return []
+
+    missing = [
+        name
+        for name, key in (("ffmpeg", "ffmpeg"), ("ffprobe", "ffprobe"))
+        if not status[key]
+    ]
+    return [
+        Finding(
+            kind="ffmpeg_toolchain",
+            subject=FFMPEG_SUBJECT,
+            title=f"{' and '.join(missing)} missing from the machine-scoped path",
+            body=(
+                f"Shot assembly and REQ-018's spec gate both shell these by "
+                f"absolute path, so a video run would fail AFTER the clip "
+                f"credits are spent. Install once with "
+                f"`.venv\\Scripts\\python.exe -m ops.install_ffmpeg`. "
+                f"{MANUAL_FALLBACK}"
+            ),
+            detail={
+                "ffmpeg": status["ffmpeg"],
+                "ffprobe": status["ffprobe"],
+                "bin_dir": str(pathlib.Path(status["ffmpeg_path"]).parent),
+            },
+        )
+    ]
+
+
 CHECKS = (
     _stalled_runs,
     _spend_refusals,
@@ -454,6 +527,7 @@ CHECKS = (
     _unresolved_dead_letters,
     _stale_intents,
     _asset_bucket,
+    _ffmpeg_toolchain,
 )
 
 
