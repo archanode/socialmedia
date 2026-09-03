@@ -53,6 +53,38 @@ spend_cap_window_days: 7
 # from history without re-running a single generation.
 higgsfield_credit_usd_rate: 0.033
 
+# --- Live credit reserve floor (REQ-009, the SHARED-POOL half) ---------------
+# The USD cap above is computed by summing `cost_ledger` -- which only ever sees
+# calls THIS SYSTEM makes. Operator-confirmed 2026-09-03: the Higgsfield credit
+# pool is SHARED with the operator's manual Studio generation. The balance fell
+# 1132.5 -> 912.99 in about a day; Phase 3's plans accounted for 0.60 of that
+# and the other ~219 credits were hand use. So the ledger sum is not, and can
+# never be, a measure of what remains.
+#
+# Consequence, and it is a REQ-009 gap rather than bookkeeping: a guard that
+# authorises spend against its own ledger will approve a generation stage while
+# the real pool is already drained. The graceful refusal never fires and the run
+# instead dies mid-cycle on a hard vendor error -- the ungraceful version of
+# exactly the outcome the cap exists to prevent.
+#
+# This number is the credit balance BELOW WHICH no generation stage may launch.
+# It is headroom deliberately left for the operator's own hand use, so it is not
+# an engineering figure and this file will not invent one:
+#
+#   null is FAIL-CLOSED. Every generation stage launch is refused until an
+#   operator writes a number here -- the same rule, and the same reason, as
+#   spend_cap_usd above.
+#
+# Two framings for whoever sets it, neither chosen here (03-RESEARCH Open
+# Question 2 is the sibling of this decision):
+#   * a PER-ASSET reserve -- one number per brand, matching the EUR 500/mo
+#     per-asset cap framing; or
+#   * a PORTFOLIO reserve -- one number for the whole subscription, which is
+#     what the vendor actually meters, since the pool is not divided by asset.
+# The second matches how Higgsfield bills; the first matches how this system
+# attributes. They are not the same control and picking one is governance.
+higgsfield_credit_reserve_floor: null
+
 # --- Evidence thresholds (REQ-027 / the learning loop) ----------------------
 # Minimum evidence a hypothesis must accumulate before it may be promoted.
 # Empty until the learning phase defines the metrics it is thresholding.

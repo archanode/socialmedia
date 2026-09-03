@@ -63,7 +63,7 @@ import json
 import os
 import pathlib
 import subprocess
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, TypeVar
 
 # --- Absolute paths, resolved at import, never via PATH ----------------------
@@ -131,6 +131,19 @@ class CredentialsTorn(RuntimeError):
 
 class WorkspaceNotConfigured(RuntimeError):
     """`workspace list` returned no workspace this account can select."""
+
+
+class CreditBalanceUnavailable(HiggsfieldCLIError):
+    """
+    The live credit balance could not be read.
+
+    A distinct type, and the distinction is the whole point. "The vendor says
+    120 credits remain" and "we could not ask the vendor" are different facts,
+    and only one of them authorises spending. Collapsing them -- returning a
+    default, a cached figure, or `None` that a caller compares with `or 0` --
+    turns an unreachable vendor into "plenty of credits", which is the exact
+    inversion `db/spend_guard.py` refuses to make for the USD cap.
+    """
 
 
 # ---------------------------------------------------------------------------
@@ -440,6 +453,115 @@ def ensure_workspace(*, conn: Any = None) -> str:
         _run, ["workspace", "set", workspace_id], conn=conn, context="workspace set"
     )
     return workspace_id
+
+
+def _selected_workspace(listing: Any) -> dict[str, Any]:
+    """
+    Pick the workspace whose credits are the ones an unattended run would spend.
+
+    Preference order, and it is not arbitrary: the id recorded in `config.json`
+    is what `ensure_workspace` actually SET, so it is the workspace `generate`
+    will bill. `is_selected` from the listing is the vendor's own view of the
+    same fact and is used when the local file is missing or unreadable. A single
+    workspace is unambiguous. Anything else REFUSES rather than picking, for the
+    same reason `ensure_workspace` refuses: reporting one brand's balance while
+    another brand's credits are the ones being spent is a guard pointed at the
+    wrong number, which is worse than no guard because it reads green.
+    """
+    if not isinstance(listing, list) or not listing:
+        raise CreditBalanceUnavailable(
+            "`hf.exe workspace list` returned no workspaces, so there is no "
+            "balance to read. This is a refusal, not a zero."
+        )
+    candidates = [w for w in listing if isinstance(w, dict)]
+    if not candidates:
+        raise CreditBalanceUnavailable(
+            f"`hf.exe workspace list` returned {listing!r}, which contains no "
+            f"workspace objects."
+        )
+
+    try:
+        wanted = json.loads(WORKSPACE_CONFIG_PATH.read_text(encoding="utf-8")).get(
+            "workspace_id"
+        )
+    except (OSError, json.JSONDecodeError, ValueError, AttributeError):
+        wanted = None
+
+    if wanted:
+        for workspace in candidates:
+            if str(workspace.get("id")) == str(wanted):
+                return workspace
+
+    selected = [w for w in candidates if w.get("is_selected")]
+    if len(selected) == 1:
+        return selected[0]
+    if len(candidates) == 1:
+        return candidates[0]
+
+    raise CreditBalanceUnavailable(
+        f"{len(candidates)} workspaces are available and none is uniquely "
+        f"selected, so which pool's balance to report is undecidable. Run "
+        f"`higgsfield workspace set <id>` once -- the same operator decision "
+        f"`ensure_workspace` refuses to make."
+    )
+
+
+def credit_balance(*, conn: Any = None) -> Decimal:
+    """
+    The LIVE remaining credit balance, in credits. One cheap call, no job.
+
+    Why this exists at all, when `cost_ledger` already records every credit this
+    system spends: **the credit pool is shared with the operator's manual Studio
+    use** (operator-confirmed 2026-09-03, recorded in
+    `config/assets/ginrummysuper.yaml` under `generation_budget.shared_pool`).
+    The balance fell 1132.5 -> 912.99 in about a day and Phase 3's plans
+    accounted for 0.60 of that; the other ~219 credits were hand generation --
+    entirely legitimate, and entirely invisible to a ledger that only ever sees
+    calls this system makes. A guard that authorises spend by summing its OWN
+    ledger against a cap will therefore approve a generation stage against an
+    already-drained pool, REQ-009's graceful refusal never fires, and the run
+    dies mid-cycle on a hard vendor error instead -- the ungraceful version of
+    exactly what the cap exists to prevent.
+
+    So the ledger keeps its job (ATTRIBUTING spend per asset and agent role) and
+    this supplies the one thing it structurally cannot: what is actually left.
+
+    Raises `CreditBalanceUnavailable` on any failure. It never returns a
+    fallback, a cached value or `None`, because every one of those becomes
+    "plenty of credits" at the comparison site.
+    """
+    try:
+        listing = call_with_credential_watch(
+            _run, ["workspace", "list"], conn=conn, context="workspace list"
+        )
+    except CredentialsTorn:
+        # T-03-01 is a page in its own right and must not be flattened into
+        # "the balance was unreadable" -- the two need different responses.
+        raise
+    except Exception as exc:
+        raise CreditBalanceUnavailable(
+            f"could not read the live credit balance: "
+            f"{type(exc).__name__}: {_scrub(str(exc))[:400]}"
+        ) from exc
+
+    workspace = _selected_workspace(listing)
+    credits = workspace.get("credits")
+    if credits is None or isinstance(credits, bool):
+        raise CreditBalanceUnavailable(
+            f"workspace {workspace.get('id')!r} carries no numeric 'credits' "
+            f"key (got {credits!r}). Observed envelope is in "
+            f"tests/fixtures/generation/workspace_list.json."
+        )
+    try:
+        # Decimal(str(...)), never Decimal(float): the vendor reports
+        # 913.9500122070312 as a JSON float, and this number is compared
+        # against an operator-set floor.
+        return Decimal(str(credits))
+    except (InvalidOperation, ValueError) as exc:
+        raise CreditBalanceUnavailable(
+            f"workspace {workspace.get('id')!r} reported credits={credits!r}, "
+            f"which is not a number."
+        ) from exc
 
 
 def cost_dry_run(job_type: str, prompt: str, *, conn: Any = None, **params: Any) -> Decimal:

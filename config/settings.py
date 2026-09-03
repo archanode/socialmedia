@@ -152,6 +152,40 @@ def get_higgsfield_credit_usd_rate() -> Decimal:
     return rate
 
 
+def get_credit_reserve_floor() -> Decimal:
+    """
+    Credit balance below which no generation stage may launch. Fail-closed.
+
+    The companion to `get_spend_cap`, covering what that cap structurally
+    cannot: the Higgsfield pool is SHARED with the operator's manual Studio use,
+    so `cost_ledger` -- which only records calls this system makes -- is a
+    record of attribution and never a measure of what remains. See the block
+    comment in invariants.yaml and `generation_budget.shared_pool` in
+    config/assets/ginrummysuper.yaml for the measurement this follows from.
+
+    Raises `InvariantNotSet` when unset, and that refusal is the point: an
+    unwritten reserve is not a zero reserve. Whether the headroom the operator
+    keeps for hand use is per-asset or portfolio-wide is a governance decision,
+    and a default here would make it silently.
+    """
+    value = load_invariants().get("higgsfield_credit_reserve_floor")
+    if value is None:
+        raise InvariantNotSet(
+            "higgsfield_credit_reserve_floor is null in config/invariants.yaml. "
+            "No generation stage may launch until an operator sets a number. "
+            "This is fail-closed for the same reason spend_cap_usd is: the "
+            "credit pool is shared with manual Studio use, so an unset reserve "
+            "is not an unlimited one."
+        )
+    floor = Decimal(str(value))
+    if floor < 0:
+        raise InvariantNotSet(
+            f"higgsfield_credit_reserve_floor is {value!r}. A negative reserve "
+            f"is a floor that can never be reached, i.e. no floor at all."
+        )
+    return floor
+
+
 def get_evidence_thresholds() -> dict[str, Any]:
     """Evidence minimums for promotion. Empty dict is a legitimate value."""
     return dict(load_invariants().get("evidence_thresholds") or {})

@@ -44,11 +44,29 @@ Postgres, per-row chatter is the dominant cost (D-03) -- and `SUM()` over
 `cost_ledger.amount_usd` is `NUMERIC(10,4)`. Ten rows of $0.10 sum to exactly
 $1.00 here; in binary floating point they sum to 0.9999999999999999 and a $1.00
 cap silently fails to trip.
+
+The second half: the ledger is not a measure of what remains
+------------------------------------------------------------
+`check_spend_cap` answers "how much have WE spent". `check_credit_floor` answers
+"how much is actually LEFT", and the two are different questions because the
+Higgsfield credit pool is SHARED with the operator's manual Studio use --
+measured 2026-09-03, ~219 credits (about 19% of the monthly allowance) moved in
+one ordinary day without a single `cost_ledger` row.
+
+Summing our own ledger against a cap therefore authorises a generation stage
+while the real pool is already drained. REQ-009's graceful refusal never fires
+and the run dies mid-cycle on a hard vendor error instead -- the ungraceful
+version of exactly what the cap exists to prevent, with the credits spent
+getting there. So a generation stage reconciles against the live vendor balance
+BEFORE it launches, and a balance that cannot be read is a refusal, never a
+permission. The ledger keeps its own job: ATTRIBUTING spend per asset and agent
+role, which the vendor's balance cannot do.
 """
 
 from __future__ import annotations
 
 from decimal import Decimal
+from typing import Callable
 
 import psycopg
 
@@ -56,6 +74,10 @@ from config import settings
 from db.client import log_event
 
 __all__ = [
+    "CreditBalanceExhausted",
+    "CreditBalanceUnreadable",
+    "CreditFloorNotConfigured",
+    "check_credit_floor",
     "SpendCapExceeded",
     "SpendCapNotConfigured",
     "check_spend_cap",
@@ -116,6 +138,209 @@ class SpendCapNotConfigured(SpendCapExceeded):
         self.cap_usd = None
 
     reason = "cap_not_configured"
+
+
+class CreditBalanceRefusal(SpendCapExceeded):
+    """
+    Base for the three refusals that come from the LIVE vendor balance.
+
+    The ledger half of REQ-009 above answers "how much have WE spent". It cannot
+    answer "how much is left", because the Higgsfield credit pool is shared with
+    the operator's manual Studio use (measured 2026-09-03: ~219 credits, ~19% of
+    the monthly allowance, moved in a day and never touched `cost_ledger`). A
+    guard that reads its own ledger as the remaining balance authorises a stage
+    against a drained pool; the refusal REQ-009 promises never fires and the run
+    dies mid-cycle on a vendor error instead.
+
+    A SUBCLASS of SpendCapExceeded for the same reason `SpendCapNotConfigured`
+    is one: every existing `except SpendCapExceeded: refuse` call site --
+    including `orchestrator/state_machine.py`'s, which pages and leaves the run
+    resumable -- is already correct for these without knowing they exist.
+    """
+
+    def __init__(self, message: str) -> None:
+        Exception.__init__(self, message)
+        self.asset_id = None
+        self.spent = None
+        self.cap_usd = None
+        #: The live balance, when one was actually read. `None` means the
+        #: vendor could not be asked -- deliberately not zero, because a zero
+        #: reads as a measurement and this is the absence of one.
+        self.balance = None
+        self.floor = None
+
+
+class CreditFloorNotConfigured(CreditBalanceRefusal):
+    """No reserve floor is set, so no generation stage may launch."""
+
+    reason = "credit_floor_not_configured"
+
+
+class CreditBalanceUnreadable(CreditBalanceRefusal):
+    """
+    The vendor balance could not be read, so spending is refused.
+
+    THE inversion this whole mechanism exists to prevent. An unreachable vendor
+    must never become "plenty of credits" -- the fallback that looks harmless
+    (carry on, we will find out when a call fails) is precisely the mid-cycle
+    hard failure the graceful refusal replaces, plus the credits already spent
+    getting there.
+    """
+
+    reason = "credit_balance_unreadable"
+
+
+class CreditBalanceExhausted(CreditBalanceRefusal):
+    """The live balance has reached the operator's reserve floor."""
+
+    reason = "credit_balance_exhausted"
+
+
+def check_credit_floor(
+    conn: psycopg.Connection,
+    *,
+    balance_reader: Callable[[], Decimal],
+    provider: str,
+    asset_id: int | None = None,
+    window_days: int | None = None,
+    run_id: int | None = None,
+    stage_id: int | None = None,
+    stage_name: str | None = None,
+) -> Decimal:
+    """
+    Reconcile against the LIVE vendor balance before a stage launches.
+
+    Returns the balance when the launch is permitted; raises a
+    `CreditBalanceRefusal` (hence a `SpendCapExceeded`) when it is not. The
+    three refusal reasons are kept distinct because they need three different
+    operator responses -- set a floor, fix the vendor connection, top up or wait
+    for the allowance to roll -- and a pager that cannot tell them apart gives
+    the wrong instruction at 3am.
+
+    `balance_reader` is injected rather than imported. This module sits behind
+    the D-05 chokepoint and must not grow a dependency on any vendor adapter;
+    the composition root passes `generation.higgsfield_cli.credit_balance`.
+
+    When `window_days` is supplied, a `spend.reconciled` event records the live
+    balance alongside the ledger sum for the same window. That event is the only
+    place the two numbers meet, and their DIVERGENCE is the shared-pool drift --
+    the quantity nobody can compute after the fact, because the ledger has no
+    row for what the operator generated by hand.
+    """
+    try:
+        floor = settings.get_credit_reserve_floor()
+    except settings.InvariantNotSet as exc:
+        refusal = CreditFloorNotConfigured(str(exc))
+        _log_credit_refusal(
+            conn,
+            refusal,
+            provider=provider,
+            asset_id=asset_id,
+            run_id=run_id,
+            stage_id=stage_id,
+            stage_name=stage_name,
+        )
+        raise refusal from exc
+
+    try:
+        balance = balance_reader()
+    except Exception as exc:
+        refusal = CreditBalanceUnreadable(
+            f"the live {provider} credit balance could not be read "
+            f"({type(exc).__name__}: {exc}), so no generation stage may launch. "
+            f"The ledger cannot substitute: the credit pool is shared with "
+            f"manual use, so a ledger sum is a record of what this system spent "
+            f"and never a measure of what is left. Refusing is the graceful "
+            f"outcome; proceeding buys a mid-cycle hard failure."
+        )
+        refusal.floor = floor
+        _log_credit_refusal(
+            conn,
+            refusal,
+            provider=provider,
+            asset_id=asset_id,
+            run_id=run_id,
+            stage_id=stage_id,
+            stage_name=stage_name,
+        )
+        raise refusal from exc
+
+    ledger_usd = (
+        rolling_spend(conn, asset_id, window_days) if window_days is not None else None
+    )
+
+    # `<=`, matching `check_spend_cap`'s `>=`: at the floor the reserve is
+    # already consumed, and the stage about to launch would spend past it.
+    if balance <= floor:
+        refusal = CreditBalanceExhausted(
+            f"live {provider} balance is {balance} credits against a reserve "
+            f"floor of {floor}: no generation stage may launch. This pool is "
+            f"shared with manual generation, so the balance can fall without "
+            f"any row appearing in cost_ledger."
+        )
+        refusal.balance = balance
+        refusal.floor = floor
+        _log_credit_refusal(
+            conn,
+            refusal,
+            provider=provider,
+            asset_id=asset_id,
+            run_id=run_id,
+            stage_id=stage_id,
+            stage_name=stage_name,
+            ledger_usd=ledger_usd,
+        )
+        raise refusal
+
+    log_event(
+        conn,
+        "spend.reconciled",
+        provider=provider,
+        asset_id=asset_id,
+        run_id=run_id,
+        stage_id=stage_id,
+        stage_name=stage_name,
+        # str(), not float: these are the exact numbers the comparison used,
+        # and a float round trip through JSON would corrupt them.
+        balance_credits=str(balance),
+        floor_credits=str(floor),
+        ledger_usd=None if ledger_usd is None else str(ledger_usd),
+        window_days=window_days,
+    )
+    return balance
+
+
+def _log_credit_refusal(
+    conn: psycopg.Connection,
+    refusal: "CreditBalanceRefusal",
+    *,
+    provider: str,
+    asset_id: int | None,
+    run_id: int | None,
+    stage_id: int | None,
+    stage_name: str | None,
+    ledger_usd: Decimal | None = None,
+) -> None:
+    """
+    Record the refusal under the SAME `spend.refused` category the cap uses.
+
+    One category, so "why did this stage not launch" is one query whichever half
+    of REQ-009 said no. The `reason` field is what distinguishes them, and the
+    health job already pages on this category.
+    """
+    log_event(
+        conn,
+        "spend.refused",
+        reason=refusal.reason,
+        provider=provider,
+        asset_id=asset_id,
+        run_id=run_id,
+        stage_id=stage_id,
+        stage_name=stage_name,
+        balance_credits=None if refusal.balance is None else str(refusal.balance),
+        floor_credits=None if refusal.floor is None else str(refusal.floor),
+        ledger_usd=None if ledger_usd is None else str(ledger_usd),
+    )
 
 
 def rolling_spend(
