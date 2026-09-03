@@ -1,5 +1,18 @@
 """
-`generate_variant()`: brief -> model -> composite -> gates -> C2PA -> upload.
+`generate_variant()`: brief -> model -> composite/assemble -> gates -> C2PA -> upload.
+
+Two lanes, one sequence
+------------------------
+`kind="image"` generates one still and composites text onto it.
+`kind="video"` generates one clip PER SHOT, assembles them into a 15-30s cut
+with the hook first and captions burned in, and hands that cut to the same tail.
+
+The lanes diverge for exactly one step -- `compositing.composite_image` versus
+`assembly.assemble` -- and share everything before and after it: the REQ-025
+brief gate, the REQ-009 ledger-before-the-call ordering, the ambiguous-failure
+handling, the five gates, the C2PA embed, the upload and the row updates. That
+is deliberate. A second pipeline for video would be a second place for the
+ordering rules below to be got wrong, and the rules are the product.
 
 This function is mostly ORDER, and the order is the product. Each step is small
 and lives in its own module; what cannot live anywhere else is the sequence, and
@@ -29,6 +42,16 @@ three points in it are contractual rather than stylistic:
      here silently publishes unprovenanced bytes while every function still
      returns success.
 
+     The video lane inherits this rule UNCHANGED, and it had to be re-measured
+     before that could be said: sign an assembled mp4, re-encode it with ffmpeg,
+     read it back -> `ManifestNotFound: no JUMBF data found` (2026-09-03, this
+     machine, `test_qa_gates_spec.py::test_sign_then_reencode_destroys_the_manifest`).
+     So `assembly.assemble` -- which runs several ffmpeg encodes -- must finish
+     entirely before `embed_manifest`, and nothing may re-encode afterwards. The
+     temptation is more real on this lane than on the image one: a "quick"
+     faststart remux or a bitrate trim after signing looks harmless and
+     silently strips the manifest.
+
 Injectable seams, production defaults
 --------------------------------------
 `port`, `classifier` and `upload` default to the real HiggsfieldCLI, the real
@@ -48,18 +71,19 @@ calls `generate create --wait`, which would leave nothing to resume from at all.
 
 from __future__ import annotations
 
+import dataclasses
 import pathlib
 import subprocess
 import tempfile
 import time
 from decimal import Decimal
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 import httpx
 
 from config import settings
 from db.spend_guard import check_spend_cap
-from generation import c2pa_embed, compositing, qa_gates
+from generation import assembly, c2pa_embed, compositing, qa_gates
 from generation.briefs import build_generation_brief
 from generation.compositing import BrandKit
 from generation.higgsfield_cli import (
@@ -193,97 +217,29 @@ def _poll_until_done(
     )
 
 
-def generate_variant(
+def _submit_and_poll(
     conn: Any,
+    port: Any,
+    brief: dict[str, Any],
     *,
-    content_item_id: int,
-    job_type: str,
-    scene_prompt: str,
-    brand_kit: BrandKit,
-    headline: str,
-    cta: str,
-    caption: str | None = None,
-    platform: str | None = None,
-    attribution_url: str | None = None,
-    label: str = "v1",
-    classifier: Callable[..., Any] | None = None,
-    port: Any = None,
-    upload: Callable[..., str] | None = None,
-    work_dir: pathlib.Path | None = None,
-    poll_timeout_s: int = POLL_TIMEOUT_S,
-    poll_interval_s: int = POLL_INTERVAL_S,
-    on_poll_record: Callable[[dict[str, Any]], None] | None = None,
-    **params: Any,
-) -> dict[str, Any]:
+    generation_job_id: int,
+    poll_timeout_s: int,
+    poll_interval_s: int,
+    on_poll_record: Callable[[dict[str, Any]], None] | None,
+    job_ids: list[str],
+) -> str:
     """
-    Take one scene prompt all the way to a selected `content_variants` row.
+    One clip: submit, record the handle, poll to terminal, return the result URL.
 
-    Returns `{"variant_id", "generation_job_id", "job_id", "asset_url",
-    "qa_json", "is_selected", "credits", "cost_usd"}`.
+    Extracted from `generate_variant` when the video lane arrived, because the
+    video lane needs to do this N times and a copy of the ambiguous-failure
+    handling would be a second place to get it subtly wrong. The extraction is
+    exact -- the image lane runs this with N=1 and reaches the same statements
+    in the same order it always did.
+
+    Appends the platform job id to `job_ids` as soon as it is trustworthy, so a
+    caller can report which clips were submitted even when a later one fails.
     """
-    # -- 1. REQ-025. Before anything else, and before any spend -------------
-    brief = build_generation_brief(job_type, scene_prompt, **params)
-
-    asset_id = _asset_id_for_item(conn, content_item_id)
-    port = port if port is not None else HiggsfieldCLI(conn=conn)
-    work = pathlib.Path(
-        work_dir or tempfile.mkdtemp(prefix=f"genvariant-{content_item_id}-")
-    )
-
-    # -- 2. Workspace preamble (Pitfall 3): idempotent, no workspace no job --
-    if hasattr(port, "submit") and isinstance(port, HiggsfieldCLI):
-        ensure_workspace(conn=conn)
-
-    # -- 3. Price it LIVE, then check the breaker, then write the ledger -----
-    credits = _price(port, job_type, scene_prompt, conn=conn, **params)
-    rate = settings.get_higgsfield_credit_usd_rate()
-    cap_usd, window_days = settings.get_spend_cap()
-    # Raises SpendCapExceeded / SpendCapNotConfigured. Deliberately uncaught:
-    # there is no "proceed anyway" branch, which is what fail-closed means.
-    check_spend_cap(conn, asset_id, cap_usd, window_days)
-
-    # cost_ledger.amount_usd is NUMERIC(10,4); quantize here rather than
-    # letting the driver round, so the number in the row is the number this
-    # code computed and the test can assert on it exactly.
-    cost_usd = (credits * rate).quantize(Decimal("0.0001"))
-
-    cost_block = {
-        "credits": str(credits),
-        "rate_used": str(rate),
-        "amount_usd": str(cost_usd),
-        # The open question, carried in the data rather than only in a comment:
-        # whoever ratifies the pricing model in 03-06 can recompute every
-        # historical row from `credits` without re-running a generation.
-        "rate_ratified": False,
-    }
-
-    variant_id = conn.execute(
-        "INSERT INTO content_variants (content_item_id, label, qa_json, is_selected) "
-        "VALUES (%s, %s, %s, false) RETURNING id",
-        (content_item_id, label, "{}"),
-    ).fetchone()[0]
-
-    generation_job_id = conn.execute(
-        "INSERT INTO generation_jobs "
-        "(variant_id, provider, model, request_json, status, started_at) "
-        "VALUES (%s, %s, %s, %s, 'submitted', now()) RETURNING id",
-        (
-            variant_id,
-            PROVIDER,
-            job_type,
-            _json({**brief, "cost": cost_block}),
-        ),
-    ).fetchone()[0]
-
-    # BEFORE the platform call. See the module docstring, point 1.
-    conn.execute(
-        "INSERT INTO cost_ledger "
-        "(asset_id, agent_role, provider, category, amount_usd, ref_id) "
-        "VALUES (%s, %s, %s, 'generation', %s, %s)",
-        (asset_id, AGENT_ROLE, PROVIDER, cost_usd, f"generation_job:{generation_job_id}"),
-    )
-
-    # -- 4. Submit and poll --------------------------------------------------
     try:
         submitted = port.submit(brief)
         # BEFORE anything trusts the id. `str(None)` is the truthy string
@@ -301,6 +257,7 @@ def generate_variant(
                 f"list the provider's recent jobs before submitting again."
             )
         job_id = str(raw_job_id)
+        job_ids.append(job_id)
         conn.execute(
             "UPDATE generation_jobs SET status = 'running', request_json = "
             "request_json || %s WHERE id = %s",
@@ -323,6 +280,7 @@ def generate_variant(
             raise GenerationFailed(
                 f"job {job_id} reported {SUCCESS_STATUS!r} with no result_url"
             )
+        return str(result_url)
     except Exception as exc:
         # `failed` is a CLAIM: "this did not happen." For an ambiguous failure
         # we do not know that, and asserting it strands a job nobody will
@@ -352,16 +310,229 @@ def generate_variant(
         # that lets a retry loop burn a subscription invisibly.
         raise
 
-    # -- 5. Bytes -> composite -> gates --------------------------------------
-    raw_path = _download(str(result_url), work / f"raw-{job_id}{_suffix(result_url)}")
-    composited = compositing.composite_image(
-        raw_path,
-        work / f"composite-{job_id}.jpg",
-        brand_kit=brand_kit,
-        headline=headline,
-        cta=cta,
+
+def generate_variant(
+    conn: Any,
+    *,
+    content_item_id: int,
+    job_type: str,
+    scene_prompt: str,
+    brand_kit: BrandKit,
+    headline: str,
+    cta: str,
+    kind: str = "image",
+    clip_prompts: Sequence[str] | None = None,
+    hook_clip_index: int = 0,
+    caption_lines: Sequence[str] = (),
+    audio_source: str = assembly.SILENT,
+    audio_path: pathlib.Path | None = None,
+    cover_ts: float = 1.0,
+    caption: str | None = None,
+    platform: str | None = None,
+    attribution_url: str | None = None,
+    label: str = "v1",
+    classifier: Callable[..., Any] | None = None,
+    port: Any = None,
+    upload: Callable[..., str] | None = None,
+    work_dir: pathlib.Path | None = None,
+    poll_timeout_s: int = POLL_TIMEOUT_S,
+    poll_interval_s: int = POLL_INTERVAL_S,
+    on_poll_record: Callable[[dict[str, Any]], None] | None = None,
+    **params: Any,
+) -> dict[str, Any]:
+    """
+    Take one brief -- or one shot list -- to a selected `content_variants` row.
+
+    Returns `{"variant_id", "generation_job_id", "generation_job_ids", "job_id",
+    "job_ids", "asset_url", "asset_path", "cover_path", "duration_s", "kind",
+    "qa_json", "is_selected", "credits", "cost_usd"}`.
+
+    `kind="video"` requires `clip_prompts`: one prompt per shot, each submitted
+    and polled separately, then assembled. `hook_clip_index` names which of them
+    opens the cut. `caption_lines` are burned in; with no voiceover their
+    windows are distributed evenly across the assembled duration.
+
+    `generation_job_id` is the FIRST job (the hook's) so the single-FK column on
+    `content_variants` keeps meaning something on both lanes; the complete set
+    is `generation_job_ids` and is queryable as
+    `SELECT * FROM generation_jobs WHERE variant_id = ...`.
+    """
+    if kind not in ("image", "video"):
+        raise ValueError(f"kind must be 'image' or 'video', not {kind!r}")
+
+    # -- 1. REQ-025 on EVERY prompt, before anything else and before any spend
+    #
+    # One brief per clip, each through the same builder. A shot list is N
+    # chances to smuggle a text-render instruction, not one, and building the
+    # first through the gate and the rest around it is exactly the bypass
+    # `test_no_text_render_bypass.py` exists to make impossible.
+    if kind == "video":
+        if not clip_prompts:
+            raise ValueError(
+                "kind='video' requires clip_prompts -- one prompt per shot. A "
+                "single generated clip tops out around 5-10s and engagement "
+                "peaks at 15-30s [E], so a one-clip video plan cannot reach a "
+                "publishable length."
+            )
+        prompts = list(clip_prompts)
+    else:
+        prompts = [scene_prompt]
+
+    briefs = [build_generation_brief(job_type, prompt, **params) for prompt in prompts]
+
+    asset_id = _asset_id_for_item(conn, content_item_id)
+    port = port if port is not None else HiggsfieldCLI(conn=conn)
+    work = pathlib.Path(
+        work_dir or tempfile.mkdtemp(prefix=f"genvariant-{content_item_id}-")
     )
 
+    # -- 2. Workspace preamble (Pitfall 3): idempotent, no workspace no job --
+    if hasattr(port, "submit") and isinstance(port, HiggsfieldCLI):
+        ensure_workspace(conn=conn)
+
+    # -- 3. Price it LIVE, then check the breaker, then write the ledger -----
+    #
+    # ALL clips are priced before ANY row is written. Two reasons, both learned
+    # from the image path rather than invented here: the cap must be judged
+    # against what the whole variant will cost rather than against its first
+    # shot, and a refusal must leave no orphaned `content_variants` row behind.
+    # Dry runs create nothing and spend nothing, so pricing N of them up front
+    # is free.
+    clip_credits = [
+        _price(port, job_type, prompt, conn=conn, **params) for prompt in prompts
+    ]
+    credits = sum(clip_credits, Decimal("0"))
+    rate = settings.get_higgsfield_credit_usd_rate()
+    cap_usd, window_days = settings.get_spend_cap()
+    # Raises SpendCapExceeded / SpendCapNotConfigured. Deliberately uncaught:
+    # there is no "proceed anyway" branch, which is what fail-closed means.
+    check_spend_cap(conn, asset_id, cap_usd, window_days)
+
+    # cost_ledger.amount_usd is NUMERIC(10,4); quantize here rather than
+    # letting the driver round, so the number in the row is the number this
+    # code computed and the test can assert on it exactly.
+    cost_usd = (credits * rate).quantize(Decimal("0.0001"))
+
+    variant_id = conn.execute(
+        "INSERT INTO content_variants (content_item_id, label, qa_json, is_selected) "
+        "VALUES (%s, %s, %s, false) RETURNING id",
+        (content_item_id, label, "{}"),
+    ).fetchone()[0]
+
+    generation_job_ids: list[int] = []
+    job_ids: list[str] = []
+    downloaded: list[pathlib.Path] = []
+
+    for index, (brief, brief_credits) in enumerate(zip(briefs, clip_credits)):
+        clip_cost = (brief_credits * rate).quantize(Decimal("0.0001"))
+        cost_block = {
+            "credits": str(brief_credits),
+            "rate_used": str(rate),
+            "amount_usd": str(clip_cost),
+            # The open question, carried in the data rather than only in a
+            # comment: whoever ratifies the pricing model in 03-06 can recompute
+            # every historical row from `credits` without re-running a
+            # generation.
+            "rate_ratified": False,
+        }
+        if kind == "video":
+            cost_block["clip_index"] = index
+
+        generation_job_id = conn.execute(
+            "INSERT INTO generation_jobs "
+            "(variant_id, provider, model, request_json, status, started_at) "
+            "VALUES (%s, %s, %s, %s, 'submitted', now()) RETURNING id",
+            (
+                variant_id,
+                PROVIDER,
+                job_type,
+                _json({**brief, "cost": cost_block}),
+            ),
+        ).fetchone()[0]
+        generation_job_ids.append(generation_job_id)
+
+        # BEFORE the platform call. See the module docstring, point 1.
+        conn.execute(
+            "INSERT INTO cost_ledger "
+            "(asset_id, agent_role, provider, category, amount_usd, ref_id) "
+            "VALUES (%s, %s, %s, 'generation', %s, %s)",
+            (
+                asset_id,
+                AGENT_ROLE,
+                PROVIDER,
+                clip_cost,
+                f"generation_job:{generation_job_id}",
+            ),
+        )
+
+        if index > 0:
+            # Re-checked between clips, not once for the batch. A hard cap that
+            # can be overshot by the clip count because the whole shot list was
+            # waved through on one check is not a hard cap. The cost of tripping
+            # mid-run is a partly-generated variant whose clips are all in
+            # `generation_jobs` and all in `cost_ledger` -- recorded, paid for,
+            # and reconcilable, which is the honest state.
+            check_spend_cap(conn, asset_id, cap_usd, window_days)
+
+        result_url = _submit_and_poll(
+            conn,
+            port,
+            brief,
+            generation_job_id=generation_job_id,
+            poll_timeout_s=poll_timeout_s,
+            poll_interval_s=poll_interval_s,
+            on_poll_record=on_poll_record,
+            job_ids=job_ids,
+        )
+        downloaded.append(
+            _download(
+                str(result_url),
+                work / f"raw-{job_ids[-1]}-{index:02d}{_suffix(result_url)}",
+            )
+        )
+
+    generation_job_id = generation_job_ids[0]
+    job_id = job_ids[0]
+
+    # -- 5. Bytes -> composite/assemble --------------------------------------
+    cover_path: pathlib.Path | None = None
+    duration_s: float | None = None
+
+    if kind == "video":
+        plan = assembly.AssemblyPlan(
+            clips=tuple(downloaded),
+            hook_index=hook_clip_index,
+            audio_source=audio_source,
+            audio_path=audio_path,
+            captions=(),
+            cover_ts=cover_ts,
+            font_path=brand_kit.font_path,
+        )
+        if caption_lines:
+            # The windows need a duration, and the only honest source of the
+            # assembled duration is the source clips. `even_caption_windows` is
+            # the documented silent-cut fallback; a voiceover's timing comes
+            # from its transcript, which is `generation/voices.py`'s job.
+            total = sum(assembly.duration_of(clip) for clip in plan.ordered_clips())
+            plan = dataclasses.replace(
+                plan, captions=assembly.even_caption_windows(caption_lines, total)
+            )
+        assembled = assembly.assemble(
+            plan, work / f"cut-{job_id}.mp4", work_dir=work / "assembly"
+        )
+        rendered = assembled.video
+        cover_path = assembled.cover
+        duration_s = assembled.duration_s
+    else:
+        rendered = compositing.composite_image(
+            downloaded[0],
+            work / f"composite-{job_id}.jpg",
+            brand_kit=brand_kit,
+            headline=headline,
+            cta=cta,
+        )
+
+    # -- 6. Gates ------------------------------------------------------------
     # The caption seam. 03-03 built and tested caption compliance at the
     # `run_gates` boundary and left it unfed, because nothing upstream produced
     # a caption until the copywriter existed. It does now, so this is where the
@@ -372,7 +543,7 @@ def generate_variant(
     # depend on an asset yaml existing, which would turn a missing config file
     # into a generation outage for work that never needed the record.
     verdicts = qa_gates.run_gates(
-        composited,
+        rendered,
         conn=conn,
         asset_id=asset_id,
         caption=caption,
@@ -385,10 +556,15 @@ def generate_variant(
     )
     selected = qa_gates.all_passed(verdicts)
 
-    # -- 6. C2PA LAST, then upload, with nothing in between ------------------
+    # -- 7. C2PA LAST, then upload, with nothing in between ------------------
+    #
+    # Same step, same position, both lanes. The only difference is the suffix,
+    # and it has to be the RIGHT suffix: `c2pa` selects its container binding
+    # from the file extension, so signing an mp4 into a `.jpg` asks it to write
+    # a JPEG manifest over BMFF bytes.
     signed = c2pa_embed.embed_manifest(
-        composited,
-        work / f"final-{job_id}.jpg",
+        rendered,
+        work / f"final-{job_id}{rendered.suffix}",
         model=job_type,
         prompt_digest=c2pa_embed.digest_prompt(scene_prompt),
     )
@@ -417,18 +593,28 @@ def generate_variant(
             variant_id,
         ),
     )
-    conn.execute(
-        "UPDATE generation_jobs SET status = 'completed', completed_at = now(), "
-        "cost_usd = %s WHERE id = %s",
-        (cost_usd, generation_job_id),
-    )
+    # Every clip's own row is completed with ITS OWN cost, not the variant
+    # total. Stamping the total on each of three rows would triple the apparent
+    # spend to anyone summing `generation_jobs.cost_usd`, and that column is
+    # exactly what 03-06's pricing review will sum.
+    for clip_job_id, clip_credit in zip(generation_job_ids, clip_credits):
+        conn.execute(
+            "UPDATE generation_jobs SET status = 'completed', completed_at = now(), "
+            "cost_usd = %s WHERE id = %s",
+            ((clip_credit * rate).quantize(Decimal("0.0001")), clip_job_id),
+        )
 
     return {
         "variant_id": variant_id,
         "generation_job_id": generation_job_id,
+        "generation_job_ids": generation_job_ids,
         "job_id": job_id,
+        "job_ids": job_ids,
+        "kind": kind,
         "asset_url": asset_url,
         "asset_path": str(signed),
+        "cover_path": str(cover_path) if cover_path else None,
+        "duration_s": duration_s,
         "qa_json": verdicts,
         "is_selected": selected,
         "credits": credits,
@@ -487,8 +673,19 @@ def _json(value: Any) -> str:
 
 
 def _suffix(url: str) -> str:
+    """
+    The download's extension, from an allow-list rather than from the URL.
+
+    A result URL is third-party input and its path component is not something to
+    hand to the filesystem uncritically. Video suffixes joined the list when the
+    video lane landed; an unrecognised one still falls back to `.png`, which is
+    wrong for a clip -- but a clip whose URL advertises no known container is
+    already a case for the spec gate to refuse, not for this function to guess
+    at.
+    """
     suffix = pathlib.Path(str(url).split("?", 1)[0]).suffix
-    return suffix if suffix in (".png", ".jpg", ".jpeg", ".webp") else ".png"
+    known = (".png", ".jpg", ".jpeg", ".webp", ".mp4", ".mov", ".webm", ".m4v")
+    return suffix if suffix in known else ".png"
 
 
 def call_under_credential_watch(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:

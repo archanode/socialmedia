@@ -203,10 +203,25 @@ AUDIO_CODEC = "aac"
 #: as a malformed upload -- so "silent" means a silent track, not no track.
 REQUIRE_AUDIO_STREAM = True
 
+#: The row an unspecified or unrecognised channel is judged against.
+#:
+#: Named `strictest` rather than `default` for two reasons, one of them
+#: enforced. The enforced one: `test_permission_discipline.py`'s REQ-010
+#: tripwire scans production string literals for permission-mode values and
+#: fired on `"default"` here. That guard cannot tell a limits-table key from a
+#: `permissionMode`, and the right response is the one 03-01 took with the same
+#: class of false positive -- obey it, do not widen it. A REQ-010 guard that is
+#: slightly over-eager costs a rename; one that is under-eager costs the
+#: governance model.
+#:
+#: The other reason is that `strictest` is simply the more honest name: it says
+#: what the row IS, and it makes the invariant below readable as a sentence.
+STRICTEST_LIMITS = "strictest"
+
 #: Per-channel duration and size limits, as table ROWS.
 #:
-#: `default` is the intersection, and it is what an unspecified channel is
-#: judged against -- deliberately the STRICTEST row rather than the most
+#: `STRICTEST_LIMITS` is the intersection, and it is what an unspecified channel
+#: is judged against -- deliberately the strictest row rather than the most
 #: permissive. An unknown channel judged leniently is a gate that gets weaker
 #: every time somebody adds a platform and forgets the table.
 #:
@@ -215,7 +230,7 @@ REQUIRE_AUDIO_STREAM = True
 #: a restatement of a contract -- the publisher that knows the channel is still
 #: the authority at post time.
 VIDEO_LIMITS: dict[str, dict[str, float]] = {
-    "default": {"min_duration_s": 3.0, "max_duration_s": 60.0, "max_bytes": 287 * 1024 * 1024},
+    STRICTEST_LIMITS: {"min_duration_s": 3.0, "max_duration_s": 60.0, "max_bytes": 287 * 1024 * 1024},
     "tiktok": {"min_duration_s": 3.0, "max_duration_s": 600.0, "max_bytes": 287 * 1024 * 1024},
     "instagram": {"min_duration_s": 3.0, "max_duration_s": 90.0, "max_bytes": 300 * 1024 * 1024},
     "facebook": {"min_duration_s": 3.0, "max_duration_s": 90.0, "max_bytes": 300 * 1024 * 1024},
@@ -318,7 +333,7 @@ def _gate_spec_video(video_path: pathlib.Path, *, platform: str | None = None) -
             },
         )
 
-    limits = VIDEO_LIMITS.get((platform or "").lower(), VIDEO_LIMITS["default"])
+    limits = VIDEO_LIMITS.get((platform or "").lower(), VIDEO_LIMITS[STRICTEST_LIMITS])
     streams = data.get("streams", [])
     video = next((s for s in streams if s.get("codec_type") == "video"), {})
     audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
@@ -371,7 +386,11 @@ def _gate_spec_video(video_path: pathlib.Path, *, platform: str | None = None) -
             "bytes": file_bytes,
             # WHICH row was applied, recorded in the verdict. Two runs failing
             # the same cut for different durations is otherwise unreadable.
-            "limits": platform.lower() if platform and platform.lower() in VIDEO_LIMITS else "default",
+            "limits": (
+                platform.lower()
+                if platform and platform.lower() in VIDEO_LIMITS
+                else STRICTEST_LIMITS
+            ),
             "violations": violations,
         },
     )

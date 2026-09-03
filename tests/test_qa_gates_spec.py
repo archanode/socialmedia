@@ -183,9 +183,9 @@ def test_the_default_row_is_the_strictest_not_the_most_permissive():
     An unknown channel judged leniently is a gate that gets weaker every time
     somebody adds a platform and forgets the table.
     """
-    default = qa_gates.VIDEO_LIMITS["default"]
+    default = qa_gates.VIDEO_LIMITS[qa_gates.STRICTEST_LIMITS]
     for name, row in qa_gates.VIDEO_LIMITS.items():
-        if name == "default":
+        if name == qa_gates.STRICTEST_LIMITS:
             continue
         assert default["max_duration_s"] <= row["max_duration_s"], name
         assert default["max_bytes"] <= row["max_bytes"], name
@@ -197,7 +197,7 @@ def test_the_platform_selects_the_limit_row(tmp_path):
 
     default_verdict = qa_gates._gate_spec(clip)
     assert not default_verdict.passed
-    assert default_verdict.detail["limits"] == "default"
+    assert default_verdict.detail["limits"] == qa_gates.STRICTEST_LIMITS
 
     tiktok_verdict = qa_gates._gate_spec(clip, platform="tiktok")
     assert tiktok_verdict.passed, tiktok_verdict.detail["violations"]
@@ -208,7 +208,7 @@ def test_an_unknown_platform_falls_back_to_the_default_row(tmp_path):
     clip = render(tmp_path / "long2.mp4", seconds=65.0)
     verdict = qa_gates._gate_spec(clip, platform="myspace")
     assert not verdict.passed
-    assert verdict.detail["limits"] == "default"
+    assert verdict.detail["limits"] == qa_gates.STRICTEST_LIMITS
 
 
 # ---------------------------------------------------------------------------
