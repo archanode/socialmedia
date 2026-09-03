@@ -87,7 +87,7 @@ into a plan's `must_haves`.
   at the hook layer (not by the agent declining); the path is asserted absent from every agent's
   write allowlist, including glob expansions.
 
-- [ ] **REQ-009**: Spend capped in code. Every LLM and generation call writes to `cost_ledger`
+- [x] **REQ-009**: Spend capped in code. Every LLM and generation call writes to `cost_ledger`
   tagged by asset and agent role. A guard function checks the rolling sum before launching any stage
   and refuses past the cap. Plus `max_budget_usd` per query and caps on
   `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` and `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS`.
@@ -243,7 +243,7 @@ into a plan's `must_haves`.
   produces a working replacement, and records the event; asserts a malformed-but-non-empty response
   also triggers heal rather than being ingested.
 
-- [ ] **REQ-018**: Five pre-publish QA gates. Vision-model QA against a rubric (garbled text,
+- [x] **REQ-018**: Five pre-publish QA gates. Vision-model QA against a rubric (garbled text,
   artifacts, warped logos, brand-color match); CLIP-based aesthetic score with a 1–10 gate;
   safety/NSFW moderation as a hard gate; perceptual-hash duplicate detection against a rolling
   window of recent posts per asset; `ffprobe` spec validation against a hard-coded table (9:16,
@@ -469,7 +469,7 @@ lands.
 | Requirement | Phase | Also enforced in | Status |
 |-------------|-------|------------------|--------|
 | REQ-008 Invariants read-only | Phase 01 | — | Complete (01-05) |
-| REQ-009 Spend capped in code | Phase 01 | Phase 03, Phase 05 | **Partial** — see note; Phase 03's generation call sites now carry their own ledger-ordering proof (03-01), which is what the note asks each spending phase for |
+| REQ-009 Spend capped in code | Phase 01 | Phase 03, Phase 05 | **Partial** — see note; Phase 03's generation call sites now carry their own ledger-ordering proof (03-01), which is what the note asks each spending phase for; 03-02 adds the failure-path half — the ledger row survives every failure class, and an ambiguous submit is recorded as `submitted` rather than `failed` so credits spent on a job we never got a handle for stay reconcilable |
 | REQ-010 Permission discipline | Phase 01 | — | Complete (01-05) |
 | REQ-014 Crash-resume state machine | Phase 01 | — | Complete (01-01) |
 | REQ-027 Versioned strategies | Phase 01 (schema) | Phase 05, Phase 06 | Complete (01-03) |

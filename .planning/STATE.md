@@ -3,16 +3,16 @@ gsd_state_version: 1.0
 current_phase: 3
 current_phase_name: Generation pipeline
 status: executing
-stopped_at: Completed 03-01-PLAN.md
-last_updated: "2026-09-03T11:29:06.942Z"
+stopped_at: Completed 03-02-PLAN.md
+last_updated: "2026-09-03T12:02:02.619Z"
 last_activity: 2026-09-03
 last_activity_desc: "03-01 DONE: the generation tracer works end to end live -- one real image through brief, hf.exe, composite, five QA gates, C2PA and upload for 0.12 credits. Running it found four things the plan/RESEARCH had wrong. Suite 954 passing (was 892)."
-state_head: d6e6c645f5c4d371645557a79b8c94b935c19c9d
+state_head: 8aa3532d0e7d14ccac0b988601556cb8ef720944
 progress:
   total_phases: 8
   completed_phases: 2
   total_plans: 20
-  completed_plans: 14
+  completed_plans: 15
   percent: 25
 ---
 
@@ -384,6 +384,7 @@ Progress: [███░░░░░░░] 25%
 | Phase 02 P08 | 118 min | 3 tasks | 6 files |
 | Phase 02 P05 | 55 min | 3 tasks | 9 files |
 | Phase 3 P01 | 95min | 3 tasks | 26 files |
+| Phase 03 P02 | 20min | 2 tasks | 7 files |
 
 ## Accumulated Context
 
@@ -477,6 +478,9 @@ Decisions are logged in PROJECT.md Key Decisions table. Locked at initialization
 - [Phase 3]: Spec gate checks aspect ratio + edge bounds, not an exact dimension whitelist -- the vendor normalizes dimensions (1536 at quality 1.5k, 2048 at 2k) and the planned whitelist rejected the pipeline's own correct output on the first live run (03-01)
 - [Phase 3]: qa_gates reaches Haiku through orchestrator.agent_stage.run_structured_call, not claude_agent_sdk.query -- the 'query lives in exactly one module' tripwire was obeyed by adding a second caller-facing function in the sanctioned module rather than widening the tripwire's allowed set (03-01)
 - [Phase 3]: higgsfield_credit_usd_rate = 0.033 is the CONSERVATIVE bound and is recorded UNRATIFIED; raw credits are preserved in generation_jobs.request_json so 03-06 can recompute all history under whatever pricing model the operator ratifies (03-01)
+- [Phase 3]: Fakes COPY observed envelopes rather than loading fixture files -- a fake that reads its fixtures cannot be verified against them
+- [Phase 3]: An ambiguous submit failure (timeout/reset/partial_write) leaves generation_jobs at 'submitted' with the error recorded, never 'failed' -- an unknown outcome is not recorded as a definite one
+- [Phase 3]: Credential MISSING and TORN are one detection class; an access-token renewal against an unchanged refresh token logs higgsfield.access_token_refreshed, distinct from credential_rotated
 
 ### Pending Todos
 
@@ -552,6 +556,6 @@ None yet.
 
 ## Session
 
-**Last session:** 2026-09-03T11:28:53.965Z
-**Stopped at:** Completed 03-01-PLAN.md
+**Last session:** 2026-09-03T12:02:02.357Z
+**Stopped at:** Completed 03-02-PLAN.md
 **Resume file:** None
