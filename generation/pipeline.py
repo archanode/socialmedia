@@ -14,7 +14,16 @@ three points in it are contractual rather than stylistic:
      cap refuses, an over-cap ledger refuses, and neither refusal is catchable
      into a "well, proceed anyway" branch here.
 
-  3. `embed_manifest` is the LAST write and `upload_asset` immediately follows.
+  3. An AMBIGUOUS submit failure is never recorded as a definite one. A timed
+     out or reset call may have created the job and spent the credits, and
+     `partial_write` -- an accepted-looking response with no id in it -- means
+     the platform may hold a job whose handle never reached us. Those leave
+     `generation_jobs` at 'submitted' WITH an error, which reads as "we told
+     them, we do not know what happened"; only a failure the platform actually
+     answered gets 'failed'. Recording an unknown outcome as a known one is the
+     same defect REQ-001's outbox exists to prevent, one boundary over.
+
+  4. `embed_manifest` is the LAST write and `upload_asset` immediately follows.
      Nothing touches the file in between -- 03-TOOLING-PROBE.md §4 measured that
      a Pillow re-encode after signing leaves `ManifestNotFound`, so a reordering
      here silently publishes unprovenanced bytes while every function still
@@ -40,6 +49,7 @@ calls `generate create --wait`, which would leave nothing to resume from at all.
 from __future__ import annotations
 
 import pathlib
+import subprocess
 import tempfile
 import time
 from decimal import Decimal
@@ -73,6 +83,32 @@ POLL_TIMEOUT_S = 900
 
 class GenerationFailed(RuntimeError):
     """The job reached a terminal state that was not success, or timed out."""
+
+
+class SubmitOutcomeUnknown(GenerationFailed):
+    """
+    `submit` returned without a usable job id -- the port's `partial_write`.
+
+    Its own type because the RECOVERY differs from every other failure here:
+    the platform may well have queued and charged for a job whose id we never
+    received, so this is a reconciliation task, not a retry. Retrying blindly
+    is how one paid-for orphan becomes two.
+    """
+
+
+#: Failures that leave the PLATFORM's state unknown to us.
+#:
+#: A timed-out or reset submit may have landed. `subprocess.TimeoutExpired` is
+#: listed explicitly and is the one that matters in production: it does NOT
+#: subclass `TimeoutError` (it inherits `SubprocessError`), so a guard written
+#: against `TimeoutError` alone would work against every fake and miss the only
+#: timeout hf.exe can actually raise.
+AMBIGUOUS_FAILURES = (
+    TimeoutError,
+    ConnectionResetError,
+    subprocess.TimeoutExpired,
+    SubmitOutcomeUnknown,
+)
 
 
 def _asset_id_for_item(conn: Any, content_item_id: int) -> int:
@@ -227,7 +263,21 @@ def generate_variant(
     # -- 4. Submit and poll --------------------------------------------------
     try:
         submitted = port.submit(brief)
-        job_id = str(submitted["job_id"])
+        # BEFORE anything trusts the id. `str(None)` is the truthy string
+        # "None", so the obvious `job_id = str(submitted["job_id"])` marks the
+        # job 'running', polls a handle that names nothing, and surfaces the
+        # real cause several steps later as an unrelated poll error. That is
+        # threat T-01-13 at the generation boundary: `partial_write` raises no
+        # exception at all, so "did not throw" is not "succeeded".
+        raw_job_id = submitted.get("job_id")
+        if not raw_job_id:
+            raise SubmitOutcomeUnknown(
+                f"`submit` returned no job id ({submitted!r}). The platform may "
+                f"have accepted and CHARGED for a job whose handle never "
+                f"reached us, so this is a reconciliation task, not a retry -- "
+                f"list the provider's recent jobs before submitting again."
+            )
+        job_id = str(raw_job_id)
         conn.execute(
             "UPDATE generation_jobs SET status = 'running', request_json = "
             "request_json || %s WHERE id = %s",
@@ -251,11 +301,29 @@ def generate_variant(
                 f"job {job_id} reported {SUCCESS_STATUS!r} with no result_url"
             )
     except Exception as exc:
-        conn.execute(
-            "UPDATE generation_jobs SET status = 'failed', completed_at = now(), "
-            "error = %s WHERE id = %s",
-            (f"{type(exc).__name__}: {exc}"[:2000], generation_job_id),
-        )
+        # `failed` is a CLAIM: "this did not happen." For an ambiguous failure
+        # we do not know that, and asserting it strands a job nobody will
+        # reconcile while the credits are already gone. So an ambiguous outcome
+        # stays 'submitted' -- "we told them, we do not know what happened" --
+        # and carries `error`, which is what distinguishes it from a row that
+        # has not been attempted yet. Same reasoning as REQ-001's outbox: an
+        # ambiguous outcome recorded as a definite one IS the bug.
+        #
+        # `completed_at` is set only for definite failures. A row still awaiting
+        # reconciliation is not complete, and stamping it would hide it from
+        # exactly the sweep that should pick it up.
+        if isinstance(exc, AMBIGUOUS_FAILURES):
+            conn.execute(
+                "UPDATE generation_jobs SET status = 'submitted', error = %s "
+                "WHERE id = %s",
+                (f"{type(exc).__name__}: {exc}"[:2000], generation_job_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE generation_jobs SET status = 'failed', completed_at = now(), "
+                "error = %s WHERE id = %s",
+                (f"{type(exc).__name__}: {exc}"[:2000], generation_job_id),
+            )
         # The cost_ledger row STAYS. The credits were spent whether or not the
         # bytes arrived, and a ledger that forgets failed attempts is a ledger
         # that lets a retry loop burn a subscription invisibly.

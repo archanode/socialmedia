@@ -11,6 +11,7 @@ production path visible in an import line (threat T-01-16).
 
 from connectors.fakes.base import FakeAdapterBase
 from connectors.fakes.fake_generation import FakeGenerationBackend
+from connectors.fakes.fake_higgsfield import FakeHiggsfieldCLI
 from connectors.fakes.fake_notification import FakeNotificationPort
 from connectors.fakes.fake_research import FakeResearchBackend
 from connectors.fakes.fake_tiktok import (
@@ -24,6 +25,7 @@ __all__ = [
     "ADAPTERS",
     "FakeAdapterBase",
     "FakeGenerationBackend",
+    "FakeHiggsfieldCLI",
     "FakeNotificationPort",
     "FakeResearchBackend",
     "FakeTikTokPublisher",

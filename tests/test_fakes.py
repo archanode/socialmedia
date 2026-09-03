@@ -27,6 +27,7 @@ import pytest
 
 from connectors.fakes import (
     FakeGenerationBackend,
+    FakeHiggsfieldCLI,
     FakeNotificationPort,
     FakeResearchBackend,
     FakeTikTokPublisher,
@@ -120,6 +121,20 @@ FAKES = {
         "port": GenerationPort,
         "primary": lambda fake: fake.submit({"prompt": "a placeholder request"}),
         "id_path": ("data", "job_id"),
+    },
+    "FakeHiggsfieldCLI": {
+        "factory": FakeHiggsfieldCLI,
+        "port": GenerationPort,
+        "primary": lambda fake: fake.submit(
+            {"job_type": "text2image_soul_v2", "prompt": "a card table still life"}
+        ),
+        # GROUNDED 2026-09-03 (03-01's live tracer): `generate create --json`
+        # prints a JSON ARRAY OF BARE ID STRINGS, and the adapter normalizes it
+        # to a flat `{"job_id", "job_ids", "raw"}`. The id path is one level
+        # deep because the adapter's envelope is flat -- unlike the placeholder
+        # `fake_generation` above, whose `data` wrapper was invented before any
+        # provider had been measured.
+        "id_path": ("job_id",),
     },
     "fake_research": {
         "factory": FakeResearchBackend,
