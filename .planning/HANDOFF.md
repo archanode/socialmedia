@@ -40,22 +40,34 @@ costs turned out to be PUBLISHED rather than needing measurement — the pricing
 page serves `WebFetch` a JS shell but renders in a browser, which is why desk
 research stalled and a browser settled it in one pass.
 
-**ONE QUESTION STANDS BETWEEN HERE AND PLANNING PHASE 3, and it is REQ-015 in new
-clothes.** Higgsfield's credential is a **24-hour access token plus a refresh
-token, in a plaintext file the CLI rewrites in place**. Access is solved — a
-SYSTEM-run canary read AND parsed it, and the ACL already grants SYSTEM
-FullControl, so it is user-scoped by LOCATION not encryption and the fix is a
-path, not architecture. What is unknown is whether the refresh **rotates
-single-use**. If it does, a crash between Higgsfield issuing a new pair and the
-file being rewritten loses the account until a human re-authenticates in a
-browser — and an in-place file write carries no transactional guarantee at all.
+**~~ONE QUESTION STANDS BETWEEN HERE AND PLANNING PHASE 3~~ — ANSWERED 2026-09-02
+23:44.** It was REQ-015 in new clothes: Higgsfield's credential is a 24-hour
+access token plus a refresh token in a plaintext file the CLI rewrites in place.
+Access was already solved (a SYSTEM-run canary read AND parsed it; the ACL grants
+SYSTEM FullControl, so it is user-scoped by LOCATION not encryption — a path
+problem, not architecture). The open half was whether the refresh rotates.
 
-→ **The experiment is free and needs no credits.** Run `higgsfield account` after
-23:27 local on 2026-09-02, then compare the token fingerprints recorded in
-`.planning/spikes/001-higgsfield-economics/README.md`. Both fingerprints change =
-it rotates, and Phase 3 must put that file behind the write-ahead marker pattern
-already built and crash-proven in `connectors/tiktok_oauth.py`. A browser opening
-= unattended generation dies every 24 hours.
+**It rotates.** `[V]` A read-only command triggered a real refresh and both
+fingerprints changed against the baseline (`369c30627435 → c63a8b3d20a3`,
+`cfef2fadfb82 → 9d60fe070a7a`). No browser bounce — the worst case for unattended
+operation did not happen. **Phase 3 must put that file behind the write-ahead
+marker pattern in `connectors/tiktok_oauth.py`**, and the plans now do.
+
+Two corrections worth carrying, both of which cost a cycle:
+
+- **`higgsfield account` is a command GROUP, not a leaf.** It prints help and
+  never authenticates, which is why the first probe left the file untouched and
+  briefly looked like a finding about refresh behaviour. **`workspace list` is the
+  verb that actually exercises auth** — use it for any future credential probe.
+- **"Single-use" was over-claimed, and this project had already made that exact
+  mistake once.** What was measured is that both fingerprints changed: rotation.
+  Whether the predecessor is INVALIDATED (true single-use) was not measured and
+  stays `[M]`. SPIKE-002 caught the identical over-claim on TikTok — see item 1
+  near the end of this file — and it recurred here on a second provider, which is
+  a decent argument that the `[V]`/`[M]` boundary needs checking at the moment a
+  measurement is written up, not later. Nothing downstream changes: single-use or
+  merely-rotating, a crash still leaves a file we cannot trust, and both demand
+  the same control.
 
 **Two decisions reshaped the phase before it starts:**
 

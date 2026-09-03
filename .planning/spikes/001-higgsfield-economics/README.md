@@ -137,9 +137,23 @@ access_token fp   369c30627435    →  c63a8b3d20a3       CHANGED
 refresh_token fp  cfef2fadfb82    →  9d60fe070a7a       CHANGED   <-- THE ANSWER
 ```
 
-**The refresh token is SINGLE-USE ROTATING**, confirmed by two independent reads
-of the same file against a baseline captured before the event. This is TikTok's
-failure mode exactly, on a second provider:
+**The refresh token ROTATES** `[V]` — confirmed by two independent reads of the
+same file against a baseline captured before the event.
+
+Be precise about what that does and does not establish, because an earlier draft
+of this section was not. What was measured is that **both fingerprints changed
+across a refresh**: rotation happened. Whether the PREDECESSOR refresh token is
+invalidated — true single-use — was not measured and remains `[M]`. Proving it
+would mean replaying a superseded token and watching it be rejected, which risks
+the live account for a result that changes nothing downstream.
+
+Nothing downstream depends on the distinction. If it is single-use, a crash in
+the rotation window loses the account; if it is merely rotating, the crash still
+leaves a file we cannot trust to hold the live pair. Both demand the same
+control, so the engineering answer is settled even though the mechanism is not.
+Design pessimistically, and do not let "single-use" get written down as measured.
+
+This is TikTok's failure mode exactly, on a second provider:
 
 > a crash between Higgsfield issuing the new pair and the file being rewritten
 > loses the account until a human re-authenticates in a browser — on a system
