@@ -29,3 +29,14 @@ node_modules/
 # next session a lock naming a pid that no longer exists.
 .gsd/
 .planning/milestone.lock
+
+# The minor-depicting QA hazard artifact (plan 03-03). LOCAL ONLY, deliberately.
+#
+# tests/test_qa_gates_safety.py generates an image of a grandmother playing
+# cards with a grandchild in order to PROVE the safety gate hard-fails it --
+# the Grandparents Day hazard HANDOFF carried forward. The proof needs a real
+# generated child-likeness; version control does not. The test regenerates it
+# (0.12 credits) whenever it is absent, which is the only reason it is safe for
+# it to be absent. Its sibling hazard_luck_iconography.jpg depicts no people and
+# IS committed, so the luck proof costs nothing to re-run.
+tests/fixtures/generation/qa/hazard_minor.jpg

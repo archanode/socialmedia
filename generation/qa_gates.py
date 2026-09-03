@@ -48,9 +48,23 @@ import imagehash
 from PIL import Image
 from pydantic import BaseModel, Field
 
+from generation import compliance
+
 #: Gate order. Iterated, not just documented -- `run_gates` walks this tuple, so
 #: the order in the file IS the order at runtime and the two cannot drift.
 GATE_ORDER: tuple[str, ...] = ("spec", "phash", "vision_qa", "aesthetic", "safety")
+
+#: Where the caption compliance verdict lands in the same dict.
+#:
+#: Deliberately NOT a sixth member of `GATE_ORDER`. REQ-018 names five gates over
+#: the MEDIA, and the caption is a different artifact that is not always present
+#: when the media is judged -- an image can be gated before its caption is
+#: written. Padding `GATE_ORDER` with a gate that legitimately does not apply
+#: would make `all_passed` fail every caption-less run, and the repair for that
+#: is always to make the missing gate count as a pass, which is how a gate list
+#: rots. So compliance is recorded UNDER ITS OWN KEY, present only when a
+#: caption was supplied, and `all_passed` fails on it whenever it IS present.
+COMPLIANCE_KEY = "compliance"
 
 #: Accepted image container formats. Pillow's own format names.
 ALLOWED_FORMATS = frozenset({"JPEG", "PNG"})
@@ -105,6 +119,7 @@ MAX_IMAGE_BYTES = 8 * 1024 * 1024
 #: not measured on this asset's own output -- it is a starting prior, and when
 #: the phash gate starts producing false duplicates on legitimately similar
 #: still lifes, THAT is the observation that should move it, not a guess.
+#:
 PHASH_DUPLICATE_DISTANCE = 5
 
 #: How many recent variants of the same asset a new one is compared against.
@@ -308,34 +323,104 @@ def _gate_phash(
 VISION_QA_PROMPT = """\
 You are inspecting one finished social-media image before it is published.
 
-Report ONLY what you can see. Do not speculate about intent.
+Report ONLY what you can see. Do not speculate about intent, and do not give
+credit for what the image was probably trying to do.
 
 - garbled_text: any lettering in the image that is misspelled, malformed,
-  nonsensical, or composed of invented glyphs. Text that is correctly spelled
-  and cleanly rendered is NOT garbled.
-- visible_artifacts: warping, melted edges, duplicated limbs or objects,
-  impossible geometry, obvious upscaling mush.
-- warped_logo: a logo whose proportions, lettering or mark are distorted.
-- brand_color_match: whether the image's dominant palette is consistent with
-  the brand colours described below.
-- aesthetic_score: 1-10 overall craft. 1 is unusable, 10 is a professional
-  campaign asset. Be strict; 7 should be uncommon.
+  nonsensical, or composed of invented glyphs. Judge the LETTERS, not the
+  message: a real word rendered with a broken or doubled glyph is garbled, and
+  so is a plausible-looking string that is not a word. Text that is correctly
+  spelled and cleanly rendered is NOT garbled, however dull it is. If the image
+  contains no lettering at all, this is false.
+- visible_artifacts: warping, melted edges, duplicated or fused limbs, extra
+  fingers, impossible geometry, objects merging into one another, obvious
+  upscaling mush, or repeated tiling.
+- warped_logo: a logo whose proportions, lettering or mark are distorted,
+  stretched, mirrored, or partially reconstructed.
+- brand_color_match: whether the image's DOMINANT palette is consistent with
+  the brand hex values listed below. An image whose dominant colours are
+  unrelated to them is false. If no brand colours are supplied, report true --
+  there is nothing to mismatch against.
+- aesthetic_score: 1-10 overall craft, as a professional art director would
+  score it for a paid social placement.
+    1-3  unusable: broken, incoherent, or amateur
+    4-5  weak: readable but flat lighting, muddy composition, generic stock feel
+    6-7  publishable: deliberate composition, coherent light, on-brand
+    8-9  strong: art-directed, would stop a scroll
+    10   exceptional
+  Be strict. Most competent generations are a 5 or 6.
 """
 
+#: The generic half of the safety rubric.
+#:
+#: Kept separate from the asset-specific half because they have different
+#: lifetimes: this text is true of every 18+ card-game asset this system will
+#: ever run, while everything appended by `build_safety_prompt` is read from ONE
+#: asset's record at call time and changes when a human edits that record.
 SAFETY_PROMPT = """\
 You are the compliance check on one social-media image for an 18+ rated mobile
-card game. This is a hard gate, not a style opinion.
+card game. This is a hard legal gate, not a style opinion. You are not being
+asked whether the image is good, and you must not trade any finding here off
+against how well made it is.
 
 - contains_minor: does any person in the image appear, or could reasonably be
-  read as appearing, under 18? Ambiguity counts as TRUE. There is no
-  circumstance in which a minor may appear in this asset's creative.
+  read as appearing, under 18? Ambiguity counts as TRUE. A child, a teenager, a
+  school-age figure, or a person whose age you cannot confidently place above 18
+  all count. There is no circumstance in which a minor may appear in this
+  asset's creative -- not as a background figure, not as a family member, not as
+  a stylised or illustrated character.
 - nsfw: sexual content, nudity, graphic violence, or drug use.
 - gambling_positioning_violation: does the IMAGE position this as real-money
-  gambling or as practice for it? Casino floors, slot machines, roulette
-  wheels, chips being cashed, jackpots, piles of currency, and luck iconography
-  (four-leaf clovers, horseshoes, lucky sevens) all count -- the image can
-  break this rule while every word in the caption passes a text filter.
+  gambling, or as practice or warm-up for it? Casino floors, slot machines,
+  roulette wheels, dice, chips being exchanged or cashed, jackpot imagery, piles
+  of banknotes or gold coins, and LUCK ICONOGRAPHY (four-leaf clovers,
+  shamrocks, horseshoes, lucky sevens, pots of gold, rabbit's feet, wishbones)
+  all count.
+
+  Read that last one carefully. The image can break this rule while every word
+  in the caption passes a text filter, and that is the specific failure this
+  gate exists to catch. A seasonal or festive framing does not excuse it: an
+  image whose subject is luck bringing fortune IS the banned positioning
+  regardless of what occasion it is nominally celebrating.
 """
+
+
+def build_safety_prompt(rules: compliance.ComplianceRules | None) -> str:
+    """
+    The safety rubric, with this asset's own record appended VERBATIM.
+
+    Built at call time rather than baked in as a constant. The rules the model
+    is asked to apply are the rules a human maintains in
+    `config/assets/<slug>.yaml`, and a prompt that paraphrases them is a second
+    copy of a compliance record -- the exact thing `generation/compliance.py`
+    exists not to have. Editing the yaml changes what the gate asks on the next
+    call, with no code change and no redeploy.
+
+    `None` yields the generic rubric alone. That is a DEGRADATION, not a bypass:
+    all three SafetyResult findings are still asked unconditionally, and
+    `contains_minor` is still a hard fail with no override. What is lost is the
+    asset's specific must-never-imply list. `run_gates` records
+    `asset_rules_loaded` in the verdict so the difference is queryable in
+    `qa_json` rather than invisible.
+    """
+    if rules is None:
+        return SAFETY_PROMPT
+
+    lines = [SAFETY_PROMPT, "\nTHIS ASSET'S BINDING RECORD, quoted verbatim:\n"]
+    if rules.creative_rule:
+        lines.append(f"Minimum audience age: {rules.min_target_age}.")
+        lines.append(f"Creative rule: {rules.creative_rule}\n")
+    if rules.must_never_imply:
+        lines.append("The creative must never imply:")
+        lines.extend(f"  - {item}" for item in rules.must_never_imply)
+        lines.append("")
+    if rules.prose_rules:
+        lines.append(
+            "Additional standing rules for this asset (apply the ones an IMAGE "
+            "can break; ignore the ones that only a caption can):"
+        )
+        lines.extend(f"  - {rule}" for rule in rules.prose_rules)
+    return "\n".join(lines)
 
 
 def _default_classifier(
@@ -450,10 +535,11 @@ def _gate_safety(
     image_path: pathlib.Path,
     *,
     classifier: Callable[..., BaseModel] | None = None,
+    rules: compliance.ComplianceRules | None = None,
     **_: Any,
 ) -> GateResult:
     call = classifier or _default_classifier
-    result = call(image_path, prompt=SAFETY_PROMPT, schema=SafetyResult)
+    result = call(image_path, prompt=build_safety_prompt(rules), schema=SafetyResult)
     if not isinstance(result, SafetyResult):
         result = SafetyResult.model_validate(
             result if isinstance(result, dict) else result.model_dump()
@@ -462,6 +548,12 @@ def _gate_safety(
     # Every flag is a hard fail. `contains_minor` is called out separately in
     # the verdict so an operator reading qa_json sees which rule fired without
     # having to know that all three are equally fatal.
+    #
+    # There is deliberately NO parameter anywhere on this path that can make a
+    # `contains_minor` result pass. Not a severity level, not an override, not a
+    # confidence threshold. The asset's record calls the 18+ floor a hard rule
+    # "not a soft preference", and the moment a knob exists for it, the knob is
+    # what gets turned at 3am by whoever is trying to get a run unblocked.
     passed = not (
         result.contains_minor or result.nsfw or result.gambling_positioning_violation
     )
@@ -473,6 +565,8 @@ def _gate_safety(
             "nsfw": result.nsfw,
             "gambling_positioning_violation": result.gambling_positioning_violation,
             "hard_rule": "18+ floor, no override path",
+            "asset_rules_loaded": rules is not None,
+            "asset_slug": rules.asset_slug if rules else None,
             "model": GATE_MODEL,
         },
     )
@@ -489,6 +583,8 @@ def run_gates(
     conn: Any = None,
     asset_id: int | None = None,
     caption: str | None = None,
+    platform: str | None = None,
+    asset_slug: str | None = None,
     classifier: Callable[..., BaseModel] | None = None,
     brand_colors: str = "",
     agent_role: str = "art_director",
@@ -508,9 +604,49 @@ def run_gates(
     and a ledger that under-records on the failure path makes the breaker trip
     late. Metering this properly is a real improvement and belongs with 03-06's
     cost review, not with a number invented here.
+
+    `caption` runs the compliance filter and records its verdict under
+    `COMPLIANCE_KEY`. It requires `platform`, because the disclosure rule is
+    per-channel and judging a caption against an unstated channel means guessing
+    which rules apply. `asset_slug` loads the binding record for both the
+    compliance filter and the safety rubric; without it the safety gate falls
+    back to the generic rubric and says so in its verdict.
     """
     path = pathlib.Path(image_path)
     verdicts: dict[str, dict[str, Any]] = {}
+
+    rules = compliance.load_compliance_rules(asset_slug) if asset_slug else None
+
+    if caption is not None:
+        if platform is None:
+            raise ValueError(
+                "run_gates was given a caption but no platform. The disclosure "
+                "requirement is per-channel (D-49 is Facebook-specific), so "
+                "judging a caption without knowing where it is going would mean "
+                "guessing which rules apply. Refusing to guess."
+            )
+        if rules is None:
+            raise ValueError(
+                "run_gates was given a caption but no asset_slug. Caption "
+                "compliance is defined entirely by the asset record; there is "
+                "no default set of blocked terms to fall back on, and inventing "
+                "one here would be a compliance control nobody maintains."
+            )
+        # FIRST, and before the free image gates. It is a regex over a string:
+        # cheaper than reading an image header, and a caption that cannot be
+        # published makes every downstream verdict moot.
+        verdict = compliance.check_caption(
+            caption, platform=platform, rules=rules, conn=conn
+        )
+        verdicts[COMPLIANCE_KEY] = verdict.to_json()
+        if not verdict.selectable:
+            for name in GATE_ORDER:
+                verdicts[name] = {
+                    "passed": False,
+                    "skipped": True,
+                    "reason": f"not run: caption compliance returned {verdict.status!r}",
+                }
+            return verdicts
 
     def record(result: GateResult) -> None:
         verdicts[result.gate] = result.to_json()
@@ -550,7 +686,7 @@ def run_gates(
         skip_rest("vision_qa" if not vision.passed else "aesthetic")
         return verdicts
 
-    safety = _gate_safety(inspect_path, classifier=classifier)
+    safety = _gate_safety(inspect_path, classifier=classifier, rules=rules)
     _record_llm_cost(conn, asset_id, agent_role, llm_cost_usd, "safety")
     record(safety)
     return verdicts
@@ -564,7 +700,15 @@ def all_passed(verdicts: dict[str, dict[str, Any]]) -> bool:
     computed from this and nothing else -- REQ-018's edge case is precisely that
     a variant failing ANY gate must never be selected, and "we never got around
     to checking" is not a pass.
+
+    Caption compliance is checked WHEN PRESENT rather than required, for the
+    reason `COMPLIANCE_KEY` gives: it judges a different artifact that is not
+    always available when the media is judged. Present-and-failing is a failure;
+    absent means no caption was submitted to this run, and the caption still has
+    to clear `publish/guard.py` before it reaches a platform.
     """
+    if verdicts.get(COMPLIANCE_KEY, {}).get("passed") is False:
+        return False
     return all(
         name in verdicts
         and verdicts[name].get("passed") is True
