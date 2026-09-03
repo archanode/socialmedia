@@ -186,6 +186,21 @@ def get_credit_reserve_floor() -> Decimal:
     return floor
 
 
+def generation_trigger_enabled() -> bool:
+    """
+    Whether the scheduler registers a recurring `generation` trigger.
+
+    Absent or null reads as FALSE, and this is the one invariant reader that
+    does not raise when unset -- deliberately, because here the missing value
+    and the safe value are the same thing. Everywhere else in this file an
+    unset invariant is a missing circuit breaker, so raising IS the safe
+    direction; here an unset flag means "no unattended spend on a cadence
+    nobody chose", which is already what a refusal would achieve. Raising
+    would only mean a scheduler that cannot start.
+    """
+    return bool(load_invariants().get("generation_trigger_enabled") or False)
+
+
 def get_evidence_thresholds() -> dict[str, Any]:
     """Evidence minimums for promotion. Empty dict is a legitimate value."""
     return dict(load_invariants().get("evidence_thresholds") or {})

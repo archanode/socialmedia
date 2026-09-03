@@ -50,6 +50,11 @@ HEALTH_INTERVAL_MINUTES = 10
 BACKUP_HOUR = 3
 BACKUP_MINUTE = 30
 
+# The generation trigger's interval, used only when an operator has enabled it
+# in config/invariants.yaml. See the registration block below for why it is off
+# by default and why thirty minutes rather than the tracer's fifteen.
+GENERATION_INTERVAL_MINUTES = 30
+
 # The metrics collector (plan 02-05, D-42). Its hour lives in
 # `metrics/collector.py` next to the cadence constants it belongs with, and is
 # imported rather than restated: two copies of a schedule disagree eventually,
@@ -68,6 +73,7 @@ def build_scheduler(
     register_tracer: bool = True,
     register_reaper: bool = True,
     register_ops: bool = True,
+    register_generation: bool | None = None,
     notifier=None,
 ) -> BlockingScheduler:
     """
@@ -75,6 +81,12 @@ def build_scheduler(
 
     Kept separate from `start()` so tests can inspect the registered jobs
     without launching a blocking loop.
+
+    `register_generation=None` reads `generation_trigger_enabled` from
+    invariants.yaml, which ships FALSE. An explicit True/False is for tests --
+    the operator's switch is the config file, not an argument, because a
+    cadence that can be turned on from a keyword nobody greps for is a cadence
+    that gets turned on by accident.
     """
     scheduler = BlockingScheduler(job_defaults=JOB_DEFAULTS)
 
@@ -86,6 +98,39 @@ def build_scheduler(
             trigger="interval",
             minutes=15,
             id="trigger:tracer",
+            replace_existing=True,
+            kwargs={"notifier": notifier},
+        )
+
+    if register_generation is None:
+        from config import settings
+
+        register_generation = settings.generation_trigger_enabled()
+
+    if register_generation:
+        from orchestrator.main import trigger_generation_pipeline
+
+        # DISABLED BY DEFAULT, and the reason is T-03-22 rather than caution.
+        # Stage 4 is the first stage that spends real money per tick, and the
+        # calendar deciding what a post is about is Phase 5's. A generation
+        # trigger firing every fifteen minutes with no calendar burns credits
+        # on a cadence nobody chose -- the financial denial-of-service in this
+        # phase's threat register. Turning it on is an operator edit to
+        # `generation_trigger_enabled` in config/invariants.yaml, made once,
+        # visibly, next to the spend cap it interacts with.
+        #
+        # The interval is long for the same reason the flag exists: a tick's
+        # cheap job is polling in-flight renders, and its expensive job is
+        # starting new ones. Thirty minutes comfortably outlasts a Kling render
+        # while keeping a crashed submit's recovery inside the hour.
+        #
+        # No `kwargs` beyond the notifier: the registered callable's defaults
+        # ARE the production wiring, the same rule `job:metrics` follows.
+        scheduler.add_job(
+            trigger_generation_pipeline,
+            trigger="interval",
+            minutes=GENERATION_INTERVAL_MINUTES,
+            id="trigger:generation",
             replace_existing=True,
             kwargs={"notifier": notifier},
         )

@@ -85,6 +85,20 @@ higgsfield_credit_usd_rate: 0.033
 # attributes. They are not the same control and picking one is governance.
 higgsfield_credit_reserve_floor: null
 
+# --- Generation trigger cadence (REQ-009, T-03-22) --------------------------
+# Whether the scheduler registers a recurring `generation` trigger at all.
+#
+# FALSE, and it stays false until an operator turns it on. The calendar that
+# decides what a post is about is Phase 5's; a generation trigger firing every
+# fifteen minutes against no calendar would resume whatever is in flight (free,
+# and correct) and then find nothing to start -- but the moment a brief source
+# is wired without a cadence decision having been made, that same trigger starts
+# spending credits on a schedule nobody chose.
+#
+# Absent reads as false. That is the fail-closed direction here: the safe state
+# is "no unattended spend", and a missing key must not switch spending on.
+generation_trigger_enabled: false
+
 # --- Evidence thresholds (REQ-027 / the learning loop) ----------------------
 # Minimum evidence a hypothesis must accumulate before it may be promoted.
 # Empty until the learning phase defines the metrics it is thresholding.

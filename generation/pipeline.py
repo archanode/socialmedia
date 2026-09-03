@@ -72,6 +72,7 @@ calls `generate create --wait`, which would leave nothing to resume from at all.
 from __future__ import annotations
 
 import dataclasses
+import json
 import pathlib
 import subprocess
 import tempfile
@@ -132,6 +133,82 @@ AMBIGUOUS_FAILURES = (
     ConnectionResetError,
     subprocess.TimeoutExpired,
     SubmitOutcomeUnknown,
+)
+
+
+class GenerationPending(Exception):
+    """
+    The job is submitted and still running. NOT a failure, and not a subclass
+    of `GenerationFailed` for exactly that reason.
+
+    Raised only under `wait=False` -- the stage-tick mode. A pipeline stage that
+    blocked for the full 15 minutes a Kling render can take would hold its
+    `pipeline_stages` claim, its heartbeat thread and its connection for the
+    whole time, and a process killed anywhere in there would have to redo the
+    wait. So the tick returns, and the NEXT tick picks the job up from its
+    `generation_jobs` row.
+
+    That row is the durable handle, which is why `provider_job_id` is persisted
+    into it in the same statement that records the submit response. Everything
+    needed to resume is committed; nothing is remembered in the process.
+    """
+
+    def __init__(
+        self,
+        *,
+        variant_id: int,
+        generation_job_id: int,
+        provider_job_id: str,
+        status: Any,
+    ) -> None:
+        super().__init__(
+            f"generation job {provider_job_id} (generation_jobs {generation_job_id}, "
+            f"variant {variant_id}) is {status!r}; a later tick resumes it from "
+            f"the persisted row. Nothing is lost and nothing is resubmitted."
+        )
+        self.variant_id = variant_id
+        self.generation_job_id = generation_job_id
+        self.provider_job_id = provider_job_id
+        self.status = status
+
+
+#: Where the platform's job handle lives inside `generation_jobs.request_json`.
+#:
+#: A JSONB key rather than a new column, deliberately: `request_json` already
+#: carries the `cost` block for the same reason (03-01, so the unratified USD
+#: rate stays recomputable), and the resume lookup is by `variant_id`, which is
+#: already indexed. What matters is that the handle is COMMITTED before the poll
+#: rather than held in a local variable.
+PROVIDER_JOB_ID_KEY = "provider_job_id"
+
+#: Where the arguments a later tick must replay live, on the FIRST job row of a
+#: variant. Resuming needs more than the job handle -- it needs the headline,
+#: the caption, the shot list and the layout the tick that submitted was going
+#: to composite with. None of that is in any column, and reconstructing it from
+#: a fresh copywriter call would publish different words than the ones the gates
+#: judged.
+VARIANT_CONTEXT_KEY = "variant_context"
+
+#: `generate_variant` parameters that are SEAMS or infrastructure rather than
+#: content: supplied fresh by the caller on every tick, never persisted.
+#: `tests/test_generation_stage.py` derives its coverage check from this set, so
+#: a new content parameter that nobody persists turns something red instead of
+#: silently changing on resume.
+UNPERSISTED_PARAMS = frozenset(
+    {
+        "conn",
+        "brand_kit",
+        "classifier",
+        "port",
+        "upload",
+        "work_dir",
+        "poll_timeout_s",
+        "poll_interval_s",
+        "on_poll_record",
+        "resume_variant_id",
+        "wait",
+        "params",
+    }
 )
 
 
@@ -227,6 +304,9 @@ def _submit_and_poll(
     poll_interval_s: int,
     on_poll_record: Callable[[dict[str, Any]], None] | None,
     job_ids: list[str],
+    provider_job_id: str | None = None,
+    variant_id: int | None = None,
+    wait: bool = True,
 ) -> str:
     """
     One clip: submit, record the handle, poll to terminal, return the result URL.
@@ -239,38 +319,78 @@ def _submit_and_poll(
 
     Appends the platform job id to `job_ids` as soon as it is trustworthy, so a
     caller can report which clips were submitted even when a later one fails.
+
+    `provider_job_id` is the RESUME handle: given one, this does not call
+    `submit` at all. That is the single line standing between crash-resume and
+    double-generation -- a resume that re-submits produces a second paid job
+    and a second set of bytes, and every row afterwards looks correct.
+
+    `wait=False` polls ONCE and raises `GenerationPending` if the job has not
+    reached a terminal status, so a pipeline stage can end its tick instead of
+    holding a claim through a fifteen-minute render.
     """
     try:
-        submitted = port.submit(brief)
-        # BEFORE anything trusts the id. `str(None)` is the truthy string
-        # "None", so the obvious `job_id = str(submitted["job_id"])` marks the
-        # job 'running', polls a handle that names nothing, and surfaces the
-        # real cause several steps later as an unrelated poll error. That is
-        # threat T-01-13 at the generation boundary: `partial_write` raises no
-        # exception at all, so "did not throw" is not "succeeded".
-        raw_job_id = submitted.get("job_id")
-        if not raw_job_id:
-            raise SubmitOutcomeUnknown(
-                f"`submit` returned no job id ({submitted!r}). The platform may "
-                f"have accepted and CHARGED for a job whose handle never "
-                f"reached us, so this is a reconciliation task, not a retry -- "
-                f"list the provider's recent jobs before submitting again."
+        if provider_job_id:
+            # No submit. The credits for this job are already spent and its
+            # ledger row is already written.
+            job_id = str(provider_job_id)
+            job_ids.append(job_id)
+        else:
+            submitted = port.submit(brief)
+            # BEFORE anything trusts the id. `str(None)` is the truthy string
+            # "None", so the obvious `job_id = str(submitted["job_id"])` marks the
+            # job 'running', polls a handle that names nothing, and surfaces the
+            # real cause several steps later as an unrelated poll error. That is
+            # threat T-01-13 at the generation boundary: `partial_write` raises no
+            # exception at all, so "did not throw" is not "succeeded".
+            raw_job_id = submitted.get("job_id")
+            if not raw_job_id:
+                raise SubmitOutcomeUnknown(
+                    f"`submit` returned no job id ({submitted!r}). The platform may "
+                    f"have accepted and CHARGED for a job whose handle never "
+                    f"reached us, so this is a reconciliation task, not a retry -- "
+                    f"list the provider's recent jobs before submitting again."
+                )
+            job_id = str(raw_job_id)
+            job_ids.append(job_id)
+            # The handle is COMMITTED here, in the same statement as the submit
+            # response. Everything after this point is replayable from the row.
+            conn.execute(
+                "UPDATE generation_jobs SET status = 'running', request_json = "
+                "request_json || %s WHERE id = %s",
+                (
+                    _json(
+                        {
+                            "submit_response": submitted.get("raw"),
+                            PROVIDER_JOB_ID_KEY: job_id,
+                        }
+                    ),
+                    generation_job_id,
+                ),
             )
-        job_id = str(raw_job_id)
-        job_ids.append(job_id)
-        conn.execute(
-            "UPDATE generation_jobs SET status = 'running', request_json = "
-            "request_json || %s WHERE id = %s",
-            (_json({"submit_response": submitted.get("raw")}), generation_job_id),
-        )
 
-        record = _poll_until_done(
-            port,
-            job_id,
-            timeout_s=poll_timeout_s,
-            interval_s=poll_interval_s,
-            on_record=on_poll_record,
-        )
+        if wait:
+            record = _poll_until_done(
+                port,
+                job_id,
+                timeout_s=poll_timeout_s,
+                interval_s=poll_interval_s,
+                on_record=on_poll_record,
+            )
+        else:
+            record = port.poll(job_id)
+            if on_poll_record is not None:
+                on_poll_record(record)
+            if record.get("status") not in TERMINAL_STATUSES:
+                # Same conservative reading as `_poll_until_done`: anything not
+                # in the KNOWN-terminal set is still running. The difference is
+                # only who waits -- there, this loop; here, the next tick.
+                raise GenerationPending(
+                    variant_id=variant_id if variant_id is not None else -1,
+                    generation_job_id=generation_job_id,
+                    provider_job_id=job_id,
+                    status=record.get("status"),
+                )
         if record.get("status") != SUCCESS_STATUS:
             raise GenerationFailed(
                 f"job {job_id} finished with status {record.get('status')!r}"
@@ -281,6 +401,13 @@ def _submit_and_poll(
                 f"job {job_id} reported {SUCCESS_STATUS!r} with no result_url"
             )
         return str(result_url)
+    except GenerationPending:
+        # NOT an outcome. The row must stay exactly as the submit left it --
+        # 'running', with its handle, claimable by the next tick. Writing
+        # `failed` here would be the state machine reporting a crash every time
+        # a render took longer than one tick, and writing `error` would put a
+        # non-error in the column an operator triages by.
+        raise
     except Exception as exc:
         # `failed` is a CLAIM: "this did not happen." For an ambiguous failure
         # we do not know that, and asserting it strands a job nobody will
@@ -338,6 +465,8 @@ def generate_variant(
     poll_timeout_s: int = POLL_TIMEOUT_S,
     poll_interval_s: int = POLL_INTERVAL_S,
     on_poll_record: Callable[[dict[str, Any]], None] | None = None,
+    resume_variant_id: int | None = None,
+    wait: bool = True,
     **params: Any,
 ) -> dict[str, Any]:
     """
@@ -356,6 +485,25 @@ def generate_variant(
     `content_variants` keeps meaning something on both lanes; the complete set
     is `generation_job_ids` and is queryable as
     `SELECT * FROM generation_jobs WHERE variant_id = ...`.
+
+    Resuming (`resume_variant_id` + `wait=False`)
+    ---------------------------------------------
+    `resume_variant_id` re-enters an existing variant instead of creating one.
+    Every clip that already has a `generation_jobs` row is NOT re-priced, NOT
+    re-ledgered and NOT re-submitted -- its handle is read from the row and only
+    polled. That is the whole REQ-014 property at this layer: the credits are
+    already spent, and a resume that submits again spends them twice while
+    every row afterwards still looks correct.
+
+    A resumed row with no persisted handle is a RECONCILIATION task, not a
+    retry, and raises `SubmitOutcomeUnknown`. The two ways to reach that state
+    -- crashed before the submit, crashed after it with the handle unwritten --
+    are indistinguishable from the database, and only one of them is free to
+    retry. Asking the vendor is the only thing that can tell them apart, so this
+    refuses to guess.
+
+    `wait=False` makes the poll a single non-blocking read: still-running raises
+    `GenerationPending` and the caller ends its tick.
     """
     if kind not in ("image", "video"):
         raise ValueError(f"kind must be 'image' or 'video', not {kind!r}")
@@ -398,14 +546,38 @@ def generate_variant(
     # shot, and a refusal must leave no orphaned `content_variants` row behind.
     # Dry runs create nothing and spend nothing, so pricing N of them up front
     # is free.
+    #
+    # On a RESUME, the clips that already have a `generation_jobs` row are not
+    # priced again: their credits are spent, their ledger rows are written, and
+    # the stored figure is the one those rows were computed from. Re-pricing
+    # would also be a second subprocess launch per clip for a number already on
+    # disk.
+    existing = (
+        _existing_jobs(conn, resume_variant_id)
+        if resume_variant_id is not None
+        else []
+    )
+    if len(existing) > len(prompts):
+        raise GenerationFailed(
+            f"variant {resume_variant_id} has {len(existing)} generation_jobs "
+            f"rows but the replayed context has only {len(prompts)} prompts. "
+            f"Resuming would drop a paid-for job; this needs reconciliation, "
+            f"not a guess."
+        )
+
     clip_credits = [
-        _price(port, job_type, prompt, conn=conn, **params) for prompt in prompts
+        _stored_credits(existing[index], resume_variant_id)
+        if index < len(existing)
+        else _price(port, job_type, prompt, conn=conn, **params)
+        for index, prompt in enumerate(prompts)
     ]
     credits = sum(clip_credits, Decimal("0"))
     rate = settings.get_higgsfield_credit_usd_rate()
     cap_usd, window_days = settings.get_spend_cap()
     # Raises SpendCapExceeded / SpendCapNotConfigured. Deliberately uncaught:
     # there is no "proceed anyway" branch, which is what fail-closed means.
+    # Still checked on a resume: the tail of this function calls the gate models,
+    # which spend, so "no new generation" is not "no new spend".
     check_spend_cap(conn, asset_id, cap_usd, window_days)
 
     # cost_ledger.amount_usd is NUMERIC(10,4); quantize here rather than
@@ -413,66 +585,110 @@ def generate_variant(
     # code computed and the test can assert on it exactly.
     cost_usd = (credits * rate).quantize(Decimal("0.0001"))
 
-    variant_id = conn.execute(
-        "INSERT INTO content_variants (content_item_id, label, qa_json, is_selected) "
-        "VALUES (%s, %s, %s, false) RETURNING id",
-        (content_item_id, label, "{}"),
-    ).fetchone()[0]
+    if resume_variant_id is not None:
+        variant_id = resume_variant_id
+    else:
+        variant_id = conn.execute(
+            "INSERT INTO content_variants (content_item_id, label, qa_json, is_selected) "
+            "VALUES (%s, %s, %s, false) RETURNING id",
+            (content_item_id, label, "{}"),
+        ).fetchone()[0]
 
     generation_job_ids: list[int] = []
     job_ids: list[str] = []
     downloaded: list[pathlib.Path] = []
 
     for index, (brief, brief_credits) in enumerate(zip(briefs, clip_credits)):
-        clip_cost = (brief_credits * rate).quantize(Decimal("0.0001"))
-        cost_block = {
-            "credits": str(brief_credits),
-            "rate_used": str(rate),
-            "amount_usd": str(clip_cost),
-            # The open question, carried in the data rather than only in a
-            # comment: whoever ratifies the pricing model in 03-06 can recompute
-            # every historical row from `credits` without re-running a
-            # generation.
-            "rate_ratified": False,
-        }
-        if kind == "video":
-            cost_block["clip_index"] = index
+        row = existing[index] if index < len(existing) else None
 
-        generation_job_id = conn.execute(
-            "INSERT INTO generation_jobs "
-            "(variant_id, provider, model, request_json, status, started_at) "
-            "VALUES (%s, %s, %s, %s, 'submitted', now()) RETURNING id",
-            (
-                variant_id,
-                PROVIDER,
-                job_type,
-                _json({**brief, "cost": cost_block}),
-            ),
-        ).fetchone()[0]
-        generation_job_ids.append(generation_job_id)
+        if row is not None:
+            # -- resumed clip: no price, no row, no ledger, no submit ---------
+            generation_job_id = row["id"]
+            generation_job_ids.append(generation_job_id)
+            provider_job_id = row[PROVIDER_JOB_ID_KEY]
+            if not provider_job_id:
+                raise SubmitOutcomeUnknown(
+                    f"generation_jobs {generation_job_id} (variant {variant_id}) "
+                    f"has status {row['status']!r} and no persisted "
+                    f"{PROVIDER_JOB_ID_KEY}. The process died either just before "
+                    f"the submit or just after it with the handle unwritten, and "
+                    f"the database cannot tell those apart -- only one of them is "
+                    f"free to retry. List the provider's recent jobs and "
+                    f"reconcile; do not resubmit."
+                )
+        else:
+            provider_job_id = None
+            clip_cost = (brief_credits * rate).quantize(Decimal("0.0001"))
+            cost_block = {
+                "credits": str(brief_credits),
+                "rate_used": str(rate),
+                "amount_usd": str(clip_cost),
+                # The open question, carried in the data rather than only in a
+                # comment: whoever ratifies the pricing model in 03-06 can recompute
+                # every historical row from `credits` without re-running a
+                # generation.
+                "rate_ratified": False,
+            }
+            if kind == "video":
+                cost_block["clip_index"] = index
 
-        # BEFORE the platform call. See the module docstring, point 1.
-        conn.execute(
-            "INSERT INTO cost_ledger "
-            "(asset_id, agent_role, provider, category, amount_usd, ref_id) "
-            "VALUES (%s, %s, %s, 'generation', %s, %s)",
-            (
-                asset_id,
-                AGENT_ROLE,
-                PROVIDER,
-                clip_cost,
-                f"generation_job:{generation_job_id}",
-            ),
-        )
+            request = {**brief, "cost": cost_block}
+            if index == 0:
+                # The replay record, on the first job row of the variant. A
+                # later tick needs the headline, caption, shot list and layout
+                # this tick was going to composite with -- none of which is in
+                # any column, and regenerating it from a fresh copywriter call
+                # would publish different words than the ones the gates judged.
+                request[VARIANT_CONTEXT_KEY] = _variant_context(
+                    content_item_id=content_item_id,
+                    job_type=job_type,
+                    scene_prompt=scene_prompt,
+                    headline=headline,
+                    cta=cta,
+                    kind=kind,
+                    clip_prompts=clip_prompts,
+                    hook_clip_index=hook_clip_index,
+                    caption_lines=caption_lines,
+                    audio_source=audio_source,
+                    audio_path=audio_path,
+                    cover_ts=cover_ts,
+                    caption=caption,
+                    platform=platform,
+                    attribution_url=attribution_url,
+                    label=label,
+                    params=params,
+                )
 
-        if index > 0:
-            # Re-checked between clips, not once for the batch. A hard cap that
-            # can be overshot by the clip count because the whole shot list was
-            # waved through on one check is not a hard cap. The cost of tripping
-            # mid-run is a partly-generated variant whose clips are all in
-            # `generation_jobs` and all in `cost_ledger` -- recorded, paid for,
-            # and reconcilable, which is the honest state.
-            check_spend_cap(conn, asset_id, cap_usd, window_days)
+            generation_job_id = conn.execute(
+                "INSERT INTO generation_jobs "
+                "(variant_id, provider, model, request_json, status, started_at) "
+                "VALUES (%s, %s, %s, %s, 'submitted', now()) RETURNING id",
+                (variant_id, PROVIDER, job_type, _json(request)),
+            ).fetchone()[0]
+            generation_job_ids.append(generation_job_id)
+
+            # BEFORE the platform call. See the module docstring, point 1.
+            conn.execute(
+                "INSERT INTO cost_ledger "
+                "(asset_id, agent_role, provider, category, amount_usd, ref_id) "
+                "VALUES (%s, %s, %s, 'generation', %s, %s)",
+                (
+                    asset_id,
+                    AGENT_ROLE,
+                    PROVIDER,
+                    clip_cost,
+                    f"generation_job:{generation_job_id}",
+                ),
+            )
+
+            if index > 0:
+                # Re-checked between clips, not once for the batch. A hard cap that
+                # can be overshot by the clip count because the whole shot list was
+                # waved through on one check is not a hard cap. The cost of tripping
+                # mid-run is a partly-generated variant whose clips are all in
+                # `generation_jobs` and all in `cost_ledger` -- recorded, paid for,
+                # and reconcilable, which is the honest state.
+                check_spend_cap(conn, asset_id, cap_usd, window_days)
 
         result_url = _submit_and_poll(
             conn,
@@ -483,6 +699,9 @@ def generate_variant(
             poll_interval_s=poll_interval_s,
             on_poll_record=on_poll_record,
             job_ids=job_ids,
+            provider_job_id=provider_job_id,
+            variant_id=variant_id,
+            wait=wait,
         )
         downloaded.append(
             _download(
@@ -630,6 +849,141 @@ def generate_variant(
 
 
 # ---------------------------------------------------------------------------
+# Resume: reading a variant's work back off the durable rows
+# ---------------------------------------------------------------------------
+
+
+def _variant_context(**fields: Any) -> dict[str, Any]:
+    """
+    The JSON-safe replay record for one variant's generation.
+
+    Built from `generate_variant`'s OWN parameter values by keyword, so it
+    cannot describe arguments the function does not take. `params` (the vendor
+    passthrough: aspect_ratio, quality, ...) is nested rather than flattened, so
+    replaying is an unambiguous `**context.pop("params")` rather than a guess
+    about which top-level keys were extras.
+    """
+    context = dict(fields)
+    audio_path = context.get("audio_path")
+    context["audio_path"] = str(audio_path) if audio_path is not None else None
+    context["clip_prompts"] = (
+        list(context["clip_prompts"]) if context.get("clip_prompts") else None
+    )
+    context["caption_lines"] = list(context.get("caption_lines") or ())
+    context["params"] = dict(context.get("params") or {})
+    return context
+
+
+def _existing_jobs(conn: Any, variant_id: int) -> list[dict[str, Any]]:
+    """
+    Every `generation_jobs` row for a variant, oldest first, with its handle.
+
+    Ordered by id, which is the submit order -- clip 0 is the hook. That
+    ordering is what lets a resume line rows up against prompts positionally,
+    and it holds because the ids are IDENTITY values assigned in the loop.
+    """
+    rows = conn.execute(
+        "SELECT id, status, request_json FROM generation_jobs "
+        "WHERE variant_id = %s ORDER BY id",
+        (variant_id,),
+    ).fetchall()
+    jobs: list[dict[str, Any]] = []
+    for job_id, status, request in rows:
+        if not isinstance(request, dict):
+            request = json.loads(request or "{}")
+        jobs.append(
+            {
+                "id": job_id,
+                "status": status,
+                "request": request,
+                PROVIDER_JOB_ID_KEY: request.get(PROVIDER_JOB_ID_KEY),
+            }
+        )
+    return jobs
+
+
+def _stored_credits(job: dict[str, Any], variant_id: int | None) -> Decimal:
+    """
+    The credits this job was priced at, read back verbatim.
+
+    Refuses rather than defaulting to zero. A resumed clip whose cost reads as
+    nothing would shrink the variant's total under the cap on every subsequent
+    tick -- a breaker that gets weaker the more times a run crashes, which is
+    precisely backwards.
+    """
+    credits = (job["request"].get("cost") or {}).get("credits")
+    if credits is None:
+        raise GenerationFailed(
+            f"generation_jobs {job['id']} (variant {variant_id}) has no recorded "
+            f"credit cost, so a resume cannot account for what it already spent."
+        )
+    return Decimal(str(credits))
+
+
+def resume_context(conn: Any, variant_id: int) -> dict[str, Any]:
+    """
+    The `generate_variant` keyword arguments a later tick must replay.
+
+    Splat it straight back in alongside the seams the caller owns:
+
+        generate_variant(conn, resume_variant_id=vid, wait=False,
+                         brand_kit=kit, port=port, upload=upload,
+                         **resume_context(conn, vid))
+    """
+    jobs = _existing_jobs(conn, variant_id)
+    if not jobs:
+        raise LookupError(
+            f"variant {variant_id} has no generation_jobs rows, so there is "
+            f"nothing to resume."
+        )
+    context = jobs[0]["request"].get(VARIANT_CONTEXT_KEY)
+    if not context:
+        raise LookupError(
+            f"variant {variant_id}'s first generation_jobs row carries no "
+            f"{VARIANT_CONTEXT_KEY!r}. It predates stage-tick resume, or it was "
+            f"created by a caller that bypassed generate_variant."
+        )
+    context = dict(context)
+    extra = dict(context.pop("params", None) or {})
+    if context.get("audio_path"):
+        context["audio_path"] = pathlib.Path(context["audio_path"])
+    else:
+        context["audio_path"] = None
+    return {**context, **extra}
+
+
+def pending_variants(conn: Any, asset_id: int) -> list[int]:
+    """
+    Variants of this asset with generation work still in flight, oldest first.
+
+    `asset_path IS NULL` is the completion test rather than `is_selected`,
+    because a variant that failed its gates is FINISHED -- it has bytes, a
+    qa_json and a deliberate `is_selected = false`. Resuming those would re-run
+    the gate models forever on an artifact already judged unpublishable, which
+    is a spend loop wearing the costume of a retry.
+
+    `is_exploration` is deliberately absent from this query and from every other
+    query in this module. REQ-012's exploration floor is Phase 5's, and a
+    generation stage that quietly skipped exploration items would starve the
+    floor before the code that enforces it is written.
+    """
+    rows = conn.execute(
+        """
+        SELECT DISTINCT v.id
+          FROM content_variants v
+          JOIN content_items i  ON i.id = v.content_item_id
+          JOIN generation_jobs g ON g.variant_id = v.id
+         WHERE i.asset_id = %s
+           AND v.asset_path IS NULL
+           AND g.status IN ('submitted', 'running')
+         ORDER BY v.id
+        """,
+        (asset_id,),
+    ).fetchall()
+    return [row[0] for row in rows]
+
+
+# ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
@@ -674,8 +1028,6 @@ def _default_upload(content_uuid: str, file_path: str) -> str:
 
 
 def _json(value: Any) -> str:
-    import json
-
     return json.dumps(value, default=str)
 
 

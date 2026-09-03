@@ -1,0 +1,486 @@
+"""
+Stage 4: generation, as a real pipeline stage on the production state machine.
+
+What this adds that `generate_variant` did not have
+----------------------------------------------------
+03-01 built the pipeline and left a bounded sleep loop in it, with a note that
+turning it into a stage-tick resume was 03-06's work. This is that: the durable
+handle is the `generation_jobs` row, a tick that finds an in-flight job POLLS it
+rather than starting again, and a tick that finds it still running ENDS -- it
+does not hold a `pipeline_stages` claim, a heartbeat thread and a connection
+through a fifteen-minute render.
+
+A deterministic workflow, not deliberation
+-------------------------------------------
+CLAUDE.md is explicit that stages 3-5 run several times a week per channel and
+must be bounded function calls rather than open-ended agent deliberation, because
+getting that wrong makes cost scale with post volume x 15. So this body is a
+loop over two named calls -- `generate_copy`, then `generate_variant` -- with no
+agent in the control flow. Every model call inside them is schema-bounded and
+already priced.
+
+Three refusals, in order, before any of that
+---------------------------------------------
+1. The USD spend cap, checked by `orchestrator/state_machine.py` immediately
+   before this stage is claimed. Not repeated here.
+2. The LIVE credit balance (`db.spend_guard.check_credit_floor`). The ledger the
+   cap sums only ever sees calls this system makes, and the Higgsfield pool is
+   shared with the operator's manual Studio use -- ~219 credits, about 19% of
+   the monthly allowance, moved in one day 2026-09-03 without a single ledger
+   row. A guard that never asks the vendor authorises a stage against a drained
+   pool, and the run then dies mid-cycle on a hard vendor error instead of
+   refusing gracefully. A balance that cannot be READ is also a refusal.
+3. The brand kit. `load_brand_kit` refuses rather than defaulting to a system
+   typeface, so an asset whose kit has not been delivered generates nothing
+   instead of generating something off-brand that succeeds.
+
+Where the creative direction comes from, and why there is no default
+----------------------------------------------------------------------
+`brief_for` has NO production default. What a post is about is Stage 3's output
+(the calendar and tactics, Phase 5); this stage decides how it gets MADE. A
+default here would be this stage inventing creative direction -- deriving a
+scene prompt from a tactic's causal-mechanism text, say -- which is exactly the
+kind of plausible-looking fabrication that is invisible once it is published.
+
+So with no brief source wired, a tick RESUMES everything in flight (which needs
+no brief: the replay record is persisted) and STARTS nothing. That is the
+correct unattended behaviour, and it is the same fact the disabled-by-default
+scheduler trigger states: there is no calendar yet.
+
+REQ-012
+--------
+`is_exploration` is not read, written or filtered on anywhere in this module.
+The exploration floor is Phase 5's, and a generation stage that quietly skipped
+exploration items would starve the floor before the code enforcing it exists.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import logging
+import pathlib
+from decimal import Decimal
+from typing import Any, Callable, Sequence
+
+from config import settings
+from db.client import log_event
+from db.spend_guard import check_credit_floor
+from generation import attribution, brand_kit as brand_kit_module, pipeline
+from generation.copy import CopyGenerationFailed, CopyRefused, generate_copy
+from generation.higgsfield_cli import credit_balance
+from generation.pipeline import PROVIDER, GenerationPending
+from orchestrator.state_machine import PIPELINES, STAGE_REGISTRY
+
+logger = logging.getLogger(__name__)
+
+#: The stage name in `pipeline_stages.stage_name` and `STAGE_REGISTRY`.
+STAGE_NAME = "generate"
+
+#: The `pipeline_runs.pipeline_type` this stage belongs to.
+PIPELINE_TYPE = "generation"
+
+#: `content_items.status` values this stage will pick up. Both spellings are
+#: live: `ops/submit.py` writes 'draft' for a hand-made post and the video-lane
+#: tests write 'planned'. Accepting both here rather than normalising one away
+#: keeps this stage from being the place a vocabulary decision gets made
+#: silently -- `content_items.status` deliberately has no CHECK constraint
+#: because nobody has defined that vocabulary yet.
+GENERATION_INPUT_STATUSES = ("planned", "draft")
+
+#: Written when a variant came out selected.
+STATUS_GENERATED = "generated"
+
+#: Written when the five gates refused it. A DISTINCT status from 'refused',
+#: which `ops/submit.py` uses for a channel-level payload refusal: an operator
+#: reading this column needs to know whether the words were rejected or the
+#: picture was. Both are terminal for this item either way -- the point of
+#: writing anything here is that the next tick must not regenerate it, because
+#: an item that is picked up forever is a credit loop wearing a retry's costume.
+STATUS_GATE_FAILED = "gate_failed"
+
+#: How many NEW items one tick may start. One, deliberately. A tick that starts
+#: a batch spends the whole batch's credits before any of it has been seen, and
+#: the resume pass means a queue drains at one item per tick anyway rather than
+#: stalling. Raising this is a cadence decision that belongs with the calendar.
+MAX_ITEMS_PER_TICK = 1
+
+
+@dataclasses.dataclass(frozen=True)
+class ItemBrief:
+    """
+    What one content item is about, as supplied by whatever owns the calendar.
+
+    `occasion_brief` goes to the copywriter; `scene_prompt` goes to the image
+    model through `build_generation_brief`'s REQ-025 gate. They are separate
+    fields because they are separate artifacts -- a caption brief read as a
+    scene description is how copy ends up rendered as lettering in the picture.
+    """
+
+    occasion_brief: str
+    scene_prompt: str
+    platform: str
+    job_type: str
+    kind: str = "image"
+    clip_prompts: Sequence[str] | None = None
+    hook_clip_index: int = 0
+    caption_lines: Sequence[str] = ()
+    params: dict[str, Any] = dataclasses.field(default_factory=dict)
+
+
+def run_generation_stage(
+    run_id: int,
+    stage_id: int,
+    conn: Any,
+    *,
+    asset_id: int | None = None,
+    brief_for: Callable[[Any, dict[str, Any]], ItemBrief] | None = None,
+    max_items: int = MAX_ITEMS_PER_TICK,
+    brand_kit: Any = None,
+    brand_kit_root: str | pathlib.Path = brand_kit_module.DEFAULT_KIT_ROOT,
+    balance_reader: Callable[[], Decimal] | None = None,
+    copywriter: Callable[..., Any] | None = None,
+    generator: Callable[..., dict[str, Any]] | None = None,
+    port: Any = None,
+    upload: Callable[..., str] | None = None,
+    classifier: Callable[..., Any] | None = None,
+    work_dir: pathlib.Path | None = None,
+) -> dict[str, Any]:
+    """
+    One tick: reconcile spend, resume what is in flight, then start what it may.
+
+    Returns the dict persisted to `pipeline_stages.output_json`.
+
+    Every external seam is a parameter with a production default, `run_submit`
+    style: the balance reader, the copywriter, the generator, the port, the
+    upload step and the classifier. There is no test-only branch anywhere in
+    the flow, because a branch is where the tested path and the real path start
+    to disagree.
+
+    Raises rather than swallowing when the stage cannot proceed at all -- a
+    refused spend, an unreadable balance, an undelivered brand kit. The state
+    machine turns that into a dead_letter row and a page, and the run stays
+    resumable. A per-ITEM problem is different: a gate failure is a handled
+    outcome, recorded and moved past, because a bad render is an expected
+    result of generating and not a stage crash.
+    """
+    asset_id = asset_id if asset_id is not None else _run_asset_id(conn, run_id)
+    if asset_id is None:
+        raise LookupError(
+            f"pipeline_runs {run_id} has no asset_id. Generation spends an "
+            f"asset's credits and writes to its ledger; an unattributed "
+            f"generation run has nothing to charge and nothing to refuse."
+        )
+    asset_slug = _asset_slug(conn, asset_id)
+
+    # -- 1. REQ-009, the half the ledger cannot answer ------------------------
+    try:
+        _cap_usd, window_days = settings.get_spend_cap()
+    except settings.InvariantNotSet:
+        # The state machine's `check_stage_launch` already refused this launch
+        # if the cap is unset, so reaching here means only that the window is
+        # unavailable for the reconciliation EVENT. The floor check itself does
+        # not need it.
+        window_days = None
+
+    balance = check_credit_floor(
+        conn,
+        balance_reader=balance_reader if balance_reader is not None else credit_balance,
+        provider=PROVIDER,
+        asset_id=asset_id,
+        window_days=window_days,
+        run_id=run_id,
+        stage_id=stage_id,
+        stage_name=STAGE_NAME,
+    )
+
+    # -- 2. The kit, which refuses rather than defaulting ---------------------
+    kit = (
+        brand_kit
+        if brand_kit is not None
+        else brand_kit_module.load_brand_kit(asset_slug, brand_kit_root)
+    )
+
+    generate = generator if generator is not None else pipeline.generate_variant
+    write_copy = copywriter if copywriter is not None else generate_copy
+
+    outcome: dict[str, Any] = {
+        "asset_id": asset_id,
+        "balance_credits": str(balance),
+        "resumed": [],
+        "started": [],
+        "pending": [],
+        "gate_failed": [],
+        "unresumable": [],
+    }
+
+    # -- 3. RESUME FIRST, then submit ----------------------------------------
+    #
+    # The order is the point. Submitting first and resuming afterwards would let
+    # a tick start new work while an in-flight job it has not looked at yet is
+    # sitting there -- and if the new submit trips the cap, the older job's
+    # bytes are never collected even though they are paid for.
+    for variant_id in pipeline.pending_variants(conn, asset_id):
+        try:
+            context = pipeline.resume_context(conn, variant_id)
+        except LookupError as exc:
+            # A variant with no replay record. Recorded, never regenerated:
+            # inventing a replacement brief would publish words nobody wrote and
+            # spend credits doing it.
+            outcome["unresumable"].append({"variant_id": variant_id, "why": str(exc)})
+            _dead_letter(
+                conn,
+                stage_id,
+                {
+                    "error": "generation.unresumable_variant",
+                    "reason": "no_variant_context",
+                    "variant_id": variant_id,
+                    "detail": str(exc),
+                },
+            )
+            continue
+
+        try:
+            result = generate(
+                conn,
+                resume_variant_id=variant_id,
+                wait=False,
+                brand_kit=kit,
+                port=port,
+                upload=upload,
+                classifier=classifier,
+                work_dir=work_dir,
+                **context,
+            )
+        except GenerationPending as exc:
+            outcome["pending"].append(_pending_record(exc))
+            continue
+
+        outcome["resumed"].append(result["variant_id"])
+        _record_variant_outcome(conn, stage_id, result, outcome)
+
+    # -- 4. Start new work, if anything is authorised to say what it is about --
+    if brief_for is None:
+        outcome["started_none_because"] = "no_brief_source"
+        logger.info(
+            "generation stage: resumed %d, no brief source wired so nothing "
+            "new was started",
+            len(outcome["resumed"]),
+        )
+        return outcome
+
+    for item in _claimable_items(conn, asset_id, limit=max_items):
+        brief = brief_for(conn, item)
+        attribution_url, _in_caption = attribution.attribution_for_post(
+            asset_slug, item["uuid"], platform=brief.platform
+        )
+        try:
+            copy_set = write_copy(
+                conn,
+                asset_slug=asset_slug,
+                platform=brief.platform,
+                occasion_brief=brief.occasion_brief,
+                attribution_url=attribution_url,
+            )
+        except (CopyGenerationFailed, CopyRefused) as exc:
+            # Both are already dead-lettered by `generate_copy` (REQ-030 for the
+            # first, the compliance record for the second) and NEITHER is
+            # retried. A retry loop against a compliance filter terminates at
+            # whatever wording finally slips past it.
+            conn.execute(
+                "UPDATE content_items SET status = %s WHERE id = %s",
+                (STATUS_GATE_FAILED, item["id"]),
+            )
+            outcome["gate_failed"].append(
+                {"content_item_id": item["id"], "why": f"{type(exc).__name__}: {exc}"}
+            )
+            continue
+
+        try:
+            result = generate(
+                conn,
+                content_item_id=item["id"],
+                wait=False,
+                job_type=brief.job_type,
+                scene_prompt=brief.scene_prompt,
+                kind=brief.kind,
+                clip_prompts=brief.clip_prompts,
+                hook_clip_index=brief.hook_clip_index,
+                caption_lines=brief.caption_lines,
+                headline=copy_set.hook,
+                cta=copy_set.cta,
+                caption=copy_set.caption,
+                platform=brief.platform,
+                attribution_url=attribution_url,
+                brand_kit=kit,
+                port=port,
+                upload=upload,
+                classifier=classifier,
+                work_dir=work_dir,
+                **brief.params,
+            )
+        except GenerationPending as exc:
+            outcome["pending"].append(_pending_record(exc))
+            continue
+
+        outcome["started"].append(result["variant_id"])
+        _record_variant_outcome(conn, stage_id, result, outcome)
+
+    return outcome
+
+
+# ---------------------------------------------------------------------------
+# Outcome recording
+# ---------------------------------------------------------------------------
+
+
+def _record_variant_outcome(
+    conn: Any, stage_id: int, result: dict[str, Any], outcome: dict[str, Any]
+) -> None:
+    """
+    A finished variant: selected, or dead-lettered with its verdicts.
+
+    A gate failure is a handled OUTCOME, not a stage crash. The render happened,
+    the gates did their job and the answer was no; raising here would mark the
+    stage failed, take it out of the resumable set and page an operator about
+    the safety gate working. What it must NOT do is leave the item eligible for
+    another tick -- regenerating an item the gates refused is a spend loop.
+    """
+    content_item_id = _content_item_of(conn, result["variant_id"])
+    if result.get("is_selected"):
+        conn.execute(
+            "UPDATE content_items SET status = %s WHERE id = %s",
+            (STATUS_GENERATED, content_item_id),
+        )
+        log_event(
+            conn,
+            "generation.variant_selected",
+            content_item_id=content_item_id,
+            variant_id=result["variant_id"],
+            kind=result.get("kind"),
+            credits=str(result.get("credits")),
+        )
+        return
+
+    conn.execute(
+        "UPDATE content_items SET status = %s WHERE id = %s",
+        (STATUS_GATE_FAILED, content_item_id),
+    )
+    outcome["gate_failed"].append(
+        {"content_item_id": content_item_id, "variant_id": result["variant_id"]}
+    )
+    _dead_letter(
+        conn,
+        stage_id,
+        {
+            "error": "generation.gates_refused_the_variant",
+            "reason": "qa_gates_failed",
+            "content_item_id": content_item_id,
+            "variant_id": result["variant_id"],
+            # The verdicts themselves, so the dead letter answers WHICH gate
+            # without a second query. They are also on `content_variants.qa_json`
+            # -- this copy is for the operator reading a dead letter at 3am.
+            "qa_json": result.get("qa_json"),
+        },
+    )
+
+
+def _pending_record(exc: GenerationPending) -> dict[str, Any]:
+    return {
+        "variant_id": exc.variant_id,
+        "generation_job_id": exc.generation_job_id,
+        "provider_job_id": exc.provider_job_id,
+        "status": exc.status,
+    }
+
+
+def _dead_letter(conn: Any, stage_id: int, payload: dict[str, Any]) -> int:
+    """
+    A per-item dead letter against this stage, without failing the stage.
+
+    `orchestrator.state_machine.fail_stage` writes both a dead_letter row AND a
+    'failed' status; here only the row is wanted. Reusing that function would
+    stop the run over a bad render, which is the outcome this stage exists to
+    absorb.
+    """
+    row = conn.execute(
+        "INSERT INTO dead_letter (stage_id, error_payload) VALUES (%s, %s) "
+        "RETURNING id",
+        (stage_id, json.dumps(payload, default=str)),
+    ).fetchone()
+    return row[0]
+
+
+# ---------------------------------------------------------------------------
+# Reads
+# ---------------------------------------------------------------------------
+
+
+def _run_asset_id(conn: Any, run_id: int) -> int | None:
+    row = conn.execute(
+        "SELECT asset_id FROM pipeline_runs WHERE id = %s", (run_id,)
+    ).fetchone()
+    if row is None:
+        raise LookupError(f"no pipeline_runs row with id {run_id}")
+    return row[0]
+
+
+def _asset_slug(conn: Any, asset_id: int) -> str:
+    row = conn.execute(
+        "SELECT slug FROM assets WHERE id = %s", (asset_id,)
+    ).fetchone()
+    if row is None or not row[0]:
+        raise LookupError(
+            f"assets {asset_id} has no slug. The compliance record, the brand "
+            f"kit and the attribution config are all keyed by it."
+        )
+    return str(row[0])
+
+
+def _content_item_of(conn: Any, variant_id: int) -> int:
+    row = conn.execute(
+        "SELECT content_item_id FROM content_variants WHERE id = %s", (variant_id,)
+    ).fetchone()
+    if row is None:
+        raise LookupError(f"no content_variants row with id {variant_id}")
+    return int(row[0])
+
+
+def _claimable_items(
+    conn: Any, asset_id: int, *, limit: int
+) -> list[dict[str, Any]]:
+    """
+    Items this asset owes generation on, oldest planned first.
+
+    `NOT EXISTS (a variant)` is what keeps a tick from starting an item that is
+    already in flight -- the resume pass owns those, and picking one up here as
+    well would generate it a second time at full price.
+
+    One query, not a per-item lookup loop: over a networked Postgres per-row
+    chatter is the dominant cost (D-03).
+    """
+    rows = conn.execute(
+        """
+        SELECT i.id, i.uuid::text, i.kind, i.status
+          FROM content_items i
+         WHERE i.asset_id = %s
+           AND i.status = ANY(%s)
+           AND NOT EXISTS (
+                 SELECT 1 FROM content_variants v WHERE v.content_item_id = i.id
+               )
+         ORDER BY COALESCE(i.planned_for, i.created_at), i.id
+         LIMIT %s
+        """,
+        (asset_id, list(GENERATION_INPUT_STATUSES), limit),
+    ).fetchall()
+    return [
+        {"id": r[0], "uuid": r[1], "kind": r[2], "status": r[3]} for r in rows
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Registration
+# ---------------------------------------------------------------------------
+
+PIPELINES[PIPELINE_TYPE] = [STAGE_NAME]
+STAGE_REGISTRY[STAGE_NAME] = run_generation_stage

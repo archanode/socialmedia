@@ -90,6 +90,52 @@ def trigger_tracer_pipeline(notifier=None) -> str:
     return status
 
 
+GENERATION_PIPELINE_TYPE = "generation"
+
+
+def trigger_generation_pipeline(notifier=None) -> dict[str, str]:
+    """
+    Create-or-resume one generation run per ACTIVE asset and drive each.
+
+    Returns `{asset_slug: run_status}`. One run per asset rather than one for
+    the portfolio, because everything this pipeline touches is per-asset: the
+    ledger attribution, the compliance record, the brand kit, the spend cap.
+
+    Assets are driven in sequence and a failure in one does NOT stop the next.
+    D-40's rule for channels applies here for the same reason -- these are
+    independent acts, not one distributed transaction, and one asset's missing
+    brand kit must not stop another asset's post from being made.
+
+    Registered by the scheduler ONLY when `generation_trigger_enabled` is true
+    in config/invariants.yaml, which ships false. See
+    `orchestrator/scheduler.py` for why (T-03-22).
+    """
+    notifier = notifier if notifier is not None else build_notifier()
+    statuses: dict[str, str] = {}
+    with get_conn() as conn:
+        assets = conn.execute(
+            "SELECT id, slug FROM assets WHERE status = 'active' ORDER BY id"
+        ).fetchall()
+        for asset_id, slug in assets:
+            run_id = create_or_resume_run(
+                conn,
+                asset_id,
+                GENERATION_PIPELINE_TYPE,
+                PIPELINES[GENERATION_PIPELINE_TYPE],
+            )
+            try:
+                statuses[slug] = resume_run(conn, run_id, notifier=notifier)
+            except Exception as exc:
+                # Recorded and moved past. The state machine has already
+                # dead-lettered anything worth dead-lettering; what must not
+                # happen is one asset's refusal silently cancelling the rest of
+                # the portfolio's tick.
+                logger.exception("generation run %s failed for %s", run_id, slug)
+                statuses[slug] = f"error: {type(exc).__name__}: {exc}"
+    logger.info("generation tick: %s", statuses)
+    return statuses
+
+
 def _run_once(notifier=None) -> int:
     status = trigger_tracer_pipeline(notifier)
     # Only a completed run is a success. A run that ended 'failed' has a

@@ -1,0 +1,751 @@
+r"""
+Generation as a RESUMABLE, spend-guarded pipeline stage.
+
+The property this file exists for
+----------------------------------
+`generate_variant` worked before this plan. What it did not do was survive a
+process death: it submitted and then slept in a bounded poll loop, so a kill
+between the two lost the wait, and re-entering the function created a SECOND
+variant, a SECOND `generation_jobs` row and a SECOND paid generation. Every row
+afterwards looks correct. That is the failure this file is written against, and
+it is why the submit counter -- not the output artifact -- is the load-bearing
+assertion in half of these tests.
+
+The durable handle is the `generation_jobs` row: `provider_job_id` is committed
+in the same statement that records the submit response, and `variant_context` on
+the first row of a variant carries the headline, caption, shot list and layout a
+later tick must replay. Nothing is remembered in the process.
+
+Three refusals are asserted BEFORE any port call, because a guard that refuses
+after the subprocess has launched has already spent the credits: the USD cap
+(through the real state machine), the live vendor balance, and an unreadable
+vendor balance.
+
+No credits are spent. The port is a fake returning a locally generated PNG.
+"""
+
+from __future__ import annotations
+
+import inspect
+import json
+import pathlib
+import urllib.request
+from decimal import Decimal
+
+import pytest
+from PIL import Image
+
+from db import spend_guard
+from generation import pipeline
+from generation.compositing import BrandKit
+from generation.pipeline import GenerationPending, SubmitOutcomeUnknown
+from generation.qa_gates import SafetyResult, VisionQAResult
+from orchestrator import state_machine
+from orchestrator.stages import generation_stage
+from orchestrator.stages.generation_stage import ItemBrief, run_generation_stage
+
+ASSET = "ginrummysuper"
+JOB_TYPE = "text2image_soul_v2"
+SCENE = "an autumn card table still life, warm afternoon light, no people"
+
+BRIEF = ItemBrief(
+    occasion_brief="a calm Sunday afternoon card game",
+    scene_prompt=SCENE,
+    platform="instagram",
+    job_type=JOB_TYPE,
+    kind="image",
+    params={"aspect_ratio": "4:5"},
+)
+
+
+# ---------------------------------------------------------------------------
+# Fakes
+# ---------------------------------------------------------------------------
+
+
+class StagePort:
+    """
+    A `GenerationPort` that reports a job still running for N polls first.
+
+    `submits` is the number that matters. A resume that re-submits produces a
+    plausible variant for twice the credits, and the only observation that
+    distinguishes it from a correct resume is this counter.
+    """
+
+    def __init__(self, image: pathlib.Path, *, busy_polls: int = 0) -> None:
+        self.image = image
+        self.submits = 0
+        self.calls: list[str] = []
+        self.busy_polls = busy_polls
+        self._seen: dict[str, int] = {}
+        self.poll_error: BaseException | None = None
+
+    def cost(self, job_type, prompt, **params):
+        self.calls.append("cost")
+        return Decimal("0.12")
+
+    def submit(self, request):
+        self.calls.append("submit")
+        job_id = f"job-{self.submits}"
+        self.submits += 1
+        return {"job_id": job_id, "job_ids": [job_id], "raw": [job_id]}
+
+    def poll(self, job_id):
+        self.calls.append("poll")
+        if self.poll_error is not None:
+            raise self.poll_error
+        seen = self._seen.get(job_id, 0)
+        self._seen[job_id] = seen + 1
+        if seen < self.busy_polls:
+            return {"id": job_id, "status": "in_progress"}
+        return {
+            "id": job_id,
+            "status": "completed",
+            "result_url": self.image.as_uri(),
+            "job_type": JOB_TYPE,
+        }
+
+
+class FakeCopy:
+    hook = "Deal yourself in"
+    caption = "A calm Sunday hand. Made with AI."
+    cta = "Play free today"
+
+
+def fake_copywriter(conn, **kwargs):
+    return FakeCopy()
+
+
+def passing_classifier(image_path, *, schema, prompt, **kwargs):
+    if schema is VisionQAResult:
+        return VisionQAResult(
+            garbled_text=False,
+            visible_artifacts=False,
+            warped_logo=False,
+            brand_color_match=True,
+            aesthetic_score=8,
+        )
+    return SafetyResult(
+        contains_minor=False, nsfw=False, gambling_positioning_violation=False
+    )
+
+
+def garbled_classifier(image_path, *, schema, prompt, **kwargs):
+    """A render the vision gate refuses. The picture is fine; the verdict is not."""
+    if schema is VisionQAResult:
+        return VisionQAResult(
+            garbled_text=True,
+            visible_artifacts=False,
+            warped_logo=False,
+            brand_color_match=True,
+            aesthetic_score=8,
+        )
+    return SafetyResult(
+        contains_minor=False, nsfw=False, gambling_positioning_violation=False
+    )
+
+
+# ---------------------------------------------------------------------------
+# Fixtures
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def background(tmp_path_factory) -> pathlib.Path:
+    """A 4:5 background inside the spec gate's edge bounds. No credits."""
+    path = tmp_path_factory.mktemp("bg") / "bg.png"
+    Image.new("RGB", (1080, 1350), (28, 64, 44)).save(path)
+    return path
+
+
+@pytest.fixture(autouse=True)
+def local_file_download(monkeypatch):
+    """`httpx` does not speak `file://`; 03-06's live pass covers the real path."""
+
+    def fake_download(url: str, dest: pathlib.Path) -> pathlib.Path:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with urllib.request.urlopen(url) as fh:  # noqa: S310 - file:// in-test only
+            dest.write_bytes(fh.read())
+        return dest
+
+    monkeypatch.setattr(pipeline, "_download", fake_download)
+
+
+@pytest.fixture(autouse=True)
+def a_generous_reserve_floor(monkeypatch):
+    """
+    An operator who HAS set a floor, so these tests exercise the stage rather
+    than the fail-closed refusal. The refusal has its own tests below and in
+    `tests/test_credit_floor.py`.
+    """
+    from config import settings
+
+    monkeypatch.setattr(settings, "get_credit_reserve_floor", lambda: Decimal("100"))
+
+
+@pytest.fixture()
+def seeded(clean_b5_tables, clean_ops_tables, db_conn):
+    """One active asset, one run, one planned image item."""
+    asset_id = db_conn.execute(
+        "INSERT INTO assets (slug, name, vertical, status) "
+        "VALUES (%s, 'Gin Rummy Super', 'mobile gaming', 'active') RETURNING id",
+        (ASSET,),
+    ).fetchone()[0]
+    run_id = state_machine.create_run(
+        db_conn, asset_id, generation_stage.PIPELINE_TYPE, [generation_stage.STAGE_NAME]
+    )
+    stage_id = state_machine.load_stages(db_conn, run_id)[0]["id"]
+    item_id = db_conn.execute(
+        "INSERT INTO content_items (asset_id, kind, status) "
+        "VALUES (%s, 'image', 'planned') RETURNING id",
+        (asset_id,),
+    ).fetchone()[0]
+    return {
+        "asset_id": asset_id,
+        "run_id": run_id,
+        "stage_id": stage_id,
+        "item_id": item_id,
+    }
+
+
+def tick(db_conn, seeded, port, tmp_path, *, n=0, **kwargs):
+    """One stage tick, with the seams the stage does not own supplied."""
+    kwargs.setdefault("brief_for", lambda conn, item: BRIEF)
+    kwargs.setdefault("classifier", passing_classifier)
+    kwargs.setdefault("copywriter", fake_copywriter)
+    kwargs.setdefault("brand_kit", BrandKit(palette={"headline": "#FFFFFF"}))
+    kwargs.setdefault("balance_reader", lambda: Decimal("912.84"))
+    kwargs.setdefault("upload", lambda uuid, path: f"https://example.invalid/{uuid}")
+    return run_generation_stage(
+        seeded["run_id"],
+        seeded["stage_id"],
+        db_conn,
+        port=port,
+        work_dir=tmp_path / f"work-{n}",
+        **kwargs,
+    )
+
+
+def jobs_for(db_conn, item_id):
+    return db_conn.execute(
+        "SELECT g.id, g.status, g.request_json FROM generation_jobs g "
+        "JOIN content_variants v ON v.id = g.variant_id "
+        "WHERE v.content_item_id = %s ORDER BY g.id",
+        (item_id,),
+    ).fetchall()
+
+
+# ---------------------------------------------------------------------------
+# 1. Two ticks, one job, no resubmit
+# ---------------------------------------------------------------------------
+
+
+def test_a_submit_on_one_tick_is_polled_to_completion_on_the_next(
+    seeded, db_conn, background, tmp_path
+):
+    """
+    The core resume property, end to end on the image lane.
+
+    Tick 1 submits and finds the job still running, so it ENDS -- it does not
+    sit in a sleep loop holding a stage claim through a render. Tick 2 finds the
+    persisted row, polls it, and carries on through composite, gates, C2PA and
+    upload to a selected variant.
+    """
+    port = StagePort(background, busy_polls=1)
+
+    first = tick(db_conn, seeded, port, tmp_path, n=1)
+    assert first["started"] == []
+    assert len(first["pending"]) == 1
+    assert first["pending"][0]["provider_job_id"] == "job-0"
+
+    rows = jobs_for(db_conn, seeded["item_id"])
+    assert len(rows) == 1
+    assert rows[0][1] == "running"
+    # The handle is COMMITTED, which is the only reason tick 2 can find it.
+    assert rows[0][2][pipeline.PROVIDER_JOB_ID_KEY] == "job-0"
+
+    second = tick(db_conn, seeded, port, tmp_path, n=2)
+    assert len(second["resumed"]) == 1
+    assert second["started"] == []
+    assert second["pending"] == []
+
+    # ONE submit across BOTH ticks. This is the assertion the whole file is for.
+    assert port.submits == 1
+    assert len(jobs_for(db_conn, seeded["item_id"])) == 1
+
+    variant = db_conn.execute(
+        "SELECT is_selected, asset_path, caption_text FROM content_variants "
+        "WHERE content_item_id = %s",
+        (seeded["item_id"],),
+    ).fetchall()
+    assert len(variant) == 1
+    assert variant[0][0] is True
+    assert variant[0][1].startswith("https://example.invalid/")
+    assert variant[0][2] == FakeCopy.caption
+
+    assert db_conn.execute(
+        "SELECT status FROM content_items WHERE id = %s", (seeded["item_id"],)
+    ).fetchone()[0] == generation_stage.STATUS_GENERATED
+
+
+def test_the_second_tick_does_not_start_the_item_again(
+    seeded, db_conn, background, tmp_path
+):
+    """
+    The other half of the same guarantee, and a different bug.
+
+    Tick 1 leaves the item at 'planned' with a variant in flight. If the submit
+    pass did not exclude items that already have a variant, tick 2 would resume
+    the first job AND start a second one for the same item -- two variants, two
+    generations, one post.
+    """
+    port = StagePort(background, busy_polls=5)
+    tick(db_conn, seeded, port, tmp_path, n=1)
+    tick(db_conn, seeded, port, tmp_path, n=2)
+    tick(db_conn, seeded, port, tmp_path, n=3)
+
+    assert port.submits == 1
+    assert (
+        db_conn.execute(
+            "SELECT count(*) FROM content_variants WHERE content_item_id = %s",
+            (seeded["item_id"],),
+        ).fetchone()[0]
+        == 1
+    )
+
+
+# ---------------------------------------------------------------------------
+# 2. Killed after submit
+# ---------------------------------------------------------------------------
+
+
+def test_a_process_killed_after_submit_resumes_without_resubmitting(
+    seeded, db_conn, background, tmp_path
+):
+    """
+    REQ-014 at the generation boundary.
+
+    The kill is simulated with a BaseException, which is faithful rather than
+    convenient: it escapes every `except Exception` in the pipeline, so the
+    `generation_jobs` row is left exactly as an abrupt process death leaves it
+    -- 'running', with its handle, and with NO error written. A row that had
+    been marked 'failed' on the way out would be an easier test and a different
+    situation entirely.
+    """
+    port = StagePort(background)
+    port.poll_error = KeyboardInterrupt("killed mid-poll")
+
+    with pytest.raises(KeyboardInterrupt):
+        tick(db_conn, seeded, port, tmp_path, n=1)
+
+    assert port.submits == 1
+    rows = jobs_for(db_conn, seeded["item_id"])
+    assert len(rows) == 1
+    assert rows[0][1] == "running"
+    assert (
+        db_conn.execute(
+            "SELECT error FROM generation_jobs WHERE id = %s", (rows[0][0],)
+        ).fetchone()[0]
+        is None
+    )
+
+    port.poll_error = None
+    result = tick(db_conn, seeded, port, tmp_path, n=2)
+
+    assert port.submits == 1
+    assert len(result["resumed"]) == 1
+    assert len(jobs_for(db_conn, seeded["item_id"])) == 1
+
+
+def test_a_resumed_row_with_no_handle_is_reconciliation_not_a_retry(
+    seeded, db_conn, background, tmp_path
+):
+    """
+    The one resume that must NOT proceed.
+
+    A row in 'submitted' with no `provider_job_id` has two possible histories --
+    the process died just before the submit, or just after it with the handle
+    unwritten -- and the database cannot tell them apart. Only one is free to
+    retry. Guessing wrong pays twice for one image, so this refuses and names
+    reconciliation.
+    """
+    port = StagePort(background, busy_polls=5)
+    tick(db_conn, seeded, port, tmp_path, n=1)
+
+    job_id = jobs_for(db_conn, seeded["item_id"])[0][0]
+    db_conn.execute(
+        "UPDATE generation_jobs SET status = 'submitted', "
+        "request_json = request_json - %s WHERE id = %s",
+        (pipeline.PROVIDER_JOB_ID_KEY, job_id),
+    )
+
+    before = port.submits
+    with pytest.raises(SubmitOutcomeUnknown, match="reconcile"):
+        tick(db_conn, seeded, port, tmp_path, n=2)
+    assert port.submits == before
+
+
+def test_a_variant_with_no_replay_record_is_recorded_never_regenerated(
+    seeded, db_conn, background, tmp_path
+):
+    """
+    A variant whose `variant_context` is absent -- one created before stage-tick
+    resume existed, or by a caller that bypassed `generate_variant`.
+
+    Inventing a replacement brief would publish words nobody wrote and spend
+    credits doing it, so the tick dead-letters it and moves on.
+    """
+    port = StagePort(background, busy_polls=5)
+    tick(db_conn, seeded, port, tmp_path, n=1)
+    job_id = jobs_for(db_conn, seeded["item_id"])[0][0]
+    db_conn.execute(
+        "UPDATE generation_jobs SET request_json = request_json - %s WHERE id = %s",
+        (pipeline.VARIANT_CONTEXT_KEY, job_id),
+    )
+
+    before = port.submits
+    result = tick(db_conn, seeded, port, tmp_path, n=2)
+
+    assert len(result["unresumable"]) == 1
+    assert port.submits == before
+    assert (
+        db_conn.execute(
+            "SELECT count(*) FROM dead_letter WHERE stage_id = %s",
+            (seeded["stage_id"],),
+        ).fetchone()[0]
+        == 1
+    )
+
+
+# ---------------------------------------------------------------------------
+# 3. The spend refusals, all BEFORE any port call
+# ---------------------------------------------------------------------------
+
+
+def test_an_over_cap_ledger_refuses_the_launch_and_pages(
+    seeded, db_conn, background, tmp_path, monkeypatch
+):
+    """
+    Driven through the REAL state machine, not the stage body.
+
+    The USD cap is checked between deciding a stage is next and CLAIMING it, so
+    a refusal leaves the stage 'pending' and the run resumable -- it is not a
+    stage failure, the stage never ran. That distinction is why the exception
+    propagates instead of being dead-lettered, and this test pins both halves:
+    the operator is paged, and the stage stays claimable once the window rolls.
+    """
+    db_conn.execute(
+        "INSERT INTO cost_ledger "
+        "(asset_id, agent_role, provider, category, amount_usd, ref_id) "
+        "VALUES (%s, 'video_producer', 'higgsfield', 'generation', %s, 'seed')",
+        (seeded["asset_id"], Decimal("400.0000")),
+    )
+
+    port = StagePort(background)
+    monkeypatch.setitem(
+        state_machine.STAGE_REGISTRY,
+        generation_stage.STAGE_NAME,
+        lambda **kw: tick(db_conn, seeded, port, tmp_path),
+    )
+
+    pages: list[tuple] = []
+
+    class RecordingNotifier:
+        def page(self, title, body, **meta):
+            pages.append((title, body, meta))
+
+    with pytest.raises(spend_guard.SpendCapExceeded):
+        state_machine.resume_run(db_conn, seeded["run_id"], notifier=RecordingNotifier())
+
+    # Not one call to the vendor. A breaker that trips after the subprocess has
+    # launched has already spent what it exists to prevent.
+    assert port.calls == []
+    assert len(pages) == 1
+    assert "Spend cap" in pages[0][0]
+    assert (
+        db_conn.execute(
+            "SELECT status FROM pipeline_stages WHERE id = %s", (seeded["stage_id"],)
+        ).fetchone()[0]
+        == "pending"
+    )
+
+
+def test_a_live_balance_below_the_floor_refuses_before_any_port_call(
+    seeded, db_conn, background, tmp_path
+):
+    """
+    The half `cost_ledger` cannot see.
+
+    The ledger here is EMPTY -- this system has spent nothing this window, so
+    the USD cap is nowhere near tripping. The pool is drained anyway, because it
+    is shared with the operator's manual Studio use. Without this check the
+    stage launches, generates, and dies on a vendor error mid-cycle.
+    """
+    port = StagePort(background)
+    with pytest.raises(spend_guard.CreditBalanceExhausted):
+        tick(db_conn, seeded, port, tmp_path, balance_reader=lambda: Decimal("4"))
+    assert port.calls == []
+
+
+def test_an_unreadable_balance_refuses_before_any_port_call(
+    seeded, db_conn, background, tmp_path
+):
+    """"We could not ask the vendor" is never "the vendor has credits"."""
+
+    def unreachable():
+        raise RuntimeError("hf.exe timed out")
+
+    port = StagePort(background)
+    with pytest.raises(spend_guard.CreditBalanceUnreadable):
+        tick(db_conn, seeded, port, tmp_path, balance_reader=unreachable)
+    assert port.calls == []
+
+
+def test_the_reconciliation_event_carries_both_numbers(
+    seeded, db_conn, background, tmp_path
+):
+    port = StagePort(background, busy_polls=5)
+    tick(db_conn, seeded, port, tmp_path)
+    detail = db_conn.execute(
+        "SELECT detail FROM events WHERE category = 'spend.reconciled' ORDER BY id"
+    ).fetchone()[0]
+    if isinstance(detail, str):
+        detail = json.loads(detail)
+    assert detail["balance_credits"] == "912.84"
+    assert detail["ledger_usd"] is not None
+    assert detail["stage_name"] == generation_stage.STAGE_NAME
+
+
+# ---------------------------------------------------------------------------
+# 4. A gate failure is an OUTCOME, not a stage crash
+# ---------------------------------------------------------------------------
+
+
+def test_a_gate_failure_dead_letters_the_variant_and_the_stage_completes(
+    seeded, db_conn, background, tmp_path
+):
+    """
+    A bad render is an expected result of generating, not a broken stage.
+
+    Raising here would mark the stage 'failed', take it out of the resumable set
+    and page an operator about the vision gate doing its job. What it must also
+    not do is leave the item eligible for the next tick -- regenerating an item
+    the gates refused is a credit loop wearing a retry's costume.
+    """
+    port = StagePort(background)
+    result = tick(db_conn, seeded, port, tmp_path, classifier=garbled_classifier)
+
+    assert len(result["gate_failed"]) == 1
+    variant_id, selected, qa = db_conn.execute(
+        "SELECT id, is_selected, qa_json FROM content_variants "
+        "WHERE content_item_id = %s",
+        (seeded["item_id"],),
+    ).fetchone()
+    assert selected is False
+    assert qa["vision_qa"]["passed"] is False
+
+    payload = db_conn.execute(
+        "SELECT error_payload FROM dead_letter WHERE stage_id = %s",
+        (seeded["stage_id"],),
+    ).fetchone()[0]
+    if isinstance(payload, str):
+        payload = json.loads(payload)
+    assert payload["reason"] == "qa_gates_failed"
+    assert payload["variant_id"] == variant_id
+    # The verdicts travel WITH the dead letter, so an operator reading it at 3am
+    # learns which gate refused without a second query.
+    assert payload["qa_json"]["vision_qa"]["passed"] is False
+
+    assert db_conn.execute(
+        "SELECT status FROM content_items WHERE id = %s", (seeded["item_id"],)
+    ).fetchone()[0] == generation_stage.STATUS_GATE_FAILED
+
+    # And the next tick does not regenerate it.
+    before = port.submits
+    tick(db_conn, seeded, port, tmp_path, n=2, classifier=garbled_classifier)
+    assert port.submits == before
+
+
+# ---------------------------------------------------------------------------
+# 5. Scope: what a tick will and will not pick up
+# ---------------------------------------------------------------------------
+
+
+def test_an_exploration_item_is_generated_exactly_like_any_other(
+    seeded, db_conn, background, tmp_path
+):
+    """
+    REQ-012 awareness, asserted behaviourally rather than by grepping for a
+    column name. The exploration floor is Phase 5's; a generation stage that
+    quietly skipped exploration items would starve the floor before the code
+    that enforces it exists -- and it would do so invisibly, because the
+    remaining items all generate fine.
+    """
+    db_conn.execute(
+        "UPDATE content_items SET is_exploration = true WHERE id = %s",
+        (seeded["item_id"],),
+    )
+    port = StagePort(background)
+    result = tick(db_conn, seeded, port, tmp_path)
+    assert len(result["started"]) == 1
+    assert port.submits == 1
+
+
+def test_without_a_brief_source_a_tick_resumes_but_starts_nothing(
+    seeded, db_conn, background, tmp_path
+):
+    """
+    The production default, and it is a real behaviour rather than a stub.
+
+    What a post is ABOUT is Stage 3's output (Phase 5's calendar). A default
+    brief here would be this stage inventing creative direction -- deriving a
+    scene prompt from whatever prose is nearest -- which is exactly the kind of
+    fabrication that is invisible once published. So a tick with no brief source
+    polls what is in flight, which is free and correct, and starts nothing.
+    """
+    port = StagePort(background, busy_polls=1)
+    tick(db_conn, seeded, port, tmp_path, n=1)
+
+    result = tick(db_conn, seeded, port, tmp_path, n=2, brief_for=None)
+    assert result["started_none_because"] == "no_brief_source"
+    assert len(result["resumed"]) == 1
+    assert port.submits == 1
+
+
+def test_one_item_per_tick_by_default(seeded, db_conn, background, tmp_path):
+    """
+    A tick that starts a batch spends the whole batch before any of it has been
+    seen. The queue drains one per tick instead, which is not a stall -- the
+    resume pass runs on every tick regardless.
+    """
+    for _ in range(3):
+        db_conn.execute(
+            "INSERT INTO content_items (asset_id, kind, status) "
+            "VALUES (%s, 'image', 'planned')",
+            (seeded["asset_id"],),
+        )
+    port = StagePort(background)
+    result = tick(db_conn, seeded, port, tmp_path)
+    assert len(result["started"]) == 1
+    assert port.submits == 1
+
+
+# ---------------------------------------------------------------------------
+# 6. The replay record cannot silently lose a field
+# ---------------------------------------------------------------------------
+
+
+def test_the_replay_record_covers_every_content_parameter_of_generate_variant():
+    """
+    Derived from the signature, not typed out.
+
+    A new content parameter -- a second CTA, a layout name, a watermark flag --
+    that nobody adds to `_variant_context` would be silently DROPPED on resume:
+    the tick that submitted would composite with it and the tick that finished
+    would composite without it, and both would produce a valid image. Nothing
+    else in this suite could see that. So the check is generated from
+    `inspect.signature` and the exemption list is explicit, which is the same
+    shape 03-04 used to derive its forbidden-name set from `CopySet.model_fields`
+    rather than reproducing the fixed-list problem one layer up.
+    """
+    params = set(inspect.signature(pipeline.generate_variant).parameters)
+    content_params = params - pipeline.UNPERSISTED_PARAMS
+
+    recorded = set(
+        pipeline._variant_context(
+            **{name: None for name in content_params}, params={}
+        )
+    ) - {"params"}
+
+    assert content_params == recorded, (
+        f"generate_variant parameters neither persisted nor exempted: "
+        f"{sorted(content_params - recorded)}. Add them to _variant_context, or "
+        f"to UNPERSISTED_PARAMS with a reason."
+    )
+
+
+def test_the_coverage_check_would_actually_catch_a_dropped_field():
+    """
+    A test of the test. The check above passes vacuously if `content_params` is
+    computed wrongly, so this feeds it a parameter that is neither persisted nor
+    exempt and asserts the difference is visible.
+    """
+    params = set(inspect.signature(pipeline.generate_variant).parameters)
+    planted = (params - pipeline.UNPERSISTED_PARAMS) | {"watermark_opacity"}
+    recorded = set(
+        pipeline._variant_context(
+            **{n: None for n in params - pipeline.UNPERSISTED_PARAMS}, params={}
+        )
+    ) - {"params"}
+    assert planted != recorded
+    assert "watermark_opacity" in planted - recorded
+
+
+def test_the_replay_record_round_trips_through_the_database(
+    seeded, db_conn, background, tmp_path
+):
+    """The record is only useful if it comes back splattable."""
+    port = StagePort(background, busy_polls=5)
+    tick(db_conn, seeded, port, tmp_path)
+
+    variant_id = pipeline.pending_variants(db_conn, seeded["asset_id"])[0]
+    context = pipeline.resume_context(db_conn, variant_id)
+
+    assert context["scene_prompt"] == SCENE
+    assert context["headline"] == FakeCopy.hook
+    assert context["cta"] == FakeCopy.cta
+    assert context["caption"] == FakeCopy.caption
+    assert context["platform"] == "instagram"
+    # `params` is flattened back into the kwargs, so the vendor passthrough
+    # reaches `build_generation_brief` exactly as it did the first time.
+    assert context["aspect_ratio"] == "4:5"
+    assert "params" not in context
+
+
+# ---------------------------------------------------------------------------
+# 7. Registration
+# ---------------------------------------------------------------------------
+
+
+def test_the_stage_is_registered_and_the_pipeline_is_declared():
+    assert state_machine.STAGE_REGISTRY[generation_stage.STAGE_NAME] is (
+        run_generation_stage
+    )
+    assert state_machine.PIPELINES[generation_stage.PIPELINE_TYPE] == [
+        generation_stage.STAGE_NAME
+    ]
+
+
+def test_the_generation_trigger_is_off_by_default():
+    """
+    T-03-22: an unattended trigger can spend credits on a cadence nobody set.
+    The switch is a config edit, made once and visibly, next to the spend cap.
+    """
+    from config import settings
+    from orchestrator.scheduler import build_scheduler
+
+    assert settings.load_invariants(refresh=True).get(
+        "generation_trigger_enabled"
+    ) is False
+    assert settings.generation_trigger_enabled() is False
+
+    jobs = {j.id for j in build_scheduler(register_ops=False).get_jobs()}
+    assert "trigger:generation" not in jobs
+
+    enabled = {
+        j.id
+        for j in build_scheduler(register_ops=False, register_generation=True).get_jobs()
+    }
+    assert "trigger:generation" in enabled
+
+
+def test_an_absent_flag_reads_as_off_not_as_on(monkeypatch):
+    """
+    The fail-closed direction for a cadence flag is OFF. A missing key that
+    switched unattended spending on would be the inversion `spend_cap_usd`
+    refuses to make, wearing different clothes.
+    """
+    from config import settings
+
+    monkeypatch.setattr(settings, "load_invariants", lambda **kw: {})
+    assert settings.generation_trigger_enabled() is False
