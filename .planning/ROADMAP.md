@@ -283,18 +283,36 @@ Plans:
   5. Shots assemble into a 15–30s cut with the hook placed in the first 1–3 seconds, captions burned
      in, and a selected cover frame.
 
-Scope detail: Higgsfield official Python SDK (`higgsfield-client`), async submit + poll/webhook.
+Scope detail: ~~Higgsfield official Python SDK (`higgsfield-client`)~~ — **corrected at planning
+2026-09-03 per CLAUDE.md deviation 5 / SPIKE-001:** integration is the Higgsfield CLI's vendored
+binary (`vendor/hf.exe`, absolute path, subprocess `--json`), never the Cloud API SDK, which
+targets a billing surface the operator's subscription does not include. Async submit + poll stands.
 Seedream 4.5 as bulk workhorse (available through Higgsfield's own API — one integration, not two),
 Nano Banana Pro for heroes and anything where text or logo must render correctly. Pillow or Satori
 for overlays, ffmpeg for video overlays / audio mixing / caption burn-in, local Whisper for
 transcription. Higgsfield's ~15s per-clip ceiling is why assembly exists: engagement rate peaks at
 15–30s and reach at 120–180s `[E]`, so a single clip lands below both.
 
-**Plans**: TBD
+**Plans**: 6 plans
 
 Plans:
+**Wave 1**
 
-- [ ] 03-01: TBD at `/gsd:plan-phase 3`
+- [ ] 03-01-PLAN.md — Tracer: one live image through brief gate → hf.exe adapter (credential watch, cost ledger) → composite → five gates → C2PA-last → upload → variant row; package-legitimacy checkpoint; REQ-025 AST tripwire (REQ-025, REQ-009, REQ-002, REQ-018)
+
+**Wave 2** *(blocked on Wave 1)*
+
+- [ ] 03-02-PLAN.md — Contract-grounded FakeHiggsfieldCLI from live-observed envelopes + rotating-credential crash battery (REQ-009, REQ-018)
+- [ ] 03-03-PLAN.md — QA gates deep: Haiku vision/aesthetic/safety with the two HANDOFF hazard artifacts, word-boundary compliance filter with DENY/REVIEW tiers, phash rolling window (REQ-018)
+
+**Wave 3** *(blocked on Wave 2)*
+
+- [ ] 03-04-PLAN.md — Machine copy (compliance-gated, D-49 disclosure-injected), brand-kit loader + full compositing layouts, per-post Singular attribution links (REQ-025, REQ-002, D-51)
+- [ ] 03-05-PLAN.md — ffmpeg/ffprobe acquisition to ProgramData, shot assembly (15–30s, hook-first, burned captions, cover frame) WIRED into generate_variant's video branch with C2PA-last proven on encoded mp4, controlled-rights audio, spec gate video branch (REQ-018, REQ-026)
+
+**Wave 4** *(blocked on Wave 3)*
+
+- [ ] 03-06-PLAN.md — Generation as a resumable spend-guarded pipeline stage, submit_variant publish entry, real brand kit; criteria 1 AND 5 live — one machine-generated image post and one assembled video post publish, C2PA verified on re-downloaded bytes; surfaces the credit-rate and per-asset-cap governance questions (REQ-018, REQ-002, REQ-009)
 
 ---
 
