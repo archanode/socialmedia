@@ -28,7 +28,111 @@ unexecuted.
 — especially DV-1: T-02-09 is closed on MOCK evidence only, because the live
 rotation proof *is* the descoped plan.
 
-**Commits:** 163 at that point; **187 as of 2026-09-02.**
+**Commits:** 163 at that point; **194 as of 2026-09-03.** Phase 3 is planned and
+verified — see the 2026-09-03 block below for the single operator action that
+unblocks execution.
+
+---
+
+## 2026-09-03 — PHASE 3 IS PLANNED AND VERIFIED. ONE 2-MINUTE OPERATOR ACTION BLOCKS EXECUTION.
+
+**Six plans, four waves, verdict PASS** after one revision cycle. Artifacts:
+`03-RESEARCH.md`, `03-01`…`03-06-PLAN.md`, `03-VALIDATION.md`, `03-TOOLING-PROBE.md`.
+
+### → WHAT IS NEEDED FROM THE OPERATOR
+
+**1. Package-legitimacy sign-off — this is the only thing blocking execution.**
+`03-01` Task 1 is a `blocking-human` checkpoint and is **deliberately not
+auto-approvable**. RESEARCH's audit flagged four PyPI packages `[SUS]`; for three
+the flag is a tooling artifact (the downloads source was unreachable), but
+`c2pa-python` performs REQ-002's compliance-critical write, so a human eyes the
+registry page before it is installed. Two minutes, one line each:
+
+- Pillow 12.3.0 — pypi.org/project/Pillow — python-pillow
+- imagehash 4.3.2 — pypi.org/project/ImageHash — JohannesBuchner/imagehash
+- c2pa-python 0.37.8 — pypi.org/project/c2pa-python — **contentauth/c2pa-python** (official CAI)
+- faster-whisper 1.2.1 — pypi.org/project/faster-whisper — SYSTRAN/faster-whisper
+
+Reply "approved", or name the one that looks wrong.
+
+Corroborating evidence exists but **does not substitute for the sign-off**: this
+session pulled c2pa-python 0.37.8 from PyPI into a throwaway directory, and it is
+a prebuilt `py3-none-win_amd64` wheel carrying Rust SDK 0.90.15, imports on
+3.14.3, and signs and verifies correctly. That is a check that the artifact works,
+not a check that the artifact is the one the CAI publishes. Self-approving a
+supply-chain control on the strength of having tested the binary is precisely the
+move the control exists to prevent.
+
+**2. Brand asset files — blocks only `03-06` Task 2, at the very end.** Logo
+lockups, palette definition, licensed font files, into
+`config/assets/brand/ginrummysuper/`. Everything through Wave 3 runs without them.
+
+**3. ffmpeg is NOT an operator blocker — correcting an earlier note.** `03-05`
+acquires the static build automatically into
+`C:\ProgramData\media-system\ffmpeg\bin`. It was listed as needing the operator in
+an earlier draft; that was wrong.
+
+### What the plan check caught, because it matters more than the plans
+
+The first draft came back **4 blockers, 3 warnings**, and two blockers were the
+same shape — *prose standing in for enforcement*:
+
+- **The credential crash battery tolerated the failure it exists to catch.**
+  `call_with_credential_watch` had no `try/finally`, so a nonzero `hf.exe` exit
+  skipped the after-snapshot entirely and rotation detection silently did not run.
+  The two failure modes are **correlated**: a crash in the rotation window is the
+  case most likely to *also* exit nonzero. And the test said "pin whichever 03-01
+  built", so it passed either way. A test that passes whichever way the code went
+  is not a test.
+- **The fake-grounding guarantee was WINDOWS #4 wearing a new hat** — hand-copy
+  discipline plus a substring check a bare comment satisfies. Now a structural
+  test loads the tracer's captured fixture and fails on any fake-emitted key
+  absent from the observed payload, PLACEHOLDER exceptions enumerated in the test.
+- **Criterion 5 was never wired into the pipeline** and its live proof rode "the
+  first production video post" — outside this phase. **Wired, not descoped:**
+  descoping a roadmap criterion is an operator decision (that is what D-48 was)
+  and nobody here holds it. This also closed criterion 3's *encoding* half, which
+  had only ever been tested through Pillow.
+
+### C2PA is measured, not assumed — `03-TOOLING-PROBE.md`
+
+Run against the real library before execution, because signing is the classic
+step that reads fine in a plan and then burns a day:
+
+- **A lone self-signed cert is REJECTED** ("the certificate is invalid", which
+  reads like a bad key and is not). It needs a root-CA-plus-leaf chain,
+  concatenated **leaf first**. And `ta_url` must be `None` — `b""` is an *invalid*
+  timestamp authority, not an absent one, and the error does not name the field.
+- **The correct source type is `compositeWithTrainedAlgorithmicMedia`**, not the
+  plain AI value: our images are generated and *then* composited, which REQ-025
+  requires.
+- **C2PA-last-write is now demonstrated.** A Pillow re-encode does not degrade the
+  manifest or warn — it is gone (`ManifestNotFound`). The ordering is load-bearing,
+  and the regression test cannot pass vacuously.
+- **Keep `[M]`:** a self-signed manifest reading "Valid" means the signature
+  verifies against its own chain, **not** that a platform will show an AI label.
+  D-49's caption route remains the actual disclosure control.
+
+### Two known gaps, recorded rather than carried silently
+
+- **The video lane's judgment gates are never exercised against a live model.**
+  `03-05` passes the five gates with a stub classifier; `03-03`'s live hazard
+  proofs are image-only. Not a criterion-2 violation, so not a blocker — logged in
+  `03-VALIDATION.md`'s manual-only table for `/gsd:verify-work 3`.
+- **An evidence-discipline lesson that recurred.** "Single-use rotating" was
+  written up as `[V]` when only *rotation* was measured. SPIKE-002 caught the
+  identical over-claim on TikTok in August and this file records it. It happened
+  again on a second provider. The conclusion is not "be more careful" — it is that
+  the `[V]`/`[M]` boundary needs checking **at the moment a measurement is written
+  up**, while the gap between observed and concluded is still visible. A day later
+  it reads as settled fact.
+
+### Also this session
+
+The suite could not run from a worktree at all — two tests spawned subprocesses
+via a hardcoded `<repo>/.venv`, which a worktree does not have. Fixed once in
+`conftest.py` rather than at the call site (two of four sites already had the
+fallback). **892 passing.**
 
 ---
 

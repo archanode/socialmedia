@@ -3,15 +3,15 @@ gsd_state_version: 1.0
 current_phase: 3
 current_phase_name: Generation pipeline
 status: planning
-stopped_at: "SPIKE-001 CONFIRMED, so Phase 3 is UNGATED on cost. One question remains before planning it: does the Higgsfield refresh token rotate? Operator runs `higgsfield account` after 2026-09-02 23:27 local; then re-read ~/.config/higgsfield/credentials.json and compare the fingerprints recorded in the spike."
-last_updated: "2026-09-02T21:55:00.000Z"
-last_activity: 2026-09-02
-last_activity_desc: "SPIKE-001 confirmed; D-49 Facebook caption disclosure; D-50 all media generated; 9 windows closed"
-state_head: a99cf208fcac0662c2bb7e64e4dbc593ebb12066
+stopped_at: "Phase 3 is PLANNED and the plan check PASSES: 6 plans, 4 waves, after one revision cycle that closed 4 blockers and 3 warnings. Execution is blocked on ONE two-minute operator action -- the package-legitimacy sign-off at 03-01 Task 1, a blocking-human checkpoint that is deliberately not auto-approvable because c2pa-python performs REQ-002 compliance-critical write. Operator confirms four PyPI registry pages (Pillow 12.3.0, imagehash 4.3.2, c2pa-python 0.37.8 -> contentauth, faster-whisper 1.2.1) and replies approved; then /gsd:execute-phase 3 runs Waves 1-3 unattended. Brand asset files block only 03-06 Task 2 at the end. ffmpeg is NOT a blocker -- 03-05 acquires it automatically."
+last_updated: "2026-09-03T09:30:00.000Z"
+last_activity: 2026-09-03
+last_activity_desc: "Phase 3 planned and PASSING: 6 plans, 4 waves; refresh rotation confirmed [V]; C2PA signing measured; suite fixed to run from a worktree, 892 passing"
+state_head: df4d58e24ae675d2cf311de9c7c0bb05d4803331
 progress:
   total_phases: 8
   completed_phases: 2
-  total_plans: 14
+  total_plans: 20
   completed_plans: 13
   percent: 25
 ---
@@ -34,9 +34,20 @@ criterion 4 recorded as descoped by D-48 rather than passed or omitted), securit
 `phase uat-passed 2 --require-verification` returns passed:true, blockers [].
 All four sealing artifacts now exist, matching Phase 1's standard.
 
-Phase: 3 (Generation pipeline) — the next ACTIONABLE phase. **SPIKE-001 is now
-CONFIRMED, so Phase 3 is UNGATED on cost.** One question stands between here and
-`/gsd:plan-phase 3`; see the 2026-09-02 block immediately below.
+Phase: 3 (Generation pipeline) — **PLANNED, verified, and ready to execute.**
+SPIKE-001 confirmed it is ungated on cost, and the refresh-token question that
+stood in front of planning is answered: **it rotates** `[V]`, no browser bounce,
+so the credential goes behind the write-ahead marker pattern and unattended
+generation survives. Six plans across four waves, plan check **PASS** after one
+revision cycle that closed 4 blockers and 3 warnings.
+
+**One two-minute operator action blocks execution** — the package-legitimacy
+sign-off at `03-01` Task 1. It is a `blocking-human` checkpoint and deliberately
+not auto-approvable: `c2pa-python` performs REQ-002's compliance-critical write.
+This session independently pulled and ran that wheel, which establishes the
+artifact works but not that it is the one the CAI publishes — self-approving a
+supply-chain control on the strength of having tested the binary is the move the
+control exists to prevent. See the 2026-09-03 block in HANDOFF.md.
 
 ## 2026-09-02 — what changed since Phase 2 shipped
 
