@@ -1,0 +1,2 @@
+)]}'
+{"widgets":[{"request":{"restriction":{},"keywordType":"QUERY"},"bullets":[{"text":"soldering"}],"token":"APP6_UEAAAAAaXcVcmVsYXRlZF9xdWVyaWVzX3Rva2Vu","id":"RELATED_QUERIES","type":"fe_related_searches","title":"Related queries","template":"RELATED_QUERIES","embedTemplate":"RELATED_QUERIES","version":"1","isLong":false,"isCurated":false}]}
