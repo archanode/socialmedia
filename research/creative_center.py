@@ -121,6 +121,7 @@ __all__ = [
     "CreativeCenterRateLimited",
     "CreativeCenterUnavailable",
     "HASHTAG_LIST_PATH",
+    "RawEnvelope",
     "SNAPSHOT_CADENCE_HOURS",
     "SnapshotResult",
     "TrendingHashtag",
@@ -266,6 +267,27 @@ class TrendingHashtag(BaseModel):
         return [p.value for p in sorted(self.curve, key=lambda p: p.timestamp)]
 
 
+class RawEnvelope(BaseModel):
+    """
+    One response, kept both parsed and as the exact bytes that arrived.
+
+    `text` exists so the slow live test can write fixtures that are VERBATIM.
+    An earlier draft captured `json.dumps(parsed)` instead, which is a recording
+    of this parser rather than of the surface: key order, whitespace, integer
+    formatting and any duplicate key all vanish through a round-trip, and every
+    one of those is a thing a captured envelope is supposed to preserve. The
+    fixtures' README claims the bodies are verbatim; this is what makes the
+    claim true rather than approximately true.
+    """
+
+    payload: dict[str, Any]
+    text: str
+    status_code: int
+    #: Rate-limit headers observed on this response, for the capture manifest.
+    #: Empty is a finding, not a gap -- see the fixtures' README.
+    rate_limit_headers: dict[str, str] = Field(default_factory=dict)
+
+
 class SnapshotResult(BaseModel):
     """What one `snapshot_trends` run did, in a form a test can assert on."""
 
@@ -304,7 +326,15 @@ def parse_retry_after(value: str | None, *, now: float | None = None) -> float |
         pass
     else:
         return seconds if seconds >= 0 else None
-    parsed = email.utils.parsedate_to_datetime(raw)
+    try:
+        parsed = email.utils.parsedate_to_datetime(raw)
+    except (TypeError, ValueError):
+        # `parsedate_to_datetime` RAISES on an unparseable string rather than
+        # returning None -- true on Python 3.14, and the docs' older wording
+        # says otherwise. An uncaught ValueError here would take down a whole
+        # nightly ingest over a malformed header on a response we were already
+        # going to give up on, which is the worst possible trade.
+        return None
     if parsed is None:
         return None
     if parsed.tzinfo is None:
@@ -483,12 +513,13 @@ def fetch_trending_hashtags(
     client: httpx.Client | None = None,
     sleeper: Callable[[float], None] = time.sleep,
     conn: Any | None = None,
-) -> tuple[list[TrendingHashtag], dict[str, Any]]:
+) -> tuple[list[TrendingHashtag], RawEnvelope]:
     """
-    Fetch the anonymous trending-hashtag list. Returns (typed rows, raw body).
+    Fetch the anonymous trending-hashtag list. Returns (typed rows, raw envelope).
 
-    The raw body comes back alongside the typed rows so the slow live test can
-    write it to `tests/fixtures/research/creative_center/` VERBATIM. A fixture
+    The raw envelope comes back alongside the typed rows -- carrying the exact
+    response TEXT, not just the parsed dict -- so the slow live test can write
+    `tests/fixtures/research/creative_center/` VERBATIM. A fixture
     re-serialised from a parsed model would be a recording of this parser
     rather than of the surface, which is the failure WINDOWS #4 is the ledger
     entry for.
@@ -536,7 +567,17 @@ def fetch_trending_hashtags(
             f"Body excerpt: {_excerpt(response.text)}"
         ) from None
 
-    return parse_hashtag_envelope(payload), payload
+    envelope = RawEnvelope(
+        payload=payload,
+        text=response.text,
+        status_code=response.status_code,
+        rate_limit_headers={
+            k: v
+            for k, v in response.headers.items()
+            if "ratelimit" in k.lower() or k.lower() == "retry-after"
+        },
+    )
+    return parse_hashtag_envelope(payload), envelope
 
 
 # ---------------------------------------------------------------------------

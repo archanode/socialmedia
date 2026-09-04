@@ -354,6 +354,19 @@ def test_the_scanned_package_list_has_not_drifted():
         "notify",
         "ops",
         "publish",
+        # Phase 4's research engine. Irrelevant to THIS tripwire on a specific
+        # and checkable ground, not on a vibe: nothing in `research/` composes a
+        # generation prompt or hands text to an image/video model. It ingests
+        # third-party signal, computes over it, and renders a plain-text digest
+        # for a human -- `tests/test_digest.py` proves by AST that the digest
+        # path makes no model call at all.
+        #
+        # Revisit the moment that stops being true. REQ-017's selector self-heal
+        # (plan 04-04) will make a `run_structured_call`, which is a STRUCTURED
+        # call and still not a generation prompt -- but a research module that
+        # ever fed a scraped string into a render would belong in
+        # SCANNED_PACKAGES, not here.
+        "research",
         "site",
         "tests",
         "tools",
