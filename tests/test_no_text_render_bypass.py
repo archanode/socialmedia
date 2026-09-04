@@ -361,11 +361,14 @@ def test_the_scanned_package_list_has_not_drifted():
         # for a human -- `tests/test_digest.py` proves by AST that the digest
         # path makes no model call at all.
         #
-        # Revisit the moment that stops being true. REQ-017's selector self-heal
-        # (plan 04-04) will make a `run_structured_call`, which is a STRUCTURED
-        # call and still not a generation prompt -- but a research module that
-        # ever fed a scraped string into a render would belong in
-        # SCANNED_PACKAGES, not here.
+        # Revisit the moment that stops being true. 04-02's `research/tagging.py`
+        # DOES make a `run_structured_call` -- it classifies scraped captions --
+        # and it is still out of scope here for the reason this tripwire exists:
+        # its output is a closed enum per layer that never reaches a renderer,
+        # and it hands nothing to an image or video model. REQ-017's selector
+        # self-heal (plan 04-04) is the same shape. A research module that ever
+        # fed a scraped string into a RENDER would belong in SCANNED_PACKAGES,
+        # not here.
         "research",
         "site",
         "tests",
