@@ -1,0 +1,9 @@
+{
+  "kind": "youtube#playlistItemListResponse",
+  "etag": "EmptyUploadsPlaylistEtag000",
+  "pageInfo": {
+    "totalResults": 0,
+    "resultsPerPage": 50
+  },
+  "items": []
+}

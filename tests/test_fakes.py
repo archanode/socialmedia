@@ -32,6 +32,7 @@ from connectors.fakes import (
     FakeNotificationPort,
     FakeResearchBackend,
     FakeTikTokPublisher,
+    FakeYouTube,
     FakeZernioPublisher,
     get_tiktok_publisher,
 )
@@ -150,6 +151,22 @@ FAKES = {
         # `data.query_id` in `fake_research` below, that shape was measured: it
         # is verbatim what the live surface returns for an unrecognised country
         # code, `items: []` with `BaseResp.StatusCode: 0`.
+        "id_path": ("result_count",),
+    },
+    "FakeYouTube": {
+        "factory": FakeYouTube,
+        "port": ResearchPort,
+        "primary": lambda fake: fake.fetch({"forHandle": "@googledevelopers"}),
+        # DOC-GROUNDED 2026-09-04, and the weaker claim is stated rather than
+        # blurred: these envelopes are copied from Google's published
+        # `channels.list` / `playlistItems.list` / `videos.list` references, not
+        # captured off the wire, because no API key exists on this machine yet.
+        #
+        # `result_count` rather than an id, for FakeCreativeCenter's reason -- a
+        # read-only source has no id to null. The `partial_write` body here is a
+        # CHANNEL THAT RESOLVES AND THEN HAS NOTHING: HTTP 200, `items: []` on
+        # the uploads playlist, which is what a channel with no uploads actually
+        # returns.
         "id_path": ("result_count",),
     },
     "fake_research": {

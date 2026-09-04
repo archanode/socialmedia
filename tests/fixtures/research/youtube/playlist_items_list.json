@@ -1,0 +1,37 @@
+{
+  "kind": "youtube#playlistItemListResponse",
+  "etag": "PlaylistItemsEtag1234567890",
+  "pageInfo": {
+    "totalResults": 3,
+    "resultsPerPage": 50
+  },
+  "items": [
+    {
+      "kind": "youtube#playlistItem",
+      "etag": "PlaylistItemEtagAAAAAAAAAAA",
+      "id": "VVVfeDVYRzFPVjJQNnVaWjVGU005VHR3LmJyZWFrb3V0MDE",
+      "contentDetails": {
+        "videoId": "aQvGIIdgFDM",
+        "videoPublishedAt": "2026-08-20T16:00:07Z"
+      }
+    },
+    {
+      "kind": "youtube#playlistItem",
+      "etag": "PlaylistItemEtagBBBBBBBBBBB",
+      "id": "VVVfeDVYRzFPVjJQNnVaWjVGU005VHR3Lm1lZGlhbjAy",
+      "contentDetails": {
+        "videoId": "M7FIvfx5J10",
+        "videoPublishedAt": "2026-08-14T15:30:00Z"
+      }
+    },
+    {
+      "kind": "youtube#playlistItem",
+      "etag": "PlaylistItemEtagCCCCCCCCCCC",
+      "id": "VVVfeDVYRzFPVjJQNnVaWjVGU005VHR3LnF1aWV0MDM",
+      "contentDetails": {
+        "videoId": "Ks-_Mh1QhMc",
+        "videoPublishedAt": "2026-08-02T09:12:41Z"
+      }
+    }
+  ]
+}

@@ -20,6 +20,7 @@ from connectors.fakes.fake_tiktok import (
     FakeTikTokPublisher,
     get_tiktok_publisher,
 )
+from connectors.fakes.fake_youtube import FakeYouTube
 from connectors.fakes.fake_zernio import FakeZernioPublisher
 
 __all__ = [
@@ -31,6 +32,7 @@ __all__ = [
     "FakeNotificationPort",
     "FakeResearchBackend",
     "FakeTikTokPublisher",
+    "FakeYouTube",
     "FakeZernioPublisher",
     "get_tiktok_publisher",
 ]

@@ -1,0 +1,132 @@
+{
+  "kind": "youtube#videoListResponse",
+  "etag": "VideoListEtag99999999999999",
+  "pageInfo": {
+    "totalResults": 3,
+    "resultsPerPage": 3
+  },
+  "items": [
+    {
+      "kind": "youtube#video",
+      "etag": "VideoEtagAAAAAAAAAAAAAAAAAA",
+      "id": "aQvGIIdgFDM",
+      "snippet": {
+        "publishedAt": "2026-08-20T16:00:07Z",
+        "channelId": "UC_x5XG1OV2P6uZZ5FSM9Ttw",
+        "title": "We rebuilt the whole thing in one afternoon",
+        "description": "A short walkthrough of the rebuild.",
+        "thumbnails": {
+          "default": {
+            "url": "https://i.ytimg.com/vi/aQvGIIdgFDM/default.jpg",
+            "width": 120,
+            "height": 90
+          },
+          "high": {
+            "url": "https://i.ytimg.com/vi/aQvGIIdgFDM/hqdefault.jpg",
+            "width": 480,
+            "height": 360
+          }
+        },
+        "channelTitle": "Google for Developers",
+        "tags": [
+          "developers",
+          "rebuild"
+        ],
+        "categoryId": "28",
+        "liveBroadcastContent": "none",
+        "defaultLanguage": "en",
+        "localized": {
+          "title": "We rebuilt the whole thing in one afternoon",
+          "description": "A short walkthrough of the rebuild."
+        },
+        "defaultAudioLanguage": "en"
+      },
+      "statistics": {
+        "viewCount": "90000",
+        "likeCount": "4210",
+        "favoriteCount": "0",
+        "commentCount": "318"
+      }
+    },
+    {
+      "kind": "youtube#video",
+      "etag": "VideoEtagBBBBBBBBBBBBBBBBBB",
+      "id": "M7FIvfx5J10",
+      "snippet": {
+        "publishedAt": "2026-08-14T15:30:00Z",
+        "channelId": "UC_x5XG1OV2P6uZZ5FSM9Ttw",
+        "title": "The ordinary weekly update",
+        "description": "Nothing unusual happened this week.",
+        "thumbnails": {
+          "default": {
+            "url": "https://i.ytimg.com/vi/M7FIvfx5J10/default.jpg",
+            "width": 120,
+            "height": 90
+          },
+          "high": {
+            "url": "https://i.ytimg.com/vi/M7FIvfx5J10/hqdefault.jpg",
+            "width": 480,
+            "height": 360
+          }
+        },
+        "channelTitle": "Google for Developers",
+        "tags": [
+          "developers"
+        ],
+        "categoryId": "28",
+        "liveBroadcastContent": "none",
+        "defaultLanguage": "en",
+        "localized": {
+          "title": "The ordinary weekly update",
+          "description": "Nothing unusual happened this week."
+        },
+        "defaultAudioLanguage": "en"
+      },
+      "statistics": {
+        "viewCount": "30000",
+        "likeCount": "812",
+        "favoriteCount": "0",
+        "commentCount": "44"
+      }
+    },
+    {
+      "kind": "youtube#video",
+      "etag": "VideoEtagCCCCCCCCCCCCCCCCCC",
+      "id": "Ks-_Mh1QhMc",
+      "snippet": {
+        "publishedAt": "2026-08-02T09:12:41Z",
+        "channelId": "UC_x5XG1OV2P6uZZ5FSM9Ttw",
+        "title": "A quiet one",
+        "description": "Low reach, kept for the median.",
+        "thumbnails": {
+          "default": {
+            "url": "https://i.ytimg.com/vi/Ks-_Mh1QhMc/default.jpg",
+            "width": 120,
+            "height": 90
+          },
+          "high": {
+            "url": "https://i.ytimg.com/vi/Ks-_Mh1QhMc/hqdefault.jpg",
+            "width": 480,
+            "height": 360
+          }
+        },
+        "channelTitle": "Google for Developers",
+        "tags": [],
+        "categoryId": "28",
+        "liveBroadcastContent": "none",
+        "defaultLanguage": "en",
+        "localized": {
+          "title": "A quiet one",
+          "description": "Low reach, kept for the median."
+        },
+        "defaultAudioLanguage": "en"
+      },
+      "statistics": {
+        "viewCount": "12000",
+        "likeCount": "201",
+        "favoriteCount": "0",
+        "commentCount": "9"
+      }
+    }
+  ]
+}
