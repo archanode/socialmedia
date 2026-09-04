@@ -516,7 +516,7 @@ verified, and what to change in the roadmap.
 | 1. Foundations and ops skeleton | 6/6 | Complete    | 2026-08-25 |
 | 2. Publish path | 7/7 | Complete    | 2026-08-31 |
 | 3. Generation pipeline | 5/6 | In Progress|  |
-| 4. Research engine | 1/6 | In Progress | - |
+| 4. Research engine | 3/6 | In Progress | Criterion 3 is **PARTIAL, 2 of 3 clauses** (04-03) — the egress clause needs a residential proxy purchase and refuses fail-closed until then; it is not counted as met |
 | 5. Agent team and strategy cascade | 0/TBD | Not started | - |
 | 6. Learning loop | 0/TBD | Not started | - |
 | 7. Dashboard, graduation and hardening | 0/TBD | Not started | - |

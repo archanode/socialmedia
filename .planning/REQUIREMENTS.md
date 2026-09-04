@@ -144,6 +144,28 @@ into a plan's `must_haves`.
   live check; asserts the scraper's browser profile directory contains no credential for any
   business account; asserts the scraper process holds no publishing token in its environment.
 
+  > **PARTIAL after 04-03 — read this before checking the box.** The three clauses above are not
+  > equally buildable, and the split is exactly what a purchase gates. Clauses 2 and 3 are PROVEN
+  > (`tests/test_research_identity.py`, `tests/test_worker_launch.py`). Clause 1 requires a
+  > residential proxy with an egress IP divergent from the home IP, and no such subscription
+  > exists — so there is nothing to measure, and nothing is pretended.
+  >
+  > What ships instead is a fail-closed harness, mirroring `db/spend_guard.py::check_credit_floor`:
+  > `research.identity.check_egress_isolation` returns a proof object only when BOTH addresses were
+  > actually read and differ. Every other outcome raises. "Could not measure" raises
+  > `EgressIsolationUnverifiable` with the unmeasured address left `None` — deliberately not zero
+  > and not `""`, because a zero reads as a measurement and this is the absence of one.
+  > "Measured, and identical" raises a plain `IdentityIsolationViolation`, because it needs a
+  > different operator response. And no-proxy-configured makes `worker_scraper/proxy.py` refuse to
+  > open a browser session at all, so unproxied platform scraping is structurally impossible rather
+  > than discouraged.
+  >
+  > The live divergence test exists, is marked `slow`, and SKIPS with
+  > `research.identity.NO_PROXY_SKIP_REASON` — which names `research_proxy_url`, the secrets entry
+  > that turns it into a live assertion with no code change. `python -m ops.store_secret --list`
+  > reports the machine incomplete until then, which is the true state. **This box is checked when
+  > that skip becomes a pass, and not before.**
+
 - [x] **REQ-014**: Crash-resume state machine. Pipeline durability lives in `pipeline_runs` and
   `pipeline_stages`, not in the scheduler. A process killed mid-stage resumes from the last
   completed stage on restart, with a reaper recovering stale runs by heartbeat.
@@ -535,7 +557,7 @@ lands.
 | REQ-018 Five pre-publish QA gates | Phase 03 | — | **Partial** (03-01, 03-03, 03-05) — the IMAGE half is complete and the **ffprobe clause is now MET**: ffmpeg/ffprobe 9.0.1 installed to the machine-scoped path, the video spec branch validates the hard-coded table, and five deliberately-failing artifacts (1280x720, VP9, no-audio, 1.5s, four-violation) are driven through it as real encodes. Still Partial for a narrower reason: on the VIDEO lane only the SPEC gate has a failing artifact — the other four judge a single extracted still, so a defect appearing at 0:12 passes, which matters most for the safety gate's hard 18+ floor. Multi-frame sampling is an operator cost decision |
 | REQ-025 Programmatic text compositing | Phase 03 | — | Complete (03-01) — `build_generation_brief` refuses text-render instructions and an AST tripwire proves it is the only prompt constructor; both mutation-verified |
 | REQ-026 Controlled audio rights | Phase 03 | — | **Complete** (03-05) — generated-or-silent enforced structurally at `AssemblyPlan` construction (before any spend), `generation/voices.py` the sole producer of a `generation_job:<id>` audio source, and an AST scan over `generation/`/`connectors/`/`publish/` for platform-native audio ids, delimited to exclude the prose that forbids them. Both mutation-verified; one live TTS line proved the trace end to end |
-| REQ-013 Identity isolation | Phase 04 | — | Pending |
+| REQ-013 Identity isolation | Phase 04 | — | **Partial — 2 of 3 verification clauses PROVEN (04-03), and the third is refused rather than approximated.** Clause 3 (no publishing token in the scraper's environment) is proven AT THE SEAM: the pytest process is polluted with every credential family and the child subprocess is asked what it can see — mutation-verified by setting `env=None`, which made the child inherit real live credentials and fail. Clause 2 (no business credential in the browser profile) is proven by a content scan plus a name scan for DPAPI-encrypted stores a content scan is structurally blind to; an unreadable profile refuses rather than passing. **Clause 1 (live egress divergence) is NOT verified and cannot be**: it needs a residential proxy nobody has purchased. It ships as a fail-closed harness — every unmeasured leg raises `EgressIsolationUnverifiable` with the unmeasured IP left `None`, not zero; `worker_scraper/proxy.py` refuses to open ANY browser session with no proxy configured; and the live test SKIPS with `research.identity.NO_PROXY_SKIP_REASON`, which names the secrets entry that activates it. Do not check this box until that skip becomes a pass |
 | REQ-017 Selector-first + LLM self-heal | Phase 04 | — | Pending |
 | REQ-007 Agents never grade themselves | Phase 05 | Phase 06 (scorecards) | Pending |
 | REQ-011 Falsifiable strategy | Phase 05 | — | Pending |

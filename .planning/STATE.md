@@ -3,16 +3,16 @@ gsd_state_version: 1.0
 current_phase: 3
 current_phase_name: Generation pipeline
 status: executing
-stopped_at: "04-02 COMPLETE. 03-06-PLAN.md still IN PROGRESS — Task 1 done, Task 2 half done, Task 3 not started, brand-kit blocked"
-last_updated: "2026-09-04T22:40:00.000Z"
-last_activity: 2026-09-04
-last_activity_desc: "04-02 DONE. Criteria 1 and 4 are code. THE PHASE BLOCKER WAS A GRAIN PROBLEM AND IT IS FIXED: competitors.median_views was ONE column while platform_handles is JSONB documented as multi-platform and competitor_posts.platform is per row, so the first competitor with both a TikTok handle and a YouTube channel pooled two view distributions an order of magnitude apart into one denominator, calibrating every score by platform mix instead of performance. Migration 006 creates competitor_medians at (competitor_id, platform); competitors.median_views survives as a display-only rollup with a real COMMENT ON COLUMN and two independent proofs (behavioural + AST) that nothing scores against it. The regression test fails under pooling as 'assert 0.25 == 3.0' — a genuine 3x TikTok breakout reading as a flop, the bug itself printed by the test runner. Criterion 1 has its structural proxy: every claim line must carry a resolvable row reference AND render that row's own entities, two-sided because either half alone passes an invention. Five-layer tagging is Literal-caged (T-04-05), ledgered before the call, batch answers matched by echoed URL rather than position. REQ-004 holds at the display layer: PendingEntry has no field capable of holding a metric value. SEVEN mutations applied, all caught, all reverted — the ledger-reorder one turned exactly 1 test red out of 22 while every presence-only assertion stayed green. Suite 1,602 passing non-slow (was 1,528), 47 deselected, zero failing. $0.00, no live call anywhere. competitor_median_min_n STILL null and STILL refusing — the open governance item for the operator. Phase 3 is UNCHANGED and still carries its 03-06 blocker."
+stopped_at: "04-03 COMPLETE. 03-06-PLAN.md still IN PROGRESS — Task 1 done, Task 2 half done, Task 3 not started, brand-kit blocked"
+last_updated: "2026-09-05T01:10:00.000Z"
+last_activity: 2026-09-05
+last_activity_desc: "04-03 DONE. The scraper is a real separate process and REQ-013 is honestly PARTIAL — 2 of 3 clauses proven, the third refused rather than approximated. RESEARCH Open Question 1 DECIDED: orchestrator-launched subprocess per job batch, not a second service and not a daemon; the deciding reason is that an allowlist env built at spawn time fails towards isolation while scrubbing a daemon's inherited env fails towards leakage. Clause 3 is proven AT THE SEAM — the pytest process is polluted with every credential family and the CHILD is asked what it sees — and the env=None mutation produced the plan's most useful result: with only the launcher mutated, the worker's own re-check fired and named REAL live credentials the child had inherited (CLAUDE_CODE_MESSAGING_TOKEN, MEDIA_DB_SECRET_ENTRY, eleven more), so defence in depth is not theoretical. Clause 2 adds a name scan for DPAPI-encrypted credential stores a content scan is structurally blind to; ads.tiktok.com is deliberately NOT a business marker because 04-01 reads it anonymously. CLAUSE 1 IS NOT VERIFIED AND IS NOT COUNTED: it needs a residential proxy nobody has bought, so check_egress_isolation refuses with the unmeasured IP left None (not zero — a zero reads as a measurement), Unverifiable SUBCLASSES Violation so it cannot escape a refusal handler, no-proxy means the worker opens NO browser session for ANY target, and the live test SKIPS with NO_PROXY_SKIP_REASON naming research_proxy_url. ops/store_secret --list now reports the machine incomplete, which is true. The nodriver 3.14 landmine is defused DURABLY: content-based detection (no line numbers), idempotent, verified by a real import, re-applied at every worker start — and the reinstall simulation strips the declaration off the ACTUALLY-INSTALLED file, proves a fresh interpreter fails, repairs, and proves a fresh interpreter succeeds, both in subprocesses. Commenting out the prepend turns it red, demonstrated. Five mutations, all caught, all reverted, zero vacuous tests. Suite 1,692 passing non-slow (was 1,602), 48 deselected, zero failing. $0.00. camoufox's BROWSER BINARY was NOT fetched and that is stated — 04-04 owns it, with Phase 3's segfault-is-not-an-exception warning attached. THE OPEN OPERATOR ITEM: buy a small residential proxy allotment and store it under research_proxy_url; clause 1 activates with no code change. Phase 3 is UNCHANGED and still carries its 03-06 blocker. Previously, 04-02: Criteria 1 and 4 are code. THE PHASE BLOCKER WAS A GRAIN PROBLEM AND IT IS FIXED: competitors.median_views was ONE column while platform_handles is JSONB documented as multi-platform and competitor_posts.platform is per row, so the first competitor with both a TikTok handle and a YouTube channel pooled two view distributions an order of magnitude apart into one denominator, calibrating every score by platform mix instead of performance. Migration 006 creates competitor_medians at (competitor_id, platform); competitors.median_views survives as a display-only rollup with a real COMMENT ON COLUMN and two independent proofs (behavioural + AST) that nothing scores against it. The regression test fails under pooling as 'assert 0.25 == 3.0' — a genuine 3x TikTok breakout reading as a flop, the bug itself printed by the test runner. Criterion 1 has its structural proxy: every claim line must carry a resolvable row reference AND render that row's own entities, two-sided because either half alone passes an invention. Five-layer tagging is Literal-caged (T-04-05), ledgered before the call, batch answers matched by echoed URL rather than position. REQ-004 holds at the display layer: PendingEntry has no field capable of holding a metric value. SEVEN mutations applied, all caught, all reverted — the ledger-reorder one turned exactly 1 test red out of 22 while every presence-only assertion stayed green. Suite 1,602 passing non-slow (was 1,528), 47 deselected, zero failing. $0.00, no live call anywhere. competitor_median_min_n STILL null and STILL refusing — the open governance item for the operator. Phase 3 is UNCHANGED and still carries its 03-06 blocker."
 progress:
   total_phases: 8
   completed_phases: 2
   total_plans: 26
-  completed_plans: 20
-  percent: 25
+  completed_plans: 22
+  percent: 27
 ---
 
 # Project State
@@ -65,6 +65,61 @@ site that never writes a row, so Phase 05 must still carry its own proof.
 
 **Next:** wave 2 (`03-02`, `03-03`). `03-02` builds the Higgsfield fake against
 the verbatim envelopes now committed at `tests/fixtures/generation/`.
+
+## 2026-09-05 — 04-03 DONE: the scraper is a real process, and REQ-013 is honestly 2 of 3
+
+**The process boundary decision, recorded (RESEARCH Open Question 1): orchestrator-launched
+subprocess per job batch.** Not a second NSSM service, not a long-poll daemon. Zero new operational
+surface, durability stays in `pipeline_runs`/`pipeline_stages` where REQ-014 put it, and the
+supervisor is the same state machine as every other stage. The argument that actually decided it:
+an allowlist env built at spawn time makes the child's default environment **empty** and every
+present name a choice, while scrubbing a daemon's inherited environment makes the default
+**everything** and every absent name a thing somebody remembered — and "remembered" fails silently.
+
+**REQ-013 is PARTIAL, 2 of 3 clauses, and the third is refused rather than approximated.**
+
+* Clause 3 (no publishing token in the process env) — **PROVEN at the seam.** The pytest process is
+  polluted with a name from every credential family and the **child** is asked what it can see. A
+  unit test of the env builder would pass identically with `env=None`, which is what omitting one
+  keyword argument gets you.
+* Clause 2 (no business credential in the browser profile) — **PROVEN.** Content scan plus a
+  **name** scan for DPAPI-encrypted credential stores, which a content scan is structurally blind
+  to. An unreadable profile refuses. `ads.tiktok.com` is deliberately not a business marker: 04-01
+  reads it anonymously, and a check that cries wolf on correct behaviour is one people learn to
+  ignore.
+* Clause 1 (live egress divergence) — **NOT VERIFIED, NOT COUNTED.** It needs a residential proxy
+  nobody has bought. `check_egress_isolation` returns a proof only when both addresses were actually
+  read and differ; every unmeasured leg raises with **the unmeasured IP left `None`, not zero** — a
+  zero reads as a measurement and this is the absence of one. `Unverifiable` **subclasses**
+  `Violation` so it cannot escape a refusal handler. No proxy configured means the worker opens **no
+  browser session for any target**. The live test **SKIPS** with `NO_PROXY_SKIP_REASON`, naming the
+  secrets entry `research_proxy_url` that activates it with no code change.
+
+**The nodriver 3.14 landmine is defused durably.** Detection is content-based (bytes that are not
+valid UTF-8 with no PEP 263 declaration) rather than line-number-based, because the generated file's
+offsets drift and a detector pinned to line 1345 stops detecting *silently*. Idempotent, verified by
+a real import, re-applied at every worker start. The reinstall simulation strips the declaration off
+the **actually-installed file**, proves a fresh interpreter fails, repairs, and proves a fresh
+interpreter succeeds — both checks in subprocesses, because a warm module cache would fake a pass in
+both directions. Commenting out the prepend turns that test red; demonstrated, not asserted.
+
+**The most useful thing the mutations found.** With `env=env` mutated to `env=None` and the worker's
+own re-check left in place, the child inherited **real live credentials** from the pytest process —
+`CLAUDE_CODE_MESSAGING_TOKEN`, `MEDIA_DB_SECRET_ENTRY` and eleven others — and refused to run. The
+defence-in-depth layer is not theoretical; it caught an actual leak the moment the primary control
+was removed.
+
+Five mutations, all caught, all reverted, zero vacuous tests. Suite **1,692** passing non-slow (was
+1,602), 48 deselected, zero failing. **$0.00** — no model call, no paid API, no live request.
+
+**Not claimed:** that camoufox's browser runs. The Python package imports; `camoufox fetch` pulls a
+patched Firefox binary and was **not** exercised. 04-04 owns it, with Phase 3's `faster-whisper`
+lesson attached at the pin — it installed clean on 3.14 and then **segfaulted (exit 139)**, and a
+segfault is not an exception, so a `try/except` around a native extension is false comfort.
+
+**OPEN OPERATOR ITEM:** buy a small residential proxy allotment and store it under
+`research_proxy_url`. `python -m ops.store_secret --list` now reports the machine incomplete, which
+is the true state. Clause 1 becomes a live assertion the moment it is set.
 
 ## 2026-09-04 — 04-02 DONE: criteria 1 and 4 are code, and the phase's grain bug is dead
 
