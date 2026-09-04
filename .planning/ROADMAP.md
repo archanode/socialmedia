@@ -357,7 +357,7 @@ structure / packaging) with the 5–10 examples across 2–3 creators floor befo
 
 Plans:
 
-- [ ] 04-01-PLAN.md — Package-legitimacy checkpoint + tracer: live TikTok Creative Center -> staged trend_signals -> minimal paged digest (criterion 5)
+- [x] 04-01-PLAN.md — Package-legitimacy checkpoint + tracer: live TikTok Creative Center -> staged trend_signals -> minimal paged digest (criterion 5) — **DONE 2026-09-04.** Criterion 5 is live against real data. NOTE for every later plan: the documented `creative_radar_api` endpoint is RETIRED for anonymous callers and answers HTTP 200 with `{"code":40101,"msg":"no permission"}`; the live surface is `POST /CreativeOne/KnowledgeAPI/GetHashtagList`. The `[V]` no-login claim HOLDS — no login, browser or proxy was needed
 - [ ] 04-02-PLAN.md — Outlier scoring with min-n refusal, five-layer tagging, full traceable digest (criteria 1, 4)
 - [ ] 04-03-PLAN.md — worker_scraper process boundary, durable nodriver 3.14 patch, REQ-013 identity harness (criterion 3, non-proxy clauses; egress fail-closed)
 - [ ] 04-04-PLAN.md — Selector store + REQ-017 self-heal (validate-before-persist) + scrape ingest seam (criterion 2)
@@ -516,7 +516,7 @@ verified, and what to change in the roadmap.
 | 1. Foundations and ops skeleton | 6/6 | Complete    | 2026-08-25 |
 | 2. Publish path | 7/7 | Complete    | 2026-08-31 |
 | 3. Generation pipeline | 5/6 | In Progress|  |
-| 4. Research engine | 0/TBD | Not started | - |
+| 4. Research engine | 1/6 | In Progress | - |
 | 5. Agent team and strategy cascade | 0/TBD | Not started | - |
 | 6. Learning loop | 0/TBD | Not started | - |
 | 7. Dashboard, graduation and hardening | 0/TBD | Not started | - |

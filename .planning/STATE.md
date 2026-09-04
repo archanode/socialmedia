@@ -3,15 +3,15 @@ gsd_state_version: 1.0
 current_phase: 3
 current_phase_name: Generation pipeline
 status: executing
-stopped_at: "03-06-PLAN.md IN PROGRESS — Task 1 done, Task 2 half done, Task 3 not started"
-last_updated: "2026-09-03T21:10:00.000Z"
-last_activity: 2026-09-03
-last_activity_desc: "03-06 PARTIAL (see 03-06-PROGRESS.md, NOT a SUMMARY). Generation is now a crash-resumable, spend-guarded pipeline stage, and REQ-009's shared-pool gap is closed: the guard reconciles against the LIVE vendor balance before a stage launches, and an UNREADABLE balance refuses rather than reading as plenty. submit_variant added with four structural refusals before approve_and_begin. Suite 1,432 passing non-slow (was 1,368), zero credits. BLOCKED: config/assets/brand/ginrummysuper/ does not exist — load_brand_kit raises BrandKitIncomplete naming ['body_font','headline_font','logo','palette'], and nothing was faked past it. Task 3's two live Instagram posts are not started and are operator-gated twice over."
+stopped_at: "04-01 COMPLETE. 03-06-PLAN.md still IN PROGRESS — Task 1 done, Task 2 half done, Task 3 not started, brand-kit blocked"
+last_updated: "2026-09-04T18:20:00.000Z"
+last_activity: 2026-09-04
+last_activity_desc: "04-01 DONE. Phase 4's tracer ran end to end on a LIVE source with no login, no browser and no proxy: TikTok Creative Center -> staged trend_signals (criterion 5's 48h-vs-30d formula) -> a research_findings digest -> one page to a recording NotificationPort. $0.00, no model call anywhere. THE ENDPOINT EVERY SOURCE NAMES IS DEAD: creative_radar_api answers HTTP 200 carrying {code:40101,'no permission'}, and the live surface is POST /CreativeOne/KnowledgeAPI/GetHashtagList, found by walking the trends page's own route manifest. The [V] no-login claim HOLDS, so the phase's sequencing is intact. Six verbatim envelopes captured. uses_48h ships NULL by decision, not omission — publishCnt is a trailing-window total, so differencing snapshots yields (arrivals - expiries), not a 48h count, and there is no honest 48h count on this surface. competitor_median_min_n ships null and REFUSES. Suite 1,528 passing non-slow (was 1,432), 47 deselected, zero failing. Three mutations applied and all caught — the third exposed a hole in my own cutoff test, now closed. Phase 3 is UNCHANGED and still carries its 03-06 blocker."
 progress:
   total_phases: 8
   completed_phases: 2
-  total_plans: 20
-  completed_plans: 18
+  total_plans: 26
+  completed_plans: 19
   percent: 25
 ---
 
@@ -65,6 +65,54 @@ site that never writes a row, so Phase 05 must still carry its own proof.
 
 **Next:** wave 2 (`03-02`, `03-03`). `03-02` builds the Higgsfield fake against
 the verbatim envelopes now committed at `tests/fixtures/generation/`.
+
+## 2026-09-04 — 04-01 DONE: the research spine works, and the documented endpoint is dead
+
+Phase 4's tracer ran end to end on a **live** source with no login, no browser,
+no proxy and no purchase: TikTok Creative Center → `trend_signals` rows staged by
+criterion 5's 48h-vs-30d formula → a `research_findings` digest → one page to a
+recording `NotificationPort`. **$0.00**, and no model call anywhere in the plan —
+`tests/test_digest.py` proves that by AST rather than by assertion.
+
+Suite **1,528 passing non-slow** (was 1,432), 47 deselected, 0 failing.
+
+**The endpoint every source names is retired.** `04-01-PLAN.md`, `04-RESEARCH.md`
+and every public write-up point at `creative_radar_api`. For an anonymous caller
+it answers **HTTP 200** carrying `{"code":40101,"msg":"no permission"}` — a
+refusal in the body with a success in the status line, which a client branching
+on `status_code` would have ingested as an empty week, forever. The live surface
+is `POST /CreativeOne/KnowledgeAPI/GetHashtagList`, found by walking the trends
+page's own route manifest into its lazy chunk. **The `[V]` no-login claim
+HOLDS** — the path changed, the premise did not, and the phase's sequencing
+(Creative Center first, precisely because it needs none of the operator-blocked
+machinery) is intact.
+
+**`trend_signals.uses_48h` ships NULL, by decision and not by omission.**
+`publishCnt` is a TRAILING-WINDOW total, so differencing two daily snapshots
+yields (posts added in the last two days) − (posts that fell off the back of the
+window), which is not a 48-hour count and cannot be separated into one from
+outside. There is no honest 48h count on this surface, so none is written;
+`uses_30d` is populated because there the name and the number agree, and
+`velocity_ratio` comes from the source's normalised popularity curve, which is
+legitimate only because the ratio is scale-invariant. This is a partial miss
+against the plan's must-have wording, recorded as one.
+
+`competitor_median_min_n` ships **null and refusing** — 04-RESEARCH's ~10 is
+Assumption A2, borrowed from a pattern-trust floor rather than sourced for a
+median denominator. 04-02 will hit that refusal; that is the intent.
+
+**D-52 applied where it was still wrong.** `04-01-PLAN.md` and `04-RESEARCH.md`
+both excluded zendriver as AGPL "pending a decision not made". nodriver is
+AGPL-3.0 too (PyPI metadata + GitHub licence API); both documents are corrected
+in place. zendriver stays out on redundancy, never the licence.
+
+Six verbatim envelopes are on disk at `tests/fixtures/research/creative_center/`
+with a provenance README and a capture manifest, for 04-02..04-06 to build fakes
+against. Three mutations applied and all caught — the third exposed a hole in my
+own cutoff test (the boundary parametrization computed its inputs from the
+constants, so moving a constant moved the test with it). Closed.
+
+**Phase 3 is unchanged and still carries its 03-06 blocker**, below.
 
 ## 2026-09-03 — 03-06 IS PARTIAL, and must not be recorded as done
 
@@ -472,6 +520,7 @@ Progress: [███░░░░░░░] 25%
 
 | Plan | Duration | Tasks | Files |
 |------|----------|-------|-------|
+| Phase 04 P01 | ~2h | 3 tasks | 18 files |
 | Phase 01 P02 | 35m | 2 tasks | 8 files |
 | Phase 01 P01 | 47min | 3 tasks | 23 files |
 | Phase 01 P03 | 19min | 3 tasks | 7 files |

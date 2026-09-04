@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 14
+open_count: 16
 waived_count: 0
 fixed_count: 16
-total_count: 30
-last_updated: 2026-09-03T17:37:15.361Z
+total_count: 32
+last_updated: 2026-09-04T18:20:00.000Z
 ---
 
 # Broken Windows Ledger
@@ -45,6 +45,8 @@ last_updated: 2026-09-03T17:37:15.361Z
 | 28 | 03 | stub | generation/qa_gates.py |  | Video gates 2-5 judge ONE frame at VIDEO_STILL_TS; a defect appearing at 0:12 passes, incl. the safety gate's hard 18+ floor. Keeps REQ-018 Partial | open |  | 2026-09-03T17:37:05.030Z |  |
 | 29 | 03 | stub | generation/assembly.py |  | No default transcriber for caption timing: faster-whisper segfaults on Python 3.14.3 / ctranslate2 4.8.2. Windows fall back to the even split until a working backend exists | open |  | 2026-09-03T17:37:12.390Z |  |
 | 30 | 03 | stub | generation/pipeline.py |  | generate_variant accepts audio_source/audio_path but does not call generate_voiceover itself; wiring the TTS call inside the video lane is 03-06 | open |  | 2026-09-03T17:37:15.361Z |  |
+| 31 | 04 | unmet-truth | research/creative_center.py |  | trend_signals.uses_48h is ALWAYS NULL for Creative Center rows. 04-01's must-have asked for rows carrying "uses counts"; only uses_30d is populated. Not an oversight: publishCnt is a TRAILING-WINDOW total, so differencing two daily snapshots yields (arrivals - expiries) rather than a 48h count, and the popularityCurve is a normalised index, not a count. There is no honest 48h COUNT on this surface. velocity_ratio is derived from the curve instead (valid because the ratio is scale-invariant). Closing this needs a source that reports a DAILY count, not a differenced cumulative one. | open |  | 2026-09-04T18:20:00.000Z |  |
+| 32 | 04 | unmet-truth | tests/fixtures/research/creative_center/README.md |  | TikTok Creative Center's rate limit is still UNKNOWN (04-RESEARCH Assumption A7). No rate-limit header appeared on any of six captured responses and none is documented. The client honours Retry-After reactively and paces at a once-daily cadence; no requests-per-hour figure was invented and none should be until one is observed. Recorded so a later plan does not read the silence as "no limit". | open |  | 2026-09-04T18:20:00.000Z |  |
 
 ````json
 [
@@ -406,6 +408,30 @@ last_updated: 2026-09-03T17:37:15.361Z
     "status": "open",
     "reason": "",
     "recorded_at": "2026-09-03T17:37:15.361Z",
+    "resolved_at": null
+  },
+  {
+    "id": 31,
+    "kind": "unmet-truth",
+    "phase": "04",
+    "file": "research/creative_center.py",
+    "line": null,
+    "description": "trend_signals.uses_48h is ALWAYS NULL for Creative Center rows. 04-01's must-have asked for rows carrying 'uses counts'; only uses_30d is populated. Not an oversight: publishCnt is a TRAILING-WINDOW total, so differencing two daily snapshots yields (arrivals - expiries) rather than a 48h count, and the popularityCurve is a normalised index, not a count. There is no honest 48h COUNT on this surface. velocity_ratio is derived from the curve instead (valid because the ratio is scale-invariant). Closing this needs a source that reports a DAILY count, not a differenced cumulative one.",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-09-04T18:20:00.000Z",
+    "resolved_at": null
+  },
+  {
+    "id": 32,
+    "kind": "unmet-truth",
+    "phase": "04",
+    "file": "tests/fixtures/research/creative_center/README.md",
+    "line": null,
+    "description": "TikTok Creative Center's rate limit is still UNKNOWN (04-RESEARCH Assumption A7). No rate-limit header appeared on any of six captured responses and none is documented. The client honours Retry-After reactively and paces at a once-daily cadence; no requests-per-hour figure was invented and none should be until one is observed. Recorded so a later plan does not read the silence as 'no limit'.",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-09-04T18:20:00.000Z",
     "resolved_at": null
   }
 ]
