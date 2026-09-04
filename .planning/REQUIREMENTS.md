@@ -264,6 +264,35 @@ into a plan's `must_haves`.
   **Verification:** test deliberately breaks a selector and asserts the self-heal path fires,
   produces a working replacement, and records the event; asserts a malformed-but-non-empty response
   also triggers heal rather than being ingested.
+  **Status after 04-04: the VERIFICATION CONTRACT above is MET in both clauses, and the box stays
+  unchecked. Read the second paragraph before checking it.**
+  Clause 1: `tests/test_selector_heal.py::test_a_broken_selector_heals_to_a_working_replacement_and_is_recorded`
+  breaks the selector by rotating the container id on a fixture page, drives the real heal loop,
+  and asserts the replacement WORKS by re-running it (2 validated rows), that it is persisted with
+  `heal_count`/`last_healed_at`, and that `research.heal_attempted` + `research.heal_succeeded`
+  carry both the old and new selector. Clause 2: "malformed" is defined by the page template's
+  Pydantic schema and by nothing else — `CompetitorPostExtract` is `strict=True`, so a `playCount`
+  arriving as the display string `"1.2M"` is a **detectable event** rather than a coerced integer.
+  Three malformed reasons all route to heal and none is ever ingested: `schema_violation`,
+  `unshapeable`, and `in_band_refusal` for the HTTP-200-carrying-`{"code":40101}` shape 04-01
+  measured on TikTok. Three controls stand between a model's answer and the store, each
+  mutation-verified: ledger-before-call, a grammar cage checked before execution, and re-run +
+  same-schema validation before persist. Disabling any one turns tests red (04-04-SUMMARY records
+  which and how many).
+  **What is NOT proven, and is the reason the box is unchecked.** (a) **No selector here has ever
+  seen a live page.** The fixtures in `tests/fixtures/research/pages/` are `[M]` — CONSTRUCTED to
+  the page shapes SPIKE-003's vendor-blog sources describe, never captured, because live scraping
+  is gated on the residential proxy REQ-013 clause 1 also waits on. The machinery is proven; the
+  seeded selectors matching the real 2026 TikTok/Instagram DOM is unknown. (b) This requirement's
+  own first sentence says **"a frontier model generates CSS/XPath selectors once per page
+  template"** — no model has generated one. The two seeded selectors are hand-written, and every
+  heal in the suite is driven by an injected fake or a faked SDK stream at zero cost. The
+  production model path IS proven wired (`test_the_production_model_call_really_drives_run_structured_call`
+  fakes only `claude_agent_sdk.query`, exercising the real `run_structured_call`, the real options
+  construction and the real budget), but it has never produced a real answer. (c) The requirement
+  also names a **weekly canary check per target**; that is not built. Checking this box would
+  promote "the repair mechanism works on fixtures we wrote" to "selector-first extraction works",
+  which is the `[M]`-laundered-into-fact move this project is most likely to die of.
 
 - [ ] **REQ-018**: Five pre-publish QA gates. Vision-model QA against a rubric (garbled text,
   artifacts, warped logos, brand-color match); CLIP-based aesthetic score with a 1–10 gate;
@@ -558,7 +587,7 @@ lands.
 | REQ-025 Programmatic text compositing | Phase 03 | — | Complete (03-01) — `build_generation_brief` refuses text-render instructions and an AST tripwire proves it is the only prompt constructor; both mutation-verified |
 | REQ-026 Controlled audio rights | Phase 03 | — | **Complete** (03-05) — generated-or-silent enforced structurally at `AssemblyPlan` construction (before any spend), `generation/voices.py` the sole producer of a `generation_job:<id>` audio source, and an AST scan over `generation/`/`connectors/`/`publish/` for platform-native audio ids, delimited to exclude the prose that forbids them. Both mutation-verified; one live TTS line proved the trace end to end |
 | REQ-013 Identity isolation | Phase 04 | — | **Partial — 2 of 3 verification clauses PROVEN (04-03), and the third is refused rather than approximated.** Clause 3 (no publishing token in the scraper's environment) is proven AT THE SEAM: the pytest process is polluted with every credential family and the child subprocess is asked what it can see — mutation-verified by setting `env=None`, which made the child inherit real live credentials and fail. Clause 2 (no business credential in the browser profile) is proven by a content scan plus a name scan for DPAPI-encrypted stores a content scan is structurally blind to; an unreadable profile refuses rather than passing. **Clause 1 (live egress divergence) is NOT verified and cannot be**: it needs a residential proxy nobody has purchased. It ships as a fail-closed harness — every unmeasured leg raises `EgressIsolationUnverifiable` with the unmeasured IP left `None`, not zero; `worker_scraper/proxy.py` refuses to open ANY browser session with no proxy configured; and the live test SKIPS with `research.identity.NO_PROXY_SKIP_REASON`, which names the secrets entry that activates it. Do not check this box until that skip becomes a pass. **04-05 extends the same fail-closed discipline to a SECOND, orchestrator-side egress path** — `research/trends.py` refuses to query Google Trends with no proxy configured, gate-before-client, mutation-verified — but that is another thing REFUSING, not another thing proven, and it does not move this requirement. It does widen what the purchase unblocks: `research_proxy_url` now gates Trends as well as the scraper |
-| REQ-017 Selector-first + LLM self-heal | Phase 04 | — | Pending |
+| REQ-017 Selector-first + LLM self-heal | Phase 04 | — | **Partial — the verification contract is MET, the requirement is not (04-04).** Both clauses hold end to end: a rotated container id drives the real heal loop to a replacement proven WORKING by re-running it, persisted with heal metadata and logged with old+new selector; and "malformed" is defined by a `strict=True` Pydantic model rather than a heuristic, so a display string `"1.2M"` and an HTTP-200-carrying-`{"code":40101}` refusal both heal instead of being ingested. Three controls, all mutation-verified: ledger-before-call (moving the INSERT after the call turns exactly the ordering test red), the grammar cage (disabling the allowlist leaves 6 injection candidates executing, including one that reaches `extract()`), and validate-before-persist (skipping the re-run turns 4 tests red). **Not checked because three named things are unproven:** no selector has ever seen a live page (fixtures are `[M]` constructed, gated on the same unpurchased proxy as REQ-013 clause 1); no frontier model has ever generated a selector, which is this requirement's own opening sentence; and the weekly per-target canary it also names is not built |
 | REQ-007 Agents never grade themselves | Phase 05 | Phase 06 (scorecards) | Pending |
 | REQ-011 Falsifiable strategy | Phase 05 | — | Pending |
 | REQ-012 Exploration floor as calendar quota | Phase 05 | Phase 06 (entropy floor) | Pending |

@@ -740,6 +740,64 @@ def test_the_heal_module_reaches_the_sdk_only_through_run_structured_call():
     assert "run_structured_call" in source
 
 
+def test_the_production_model_call_really_drives_run_structured_call(
+    clean_b5_tables, monkeypatch
+):
+    """
+    The default `model_call` proven WIRED, not merely named in the source.
+
+    Every other test here injects a fake at the seam, which leaves the seam's
+    own default untested -- 03-05's built-but-unwired shape, and the reason the
+    `spend_check` default gets the same treatment above. `generation/qa_gates.py`
+    exercises its `_default_classifier` only in a LIVE slow test; this does
+    better for free by faking one layer lower.
+
+    The SDK's `query` is replaced and NOTHING ELSE is. So this run exercises the
+    real `_default_model_call`, the real `run_structured_call`, the real
+    `build_agent_options` (including the budget landing on the options object),
+    and the real `SelectorFix` validation of the model's payload. Zero cost, and
+    every link but the network.
+    """
+    import orchestrator.agent_stage as agent_stage
+    from tests.agent_fakes import RecordingQuery, success_stream
+
+    conn = clean_b5_tables
+    asset_id = seed_asset(conn)
+    seed_default_selectors(conn)
+
+    query = RecordingQuery(
+        success_stream(
+            {
+                "selector": "script#__UNIVERSAL_DATA_V2__",
+                "selector_kind": "css",
+                "rationale": "the rehydration container id rotated",
+            }
+        )
+    )
+    monkeypatch.setattr(agent_stage, "_default_query_fn", lambda: query)
+
+    html = page("tiktok_profile_selector_drift.html")
+    healed = heal_selector(
+        conn,
+        template=selectors.TEMPLATES[TIKTOK],
+        page_html=html,
+        outcome=failing_outcome(html),
+        asset_id=asset_id,
+        attempts=HealAttempts(),
+        # No model_call: the PRODUCTION default is what runs.
+    )
+
+    assert healed.selector == "script#__UNIVERSAL_DATA_V2__"
+    assert healed.heal_count == 1
+
+    assert len(query.calls) == 1
+    options = query.options_seen[0]
+    assert options.max_budget_usd == HEAL_MAX_BUDGET_USD
+    assert options.model == selector_heal.HEAL_MODEL
+    # The hostile page really did reach the prompt, truncated.
+    assert "UNTRUSTED PAGE CONTENT" in query.calls[0]["prompt"]
+
+
 def test_the_heal_module_never_writes_invariants():
     """REQ-008. The self-heal writes selectors; it has no business anywhere near
     the file that holds the spend cap and the evidence thresholds."""
