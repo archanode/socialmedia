@@ -322,7 +322,15 @@ def test_a_series_shorter_than_the_baseline_refuses_rather_than_rebasing(
 #: Modules permitted to import `research.trends`. EMPTY, and named rather than
 #: implied: 04-06 adds ONE optional research-stage hook site, and adding it here
 #: is the deliberate act that makes the dependency visible in a diff.
-ALLOWED_IMPORTERS: tuple[str, ...] = ()
+ALLOWED_IMPORTERS: tuple[str, ...] = (
+    # 04-06's ONE hook site, added deliberately rather than drifted into. The
+    # import is inside `research_stage._run_trends`, reached only when a caller
+    # supplies terms, and `DEFAULT_TRENDS_TERMS` is empty -- so the module is
+    # inert twice over even now that it has a consumer. Adding a second entry
+    # here is a decision about depending on an undocumented endpoint, and that
+    # is exactly why the list is enumerated instead of pattern-matched.
+    "orchestrator/stages/research_stage.py",
+)
 
 SCANNED_PACKAGES = ("research", "orchestrator", "worker_scraper")
 

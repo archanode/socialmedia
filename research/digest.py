@@ -54,6 +54,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
+from collections.abc import Sequence
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -73,6 +74,7 @@ __all__ = [
     "PatternEntry",
     "PendingEntry",
     "PerformanceEntry",
+    "SkippedSource",
     "TrendEntry",
     "build_digest",
     "deliver_digest",
@@ -209,6 +211,33 @@ class PendingEntry(BaseModel):
     maturation_days: int
 
 
+#: The source name the scrape sub-stage reports itself as when it is skipped.
+#: Named here rather than spelled in the renderer so the section-header rule
+#: below and the stage that raises it agree by construction.
+SCRAPE_SOURCE = "scrape"
+
+
+class SkippedSource(BaseModel):
+    """
+    A source that did not run this cycle, and why.
+
+    This exists because the most dangerous digest is not an empty one -- it is a
+    DEGRADED one that reads like a healthy one. "No competitor post above 1.0x
+    its own median" is a true and useful sentence when the scraper ran and found
+    nothing; it is a lie by omission when the scraper never opened a browser
+    because nobody bought a proxy. Same bytes, opposite meanings, and the
+    operator cannot tell them apart from the text.
+
+    `reason` is a short slug an operator can grep an event log for; `detail` is
+    the full activation instruction, which is usually a paragraph and belongs on
+    its own line rather than inside a section header.
+    """
+
+    source: str
+    reason: str
+    detail: str | None = None
+
+
 class DigestModel(BaseModel):
     """
     The typed digest. Rendering is a pure function of this object.
@@ -228,6 +257,11 @@ class DigestModel(BaseModel):
     trusted_patterns: list[PatternEntry] = Field(default_factory=list)
     own_performance: list[PerformanceEntry] = Field(default_factory=list)
     pending_maturation: list[PendingEntry] = Field(default_factory=list)
+    #: Sources that did not run this cycle. NOT a source of claims -- nothing in
+    #: here contributes a row id, and the renderer keeps these lines unindented
+    #: precisely so the traceability checker treats them as what they are:
+    #: statements about the RUN, not about a row.
+    skipped_sources: list[SkippedSource] = Field(default_factory=list)
 
     @property
     def source_rows(self) -> dict[str, list[int]]:
@@ -267,6 +301,7 @@ def build_digest(
     *,
     lookback_hours: int = DEFAULT_LOOKBACK_HOURS,
     now: dt.datetime | None = None,
+    skipped_sources: Sequence[SkippedSource] | None = None,
 ) -> DigestModel:
     """
     Read recently staged `trend_signals` rows into a typed digest.
@@ -326,6 +361,7 @@ def build_digest(
         trusted_patterns=patterns,
         own_performance=matured,
         pending_maturation=pending,
+        skipped_sources=list(skipped_sources or ()),
     )
 
 
@@ -534,9 +570,23 @@ def render_digest(model: DigestModel) -> str:
     lines = [
         f"Research digest — {stamp}",
         f"Window: trailing {model.lookback_hours}h of staged signals",
-        "",
-        "TRENDS",
     ]
+
+    # UNINDENTED, deliberately. `tests/test_digest.py`'s traceability checker
+    # treats every two-space-indented line as a claim about a row and demands a
+    # resolvable row reference on it. A skipped source is not a claim about a
+    # row -- it is a statement about the run -- and giving it a fake row id to
+    # satisfy a checker would be the laundering this project is most at risk of.
+    for skipped in model.skipped_sources:
+        lines.append(f"SOURCE SKIPPED: {skipped.source} ({skipped.reason})")
+        if skipped.detail:
+            # Also unindented, and not "  -> ...": a two-space indent is exactly
+            # what the claim-line regex matches, so the obvious continuation
+            # style would smuggle a non-claim into the claim set.
+            lines.append(f"SOURCE SKIPPED DETAIL: {skipped.detail}")
+
+    lines.append("")
+    lines.append("TRENDS")
 
     if not model.trends:
         lines.append(
@@ -553,7 +603,20 @@ def render_digest(model: DigestModel) -> str:
             )
 
     lines.append("")
-    lines.append("COMPETITOR OUTLIERS")
+    # The section header carries the scrape skip, because this is the section
+    # whose empty state is most easily misread as a finding: "nothing beat its
+    # own median" and "nothing was fetched" produce the same silence otherwise.
+    scrape_skip = next(
+        (s for s in model.skipped_sources if s.source == SCRAPE_SOURCE), None
+    )
+    if scrape_skip is None:
+        lines.append("COMPETITOR OUTLIERS")
+    else:
+        lines.append(
+            f"COMPETITOR OUTLIERS — COMPETITOR SCRAPE SKIPPED THIS RUN "
+            f"({scrape_skip.reason}); anything below comes from API-tier "
+            f"ingest only"
+        )
     if not model.competitor_outliers:
         lines.append(
             f"  {_scope_prefix(model)}No competitor post above "
@@ -629,6 +692,7 @@ def deliver_digest(
     *,
     lookback_hours: int = DEFAULT_LOOKBACK_HOURS,
     now: dt.datetime | None = None,
+    skipped_sources: Sequence[SkippedSource] | None = None,
 ) -> tuple[int, DigestModel]:
     """
     Build, render, persist to `research_findings`, and page. Returns (id, model).
@@ -642,7 +706,13 @@ def deliver_digest(
     `notifier` is a `connectors.ports.NotificationPort`; nothing here knows
     Telegram exists (D-21/D-28). `page` is called exactly once.
     """
-    model = build_digest(conn, asset_id, lookback_hours=lookback_hours, now=now)
+    model = build_digest(
+        conn,
+        asset_id,
+        lookback_hours=lookback_hours,
+        now=now,
+        skipped_sources=skipped_sources,
+    )
     body = render_digest(model)
 
     row = conn.execute(
@@ -674,6 +744,10 @@ def deliver_digest(
         # where a persisted id stays resolvable back to the table it came from.
         source_rows=model.source_rows,
         empty=not model.row_ids,
+        # On the delivery event too, not only in the rendered text: "was this
+        # week's empty section real or degraded?" has to be answerable by query
+        # months later, when the message itself is long gone from a phone.
+        skipped_sources=[s.model_dump() for s in model.skipped_sources],
     )
 
     title = (

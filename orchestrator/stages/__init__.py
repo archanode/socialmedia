@@ -9,3 +9,4 @@ dead-letter the run.
 
 from orchestrator.stages import tracer_stages  # noqa: F401  (import for side effect)
 from orchestrator.stages import generation_stage  # noqa: F401  (import for side effect)
+from orchestrator.stages import research_stage  # noqa: F401  (import for side effect)

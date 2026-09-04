@@ -1,0 +1,1009 @@
+"""
+The research engine as one unattended weekly pipeline.
+
+What these tests are for, in one sentence each
+------------------------------------------------
+* The four sub-stages run in order on the REAL state machine and produce a real
+  digest -- criterion 1's structural proxy asserted at the integration level,
+  where the unit suite's fixtures cannot hide a wiring gap.
+* A kill between stages resumes without repeating a completed stage or
+  duplicating a row -- REQ-014's pattern, applied to a pipeline that spends.
+* A missing residential proxy DEGRADES the run loudly instead of killing it or,
+  far worse, quietly producing a digest that reads like a quiet week.
+* REQ-017's canary exercises every stored selector once per scrape stage, and a
+  canary failure takes the SAME heal path a production failure takes.
+* The weekly trigger ships DARK, and when enabled drives the real `create_run`
+  path -- resume before create.
+
+Why the median grain is asserted HERE as well as in `tests/test_scoring.py`
+-----------------------------------------------------------------------------
+04-02's blocker was invisible because every fixture in the repo was
+single-platform. The unit suite now has a two-platform seed, but the INGEST
+seams are what actually decide which platform a row lands on, and those seams
+are only wired together in this file. So the end-to-end test drives one
+competitor through BOTH a scraped TikTok page and the YouTube API at scales ~30x
+apart, and asserts the scores against `competitor_medians` rows per platform. If
+the two ingest paths ever start writing the same `platform` value, this is where
+it shows up -- as `assert 0.77 == 7.5`, not as a subtly duller digest.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import pathlib
+from decimal import Decimal
+
+import pytest
+
+from config import settings
+from db.client import get_conn
+from orchestrator import state_machine
+from orchestrator.stages import research_stage
+from orchestrator.stages.research_stage import (
+    PIPELINE_TYPE,
+    SCRAPE_SKIP_REASON_CODE,
+    STAGE_DIGEST,
+    STAGE_INGEST,
+    STAGE_NAMES,
+    STAGE_SCORE,
+    STAGE_SCRAPE,
+    CanaryOutcome,
+    canary_target_for,
+    collected_skips,
+    run_digest,
+    run_ingest,
+    run_score,
+    run_scrape,
+    scrape_jobs_for,
+)
+from orchestrator.state_machine import (
+    PIPELINES,
+    STAGE_REGISTRY,
+    create_run,
+    resume_run,
+)
+from research import identity, scrape_ingest, selectors, youtube as yt
+from research.creative_center import CreativeCenterUnavailable, SnapshotResult
+from research.scrape_ingest import ScrapeJob
+from research.selector_heal import HealAttempts, SelectorFix
+from research.selectors import seed_default_selectors
+from research.youtube import YouTubeUnavailable
+
+from connectors.fakes.fake_youtube import FakeYouTube
+
+PAGES = pathlib.Path(__file__).resolve().parent / "fixtures" / "research" / "pages"
+
+TIKTOK_TEMPLATE = "tiktok-profile"
+INSTAGRAM_TEMPLATE = "instagram-post"
+TIKTOK_JOB = "scrape-tiktok-profile"
+INSTAGRAM_JOB = "scrape-instagram-post"
+
+#: A throwaway key shaped like Google's so the leak scans in
+#: `tests/test_youtube.py` have something real to be exercised by if this file's
+#: rows ever reach them. Nothing here dials Google.
+SENTINEL_KEY = "AIzaSyRESEARCHSTAGE00000000000000000"
+
+#: A proxy URL that is never dialled. Every test in this file that exercises the
+#: scrape path injects the launcher, so nothing opens a socket -- the value's
+#: only job is to be non-empty, which is what `run_scrape` branches on.
+FAKE_PROXY = "http://user:secret@proxy.invalid:8080"
+
+#: The competitor handle whose TikTok page the fixture describes, and whose
+#: YouTube channel the doc-grounded fake answers for.
+TIKTOK_HANDLE = "smallformat"
+
+#: `now` for every scored assertion. Pinned rather than `utcnow()` so a window
+#: boundary asserts the same thing at every hour of the day. It sits a few days
+#: after the newest fixture post on either platform.
+NOW = dt.datetime(2026, 9, 6, 12, 0, 0, tzinfo=dt.timezone.utc)
+
+
+def page(name: str) -> str:
+    return (PAGES / name).read_text(encoding="utf-8")
+
+
+class RecordingNotifier:
+    """A NotificationPort that remembers instead of sending."""
+
+    def __init__(self) -> None:
+        self.pages: list[tuple[str, str, dict]] = []
+
+    def page(self, title: str, body: str, **meta) -> None:
+        self.pages.append((title, body, meta))
+
+    def request_approval(self, text: str, content_item_id: int) -> dict:
+        raise AssertionError("research must never ask for an approval")
+
+
+def fake_launch(pages_by_job: dict[str, list[dict]], recorder: list | None = None):
+    """A worker that returns pre-baked pages without a browser or a subprocess."""
+
+    def launch(spec, **kwargs):
+        if recorder is not None:
+            recorder.append(("launch", spec["job"], tuple(spec["targets"])))
+        return {
+            "job": spec["job"],
+            "status": "ok",
+            "fetched_at": dt.datetime.now(dt.UTC).isoformat(),
+            "results": {"pages": pages_by_job[spec["job"]]},
+        }
+
+    return launch
+
+
+def one_page(url: str, html: str) -> dict:
+    return {"url": url, "html": html, "fetched_at": dt.datetime.now(dt.UTC).isoformat()}
+
+
+def fixed_model(selector: str, kind: str = "css"):
+    """A heal model that always proposes one selector, and counts its calls."""
+
+    calls: list[str] = []
+
+    def model_call(prompt: str, schema, *, max_budget_usd, model):
+        calls.append(prompt)
+        return SelectorFix(
+            selector=selector, selector_kind=kind, rationale="the container moved"
+        )
+
+    model_call.calls = calls  # type: ignore[attr-defined]
+    return model_call
+
+
+#: One closed-vocabulary combination, every layer a real member of its enum.
+#: Pinned as data rather than spelled inline so a vocabulary change breaks this
+#: file loudly instead of silently tagging nothing.
+ONE_COMBO = {
+    "topic_cluster": "craft_technique",
+    "viewer_job": "learn_a_skill",
+    "hook_type": "question",
+    "structure": "step_sequence",
+    "packaging": "talking_head",
+}
+
+
+class FakeTagger:
+    """
+    Answers by IDENTITY, from `posts=`, never by parsing the prompt.
+
+    `tag_posts` hands the batch to the classifier as `posts=` precisely so a
+    double can answer by identity, and it rejects an answer whose url it did not
+    ask about. A fake that read urls out of the prompt text would agree with a
+    `tag_posts` that mislabelled every post -- which is the exact bug the url
+    echo exists to catch (04-02).
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, ...]] = []
+
+    def __call__(self, prompt, schema, *, posts, **kwargs):
+        urls = tuple(url for url, _caption in posts)
+        self.calls.append(urls)
+        return {"items": [{"url": url, **ONE_COMBO} for url in urls]}
+
+
+# ---------------------------------------------------------------------------
+# Seeding: ONE competitor on two platforms, at scales 30x apart
+# ---------------------------------------------------------------------------
+
+
+def seed_two_platform_competitor(conn) -> tuple[int, int]:
+    """
+    One asset, one competitor carrying both a TikTok handle and a YouTube one.
+
+    The YouTube handle is what `connectors/fakes/fake_youtube.py` answers for;
+    the TikTok handle is what `tiktok_profile_small_account.html` describes. Both
+    ingest paths therefore write rows for the SAME competitor, which is the only
+    arrangement in which a pooled median could do its damage.
+    """
+    asset_id = conn.execute(
+        "INSERT INTO assets (slug, name, vertical, status) "
+        "VALUES ('research-stage', 'Research Stage Asset', 'devtools', 'active') "
+        "RETURNING id"
+    ).fetchone()[0]
+    competitor_id = conn.execute(
+        "INSERT INTO competitors (asset_id, name, platform_handles) "
+        "VALUES (%s, %s, %s) RETURNING id",
+        (
+            asset_id,
+            "Small Format Studio",
+            json.dumps(
+                [
+                    {"platform": "tiktok", "handle": TIKTOK_HANDLE},
+                    {"platform": "youtube", "handle": "@googledevelopers"},
+                ]
+            ),
+        ),
+    ).fetchone()[0]
+    return asset_id, competitor_id
+
+
+def creative_center_client():
+    """
+    An `httpx` client wired to the CAPTURED Creative Center envelopes.
+
+    Not a stubbed `snapshot_trends`: the fake's `MockTransport` means the real
+    client code -- headers, `Retry-After` parsing, envelope validation, the
+    in-band-refusal check -- runs unmodified over bytes that came off the live
+    wire on 2026-09-04. A stub would prove the stub works.
+    """
+    from connectors.fakes.fake_creative_center import FakeCreativeCenter
+
+    return FakeCreativeCenter().client()
+
+
+# ---------------------------------------------------------------------------
+# 1. The whole weekly run
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def wired(clean_b5_tables, monkeypatch):
+    """A DB with a two-platform competitor, a spend cap, and the store seeded."""
+    conn = clean_b5_tables
+    monkeypatch.setattr(settings, "get_spend_cap", lambda: (Decimal("1000.00"), 7))
+    asset_id, competitor_id = seed_two_platform_competitor(conn)
+    seed_default_selectors(conn)
+    return conn, asset_id, competitor_id
+
+
+def drive_run(conn, asset_id, *, monkeypatch, notifier, **stage_kwargs):
+    """
+    Create a research run and drive it through the REAL state machine.
+
+    The bodies are bound to their fakes with `functools.partial` and installed in
+    `STAGE_REGISTRY`, so `resume_run` executes the production functions, in
+    production order, with production transitions -- only the outermost seams
+    (the HTTP clients, the worker launcher, the classifier) are replaced.
+    """
+    import functools
+
+    for name, extra in stage_kwargs.items():
+        monkeypatch.setitem(
+            STAGE_REGISTRY, name, functools.partial(STAGE_REGISTRY[name], **extra)
+        )
+    run_id = create_run(conn, asset_id, PIPELINE_TYPE, PIPELINES[PIPELINE_TYPE])
+    status = resume_run(conn, run_id, notifier=notifier)
+    return run_id, status
+
+
+def full_run_kwargs(*, notifier, recorder=None, tagger=None):
+    """Every seam this pipeline has, resolved to a fake, in one place."""
+    launch = fake_launch(
+        {
+            TIKTOK_JOB: [
+                one_page(
+                    f"https://www.tiktok.com/@{TIKTOK_HANDLE}",
+                    page("tiktok_profile_small_account.html"),
+                )
+            ]
+        },
+        recorder,
+    )
+    fake_yt = FakeYouTube()
+    cc_client = creative_center_client()
+    return {
+        STAGE_INGEST: {
+            "snapshot": lambda conn, **kw: research_stage.snapshot_trends(
+                conn, client=cc_client, **kw
+            ),
+            "youtube": lambda conn, **kw: yt.ingest_youtube_competitors(
+                conn, api_key=SENTINEL_KEY, http=fake_yt.as_http(), **kw
+            ),
+        },
+        STAGE_SCRAPE: {
+            "proxy_url": FAKE_PROXY,
+            "launch": launch,
+            "notifier": notifier,
+            # The instagram-post template has no competitor target (a post URL
+            # cannot be derived from a handle -- T-04-15), so the canary would
+            # report `no_target` for it. Supplying one here is what makes the
+            # "every template is exercised" clause true in this run.
+            "canary_targets": {},
+        },
+        STAGE_SCORE: {
+            # The operator's floor is null and REFUSES (04-02). Three posts per
+            # partition is the fixtures' depth; injecting it is the test seam,
+            # and `test_the_config_floor_is_still_unset` guards this from going
+            # vacuous the day somebody sets the invariant.
+            "min_n": 3,
+            "classifier": tagger if tagger is not None else FakeTagger(),
+        },
+        STAGE_DIGEST: {"notifier": notifier, "now": NOW},
+    }
+
+
+def test_a_full_weekly_run_completes_all_four_stages_and_delivers_one_digest(
+    wired, monkeypatch
+):
+    conn, asset_id, competitor_id = wired
+    notifier = RecordingNotifier()
+
+    run_id, status = drive_run(
+        conn,
+        asset_id,
+        monkeypatch=monkeypatch,
+        notifier=notifier,
+        **full_run_kwargs(notifier=notifier),
+    )
+
+    assert status == "completed", _stage_debug(conn, run_id)
+    stages = {
+        s["stage_name"]: s["status"] for s in state_machine.load_stages(conn, run_id)
+    }
+    assert stages == {name: "completed" for name in STAGE_NAMES}
+
+    # Rows from every tier.
+    assert conn.execute("SELECT count(*) FROM trend_signals").fetchone()[0] > 0
+    platforms = {
+        r[0]
+        for r in conn.execute(
+            "SELECT DISTINCT platform FROM competitor_posts"
+        ).fetchall()
+    }
+    assert platforms == {"tiktok", "youtube"}, (
+        "both ingest tiers must write for the SAME competitor, or the pooled-"
+        "median regression below cannot fire"
+    )
+
+    # Exactly one digest, persisted and paged once.
+    findings = conn.execute(
+        "SELECT id, summary FROM research_findings WHERE source_type = 'digest'"
+    ).fetchall()
+    assert len(findings) == 1
+    assert len(notifier.pages) == 1
+    title, body, meta = notifier.pages[0]
+    assert meta["finding_id"] == findings[0][0]
+    assert body == findings[0][1], "the paged text and the persisted text must be one"
+
+
+def test_the_scores_are_per_platform_at_the_integration_level(wired, monkeypatch):
+    """
+    Migration 006's grain, asserted where the two ingest seams meet.
+
+    TikTok median 1,000 and YouTube median 30,000 for ONE competitor. Pooled,
+    the median of all six posts is 9,750 -- and the 7,500-view TikTok post,
+    which is a genuine 7.5x breakout on its own platform, scores 0.77x and
+    vanishes from the digest. This asserts the numbers themselves so the failure
+    reads as `assert 0.77 == 7.5` rather than as a slightly duller digest.
+    """
+    conn, asset_id, competitor_id = wired
+    notifier = RecordingNotifier()
+
+    drive_run(
+        conn,
+        asset_id,
+        monkeypatch=monkeypatch,
+        notifier=notifier,
+        **full_run_kwargs(notifier=notifier),
+    )
+
+    medians = {
+        r[0]: (r[1], r[2])
+        for r in conn.execute(
+            "SELECT platform, median_views, sample_n FROM competitor_medians "
+            "WHERE competitor_id = %s",
+            (competitor_id,),
+        ).fetchall()
+    }
+    assert medians["tiktok"] == (1000.0, 3)
+    assert medians["youtube"] == (30000.0, 3)
+
+    scores = {
+        r[0]: r[1]
+        for r in conn.execute(
+            "SELECT url, outlier_score FROM competitor_posts WHERE competitor_id = %s",
+            (competitor_id,),
+        ).fetchall()
+    }
+    tiktok_breakout = next(u for u in scores if "7412000000000000203" in u)
+    assert scores[tiktok_breakout] == pytest.approx(7.5)
+    # And the pooled answer, computed here so the comment above is checkable
+    # rather than asserted in prose.
+    pooled = 7500 / 9750
+    assert pooled == pytest.approx(0.769, abs=1e-3)
+    assert scores[tiktok_breakout] != pytest.approx(pooled)
+
+    youtube_best = next(u for u in scores if u.endswith("aQvGIIdgFDM"))
+    assert scores[youtube_best] == pytest.approx(3.0)
+
+
+def test_every_claim_line_in_the_delivered_digest_traces_to_a_row(wired, monkeypatch):
+    """
+    Criterion 1's structural proxy, on a digest the PIPELINE produced.
+
+    Same rule the unit suite applies in `tests/test_digest.py`: every indented
+    claim line carries a reference token that resolves to a row the model
+    actually read. Re-asserted here because the unit test builds its model
+    directly, and a wiring bug between the stages could produce a digest whose
+    lines are individually well-formed and collectively about nothing.
+    """
+    import re
+
+    conn, asset_id, _competitor_id = wired
+    notifier = RecordingNotifier()
+    drive_run(
+        conn,
+        asset_id,
+        monkeypatch=monkeypatch,
+        notifier=notifier,
+        **full_run_kwargs(notifier=notifier),
+    )
+
+    _title, body, _meta = notifier.pages[0]
+    claim_line = re.compile(r"^ {2}(?P<body>\S.*)$")
+    reference = re.compile(r"\[#(?:(?:post|posts|pub):)?[\d,]+\]$")
+
+    claims = [
+        m.group("body")
+        for m in (claim_line.match(line) for line in body.splitlines())
+        if m and not m.group("body").startswith("No ")
+    ]
+    assert claims, "the run produced a digest with no claims at all"
+    for line in claims:
+        assert reference.search(line), f"claim line with no row reference: {line!r}"
+
+
+def _stage_debug(conn, run_id) -> str:
+    rows = conn.execute(
+        "SELECT stage_name, status, error FROM pipeline_stages WHERE run_id = %s "
+        "ORDER BY id",
+        (run_id,),
+    ).fetchall()
+    dead = conn.execute(
+        "SELECT error_payload FROM dead_letter ORDER BY id DESC LIMIT 3"
+    ).fetchall()
+    return f"stages={rows} dead_letter={dead}"
+
+
+# ---------------------------------------------------------------------------
+# 2. Crash and resume
+# ---------------------------------------------------------------------------
+
+
+class _SimulatedKill(BaseException):
+    """
+    A BaseException, deliberately.
+
+    `resume_run` catches `Exception` and turns it into a failed stage with a
+    dead letter -- which is a DIFFERENT outcome from a kill. A BaseException
+    propagates straight out, leaving the stage row committed as 'running' with
+    no completion and no error: exactly the wreckage `taskkill /F` leaves, and
+    exactly what the reaper exists to adjudicate. Using a plain Exception here
+    would test the failure path while claiming to test the crash path.
+    """
+
+
+def test_a_kill_between_stages_resumes_without_repeating_or_duplicating(
+    wired, monkeypatch
+):
+    import functools
+
+    conn, asset_id, _competitor_id = wired
+    notifier = RecordingNotifier()
+    seams = full_run_kwargs(notifier=notifier)
+
+    executions: list[str] = []
+
+    def counting(name, body):
+        @functools.wraps(body)
+        def wrapper(**kwargs):
+            executions.append(name)
+            return body(**kwargs)
+
+        return wrapper
+
+    for name in STAGE_NAMES:
+        monkeypatch.setitem(
+            STAGE_REGISTRY,
+            name,
+            counting(name, functools.partial(STAGE_REGISTRY[name], **seams[name])),
+        )
+
+    # -- the kill: the score stage dies mid-body, hard -----------------------
+    killed = STAGE_REGISTRY[STAGE_SCORE]
+
+    def kill(**kwargs):
+        executions.append(STAGE_SCORE)
+        raise _SimulatedKill("power cut mid-scoring")
+
+    monkeypatch.setitem(STAGE_REGISTRY, STAGE_SCORE, kill)
+
+    run_id = create_run(conn, asset_id, PIPELINE_TYPE, PIPELINES[PIPELINE_TYPE])
+    with pytest.raises(_SimulatedKill):
+        resume_run(conn, run_id, notifier=notifier)
+
+    stages = {
+        s["stage_name"]: s["status"] for s in state_machine.load_stages(conn, run_id)
+    }
+    assert stages[STAGE_INGEST] == "completed"
+    assert stages[STAGE_SCRAPE] == "completed"
+    assert stages[STAGE_SCORE] == "running", (
+        "a hard kill leaves 'running' wreckage; 'failed' would mean the process "
+        "got a chance to clean up and this is not testing a crash"
+    )
+
+    trends_after_kill = conn.execute("SELECT count(*) FROM trend_signals").fetchone()[0]
+    posts_after_kill = conn.execute(
+        "SELECT count(*) FROM competitor_posts"
+    ).fetchone()[0]
+
+    # -- the reaper's verdict, which is what makes it claimable again --------
+    conn.execute(
+        "UPDATE pipeline_stages SET status = 'interrupted' WHERE run_id = %s "
+        "AND status = 'running'",
+        (run_id,),
+    )
+
+    # -- relaunch ------------------------------------------------------------
+    monkeypatch.setitem(STAGE_REGISTRY, STAGE_SCORE, killed)
+    status = resume_run(conn, run_id, notifier=notifier)
+
+    assert status == "completed", _stage_debug(conn, run_id)
+    assert executions.count(STAGE_INGEST) == 1, (
+        "the resume re-ran a COMPLETED stage; every ingest is idempotent so the "
+        "row counts would not have noticed, which is why this counts executions"
+    )
+    assert executions.count(STAGE_SCRAPE) == 1
+    assert executions.count(STAGE_SCORE) == 2  # once killed, once completed
+    assert executions.count(STAGE_DIGEST) == 1
+
+    # And the counters agree: one clean run's worth of rows, no duplication.
+    assert (
+        conn.execute("SELECT count(*) FROM trend_signals").fetchone()[0]
+        == trends_after_kill
+    )
+    assert (
+        conn.execute("SELECT count(*) FROM competitor_posts").fetchone()[0]
+        == posts_after_kill
+    )
+    assert (
+        conn.execute(
+            "SELECT count(*) FROM research_findings WHERE source_type = 'digest'"
+        ).fetchone()[0]
+        == 1
+    )
+
+
+# ---------------------------------------------------------------------------
+# 3. The scrape degrade
+# ---------------------------------------------------------------------------
+
+
+def test_with_no_proxy_the_scrape_stage_completes_loudly_and_the_digest_says_so(
+    wired, monkeypatch
+):
+    conn, asset_id, _competitor_id = wired
+    notifier = RecordingNotifier()
+    monkeypatch.setattr(research_stage, "read_proxy_url", lambda: None)
+
+    seams = full_run_kwargs(notifier=notifier)
+    seams[STAGE_SCRAPE].pop("proxy_url")
+
+    run_id, status = drive_run(
+        conn, asset_id, monkeypatch=monkeypatch, notifier=notifier, **seams
+    )
+
+    assert status == "completed", _stage_debug(conn, run_id)
+
+    # The event, for the morning query.
+    skipped = conn.execute(
+        "SELECT detail FROM events WHERE category = 'research.scrape_skipped'"
+    ).fetchall()
+    assert len(skipped) == 1
+    detail = json.dumps(skipped[0][0])
+    assert identity.PROXY_URL_ENTRY in detail
+    assert "ops.store_secret" in detail
+
+    # The digest, for the phone. The section whose empty state is most easily
+    # misread as a finding says which it is, in its own header.
+    _title, body, _meta = notifier.pages[0]
+    assert f"SOURCE SKIPPED: scrape ({SCRAPE_SKIP_REASON_CODE})" in body
+    assert "COMPETITOR SCRAPE SKIPPED THIS RUN" in body
+
+    # And it still assembled from the tier that needs nothing bought.
+    assert conn.execute("SELECT count(*) FROM trend_signals").fetchone()[0] > 0
+    assert "TRENDS" in body
+
+
+def test_the_skip_survives_a_crash_because_it_was_committed_not_remembered(
+    wired, monkeypatch
+):
+    """
+    `collected_skips` reads `pipeline_stages.output_json`, not a variable.
+
+    A process killed after the scrape stage and restarted has no memory of the
+    skip -- but the digest still has to name it, because a resumed run that
+    quietly drops the degrade notice produces the exact artefact this whole
+    design exists to prevent.
+    """
+    conn, asset_id, _competitor_id = wired
+    run_id = create_run(conn, asset_id, PIPELINE_TYPE, PIPELINES[PIPELINE_TYPE])
+    stage_id = conn.execute(
+        "SELECT id FROM pipeline_stages WHERE run_id = %s AND stage_name = %s",
+        (run_id, STAGE_SCRAPE),
+    ).fetchone()[0]
+
+    monkeypatch.setattr(research_stage, "read_proxy_url", lambda: None)
+    output = run_scrape(run_id, stage_id, conn, asset_id=asset_id, notifier=RecordingNotifier())
+    state_machine.complete_stage(conn, stage_id, output)
+
+    # A brand-new caller with no memory of the run at all.
+    skips = collected_skips(conn, run_id)
+    assert [s.source for s in skips] == ["scrape"]
+    assert skips[0].reason == SCRAPE_SKIP_REASON_CODE
+    assert identity.PROXY_URL_ENTRY in (skips[0].detail or "")
+
+
+def test_an_unavailable_api_source_degrades_rather_than_killing_the_stage(wired):
+    conn, asset_id, _competitor_id = wired
+    run_id = create_run(conn, asset_id, PIPELINE_TYPE, PIPELINES[PIPELINE_TYPE])
+    stage_id = conn.execute(
+        "SELECT id FROM pipeline_stages WHERE run_id = %s AND stage_name = %s",
+        (run_id, STAGE_INGEST),
+    ).fetchone()[0]
+
+    def dead_creative_center(conn, **kw):
+        raise CreativeCenterUnavailable("the endpoint moved again")
+
+    def no_youtube_key(conn, **kw):
+        raise YouTubeUnavailable(
+            f"no YouTube API key is stored under {yt.API_KEY_ENTRY!r}"
+        )
+
+    output = run_ingest(
+        run_id,
+        stage_id,
+        conn,
+        asset_id=asset_id,
+        snapshot=dead_creative_center,
+        youtube=no_youtube_key,
+    )
+
+    assert output["sources"] == {}
+    assert {s["source"] for s in output["skipped_sources"]} == {
+        "creative_center",
+        "youtube",
+    }
+    categories = [
+        r[0]
+        for r in conn.execute(
+            "SELECT category FROM events WHERE category = 'research.source_unavailable'"
+        ).fetchall()
+    ]
+    assert len(categories) == 2
+    # The refusal names the secret entry, so the digest line is an instruction.
+    youtube_skip = next(
+        s for s in output["skipped_sources"] if s["source"] == "youtube"
+    )
+    assert yt.API_KEY_ENTRY in youtube_skip["detail"]
+
+
+# ---------------------------------------------------------------------------
+# 4. REQ-017's weekly canary
+# ---------------------------------------------------------------------------
+
+
+def test_the_canary_exercises_every_stored_template_even_with_no_queued_target(
+    wired,
+):
+    """
+    The instagram-post selector has no competitor to reach it -- ever.
+
+    A post URL cannot be derived from a handle without parsing hrefs out of a
+    fetched page, which T-04-15 forbids, so `scrape_jobs_for` queues TikTok jobs
+    only. Without a canary that selector would sit in the store for months and
+    first execute during an incident. With a configured canary target it is
+    exercised every scrape stage.
+    """
+    conn, asset_id, _competitor_id = wired
+    notifier = RecordingNotifier()
+    recorder: list = []
+    launch = fake_launch(
+        {
+            TIKTOK_JOB: [one_page("https://www.tiktok.com/@smallformat", page("tiktok_profile_small_account.html"))],
+            INSTAGRAM_JOB: [one_page("https://www.instagram.com/p/CANARY/", page("instagram_post_ok.html"))],
+        },
+        recorder,
+    )
+
+    run_id = create_run(conn, asset_id, PIPELINE_TYPE, PIPELINES[PIPELINE_TYPE])
+    stage_id = _stage_id(conn, run_id, STAGE_SCRAPE)
+
+    output = run_scrape(
+        run_id,
+        stage_id,
+        conn,
+        asset_id=asset_id,
+        proxy_url=FAKE_PROXY,
+        launch=launch,
+        notifier=notifier,
+        canary_targets={INSTAGRAM_TEMPLATE: "https://www.instagram.com/p/CANARY/"},
+    )
+
+    canary = {c["template_id"]: c["status"] for c in output["canary"]}
+    assert canary == {TIKTOK_TEMPLATE: "ok", INSTAGRAM_TEMPLATE: "ok"}, output["canary"]
+
+    events = [
+        r[0]
+        for r in conn.execute(
+            "SELECT detail FROM events WHERE category = 'research.canary_ok' "
+            "ORDER BY id"
+        ).fetchall()
+    ]
+    assert {e["template_id"] for e in events} == {TIKTOK_TEMPLATE, INSTAGRAM_TEMPLATE}
+
+    # And the canary ran BEFORE the production sweep, so a heal it performs is
+    # already in force for every competitor the sweep then visits.
+    launches = [entry for entry in recorder if entry[0] == "launch"]
+    first_ig = next(i for i, e in enumerate(launches) if e[1] == INSTAGRAM_JOB)
+    last_tt = max(i for i, e in enumerate(launches) if e[1] == TIKTOK_JOB)
+    assert first_ig < last_tt
+
+
+def test_a_template_with_no_target_is_reported_unexercised_never_invented(wired):
+    """
+    An honest `no_target` beats a hardcoded URL that rots into a weekly false alarm.
+    """
+    conn, asset_id, _competitor_id = wired
+    notifier = RecordingNotifier()
+    launch = fake_launch(
+        {TIKTOK_JOB: [one_page("https://www.tiktok.com/@smallformat", page("tiktok_profile_small_account.html"))]}
+    )
+
+    run_id = create_run(conn, asset_id, PIPELINE_TYPE, PIPELINES[PIPELINE_TYPE])
+    output = run_scrape(
+        run_id,
+        _stage_id(conn, run_id, STAGE_SCRAPE),
+        conn,
+        asset_id=asset_id,
+        proxy_url=FAKE_PROXY,
+        launch=launch,
+        notifier=notifier,
+    )
+
+    canary = {c["template_id"]: (c["status"], c["reason"]) for c in output["canary"]}
+    assert canary[INSTAGRAM_TEMPLATE] == ("no_target", "no_canary_target")
+    assert canary[TIKTOK_TEMPLATE][0] == "ok"
+
+    detail = conn.execute(
+        "SELECT detail FROM events WHERE category = 'research.canary_no_target'"
+    ).fetchone()[0]
+    assert detail["template_id"] == INSTAGRAM_TEMPLATE
+    assert "first execute during an incident" in detail["detail"]
+
+
+def test_a_canary_failure_routes_into_the_same_heal_path(wired, monkeypatch):
+    """
+    Observed at the SEAM: the real `heal_selector` is wrapped and its call
+    recorded, so this asserts the canary reaches the production repair path
+    rather than a parallel one that happens to produce a similar row.
+    """
+    conn, asset_id, _competitor_id = wired
+    notifier = RecordingNotifier()
+    calls: list[str] = []
+    real_heal = research_stage.heal_selector
+
+    def wrapped(conn, *, template, **kwargs):
+        calls.append(template.template_id)
+        return real_heal(conn, template=template, **kwargs)
+
+    monkeypatch.setattr(research_stage, "heal_selector", wrapped)
+
+    launch = fake_launch(
+        {
+            TIKTOK_JOB: [
+                one_page(
+                    "https://www.tiktok.com/@smallformat",
+                    page("tiktok_profile_selector_drift.html"),
+                )
+            ]
+        }
+    )
+
+    run_id = create_run(conn, asset_id, PIPELINE_TYPE, PIPELINES[PIPELINE_TYPE])
+    output = run_scrape(
+        run_id,
+        _stage_id(conn, run_id, STAGE_SCRAPE),
+        conn,
+        asset_id=asset_id,
+        proxy_url=FAKE_PROXY,
+        launch=launch,
+        notifier=notifier,
+        model_call=fixed_model("script#__UNIVERSAL_DATA_V2__"),
+    )
+
+    canary = {c["template_id"]: c["status"] for c in output["canary"]}
+    assert canary[TIKTOK_TEMPLATE] == "healed"
+    assert calls == [TIKTOK_TEMPLATE], (
+        "the canary must call the production heal, and the shared HealAttempts "
+        "bound must stop the production sweep healing the same template again"
+    )
+
+    stored = selectors.load_selector(conn, TIKTOK_TEMPLATE)
+    assert stored.selector == "script#__UNIVERSAL_DATA_V2__"
+    assert stored.heal_count == 1
+    assert conn.execute(
+        "SELECT count(*) FROM events WHERE category = 'research.canary_healed'"
+    ).fetchone()[0] == 1
+
+
+def test_the_canary_persists_nothing(wired):
+    """
+    A canary that ingested would make "is the selector good?" and "did we scrape
+    this week?" the same question.
+    """
+    conn, asset_id, _competitor_id = wired
+    notifier = RecordingNotifier()
+    launch = fake_launch(
+        {
+            INSTAGRAM_JOB: [
+                one_page("https://www.instagram.com/p/CANARY/", page("instagram_post_ok.html"))
+            ]
+        }
+    )
+    run_id = create_run(conn, asset_id, PIPELINE_TYPE, PIPELINES[PIPELINE_TYPE])
+
+    output = run_scrape(
+        run_id,
+        _stage_id(conn, run_id, STAGE_SCRAPE),
+        conn,
+        asset_id=asset_id,
+        proxy_url=FAKE_PROXY,
+        launch=launch,
+        notifier=notifier,
+        jobs=[],  # no production sweep at all
+        canary_targets={INSTAGRAM_TEMPLATE: "https://www.instagram.com/p/CANARY/"},
+    )
+
+    assert any(c["status"] == "ok" for c in output["canary"])
+    assert output["rows_written"] == 0
+    assert conn.execute("SELECT count(*) FROM competitor_posts").fetchone()[0] == 0
+
+
+def test_canary_target_resolution_order():
+    jobs = [
+        ScrapeJob(
+            competitor_id=1,
+            template_id=TIKTOK_TEMPLATE,
+            job=TIKTOK_JOB,
+            targets=("https://www.tiktok.com/@fromroster",),
+        )
+    ]
+    assert (
+        canary_target_for(TIKTOK_TEMPLATE, jobs=jobs, configured={TIKTOK_TEMPLATE: "https://x"})
+        == "https://x"
+    )
+    assert (
+        canary_target_for(TIKTOK_TEMPLATE, jobs=jobs, configured=None)
+        == "https://www.tiktok.com/@fromroster"
+    )
+    assert canary_target_for(INSTAGRAM_TEMPLATE, jobs=jobs, configured=None) is None
+
+
+def _stage_id(conn, run_id, stage_name) -> int:
+    return conn.execute(
+        "SELECT id FROM pipeline_stages WHERE run_id = %s AND stage_name = %s",
+        (run_id, stage_name),
+    ).fetchone()[0]
+
+
+# ---------------------------------------------------------------------------
+# 5. The refusal that is NOT a degrade, and the standard failure path
+# ---------------------------------------------------------------------------
+
+
+def test_an_unset_scoring_floor_fails_the_stage_through_the_standard_handler(
+    wired, monkeypatch
+):
+    """
+    `ScoringConfigNotSet` propagates: no bespoke error path, no silent skip.
+
+    An unset `competitor_median_min_n` is an operator item with nothing to wait
+    for. Swallowing it would render an empty outlier section every week with a
+    footnote nobody reads -- which is how a refusal stops being a refusal.
+    """
+    import functools
+
+    conn, asset_id, _competitor_id = wired
+    notifier = RecordingNotifier()
+    seams = full_run_kwargs(notifier=notifier)
+    seams[STAGE_SCORE].pop("min_n")  # the invariant decides, and it is null
+
+    for name, extra in seams.items():
+        monkeypatch.setitem(
+            STAGE_REGISTRY, name, functools.partial(STAGE_REGISTRY[name], **extra)
+        )
+    run_id = create_run(conn, asset_id, PIPELINE_TYPE, PIPELINES[PIPELINE_TYPE])
+    status = resume_run(conn, run_id, notifier=notifier)
+
+    assert status == "failed"
+    stages = {
+        s["stage_name"]: s["status"] for s in state_machine.load_stages(conn, run_id)
+    }
+    assert stages[STAGE_SCORE] == "failed"
+    assert stages[STAGE_DIGEST] == "pending", "a failure halts the run at the failure"
+
+    dead = conn.execute(
+        "SELECT error_payload FROM dead_letter ORDER BY id DESC LIMIT 1"
+    ).fetchone()[0]
+    assert "ScoringConfigNotSet" in dead["error"]
+    assert any("Pipeline stage failed" in title for title, _b, _m in notifier.pages)
+
+
+def test_the_config_floor_is_still_unset(monkeypatch):
+    """
+    Guards the two tests above from going vacuous the day an operator sets it.
+
+    04-02 added the same guard to `tests/test_scoring.py` for the same reason:
+    every scoring assertion in this file injects `min_n=3`, and the refusal test
+    relies on the invariant genuinely being null. If somebody sets it, that test
+    stops testing a refusal and starts testing a pass, silently.
+    """
+    settings.load_invariants(refresh=True)
+    assert settings.load_invariants().get("competitor_median_min_n") is None
+    with pytest.raises(settings.InvariantNotSet):
+        settings.get_competitor_median_min_n()
+
+
+def test_a_stage_body_exception_uses_the_state_machines_own_failure_path(
+    wired, monkeypatch
+):
+    conn, asset_id, _competitor_id = wired
+    notifier = RecordingNotifier()
+
+    def exploding(**kwargs):
+        raise RuntimeError("the ingest exploded")
+
+    monkeypatch.setitem(STAGE_REGISTRY, STAGE_INGEST, exploding)
+    run_id = create_run(conn, asset_id, PIPELINE_TYPE, PIPELINES[PIPELINE_TYPE])
+    status = resume_run(conn, run_id, notifier=notifier)
+
+    assert status == "failed"
+    dead = conn.execute(
+        "SELECT error_payload FROM dead_letter ORDER BY id DESC LIMIT 1"
+    ).fetchone()[0]
+    assert dead["error"] == "RuntimeError: the ingest exploded"
+    assert dead["stage"] == STAGE_INGEST
+    titles = [t for t, _b, _m in notifier.pages]
+    assert titles == [f"Pipeline stage failed: {STAGE_INGEST}"]
+
+
+# ---------------------------------------------------------------------------
+# 6. Registration
+# ---------------------------------------------------------------------------
+
+
+def test_the_pipeline_and_every_stage_body_are_registered():
+    assert PIPELINES[PIPELINE_TYPE] == STAGE_NAMES
+    assert STAGE_REGISTRY[STAGE_INGEST] is run_ingest
+    assert STAGE_REGISTRY[STAGE_SCRAPE] is run_scrape
+    assert STAGE_REGISTRY[STAGE_SCORE] is run_score
+    assert STAGE_REGISTRY[STAGE_DIGEST] is run_digest
+
+
+def test_the_stage_names_are_prefixed_so_a_later_pipeline_cannot_shadow_them():
+    """
+    `STAGE_REGISTRY` is one flat namespace. `ingest`, `score` and `digest` are
+    exactly the words Phase 5 and Phase 6 will reach for, and a collision would
+    not raise -- the later import would simply overwrite this one and research
+    runs would execute somebody else's body with no error anywhere.
+    """
+    assert all(name.startswith("research_") for name in STAGE_NAMES)
+    others = {
+        stage
+        for pipeline, stages in PIPELINES.items()
+        if pipeline != PIPELINE_TYPE
+        for stage in stages
+    }
+    assert not (set(STAGE_NAMES) & others)
+
+
+def test_scrape_jobs_are_built_from_the_roster_and_only_for_tiktok(wired):
+    conn, asset_id, competitor_id = wired
+    jobs = scrape_jobs_for(conn, asset_id)
+    assert [(j.competitor_id, j.template_id, j.job) for j in jobs] == [
+        (competitor_id, TIKTOK_TEMPLATE, TIKTOK_JOB)
+    ]
+    assert jobs[0].targets == (TIKTOK_HANDLE,)

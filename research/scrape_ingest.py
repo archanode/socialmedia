@@ -73,6 +73,7 @@ __all__ = [
     "TemplateOutcome",
     "ingest_competitor_posts",
     "persist_posts",
+    "read_proxy_url",
     "validated_rows",
 ]
 
@@ -202,7 +203,7 @@ def _build_spec(
     return spec
 
 
-def _read_proxy_url() -> str | None:
+def read_proxy_url() -> str | None:
     """
     The residential proxy, from the machine-scoped store. `None` when unset.
 
@@ -257,7 +258,7 @@ def ingest_competitor_posts(
     launch = launch or launch_scrape_job
     attempts = attempts if attempts is not None else HealAttempts()
     if proxy_url is None:
-        proxy_url = _read_proxy_url()
+        proxy_url = read_proxy_url()
 
     # Idempotent, and never a revert: a healed selector already in the store
     # survives this untouched.
