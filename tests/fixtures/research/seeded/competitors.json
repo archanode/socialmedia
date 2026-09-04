@@ -1,0 +1,180 @@
+{
+  "_README": "See README.md. Hand-computed expectations live in tests/test_scoring.py; changing a number here without changing them there is how this fixture stops meaning anything.",
+  "window_days": 90,
+  "asset": {
+    "slug": "seeded-research",
+    "name": "Seeded Research Asset",
+    "vertical": "test",
+    "status": "active"
+  },
+  "competitors": [
+    {
+      "key": "cross",
+      "name": "Crossposter",
+      "platform_handles": [
+        { "platform": "tiktok", "handle": "@crossposter" },
+        { "platform": "youtube", "handle": "UC_crossposter" }
+      ],
+      "posts": [
+        {
+          "platform": "tiktok",
+          "days_ago": 3,
+          "url": "https://www.tiktok.com/@crossposter/video/1001",
+          "captured_json": { "views": 900, "caption": "day one of learning to solder" }
+        },
+        {
+          "platform": "tiktok",
+          "days_ago": 10,
+          "url": "https://www.tiktok.com/@crossposter/video/1002",
+          "captured_json": { "views": 1000, "caption": "the cheapest iron on the shelf, tested" }
+        },
+        {
+          "platform": "tiktok",
+          "days_ago": 17,
+          "url": "https://www.tiktok.com/@crossposter/video/1003",
+          "captured_json": { "views": 2000, "caption": "three mistakes I made in week one" }
+        },
+        {
+          "platform": "tiktok",
+          "days_ago": 24,
+          "url": "https://www.tiktok.com/@crossposter/video/1004",
+          "captured_json": { "views": 3000, "caption": "I fixed a $400 board with $6 of parts" }
+        },
+        {
+          "platform": "tiktok",
+          "days_ago": 31,
+          "url": "https://www.tiktok.com/@crossposter/video/1005",
+          "captured_json": { "views": 7500, "caption": "why your joints look like that" }
+        },
+        {
+          "platform": "tiktok",
+          "days_ago": 38,
+          "url": "https://www.tiktok.com/@crossposter/video/1006",
+          "captured_json": { "views": 30000, "caption": "the repair everyone said was impossible" }
+        },
+        {
+          "platform": "tiktok",
+          "days_ago": 45,
+          "url": "https://www.tiktok.com/@crossposter/video/1007",
+          "captured_json": { "caption": "scraped before the view counter rendered" }
+        },
+        {
+          "platform": "tiktok",
+          "days_ago": 46,
+          "url": "https://www.tiktok.com/@crossposter/video/1008",
+          "captured_json": { "views": "12000", "caption": "view count came back as a string" }
+        },
+        {
+          "platform": "youtube",
+          "days_ago": 5,
+          "url": "https://www.youtube.com/watch?v=cross0001",
+          "captured_json": { "views": 80000, "caption": "Soldering for absolute beginners" }
+        },
+        {
+          "platform": "youtube",
+          "days_ago": 12,
+          "url": "https://www.youtube.com/watch?v=cross0002",
+          "captured_json": { "views": 100000, "caption": "Every iron under $50, ranked" }
+        },
+        {
+          "platform": "youtube",
+          "days_ago": 19,
+          "url": "https://www.youtube.com/watch?v=cross0003",
+          "captured_json": { "views": 250000, "caption": "I repaired a dead console" }
+        },
+        {
+          "platform": "youtube",
+          "days_ago": 26,
+          "url": "https://www.youtube.com/watch?v=cross0004",
+          "captured_json": { "views": 400000, "caption": "The tool nobody tells you to buy" }
+        },
+        {
+          "platform": "youtube",
+          "days_ago": 33,
+          "url": "https://www.youtube.com/watch?v=cross0005",
+          "captured_json": { "views": 3000000, "caption": "This board was in a landfill" }
+        }
+      ]
+    },
+    {
+      "key": "small",
+      "name": "Small Format Studio",
+      "platform_handles": [{ "platform": "tiktok", "handle": "@smallformat" }],
+      "posts": [
+        {
+          "platform": "tiktok",
+          "days_ago": 4,
+          "url": "https://www.tiktok.com/@smallformat/video/2001",
+          "captured_json": { "views": 100, "caption": "nobody watched this one" }
+        },
+        {
+          "platform": "tiktok",
+          "days_ago": 11,
+          "url": "https://www.tiktok.com/@smallformat/video/2002",
+          "captured_json": { "views": 300, "caption": "trying a new opening line" }
+        },
+        {
+          "platform": "tiktok",
+          "days_ago": 18,
+          "url": "https://www.tiktok.com/@smallformat/video/2003",
+          "captured_json": { "views": 400, "caption": "same idea, shot outdoors" }
+        },
+        {
+          "platform": "tiktok",
+          "days_ago": 25,
+          "url": "https://www.tiktok.com/@smallformat/video/2004",
+          "captured_json": { "views": 600, "caption": "a slightly better week" }
+        },
+        {
+          "platform": "tiktok",
+          "days_ago": 32,
+          "url": "https://www.tiktok.com/@smallformat/video/2005",
+          "captured_json": { "views": 4800, "caption": "the format that finally worked" }
+        },
+        {
+          "platform": "tiktok",
+          "days_ago": 200,
+          "url": "https://www.tiktok.com/@smallformat/video/2000",
+          "captured_json": { "views": 999999, "caption": "last year's one-off hit" }
+        }
+      ]
+    },
+    {
+      "key": "huge",
+      "name": "Huge Channel",
+      "platform_handles": [{ "platform": "tiktok", "handle": "@hugechannel" }],
+      "posts": [
+        {
+          "platform": "tiktok",
+          "days_ago": 6,
+          "url": "https://www.tiktok.com/@hugechannel/video/3001",
+          "captured_json": { "views": 900000, "caption": "an ordinary Tuesday upload" }
+        },
+        {
+          "platform": "tiktok",
+          "days_ago": 13,
+          "url": "https://www.tiktok.com/@hugechannel/video/3002",
+          "captured_json": { "views": 950000, "caption": "another ordinary upload" }
+        },
+        {
+          "platform": "tiktok",
+          "days_ago": 20,
+          "url": "https://www.tiktok.com/@hugechannel/video/3003",
+          "captured_json": { "views": 1000000, "caption": "the median of a big account" }
+        },
+        {
+          "platform": "tiktok",
+          "days_ago": 27,
+          "url": "https://www.tiktok.com/@hugechannel/video/3004",
+          "captured_json": { "views": 1050000, "caption": "marginally above the line" }
+        },
+        {
+          "platform": "tiktok",
+          "days_ago": 34,
+          "url": "https://www.tiktok.com/@hugechannel/video/3005",
+          "captured_json": { "views": 1100000, "caption": "their best week this month" }
+        }
+      ]
+    }
+  ]
+}
