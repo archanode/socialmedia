@@ -103,9 +103,27 @@ runs: `camoufox fetch` downloads the actual browser binary, which was not exerci
   own framing — it has an interest in nodriver looking unmaintained — but the 3.14 breakage we
   measured is independent corroboration.
 - 0.16.0 installs and imports clean on 3.14.3 (measured above).
-- **License is AGPL-3.0**, vs nodriver's more permissive licensing. For this system — internal
-  tooling, not distributed, not offered as a network service to third parties — AGPL obligations do
-  not trigger, but the license choice should be recorded in Phase 4's plan if Zendriver is picked.
+- **License is AGPL-3.0**, ~~vs nodriver's more permissive licensing~~. **THAT COMPARISON WAS
+  WRONG, corrected 2026-09-04.** `nodriver` is **AGPL-3.0 too** — verified from two independent
+  sources: PyPI's metadata for 0.50.3 carries the full AGPL text in its `license` field, and
+  GitHub's license API returns `spdx_id: AGPL-3.0` for `UltrafunkAmsterdam/nodriver`. So AGPL was
+  never the thing that distinguished Zendriver from the decided primary; it was already inside the
+  decided stack, and this document previously implied otherwise.
+
+  Camoufox, for the record, is the only permissive option of the three — and its own metadata
+  disagrees with itself: PyPI says MIT, `daijro/camoufox` says **MPL-2.0**. MPL-2.0 is file-level
+  copyleft, so using it as a library imposes nothing on our code either way, but do not quote the
+  MIT claim.
+
+  **D-52, operator, 2026-09-04: AGPL ACCEPTED. `nodriver` stays primary.** Rationale unchanged from
+  the paragraph this replaces and it applies to nodriver exactly as it did to Zendriver — internal
+  tooling, never distributed, no third party interacting with it over a network, so §13's trigger is
+  not met. Note the system DOES modify nodriver (the 3.14 encoding patch), which is what makes this
+  a real decision rather than a formality.
+
+  **Consequence: excluding Zendriver on licence grounds is no longer a principled line.** If it stays
+  out, that must be on maintenance or redundancy grounds, argued on its own terms — not on a licence
+  the primary already carries.
 - The live half should run BOTH nodriver (patched) and Zendriver; if their block rates match,
   Phase 4 gets to choose on maintenance and license alone.
 
