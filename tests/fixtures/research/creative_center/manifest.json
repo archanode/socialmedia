@@ -1,0 +1,92 @@
+{
+  "captured_at": "2026-09-04T10:02:12.816795+00:00",
+  "surface": "TikTok Creative Center, ANONYMOUS (no login, no cookies, no browser, no proxy)",
+  "captures": [
+    {
+      "file": "hashtag_list_30d_us.json",
+      "method": "POST",
+      "url": "https://ads.tiktok.com/CreativeOne/KnowledgeAPI/GetHashtagList",
+      "request_body": {
+        "timeRange": 30,
+        "countryCode": "US",
+        "page": 1,
+        "limit": 20
+      },
+      "http_status": 200,
+      "content_type": "application/json",
+      "rate_limit_headers_present": [],
+      "bytes": 9974
+    },
+    {
+      "file": "hashtag_list_90d_us.json",
+      "method": "POST",
+      "url": "https://ads.tiktok.com/CreativeOne/KnowledgeAPI/GetHashtagList",
+      "request_body": {
+        "timeRange": 90,
+        "countryCode": "US",
+        "page": 1,
+        "limit": 20
+      },
+      "http_status": 200,
+      "content_type": "application/json",
+      "rate_limit_headers_present": [],
+      "bytes": 17095
+    },
+    {
+      "file": "hashtag_list_30d_us_limit2.json",
+      "method": "POST",
+      "url": "https://ads.tiktok.com/CreativeOne/KnowledgeAPI/GetHashtagList",
+      "request_body": {
+        "timeRange": 30,
+        "countryCode": "US",
+        "page": 1,
+        "limit": 2
+      },
+      "http_status": 200,
+      "content_type": "application/json",
+      "rate_limit_headers_present": [],
+      "bytes": 6671
+    },
+    {
+      "file": "hashtag_list_empty_unknown_country.json",
+      "method": "POST",
+      "url": "https://ads.tiktok.com/CreativeOne/KnowledgeAPI/GetHashtagList",
+      "request_body": {
+        "timeRange": 30,
+        "countryCode": "ZZ",
+        "page": 1,
+        "limit": 20
+      },
+      "http_status": 200,
+      "content_type": "application/json",
+      "rate_limit_headers_present": [],
+      "bytes": 124
+    },
+    {
+      "file": "hashtag_list_missing_items_empty_request.json",
+      "method": "POST",
+      "url": "https://ads.tiktok.com/CreativeOne/KnowledgeAPI/GetHashtagList",
+      "request_body": {},
+      "http_status": 200,
+      "content_type": "application/json",
+      "rate_limit_headers_present": [],
+      "bytes": 48
+    },
+    {
+      "file": "retired_creative_radar_api_no_permission.json",
+      "method": "GET",
+      "url": "https://ads.tiktok.com/creative_radar_api/v1/popular_trend/hashtag/list",
+      "request_params": {
+        "page": 1,
+        "limit": 5,
+        "period": 7,
+        "country_code": "US",
+        "sort_by": "popular"
+      },
+      "http_status": 200,
+      "content_type": "application/json; charset=utf-8",
+      "rate_limit_headers_present": [],
+      "bytes": 86
+    }
+  ]
+}

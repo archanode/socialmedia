@@ -73,6 +73,13 @@ PRODUCTION_PACKAGES = (
     # list. This is the WR-07 shape (guards keyed to today's names), applied to
     # the scan itself.
     "publish",
+    # Phase 4's research engine. Added in the same commit that creates the
+    # package -- the fourth time, and the drift check below is the reason it is
+    # not the fourth time it was forgotten. This package makes outbound requests
+    # to third-party surfaces and writes what they return into the database, so
+    # a scan that silently stopped covering it would stop covering the newest
+    # untrusted input path in the tree.
+    "research",
     "tools",
 )
 

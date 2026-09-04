@@ -201,6 +201,59 @@ def generation_trigger_enabled() -> bool:
     return bool(load_invariants().get("generation_trigger_enabled") or False)
 
 
+def get_competitor_median_min_n() -> int:
+    """
+    Minimum in-window posts before a competitor's median is a usable denominator.
+
+    Fail-closed, and the shape is `get_credit_reserve_floor`'s exactly. The
+    parallel is not stylistic: both guard a computation whose output looks
+    identical whether or not the guard was consulted. An outlier score computed
+    against a two-post "median" is a float with decimal places, indistinguishable
+    on sight from one computed against thirty posts, and it is the kind of wrong
+    that propagates -- into a strategy, into a playbook posterior, into whatever
+    reads the playbook next.
+
+    Raises `InvariantNotSet` when unset, and 04-01 ships it UNSET on purpose.
+    04-RESEARCH suggests ~10 and flags it as Assumption A2 in the same breath:
+    the brief's 5-10 floor was for trusting a PATTERN, never for a median
+    denominator, so the number is borrowed rather than sourced. Defaulting to it
+    here -- or letting a test default it -- would launder somebody's reasonable
+    guess into a governance constant, which is precisely the `[M]`-into-fact
+    failure this project is most likely to die of.
+    """
+    value = load_invariants().get("competitor_median_min_n")
+    if value is None:
+        raise InvariantNotSet(
+            "competitor_median_min_n is null in config/invariants.yaml. Outlier "
+            "scoring is refused until an operator sets a number. This is "
+            "fail-closed on purpose: an unset floor is not a floor of one, and a "
+            "median over two posts still returns a confident-looking number."
+        )
+    floor = int(value)
+    if floor < 1:
+        raise InvariantNotSet(
+            f"competitor_median_min_n is {value!r}. A floor below one post is a "
+            f"floor nothing can fail, i.e. no floor at all."
+        )
+    return floor
+
+
+def research_trigger_enabled() -> bool:
+    """
+    Whether the scheduler registers a recurring `research` trigger.
+
+    Absent or null reads as FALSE, matching `generation_trigger_enabled` and
+    for the same reason: here the missing value and the safe value coincide, so
+    raising would buy nothing except a scheduler that cannot start. The safe
+    state is "no unattended external fetching on a cadence nobody chose" -- and
+    the cost of getting that wrong is not money, since the Creative Center
+    surface is free. It is the source itself: an undocumented public endpoint
+    polled on a schedule nobody picked is how something that needs no login
+    today starts refusing us tomorrow.
+    """
+    return bool(load_invariants().get("research_trigger_enabled") or False)
+
+
 def get_evidence_thresholds() -> dict[str, Any]:
     """Evidence minimums for promotion. Empty dict is a legitimate value."""
     return dict(load_invariants().get("evidence_thresholds") or {})

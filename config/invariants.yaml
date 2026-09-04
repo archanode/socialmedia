@@ -99,6 +99,44 @@ higgsfield_credit_reserve_floor: null
 # is "no unattended spend", and a missing key must not switch spending on.
 generation_trigger_enabled: false
 
+# --- Competitor outlier-score denominator floor (Phase 4, REQ-008) ----------
+# The minimum number of in-window posts a competitor must have before their
+# MEDIAN view count may be used as the denominator of an outlier score.
+#
+# The failure this exists to stop is specific and it is not hypothetical: a
+# brand-new competitor with two posts, one of which went viral, produces a
+# "median" that makes every outlier score computed against it meaningless --
+# and meaningless in the confident direction, because a ratio against a noisy
+# denominator still comes back as a number with decimal places.
+#
+#   null is FAIL-CLOSED. Outlier scoring is REFUSED until an operator writes a
+#   number here -- the same rule, and the same reason, as spend_cap_usd and
+#   higgsfield_credit_reserve_floor above. An unset floor is not a floor of one.
+#
+# DELIBERATELY LEFT NULL, and the number is not hard to guess -- which is the
+# point. 04-RESEARCH suggests ~10 and immediately flags it as Assumption A2:
+# the brief only ever set a 5-10-example floor for trusting a PATTERN, never
+# for a median denominator, so the suggestion is borrowed rather than sourced.
+# Writing 10 here would convert somebody's reasonable guess into a governance
+# constant that later work would cite as settled. The trade the operator is
+# actually making: too low a floor produces confident nonsense for small
+# competitors; too high a floor starves the exact new and small accounts the
+# outlier metric exists to surface.
+competitor_median_min_n: null
+
+# --- Research trigger cadence (Phase 4, T-03-22 precedent) ------------------
+# Whether the scheduler registers a recurring `research` trigger at all.
+#
+# FALSE, and it stays false until an operator turns it on. Same shape as
+# generation_trigger_enabled above and the same reasoning: absent reads as
+# false, because the safe state is "no unattended external fetching on a
+# cadence nobody chose". Research is cheaper than generation -- the Creative
+# Center surface is free -- but the cost that matters here is not money: an
+# unattended job hammering an undocumented public endpoint on a schedule
+# nobody picked is how a source that needs no login today starts refusing us
+# tomorrow.
+research_trigger_enabled: false
+
 # --- Evidence thresholds (REQ-027 / the learning loop) ----------------------
 # Minimum evidence a hypothesis must accumulate before it may be promoted.
 # Empty until the learning phase defines the metrics it is thresholding.
