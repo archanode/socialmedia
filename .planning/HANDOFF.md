@@ -34,6 +34,101 @@ unblocks execution.
 
 ---
 
+## 2026-09-05 — PHASE 4 IS BUILT. SIX PLANS, ALL SEALED. THREE THINGS ARE NOT CLOSED, ON PURPOSE.
+
+All six plans carry SUMMARYs. **Suite 1,907 passing non-slow, 0 failing** (Phase 4 started at
+1,432). Whole-phase cost: **$0.005**. The Creative Center path is LIVE and anonymous — no key, no
+proxy, no browser.
+
+### → OPERATOR ITEMS, and what each one actually unblocks
+
+**Phase 4:**
+
+1. **`competitor_median_min_n`** — ships `null`, refuses all outlier scoring. **A real weekly run
+   today fails at `research_score`, by design.** This is the one item that blocks the weekly cycle
+   rather than merely deferring a proof. RESEARCH suggested ~10; it was deliberately not defaulted,
+   and `test_the_config_getter_is_still_unset` exists to stop the refusal tests going vacuous the
+   day it is set.
+2. **A residential proxy**, stored as `research_proxy_url`. Unblocks criterion 3's third clause,
+   live scraping, the REQ-017 canary (which today cannot execute at all — `run_scrape` returns
+   before it), and Google Trends. `ops/store_secret --list` already reports the machine incomplete,
+   which is the true state.
+3. **A YouTube Data API key**, stored as `youtube_api_key`. Activates the live path with zero code
+   change.
+
+**Still outstanding from Phase 3:** the brand kit
+(`config/assets/brand/ginrummysuper/`: `fonts/headline.*`, `fonts/body.*`, `logo.png`,
+`brand.yaml`), `higgsfield_credit_reserve_floor`, ratification of
+`higgsfield_credit_usd_rate: 0.033`, and the per-asset-vs-portfolio cap framing. Those four gate the
+two live posts that close ROADMAP criteria 1 and 5.
+
+### The three Phase 4 items recorded as NOT met
+
+- **Criterion 3 — PARTIAL, 2 of 3.** Browser-profile credential absence and process-env token
+  absence are proven. Egress-IP divergence fails closed with the unmeasured value left `None`, not
+  zero. **The live test skips; it does not pass.**
+- **REQ-017 — not met.** The canary is built, closing one of 04-04's three gaps. Two stand: no
+  selector has seen a live page, and **no frontier model has ever generated one** — the
+  requirement's own opening sentence.
+- **`competitor_median_min_n`** — see above.
+
+### D-52 — a correction with teeth
+
+`nodriver` is **AGPL-3.0**, verified two ways (PyPI metadata for 0.50.3 carries the full AGPL text;
+GitHub's licence API returns `spdx_id: AGPL-3.0`). SPIKE-003 had asserted a contrast with "nodriver's
+more permissive licensing" **without checking it**, and Phase 4's plan inherited that error — it
+excluded zendriver *because* AGPL while presenting nodriver for approval in the same checkpoint. The
+licence question was never a property of the alternative; it was already inside the decided stack.
+
+**Operator accepted AGPL 2026-09-04; nodriver stays primary.** Consequence recorded: excluding
+zendriver on licence grounds is no longer principled — if it stays out, that is redundancy or
+maintenance, argued on its own terms.
+
+### Findings that only running it could produce
+
+- **The documented Creative Center endpoint is DEAD, and fails as HTTP 200** with
+  `{"code":40101,"msg":"no permission"}` in the body. A client branching on `status_code` would have
+  ingested an empty week forever without raising. The live surface was found by walking the trends
+  page's own route manifest into its JS bundle. **The `[V]` no-login premise held** — the path
+  changed, not the claim. 04-04 now classifies that shape as `in_band_refusal` and routes it to
+  heal, expecting the heal to FAIL: no selector fixes "no permission", and a failing heal turns an
+  unquestioned empty week into a dead letter plus a page.
+- **The YouTube API key would have leaked on the HAPPY path.** `googleapiclient` logs the full URI
+  at DEBUG on *every successful call*, so raising log level to debug an unrelated 3am failure would
+  write the key into the log. Fixed structurally — header transport, `raise ... from None` — not by
+  scrubbing a third party's logger names.
+- **A credential leak was caught by mutation.** With only the worker launcher mutated to `env=None`,
+  the child inherited live tokens from the pytest environment (`CLAUDE_CODE_MESSAGING_TOKEN`,
+  `MEDIA_DB_SECRET_ENTRY`, eleven more). Defence in depth caught a real leak, not a hypothetical.
+- **A URL-normalisation bug defeated the same-domain check.** "Doesn't start with `https://`" was
+  read as "must be a handle", so `http://www.tiktok.com/@x` became a nested URL that *passed* the
+  domain check, because the host genuinely was TikTok's. A convenience running before a refusal.
+- **`uses_48h` ships NULL by design** (WINDOWS #31). `publishCnt` is a trailing-window total, so
+  differencing gives arrivals−expiries; `popularityCurve` is a normalised index. There is no honest
+  48h count on that surface. `velocity_ratio` is still correct because the ratio is scale-invariant.
+  **Do not "fix" this** — filling the column satisfies wording and falsifies the row.
+- **The anonymous Creative Center surface caps at 3 items** regardless of `limit`, measured both
+  directions. `pagination.totalCount` is not a population count.
+- **Camoufox's binary downloads and executes** (`--version`, exit 0 — more than `faster-whisper`
+  managed). **Not verified:** that it renders a page, honours a proxy, or blocks a request. All
+  gated on the unpurchased proxy.
+
+### Mutation testing is now this project's highest-yield practice
+
+**Ten weak or vacuous tests caught**, four of them in Phase 4, and the two most valuable were not
+ordinary failures:
+
+- **A mutation that SURVIVED** (04-05): making the XSSI-guard strip tolerant of a missing guard
+  changed nothing — 22/22 green — because every guardless case died downstream for unrelated
+  reasons. "The guard is required" was untested while looking thoroughly tested.
+- **A self-initiated fourth mutation** (04-04) asked whether the grammar cage was load-bearing or
+  merely redundant with `soupsieve`/`lxml`. It is load-bearing, now measured: six injection
+  candidates compiled cleanly, and `extract()` actually RAN the injected candidate.
+- And in 04-06, an ordering assertion that looked like an ordering test pinned nothing — the
+  canary's fetch simply landed after the production one and the index comparison still held.
+
+---
+
 ## 2026-09-03 (later) — PHASE 3 IS BUILT. FOUR OPERATOR ITEMS STAND BETWEEN IT AND DONE.
 
 Five plans sealed with SUMMARYs; `03-06` is **PARTIAL** and carries a
