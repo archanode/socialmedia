@@ -92,6 +92,17 @@ KNOWN = {
     ),
     "telegram_bot_token": "Telegram bot token from @BotFather (plan 01-06).",
     "telegram_chat_id": "Telegram chat id to page (plan 01-06).",
+    "research_proxy_url": (
+        "Residential proxy URL for the SCRAPER worker, with credentials -- "
+        "http://user:pass@host:port (REQ-013 clause 1, plan 04-03). NOT YET "
+        "PURCHASED, and `--list` reporting this MISSING is the honest state: "
+        "REQ-013 is PARTIAL until it is set. The orchestrator reads it and "
+        "passes it to the worker in the job spec on STDIN -- never on argv, "
+        "which every process on the machine can read, and never in the child's "
+        "environment. Until it is stored, worker_scraper/proxy.py refuses to "
+        "open a browser session at all rather than scraping from the home IP "
+        "the publishing identity posts from."
+    ),
 }
 
 
