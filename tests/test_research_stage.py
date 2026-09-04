@@ -121,7 +121,13 @@ def fake_launch(pages_by_job: dict[str, list[dict]], recorder: list | None = Non
 
     def launch(spec, **kwargs):
         if recorder is not None:
-            recorder.append(("launch", spec["job"], tuple(spec["targets"])))
+            # `canary` is recorded because it is the ONLY thing that
+            # distinguishes a canary fetch from a production one at this seam,
+            # and "the canary ran first" is otherwise unassertable: both use the
+            # same job name against the same host.
+            recorder.append(
+                ("launch", spec["job"], bool(spec.get("canary")), tuple(spec["targets"]))
+            )
         return {
             "job": spec["job"],
             "status": "ok",
@@ -379,17 +385,11 @@ def test_the_scores_are_per_platform_at_the_integration_level(wired, monkeypatch
         **full_run_kwargs(notifier=notifier),
     )
 
-    medians = {
-        r[0]: (r[1], r[2])
-        for r in conn.execute(
-            "SELECT platform, median_views, sample_n FROM competitor_medians "
-            "WHERE competitor_id = %s",
-            (competitor_id,),
-        ).fetchall()
-    }
-    assert medians["tiktok"] == (1000.0, 3)
-    assert medians["youtube"] == (30000.0, 3)
-
+    # The SCORE is asserted first, deliberately. Under a pooled median the
+    # medians query raises KeyError('tiktok') -- a true failure, but one that
+    # says "a dict key is missing" rather than "a 7.5x breakout was filed as a
+    # 0.77x flop". 04-02's mutation 3 reads `assert 0.25 == 3.0` on purpose;
+    # this keeps that legibility at the integration level.
     scores = {
         r[0]: r[1]
         for r in conn.execute(
@@ -407,6 +407,18 @@ def test_the_scores_are_per_platform_at_the_integration_level(wired, monkeypatch
 
     youtube_best = next(u for u in scores if u.endswith("aQvGIIdgFDM"))
     assert scores[youtube_best] == pytest.approx(3.0)
+
+    # And the denominators themselves, at the grain migration 006 introduced.
+    medians = {
+        r[0]: (r[1], r[2])
+        for r in conn.execute(
+            "SELECT platform, median_views, sample_n FROM competitor_medians "
+            "WHERE competitor_id = %s",
+            (competitor_id,),
+        ).fetchall()
+    }
+    assert medians["tiktok"] == (1000.0, 3)
+    assert medians["youtube"] == (30000.0, 3)
 
 
 def test_every_claim_line_in_the_delivered_digest_traces_to_a_row(wired, monkeypatch):
@@ -734,12 +746,19 @@ def test_the_canary_exercises_every_stored_template_even_with_no_queued_target(
     ]
     assert {e["template_id"] for e in events} == {TIKTOK_TEMPLATE, INSTAGRAM_TEMPLATE}
 
-    # And the canary ran BEFORE the production sweep, so a heal it performs is
-    # already in force for every competitor the sweep then visits.
-    launches = [entry for entry in recorder if entry[0] == "launch"]
-    first_ig = next(i for i, e in enumerate(launches) if e[1] == INSTAGRAM_JOB)
-    last_tt = max(i for i, e in enumerate(launches) if e[1] == TIKTOK_JOB)
-    assert first_ig < last_tt
+    # And EVERY canary fetch ran before EVERY production fetch, so a heal the
+    # canary performs is already in force for every competitor the sweep visits.
+    #
+    # Asserted on the canary FLAG rather than on job names, and that distinction
+    # is not cosmetic: the obvious version of this test ("the instagram launch
+    # comes before the last tiktok launch") PASSES when the two blocks are
+    # swapped, because the canary's own tiktok fetch then sits after the
+    # production one and the index comparison still holds. Mutation-found.
+    flags = [entry[2] for entry in recorder if entry[0] == "launch"]
+    assert flags == sorted(flags, reverse=True), (
+        f"canary and production fetches are interleaved or reversed: {recorder}"
+    )
+    assert flags.count(True) == 2 and flags.count(False) == 1
 
 
 def test_a_template_with_no_target_is_reported_unexercised_never_invented(wired):
