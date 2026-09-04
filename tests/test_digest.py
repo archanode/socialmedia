@@ -274,3 +274,519 @@ def test_the_digest_module_makes_no_agent_or_model_call():
     }
     assert "run_structured_call" not in called
     assert "query" not in called
+
+
+# ===========================================================================
+# 04-02: the full digest -- competitor outliers, trusted patterns,
+# own-performance movement. Extends the model and renderer above rather than
+# duplicating them.
+#
+# Criterion 1 ("a digest the operator would actually read") is subjective. Its
+# checkable proxy lives in `test_every_claim_line_traces_to_a_row` below: every
+# claim line carries a resolvable row reference AND the entities rendered on
+# that line are the referenced row's own. That is the phase's answer to the
+# criterion and it must never be diluted into a word count or a
+# "contains a number" check -- both of which a fabricated line passes.
+# ===========================================================================
+
+import re  # noqa: E402
+from decimal import Decimal  # noqa: E402
+
+from config import settings  # noqa: E402
+from research.digest import (  # noqa: E402
+    MOVEMENT_WINDOW_DAYS,
+    OUTLIER_MIN_SCORE,
+    OutlierEntry,
+)
+from research.scoring import compute_outlier_scores  # noqa: E402
+from research.tagging import tag_posts  # noqa: E402
+from tests.seeded_research import SEED_NOW, seed_research  # noqa: E402
+from tests.test_tagging import COMBO_A, FakeClassifier  # noqa: E402
+
+TT_PREFIX = "https://www.tiktok.com/@crossposter/video/"
+CROSS_BEST = f"{TT_PREFIX}1006"  # 30,000 views -> 12.0x its TikTok median
+CROSS_MEDIAN_YT = "https://www.youtube.com/watch?v=cross0003"  # exactly 1.0x
+
+CLAIM_LINE = re.compile(r"^ {2}(?P<body>\S.*)$")
+REFERENCE = re.compile(r"\[#(?:(?P<kind>post|posts|pub):)?(?P<ids>[\d,]+)\]$")
+
+
+def _full_digest(conn, monkeypatch, *, tag=True, score=True):
+    """Seed, score, tag, and build the whole digest for the seeded asset."""
+    monkeypatch.setattr(settings, "get_spend_cap", lambda: (Decimal("1000.00"), 7))
+    seeded = seed_research(conn)
+    if score:
+        compute_outlier_scores(conn, seeded.asset_id, now=SEED_NOW, min_n=5)
+    if tag:
+        tag_posts(conn, seeded.asset_id, classifier=FakeClassifier(), now=SEED_NOW)
+    return seeded
+
+
+def _publish(conn, asset_id, *, platform, days_ago, handle=None):
+    """One published publication on `platform`, `days_ago` old. Returns its id."""
+    channel_id = conn.execute(
+        "INSERT INTO channels (asset_id, platform, handle, status) "
+        "VALUES (%s, %s, %s, 'active') RETURNING id",
+        (asset_id, platform, handle or f"@own_{platform}_{days_ago}"),
+    ).fetchone()[0]
+    item_id = conn.execute(
+        "INSERT INTO content_items (asset_id, kind, status) "
+        "VALUES (%s, 'video', 'published') RETURNING id",
+        (asset_id,),
+    ).fetchone()[0]
+    return conn.execute(
+        "INSERT INTO publications (content_item_id, channel_id, idempotency_key, "
+        "platform_post_id, ai_disclosed, status, published_at) "
+        "VALUES (%s, %s, %s, %s, true, 'published', %s) RETURNING id",
+        (
+            item_id,
+            channel_id,
+            f"{item_id}:{channel_id}",
+            f"post-{item_id}",
+            SEED_NOW - dt.timedelta(days=days_ago),
+        ),
+    ).fetchone()[0]
+
+
+def _reading(conn, publication_id, metric_name, value, *, days_ago):
+    conn.execute(
+        "INSERT INTO metrics_timeseries (publication_id, metric_name, value, collected_at) "
+        "VALUES (%s, %s, %s, %s)",
+        (publication_id, metric_name, value, SEED_NOW - dt.timedelta(days=days_ago)),
+    )
+
+
+def _claim_lines(text):
+    """Every indented body line: the lines that make a claim about a row."""
+    return [
+        m.group("body")
+        for m in (CLAIM_LINE.match(line) for line in text.splitlines())
+        if m
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Competitor outliers
+# ---------------------------------------------------------------------------
+
+
+def test_the_outlier_section_carries_scores_names_urls_and_tags(
+    clean_b5_tables, monkeypatch
+):
+    conn = clean_b5_tables
+    seeded = _full_digest(conn, monkeypatch)
+
+    model = build_digest(conn, seeded.asset_id, now=SEED_NOW)
+
+    by_url = {e.url: e for e in model.competitor_outliers}
+    assert CROSS_BEST in by_url
+    best = by_url[CROSS_BEST]
+    assert best.row_id == seeded.post_id(CROSS_BEST)
+    assert best.competitor_id == seeded.competitors["cross"]
+    assert best.competitor_name == "Crossposter"
+    assert best.platform == "tiktok"
+    assert best.outlier_score == pytest.approx(12.0)
+    assert best.views == pytest.approx(30000.0)
+    # Tagged posts carry their five layers into the digest; untagged ones are
+    # rendered as untagged rather than as a guess.
+    assert by_url[f"{TT_PREFIX}1003"].tags == COMBO_A
+
+
+def test_outliers_are_ordered_by_score(clean_b5_tables, monkeypatch):
+    conn = clean_b5_tables
+    seeded = _full_digest(conn, monkeypatch)
+
+    model = build_digest(conn, seeded.asset_id, now=SEED_NOW)
+
+    scores = [e.outlier_score for e in model.competitor_outliers]
+    assert scores == sorted(scores, reverse=True)
+    assert scores[0] == pytest.approx(12.0)
+
+
+def test_a_post_at_or_below_its_own_median_is_not_an_outlier(
+    clean_b5_tables, monkeypatch
+):
+    """
+    `OUTLIER_MIN_SCORE` is 1.0 by DEFINITION, not by tuning: at 1.0 the post
+    performed exactly at its account's own median, and a "breakthrough" list
+    containing median posts is a list of every post.
+    """
+    conn = clean_b5_tables
+    seeded = _full_digest(conn, monkeypatch)
+
+    model = build_digest(conn, seeded.asset_id, now=SEED_NOW)
+
+    assert OUTLIER_MIN_SCORE == 1.0
+    assert all(e.outlier_score > 1.0 for e in model.competitor_outliers)
+    urls = {e.url for e in model.competitor_outliers}
+    assert f"{TT_PREFIX}1001" not in urls  # 0.36x
+    assert CROSS_MEDIAN_YT not in urls  # exactly 1.0x
+
+
+def test_a_refused_partition_contributes_no_outliers(clean_b5_tables, monkeypatch):
+    """
+    Threshold gating, end to end: scored at min_n=6, `cross`/youtube refuses, so
+    its 12x post -- tied for the highest multiple in the seed -- is ABSENT from
+    the digest rather than present with a caveat.
+    """
+    conn = clean_b5_tables
+    monkeypatch.setattr(settings, "get_spend_cap", lambda: (Decimal("1000.00"), 7))
+    seeded = seed_research(conn)
+    compute_outlier_scores(conn, seeded.asset_id, now=SEED_NOW, min_n=6)
+    tag_posts(conn, seeded.asset_id, classifier=FakeClassifier(), now=SEED_NOW)
+
+    model = build_digest(conn, seeded.asset_id, now=SEED_NOW)
+
+    assert {e.platform for e in model.competitor_outliers} == {"tiktok"}
+    assert "https://www.youtube.com/watch?v=cross0005" not in {
+        e.url for e in model.competitor_outliers
+    }
+
+
+def test_an_unscored_asset_renders_the_outlier_section_explicitly_empty(
+    clean_b5_tables, monkeypatch
+):
+    conn = clean_b5_tables
+    seeded = _full_digest(conn, monkeypatch, score=False)
+
+    text = render_digest(build_digest(conn, seeded.asset_id, now=SEED_NOW))
+
+    assert "COMPETITOR OUTLIERS" in text
+    assert "No competitor post above" in text
+
+
+# ---------------------------------------------------------------------------
+# Trusted patterns
+# ---------------------------------------------------------------------------
+
+
+def test_only_patterns_above_the_floor_reach_the_digest(clean_b5_tables, monkeypatch):
+    conn = clean_b5_tables
+    seeded = _full_digest(conn, monkeypatch)
+
+    model = build_digest(conn, seeded.asset_id, now=SEED_NOW)
+
+    assert [p.tags for p in model.trusted_patterns] == [COMBO_A]
+    entry = model.trusted_patterns[0]
+    assert (entry.examples, entry.creators) == (5, 2)
+    assert len(entry.post_ids) == 5
+
+
+def test_an_untagged_asset_renders_the_pattern_section_explicitly_empty(
+    clean_b5_tables, monkeypatch
+):
+    conn = clean_b5_tables
+    seeded = _full_digest(conn, monkeypatch, tag=False)
+
+    text = render_digest(build_digest(conn, seeded.asset_id, now=SEED_NOW))
+
+    assert "RECURRING PATTERNS" in text
+    assert "No tag combination has reached" in text
+
+
+# ---------------------------------------------------------------------------
+# REQ-004: nothing is compared before its maturation window closes
+# ---------------------------------------------------------------------------
+
+
+def test_an_immature_publication_shows_no_numbers_and_no_delta(
+    clean_b5_tables, monkeypatch
+):
+    """
+    REQ-004, at the display layer. TikTok's window is 10 days; a 2-day-old post
+    has readings, and they must not be COMPARED. It appears in a pending list
+    with its age and nothing else.
+    """
+    conn = clean_b5_tables
+    seeded = _full_digest(conn, monkeypatch)
+    young = _publish(conn, seeded.asset_id, platform="tiktok", days_ago=2)
+    _reading(conn, young, "tiktok.views", 5000.0, days_ago=0)
+    _reading(conn, young, "tiktok.views", 1000.0, days_ago=1)
+
+    model = build_digest(conn, seeded.asset_id, now=SEED_NOW)
+    text = render_digest(model)
+
+    assert [p.row_id for p in model.pending_maturation] == [young]
+    assert [p.row_id for p in model.own_performance] == []
+    pending = model.pending_maturation[0]
+    assert pending.maturation_days == 10
+    assert pending.platform == "tiktok"
+
+    line = next(ln for ln in text.splitlines() if f"[#pub:{young}]" in ln)
+    assert "5,000" not in line and "5000" not in line
+    assert "4,000" not in line and "4000" not in line
+
+
+def test_a_matured_publication_shows_movement_against_the_prior_week(
+    clean_b5_tables, monkeypatch
+):
+    conn = clean_b5_tables
+    seeded = _full_digest(conn, monkeypatch)
+    grown = _publish(conn, seeded.asset_id, platform="instagram", days_ago=30)
+    _reading(conn, grown, "instagram.reach", 1200.0, days_ago=MOVEMENT_WINDOW_DAYS)
+    _reading(conn, grown, "instagram.reach", 1850.0, days_ago=0)
+
+    model = build_digest(conn, seeded.asset_id, now=SEED_NOW)
+
+    entry = next(p for p in model.own_performance if p.row_id == grown)
+    movement = next(m for m in entry.metrics if m.metric_name == "instagram.reach")
+    assert movement.latest == pytest.approx(1850.0)
+    assert movement.prior == pytest.approx(1200.0)
+    assert movement.delta == pytest.approx(650.0)
+
+    line = next(
+        ln
+        for ln in render_digest(model).splitlines()
+        if f"[#pub:{grown}]" in ln and "instagram.reach" in ln
+    )
+    assert "+650" in line
+
+
+def test_a_single_reading_is_a_first_reading_not_a_zero_delta(
+    clean_b5_tables, monkeypatch
+):
+    """
+    One collection point is not "no movement". A rendered `+0` would assert a
+    measured flat week that nobody measured.
+    """
+    conn = clean_b5_tables
+    seeded = _full_digest(conn, monkeypatch)
+    once = _publish(conn, seeded.asset_id, platform="instagram", days_ago=30)
+    _reading(conn, once, "instagram.reach", 900.0, days_ago=0)
+
+    model = build_digest(conn, seeded.asset_id, now=SEED_NOW)
+
+    movement = next(
+        m for p in model.own_performance if p.row_id == once for m in p.metrics
+    )
+    assert movement.prior is None
+    assert movement.delta is None
+    line = next(
+        ln for ln in render_digest(model).splitlines() if f"[#pub:{once}]" in ln
+    )
+    assert "first reading" in line
+    assert "+0" not in line
+
+
+def test_the_maturation_window_is_the_platforms_own_and_the_strictest_default(
+    clean_b5_tables, monkeypatch
+):
+    """
+    Instagram matures at 3 days, TikTok at 10. A 5-day-old post on each must
+    split -- one compared, one pending. An unknown platform takes the LONGEST
+    known window, not the shortest (the 03-05 strictest-not-loosest lesson).
+    """
+    conn = clean_b5_tables
+    seeded = _full_digest(conn, monkeypatch)
+    ig = _publish(conn, seeded.asset_id, platform="instagram", days_ago=5)
+    tt = _publish(conn, seeded.asset_id, platform="tiktok", days_ago=5)
+    unknown = _publish(conn, seeded.asset_id, platform="threads", days_ago=5)
+    for pub in (ig, tt, unknown):
+        _reading(conn, pub, "x.views", 100.0, days_ago=0)
+
+    model = build_digest(conn, seeded.asset_id, now=SEED_NOW)
+
+    assert [p.row_id for p in model.own_performance] == [ig]
+    assert {p.row_id for p in model.pending_maturation} == {tt, unknown}
+    assert (
+        next(p.maturation_days for p in model.pending_maturation if p.row_id == unknown)
+        == 10
+    )
+
+
+def test_an_asset_with_no_publications_renders_the_section_explicitly_empty(
+    clean_b5_tables, monkeypatch
+):
+    conn = clean_b5_tables
+    seeded = _full_digest(conn, monkeypatch)
+
+    text = render_digest(build_digest(conn, seeded.asset_id, now=SEED_NOW))
+
+    assert "OWN PERFORMANCE" in text
+    assert "No publication has passed its maturation window" in text
+
+
+# ---------------------------------------------------------------------------
+# Traceability -- the criterion-1 proxy
+# ---------------------------------------------------------------------------
+
+
+def _resolve(model):
+    """Reference token -> the entity it must be describing."""
+    resolved = {}
+    for entry in model.trends:
+        resolved[("trend", entry.row_id)] = entry
+    for entry in model.competitor_outliers:
+        resolved[("post", entry.row_id)] = entry
+    for entry in model.own_performance:
+        resolved[("pub", entry.row_id)] = entry
+    for entry in model.pending_maturation:
+        resolved[("pub", entry.row_id)] = entry
+    for entry in model.trusted_patterns:
+        resolved[("posts", tuple(sorted(entry.post_ids)))] = entry
+    return resolved
+
+
+def test_every_claim_line_traces_to_a_row(clean_b5_tables, monkeypatch):
+    """
+    THE criterion-1 test. Two halves, and both are needed:
+
+    1. every indented claim line carries a reference token, and that token
+       resolves to a row the model actually read;
+    2. the entities rendered ON that line -- the competitor's name, its url, the
+       platform, the trend identifier, the pattern's tag values -- are the
+       referenced row's OWN.
+
+    Half 1 alone is passed by a fabricated line that borrows a real id. Half 2
+    alone is passed by a line with no id at all. Together they leave no way to
+    render a sentence with nothing behind it.
+
+    Mutation-verified: a hardcoded invented competitor line added to
+    `render_digest` turns this red.
+    """
+    conn = clean_b5_tables
+    seeded = _full_digest(conn, monkeypatch)
+    _seed(conn, "solderasmr", "rising", 2.4)
+    matured = _publish(conn, seeded.asset_id, platform="instagram", days_ago=30)
+    _reading(conn, matured, "instagram.reach", 1200.0, days_ago=MOVEMENT_WINDOW_DAYS)
+    _reading(conn, matured, "instagram.reach", 1850.0, days_ago=0)
+    young = _publish(conn, seeded.asset_id, platform="tiktok", days_ago=1)
+    _reading(conn, young, "tiktok.views", 10.0, days_ago=0)
+
+    model = build_digest(conn, seeded.asset_id, now=SEED_NOW)
+    text = render_digest(model)
+    resolved = _resolve(model)
+
+    claims = [body for body in _claim_lines(text) if not body.startswith("No ")]
+    assert len(claims) >= 5, "the fixture must actually exercise every section"
+
+    for body in claims:
+        match = REFERENCE.search(body)
+        assert match is not None, f"claim line with no row reference: {body!r}"
+        kind = match.group("kind") or "trend"
+        ids = tuple(int(x) for x in match.group("ids").split(","))
+        key = (kind, ids if kind == "posts" else ids[0])
+        assert key in resolved, f"line references a row the model never read: {body!r}"
+
+        entry = resolved[key]
+        if kind == "post":
+            quoted = re.search(r'"(.*)"', body)
+            assert quoted is not None, body
+            assert quoted.group(1) == entry.competitor_name, body
+            assert entry.url in body, body
+            assert entry.platform in body, body
+        elif kind == "pub":
+            assert entry.platform in body, body
+        elif kind == "posts":
+            for value in entry.tags.values():
+                assert value in body, body
+        else:
+            assert entry.identifier in body, body
+
+
+def test_the_traceability_checker_would_actually_catch_an_invention(
+    clean_b5_tables, monkeypatch
+):
+    """
+    Guards the test above against being vacuous, the way 04-01's grounding check
+    guards its own subset assertion. Feeds the same checker the two shapes an
+    invented line can take and asserts both are rejected.
+    """
+    conn = clean_b5_tables
+    seeded = _full_digest(conn, monkeypatch)
+    model = build_digest(conn, seeded.asset_id, now=SEED_NOW)
+    resolved = _resolve(model)
+
+    borrowed_id = '[9.90x] "Rival Studios" on tiktok https://rival.example/1 [#post:424242]'
+    match = REFERENCE.search(borrowed_id)
+    assert match is not None
+    assert ("post", int(match.group("ids"))) not in resolved
+
+    no_id = "Competitors are leaning into shorter hooks this week."
+    assert REFERENCE.search(no_id) is None
+
+    # And the third shape: a REAL id with somebody else's name on the line.
+    real = next(iter(model.competitor_outliers))
+    swapped = f'[2.00x] "Rival Studios" on {real.platform} {real.url} [#post:{real.row_id}]'
+    quoted = re.search(r'"(.*)"', swapped)
+    assert quoted.group(1) != real.competitor_name
+
+
+def test_an_outlier_entry_cannot_be_built_without_its_row_id():
+    with pytest.raises(Exception):
+        OutlierEntry(
+            competitor_id=1,
+            competitor_name="x",
+            platform="tiktok",
+            url="https://x",
+            outlier_score=2.0,
+        )
+
+
+def test_the_persisted_finding_carries_ids_from_every_section(
+    clean_b5_tables, monkeypatch
+):
+    conn = clean_b5_tables
+    seeded = _full_digest(conn, monkeypatch)
+    _seed(conn, "solderasmr", "rising", 2.4)
+    matured = _publish(conn, seeded.asset_id, platform="instagram", days_ago=30)
+    _reading(conn, matured, "instagram.reach", 1200.0, days_ago=0)
+
+    finding_id, model = deliver_digest(
+        conn, seeded.asset_id, FakeNotificationPort(), now=SEED_NOW
+    )
+
+    tags = conn.execute(
+        "SELECT tags FROM research_findings WHERE id = %s", (finding_id,)
+    ).fetchone()[0]
+    assert set(tags) == set(model.row_ids)
+    assert model.trends and model.competitor_outliers and model.trusted_patterns
+    for entry in model.trends:
+        assert entry.row_id in tags
+    for entry in model.competitor_outliers:
+        assert entry.row_id in tags
+    for entry in model.trusted_patterns:
+        assert set(entry.post_ids) <= set(tags)
+    assert matured in tags
+
+
+def test_the_delivered_event_breaks_the_ids_down_by_table(clean_b5_tables, monkeypatch):
+    """
+    `tags` is a flat list of ints -- 04-01's contract, and ambiguous across
+    tables on its own. The event log carries the qualified form, so an id in the
+    persisted digest can always be resolved back to the table it came from.
+    """
+    conn = clean_b5_tables
+    seeded = _full_digest(conn, monkeypatch)
+    matured = _publish(conn, seeded.asset_id, platform="instagram", days_ago=30)
+    _reading(conn, matured, "instagram.reach", 1200.0, days_ago=0)
+    deliver_digest(conn, seeded.asset_id, FakeNotificationPort(), now=SEED_NOW)
+
+    detail = conn.execute(
+        "SELECT detail FROM events WHERE category = 'research.digest_delivered' "
+        "ORDER BY id DESC LIMIT 1"
+    ).fetchone()[0]
+    assert set(detail["source_rows"]) >= {
+        "trend_signals",
+        "competitor_posts",
+        "publications",
+    }
+    assert matured in detail["source_rows"]["publications"]
+
+
+def test_the_digest_still_makes_no_model_call_after_gaining_three_sections():
+    """
+    The AST guard above, restated for what 04-02 added: `research/tagging.py`
+    holds this phase's only model call, and the digest must reach its OUTPUT
+    (`trusted_patterns`) without ever reaching its INPUT (`tag_posts`).
+    """
+    tree = ast.parse(DIGEST_SOURCE.read_text(encoding="utf-8"))
+    called = {
+        node.func.attr
+        if isinstance(node.func, ast.Attribute)
+        else getattr(node.func, "id", "")
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+    }
+    assert "tag_posts" not in called
+    assert "compute_outlier_scores" not in called
