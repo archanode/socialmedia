@@ -90,6 +90,12 @@ OPS_TABLES = (
 # runs and a test that accidentally depends on "the first asset has id 1" passes
 # once and then never again.
 B5_TABLES = (
+    # 04-04's selector store. Truncated like everything else the system writes,
+    # and re-seeded by `research.selectors.seed_default_selectors`, which the
+    # ingest path calls at run start anyway -- so a test needing a store calls
+    # the same idempotent function production does rather than a fixture-only
+    # shortcut that could drift from it.
+    "selector_store",
     "cost_ledger",
     "agent_runs",
     "agent_scorecards",
