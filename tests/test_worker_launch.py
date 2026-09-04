@@ -1,0 +1,454 @@
+"""
+The process boundary. REQ-013 clause 3 proven where it actually has to hold,
+plus T-04-10.
+
+RESEARCH Open Question 1 was decided in the plan and is enforced here: the
+scraper is an ORCHESTRATOR-LAUNCHED SUBPROCESS per job batch -- not a second
+NSSM service, not a long-poll daemon. That choice is what makes the isolation
+mechanical rather than procedural: the environment is BUILT for the child at
+spawn time from an allowlist, so nothing can leak by default. Scrubbing a
+long-lived daemon's inherited environment is the same job done in the direction
+where forgetting one name is a silent failure.
+
+The load-bearing test in this file is `test_the_child_observes_none_of_a_deliberately_polluted_parent_env`.
+Everything about the boundary can look right in a unit test of `build_worker_env`
+and still be wrong at the seam -- `env=None` inherits, and `env=None` is what you
+get by omitting one keyword argument. So the parent process is genuinely
+polluted with every marker family and the CHILD is asked what it can see.
+
+Startup order is asserted too, twice and in two different ways: structurally
+(the calls appear in the required order in the source) and behaviourally (a
+smuggled marker kills the worker before it parses its job spec). 03-05 shipped
+an assembly that was nearly built-but-unwired, and a module tested in isolation
+looks identical to a wired one in a green suite.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import pathlib
+import subprocess
+import sys
+
+import pytest
+
+from config import settings
+from research.identity import IdentityIsolationViolation
+from research.worker_launch import (
+    ALLOWED_ENV,
+    WorkerFailed,
+    build_worker_env,
+    launch_scrape_job,
+)
+
+REPO_ROOT = settings.REPO_ROOT
+WORKER_MAIN = REPO_ROOT / "worker_scraper" / "__main__.py"
+
+#: One name from every family `research.identity` knows about, so the boundary
+#: test fails if ANY family stops being filtered rather than only the first.
+POLLUTION = {
+    "ZERNIO_API_KEY": "zk_live_boundary",
+    "TIKTOK_ACCESS_TOKEN": "tt_boundary",
+    "META_PAGE_TOKEN": "meta_boundary",
+    "SUPABASE_SERVICE_KEY": "sb_boundary",
+    "SUPABASE_DB_URL": "postgresql://boundary",
+    "ANTHROPIC_API_KEY": "sk-ant-boundary",
+    "DATABASE_URL": "postgresql://boundary",
+    "HIGGSFIELD_API_KEY": "hf_boundary",
+    "TELEGRAM_BOT_TOKEN": "tg_boundary",
+}
+
+
+@pytest.fixture()
+def polluted_parent(monkeypatch):
+    """Pollute THIS process, because the seam is what is under test."""
+    for key, value in POLLUTION.items():
+        monkeypatch.setenv(key, value)
+    return POLLUTION
+
+
+# ---------------------------------------------------------------------------
+# 1. The seam -- a genuinely polluted parent, a child that sees none of it
+# ---------------------------------------------------------------------------
+
+
+def test_the_child_observes_none_of_a_deliberately_polluted_parent_env(
+    polluted_parent,
+):
+    envelope = launch_scrape_job({"job": "env-echo"}, timeout_s=180)
+
+    assert envelope["status"] == "ok"
+    observed = set(envelope["results"]["env_keys"])
+    leaked = observed & set(polluted_parent)
+    assert not leaked, (
+        f"the worker subprocess inherited orchestrator credentials: {sorted(leaked)}"
+    )
+    # And the negative control: the child must have reported a REAL environment,
+    # not an empty list that would make the assertion above pass vacuously.
+    assert "PYTHONIOENCODING" in observed
+    assert len(observed) >= 3
+
+
+def test_the_child_reports_only_env_KEYS_never_values(polluted_parent):
+    """
+    The echo job exists for this test and would be a credential exfiltration
+    path if it echoed values -- into the launcher's stdout, and from there into
+    whatever logs it.
+    """
+    envelope = launch_scrape_job({"job": "env-echo"}, timeout_s=180)
+    blob = json.dumps(envelope)
+    for value in polluted_parent.values():
+        assert value not in blob
+
+
+def test_the_worker_environment_is_built_by_allowlist_not_by_scrubbing(
+    polluted_parent,
+):
+    env = build_worker_env({})
+    assert not set(env) & set(polluted_parent)
+    unexpected = set(env) - set(ALLOWED_ENV)
+    assert not unexpected, (
+        f"build_worker_env produced names outside its own allowlist: "
+        f"{sorted(unexpected)} -- the allowlist has stopped being the source of "
+        "truth for what the child can see"
+    )
+    # The child has to be able to run at all.
+    assert env["PYTHONPATH"] == str(REPO_ROOT)
+    assert env["PYTHONIOENCODING"] == "utf-8"
+
+
+def test_the_launcher_refuses_a_spec_that_smuggles_a_marker_into_the_env():
+    with pytest.raises(IdentityIsolationViolation) as excinfo:
+        build_worker_env({"env": {"ZERNIO_API_KEY": "x"}})
+    assert "ZERNIO_API_KEY" in str(excinfo.value)
+
+
+def test_a_spec_declared_scraper_variable_does_pass_through():
+    """Negative control: the allowlist must not be a wall against everything."""
+    env = build_worker_env({"env": {"SCRAPER_LOCALE": "en-US"}})
+    assert env["SCRAPER_LOCALE"] == "en-US"
+
+
+# ---------------------------------------------------------------------------
+# 2. Defence in depth -- the worker re-checks what it was handed
+# ---------------------------------------------------------------------------
+
+
+def _spawn_worker(env: dict[str, str], spec: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603 - absolute interpreter, shell=False
+        [sys.executable, "-m", "worker_scraper"],
+        input=spec,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        cwd=str(REPO_ROOT),
+        env=env,
+        shell=False,
+        timeout=180,
+    )
+
+
+def test_a_marker_smuggled_into_the_allowlist_kills_the_worker_at_startup():
+    """
+    The launcher builds the environment and the worker re-checks it. They are
+    two pieces of code that can drift apart, and the worker is the one holding
+    the browser -- so it does not take the launcher's word for it.
+    """
+    env = build_worker_env({})
+    env["ZERNIO_API_KEY"] = "smuggled"
+
+    completed = _spawn_worker(env, json.dumps({"job": "probe"}))
+
+    assert completed.returncode != 0
+    assert "IdentityIsolationViolation" in completed.stderr
+    assert "ZERNIO_API_KEY" in completed.stderr
+    assert "smuggled" not in completed.stderr, (
+        "the worker printed the smuggled VALUE while refusing it"
+    )
+    assert completed.stdout.strip() == "", (
+        "a refusing worker still wrote to stdout -- stdout is the result "
+        "channel and a consumer would try to parse this"
+    )
+
+
+def test_the_identity_check_runs_BEFORE_the_job_spec_is_parsed():
+    """
+    Behavioural half of the ordering assertion. Handed both a poisoned
+    environment and an unparseable spec, the worker must complain about the
+    ENVIRONMENT: anything else means it did work before establishing that it
+    was allowed to.
+    """
+    env = build_worker_env({})
+    env["ANTHROPIC_API_KEY"] = "smuggled"
+
+    completed = _spawn_worker(env, "this is not json")
+
+    assert "IdentityIsolationViolation" in completed.stderr
+    assert "spec" not in completed.stderr.lower().split("identity")[0]
+
+
+def test_the_startup_order_is_what_the_source_actually_says():
+    """
+    Structural half. A behavioural test can be satisfied by luck of exception
+    ordering; this reads the source and asserts the three startup calls appear
+    in the required sequence.
+    """
+    tree = ast.parse(WORKER_MAIN.read_text(encoding="utf-8"), filename=str(WORKER_MAIN))
+    dispatch = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and node.name == "_dispatch"
+    )
+    calls = []
+    for node in ast.walk(dispatch):
+        if isinstance(node, ast.Call):
+            func = node.func
+            name = (
+                func.id
+                if isinstance(func, ast.Name)
+                else func.attr
+                if isinstance(func, ast.Attribute)
+                else None
+            )
+            if name:
+                calls.append((node.lineno, node.col_offset, name))
+    ordered = [name for _line, _col, name in sorted(calls)]
+
+    required = [
+        "assert_no_publishing_token_in_env",
+        "ensure_nodriver_importable",
+        "_read_spec",
+        "throwaway_profile",
+    ]
+    positions = []
+    for name in required:
+        assert name in ordered, f"{name} is not called in _dispatch at all"
+        positions.append(ordered.index(name))
+    assert positions == sorted(positions), (
+        f"startup calls are out of order: {ordered}. Required sequence: {required}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# 3. The stdout contract
+# ---------------------------------------------------------------------------
+
+
+def test_a_spec_goes_in_on_stdin_and_an_envelope_comes_back_on_stdout():
+    envelope = launch_scrape_job({"job": "probe"}, timeout_s=180)
+    assert envelope["job"] == "probe"
+    assert envelope["status"] == "ok"
+    assert "fetched_at" in envelope
+    assert envelope["results"]["nodriver_importable"] is True
+
+
+def test_the_spec_travels_on_stdin_never_on_argv():
+    """
+    The spec carries the residential proxy URL, credentials and all. An argv is
+    visible to every process on the machine through the process list; a pipe is
+    not. This is asserted against the launcher's own source because the
+    consequence of getting it wrong is invisible at runtime.
+    """
+    source = (REPO_ROOT / "research" / "worker_launch.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "run":
+            keywords = {kw.arg for kw in node.keywords}
+            assert "input" in keywords, (
+                "subprocess.run is called without input= -- the job spec is not "
+                "going in on stdin"
+            )
+            assert "env" in keywords, "subprocess.run is called without env="
+            assert "shell" in keywords, "subprocess.run is called without shell="
+
+
+def test_malformed_worker_stdout_raises_rather_than_being_half_parsed():
+    with pytest.raises(WorkerFailed) as excinfo:
+        launch_scrape_job(
+            {"job": "probe"},
+            timeout_s=60,
+            command=[sys.executable, "-c", "print('definitely not json')"],
+        )
+    assert "stdout" in str(excinfo.value).lower()
+
+
+def test_an_envelope_missing_required_keys_is_rejected():
+    with pytest.raises(WorkerFailed) as excinfo:
+        launch_scrape_job(
+            {"job": "probe"},
+            timeout_s=60,
+            command=[sys.executable, "-c", "print('{\"job\": \"probe\"}')"],
+        )
+    assert "status" in str(excinfo.value)
+
+
+def test_a_worker_that_exceeds_its_timeout_is_killed_and_named():
+    with pytest.raises(WorkerFailed) as excinfo:
+        launch_scrape_job(
+            {"job": "probe"},
+            timeout_s=1,
+            command=[sys.executable, "-c", "import time; time.sleep(30)"],
+        )
+    message = str(excinfo.value)
+    assert "timeout" in message.lower() and "1" in message
+
+
+def test_a_nonzero_exit_carries_the_stderr_tail():
+    with pytest.raises(WorkerFailed) as excinfo:
+        launch_scrape_job(
+            {"job": "probe"},
+            timeout_s=60,
+            command=[
+                sys.executable,
+                "-c",
+                "import sys; sys.stderr.write('BOOM the worker died\\n');"
+                " sys.exit(7)",
+            ],
+        )
+    assert "BOOM the worker died" in str(excinfo.value)
+    assert "7" in str(excinfo.value)
+
+
+def test_the_proxy_credential_is_scrubbed_out_of_a_failure_message():
+    """
+    A worker traceback can echo its own job spec, and the spec holds the
+    residential proxy subscription credential. The launcher raises an exception
+    somebody will log.
+    """
+    with pytest.raises(WorkerFailed) as excinfo:
+        launch_scrape_job(
+            {"job": "probe", "proxy_url": "http://user:hunter2@proxy.example:8000"},
+            timeout_s=60,
+            command=[
+                sys.executable,
+                "-c",
+                "import sys; sys.stderr.write("
+                "'failed on http://user:hunter2@proxy.example:8000');"
+                " sys.exit(1)",
+            ],
+        )
+    assert "hunter2" not in str(excinfo.value)
+    assert "proxy.example" in str(excinfo.value), (
+        "scrubbing removed the whole host too, which leaves nothing to debug "
+        "with -- the credential is the secret, not the address"
+    )
+
+
+# ---------------------------------------------------------------------------
+# 4. The worker holds no privilege. Structurally.
+# ---------------------------------------------------------------------------
+
+FORBIDDEN_WORKER_IMPORTS = {
+    "psycopg",
+    "psycopg2",
+    "supabase",
+    "claude_agent_sdk",
+    "anthropic",
+}
+
+FORBIDDEN_WORKER_MODULES = {
+    "ops.secrets",
+    "ops.store_secret",
+    "db",
+    "agents",
+    "orchestrator",
+    "publish",
+    "generation",
+    "notify",
+    "metrics",
+    "connectors",
+}
+
+
+def _all_imports(path: pathlib.Path) -> set[str]:
+    """Every import in the file, at ANY nesting depth -- a lazy import inside a
+    function grants exactly the same privilege as a top-level one."""
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            names.add(node.module)
+    return names
+
+
+def test_the_worker_package_imports_no_privileged_module():
+    """
+    The structural form of the plan's third prohibition. The worker fetches and
+    returns; persistence, model calls and publishing are orchestrator-side. A
+    worker that can reach the database has a process boundary that costs a
+    subprocess spawn and buys nothing.
+    """
+    offenders: list[str] = []
+    for path in sorted((REPO_ROOT / "worker_scraper").rglob("*.py")):
+        for imported in _all_imports(path):
+            root = imported.split(".")[0]
+            if root in FORBIDDEN_WORKER_IMPORTS or any(
+                imported == banned or imported.startswith(banned + ".")
+                for banned in FORBIDDEN_WORKER_MODULES
+            ):
+                offenders.append(f"{path.name}: {imported}")
+    assert not offenders, f"the scraper worker imports privileged modules: {offenders}"
+
+
+def test_the_privileged_import_scan_would_actually_catch_one(tmp_path):
+    offender = tmp_path / "leaky.py"
+    offender.write_text(
+        "def go():\n    from ops.secrets import get_secret\n    return get_secret\n",
+        encoding="utf-8",
+    )
+    assert "ops.secrets" in _all_imports(offender)
+
+
+def test_the_worker_is_spawned_by_absolute_interpreter_path():
+    """
+    CLAUDE.md: LocalSystem does not inherit the operator's user PATH. A bare
+    `python` resolves to nothing under the service account, and the failure
+    arrives at 3am.
+    """
+    from research.worker_launch import worker_command
+
+    command = worker_command()
+    assert pathlib.Path(command[0]).is_absolute()
+    assert pathlib.Path(command[0]).exists()
+    assert command[1:] == ["-m", "worker_scraper"]
+
+
+def test_the_worker_writes_nothing_but_the_envelope_to_stdout():
+    """
+    All logging goes to stderr. One stray print in the worker turns every
+    envelope into a parse error on the launcher side.
+    """
+    env = build_worker_env({})
+    completed = _spawn_worker(env, json.dumps({"job": "probe"}))
+    assert completed.returncode == 0, completed.stderr[-800:]
+    parsed = json.loads(completed.stdout)
+    assert parsed["status"] == "ok"
+    assert completed.stdout.count("\n") <= 1, (
+        "stdout carried more than the single envelope line"
+    )
+
+
+def test_an_unknown_job_type_is_an_error_envelope_not_a_crash():
+    with pytest.raises(WorkerFailed) as excinfo:
+        launch_scrape_job({"job": "definitely-not-a-job"}, timeout_s=180)
+    assert "definitely-not-a-job" in str(excinfo.value)
+
+
+def test_REQ_003_the_worker_ships_no_engagement_capability():
+    """
+    REQ-003 is an invariant, and this phase is the one that puts a browser in
+    the tree. The worker reads public pages. No like, no follow, no comment --
+    not disabled, not gated: absent.
+    """
+    banned = ("def like", "def follow", "def comment", "def dm", "def reply")
+    for path in sorted((REPO_ROOT / "worker_scraper").rglob("*.py")):
+        source = path.read_text(encoding="utf-8").lower()
+        for token in banned:
+            assert token not in source, (
+                f"{path.name} defines {token!r} -- REQ-003 forbids automated "
+                "outbound engagement outright"
+            )
