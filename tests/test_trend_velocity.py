@@ -194,15 +194,55 @@ def test_a_flat_after_spike_series_stages_saturated_not_peak():
         (SATURATED_RATIO_MAX + 0.001, "peak"),
     ],
 )
-def test_the_cutoffs_are_the_source_of_the_staging(ratio, expected):
+def test_the_comparison_boundary_sits_exactly_on_the_constant(ratio, expected):
     """
-    Boundary-exact, on both cutoffs, from both sides.
+    Boundary-exact on both cutoffs, from both sides, expressed SYMBOLICALLY.
 
-    This is the mutation-verification surface: moving either constant by any
-    amount flips at least one of these four rows, so the constants cannot be
-    edited without a red test. A test that only checked 3.0 -> rising and
-    0.1 -> saturated would pass against almost any pair of cutoffs and would be
-    asserting that the function has an if-statement.
+    This pins the comparison operators: `>=` becoming `>` (or `<=` becoming
+    `<`) flips the on-the-cutoff rows. What it deliberately does NOT pin is the
+    VALUE -- because the parameters are computed from the constants, changing a
+    constant moves the test input with it and every row still passes. That gap
+    is real and is closed by the two tests below rather than left to be
+    discovered by a mutation run.
+
+    A test that only checked 3.0 -> rising and 0.1 -> saturated would pass
+    against almost any pair of cutoffs and would be asserting that the function
+    contains an if-statement.
+    """
+    assert stage_for(ratio) == expected
+
+
+def test_the_cutoff_VALUES_are_pinned_not_merely_referenced():
+    """
+    The literals, stated once. Moving either constant reddens this immediately.
+
+    Symbolic assertions cannot do this job -- they move with the thing they are
+    checking. These two lines are what make the constants un-editable in
+    silence, which matters because they are the entire definition of three words
+    that end up in front of an operator.
+    """
+    assert RISING_RATIO_MIN == 1.20
+    assert SATURATED_RATIO_MAX == 0.85
+
+
+@pytest.mark.parametrize(
+    "ratio,expected",
+    [
+        (1.20, "rising"),
+        (1.19, "peak"),
+        (1.00, "peak"),
+        (0.86, "peak"),
+        (0.85, "saturated"),
+        (0.84, "saturated"),
+    ],
+)
+def test_hardcoded_ratios_stage_as_documented(ratio, expected):
+    """
+    The same boundaries again, as LITERALS. Mutation-verified: widening
+    RISING_RATIO_MIN to 1.25 turns the first row red, and tightening
+    SATURATED_RATIO_MAX to 0.80 turns the fifth red. Duplicating the symbolic
+    test on purpose -- the two catch different mutations and neither catches
+    both.
     """
     assert stage_for(ratio) == expected
 
