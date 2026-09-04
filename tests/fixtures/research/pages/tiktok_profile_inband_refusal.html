@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>TikTok</title>
+</head>
+<body>
+  <main id="main-content"></main>
+  <!--
+    HTTP 200 WITH A REFUSAL IN THE BODY.
+
+    This exact envelope was MEASURED by 04-01 against TikTok's retired Creative
+    Radar endpoint: status line 200, body {"code":40101,"msg":"no permission"}.
+    research/creative_center.py already refuses on it in the API lane; this
+    fixture carries the same shape into the SCRAPE lane, because the failure
+    generalises and the consequence is worse here.
+
+    A client branching on status_code sees 200. A client checking "did the
+    selector match?" sees a match. A client checking "is the body non-empty?"
+    sees non-empty. It ingests an empty week, forever, without raising -- and
+    the operator reads the digest as fact.
+
+    So this is a first-class MALFORMED case (reason: in_band_refusal), routed to
+    heal exactly as criterion 2 demands. Heal is EXPECTED TO FAIL on it: no
+    selector fixes "no permission". That failure is the point. It converts a
+    silent empty week into a rejected candidate, a dead-lettered template and a
+    page to the operator.
+  -->
+  <script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">
+  {"code": 40101, "msg": "no permission", "request_id": "20260904120000A1B2C3D4E5F6"}
+  </script>
+</body>
+</html>

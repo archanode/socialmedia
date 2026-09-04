@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Brightfold Studio on Instagram</title>
+</head>
+<body>
+  <main id="main-content"></main>
+  <!--
+    The logged-out GraphQL doc_id surface, rooted at data.xdt_shortcode_media
+    [M -- SPIKE-003, vendor-blog sourced, never captured live].
+
+    Note video_view_count: a DISPLAY STRING, not an integer. That is the whole
+    reason the instagram-post template carries a count normalizer and the
+    tiktok-profile template does not. The normalizer's output is a display
+    APPROXIMATION -- "1.2M" is some value in [1.15M, 1.25M) and 1200000 is the
+    midpoint of nothing -- which research/selectors.py records in the schema
+    rather than leaving to a reader to notice.
+  -->
+  <script id="__IG_POST_DATA__" type="application/json">
+  {
+    "data": {
+      "xdt_shortcode_media": {
+        "shortcode": "Cx7bR2LqAAA",
+        "taken_at_timestamp": 1756944000,
+        "video_view_count": "1.2M",
+        "edge_media_preview_like": {"count": 84102},
+        "edge_media_to_caption": {
+          "edges": [
+            {"node": {"text": "shot on the twenty dollar setup, no colour grade"}}
+          ]
+        }
+      }
+    }
+  }
+  </script>
+</body>
+</html>

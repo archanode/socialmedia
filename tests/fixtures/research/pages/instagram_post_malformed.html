@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Brightfold Studio on Instagram</title>
+</head>
+<body>
+  <main id="main-content"></main>
+  <!--
+    The count is hidden. Instagram renders an em dash where a view count would
+    go on accounts that have turned counts off.
+
+    normalize_count REFUSES to invent a number for it and passes the value
+    through UNCHANGED, so CompetitorPostExtract's strict PositiveInt rejects the
+    record and the outcome is malformed(schema_violation). The alternative -- a
+    normalizer that returns 0 for anything it cannot parse -- would write a
+    measured-looking zero into a median denominator. A zero reads as a
+    measurement; this is the absence of one. Same distinction 04-03 made for
+    EgressProof and 03-06 for CreditBalanceRefusal.balance.
+  -->
+  <script id="__IG_POST_DATA__" type="application/json">
+  {
+    "data": {
+      "xdt_shortcode_media": {
+        "shortcode": "Cx7bR2LqBBB",
+        "taken_at_timestamp": 1757116800,
+        "video_view_count": "—",
+        "edge_media_preview_like": {"count": 12},
+        "edge_media_to_caption": {
+          "edges": [
+            {"node": {"text": "counts are off on this account"}}
+          ]
+        }
+      }
+    }
+  }
+  </script>
+</body>
+</html>
