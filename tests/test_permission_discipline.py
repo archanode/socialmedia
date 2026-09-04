@@ -166,11 +166,97 @@ def relative(path: pathlib.Path) -> str:
 # ---------------------------------------------------------------------------
 
 
+#: Literals spelled like a forbidden permission mode that provably are not one.
+#:
+#: Keyed by FILE AND VALUE, never by value alone, and each entry carries the
+#: ground that makes it checkable rather than a promise -- the two tests below
+#: enforce that ground and delete-check the entry.
+#:
+#: Why this list has to exist at all: `bypassPermissions` occurs in no other
+#: vocabulary on earth, so any use of it is a use of IT. `default` is the
+#: opposite -- it is one of the most common keys in JSON anywhere, and a guard
+#: that cannot distinguish a third party's envelope key from our own permission
+#: mode is a guard that gets suppressed the first time it cries wolf. Suppressed
+#: is exactly what this tripwire must never become, so the false positive is
+#: named and bounded instead of tolerated.
+NON_PERMISSION_LITERALS: dict[str, dict[str, str]] = {
+    "research/trends.py": {
+        "default": (
+            "Google Trends' own response envelope nests the interest series "
+            "under a top-level key literally named `default`: "
+            "{'default': {'timelineData': [...]}}. It is read with "
+            "`payload.get(...)` on a parsed third-party body and is never "
+            "passed to anything. The ground is checked by "
+            "test_an_exempted_file_has_no_permission_machinery_at_all."
+        ),
+    },
+}
+
+
+def _exempt(path: pathlib.Path, value: str) -> bool:
+    return value in NON_PERMISSION_LITERALS.get(relative(path), {})
+
+
+def test_no_exemption_covers_the_mode_that_disables_the_hooks():
+    """
+    `bypassPermissions` is exempt NOWHERE, and no future entry may make it so.
+
+    `default` stalls an unattended agent, which is bad. `bypassPermissions`
+    turns off the hooks that ARE the governance model, which is unrecoverable --
+    and unlike `default` it has no innocent spelling to be confused with.
+    """
+    for path, values in NON_PERMISSION_LITERALS.items():
+        assert "bypass" + "Permissions" not in values, path
+
+
+def test_no_exemption_is_stale():
+    """
+    An exemption whose literal has gone is a carve-out nobody is watching.
+
+    Without this, a `default` deleted from a file tomorrow leaves behind
+    permanent permission to reintroduce it -- the carve-out outliving its
+    reason, which is how every allowlist rots.
+    """
+    for relative_path, values in NON_PERMISSION_LITERALS.items():
+        path = REPO_ROOT / relative_path
+        assert path.is_file(), f"exemption names a missing file: {relative_path}"
+        present = set(string_constants(parse(path)))
+        for value in values:
+            assert value in present, (
+                f"{relative_path} no longer contains {value!r}; delete the "
+                "exemption rather than leaving standing permission behind"
+            )
+
+
+def test_an_exempted_file_has_no_permission_machinery_at_all():
+    """
+    The ground under every exemption, CHECKED rather than asserted in a comment.
+
+    A file permitted to spell a forbidden mode must contain no permission
+    machinery whatsoever -- no `permission_mode=` keyword, no identifier
+    mentioning permissions -- so there is nothing the literal could be reaching.
+    """
+    offenders = []
+    for relative_path in NON_PERMISSION_LITERALS:
+        tree = parse(REPO_ROOT / relative_path)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and any(
+                keyword.arg == "permission_mode" for keyword in node.keywords
+            ):
+                offenders.append(f"{relative_path}: sets permission_mode=")
+            if isinstance(node, ast.Name) and "permission" in node.id.lower():
+                offenders.append(f"{relative_path}: names {node.id!r}")
+    assert not offenders, (
+        "an exempted file grew permission machinery, so its exemption's ground "
+        f"no longer holds: {offenders}"
+    )
+
+
 def test_no_forbidden_permission_mode_appears_in_production_code():
     offenders = []
     for path in production_files():
         for value in string_constants(parse(path)):
-            if value in FORBIDDEN_PERMISSION_MODES:
+            if value in FORBIDDEN_PERMISSION_MODES and not _exempt(path, value):
                 offenders.append(f"{relative(path)}: {value!r}")
     assert not offenders, (
         "Forbidden permission mode literal(s) in production code: "
