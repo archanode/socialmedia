@@ -156,12 +156,22 @@ c2pa-python==0.37.8
 beautifulsoup4==4.15.0
 lxml==6.1.3
 
-# google-api-python-client==2.200.0 -- PINNED, DELIBERATELY NOT INSTALLED HERE.
-# Approved at 04-01's legitimacy checkpoint; plan 04-05 (YouTube Data API v3) is
-# its first consumer and installs it. Recorded now so the approval and the exact
-# version live in one place rather than being re-derived later from a search
-# result -- the failure mode c2pa-python demonstrated, where a plain web search
-# still surfaces a version seventy-odd releases stale.
+# google-api-python-client==2.200.0 -- INSTALLED 2026-09-04 by plan 04-05, its
+# first consumer (research/youtube.py, YouTube Data API v3). Approved at 04-01's
+# legitimacy checkpoint. It pulls httplib2, google-auth, google-api-core,
+# googleapis-common-protos, proto-plus, uritemplate, pyasn1[-modules] and
+# pyparsing as transitive dependencies, all cp314-compatible pure-Python or
+# wheeled -- no source build on this machine's Python 3.14.3.
+#
+# ONE MEASURED PROPERTY WORTH CARRYING FORWARD, because it is a credential leak
+# and not a style preference: `build(..., developerKey=key)` puts the API key in
+# the QUERY STRING, from where `googleapiclient.discovery` logs it at DEBUG on
+# EVERY SUCCESSFUL CALL ("URL being requested: <full uri>") and `HttpError`
+# embeds it in its own repr. research/youtube.py therefore builds with
+# `developerKey=None` and injects `X-goog-api-key` as a request header instead,
+# and tests/test_youtube.py mutation-proves both halves. Do not "simplify" that
+# back to developerKey= -- the sentinel leak-scan will catch it, which is the
+# point, but the reason is here so the catch is not a mystery.
 #
 # nodriver==0.50.3 and camoufox==0.5.5 -- same shape: approved and pinned here,
 # installed by plan 04-03, their first consumer.
@@ -191,7 +201,7 @@ lxml==6.1.3
 # 3.14 and then SEGFAULTED (exit 139), and a segfault is not an exception, so a
 # try/except around it is false comfort. Plan 04-04 owns that fetch and owes it
 # a subprocess boundary rather than a fallback.
-# google-api-python-client==2.200.0
+google-api-python-client==2.200.0
 nodriver==0.50.3
 camoufox==0.5.5
 #

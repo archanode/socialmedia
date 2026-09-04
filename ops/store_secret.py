@@ -92,6 +92,18 @@ KNOWN = {
     ),
     "telegram_bot_token": "Telegram bot token from @BotFather (plan 01-06).",
     "telegram_chat_id": "Telegram chat id to page (plan 01-06).",
+    "youtube_api_key": (
+        "YouTube Data API v3 key, restricted to that API (plan 04-05). Create "
+        "it in the Google Cloud Console under APIs & Services -> Credentials. "
+        "NOT YET CREATED, and `--list` reporting this MISSING is the honest "
+        "state: the live YouTube path is UNVERIFIED until it is stored, and "
+        "tests/test_youtube.py's live check SKIPS with a reason naming this "
+        "entry rather than passing by absence. Nothing changes in the code when "
+        "it appears. The key is injected as an `X-goog-api-key` REQUEST HEADER, "
+        "never as a query parameter -- google-api-python-client's own "
+        "`developerKey=` route puts it in the URL, where it lands in HttpError "
+        "reprs and in a DEBUG log line on every successful call (measured)."
+    ),
     "research_proxy_url": (
         "Residential proxy URL for the SCRAPER worker, with credentials -- "
         "http://user:pass@host:port (REQ-013 clause 1, plan 04-03). NOT YET "
