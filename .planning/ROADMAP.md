@@ -353,15 +353,15 @@ fallback, in a separate worker process with the browser recycled every N jobs an
 contexts capped at 1–2. Five-layer pattern tagging (topic cluster / viewer job / hook type /
 structure / packaging) with the 5–10 examples across 2–3 creators floor before a pattern is trusted.
 
-**Plans**: 6 plans
+**Plans**: 4/6 plans executed
 
 Plans:
 
 - [x] 04-01-PLAN.md — Package-legitimacy checkpoint + tracer: live TikTok Creative Center -> staged trend_signals -> minimal paged digest (criterion 5) — **DONE 2026-09-04.** Criterion 5 is live against real data. NOTE for every later plan: the documented `creative_radar_api` endpoint is RETIRED for anonymous callers and answers HTTP 200 with `{"code":40101,"msg":"no permission"}`; the live surface is `POST /CreativeOne/KnowledgeAPI/GetHashtagList`. The `[V]` no-login claim HOLDS — no login, browser or proxy was needed
 - [x] 04-02-PLAN.md — Outlier scoring with min-n refusal, five-layer tagging, full traceable digest (criteria 1, 4) — **DONE 2026-09-04.** Criterion 4 is exact and hand-verified; criterion 1 has its structural proxy (every claim line resolves to a row AND renders that row's own entities). **NOTE for 04-03/04-04/04-05:** the outlier denominator now lives at the `(competitor_id, platform)` grain in `competitor_medians` (migration 006), and `competitors.median_views` is a display-only rollup nothing scores against — a pooled median turned a real 3x TikTok breakout into 0.25 and an ordinary YouTube post into 8.33. Ingest seams must write `captured_json.views` as a NUMBER under exactly that key and set `posted_at`, or a post is invisible to both scoring and tagging. `competitor_median_min_n` still ships null and refuses all scoring
-- [ ] 04-03-PLAN.md — worker_scraper process boundary, durable nodriver 3.14 patch, REQ-013 identity harness (criterion 3, non-proxy clauses; egress fail-closed)
+- [x] 04-03-PLAN.md — worker_scraper process boundary, durable nodriver 3.14 patch, REQ-013 identity harness (criterion 3, non-proxy clauses; egress fail-closed)
 - [ ] 04-04-PLAN.md — Selector store + REQ-017 self-heal (validate-before-persist) + scrape ingest seam (criterion 2)
-- [ ] 04-05-PLAN.md — YouTube Data API ingestion (key-gated live) + isolated optional Google Trends (egress-gated)
+- [x] 04-05-PLAN.md — YouTube Data API ingestion (key-gated live) + isolated optional Google Trends (egress-gated) — **DONE 2026-09-05.** Both operator-blocked items softened to asserted skip reasons, neither to a blocker. **NOTE for 04-06 and anything later that touches the YouTube SDK:** `google-api-python-client`'s own `developerKey=` route puts the API key in the query string, from where `googleapiclient.discovery` logs it at DEBUG **on every successful call** and `HttpError` embeds it in its repr — measured, not inferred. `research/youtube.py` therefore injects `X-goog-api-key` as a request header and breaks the exception chain; do not "simplify" either back. Trends is deliberately consumer-less and its AST isolation scan has an EMPTY, NAMED allowlist — 04-06's optional hook site is added there on purpose or not at all
 - [ ] 04-06-PLAN.md — Research pipeline stage, weekly trigger behind flag, canary, live run with asserted skip-reason inventory
 
 ---
@@ -516,7 +516,7 @@ verified, and what to change in the roadmap.
 | 1. Foundations and ops skeleton | 6/6 | Complete    | 2026-08-25 |
 | 2. Publish path | 7/7 | Complete    | 2026-08-31 |
 | 3. Generation pipeline | 5/6 | In Progress|  |
-| 4. Research engine | 3/6 | In Progress | Criterion 3 is **PARTIAL, 2 of 3 clauses** (04-03) — the egress clause needs a residential proxy purchase and refuses fail-closed until then; it is not counted as met |
+| 4. Research engine | 4/6 | In Progress | Criterion 3 is **PARTIAL, 2 of 3 clauses** (04-03) — the egress clause needs a residential proxy purchase and refuses fail-closed until then; it is not counted as met. 04-05 adds a SECOND fail-closed egress refusal (Google Trends) rather than a second proof, and its YouTube live path is **UNVERIFIED** pending an operator-created `youtube_api_key`; both skip with asserted reasons |
 | 5. Agent team and strategy cascade | 0/TBD | Not started | - |
 | 6. Learning loop | 0/TBD | Not started | - |
 | 7. Dashboard, graduation and hardening | 0/TBD | Not started | - |

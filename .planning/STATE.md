@@ -3,16 +3,17 @@ gsd_state_version: 1.0
 current_phase: 3
 current_phase_name: Generation pipeline
 status: executing
-stopped_at: "04-03 COMPLETE. 03-06-PLAN.md still IN PROGRESS — Task 1 done, Task 2 half done, Task 3 not started, brand-kit blocked"
-last_updated: "2026-09-05T01:10:00.000Z"
+stopped_at: "04-05 COMPLETE. 03-06-PLAN.md still IN PROGRESS — Task 1 done, Task 2 half done, Task 3 not started, brand-kit blocked"
+last_updated: "2026-09-04T21:13:58.414Z"
 last_activity: 2026-09-05
-last_activity_desc: "04-03 DONE. The scraper is a real separate process and REQ-013 is honestly PARTIAL — 2 of 3 clauses proven, the third refused rather than approximated. RESEARCH Open Question 1 DECIDED: orchestrator-launched subprocess per job batch, not a second service and not a daemon; the deciding reason is that an allowlist env built at spawn time fails towards isolation while scrubbing a daemon's inherited env fails towards leakage. Clause 3 is proven AT THE SEAM — the pytest process is polluted with every credential family and the CHILD is asked what it sees — and the env=None mutation produced the plan's most useful result: with only the launcher mutated, the worker's own re-check fired and named REAL live credentials the child had inherited (CLAUDE_CODE_MESSAGING_TOKEN, MEDIA_DB_SECRET_ENTRY, eleven more), so defence in depth is not theoretical. Clause 2 adds a name scan for DPAPI-encrypted credential stores a content scan is structurally blind to; ads.tiktok.com is deliberately NOT a business marker because 04-01 reads it anonymously. CLAUSE 1 IS NOT VERIFIED AND IS NOT COUNTED: it needs a residential proxy nobody has bought, so check_egress_isolation refuses with the unmeasured IP left None (not zero — a zero reads as a measurement), Unverifiable SUBCLASSES Violation so it cannot escape a refusal handler, no-proxy means the worker opens NO browser session for ANY target, and the live test SKIPS with NO_PROXY_SKIP_REASON naming research_proxy_url. ops/store_secret --list now reports the machine incomplete, which is true. The nodriver 3.14 landmine is defused DURABLY: content-based detection (no line numbers), idempotent, verified by a real import, re-applied at every worker start — and the reinstall simulation strips the declaration off the ACTUALLY-INSTALLED file, proves a fresh interpreter fails, repairs, and proves a fresh interpreter succeeds, both in subprocesses. Commenting out the prepend turns it red, demonstrated. Five mutations, all caught, all reverted, zero vacuous tests. Suite 1,692 passing non-slow (was 1,602), 48 deselected, zero failing. $0.00. camoufox's BROWSER BINARY was NOT fetched and that is stated — 04-04 owns it, with Phase 3's segfault-is-not-an-exception warning attached. THE OPEN OPERATOR ITEM: buy a small residential proxy allotment and store it under research_proxy_url; clause 1 activates with no code change. Phase 3 is UNCHANGED and still carries its 03-06 blocker. Previously, 04-02: Criteria 1 and 4 are code. THE PHASE BLOCKER WAS A GRAIN PROBLEM AND IT IS FIXED: competitors.median_views was ONE column while platform_handles is JSONB documented as multi-platform and competitor_posts.platform is per row, so the first competitor with both a TikTok handle and a YouTube channel pooled two view distributions an order of magnitude apart into one denominator, calibrating every score by platform mix instead of performance. Migration 006 creates competitor_medians at (competitor_id, platform); competitors.median_views survives as a display-only rollup with a real COMMENT ON COLUMN and two independent proofs (behavioural + AST) that nothing scores against it. The regression test fails under pooling as 'assert 0.25 == 3.0' — a genuine 3x TikTok breakout reading as a flop, the bug itself printed by the test runner. Criterion 1 has its structural proxy: every claim line must carry a resolvable row reference AND render that row's own entities, two-sided because either half alone passes an invention. Five-layer tagging is Literal-caged (T-04-05), ledgered before the call, batch answers matched by echoed URL rather than position. REQ-004 holds at the display layer: PendingEntry has no field capable of holding a metric value. SEVEN mutations applied, all caught, all reverted — the ledger-reorder one turned exactly 1 test red out of 22 while every presence-only assertion stayed green. Suite 1,602 passing non-slow (was 1,528), 47 deselected, zero failing. $0.00, no live call anywhere. competitor_median_min_n STILL null and STILL refusing — the open governance item for the operator. Phase 3 is UNCHANGED and still carries its 03-06 blocker."
+last_activity_desc: "04-05 DONE. Both operator-blocked items softened to ASSERTED SKIP REASONS rather than blockers, and the plan's headline finding is a credential leak in the official SDK itself: google-api-python-client's documented `build(developerKey=key)` puts the API key in the QUERY STRING, from where `googleapiclient.discovery` logs it at DEBUG ON EVERY SUCCESSFUL CALL (\"URL being requested: <full uri>\") and HttpError embeds it in its own repr and therefore in any traceback. MEASURED by running it, not inferred. The HAPPY PATH leaks, which is worse than the error paths because nothing has gone wrong when it fires -- an operator turning logging up to debug an unrelated 3am failure writes the key into the log as a side effect. Fixed STRUCTURALLY rather than by scrubbing a third party's logger names: research/youtube.py builds with developerKey=None and injects X-goog-api-key as a REQUEST HEADER, so there is no credential in the URI for a traceback, a DEBUG line or a captured fixture to leak, and every SDK failure is re-raised `from None` because a printed traceback renders __cause__. Measured after: KEY IN URI False, KEY IN HttpError REPR False, LOG LEAK HITS 0. The header transport is [V] against Google's docs and [M] against the live surface -- UNVERIFIED until a key exists, stated rather than claimed. THE TWO KEY SCANS THE PLAN CHECK DEMANDED ARE BUILT AND MUTATION-PROVEN: a sentinel leak-scan across the happy path AND network error, timeout, quotaExceeded, backendError and unresolvable-handle, with caplog at ROOT and DEBUG, checking log records, the exception AND its __cause__, and the events rows -- logging the client config turns 6 red, and reverting to developerKey= turns 7 red; plus a fixture scan over the REAL directory so a future unscrubbed re-capture goes red in CI rather than into git history. Quota is engineered: three 1-unit calls per competitor, search.list (100 units, 33x the rest of a run) absent from the flow and REFUSED BY THE FAKE so a regression cannot go green, units charged BEFORE each call and logged so a day's spend is a SELECT, run budget refusing before the call, and a 403 quotaExceeded never retried. statistics.viewCount is a STRING and is coerced at the boundary -- written through, read_views would reject every YouTube post and the partition would then refuse for 'insufficient history' with a type bug as the cause. YouTube rows are written as platform 'youtube' and scored INSIDE their own (competitor_id,'youtube') partition by 04-02's migration 006 grain; this plan touches no scoring. TRENDS IS DORMANT, ISOLATED AND DISPOSABLE: the egress gate runs BEFORE the client argument is looked at so an injected client cannot route around it, asserted against a RECORDING TRANSPORT so 'no request was attempted' is a measurement; seven deviation cases all refuse with truncated diagnostics and there is no partial-parse path; uses_48h AND uses_30d are both NULL always because the value is a normalised index with no count anywhere on the surface; an AST scan across research/, orchestrator/ and worker_scraper/ with an EMPTY, NAMED allowlist proves zero consumers, and the digest is driven to completion with zero 'google' rows. ONE MUTATION SURVIVED AND THAT IS THE MOST USEFUL RESULT: making strip_xssi tolerate a missing XSSI guard changed NOTHING -- every guardless case died downstream instead (HTML fails json.loads, {\"widgets\":[]} fails the TIMESERIES lookup), so 'the guard is REQUIRED' was untested while looking thoroughly tested. Two direct tests added; the mutation now fails exactly those two. Six mutations total, five caught immediately, one survived and is closed, all reverted. ONE DEVIATION, Rule 3: the REQ-010 literal tripwire fired on Trends' own envelope key `default` -- fixed with a file+value exemption carrying three enforcements (bypassPermissions exemptable NOWHERE, stale exemptions fail, an exempted file must contain no permission machinery at all), mutation-verified by adding permission_mode='default' to the exempted file and watching two independent tests catch it. Suite 1,763 passing non-slow (was 1,692), 49 deselected, zero failing. $0.00, no model call anywhere. TWO OPEN OPERATOR ITEMS, both non-blocking: create a YouTube Data API v3 key and store it under `youtube_api_key` (the live round-trip activates with NO code change and upgrades the doc-grounded fixtures to captured ones); and the standing residential-proxy purchase under `research_proxy_url`, which now gates Trends as well as the scraper. REQ-013 stays PARTIAL and REQ-009 stays Partial -- this plan adds a second fail-closed refusal, not a second proof, and it spends nothing. Phase 3 is UNCHANGED and still carries its 03-06 blocker."
+state_head: fb570af3462d38e06d316f3c37f62a55daffb57b
 progress:
   total_phases: 8
   completed_phases: 2
   total_plans: 26
   completed_plans: 22
-  percent: 27
+  percent: 25
 ---
 
 # Project State
@@ -66,6 +67,74 @@ site that never writes a row, so Phase 05 must still carry its own proof.
 **Next:** wave 2 (`03-02`, `03-03`). `03-02` builds the Higgsfield fake against
 the verbatim envelopes now committed at `tests/fixtures/generation/`.
 
+## 2026-09-05 — 04-05 DONE: the official SDK leaked the key on the happy path
+
+**The finding that changed the design, and it is not a style opinion.** The plan said to build the
+YouTube client with `google-api-python-client`. Doing that the documented way —
+`build("youtube", "v3", developerKey=key)` — was measured before it was trusted, and it puts the API
+key in the **query string**. From there it reaches three surfaces at once, all confirmed by running
+it: `HttpError.uri` (therefore `repr`, therefore any traceback), the `HttpError` message body, and
+`googleapiclient.discovery` logging `"URL being requested: <full uri>"` at **DEBUG on every
+successful call**.
+
+The third is the one to stop at. **It is not an error path.** An operator who turns logging up to
+debug an unrelated 3am failure writes the API key into the log file as a side effect. The plan's
+framing — "error paths are where a key most often escapes into a log" — had the direction right and
+the size wrong.
+
+Fixed **structurally, not defensively**: scrubbing all three would be defence keyed to a third
+party's logger names and exception formatting. The client is built `developerKey=None` with a
+`requestBuilder` injecting `X-goog-api-key` as a request header, and every SDK failure is re-raised
+`from None` because a printed traceback renders `__cause__`. Measured after: key in URI **False**,
+key in `HttpError` repr **False**, log leak hits **0**. The header transport is `[V]` against
+Google's docs and `[M]` against the live surface — **UNVERIFIED** until a key exists, and said so
+rather than claimed.
+
+**Both key scans the plan check demanded are built and mutation-proven.** The sentinel leak-scan
+drives ingestion through the happy path *and* network error, timeout, quotaExceeded, backendError
+and unresolvable-handle, with `caplog` at root and DEBUG, checking log records, the exception **and
+its `__cause__`**, and the `events` rows. Logging the client config once turns **6** red; reverting
+to `developerKey=` turns **7** red. The fixture scan runs against the **real directory**, so a future
+unscrubbed re-capture goes red in CI rather than into git history.
+
+**Quota is engineered, not hoped.** Three 1-unit calls per competitor; `search.list` (100 units,
+33× the rest of a run) is absent from the flow *and refused by the fake*, so a regression that
+reintroduces it cannot go green; units are charged **before** each call and logged, so a day's spend
+is a `SELECT`; a 403 `quotaExceeded` is never retried. `statistics.viewCount` is a **string** and is
+coerced at the boundary — written through, `read_views` would reject every YouTube post and the
+partition would then refuse for "insufficient history" with a type bug as the cause.
+
+**Trends is dormant, isolated and disposable.** The egress gate runs *before the client argument is
+looked at*, so an injected client cannot route around it, asserted against a **recording transport**
+so "no request was attempted" is a measurement. Seven deviation cases all refuse; there is no
+partial-parse path. `uses_48h` **and** `uses_30d` are NULL always — the value is a normalised index
+and there is no count anywhere on that surface. An AST scan with an **empty, named** allowlist proves
+zero consumers, and the digest is driven to completion with zero `google` rows.
+
+**One mutation SURVIVED, and that is the most useful result in the plan.** Making `strip_xssi`
+tolerate a missing XSSI guard changed nothing: every guardless case died downstream for an unrelated
+reason (HTML fails `json.loads`; `{"widgets": []}` fails the TIMESERIES lookup), so "the guard is
+REQUIRED" was untested while looking thoroughly tested. Two direct tests added; the mutation now
+fails exactly those two. Six mutations total — five caught immediately, one survived and is closed,
+all reverted.
+
+**One deviation, Rule 3:** the REQ-010 literal tripwire fired on Trends' own envelope key `default`.
+Fixed with a file+value exemption carrying three enforcements — `bypassPermissions` exemptable
+nowhere, stale exemptions fail, and an exempted file must contain no permission machinery at all —
+mutation-verified by adding `permission_mode="default"` to the exempted file and watching two
+independent tests catch it.
+
+Suite **1,763** passing non-slow (was 1,692), 49 deselected, zero failing. **$0.00**, no model call.
+
+**Two open operator items, both non-blocking.** Create a YouTube Data API v3 key and store it under
+`youtube_api_key` — the live round-trip activates with no code change and upgrades the doc-grounded
+fixtures to captured ones. And the standing residential-proxy purchase under `research_proxy_url`,
+which now gates Trends as well as the scraper. **REQ-013 stays PARTIAL and REQ-009 stays Partial:**
+this plan adds a second fail-closed refusal, not a second proof, and it spends nothing.
+
+**Next:** 04-04 (selector store, REQ-017 self-heal) and 04-06 (research pipeline stage). Phase 3 is
+UNCHANGED and still carries its 03-06 blocker.
+
 ## 2026-09-05 — 04-03 DONE: the scraper is a real process, and REQ-013 is honestly 2 of 3
 
 **The process boundary decision, recorded (RESEARCH Open Question 1): orchestrator-launched
@@ -82,11 +151,13 @@ present name a choice, while scrubbing a daemon's inherited environment makes th
   polluted with a name from every credential family and the **child** is asked what it can see. A
   unit test of the env builder would pass identically with `env=None`, which is what omitting one
   keyword argument gets you.
+
 * Clause 2 (no business credential in the browser profile) — **PROVEN.** Content scan plus a
   **name** scan for DPAPI-encrypted credential stores, which a content scan is structurally blind
   to. An unreadable profile refuses. `ads.tiktok.com` is deliberately not a business marker: 04-01
   reads it anonymously, and a check that cries wolf on correct behaviour is one people learn to
   ignore.
+
 * Clause 1 (live egress divergence) — **NOT VERIFIED, NOT COUNTED.** It needs a residential proxy
   nobody has bought. `check_egress_isolation` returns a proof only when both addresses were actually
   read and differ; every unmeasured leg raises with **the unmeasured IP left `None`, not zero** — a
@@ -253,12 +324,14 @@ operator approval.
 1. `higgsfield_credit_usd_rate: 0.033` remains **UNRATIFIED** (carried verbatim
    from 03-01). Reversible by construction — raw credits live in
    `generation_jobs.request_json.cost` with `rate_ratified: false`.
+
 2. `higgsfield_credit_reserve_floor` is **NEW and ships `null`, fail-closed**: the
    credit balance below which no generation stage may launch, i.e. the headroom
    left for hand use. Not an engineering number, so none was invented. Two
    framings written into `invariants.yaml` and neither chosen — **per-asset**
    (matching the €500/mo framing) or **portfolio** (matching how Higgsfield
    actually meters, since the pool is not divided by asset).
+
 3. Per-asset €500/mo cap vs a portfolio guard (03-RESEARCH Open Question 2),
    unchanged. Same shape as (2) and probably one decision.
 
@@ -631,6 +704,7 @@ Progress: [███░░░░░░░] 25%
 | Phase 3 P01 | 95min | 3 tasks | 26 files |
 | Phase 03 P02 | 20min | 2 tasks | 7 files |
 | Phase 03 P05 | 175min | 3 tasks | 13 files |
+| Phase 04 P05 | ~2h | 2 tasks | 16 files |
 
 ## Accumulated Context
 
@@ -730,6 +804,8 @@ Decisions are logged in PROJECT.md Key Decisions table. Locked at initialization
 - [Phase 3]: T-03-18 closed by removing the ffmpeg filtergraph injection surface (textfile= for copy, generated bare basenames + cwd for names), not by an escaping helper -- two helpers were written and ffmpeg rejected both, because a filtergraph is unescaped at two levels
 - [Phase 3]: faster-whisper 1.2.1 REMOVED after measurement: installs clean on Python 3.14.3 and segfaults constructing a WhisperModel (ctranslate2 4.8.2, exit 139). A segfault is not an exception, so a try/except fallback would have been false for the only failure this machine produces. Seam kept, default removed
 - [Phase 3]: REQ-018 stays Partial for a NEW reason: the ffprobe clause is met (five failing video artifacts), but on the video lane four of five gates judge one extracted still, so a defect at 0:12 passes -- which matters most for the safety gate's hard 18+ floor. Multi-frame sampling is an operator cost decision
+- [Phase 3]: D-53: the YouTube API key travels in an X-goog-api-key REQUEST HEADER, never via google-api-python-client's own developerKey= — MEASURED 2026-09-05: developerKey puts the key in the query string, from where googleapiclient.discovery logs it at DEBUG on EVERY SUCCESSFUL CALL and HttpError embeds it in its repr. Structural, not a scrub. Do not simplify it back
+- [Phase 3]: D-54: research/trends.py is deliberately consumer-less and egress-gated. Trends corroborates trend velocity and never carries it — criterion 5 is already delivered by Creative Center's popularityCurve. The AST isolation allowlist is EMPTY and NAMED so 04-06's optional hook site must be added on purpose
 
 ### Pending Todos
 
@@ -817,6 +893,6 @@ None yet.
 
 ## Session
 
-**Last session:** 2026-09-04T22:40:00.000Z
-**Stopped at:** Completed 04-02-PLAN.md
+**Last session:** 2026-09-04T21:13:58.145Z
+**Stopped at:** Completed 04-05-PLAN.md
 **Resume file:** None
