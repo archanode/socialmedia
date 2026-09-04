@@ -655,6 +655,34 @@ BLOCKED on a TikTok developer app and an HTTPS redirect URI. Three findings corr
 REQUIREMENTS.md — see Blockers below. Model config set: `fable` for planning agents,
 `opus` for execution agents.
 
+**PHASE 4 EXECUTION IS COMPLETE — 6/6 plans, 2026-09-05.** 04-06 turned six plans of modules into
+one weekly pipeline: `PIPELINES['research']` = `research_ingest` → `research_scrape` →
+`research_score` → `research_digest`, resumable, with `trigger:research` on the scheduler and
+DARK by default. The live run happened — Creative Center LIVE (3 real `trend_signals` rows),
+YouTube and scrape degrading through their production paths, and **the first live Haiku call this
+project has ever made** ($0.0050, one ledger row, `research/tagging.py::_default_classifier`).
+Suite 1,879 → 1,907.
+
+**Do not read "execution complete" as "the phase's criteria are met."** Three things are open and
+are recorded as open in 04-06-SUMMARY.md rather than smoothed over:
+
+1. **Criterion 3 is PARTIAL, 2 of 3 clauses.** Live egress divergence (REQ-013 clause 1) needs a
+   residential proxy nobody has bought. The test SKIPS; it does not pass.
+2. **REQ-017 is NOT met.** The weekly canary the requirement names is now built and tested, but no
+   selector has ever seen a live page and **no frontier model has ever generated one** — which is
+   the requirement's own opening sentence. A dark trigger cannot prove it; a real weekly run over
+   a real DOM would.
+3. **`competitor_median_min_n` still ships `null` and refuses all outlier scoring.** The
+   consequence is operational, not theoretical: **a real weekly research run today FAILS at the
+   `research_score` stage**, by design, with a dead letter and a page. That is the correct
+   behaviour for an unset governance floor and it is under test.
+
+**Two operator decisions gate the phase's remaining criteria** (neither is a code change):
+buy a residential proxy and store it under `research_proxy_url`; set `competitor_median_min_n`.
+The first activates six deferred checks at once and will make
+`test_every_operator_gated_check_still_skips_with_its_named_reason` FAIL with instructions — that
+failure is the ledger working. Keep `research_trigger_enabled` false until both are settled.
+
 **Spike status:**
 
 | Spike | Gates | Status |
@@ -688,6 +716,7 @@ Progress: [███░░░░░░░] 25%
 
 | Plan | Duration | Tasks | Files |
 |------|----------|-------|-------|
+| Phase 04 P06 | ~4h | 3 tasks | 10 files |
 | Phase 04 P01 | ~2h | 3 tasks | 18 files |
 | Phase 01 P02 | 35m | 2 tasks | 8 files |
 | Phase 01 P01 | 47min | 3 tasks | 23 files |
@@ -893,6 +922,6 @@ None yet.
 
 ## Session
 
-**Last session:** 2026-09-04T21:13:58.145Z
-**Stopped at:** Completed 04-05-PLAN.md
+**Last session:** 2026-09-05T02:00:00.000Z
+**Stopped at:** Completed 04-06-PLAN.md — Phase 4 execution complete, 6/6 plans
 **Resume file:** None
