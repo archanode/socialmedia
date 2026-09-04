@@ -109,6 +109,7 @@ B5_TABLES = (
     "trend_signals",
     "research_findings",
     "competitor_posts",
+    "competitor_medians",
     "competitors",
     "accounts",
     "channels",

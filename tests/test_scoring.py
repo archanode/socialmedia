@@ -244,14 +244,21 @@ def test_scoring_sql_never_reads_the_display_rollup():
     rollup can reach a score, whether or not today's arithmetic happens to use it.
     """
     tree = ast.parse(SCORING_SOURCE.read_text(encoding="utf-8"))
-    literals = [
+    statements = ("SELECT", "WITH", "INSERT", "UPDATE", "DELETE")
+    sql_literals = [
         node.value
         for node in ast.walk(tree)
-        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and node.value.lstrip().upper().startswith(statements)
     ]
+    # Guard against the check becoming vacuous if the SQL is ever restructured
+    # into something this walk cannot see (a builder, an f-string, a .sql file).
+    assert any("competitor_medians" in text for text in sql_literals)
+
     offenders = [
         text
-        for text in literals
+        for text in sql_literals
         if "median_views" in text
         and re.search(r"\bcompetitors\b", text)
         and not text.lstrip().upper().startswith("UPDATE")
