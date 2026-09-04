@@ -127,9 +127,42 @@ def _job_env_echo(spec: dict[str, Any], *, profile: pathlib.Path) -> dict[str, A
     return {"env_keys": sorted(os.environ)}
 
 
+def _job_scrape_tiktok_profile(
+    spec: dict[str, Any], *, profile: pathlib.Path
+) -> dict[str, Any]:
+    """
+    Fetch TikTok profile pages. Imported at CALL time, not file scope.
+
+    `worker_scraper.tiktok` reaches a browser driver through
+    `worker_scraper.browser`, and 04-03's AST tripwire forbids a browser import
+    at file scope anywhere in this package -- a module-level import would run
+    before `_dispatch` could call `ensure_nodriver_importable()`, crashing the
+    worker at import time in exactly the situation the repair exists to survive.
+    Importing the HANDLER at file scope would drag the same chain in a step
+    later, which is the same bug wearing a different hat.
+    """
+    from worker_scraper.tiktok import scrape_profile
+
+    return scrape_profile(spec, profile=profile)
+
+
+def _job_scrape_instagram_post(
+    spec: dict[str, Any], *, profile: pathlib.Path
+) -> dict[str, Any]:
+    """Fetch Instagram post pages. Call-time import, same reason as above."""
+    from worker_scraper.instagram import scrape_posts
+
+    return scrape_posts(spec, profile=profile)
+
+
 JOBS = {
     "probe": _job_probe,
     "env-echo": _job_env_echo,
+    # The real work. 04-03 shipped the boundary with two diagnostic jobs and
+    # said real scrape jobs arrive here alongside the browser code that needs
+    # them; this is that. The dispatch table is EXTENDED, not restructured.
+    "scrape-tiktok-profile": _job_scrape_tiktok_profile,
+    "scrape-instagram-post": _job_scrape_instagram_post,
 }
 
 
