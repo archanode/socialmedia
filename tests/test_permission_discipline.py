@@ -81,6 +81,14 @@ PRODUCTION_PACKAGES = (
     # untrusted input path in the tree.
     "research",
     "tools",
+    # Phase 4's scraper worker. Added in the same commit that creates the
+    # package -- the fifth time. It is the package in this tree with the
+    # STRONGEST claim on this scan: it runs as its own process, drives a
+    # browser against hostile third-party pages, and its entire security story
+    # is that it holds none of the orchestrator's privileges. A scan that
+    # silently stopped covering it would stop covering the one package whose
+    # whole reason for existing is what it must NOT be able to do.
+    "worker_scraper",
 )
 
 # Built by concatenation so this file cannot match itself. These are the modes

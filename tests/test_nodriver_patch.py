@@ -124,6 +124,11 @@ def test_a_simulated_clean_reinstall_is_repaired_and_then_imports():
     already have been importable -- which is the precise way a monkeypatch
     stops applying without anybody noticing.
     """
+    # Reach the steady state a worker start produces, whatever the venv looked
+    # like when this test began -- a freshly pip-installed nodriver is NOT
+    # repaired yet, and the simulation below has to strip something real.
+    ensure_nodriver_importable()
+
     targets = _defective_installed_files()
     assert targets, (
         "no non-UTF-8 file found in the installed nodriver package -- either "

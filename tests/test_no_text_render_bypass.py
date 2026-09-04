@@ -373,6 +373,15 @@ def test_the_scanned_package_list_has_not_drifted():
         "site",
         "tests",
         "tools",
+        # Phase 4's scraper worker. Irrelevant on a checkable ground: it holds
+        # no model key at all and `tests/test_worker_launch.py` proves by AST
+        # that nothing under the package imports the Agent SDK, so it cannot
+        # compose a generation prompt even by accident. It fetches bytes and
+        # returns them; every model call in this system is orchestrator-side.
+        #
+        # Revisit if a browser driver ever hands scraped text to a renderer
+        # inside the worker rather than returning it.
+        "worker_scraper",
     }
     unaccounted = on_disk - set(SCANNED_PACKAGES) - irrelevant
     assert not unaccounted, (

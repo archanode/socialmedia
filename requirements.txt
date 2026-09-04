@@ -176,9 +176,24 @@ lxml==6.1.3
 # fixes. Plan 04-03 owns applying that fix durably. Do not un-comment these lines
 # to "just try it": an unpatched nodriver import inside an unattended scheduled
 # job is a crash with no warning at install time.
+#
+# INSTALLED 2026-09-04 by plan 04-03, together with the durable repair that
+# makes the pin safe: `worker_scraper/nodriver_patch.py` re-applies the encoding
+# declaration at EVERY worker start, so a `pip install -r requirements.txt` that
+# overwrites the patched file is repaired on the next run rather than discovered
+# by a dead 3am scrape. `tests/test_nodriver_patch.py` proves that by stripping
+# the declaration off the actually-installed file and asserting the import fails
+# before the repair and succeeds after it, both in subprocesses.
+#
+# camoufox's BROWSER BINARY is a separate matter and is NOT downloaded here.
+# `camoufox fetch` pulls a patched Firefox build, and Phase 3's faster-whisper
+# lesson applies to every native artefact in this tree: it installed clean on
+# 3.14 and then SEGFAULTED (exit 139), and a segfault is not an exception, so a
+# try/except around it is false comfort. Plan 04-04 owns that fetch and owes it
+# a subprocess boundary rather than a fallback.
 # google-api-python-client==2.200.0
-# nodriver==0.50.3
-# camoufox==0.5.5
+nodriver==0.50.3
+camoufox==0.5.5
 #
 # zendriver==0.16.0 -- NOT PRESENTED at the checkpoint, NOT INSTALLED, and THE
 # REASON HAS CHANGED. Recorded because the old reason is still written down
