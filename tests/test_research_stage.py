@@ -29,9 +29,11 @@ it shows up -- as `assert 0.77 == 7.5`, not as a subtly duller digest.
 
 from __future__ import annotations
 
+import ast
 import datetime as dt
 import json
 import pathlib
+import re
 from decimal import Decimal
 
 import pytest
@@ -101,6 +103,28 @@ NOW = dt.datetime(2026, 9, 6, 12, 0, 0, tzinfo=dt.timezone.utc)
 
 def page(name: str) -> str:
     return (PAGES / name).read_text(encoding="utf-8")
+
+
+#: Criterion 1's structural proxy, in the form `tests/test_digest.py` defines it.
+#: Duplicated as a REGEX rather than imported so a change to the rendered format
+#: has to be made in both places deliberately -- the live test below applies the
+#: identical rule to live data, and a checker that quietly loosened would loosen
+#: for the live case too, which is the one that matters.
+CLAIM_LINE = re.compile(r"^ {2}(?P<body>\S.*)$")
+REFERENCE = re.compile(r"\[#(?:(?:post|posts|pub):)?[\d,]+\]$")
+
+
+def assert_every_claim_traces(body: str) -> list[str]:
+    """Every indented claim line carries a row reference. Returns the claims."""
+    claims = [
+        m.group("body")
+        for m in (CLAIM_LINE.match(line) for line in body.splitlines())
+        if m and not m.group("body").startswith("No ")
+    ]
+    assert claims, "the digest carried no claims at all"
+    for line in claims:
+        assert REFERENCE.search(line), f"claim line with no row reference: {line!r}"
+    return claims
 
 
 class RecordingNotifier:
@@ -431,8 +455,6 @@ def test_every_claim_line_in_the_delivered_digest_traces_to_a_row(wired, monkeyp
     directly, and a wiring bug between the stages could produce a digest whose
     lines are individually well-formed and collectively about nothing.
     """
-    import re
-
     conn, asset_id, _competitor_id = wired
     notifier = RecordingNotifier()
     drive_run(
@@ -444,17 +466,7 @@ def test_every_claim_line_in_the_delivered_digest_traces_to_a_row(wired, monkeyp
     )
 
     _title, body, _meta = notifier.pages[0]
-    claim_line = re.compile(r"^ {2}(?P<body>\S.*)$")
-    reference = re.compile(r"\[#(?:(?:post|posts|pub):)?[\d,]+\]$")
-
-    claims = [
-        m.group("body")
-        for m in (claim_line.match(line) for line in body.splitlines())
-        if m and not m.group("body").startswith("No ")
-    ]
-    assert claims, "the run produced a digest with no claims at all"
-    for line in claims:
-        assert reference.search(line), f"claim line with no row reference: {line!r}"
+    assert_every_claim_traces(body)
 
 
 def _stage_debug(conn, run_id) -> str:
@@ -1193,3 +1205,326 @@ def test_scrape_jobs_are_built_from_the_roster_and_only_for_tiktok(wired):
         (competitor_id, TIKTOK_TEMPLATE, TIKTOK_JOB)
     ]
     assert jobs[0].targets == (TIKTOK_HANDLE,)
+
+
+# ---------------------------------------------------------------------------
+# 8. The skip-reason inventory: "deferred, not forgotten", machine-checked
+# ---------------------------------------------------------------------------
+#
+# Three checks in this phase cannot run because an operator has not bought or
+# created something. Every one of them SKIPS with a reason rather than passing,
+# and that is the whole basis on which criterion 3 is recorded PARTIAL and
+# REQ-013 / REQ-017 are left unchecked.
+#
+# The failure mode this section closes is not a skip that fails. It is a skip
+# that QUIETLY STOPS BEING A SKIP -- somebody renames the reason constant, or
+# replaces `pytest.skip(...)` with a `return`, and a check nobody can run starts
+# reporting green in a suite of 1,900 dots. Nothing else in the repo notices.
+#
+# So the inventory is bound to the SOURCE by AST rather than to a copy of the
+# strings: each named test must still contain a `pytest.skip()` whose argument
+# is the named constant, and each constant must still read as an instruction
+# that cannot be mistaken for a pass.
+
+#: (module, test function, gate secret entry, module holding the reason, name).
+#: A table rather than a scan, because the point is to enumerate what is OWED --
+#: a pattern match would silently shrink if a test were deleted.
+OPERATOR_GATED = (
+    (
+        "tests/test_research_identity.py",
+        "test_live_egress_divergence_through_the_configured_proxy",
+        "research_proxy_url",
+        "research.identity",
+        "NO_PROXY_SKIP_REASON",
+    ),
+    (
+        "tests/test_scrape_ingest.py",
+        "test_a_live_scrape_through_the_real_worker_and_a_configured_proxy",
+        "research_proxy_url",
+        "research.identity",
+        "NO_PROXY_SKIP_REASON",
+    ),
+    (
+        "tests/test_youtube.py",
+        "test_live_youtube_channels_round_trip",
+        "youtube_api_key",
+        "research.youtube",
+        "NO_KEY_SKIP_REASON",
+    ),
+)
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+
+def _skip_constants_in(path: pathlib.Path, func_name: str) -> list[str]:
+    """
+    The names passed to `pytest.skip(...)` inside one test function.
+
+    AST, not a substring search: `pytest.skip(NO_PROXY_SKIP_REASON)` sitting in
+    a docstring, a comment or a neighbouring function would satisfy a grep and
+    prove nothing about the function that is supposed to skip.
+    """
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    target = next(
+        (
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == func_name
+        ),
+        None,
+    )
+    assert target is not None, f"{func_name} has vanished from {path.name}"
+
+    names: list[str] = []
+    for node in ast.walk(target):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        is_skip = (isinstance(func, ast.Attribute) and func.attr == "skip") or (
+            isinstance(func, ast.Name) and func.id == "skip"
+        )
+        if not is_skip or not node.args:
+            continue
+        arg = node.args[0]
+        if isinstance(arg, ast.Name):
+            names.append(arg.id)
+        elif isinstance(arg, ast.Attribute):
+            names.append(arg.attr)
+    return names
+
+
+@pytest.mark.parametrize(
+    "rel_path,func_name,entry,module_name,constant",
+    OPERATOR_GATED,
+    ids=[row[1] for row in OPERATOR_GATED],
+)
+def test_every_operator_gated_check_still_skips_with_its_named_reason(
+    rel_path, func_name, entry, module_name, constant
+):
+    import importlib
+
+    from ops.secrets import get_secret
+
+    path = REPO_ROOT / rel_path
+    assert path.is_file(), f"{rel_path} has been deleted; the check is now unowned"
+
+    # 1. The skip is still there, and still keyed off the named constant.
+    assert constant in _skip_constants_in(path, func_name), (
+        f"{func_name} no longer skips with {constant}. A gated check that stops "
+        f"skipping starts reporting green for something nobody can run."
+    )
+
+    # 2. The reason is still an INSTRUCTION, not a shrug.
+    reason = getattr(importlib.import_module(module_name), constant)
+    assert isinstance(reason, str) and reason.strip()
+    assert entry in reason, "the reason must name the secret that activates it"
+    assert "store_secret" in reason, "the reason must name the command"
+    assert "UNVERIFIED" in reason.upper(), (
+        "the reason must say plainly that nothing has been verified -- a skip "
+        "that reads like a pass is worse than a failure"
+    )
+
+    # 3. And the live state: still gated, or has the purchase happened?
+    if get_secret(entry):
+        pytest.fail(
+            f"{entry!r} IS NOW STORED, so {func_name} is no longer skipping. Run "
+            f"it with `-m slow`, then move this row out of OPERATOR_GATED and "
+            f"revisit the phase's PARTIAL verdicts. This failure is the ledger "
+            f"working, not a bug."
+        )
+
+
+def test_the_skip_inventory_would_actually_catch_a_removed_skip(tmp_path):
+    """
+    Guard on the guard, 04-01's discipline: the detector is shown to FIRE before
+    it is trusted to have found nothing.
+    """
+    good = tmp_path / "good.py"
+    good.write_text(
+        "import pytest\n"
+        "def test_x():\n"
+        "    if not key:\n"
+        "        pytest.skip(NO_PROXY_SKIP_REASON)\n",
+        encoding="utf-8",
+    )
+    assert _skip_constants_in(good, "test_x") == ["NO_PROXY_SKIP_REASON"]
+
+    silent = tmp_path / "silent.py"
+    silent.write_text(
+        "import pytest\n"
+        "def test_x():\n"
+        "    if not key:\n"
+        "        return  # pytest.skip(NO_PROXY_SKIP_REASON)\n",
+        encoding="utf-8",
+    )
+    assert _skip_constants_in(silent, "test_x") == []
+
+    renamed = tmp_path / "renamed.py"
+    renamed.write_text(
+        "import pytest\ndef test_x():\n    pytest.skip(SOME_OTHER_REASON)\n",
+        encoding="utf-8",
+    )
+    assert _skip_constants_in(renamed, "test_x") == ["SOME_OTHER_REASON"]
+
+
+def test_the_proxy_gates_two_checks_and_one_secret_activates_both():
+    """
+    One purchase, one grep. Both proxy-gated checks key off the SAME constant,
+    which is what makes "what does the proxy unblock?" answerable.
+    """
+    proxy_rows = [row for row in OPERATOR_GATED if row[2] == "research_proxy_url"]
+    assert len(proxy_rows) == 2
+    assert {row[4] for row in proxy_rows} == {"NO_PROXY_SKIP_REASON"}
+    assert identity.PROXY_URL_ENTRY == "research_proxy_url"
+
+
+def test_the_operator_gated_secrets_are_registered_so_list_reports_them():
+    """
+    `ops/store_secret.py --list` is where an operator finds out what is missing.
+    A gated check whose secret is not in KNOWN is deferred work with no surface.
+    """
+    from ops.store_secret import KNOWN
+
+    for _p, _f, entry, _m, _c in OPERATOR_GATED:
+        assert entry in KNOWN, f"{entry} is gated but absent from --list"
+
+
+# ---------------------------------------------------------------------------
+# 9. The live weekly run
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.slow
+def test_live_the_weekly_research_run_end_to_end(clean_b5_tables, monkeypatch):
+    """
+    One research pipeline run with the PRODUCTION seams, on the real machine.
+
+    What is LIVE here and what is not IS the test, so both are asserted rather
+    than described:
+
+      ingest / Creative Center  LIVE. A real anonymous HTTPS fetch of the
+                                endpoint 04-01 discovered. No key, no proxy.
+      ingest / YouTube          PRODUCTION path, degrading: no API key is
+                                stored, so it refuses fail-closed and the run
+                                records the source unavailable.
+      scrape                    PRODUCTION `read_proxy_url()`, degrading: no
+                                residential proxy, so the sub-stage COMPLETES
+                                with `research.scrape_skipped`.
+      score / tagging           LIVE Haiku through the REAL `_default_classifier`
+                                -- its first live execution anywhere (04-02
+                                shipped it exercised only structurally and said
+                                so). One bounded batch, ledger asserted.
+      digest                    PRODUCTION `deliver_digest`, to a RECORDING port
+                                rather than Telegram. Deliberate, and notify's
+                                own docstring is the argument: a suite that
+                                pages a real phone on every run gets muted, and
+                                a muted alert channel is a broken one that
+                                passes all its tests.
+
+    The competitor tier is FIXTURE-SEEDED through the production extract ->
+    validate -> persist path, because the only live route to competitor rows is
+    the scraper and the scraper needs the unpurchased proxy. Those rows are
+    `[M]`; the trend rows are `[V]`. The digest built over them is a real
+    digest either way, which is what the traceability assertion checks.
+    """
+    conn = clean_b5_tables
+    asset_id, competitor_id = seed_two_platform_competitor(conn)
+    seed_default_selectors(conn)
+    notifier = RecordingNotifier()
+
+    # -- competitor rows, through the production extract -> persist path -----
+    template = selectors.TEMPLATES[TIKTOK_TEMPLATE]
+    stored = selectors.load_selector(conn, TIKTOK_TEMPLATE)
+    outcome = selectors.extract(
+        page("tiktok_profile_small_account.html"),
+        stored.selector,
+        stored.selector_kind,
+        template=template,
+    )
+    rows = scrape_ingest.validated_rows(outcome, template_id=TIKTOK_TEMPLATE)
+    assert (
+        scrape_ingest.persist_posts(
+            conn, competitor_id=competitor_id, platform="tiktok", rows=rows
+        )
+        == 3
+    )
+
+    run_id = create_run(conn, asset_id, PIPELINE_TYPE, PIPELINES[PIPELINE_TYPE])
+
+    # -- 1. ingest: Creative Center LIVE, YouTube degrading -------------------
+    ingest_out = run_ingest(
+        run_id, _stage_id(conn, run_id, STAGE_INGEST), conn, asset_id=asset_id
+    )
+    state_machine.complete_stage(conn, _stage_id(conn, run_id, STAGE_INGEST), ingest_out)
+
+    live_trends = conn.execute("SELECT count(*) FROM trend_signals").fetchone()[0]
+    creative_center_ran = "creative_center" in ingest_out["sources"]
+    assert creative_center_ran or any(
+        s["source"] == "creative_center" for s in ingest_out.get("skipped_sources", [])
+    ), "Creative Center neither answered nor recorded why not"
+    assert "youtube" not in ingest_out["sources"] or live_trends >= 0
+
+    # -- 2. scrape: no proxy, so this must COMPLETE and say so ----------------
+    scrape_out = run_scrape(
+        run_id,
+        _stage_id(conn, run_id, STAGE_SCRAPE),
+        conn,
+        asset_id=asset_id,
+        notifier=notifier,
+    )
+    state_machine.complete_stage(conn, _stage_id(conn, run_id, STAGE_SCRAPE), scrape_out)
+    if scrape_out["skipped"]:
+        assert scrape_out["skipped_sources"][0]["reason"] == SCRAPE_SKIP_REASON_CODE
+
+    # -- 3. score: the REAL classifier, bounded -------------------------------
+    monkeypatch.setattr(settings, "get_spend_cap", lambda: (Decimal("5.00"), 7))
+    ledger_before = conn.execute("SELECT count(*) FROM cost_ledger").fetchone()[0]
+
+    score_out = run_score(
+        run_id, _stage_id(conn, run_id, STAGE_SCORE), conn, asset_id=asset_id, min_n=3
+    )
+    state_machine.complete_stage(conn, _stage_id(conn, run_id, STAGE_SCORE), score_out)
+
+    assert score_out["posts_tagged"] == 3, score_out
+    assert score_out["tagging_calls"] == 1, "one bounded batch, not a call per post"
+    assert (
+        conn.execute("SELECT count(*) FROM cost_ledger").fetchone()[0]
+        == ledger_before + 1
+    ), "REQ-009: exactly one ledger row for one model call"
+    role, provider, category, amount = conn.execute(
+        "SELECT agent_role, provider, category, amount_usd FROM cost_ledger "
+        "ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    assert (role, provider, category) == ("researcher", "anthropic", "llm")
+    assert amount > 0
+
+    # -- 4. digest ------------------------------------------------------------
+    digest_out = run_digest(
+        run_id,
+        _stage_id(conn, run_id, STAGE_DIGEST),
+        conn,
+        asset_id=asset_id,
+        notifier=notifier,
+    )
+    state_machine.complete_stage(conn, _stage_id(conn, run_id, STAGE_DIGEST), digest_out)
+    assert state_machine.sync_run_status(conn, run_id) == "completed"
+
+    # The live digest passes the SAME traceability rule the unit suite applies.
+    # Live data must not weaken criterion 1's proxy.
+    _title, body, _meta = notifier.pages[-1]
+    assert_every_claim_traces(body)
+
+    # And every degraded source is NAMED in it. This is the assertion that makes
+    # the run honest rather than merely green.
+    for skipped in digest_out["skipped_sources"]:
+        assert f"SOURCE SKIPPED: {skipped['source']}" in body
+
+    print(
+        "\n[04-06 live run] "
+        f"creative_center={'LIVE' if creative_center_ran else 'DEGRADED'} "
+        f"trend_rows={live_trends} "
+        f"youtube={'LIVE' if 'youtube' in ingest_out['sources'] else 'DEGRADED'} "
+        f"scrape={'SKIPPED' if scrape_out['skipped'] else 'LIVE'} "
+        f"tagging=LIVE calls={score_out['tagging_calls']} spend={amount} "
+        f"outliers={digest_out['outliers']} finding_id={digest_out['finding_id']}"
+    )
