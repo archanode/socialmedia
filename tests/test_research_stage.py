@@ -1019,6 +1019,173 @@ def test_the_stage_names_are_prefixed_so_a_later_pipeline_cannot_shadow_them():
     assert not (set(STAGE_NAMES) & others)
 
 
+# ---------------------------------------------------------------------------
+# 7. The weekly trigger, which ships DARK
+# ---------------------------------------------------------------------------
+
+
+def test_the_research_trigger_is_off_by_default_and_absent_reads_as_off(monkeypatch):
+    """
+    T-04-24. The switch is a config edit, made once and visibly.
+
+    Both halves matter and they fail in different directions: `false` in the
+    file is the shipped state, and an ABSENT key must read as off too -- a
+    missing key that switched an unattended, spending, third-party-touching,
+    operator-paging cadence on would be the inversion `spend_cap_usd` refuses to
+    make, wearing different clothes.
+    """
+    from orchestrator.scheduler import build_scheduler
+
+    assert settings.load_invariants(refresh=True).get("research_trigger_enabled") is False
+    assert settings.research_trigger_enabled() is False
+
+    dark = {j.id for j in build_scheduler(register_ops=False).get_jobs()}
+    assert "trigger:research" not in dark
+
+    lit = {
+        j.id
+        for j in build_scheduler(register_ops=False, register_research=True).get_jobs()
+    }
+    assert "trigger:research" in lit
+
+    monkeypatch.setattr(settings, "load_invariants", lambda **kw: {})
+    assert settings.research_trigger_enabled() is False
+
+
+def test_the_registered_trigger_carries_the_documented_weekly_cadence():
+    from orchestrator.scheduler import build_scheduler
+
+    job = next(
+        j
+        for j in build_scheduler(
+            register_ops=False, register_tracer=False, register_reaper=False,
+            register_research=True,
+        ).get_jobs()
+        if j.id == "trigger:research"
+    )
+    fields = {f.name: str(f) for f in job.trigger.fields}
+    assert fields["day_of_week"] == research_stage.RESEARCH_DAY_OF_WEEK
+    assert fields["hour"] == str(research_stage.RESEARCH_HOUR)
+    assert fields["minute"] == str(research_stage.RESEARCH_MINUTE)
+    # The cadence lives beside the stage, not beside the scheduler: two copies
+    # of a schedule disagree eventually, and the wrong one is the one nobody
+    # reads. Asserted by IDENTITY with the stage module's constants above.
+
+
+def test_the_scheduled_job_body_creates_a_real_research_run(wired, monkeypatch):
+    """
+    WIRING, not naming. The 03-05 lesson: a module tested in isolation and one
+    wired into production look identical in a green suite. So this drives the
+    REGISTERED CALLABLE against a test database and asserts a `pipeline_runs`
+    row of type 'research' appeared through the same `create_run` path every
+    other pipeline uses -- rather than asserting that a job with the right id
+    exists.
+    """
+    from orchestrator.main import trigger_research_pipeline
+    from orchestrator.scheduler import build_scheduler
+
+    conn, asset_id, _competitor_id = wired
+    job = next(
+        j
+        for j in build_scheduler(
+            register_ops=False, register_tracer=False, register_reaper=False,
+            register_research=True,
+        ).get_jobs()
+        if j.id == "trigger:research"
+    )
+    assert job.func is trigger_research_pipeline
+
+    notifier = RecordingNotifier()
+    monkeypatch.setattr(research_stage, "read_proxy_url", lambda: None)
+    _install_seams(monkeypatch, full_run_kwargs(notifier=notifier), skip_scrape=True)
+    monkeypatch.setattr(
+        "orchestrator.main.get_conn", lambda *a, **kw: _BorrowedConn(conn)
+    )
+
+    statuses = job.func(notifier=notifier)
+
+    assert statuses == {"research-stage": "completed"}
+    runs = conn.execute(
+        "SELECT pipeline_type, asset_id, status FROM pipeline_runs"
+    ).fetchall()
+    assert runs == [("research", asset_id, "completed")]
+    stages = [
+        r[0]
+        for r in conn.execute(
+            "SELECT stage_name FROM pipeline_stages ORDER BY id"
+        ).fetchall()
+    ]
+    assert stages == STAGE_NAMES
+
+
+def test_the_job_resumes_an_incomplete_run_before_creating_a_new_one(
+    wired, monkeypatch
+):
+    """
+    Resume-before-create, asserted on the ROW, not on the code.
+
+    A weekly cadence makes this concrete: a run interrupted by a Windows Update
+    reboot on Monday is still owed its scrape, scoring and digest. A trigger
+    that created a fresh run would abandon that work while looking like success,
+    and would do it again every Monday.
+    """
+    conn, asset_id, _competitor_id = wired
+    notifier = RecordingNotifier()
+
+    existing = create_run(conn, asset_id, PIPELINE_TYPE, PIPELINES[PIPELINE_TYPE])
+    conn.execute(
+        "UPDATE pipeline_runs SET status = 'interrupted' WHERE id = %s", (existing,)
+    )
+
+    monkeypatch.setattr(research_stage, "read_proxy_url", lambda: None)
+    _install_seams(monkeypatch, full_run_kwargs(notifier=notifier), skip_scrape=True)
+    monkeypatch.setattr(
+        "orchestrator.main.get_conn", lambda *a, **kw: _BorrowedConn(conn)
+    )
+
+    from orchestrator.main import trigger_research_pipeline
+
+    statuses = trigger_research_pipeline(notifier=notifier)
+
+    assert statuses == {"research-stage": "completed"}
+    run_ids = [r[0] for r in conn.execute("SELECT id FROM pipeline_runs").fetchall()]
+    assert run_ids == [existing], (
+        "the trigger created a SECOND run instead of resuming the interrupted "
+        "one; the first would then sit interrupted forever, re-abandoned weekly"
+    )
+
+
+def _install_seams(monkeypatch, seams, *, skip_scrape=False):
+    import functools
+
+    for name, extra in seams.items():
+        if skip_scrape and name == STAGE_SCRAPE:
+            extra = {k: v for k, v in extra.items() if k != "proxy_url"}
+        monkeypatch.setitem(
+            STAGE_REGISTRY, name, functools.partial(STAGE_REGISTRY[name], **extra)
+        )
+
+
+class _BorrowedConn:
+    """
+    Hands `orchestrator.main` the test's own connection and refuses to close it.
+
+    `trigger_research_pipeline` owns its connection via `with get_conn()`, which
+    is correct in production and would roll the test's transaction back here.
+    Borrowing rather than stubbing the whole function keeps the REAL trigger
+    body under test -- the connection is the only thing replaced.
+    """
+
+    def __init__(self, conn):
+        self._conn = conn
+
+    def __enter__(self):
+        return self._conn
+
+    def __exit__(self, *exc):
+        return False
+
+
 def test_scrape_jobs_are_built_from_the_roster_and_only_for_tiktok(wired):
     conn, asset_id, competitor_id = wired
     jobs = scrape_jobs_for(conn, asset_id)

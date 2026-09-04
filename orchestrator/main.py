@@ -136,6 +136,62 @@ def trigger_generation_pipeline(notifier=None) -> dict[str, str]:
     return statuses
 
 
+RESEARCH_PIPELINE_TYPE = "research"
+
+
+def trigger_research_pipeline(notifier=None) -> dict[str, str]:
+    """
+    Create-or-resume one research run per ACTIVE asset and drive each.
+
+    Returns `{asset_slug: run_status}`. Per-asset for
+    `trigger_generation_pipeline`'s reasons and one more of its own: the digest
+    this pipeline delivers is an asset's competitors, an asset's trends and an
+    asset's own performance, and a portfolio-wide digest would be four sections
+    nobody owns.
+
+    RESUME BEFORE CREATE, and it is `create_or_resume_run` that guarantees it
+    rather than a check written here. A weekly cadence makes the failure mode
+    concrete: a run interrupted by a Windows Update reboot on Monday is still
+    owed its scrape, its scoring and its digest, and a trigger that created a
+    fresh run instead would abandon that work while looking like success --
+    then do it again next Monday, forever, with abandoned runs piling up in
+    'interrupted'. Skipping it entirely looks like success too. Both failure
+    modes are silent, which is why every launch path goes through one function.
+
+    Assets are driven in sequence and a failure in one does NOT stop the next
+    (D-40): one asset's unset scoring floor must not cost another asset its
+    digest.
+
+    Registered by the scheduler ONLY when `research_trigger_enabled` is true in
+    config/invariants.yaml, which ships false. See `orchestrator/scheduler.py`
+    for why (T-04-24).
+    """
+    notifier = notifier if notifier is not None else build_notifier()
+    statuses: dict[str, str] = {}
+    with get_conn() as conn:
+        assets = conn.execute(
+            "SELECT id, slug FROM assets WHERE status = 'active' ORDER BY id"
+        ).fetchall()
+        for asset_id, slug in assets:
+            run_id = create_or_resume_run(
+                conn,
+                asset_id,
+                RESEARCH_PIPELINE_TYPE,
+                PIPELINES[RESEARCH_PIPELINE_TYPE],
+            )
+            try:
+                statuses[slug] = resume_run(conn, run_id, notifier=notifier)
+            except Exception as exc:
+                # Recorded and moved past, for `trigger_generation_pipeline`'s
+                # reason: the state machine has already dead-lettered anything
+                # worth dead-lettering, and one asset's refusal must not
+                # silently cancel the rest of the portfolio's tick.
+                logger.exception("research run %s failed for %s", run_id, slug)
+                statuses[slug] = f"error: {type(exc).__name__}: {exc}"
+    logger.info("research tick: %s", statuses)
+    return statuses
+
+
 def _run_once(notifier=None) -> int:
     status = trigger_tracer_pipeline(notifier)
     # Only a completed run is a success. A run that ended 'failed' has a

@@ -74,6 +74,7 @@ def build_scheduler(
     register_reaper: bool = True,
     register_ops: bool = True,
     register_generation: bool | None = None,
+    register_research: bool | None = None,
     notifier=None,
 ) -> BlockingScheduler:
     """
@@ -83,10 +84,11 @@ def build_scheduler(
     without launching a blocking loop.
 
     `register_generation=None` reads `generation_trigger_enabled` from
-    invariants.yaml, which ships FALSE. An explicit True/False is for tests --
-    the operator's switch is the config file, not an argument, because a
-    cadence that can be turned on from a keyword nobody greps for is a cadence
-    that gets turned on by accident.
+    invariants.yaml, which ships FALSE. `register_research=None` reads
+    `research_trigger_enabled`, which also ships FALSE. An explicit True/False
+    is for tests -- the operator's switch is the config file, not an argument,
+    because a cadence that can be turned on from a keyword nobody greps for is
+    a cadence that gets turned on by accident.
     """
     scheduler = BlockingScheduler(job_defaults=JOB_DEFAULTS)
 
@@ -131,6 +133,59 @@ def build_scheduler(
             trigger="interval",
             minutes=GENERATION_INTERVAL_MINUTES,
             id="trigger:generation",
+            replace_existing=True,
+            kwargs={"notifier": notifier},
+        )
+
+    if register_research is None:
+        from config import settings
+
+        register_research = settings.research_trigger_enabled()
+
+    if register_research:
+        from orchestrator.main import trigger_research_pipeline
+        from orchestrator.stages.research_stage import (
+            RESEARCH_DAY_OF_WEEK,
+            RESEARCH_HOUR,
+            RESEARCH_MINUTE,
+        )
+
+        # DISABLED BY DEFAULT, T-04-24, and the T-03-22 precedent applied
+        # deliberately rather than copied. Three reasons this one ships dark:
+        #
+        #  1. It SPENDS. Every tick tags competitor posts through Haiku and may
+        #     pay for a selector heal. A weekly cadence nobody chose is a
+        #     recurring bill nobody chose.
+        #  2. It TOUCHES THIRD PARTIES on a schedule -- an undocumented Creative
+        #     Center endpoint, a metered YouTube quota and (once a proxy exists)
+        #     a residential browser session. Starting that traffic is an
+        #     operator decision, not a deployment side effect.
+        #  3. It PAGES. The digest is a Telegram message on a fixed weekday, and
+        #     nothing upstream has asked for one yet: the calendar that would act
+        #     on it is Phase 5's.
+        #
+        # Turning it on is an edit to `research_trigger_enabled` in
+        # config/invariants.yaml, made once, visibly, next to the spend cap it
+        # interacts with. Absent reads as OFF -- the fail-closed direction for a
+        # cadence flag.
+        #
+        # Cron, not interval, for `job:backup`'s reason: an interval counts from
+        # process start, so a service restarting every few hours during a bad
+        # patch would never reach a 7-day interval and would silently never run.
+        # The day and hour live in `research_stage.py` next to the stage they
+        # belong to and are imported rather than restated -- two copies of a
+        # schedule disagree eventually, and the wrong one is always the one
+        # nobody is reading.
+        #
+        # No `kwargs` beyond the notifier: the registered callable's defaults ARE
+        # the production wiring, the same rule `job:metrics` follows.
+        scheduler.add_job(
+            trigger_research_pipeline,
+            trigger="cron",
+            day_of_week=RESEARCH_DAY_OF_WEEK,
+            hour=RESEARCH_HOUR,
+            minute=RESEARCH_MINUTE,
+            id="trigger:research",
             replace_existing=True,
             kwargs={"notifier": notifier},
         )
