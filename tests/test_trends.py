@@ -204,6 +204,47 @@ def test_a_hostile_body_cannot_flood_the_log():
     assert len(str(exc.value)) < 2000
 
 
+def test_strip_xssi_refuses_a_guardless_body_even_when_it_is_valid_json():
+    """
+    CAUGHT BY MUTATION, and worth the extra test.
+
+    Making `strip_xssi` tolerate a missing guard changed NOTHING in the suite:
+    every guardless case above happens to die further downstream -- HTML fails
+    `json.loads`, and `{"widgets": []}` fails the TIMESERIES lookup -- so all of
+    them passed for reasons that had nothing to do with the guard. The claim
+    "the guard is REQUIRED" was untested while looking thoroughly tested.
+
+    The guard is the cheapest available proof that the JSON API answered rather
+    than a consent wall, an interstitial or a block page, all of which are HTTP
+    200. So it is asserted directly, on a body that would otherwise parse
+    perfectly.
+    """
+    valid_json_without_a_guard = '{"widgets": []}'
+    assert json.loads(valid_json_without_a_guard) is not None
+    with pytest.raises(trends.TrendsUnavailable) as exc:
+        trends.strip_xssi(valid_json_without_a_guard)
+    assert "XSSI" in str(exc.value)
+
+
+def test_a_guardless_explore_response_is_refused_before_its_widgets_are_read():
+    """
+    The same mutation, at the flow level: a body that is byte-for-byte the
+    working fixture MINUS its guard must still be refused, and refused for the
+    guard rather than for anything it contains.
+    """
+    guarded = _fixture("explore_widgets.txt")
+    unguarded = guarded[len(")]}'") :].lstrip("\n")
+    assert json.loads(unguarded)["widgets"], "the premise moved: this body is valid"
+
+    transport = RecordingTransport(
+        (200, unguarded), (200, _fixture("widgetdata_multiline.txt"))
+    )
+    with pytest.raises(trends.TrendsUnavailable) as exc:
+        trends.fetch_interest("soldering", config=CONFIGURED, client=_client(transport))
+    assert "XSSI" in str(exc.value)
+    assert len(transport.requests) == 1, "step 2 was attempted on a refused step 1"
+
+
 def test_the_two_endpoints_use_different_xssi_guards_and_both_are_accepted():
     """
     Grounded oddity, kept as an assertion rather than a comment: `explore`
