@@ -3,15 +3,15 @@ gsd_state_version: 1.0
 current_phase: 3
 current_phase_name: Generation pipeline
 status: executing
-stopped_at: "04-01 COMPLETE. 03-06-PLAN.md still IN PROGRESS — Task 1 done, Task 2 half done, Task 3 not started, brand-kit blocked"
-last_updated: "2026-09-04T18:20:00.000Z"
+stopped_at: "04-02 COMPLETE. 03-06-PLAN.md still IN PROGRESS — Task 1 done, Task 2 half done, Task 3 not started, brand-kit blocked"
+last_updated: "2026-09-04T22:40:00.000Z"
 last_activity: 2026-09-04
-last_activity_desc: "04-01 DONE. Phase 4's tracer ran end to end on a LIVE source with no login, no browser and no proxy: TikTok Creative Center -> staged trend_signals (criterion 5's 48h-vs-30d formula) -> a research_findings digest -> one page to a recording NotificationPort. $0.00, no model call anywhere. THE ENDPOINT EVERY SOURCE NAMES IS DEAD: creative_radar_api answers HTTP 200 carrying {code:40101,'no permission'}, and the live surface is POST /CreativeOne/KnowledgeAPI/GetHashtagList, found by walking the trends page's own route manifest. The [V] no-login claim HOLDS, so the phase's sequencing is intact. Six verbatim envelopes captured. uses_48h ships NULL by decision, not omission — publishCnt is a trailing-window total, so differencing snapshots yields (arrivals - expiries), not a 48h count, and there is no honest 48h count on this surface. competitor_median_min_n ships null and REFUSES. Suite 1,528 passing non-slow (was 1,432), 47 deselected, zero failing. Three mutations applied and all caught — the third exposed a hole in my own cutoff test, now closed. Phase 3 is UNCHANGED and still carries its 03-06 blocker."
+last_activity_desc: "04-02 DONE. Criteria 1 and 4 are code. THE PHASE BLOCKER WAS A GRAIN PROBLEM AND IT IS FIXED: competitors.median_views was ONE column while platform_handles is JSONB documented as multi-platform and competitor_posts.platform is per row, so the first competitor with both a TikTok handle and a YouTube channel pooled two view distributions an order of magnitude apart into one denominator, calibrating every score by platform mix instead of performance. Migration 006 creates competitor_medians at (competitor_id, platform); competitors.median_views survives as a display-only rollup with a real COMMENT ON COLUMN and two independent proofs (behavioural + AST) that nothing scores against it. The regression test fails under pooling as 'assert 0.25 == 3.0' — a genuine 3x TikTok breakout reading as a flop, the bug itself printed by the test runner. Criterion 1 has its structural proxy: every claim line must carry a resolvable row reference AND render that row's own entities, two-sided because either half alone passes an invention. Five-layer tagging is Literal-caged (T-04-05), ledgered before the call, batch answers matched by echoed URL rather than position. REQ-004 holds at the display layer: PendingEntry has no field capable of holding a metric value. SEVEN mutations applied, all caught, all reverted — the ledger-reorder one turned exactly 1 test red out of 22 while every presence-only assertion stayed green. Suite 1,602 passing non-slow (was 1,528), 47 deselected, zero failing. $0.00, no live call anywhere. competitor_median_min_n STILL null and STILL refusing — the open governance item for the operator. Phase 3 is UNCHANGED and still carries its 03-06 blocker."
 progress:
   total_phases: 8
   completed_phases: 2
   total_plans: 26
-  completed_plans: 19
+  completed_plans: 20
   percent: 25
 ---
 
@@ -65,6 +65,46 @@ site that never writes a row, so Phase 05 must still carry its own proof.
 
 **Next:** wave 2 (`03-02`, `03-03`). `03-02` builds the Higgsfield fake against
 the verbatim envelopes now committed at `tests/fixtures/generation/`.
+
+## 2026-09-04 — 04-02 DONE: criteria 1 and 4 are code, and the phase's grain bug is dead
+
+Migration 006 moved the outlier denominator to `(competitor_id, platform)`. The bug it fixes was
+**not** a missing `GROUP BY` — `competitors.median_views` was a single column serving a table whose
+own schema comment calls multi-platform competitors the designed normal case
+(`platform_handles` is JSONB, `competitor_posts.platform` is per row). One competitor posting to
+TikTok in the low thousands and YouTube in the hundreds of thousands got one median for both, and
+every score for them was then calibrated by **platform mix rather than performance** — criterion 4's
+own "big accounts get big numbers" failure with platform scale substituted for account scale.
+
+On the seeded fixture, pooling turns a genuine 3.00x TikTok breakout into **0.25x** (a flop, filtered
+out of every digest) and a bang-on-median YouTube post into **8.33x** (promoted as a breakthrough).
+Inverted on both posts, in the direction that makes the bigger platform look like the better format.
+The regression test therefore fails as `assert 0.25 == 3.0`.
+
+`competitors.median_views` is KEPT — Brief §B5 names it — redefined by a real `COMMENT ON COLUMN` as
+a display-only rollup, with two independent proofs that nothing scores against it: mutate it and
+every score is byte-identical, and an AST walk asserts no `SELECT` in `research/scoring.py` touches
+it.
+
+**How it was missed is the part worth remembering.** 04-05's plan stated the assumption out loud
+("covers YouTube with zero scoring changes", true only if the median is per-platform) and 04-02's
+implied the opposite. Two plans disagreed **in writing** and neither noticed, because every fixture
+in the repo was single-platform by construction. The fix is as much
+`tests/fixtures/research/seeded/` — the first genuinely two-platform competitor, shared by three
+test files — as it is the migration.
+
+Criterion 1's structural proxy is two-sided: a claim line must carry a resolvable row reference AND
+render that row's own entities. Either half alone passes an invention, so both are asserted, and a
+companion test feeds the checker all three invention shapes to keep it from passing vacuously.
+
+Seven mutations, all caught, all reverted. The instructive one: moving the `cost_ledger` INSERT one
+statement later turned **exactly one** test red out of twenty-two — every presence-only assertion
+about the ledger row stayed green, which is why the ordering test observes the ledger from inside
+the classifier.
+
+`competitor_median_min_n` is **still null and still refusing**, deliberately. See Blockers.
+
+**Next:** 04-03 (worker_scraper boundary, nodriver 3.14 patch, REQ-013 identity harness).
 
 ## 2026-09-04 — 04-01 DONE: the research spine works, and the documented endpoint is dead
 
@@ -642,6 +682,18 @@ None yet.
 
 ### Blockers/Concerns
 
+**`competitor_median_min_n` is null and REFUSES all outlier scoring (04-01, unchanged by 04-02).**
+Until an operator writes a number in `config/invariants.yaml`, `compute_outlier_scores` raises
+`ScoringConfigNotSet` before touching a row and the digest's outlier section renders empty with an
+explicit line saying that may mean "not enough history" rather than "nothing found". 04-RESEARCH
+suggests ~10 and flags it as Assumption A2 in the same breath — the brief's 5–10 floor was for
+trusting a *pattern*, never for a median denominator, so the number is borrowed rather than sourced.
+Every test injects its floor explicitly and two exercise the refusal with the invariant genuinely
+unset; a third guards those two from going vacuous the day it is set. The trade-off the operator is
+choosing between: too low produces noisy scores for small competitors, too high starves the new and
+small accounts the metric exists to surface. This system has no observations of its own yet with
+which to argue either way. **04-06's pipeline stage must surface this as a refusal, not a crash.**
+
 **Open decisions the operator has not made** (genuinely open per kickoff §7 — worth interviewing on
 in the relevant `/gsd:discuss-phase`):
 
@@ -710,6 +762,6 @@ None yet.
 
 ## Session
 
-**Last session:** 2026-09-03T17:36:48.958Z
-**Stopped at:** Completed 03-05-PLAN.md
+**Last session:** 2026-09-04T22:40:00.000Z
+**Stopped at:** Completed 04-02-PLAN.md
 **Resume file:** None

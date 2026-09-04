@@ -519,7 +519,7 @@ lands.
 | Requirement | Phase | Also enforced in | Status |
 |-------------|-------|------------------|--------|
 | REQ-008 Invariants read-only | Phase 01 | — | Complete (01-05) |
-| REQ-009 Spend capped in code | Phase 01 | Phase 03, Phase 05 | **Partial** — see note; Phase 03's generation call sites now carry their own ledger-ordering proof (03-01), which is what the note asks each spending phase for; 03-02 adds the failure-path half — the ledger row survives every failure class, and an ambiguous submit is recorded as `submitted` rather than `failed` so credits spent on a job we never got a handle for stay reconcilable |
+| REQ-009 Spend capped in code | Phase 01 | Phase 03, Phase 04, Phase 05 | **Partial** — see note; Phase 03's generation call sites now carry their own ledger-ordering proof (03-01), which is what the note asks each spending phase for; 03-02 adds the failure-path half — the ledger row survives every failure class, and an ambiguous submit is recorded as `submitted` rather than `failed` so credits spent on a job we never got a handle for stay reconcilable; **Phase 04's only spending call site (`research/tagging.py`) carries the same proof (04-02)** — check-cap → ledger → call per batch, asserted by observing the ledger AT call time, and mutation-verified: moving the INSERT one statement later turns exactly one test red out of twenty-two while every presence-only assertion stays green |
 | REQ-010 Permission discipline | Phase 01 | — | Complete (01-05) |
 | REQ-014 Crash-resume state machine | Phase 01 | — | Complete (01-01) |
 | REQ-027 Versioned strategies | Phase 01 (schema) | Phase 05, Phase 06 | Complete (01-03) |
