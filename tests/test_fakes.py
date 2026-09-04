@@ -26,6 +26,7 @@ import inspect
 import pytest
 
 from connectors.fakes import (
+    FakeCreativeCenter,
     FakeGenerationBackend,
     FakeHiggsfieldCLI,
     FakeNotificationPort,
@@ -135,6 +136,21 @@ FAKES = {
         # `fake_generation` above, whose `data` wrapper was invented before any
         # provider had been measured.
         "id_path": ("job_id",),
+    },
+    "FakeCreativeCenter": {
+        "factory": FakeCreativeCenter,
+        "port": ResearchPort,
+        "primary": lambda fake: fake.fetch({"timeRange": 30, "countryCode": "US"}),
+        # GROUNDED 2026-09-04 (04-01's live capture): every envelope this fake
+        # emits is loaded from tests/fixtures/research/creative_center/.
+        #
+        # `result_count` rather than an id, because a read-only source has no
+        # id to null. The honest analogue of "a 200 with the id missing" here is
+        # "a 200 with the RESULT SET missing" -- and unlike the invented
+        # `data.query_id` in `fake_research` below, that shape was measured: it
+        # is verbatim what the live surface returns for an unrecognised country
+        # code, `items: []` with `BaseResp.StatusCode: 0`.
+        "id_path": ("result_count",),
     },
     "fake_research": {
         "factory": FakeResearchBackend,

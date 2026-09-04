@@ -10,6 +10,7 @@ production path visible in an import line (threat T-01-16).
 """
 
 from connectors.fakes.base import FakeAdapterBase
+from connectors.fakes.fake_creative_center import FakeCreativeCenter
 from connectors.fakes.fake_generation import FakeGenerationBackend
 from connectors.fakes.fake_higgsfield import FakeHiggsfieldCLI
 from connectors.fakes.fake_notification import FakeNotificationPort
@@ -24,6 +25,7 @@ from connectors.fakes.fake_zernio import FakeZernioPublisher
 __all__ = [
     "ADAPTERS",
     "FakeAdapterBase",
+    "FakeCreativeCenter",
     "FakeGenerationBackend",
     "FakeHiggsfieldCLI",
     "FakeNotificationPort",

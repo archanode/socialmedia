@@ -222,16 +222,24 @@ def stage_for(velocity_ratio: float, history: Sequence[float] | None = None) -> 
     window average", which describes BOTH a hashtag sitting at its plateau and
     a hashtag that spiked early and has been sagging back toward the mean ever
     since. Those are opposite signals for anyone deciding whether to use it.
-    When the series maximum falls OUTSIDE the trailing window, the peak has
-    already happened, and a mid-band ratio stages `saturated` rather than
-    `peak`.
+    When the series maximum is STRICTLY HIGHER than anything in the trailing
+    window, the peak has already happened, and a mid-band ratio stages
+    `saturated` rather than `peak`.
+
+    That comparison is deliberately "is the trailing window's own maximum below
+    the series maximum", not "is the argmax outside the trailing window". The
+    two differ on ties, and ties are not an edge case here: a perfectly flat
+    series has thirty equal maxima, `max()` returns the FIRST, and an
+    argmax-based test would therefore call a hashtag sitting exactly at its
+    plateau `saturated` -- which is the one thing this branch exists to
+    distinguish it from.
     """
     if velocity_ratio >= RISING_RATIO_MIN:
         return "rising"
     if velocity_ratio <= SATURATED_RATIO_MAX:
         return "saturated"
     if history:
-        peak_index = max(range(len(history)), key=history.__getitem__)
-        if peak_index < len(history) - TRAILING_WINDOW_DAYS:
+        trailing_peak = max(history[-TRAILING_WINDOW_DAYS:])
+        if trailing_peak < max(history):
             return "saturated"
     return "peak"
