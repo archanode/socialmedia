@@ -301,7 +301,7 @@ from research.digest import (  # noqa: E402
 from research.scoring import compute_outlier_scores  # noqa: E402
 from research.tagging import tag_posts  # noqa: E402
 from tests.seeded_research import SEED_NOW, seed_research  # noqa: E402
-from tests.test_tagging import COMBO_A, FakeClassifier  # noqa: E402
+from tests.test_tagging import COMBO_A, COMBO_C, FakeClassifier  # noqa: E402
 
 TT_PREFIX = "https://www.tiktok.com/@crossposter/video/"
 CROSS_BEST = f"{TT_PREFIX}1006"  # 30,000 views -> 12.0x its TikTok median
@@ -387,9 +387,19 @@ def test_the_outlier_section_carries_scores_names_urls_and_tags(
     assert best.platform == "tiktok"
     assert best.outlier_score == pytest.approx(12.0)
     assert best.views == pytest.approx(30000.0)
-    # Tagged posts carry their five layers into the digest; untagged ones are
-    # rendered as untagged rather than as a guess.
-    assert by_url[f"{TT_PREFIX}1003"].tags == COMBO_A
+    # Tagged posts carry their five layers into the digest. `cross0005` is
+    # YouTube's 12x post and carries COMBO_C; note it is an outlier on its OWN
+    # platform's median, which is the grain the whole phase turns on.
+    assert by_url["https://www.youtube.com/watch?v=cross0005"].tags == COMBO_C
+    # And COMBO_A's five posts are all AT OR BELOW their own medians, so the
+    # digest's best-evidenced pattern contributes no outliers at all -- the two
+    # sections are threshold-gated independently and deliberately.
+    assert not {e.url for e in model.competitor_outliers} & {
+        f"{TT_PREFIX}1001",
+        f"{TT_PREFIX}1002",
+        f"{TT_PREFIX}1003",
+    }
+    assert COMBO_A  # imported for the pattern tests below; asserted here as used
 
 
 def test_outliers_are_ordered_by_score(clean_b5_tables, monkeypatch):
@@ -478,10 +488,15 @@ def test_an_untagged_asset_renders_the_pattern_section_explicitly_empty(
     conn = clean_b5_tables
     seeded = _full_digest(conn, monkeypatch, tag=False)
 
-    text = render_digest(build_digest(conn, seeded.asset_id, now=SEED_NOW))
+    model = build_digest(conn, seeded.asset_id, now=SEED_NOW)
+    text = render_digest(model)
 
     assert "RECURRING PATTERNS" in text
     assert "No tag combination has reached" in text
+    # An untagged outlier renders as UNTAGGED rather than as a plausible guess.
+    assert model.competitor_outliers
+    assert all(e.tags is None for e in model.competitor_outliers)
+    assert "untagged" in text
 
 
 # ---------------------------------------------------------------------------

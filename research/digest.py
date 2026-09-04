@@ -18,11 +18,27 @@ here, not by asking a model to write well:
   cannot be checked is worse than no digest -- it manufactures the feeling of
   being informed. Everything below is a deterministic function of rows.
 
-Scope in this plan
-------------------
-One section: trends. 04-02 adds the competitor and own-performance sections to
-the same `DigestModel`, which is why `DigestModel` has a list-of-sections shape
-rather than a single hardcoded block.
+Sections (04-01 built TRENDS; 04-02 added the other three)
+-----------------------------------------------------------
+TRENDS, COMPETITOR OUTLIERS, RECURRING PATTERNS, OWN PERFORMANCE. Every section
+is threshold-gated by something computed elsewhere and stored:
+
+* an outlier only appears if `competitor_posts.outlier_score` is non-NULL, which
+  `research/scoring.py` leaves NULL for any (competitor, platform) partition
+  below the operator's evidence floor -- so a refused partition is ABSENT here
+  rather than present with a caveat;
+* a pattern only appears if `research/tagging.py` says it cleared the
+  5-examples-across-2-creators floor;
+* an own-performance number is only COMPARED once the publication has passed its
+  platform's maturation window (REQ-004). Before that it appears in a
+  pending-maturation list carrying its age and no numbers at all.
+
+Reference tokens in the rendered text
+--------------------------------------
+`[#7]` is a `trend_signals` id (04-01's format, unchanged), `[#post:7]` a
+`competitor_posts` id, `[#pub:7]` a `publications` id, and `[#posts:1,2,3]` the
+example set behind a pattern. Qualified because a bare integer is ambiguous
+across four tables, and an ambiguous trace is one query away from being no trace.
 
 Escaping
 --------
@@ -43,10 +59,20 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from db.client import log_event
+from metrics.collector import DEFAULT_MATURATION_DAYS, MATURATION_DAYS
+from research.tagging import LAYERS, trusted_patterns
 
 __all__ = [
     "DEFAULT_LOOKBACK_HOURS",
     "DigestModel",
+    "MOVEMENT_WINDOW_DAYS",
+    "MetricMovement",
+    "OUTLIER_MIN_SCORE",
+    "OUTLIER_TOP_N",
+    "OutlierEntry",
+    "PatternEntry",
+    "PendingEntry",
+    "PerformanceEntry",
     "TrendEntry",
     "build_digest",
     "deliver_digest",
@@ -61,6 +87,28 @@ logger = logging.getLogger(__name__)
 DEFAULT_LOOKBACK_HOURS = 36
 
 SOURCE_TYPE = "digest"
+
+#: The lowest `outlier_score` worth calling an outlier.
+#:
+#: 1.0 is a DEFINITION, not a tuned threshold, and the difference matters for
+#: this project's evidence discipline: at exactly 1.0 the post performed at its
+#: own account's median, so `> 1.0` is precisely "beat its own baseline". Any
+#: other number here would be somebody's taste about how big a breakthrough has
+#: to be before it is interesting, which is an `[M]` and would need saying so.
+OUTLIER_MIN_SCORE = 1.0
+
+#: How many outliers the section renders. A LENGTH cap on a message a human
+#: reads on their phone, not an evidence threshold -- everything above
+#: `OUTLIER_MIN_SCORE` is in the model and in the persisted row ids; this only
+#: bounds what is rendered, and the rendered count says so.
+OUTLIER_TOP_N = 10
+
+#: The comparison span for own-performance movement: latest reading against the
+#: reading nearest this many days earlier. Matches `metrics/collector.py`'s
+#: `TAPER_INTERVAL_DAYS`, which is the cadence a matured publication is actually
+#: collected on -- comparing across a shorter span than the data arrives on
+#: would report the gap between two readings that are the same reading.
+MOVEMENT_WINDOW_DAYS = 7
 
 #: Stages worth leading with, most actionable first. Used only for ordering
 #: inside the rendered section -- nothing is dropped on the basis of stage,
@@ -88,24 +136,129 @@ class TrendEntry(BaseModel):
     detected_at: dt.datetime | None = None
 
 
+class OutlierEntry(BaseModel):
+    """
+    One competitor post that beat its own account's median, with its tags.
+
+    `row_id` is the `competitor_posts` id and has no default -- `TrendEntry`'s
+    contract, for its reason. `tags` is `None` for a post the tagger has not
+    reached or refused to tag; the renderer says "untagged" rather than
+    inventing a plausible five-tuple, which is the same distinction
+    `_format_count` draws between "no count" and zero.
+    """
+
+    row_id: int
+    competitor_id: int
+    competitor_name: str
+    platform: str
+    url: str
+    outlier_score: float
+    views: float | None = None
+    tags: dict[str, str] | None = None
+
+
+class PatternEntry(BaseModel):
+    """A tag combination above the trust floor, carrying the posts behind it."""
+
+    tags: dict[str, str]
+    examples: int
+    creators: int
+    post_ids: list[int]
+
+
+class MetricMovement(BaseModel):
+    """
+    One metric's latest reading and its movement over `MOVEMENT_WINDOW_DAYS`.
+
+    `prior` and `delta` are BOTH `None` when there is only one reading. Not
+    zero: a rendered `+0` asserts a measured flat week, and nobody measured it.
+    """
+
+    metric_name: str
+    latest: float
+    collected_at: dt.datetime
+    prior: float | None = None
+    prior_collected_at: dt.datetime | None = None
+    delta: float | None = None
+
+
+class PerformanceEntry(BaseModel):
+    """One MATURED publication and every metric collected for it."""
+
+    row_id: int
+    platform: str
+    age_days: float
+    maturation_days: int
+    metrics: list[MetricMovement] = Field(default_factory=list)
+
+
+class PendingEntry(BaseModel):
+    """
+    One publication still inside its maturation window.
+
+    Deliberately carries NO metric values. REQ-004 forbids scoring before the
+    window closes, and a number printed beside a post in a weekly digest is a
+    comparison whether or not the code calls it one -- the reader does the
+    comparing. So the entry knows the age and the window and nothing else, and
+    the renderer therefore cannot leak an early reading even by accident.
+    """
+
+    row_id: int
+    platform: str
+    age_days: float
+    maturation_days: int
+
+
 class DigestModel(BaseModel):
     """
     The typed digest. Rendering is a pure function of this object.
 
     `asset_id` is optional because portfolio-level research is not attributable
     to one asset -- the same nullability `research_findings.asset_id` carries,
-    and for the same reason.
+    and for the same reason. The three sections 04-02 added are all per-asset,
+    so an unscoped digest renders them as explicitly out of scope rather than as
+    "nothing found", which would be a different and untrue statement.
     """
 
     asset_id: int | None = None
     generated_at: dt.datetime
     lookback_hours: int = DEFAULT_LOOKBACK_HOURS
     trends: list[TrendEntry] = Field(default_factory=list)
+    competitor_outliers: list[OutlierEntry] = Field(default_factory=list)
+    trusted_patterns: list[PatternEntry] = Field(default_factory=list)
+    own_performance: list[PerformanceEntry] = Field(default_factory=list)
+    pending_maturation: list[PendingEntry] = Field(default_factory=list)
+
+    @property
+    def source_rows(self) -> dict[str, list[int]]:
+        """
+        Every source row, QUALIFIED by the table it came from.
+
+        `row_ids` below flattens this for `research_findings.tags`, which 04-01
+        defined as a list of ints and which several rows from four tables can
+        collide inside. This is the unambiguous form, logged with the delivery
+        event so a persisted id is always resolvable back to its table.
+        """
+        pattern_posts = sorted(
+            {post_id for entry in self.trusted_patterns for post_id in entry.post_ids}
+        )
+        outliers = [entry.row_id for entry in self.competitor_outliers]
+        return {
+            "trend_signals": [entry.row_id for entry in self.trends],
+            "competitor_posts": sorted(set(outliers) | set(pattern_posts)),
+            "publications": [entry.row_id for entry in self.own_performance]
+            + [entry.row_id for entry in self.pending_maturation],
+        }
 
     @property
     def row_ids(self) -> list[int]:
         """Every source row this digest rests on, for the persisted tag list."""
-        return [entry.row_id for entry in self.trends]
+        seen: list[int] = []
+        for ids in self.source_rows.values():
+            for row_id in ids:
+                if row_id not in seen:
+                    seen.append(row_id)
+        return seen
 
 
 def build_digest(
@@ -147,11 +300,177 @@ def build_digest(
     ]
     entries.sort(key=lambda e: (_STAGE_ORDER.get(e.stage, 9), -(e.velocity_ratio or 0.0)))
 
+    outliers: list[OutlierEntry] = []
+    patterns: list[PatternEntry] = []
+    matured: list[PerformanceEntry] = []
+    pending: list[PendingEntry] = []
+    if asset_id is not None:
+        outliers = _build_outliers(conn, asset_id)
+        patterns = [
+            PatternEntry(
+                tags=pattern.tags,
+                examples=pattern.examples,
+                creators=pattern.creators,
+                post_ids=list(pattern.post_ids),
+            )
+            for pattern in trusted_patterns(conn, asset_id, now=generated_at)
+        ]
+        matured, pending = _build_own_performance(conn, asset_id, generated_at)
+
     return DigestModel(
         asset_id=asset_id,
         generated_at=generated_at,
         lookback_hours=lookback_hours,
         trends=entries,
+        competitor_outliers=outliers,
+        trusted_patterns=patterns,
+        own_performance=matured,
+        pending_maturation=pending,
+    )
+
+
+def _build_outliers(conn: Any, asset_id: int) -> list[OutlierEntry]:
+    """
+    Competitor posts that beat their own account's median, best first.
+
+    `outlier_score IS NOT NULL` is the whole evidence gate and it is inherited
+    rather than re-derived: `research/scoring.py` leaves the column NULL for
+    every (competitor, platform) partition below the operator's floor, so a
+    partition that refused cannot appear here no matter what this query does.
+    Re-deriving a score here would let the digest disagree with the row.
+    """
+    rows = conn.execute(
+        "SELECT p.id, p.competitor_id, c.name, p.platform, p.url, p.outlier_score, "
+        "p.captured_json, p.tags_json "
+        "FROM competitor_posts p "
+        "JOIN competitors c ON c.id = p.competitor_id "
+        "WHERE c.asset_id = %s AND p.outlier_score IS NOT NULL AND p.outlier_score > %s "
+        "ORDER BY p.outlier_score DESC, p.id "
+        "LIMIT %s",
+        (asset_id, OUTLIER_MIN_SCORE, OUTLIER_TOP_N),
+    ).fetchall()
+
+    entries: list[OutlierEntry] = []
+    for row_id, competitor_id, name, platform, url, score, captured, tags in rows:
+        views = (captured or {}).get("views")
+        entries.append(
+            OutlierEntry(
+                row_id=row_id,
+                competitor_id=competitor_id,
+                competitor_name=name,
+                platform=platform,
+                url=url,
+                outlier_score=float(score),
+                views=float(views) if isinstance(views, (int, float)) else None,
+                tags=(
+                    {layer: str(tags[layer]) for layer in LAYERS}
+                    if isinstance(tags, dict) and all(layer in tags for layer in LAYERS)
+                    else None
+                ),
+            )
+        )
+    return entries
+
+
+def _build_own_performance(
+    conn: Any, asset_id: int, generated_at: dt.datetime
+) -> tuple[list[PerformanceEntry], list[PendingEntry]]:
+    """
+    Split this asset's publications on REQ-004's maturation line.
+
+    Everything younger than its platform's window goes into `pending` with no
+    numbers attached; everything older gets its movement computed. The window
+    comes from `metrics/collector.MATURATION_DAYS`, and an unknown platform gets
+    `DEFAULT_MATURATION_DAYS` -- the LONGEST known window, not the shortest.
+    Guessing short here would license a comparison the requirement forbids,
+    which is the direction that cannot be undone once an operator has read it.
+    """
+    publications = conn.execute(
+        "SELECT p.id, ch.platform, p.published_at "
+        "FROM publications p "
+        "JOIN channels ch ON ch.id = p.channel_id "
+        "WHERE ch.asset_id = %s AND p.status = 'published' "
+        "AND p.published_at IS NOT NULL "
+        "ORDER BY p.published_at DESC, p.id",
+        (asset_id,),
+    ).fetchall()
+    if not publications:
+        return [], []
+
+    matured: list[PerformanceEntry] = []
+    pending: list[PendingEntry] = []
+    for publication_id, platform, published_at in publications:
+        age_days = (generated_at - published_at).total_seconds() / 86400.0
+        window = MATURATION_DAYS.get(platform, DEFAULT_MATURATION_DAYS)
+        if age_days < window:
+            pending.append(
+                PendingEntry(
+                    row_id=publication_id,
+                    platform=platform,
+                    age_days=age_days,
+                    maturation_days=window,
+                )
+            )
+        else:
+            matured.append(
+                PerformanceEntry(
+                    row_id=publication_id,
+                    platform=platform,
+                    age_days=age_days,
+                    maturation_days=window,
+                )
+            )
+
+    if matured:
+        readings = conn.execute(
+            "SELECT publication_id, metric_name, value, collected_at "
+            "FROM metrics_timeseries WHERE publication_id = ANY(%s::bigint[]) "
+            "ORDER BY publication_id, metric_name, collected_at",
+            ([entry.row_id for entry in matured],),
+        ).fetchall()
+        series: dict[tuple[int, str], list[tuple[float, dt.datetime]]] = {}
+        for publication_id, metric_name, value, collected_at in readings:
+            series.setdefault((publication_id, metric_name), []).append(
+                (float(value), collected_at)
+            )
+        for entry in matured:
+            for (publication_id, metric_name), points in sorted(series.items()):
+                if publication_id != entry.row_id:
+                    continue
+                entry.metrics.append(_movement(metric_name, points))
+
+    return matured, pending
+
+
+def _movement(
+    metric_name: str, points: list[tuple[float, dt.datetime]]
+) -> MetricMovement:
+    """
+    Latest reading versus the reading nearest `MOVEMENT_WINDOW_DAYS` earlier.
+
+    "Nearest the target" rather than "the newest one older than the target":
+    collection is a daily-then-weekly taper (D-42), so the reading that actually
+    exists near a week ago may be either side of the mark, and picking only from
+    one side silently widens the comparison span without saying so.
+    """
+    latest_value, latest_at = points[-1]
+    earlier = points[:-1]
+    if not earlier:
+        return MetricMovement(
+            metric_name=metric_name, latest=latest_value, collected_at=latest_at
+        )
+
+    target = latest_at - dt.timedelta(days=MOVEMENT_WINDOW_DAYS)
+    prior_value, prior_at = min(
+        earlier, key=lambda point: abs((point[1] - target).total_seconds())
+    )
+    return MetricMovement(
+        metric_name=metric_name,
+        latest=latest_value,
+        collected_at=latest_at,
+        prior=prior_value,
+        prior_collected_at=prior_at,
+        delta=latest_value - prior_value,
     )
 
 
@@ -165,6 +484,41 @@ def _format_count(value: int | None) -> str:
     # absent measurement into a measured zero -- the exact laundering this
     # phase's velocity refusal exists to prevent, arriving via the renderer.
     return "no 30d count" if value is None else f"{value:,} uses/30d"
+
+
+def _scope_prefix(model: DigestModel) -> str:
+    """
+    Distinguishes "nothing found" from "not asked".
+
+    A portfolio-level digest has no asset to read competitors or publications
+    for. Rendering the ordinary empty line would state that nothing cleared a
+    threshold, which is a different claim from "this section was out of scope",
+    and it is the sort of small untruth that makes an operator stop trusting the
+    honest empty lines too.
+    """
+    return "" if model.asset_id is not None else "Not scoped to an asset. "
+
+
+def _format_views(views: float | None) -> str:
+    return "views not captured" if views is None else f"{views:,.0f} views"
+
+
+def _format_tags(tags: dict[str, str] | None) -> str:
+    if not tags:
+        return "untagged"
+    return "/".join(tags[layer] for layer in LAYERS)
+
+
+def _format_delta(movement: MetricMovement) -> str:
+    """
+    A signed delta, or "first reading" -- never a zero standing in for absence.
+
+    `+0` and "we have only ever measured this once" are different findings, and
+    the second one printed as the first is a flat week nobody observed.
+    """
+    if movement.delta is None:
+        return "first reading"
+    return f"{movement.delta:+,.0f} vs {MOVEMENT_WINDOW_DAYS}d prior"
 
 
 def render_digest(model: DigestModel) -> str:
@@ -199,8 +553,71 @@ def render_digest(model: DigestModel) -> str:
             )
 
     lines.append("")
+    lines.append("COMPETITOR OUTLIERS")
+    if not model.competitor_outliers:
+        lines.append(
+            f"  {_scope_prefix(model)}No competitor post above "
+            f"{OUTLIER_MIN_SCORE:.1f}x its own account's median for its own "
+            f"platform. A partition below the evidence floor is refused, not "
+            f"estimated, so this may also mean nothing has enough history yet."
+        )
+    else:
+        for outlier in model.competitor_outliers:
+            lines.append(
+                f"  [{outlier.outlier_score:.2f}x] \"{outlier.competitor_name}\" on "
+                f"{outlier.platform} — {_format_views(outlier.views)} — "
+                f"{_format_tags(outlier.tags)} — {outlier.url} "
+                f"[#post:{outlier.row_id}]"
+            )
+
+    lines.append("")
+    lines.append("RECURRING PATTERNS")
+    if not model.trusted_patterns:
+        lines.append(
+            f"  {_scope_prefix(model)}No tag combination has reached the trust "
+            f"floor. Below it a combination is absent rather than hedged — a "
+            f"hedged pattern is still a pattern by the time it reaches a strategy."
+        )
+    else:
+        for pattern in model.trusted_patterns:
+            ids = ",".join(str(post_id) for post_id in pattern.post_ids)
+            lines.append(
+                f"  {pattern.examples} examples across {pattern.creators} creators: "
+                f"{' / '.join(pattern.tags[layer] for layer in LAYERS)} [#posts:{ids}]"
+            )
+
+    lines.append("")
+    lines.append("OWN PERFORMANCE")
+    if not model.own_performance:
+        lines.append(
+            f"  {_scope_prefix(model)}No publication has passed its maturation "
+            f"window, so nothing is compared (REQ-004)."
+        )
+    else:
+        for entry in model.own_performance:
+            for movement in entry.metrics:
+                lines.append(
+                    f"  {entry.platform} — {movement.metric_name}: "
+                    f"{movement.latest:,.0f} ({_format_delta(movement)}) "
+                    f"[#pub:{entry.row_id}]"
+                )
+
+    if model.pending_maturation:
+        lines.append("")
+        lines.append("PENDING MATURATION (no numbers compared — REQ-004)")
+        for entry in model.pending_maturation:
+            lines.append(
+                f"  {entry.platform} — {entry.age_days:.1f}d old, matures at "
+                f"{entry.maturation_days}d [#pub:{entry.row_id}]"
+            )
+
+    lines.append("")
     lines.append(
-        f"{len(model.trends)} signal(s), every line traceable to a trend_signals row id."
+        f"{len(model.trends)} trend signal(s), "
+        f"{len(model.competitor_outliers)} outlier(s), "
+        f"{len(model.trusted_patterns)} trusted pattern(s), "
+        f"{len(model.own_performance)} matured publication(s). "
+        f"Every line above traceable to a row id."
     )
     return "\n".join(lines)
 
@@ -247,10 +664,21 @@ def deliver_digest(
         finding_id=finding_id,
         asset_id=asset_id,
         trend_count=len(model.trends),
+        outlier_count=len(model.competitor_outliers),
+        pattern_count=len(model.trusted_patterns),
+        matured_count=len(model.own_performance),
+        pending_count=len(model.pending_maturation),
         source_row_ids=model.row_ids,
-        empty=not model.trends,
+        # The qualified form. `research_findings.tags` is a flat list of ints
+        # (04-01's contract) and four tables' ids can collide inside it; this is
+        # where a persisted id stays resolvable back to the table it came from.
+        source_rows=model.source_rows,
+        empty=not model.row_ids,
     )
 
-    title = f"Research digest ({len(model.trends)} trend signal(s))"
+    title = (
+        f"Research digest ({len(model.trends)} trend signal(s), "
+        f"{len(model.competitor_outliers)} outlier(s))"
+    )
     notifier.page(title, body, finding_id=finding_id)
     return finding_id, model
