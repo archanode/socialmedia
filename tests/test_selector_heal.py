@@ -71,6 +71,37 @@ def failing_outcome(html: str):
     )
 
 
+def code_only(module) -> str:
+    """
+    The module's CODE, with docstrings and comments removed.
+
+    A raw `read_text()` scan for a forbidden name is the wrong instrument, and
+    03-05 hit the same wall: this module's own docstring EXPLAINS why it must
+    not fetch and why it must not import the SDK, naming both -- so a substring
+    scan fails on the prose that forbids the thing. Delimiting to real code is
+    what makes the assertion about behaviour instead of vocabulary, and it is
+    strictly stricter: a name appearing in `ast.unparse` output is a name the
+    interpreter will act on.
+    """
+    import ast
+
+    tree = ast.parse(pathlib.Path(module.__file__).read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if not isinstance(
+            node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+        ):
+            continue
+        body = node.body
+        if (
+            body
+            and isinstance(body[0], ast.Expr)
+            and isinstance(body[0].value, ast.Constant)
+            and isinstance(body[0].value.value, str)
+        ):
+            node.body = body[1:] or [ast.Pass()]
+    return ast.unparse(tree)
+
+
 def fixed_model(selector: str, kind: str = "css"):
     """A model that always proposes one selector, and counts its invocations."""
 
@@ -263,9 +294,7 @@ def test_revalidation_runs_against_the_triggering_page_not_a_refetch(clean_b5_ta
     seed_asset(conn)
     seed_default_selectors(conn)
 
-    import inspect
-
-    source = inspect.getsource(selector_heal)
+    source = code_only(selector_heal)
     for forbidden in ("httpx", "requests", "urlopen", "launch_scrape_job"):
         assert forbidden not in source, (
             f"research/selector_heal.py mentions {forbidden!r}; the heal path "
@@ -706,7 +735,7 @@ def test_the_heal_module_reaches_the_sdk_only_through_run_structured_call():
     budget and a schema" checkable. Widening that list for this module would
     convert a structural guarantee into a list somebody appends to.
     """
-    source = pathlib.Path(selector_heal.__file__).read_text(encoding="utf-8")
+    source = code_only(selector_heal)
     assert "claude_agent_sdk" not in source
     assert "run_structured_call" in source
 
@@ -714,6 +743,7 @@ def test_the_heal_module_reaches_the_sdk_only_through_run_structured_call():
 def test_the_heal_module_never_writes_invariants():
     """REQ-008. The self-heal writes selectors; it has no business anywhere near
     the file that holds the spend cap and the evidence thresholds."""
-    source = pathlib.Path(selector_heal.__file__).read_text(encoding="utf-8")
+    source = code_only(selector_heal)
     assert "invariants.yaml" not in source
     assert "write_text" not in source
+    assert "open(" not in source
