@@ -71,7 +71,8 @@ explicitly degradable module, not load-bearing infrastructure.
 SPIKE-003's own verdict stands as the phase's ceiling on scraper confidence: nodriver 0.50.3 does
 not import on this project's Python 3.14 out of the box (a one-line encoding fix resolves it, but
 *how that fix is durably applied* is unresolved and matters — see Common Pitfalls #1), Camoufox and
-Zendriver both import clean, Zendriver is AGPL-3.0 (a licensing decision not made), and the cited
+Zendriver both import clean, Zendriver is AGPL-3.0 (~~a licensing decision not made~~ — **corrected
+2026-09-04, D-52: so is nodriver, and AGPL is now accepted**), and the cited
 "90% benchmark" is a success rate across 31 heterogeneous hardened targets — not a block-rate
 projection for TikTok/Instagram under this phase's actual access pattern (100 paced requests,
 weekly, sustained). No source anywhere states that number for this phase's actual conditions; this
@@ -127,7 +128,7 @@ operator-gated task.
 
 | Library | Version | Purpose | When to Use |
 |---------|---------|---------|-------------|
-| zendriver | 0.16.0 | Maintenance fallback if nodriver's single-maintainer, restricted-issue-tracker profile materializes into an actual stall | **Do not adopt as primary without resolving the AGPL-3.0 question first** — flagged, not decided, per the phase's own explicit instruction (see Open Questions #3) |
+| zendriver | 0.16.0 | Maintenance fallback if nodriver's single-maintainer, restricted-issue-tracker profile materializes into an actual stall | ~~**Do not adopt as primary without resolving the AGPL-3.0 question first**~~ — **corrected 2026-09-04 (D-52):** nodriver is AGPL-3.0 too, and AGPL is accepted. Not adopted, on redundancy grounds only (see Open Questions #3) |
 | pydantic | 2.13.4 (already pinned, Phase 1) | Schema validation gate for every extracted value | Already the project's structured-output standard; this is what makes REQ-017's "malformed" case checkable rather than judgment-call |
 
 ### Alternatives Considered
@@ -585,6 +586,15 @@ before being treated as a locked decision.
 3. **Zendriver's AGPL-3.0 license.** CLAUDE.md states explicitly: *"this is a licensing decision
    this project has not made."* Surfaced here, not resolved — per the phase's own explicit
    instruction not to decide it in research.
+   > **SUPERSEDED BY D-52 (operator, 2026-09-04), recorded at 04-01 execution.** The premise was
+   > wrong: `nodriver` — this phase's PRIMARY scraper — is ALSO AGPL-3.0, verified against PyPI's
+   > `license` metadata for 0.50.3 and GitHub's licence API for `UltrafunkAmsterdam/nodriver`.
+   > SPIKE-003's "nodriver's more permissive licensing" was asserted without checking. D-52
+   > ACCEPTS AGPL for this project (internal tooling, never distributed, no third-party network
+   > interaction) and keeps nodriver primary. **Consequence: zendriver may no longer be excluded
+   > on licence grounds** — it is excluded on redundancy, argued on its own terms.
+   >
+   > *(Original resolution, retained for the record:)*
    > **RESOLVED: deliberately deferred to operator.** zendriver is neither approved nor installed
    > (04-01 Task 1 records it flagged-not-decided; 04-03 carries a MUST-NOT-install prohibition
    > until the AGPL decision is made).

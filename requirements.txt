@@ -103,3 +103,90 @@ c2pa-python==0.37.8
 # Same shape as CLAUDE.md's SPIKE-003 note on `nodriver`: a package that
 # installs and does not run. Recorded here so the next plan does not
 # rediscover it.
+
+# --- Phase 4, the research engine --------------------------------------------
+#
+# All five packages below were flagged [ASSUMED] by 04-RESEARCH.md's Package
+# Legitimacy Audit and cleared by a blocking-human checkpoint (plan 04-01
+# Task 1) on 2026-09-04.
+#
+# What the flag actually was, recorded so nobody re-litigates it from the table
+# alone: the automated `gsd-tools package-legitimacy check` seam was NOT PRESENT
+# in the research environment, so every verdict in that table is manually
+# reasoned rather than tool-produced. That is one tooling absence, not five
+# independent findings -- but a manually-reasoned verdict is not a checked one,
+# which is exactly why the checkpoint was mandatory and not auto-approvable.
+#
+# Operator verification, 2026-09-04 -- PyPI publish attestations where they
+# exist (an attestation binds a release to the exact repo and workflow that
+# built it, which is stronger evidence than a repository URL an uploader typed):
+#   google-api-python-client 2.200.0  ATTESTED  publisher Google;
+#                                     github.com/googleapis/google-api-python-client
+#   lxml                     6.1.3    no attestation; page declares
+#                                     github.com/lxml/lxml, 130 releases, BSD-3
+#   beautifulsoup4           4.15.0   no attestation AND no GitHub repo -- and
+#                                     that is LEGITIMATE, not a flag: the project
+#                                     predates GitHub and ships from crummy.com /
+#                                     Launchpad. 54 releases, MIT. (Compare
+#                                     03-01's c2pa-python, whose "no-repository"
+#                                     flag WAS resolved by an attestation; here
+#                                     there is no attestation and the provenance
+#                                     is historical instead. Same verdict, an
+#                                     entirely different piece of evidence.)
+#   nodriver                 0.50.3   no attestation; page declares
+#                                     UltrafunkAmsterdam/nodriver, 43 releases
+#   camoufox                 0.5.5    no attestation; page declares
+#                                     daijro/camoufox, 48 releases
+# All five are the current latest on the index, checked live 2026-09-04.
+#
+# LICENCE -- this correction is load-bearing (D-52, operator, 2026-09-04):
+# `nodriver` is AGPL-3.0. Verified two ways, not assumed: PyPI's metadata for
+# 0.50.3 carries the full AGPL text in its `license` field, and GitHub's licence
+# API returns spdx_id AGPL-3.0 for UltrafunkAmsterdam/nodriver. SPIKE-003 had
+# asserted a contrast with "nodriver's more permissive licensing" WITHOUT
+# checking it, and 04-01-PLAN.md inherited that error. AGPL is ACCEPTED: this is
+# internal tooling, never distributed, with no third party interacting with it
+# over a network, so §13's network trigger is not met. Note the system DOES
+# modify nodriver (the 3.14 encoding patch below), which is what makes this a
+# real decision rather than a formality.
+# camoufox's own metadata disagrees with itself -- PyPI says MIT, daijro/camoufox
+# says MPL-2.0. Do not quote the MIT claim. MPL-2.0 is file-level copyleft and
+# imposes nothing on this codebase either way, so the disagreement changes no
+# decision -- but an unnoticed licence claim is how the last one went wrong.
+beautifulsoup4==4.15.0
+lxml==6.1.3
+
+# google-api-python-client==2.200.0 -- PINNED, DELIBERATELY NOT INSTALLED HERE.
+# Approved at 04-01's legitimacy checkpoint; plan 04-05 (YouTube Data API v3) is
+# its first consumer and installs it. Recorded now so the approval and the exact
+# version live in one place rather than being re-derived later from a search
+# result -- the failure mode c2pa-python demonstrated, where a plain web search
+# still surfaces a version seventy-odd releases stale.
+#
+# nodriver==0.50.3 and camoufox==0.5.5 -- same shape: approved and pinned here,
+# installed by plan 04-03, their first consumer.
+#
+# nodriver CARRIES A KNOWN BREAKAGE, measured not assumed (SPIKE-003,
+# 2026-09-02): it installs clean and then FAILS TO IMPORT on this machine's
+# Python 3.14.3 -- `SyntaxError` from a raw 0xB1 byte in nodriver/cdp/network.py
+# with no encoding declaration. A one-line encoding declaration fixes it, which
+# makes this a patch rather than a re-decision -- but a manual venv edit DOES NOT
+# SURVIVE `pip install -r requirements.txt`, and CLAUDE.md says directly that a
+# silent patch which stops applying after a reinstall is worse than the crash it
+# fixes. Plan 04-03 owns applying that fix durably. Do not un-comment these lines
+# to "just try it": an unpatched nodriver import inside an unattended scheduled
+# job is a crash with no warning at install time.
+# google-api-python-client==2.200.0
+# nodriver==0.50.3
+# camoufox==0.5.5
+#
+# zendriver==0.16.0 -- NOT PRESENTED at the checkpoint, NOT INSTALLED, and THE
+# REASON HAS CHANGED. Recorded because the old reason is still written down
+# elsewhere: 04-RESEARCH.md and 04-01-PLAN.md both exclude zendriver as AGPL-3.0
+# "pending a licensing decision this project has not made". D-52 made that
+# decision (accept AGPL), and nodriver turned out to carry the same licence
+# anyway -- so excluding zendriver on licence grounds is no longer a principled
+# line, it is a line the primary dependency already crosses. It stays out on
+# REDUNDANCY: nodriver (patched) plus camoufox already provide two independent
+# detection surfaces -- Chrome-over-CDP and Gecko -- and a third would be
+# maintained for nothing.
