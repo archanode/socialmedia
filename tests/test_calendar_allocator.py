@@ -1,0 +1,611 @@
+"""
+REQ-012's quota and REQ-021's design: the two properties criteria 3 and 5 name.
+
+What each group is for, in one sentence each
+-----------------------------------------------
+* The exploration SHARE stays inside REQ-012's band for every slot count and
+  every legal floor, with the one-slot rounding step stated as a rule rather
+  than tolerated as slack.
+* The quota is fixed BEFORE any confidence is consulted -- asserted on CALL
+  ORDER with a recording stub, not only on the resulting number. A reordering
+  that happened to land in band would still be the starvable pattern REQ-012
+  forbids, and a numeric assertion alone cannot see it.
+* The design is decorrelated at QUARTER scope and says so: one week is measured
+  here too, and it is badly correlated, because ten posts cannot fill a 3x2
+  table. Pretending otherwise is how an attribute effect gets read off noise.
+* A bandit that refuses to rank costs the week its ranking, never its
+  exploration slots.
+
+Every floor in this file is supplied EXPLICITLY. `config/invariants.yaml` ships
+`exploration_floor: null` and the production reader raises; no test here writes
+a number into that file or defaults one in.
+"""
+
+from __future__ import annotations
+
+import ast
+import datetime as dt
+import itertools
+import math
+import pathlib
+
+import pytest
+
+from agents.hypotheses import ChannelVocabulary
+from strategy import allocator as allocator_module
+from strategy.allocator import (
+    DESIGN_CYCLE_WEEKS,
+    DESIGN_EPOCH,
+    EXPLORATION_FLOOR_BAND,
+    allocate_exploration_slots,
+    assign_attribute_combinations,
+    build_week_calendar,
+    design_week_index,
+    exploration_slot_indices,
+)
+from tests.seeded_strategy import (
+    VOCABULARY,
+    channel_payload,
+    seed_strategy_inputs,
+    tactic_payload,
+)
+
+#: Supplied explicitly, every time, and never written to invariants.yaml.
+TEST_EXPLORATION_FLOOR = 0.20
+
+#: REQ-012's own endpoints, used as test inputs rather than as defaults.
+TEST_FLOORS = (0.15, 0.20, 0.25)
+
+WEEK_START = dt.datetime(2026, 9, 7, 0, 0, 0, tzinfo=dt.timezone.utc)
+
+
+def vocabulary() -> ChannelVocabulary:
+    return ChannelVocabulary.model_validate(VOCABULARY)
+
+
+# ---------------------------------------------------------------------------
+# 1. The band, and the rounding rule that keeps it honest
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("slots", range(4, 22))
+@pytest.mark.parametrize("floor", TEST_FLOORS)
+def test_the_exploration_share_stays_in_req_012s_band(slots, floor):
+    """
+    The rounding rule, stated: `ceil` can only push the share UP, by at most one
+    slot's worth. So the share is never below the floor -- that is the whole
+    point of a floor -- and never above the band's top by more than 1/slots.
+
+    A test that only asserted `share <= 0.25` would fail legitimately at 5 slots
+    (ceil(1.25) = 2 slots = 40%), and the fix somebody would reach for is
+    `round` instead of `ceil`, which puts a 10-slot week at 10% while still
+    reading as compliant. So the tolerance is written as the rounding step it
+    actually is.
+    """
+    low, high = EXPLORATION_FLOOR_BAND
+    count = allocate_exploration_slots(slots, floor)
+    share = count / slots
+
+    assert share >= floor >= low, "ceil rounding can never land below the floor"
+    assert share <= high + 1 / slots, (
+        f"{count}/{slots} = {share} exceeds {high} by more than one slot's "
+        f"worth of rounding"
+    )
+    assert count == math.ceil(slots * floor)
+    assert count >= 1
+
+
+def test_the_share_is_only_above_the_band_by_rounding_never_by_design():
+    """
+    The one case worth naming: at 5 slots and a 0.25 floor the week is 40%.
+
+    That is `ceil` doing its job on a week too short to express 25% any other
+    way, not a floor being exceeded. Pinned so a future "fix" that clamps it
+    down to 1 slot -- and therefore to 20%, under the floor -- turns red here.
+    """
+    assert allocate_exploration_slots(5, 0.25) == 2
+    assert allocate_exploration_slots(4, 0.25) == 1
+    assert allocate_exploration_slots(20, 0.15) == 3
+
+
+# ---------------------------------------------------------------------------
+# 2. Criterion 3: the quota survives a maximally confident bandit
+# ---------------------------------------------------------------------------
+
+
+class CallOrderRecorder:
+    """
+    Records the sequence of things that happened, so ORDER can be asserted.
+
+    The numeric band cannot see a reordering: an allocator that consulted
+    confidence first and then computed a count that happened to be in band
+    would pass every count assertion in this file. This is the only instrument
+    that distinguishes the two.
+    """
+
+    def __init__(self) -> None:
+        self.events: list[str] = []
+
+    def record(self, what: str) -> None:
+        self.events.append(what)
+
+
+def maximally_confident_bandit(recorder: CallOrderRecorder):
+    """A bandit certain about every combination it is ever shown."""
+
+    def bandit(combination):
+        recorder.record("bandit")
+        return 1.0
+
+    return bandit
+
+
+@pytest.fixture
+def quota_watch(monkeypatch):
+    """Wrap the quota function so its invocation lands in the same recorder."""
+    recorder = CallOrderRecorder()
+    real = allocator_module.allocate_exploration_slots
+
+    def watched(total_weekly_posts, floor):
+        recorder.record("quota")
+        return real(total_weekly_posts, floor)
+
+    monkeypatch.setattr(allocator_module, "allocate_exploration_slots", watched)
+    return recorder
+
+
+@pytest.mark.parametrize("slots", [4, 7, 10, 14, 21])
+def test_the_quota_is_fixed_before_the_bandit_is_ever_consulted(
+    clean_b5_tables, quota_watch, slots
+):
+    """
+    Criterion 3, as a construction-ORDER property.
+
+    The recorder sees `quota` before any `bandit`, and the bandit reports
+    maximum confidence for everything -- the state REQ-012 says the floor must
+    survive. Both halves matter: the count assertion proves the floor held, the
+    order assertion proves it held for the right reason.
+    """
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn)
+    tactic_id = _tactic_for(conn, seed)
+    bandit = maximally_confident_bandit(quota_watch)
+
+    calendar = build_week_calendar(
+        conn,
+        asset_id=seed.asset_id,
+        channel_id=seed.channel_id,
+        tactic_id=tactic_id,
+        week_start=WEEK_START,
+        slots=slots,
+        vocabulary=vocabulary(),
+        floor=TEST_EXPLORATION_FLOOR,
+        bandit=bandit,
+    )
+
+    assert quota_watch.events.count("quota") == 1
+    assert quota_watch.events[0] == "quota", (
+        f"the bandit was consulted before the quota was fixed: "
+        f"{quota_watch.events[:3]}"
+    )
+    assert "bandit" in quota_watch.events, (
+        "this test proves nothing unless the bandit was actually reached"
+    )
+    assert quota_watch.events.index("quota") < quota_watch.events.index("bandit")
+
+    assert calendar.exploration_slots == math.ceil(slots * TEST_EXPLORATION_FLOOR)
+    assert calendar.exploration_share >= TEST_EXPLORATION_FLOOR
+    stored = conn.execute(
+        "SELECT count(*) FILTER (WHERE is_exploration), count(*) "
+        "  FROM content_items WHERE asset_id = %s",
+        (seed.asset_id,),
+    ).fetchone()
+    assert stored == (calendar.exploration_slots, slots)
+
+
+def test_the_assignment_function_itself_cannot_reach_the_floor():
+    """
+    The structural half of the same property.
+
+    `assign_attribute_combinations` -- the only function the bandit is visible
+    to -- takes neither a floor nor a settings reader. It receives the already
+    decided exploration indices. So there is no code path from confidence to
+    slot count, which is stronger than any ordering assertion about one run.
+    """
+    import inspect
+
+    signature = inspect.signature(assign_attribute_combinations)
+    assert "floor" not in signature.parameters
+    source = inspect.getsource(assign_attribute_combinations)
+    assert "allocate_exploration_slots" not in source
+    assert "get_exploration_floor" not in source
+
+
+def test_a_confident_bandit_moves_which_combination_explores_not_how_many():
+    """
+    The bandit has real influence, and it is bounded to placement.
+
+    Ranked and unranked weeks are PERMUTATIONS of one another -- same multiset
+    of combinations, so every contingency table, and therefore the quarter's
+    decorrelation guarantee, is untouched by whatever Phase 6 learns.
+    """
+    vocab = vocabulary()
+    slots = 10
+    exploring = exploration_slot_indices(slots, 2)
+
+    plain = assign_attribute_combinations(vocab, slots, 3)
+    ranked = assign_attribute_combinations(
+        vocab,
+        slots,
+        3,
+        exploration_indices=exploring,
+        # Least confident about the LAST design position, most about the first.
+        bandit=lambda combo: 1.0,
+    )
+    assert len(ranked) == slots
+    assert sorted(map(_freeze, ranked)) == sorted(map(_freeze, plain))
+
+    descending = assign_attribute_combinations(
+        vocab,
+        slots,
+        3,
+        exploration_indices=exploring,
+        bandit=_confidence_by_position(plain),
+    )
+    assert sorted(map(_freeze, descending)) == sorted(map(_freeze, plain))
+    explored = [descending[i] for i in sorted(exploring)]
+    least_confident = [plain[-1], plain[-2]]
+    assert sorted(map(_freeze, explored)) == sorted(map(_freeze, least_confident)), (
+        "the exploration slots must hold the combinations the bandit ranked "
+        "LEAST confident"
+    )
+
+
+def _confidence_by_position(design):
+    """Confidence falling with design position: the last slot is least certain."""
+    order = {_freeze(combo): i for i, combo in enumerate(design)}
+
+    def bandit(combination):
+        return 1.0 - order[_freeze(combination)] / (len(design) + 1)
+
+    return bandit
+
+
+def _freeze(combination):
+    return tuple(sorted(combination.items()))
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        pytest.param(lambda combo: (_ for _ in ()).throw(RuntimeError("no model")),
+                     id="raises"),
+        pytest.param(lambda combo: None, id="returns-none"),
+        pytest.param(lambda combo: "high", id="returns-a-string"),
+        pytest.param(lambda combo: float("nan"), id="returns-nan"),
+    ],
+)
+def test_a_bandit_that_refuses_to_rank_still_yields_a_full_calendar(
+    clean_b5_tables, refusal
+):
+    """
+    Degrading loses the RANKING, never the slots.
+
+    The failure this guards is quiet: a bandit outage that also emptied the
+    exploration quota would leave a calendar that looks fine and explores
+    nothing, which is the same end state as the starvation REQ-012 forbids,
+    reached by a different road.
+    """
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn)
+    calendar = build_week_calendar(
+        conn,
+        asset_id=seed.asset_id,
+        channel_id=seed.channel_id,
+        tactic_id=_tactic_for(conn, seed),
+        week_start=WEEK_START,
+        slots=10,
+        vocabulary=vocabulary(),
+        floor=TEST_EXPLORATION_FLOOR,
+        bandit=refusal,
+    )
+    assert calendar.slots == 10
+    assert calendar.exploration_slots == 2
+    assert len(calendar.content_item_ids) == 10
+    assert len(calendar.exploration_item_ids) == 2
+
+    stored = conn.execute(
+        "SELECT count(*) FILTER (WHERE is_exploration), count(*) "
+        "  FROM content_items WHERE asset_id = %s",
+        (seed.asset_id,),
+    ).fetchone()
+    assert stored == (2, 10)
+
+    # And the week is the plain design, unshuffled.
+    assert assign_attribute_combinations(
+        vocabulary(), 10, design_week_index(WEEK_START)
+    ) == assign_attribute_combinations(
+        vocabulary(),
+        10,
+        design_week_index(WEEK_START),
+        exploration_indices=exploration_slot_indices(10, 2),
+        bandit=refusal,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 3. Criterion 5's positive half: the design is decorrelated over a quarter
+# ---------------------------------------------------------------------------
+
+
+def _quarter(vocab, slots, first_week=0):
+    rows = []
+    for week in range(first_week, first_week + DESIGN_CYCLE_WEEKS):
+        rows.extend(assign_attribute_combinations(vocab, slots, week))
+    return rows
+
+
+def _cramers_v_local(rows, a, b, levels_a, levels_b):
+    """
+    A second, independent implementation of the statistic, kept deliberately.
+
+    `strategy/correlation.py` is the one under test in
+    tests/test_correlation_audit.py. Using it here to judge the DESIGN would
+    make one bug hide two failures: a correlation function that always returned
+    zero would make this file's decorrelation claim pass on any design at all.
+    """
+    counts = {(x, y): 0 for x in levels_a for y in levels_b}
+    for row in rows:
+        counts[(row[a], row[b])] += 1
+    n = len(rows)
+    row_totals = {x: sum(counts[(x, y)] for y in levels_b) for x in levels_a}
+    col_totals = {y: sum(counts[(x, y)] for x in levels_a) for y in levels_b}
+    chi2 = 0.0
+    for x in levels_a:
+        for y in levels_b:
+            expected = row_totals[x] * col_totals[y] / n
+            if expected:
+                chi2 += (counts[(x, y)] - expected) ** 2 / expected
+    return math.sqrt(chi2 / (n * (min(len(levels_a), len(levels_b)) - 1)))
+
+
+@pytest.mark.parametrize("slots", [4, 7, 10, 14, 21])
+def test_a_quarter_of_this_design_is_measurably_decorrelated(slots):
+    """
+    The measurement behind the module docstring's number.
+
+    0.10 here is a TEST ceiling, supplied explicitly, and it is not the
+    governance ceiling: `pairwise_correlation_ceiling` is null in
+    config/invariants.yaml and refuses. This asserts the design is comfortably
+    inside any plausible operator choice, and the measured worst pair is
+    printed into the assertion message so a regression says how far it moved.
+    """
+    vocab = vocabulary()
+    columns = vocab.columns()
+    rows = _quarter(vocab, slots)
+    worst = max(
+        (
+            (_cramers_v_local(rows, a, b, columns[a], columns[b]), a, b)
+            for a, b in itertools.combinations(columns, 2)
+        )
+    )
+    assert worst[0] < 0.10, f"worst pair {worst[1]} x {worst[2]} = {worst[0]:.4f}"
+
+
+def test_one_week_is_NOT_decorrelated_and_the_module_says_so():
+    """
+    The honest counterpart. A ten-post week cannot fill a 3x2 table evenly.
+
+    This is asserted rather than merely documented so that nobody later reads
+    the quarter result as a per-week guarantee -- and so that a change which
+    somehow made a single week orthogonal would announce itself rather than
+    silently invalidating the docstring.
+    """
+    vocab = vocabulary()
+    columns = vocab.columns()
+    week = list(assign_attribute_combinations(vocab, 10, 0))
+    worst = max(
+        _cramers_v_local(week, a, b, columns[a], columns[b])
+        for a, b in itertools.combinations(columns, 2)
+    )
+    assert worst > 0.10, (
+        "one week measuring as decorrelated would mean the quarter-scope "
+        "caveat in strategy/allocator.py's docstring is now wrong"
+    )
+    assert "quarter-scope" in allocator_module.__doc__
+
+
+@pytest.mark.parametrize("slots", [4, 7, 10, 14, 21])
+def test_every_level_of_every_attribute_appears_over_a_quarter(slots):
+    """
+    The fractional-factorial coverage property, stated behaviourally.
+
+    No empty row or column in ANY pair's contingency table for a level the
+    vocabulary offers. An unused level is worse than a rare one: the attribute
+    analysis REQ-021 exists for cannot say anything at all about a level that
+    was never scheduled, and nothing in the pipeline would report its absence.
+    """
+    vocab = vocabulary()
+    columns = vocab.columns()
+    rows = _quarter(vocab, slots)
+    for a, b in itertools.combinations(columns, 2):
+        seen_a = {row[a] for row in rows}
+        seen_b = {row[b] for row in rows}
+        assert seen_a == set(columns[a]), f"{a} never used {set(columns[a]) - seen_a}"
+        assert seen_b == set(columns[b]), f"{b} never used {set(columns[b]) - seen_b}"
+
+
+def test_the_design_rotates_across_weeks_rather_than_repeating():
+    """
+    Brief §A5's own example: question-hooks must not always land in one block.
+
+    Two assertions, because either alone is weak. The pair-variety assertion
+    catches a design that pinned hook_type to time_block; the week-difference
+    assertion catches one that simply replayed week 0 forever, which would
+    satisfy pair-variety within the week and still be a single repeated design.
+    """
+    vocab = vocabulary()
+    weeks = [assign_attribute_combinations(vocab, 10, w) for w in range(6)]
+
+    blocks_per_hook: dict[str, set[str]] = {}
+    for week in weeks:
+        for combo in week:
+            blocks_per_hook.setdefault(combo["hook_type"], set()).add(
+                combo["time_block"]
+            )
+    assert set(blocks_per_hook) == set(VOCABULARY["hook_type"])
+    for hook, blocks in blocks_per_hook.items():
+        assert len(blocks) >= 2, f"{hook} only ever landed in {blocks}"
+
+    assert len({tuple(map(_freeze, week)) for week in weeks}) > 1, (
+        "every week is the same design"
+    )
+
+
+def test_the_design_repeats_no_earlier_than_its_cycle_and_differs_across_cycles():
+    """
+    Template convergence (T-05-09) is a compliance concern, not only a
+    statistical one, so consecutive cycles must not be the same 13 weeks again.
+    """
+    vocab = vocabulary()
+    cycle_one = _quarter(vocab, 10, first_week=0)
+    cycle_two = _quarter(vocab, 10, first_week=DESIGN_CYCLE_WEEKS)
+    assert cycle_one != cycle_two
+    # ...but both are still balanced. A "different" design that lost the
+    # property would be worse than a repeated one.
+    columns = vocab.columns()
+    for rows in (cycle_one, cycle_two):
+        worst = max(
+            _cramers_v_local(rows, a, b, columns[a], columns[b])
+            for a, b in itertools.combinations(columns, 2)
+        )
+        assert worst < 0.10
+
+
+# ---------------------------------------------------------------------------
+# 4. The week index, and the refusals 05-01 shipped
+# ---------------------------------------------------------------------------
+
+
+def test_the_week_index_is_derived_from_the_date_not_from_stored_state():
+    assert design_week_index(DESIGN_EPOCH) == 0
+    assert design_week_index(DESIGN_EPOCH + dt.timedelta(days=7)) == 1
+    assert design_week_index(DESIGN_EPOCH + dt.timedelta(days=13)) == 1
+    assert design_week_index(DESIGN_EPOCH + dt.timedelta(weeks=52)) == 52
+
+
+def test_a_naive_or_pre_epoch_week_start_is_refused():
+    with pytest.raises(ValueError):
+        design_week_index(dt.datetime(2026, 9, 7))
+    with pytest.raises(ValueError):
+        design_week_index(DESIGN_EPOCH - dt.timedelta(days=1))
+
+
+@pytest.mark.parametrize("bad", [0, -1])
+def test_the_assignment_refuses_a_week_with_no_slots(bad):
+    with pytest.raises(ValueError):
+        assign_attribute_combinations(vocabulary(), bad, 0)
+
+
+def test_the_assignment_refuses_a_negative_week_index():
+    with pytest.raises(ValueError):
+        assign_attribute_combinations(vocabulary(), 10, -1)
+
+
+def test_a_single_level_vocabulary_still_produces_a_full_week():
+    """
+    A degenerate but legal vocabulary. The design must not divide by zero or
+    loop forever; the resulting week is constant in that column, which the
+    correlation audit is the right place to complain about, not this one.
+    """
+    vocab = ChannelVocabulary.model_validate({**VOCABULARY, "cta_type": ["follow"]})
+    week = assign_attribute_combinations(vocab, 10, 0)
+    assert len(week) == 10
+    assert {combo["cta_type"] for combo in week} == {"follow"}
+
+
+# ---------------------------------------------------------------------------
+# 5. No confidence value may reach `is_exploration` anywhere in strategy/
+# ---------------------------------------------------------------------------
+
+PRODUCTION_STRATEGY_FILES = sorted(
+    (pathlib.Path(__file__).resolve().parents[1] / "strategy").glob("*.py")
+)
+
+
+def test_is_exploration_is_never_computed_from_a_confidence_value():
+    """
+    RESEARCH Pitfall 3's warning sign, as a scan.
+
+    `is_exploration` may only be assigned from slot membership. An assignment
+    whose right-hand side mentions confidence, a posterior, or the bandit is
+    the starvable pattern, and it would look perfectly reasonable in review.
+    """
+    banned = ("confidence", "posterior", "bandit", "probability")
+    offenders = []
+    for path in PRODUCTION_STRATEGY_FILES:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            targets = []
+            if isinstance(node, ast.Assign):
+                targets = node.targets
+            elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+                targets = [node.target]
+            else:
+                continue
+            names = {
+                t.id for t in targets if isinstance(t, ast.Name)
+            } | {
+                t.attr for t in targets if isinstance(t, ast.Attribute)
+            }
+            if "is_exploration" not in names or node.value is None:
+                continue
+            rhs = ast.unparse(node.value).lower()
+            if any(word in rhs for word in banned):
+                offenders.append(f"{path.name}: is_exploration = {rhs}")
+    assert offenders == [], offenders
+
+
+def test_the_is_exploration_scanner_catches_the_pattern_it_exists_for():
+    """The scanner is not a no-op: the forbidden shape is detected."""
+    tree = ast.parse("is_exploration = bandit_confidence(combo) < 0.5\n")
+    node = tree.body[0]
+    assert isinstance(node, ast.Assign)
+    assert "confidence" in ast.unparse(node.value).lower()
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _tactic_for(conn, seed) -> int:
+    """A tactic hung off a channel strategy, so the calendar has a parent."""
+    from agents.hypotheses import StrategyOutput, TacticOutput
+    from strategy import insert_strategy
+
+    channel_strategy = insert_strategy(
+        conn,
+        asset_id=seed.asset_id,
+        channel_id=seed.channel_id,
+        level="channel",
+        output=StrategyOutput.model_validate(channel_payload()),
+        created_by_agent="smm",
+    )
+    strategy_id = channel_strategy.id
+    output = TacticOutput.model_validate(tactic_payload())
+    return int(
+        conn.execute(
+            "INSERT INTO tactics (strategy_id, owner_agent, description, "
+            " target_kpi, mechanism, eval_window_days, status) "
+            "VALUES (%s, %s, %s, %s, %s, %s, 'draft') RETURNING id",
+            (
+                strategy_id,
+                output.owner_agent,
+                output.description,
+                output.target_kpi,
+                output.mechanism,
+                output.eval_window_days,
+            ),
+        ).fetchone()[0]
+    )

@@ -320,6 +320,7 @@ def run_calendar(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
         "exploration_slots": calendar.exploration_slots,
         "exploration_share": calendar.exploration_share,
         "floor": calendar.floor,
+        "design_week_index": calendar.week_index,
         "content_item_ids": list(calendar.content_item_ids),
     }
 

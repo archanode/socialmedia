@@ -59,7 +59,7 @@ from strategy.allocator import (
     EXPLORATION_FLOOR_BAND,
     ExplorationFloorOutOfBand,
     allocate_exploration_slots,
-    assign_attributes,
+    assign_attribute_combinations,
     build_week_calendar,
 )
 from strategy import allocator as allocator_module
@@ -786,14 +786,23 @@ def test_the_calendar_cannot_be_built_from_an_empty_vocabulary():
 
 
 def test_the_attribute_assignment_is_deterministic_and_uses_only_the_vocabulary():
+    """
+    The 05-01 regression guard, re-pointed at 05-02's design.
+
+    Determinism and vocabulary-closure were true of the round-robin and must
+    still be true of the balanced design. The decorrelation properties the
+    design exists for live in tests/test_calendar_allocator.py.
+    """
     vocab = vocabulary()
     columns = vocab.columns()
-    for index in range(20):
-        attributes = assign_attributes(vocab, index)
-        assert set(attributes) == set(columns)
-        assert assign_attributes(vocab, index) == attributes
-        for name, value in attributes.items():
-            assert value in columns[name]
+    for week_index in range(20):
+        week = assign_attribute_combinations(vocab, 10, week_index)
+        assert len(week) == 10
+        assert assign_attribute_combinations(vocab, 10, week_index) == week
+        for attributes in week:
+            assert set(attributes) == set(columns)
+            for name, value in attributes.items():
+                assert value in columns[name]
 
 
 def _tactic_for(conn, channel: StrategyRow) -> int:
