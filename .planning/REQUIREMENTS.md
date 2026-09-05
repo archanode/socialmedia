@@ -165,6 +165,29 @@ into a plan's `must_haves`.
   > that turns it into a live assertion with no code change. `python -m ops.store_secret --list`
   > reports the machine incomplete until then, which is the true state. **This box is checked when
   > that skip becomes a pass, and not before.**
+  >
+  > **Amended after the 04 security audit (2026-09-05) — two of the three clauses were harnesses
+  > without production callers, which is not the same thing as a control.** Both are now wired, and
+  > the wiring is the change; nothing below is a new claim about what has been measured.
+  >
+  > * *Clause 1.* `check_egress_isolation` was called only from tests. What enforced the clause in
+  >   the run path was `worker_scraper/proxy.py::browser_proxy_for`, which refuses when **a proxy is
+  >   not configured** — a different property from **the egress diverges**. On the day a proxy is
+  >   bought, `browser_proxy_for` would have started returning a URL, sessions would have opened,
+  >   and nothing would ever have compared two addresses. `orchestrator/stages/research_stage.py::run_scrape`
+  >   now calls the harness behind the proxy branch, before any fetch, with the live probes in
+  >   `research/egress.py`. So the purchase activates a **measurement**, not merely a permission.
+  >   The fail-closed semantics are unchanged: unverifiable refuses, the unmeasured leg stays
+  >   `None`, and a measured shared address refuses *and* pages.
+  > * *Clause 2.* `assert_profile_has_no_business_credential` likewise had no caller outside its
+  >   tests, and `publishing_identifiers()`'s docstring described a job-spec field that
+  >   `_build_spec` never set. The scan now runs in `worker_scraper/profile.py::throwaway_profile`'s
+  >   exit path, before the deletion, against identifiers carried in the spec (T-04-12's second
+  >   clause, which the register listed as mitigated).
+  >
+  > **This does not move the box, and clause 1 is still UNMEASURED.** No residential proxy exists,
+  > so `run_scrape` reaches the check only in tests with an injected probe. What changed is that the
+  > refusal is now on the production path instead of beside it.
 
 - [x] **REQ-014**: Crash-resume state machine. Pipeline durability lives in `pipeline_runs` and
   `pipeline_stages`, not in the scheduler. A process killed mid-stage resumes from the last
