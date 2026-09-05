@@ -137,6 +137,133 @@ NOT_TRUNCATED = ("capability_probes", "schema_migrations")
 # block a test run for no reason.
 TEST_SUITE_LOCK_KEY = 0x6D6564_69610002
 
+#: How long a queued run waits for the lock before giving up and SAYING so.
+#:
+#: Long enough to outlast a full three-chunk suite run (~20 minutes measured),
+#: because the normal reason to be queued is that a colleague is running the
+#: suite and waiting is the correct behaviour. Bounded anyway, because the
+#: alternative is a pytest process that hangs forever with no output.
+TEST_SUITE_LOCK_WAIT_S = 1800.0
+
+#: Poll interval while queued. Each attempt is a single fast
+#: `pg_try_advisory_lock`, so this costs one round trip every few seconds.
+TEST_SUITE_LOCK_POLL_S = 5.0
+
+
+class SuiteLockUnavailable(RuntimeError):
+    """The suite could not take exclusive use of the test database."""
+
+
+def acquire_suite_lock(
+    lock_conn,
+    key: int = TEST_SUITE_LOCK_KEY,
+    *,
+    timeout_s: float = TEST_SUITE_LOCK_WAIT_S,
+    poll_s: float = TEST_SUITE_LOCK_POLL_S,
+    announce=print,
+    clock=None,
+    sleep=None,
+) -> None:
+    """
+    Take the suite's advisory lock, or raise ONE legible refusal.
+
+    Why this is not just `SELECT pg_advisory_lock(...)`
+    -----------------------------------------------------
+    It was, and both Phase 3 and Phase 4 verifiers walked into the same trap
+    independently while running the suite concurrently. The blocking form waits
+    inside a single statement, and the wait was unbounded while Supabase's
+    `statement_timeout` was NOT. The server cancelled the statement, psycopg
+    raised `QueryCanceled` out of this session-scoped autouse fixture, and
+    pytest reported that as a setup ERROR on every single test that requested
+    it -- **614 `QueryCanceled` tracebacks** in one case. Anyone reading that
+    output concludes the phase is catastrophically broken. It is not a phase
+    defect at all; it is two runs politely queueing.
+
+    The suggested one-line fix was `SET LOCAL statement_timeout = 0`, and it
+    would not have worked: `SET LOCAL` is scoped to the enclosing transaction,
+    and this connection is `autocommit`, so each statement is its own
+    transaction and the setting would be discarded before the lock statement
+    ran. The session-scoped `SET` below is the form that survives, and it is
+    applied here rather than at the call site so the two cannot drift.
+
+    So: two independent defences and one contract.
+
+      1. `SET statement_timeout = 0` on THIS connection only. It is dedicated
+         to holding the lock and runs no test queries, so widening its timeout
+         cannot mask a slow query anywhere that matters.
+      2. Poll `pg_try_advisory_lock` instead of blocking. Every statement is
+         then short by construction, so even a pooler-side cap that this
+         session cannot clear has nothing long to cancel. This is the defence
+         that does not depend on being allowed to change a setting.
+      3. On timeout, raise ONE typed error carrying the whole explanation. The
+         caller turns it into a single `pytest.exit`, so a queued run produces
+         one paragraph instead of a wall of identical tracebacks.
+
+    The trade against the blocking form is fairness: `pg_advisory_lock` queues
+    FIFO and polling does not, so with three or more concurrent runs one could
+    in principle be passed over. Two is the observed case, the wait is bounded,
+    and a starved run now says so instead of hanging -- which is the better
+    failure of the two.
+    """
+    import time
+
+    clock = clock or time.monotonic
+    sleep = sleep or time.sleep
+
+    def _try() -> bool:
+        return bool(
+            lock_conn.execute("SELECT pg_try_advisory_lock(%s)", (key,)).fetchone()[0]
+        )
+
+    try:
+        lock_conn.execute("SET statement_timeout = 0")
+        if _try():
+            return
+        announce(
+            "\n[conftest] another pytest run holds the test database; waiting for "
+            "it to finish rather than corrupting both runs. Waiting up to "
+            f"{timeout_s / 60:.0f} minutes, polling every {poll_s:.0f}s.",
+        )
+        deadline = clock() + timeout_s
+        while True:
+            if clock() >= deadline:
+                raise SuiteLockUnavailable(
+                    "REFUSING TO RUN: another pytest process has held the test "
+                    f"database's advisory lock (key {key:#x}) for the whole "
+                    f"{timeout_s / 60:.0f}-minute wait.\n"
+                    "This is NOT a defect in the code under test. Every "
+                    "DB-touching test here runs against one shared live "
+                    "Supabase project and the cleanup fixtures TRUNCATE whole "
+                    "table sets, so two concurrent runs delete each other's "
+                    "rows mid-test. Queueing is the correct behaviour; this "
+                    "message means the queue did not clear.\n"
+                    "Either wait for the other run to finish and re-run, or -- "
+                    "if you are certain nothing else is running -- the holder "
+                    "is a leaked session: find it with\n"
+                    "    SELECT pid, state, query_start FROM pg_locks l "
+                    "JOIN pg_stat_activity a USING (pid) "
+                    f"WHERE l.locktype = 'advisory' AND l.objid = {key & 0xFFFFFFFF};\n"
+                    "Set GSD_TEST_NO_DB_LOCK=1 to skip the lock entirely, but "
+                    "only when you mean to reproduce the race deliberately."
+                )
+            sleep(poll_s)
+            if _try():
+                return
+    except SuiteLockUnavailable:
+        raise
+    except Exception as exc:
+        # Anything the database throws while queueing -- a cancelled statement,
+        # a dropped connection, a pooler timeout -- becomes the SAME single
+        # legible refusal. Letting it escape raw is what produced 614 identical
+        # `QueryCanceled` tracebacks and made a healthy suite look destroyed.
+        raise SuiteLockUnavailable(
+            "REFUSING TO RUN: could not take the test database's advisory lock "
+            f"(key {key:#x}): {type(exc).__name__}: {exc}\n"
+            "This is a test-infrastructure failure, NOT a failure of the code "
+            "under test. The lock serialises concurrent pytest runs against the "
+            "one shared Supabase project; see tests/conftest.py."
+        ) from exc
+
 
 @pytest.fixture(scope="session", autouse=True)
 def _migrated_database():
@@ -269,6 +396,13 @@ def _migrated_database():
     # dedicated connection for the whole session: the pooled connections come and
     # go, and a session-level lock dies with the session that took it.
     #
+    # The acquisition itself lives in `acquire_suite_lock` -- read its docstring
+    # before changing anything here. Queueing was correct and its FAILURE MODE
+    # was not: an unbounded wait against a bounded server-side
+    # `statement_timeout` surfaced as hundreds of identical `QueryCanceled`
+    # setup errors, which reads as a catastrophically broken phase rather than
+    # as one run politely waiting for another.
+    #
     # Set GSD_TEST_NO_DB_LOCK=1 to opt out (e.g. to reproduce the race deliberately).
     lock_conn = None
     if not os.environ.get("GSD_TEST_NO_DB_LOCK"):
@@ -276,16 +410,15 @@ def _migrated_database():
 
         lock_conn = psycopg.connect(_fetch_db_url(), connect_timeout=30)
         lock_conn.autocommit = True
-        got = lock_conn.execute(
-            "SELECT pg_try_advisory_lock(%s)", (TEST_SUITE_LOCK_KEY,)
-        ).fetchone()[0]
-        if not got:
-            print(
-                "\n[conftest] another pytest run holds the database; waiting for it "
-                "to finish rather than corrupting both runs...",
-                flush=True,
-            )
-            lock_conn.execute("SELECT pg_advisory_lock(%s)", (TEST_SUITE_LOCK_KEY,))
+        try:
+            acquire_suite_lock(lock_conn)
+        except SuiteLockUnavailable as exc:
+            lock_conn.close()
+            # ONE message, not one per test. `pytest.exit` stops the session
+            # outright; letting the exception escape a session-scoped autouse
+            # fixture would attach the same traceback to every test that
+            # requested it, which is the reporting defect being fixed.
+            pytest.exit(str(exc), returncode=1)
 
     try:
         with get_conn() as conn:
