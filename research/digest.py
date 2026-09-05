@@ -40,13 +40,35 @@ Reference tokens in the rendered text
 example set behind a pattern. Qualified because a bare integer is ambiguous
 across four tables, and an ambiguous trace is one query away from being no trace.
 
-Escaping
---------
-`render_digest` produces PLAIN TEXT and does not escape anything. That is not
-an oversight: `notify/telegram.py` owns its own HTML escaping, and pre-escaping
-here would double-escape a hashtag containing `&` into visible noise. Trend
-identifiers are third-party strings (threat T-04-02) and are stored verbatim,
-rendered verbatim, and escaped exactly once, at the transport that needs it.
+Escaping, and the one thing that is NOT delegated
+--------------------------------------------------
+`render_digest` produces PLAIN TEXT and does not HTML-escape anything. That is
+not an oversight: `notify/telegram.py` owns its own HTML escaping, and
+pre-escaping here would double-escape a hashtag containing `&` into visible
+noise. Trend identifiers are third-party strings (threat T-04-02) and are stored
+verbatim in `trend_signals`, and escaped exactly once, at the transport.
+
+LINE STRUCTURE is a different property and it is NOT delegated, because HTML
+escaping does not touch it. The rendered text is `"\n".join(lines)` and the
+traceability contract is positional: a two-space-indented line IS a claim about
+a row. A third-party string containing a newline therefore emits an extra
+indented line that an operator reads as a fact -- and if it carries a
+well-formed `[#<n>]` token it also satisfies the traceability checker, so the
+test that exists to catch a fabricated claim passes on a fabricated claim.
+
+The vector is not theoretical: `identifier` is `hashtagName` off TikTok's
+trending surface and anyone can create a hashtag; `competitor_name` and `url`
+reach the same renderer, and `CompetitorPostExtract.url` constrains its prefix
+and length but not its character set.
+
+So every free-text field on the models below is `SingleLine`: newlines and
+control characters are folded to spaces AT THE MODEL BOUNDARY, by validator, not
+in the renderer. The boundary rather than the renderer deliberately -- a
+`DigestModel` that carries a line break cannot be CONSTRUCTED, so a second
+consumer (a future HTML digest, a log line, a re-render) inherits the property
+instead of having to remember it. `tests/test_digest.py` derives the field list
+from the models themselves, so a field added later without the annotation fails
+rather than quietly reopening the hole.
 """
 
 from __future__ import annotations
@@ -54,10 +76,11 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
+import re
 from collections.abc import Sequence
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 
 from db.client import log_event
 from metrics.collector import DEFAULT_MATURATION_DAYS, MATURATION_DAYS
@@ -74,6 +97,7 @@ __all__ = [
     "PatternEntry",
     "PendingEntry",
     "PerformanceEntry",
+    "SingleLine",
     "SkippedSource",
     "TrendEntry",
     "build_digest",
@@ -82,6 +106,43 @@ __all__ = [
 ]
 
 logger = logging.getLogger(__name__)
+
+
+#: Every character that can end a line or move a terminal cursor.
+#:
+#: C0 (`\x00`-`\x1f`, which is `\n`, `\r`, `\t`, vertical tab and form feed),
+#: DEL and C1 (`\x7f`-`\x9f`, which contains NEL `\x85` -- a line terminator to
+#: `str.splitlines`, to many terminals, and to some renderers), plus Unicode
+#: LINE SEPARATOR (U+2028) and PARAGRAPH SEPARATOR (U+2029). NEL and the two
+#: Unicode separators are the ones a newline-only replacement misses, and they
+#: are exactly what somebody probing this would reach for second.
+#:
+#: Written as ESCAPES, never as the literal characters: a raw U+2028 in this
+#: file is invisible in every editor and every diff, so the control would be
+#: one silent whitespace edit away from covering less than it claims to.
+_LINE_BREAKERS = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
+def _single_line(value: str) -> str:
+    """
+    Fold every line-breaking and control character to a space.
+
+    A SPACE rather than deletion: the hostile content stays VISIBLE to the
+    operator (mangled, on one line, attached to the claim it was smuggled into)
+    instead of silently vanishing, and deletion would also let `"[#1"` + `"\\n"`
+    + `"]"`-style splicing rejoin into a token that was never in the source.
+
+    The digest's traceability mechanism is the `[#<row_id>]` suffix, not the
+    identifier text, so folding here does not cost the operator the trace: the
+    row id still resolves, and `trend_signals.identifier` still holds the
+    verbatim string for the query that wants it.
+    """
+    return _LINE_BREAKERS.sub(" ", value)
+
+
+#: Free text that reaches a rendered line. See the module docstring: the digest
+#: is `"\n".join(lines)` and an embedded newline forges a claim line.
+SingleLine = Annotated[str, AfterValidator(_single_line)]
 
 #: How far back `build_digest` looks for staged rows. A daily snapshot cadence
 #: plus a slightly-wider-than-daily window means a run that was missed once
@@ -129,10 +190,10 @@ class TrendEntry(BaseModel):
     """
 
     row_id: int
-    identifier: str
-    kind: str
-    platform: str
-    stage: str
+    identifier: SingleLine
+    kind: SingleLine
+    platform: SingleLine
+    stage: SingleLine
     velocity_ratio: float | None = None
     uses_30d: int | None = None
     detected_at: dt.datetime | None = None
@@ -151,18 +212,18 @@ class OutlierEntry(BaseModel):
 
     row_id: int
     competitor_id: int
-    competitor_name: str
-    platform: str
-    url: str
+    competitor_name: SingleLine
+    platform: SingleLine
+    url: SingleLine
     outlier_score: float
     views: float | None = None
-    tags: dict[str, str] | None = None
+    tags: dict[str, SingleLine] | None = None
 
 
 class PatternEntry(BaseModel):
     """A tag combination above the trust floor, carrying the posts behind it."""
 
-    tags: dict[str, str]
+    tags: dict[str, SingleLine]
     examples: int
     creators: int
     post_ids: list[int]
@@ -176,7 +237,7 @@ class MetricMovement(BaseModel):
     zero: a rendered `+0` asserts a measured flat week, and nobody measured it.
     """
 
-    metric_name: str
+    metric_name: SingleLine
     latest: float
     collected_at: dt.datetime
     prior: float | None = None
@@ -188,7 +249,7 @@ class PerformanceEntry(BaseModel):
     """One MATURED publication and every metric collected for it."""
 
     row_id: int
-    platform: str
+    platform: SingleLine
     age_days: float
     maturation_days: int
     metrics: list[MetricMovement] = Field(default_factory=list)
@@ -206,7 +267,7 @@ class PendingEntry(BaseModel):
     """
 
     row_id: int
-    platform: str
+    platform: SingleLine
     age_days: float
     maturation_days: int
 
@@ -233,9 +294,9 @@ class SkippedSource(BaseModel):
     its own line rather than inside a section header.
     """
 
-    source: str
-    reason: str
-    detail: str | None = None
+    source: SingleLine
+    reason: SingleLine
+    detail: SingleLine | None = None
 
 
 class DigestModel(BaseModel):

@@ -805,3 +805,289 @@ def test_the_digest_still_makes_no_model_call_after_gaining_three_sections():
     }
     assert "tag_posts" not in called
     assert "compute_outlier_scores" not in called
+
+
+# ===========================================================================
+# T-04-02, closed at the layer it actually lives at: LINE STRUCTURE
+#
+# The register's declared mitigation was "escaping delegated to
+# notify/telegram.py". That escaping is real and it is at the wrong layer:
+# HTML-escaping a string does not touch the newline inside it, and the digest
+# is `"\n".join(lines)` with a POSITIONAL traceability contract -- a two-space
+# indent IS a claim about a row. So a third-party string carrying a newline
+# plus a well-formed `[#<n>]` token emits an extra line the operator reads as a
+# fact, AND satisfies `test_every_claim_line_traces_to_a_row`, which is the one
+# test whose whole purpose is catching a fabricated claim.
+#
+# The control is the model boundary (`SingleLine`) -- not the renderer, and not
+# these tests.
+# ===========================================================================
+
+import types  # noqa: E402
+import typing  # noqa: E402
+from typing import Annotated, get_args, get_origin  # noqa: E402
+
+from pydantic import AfterValidator  # noqa: E402
+from pydantic import BaseModel as _PydanticBaseModel  # noqa: E402
+
+import research.digest as digest_module  # noqa: E402
+from research.digest import (  # noqa: E402
+    MetricMovement,
+    PatternEntry,
+    PendingEntry,
+    PerformanceEntry,
+    SkippedSource,
+    _single_line,
+)
+
+#: A line shaped EXACTLY like a real trend claim, to be smuggled BETWEEN two
+#: newlines. Both newlines are load-bearing and the second one is the part a
+#: first attempt at this test missed:
+#:
+#: The identifier is interpolated MID-LINE (`#{identifier} on {platform} - ...`),
+#: so a payload with a leading newline only splits the real line in two and the
+#: forged half ends up with ` on tiktok - 2.00x baseline...[#<real id>]` glued to
+#: its tail -- ugly, but it still ends in a resolvable reference, so a checker
+#: counting referenced claim lines sees one line and passes. Closing the payload
+#: with a second newline pushes the real line's remainder onto a THIRD,
+#: unindented line and leaves the forged line clean, complete, and terminated by
+#: a `[#<n>]` token of the attacker's choosing.
+#:
+#: Found by mutation: with the one-newline payload, removing the sanitiser from
+#: `TrendEntry.identifier` left this test GREEN.
+FORGED_TREND_LINE = (
+    "  [rising] #totallyreal on tiktok - 99.00x baseline, 9,999,999 uses/30d"
+)
+
+
+def _row_claim_lines(text: str) -> list[str]:
+    """
+    Indented lines that ALSO carry a row reference -- the ones a reader takes
+    as a fact about a stored row, and exactly the shape a forged line imitates.
+
+    Narrower than `_claim_lines`, which also matches the honest "No competitor
+    post above 1.0x..." empty-section lines. Those carry no reference token by
+    design (they are statements about the absence of rows), so counting them
+    here would drown the signal.
+    """
+    return [body for body in _claim_lines(text) if REFERENCE.search(body)]
+
+
+def _section_lines(text: str, header: str) -> list[str]:
+    """
+    One section's own lines: everything between its header and the blank line
+    that ends it. One line per row the model read, or one explicit empty-section
+    line -- nothing else may appear there.
+
+    COUNTING THE SECTION'S LINES is the assertion that actually holds, and
+    `_row_claim_lines` is not a substitute for it. Mutation-found, twice: an
+    injected newline splits the real line, and the half that keeps the
+    `[#<n>]` suffix is whichever half the payload was placed before. Filter to
+    "lines carrying a reference" and the OTHER half -- a real, indented,
+    reference-less line an operator still reads as a claim -- is silently
+    dropped from the count, so the forged line lands in the slot the real one
+    vacated and the count stays at one.
+    """
+    return text.split(header + "\n", 1)[1].split("\n\n", 1)[0].splitlines()
+
+
+def _trends_section(text: str) -> list[str]:
+    return _section_lines(text, "TRENDS")
+
+
+def test_a_hostile_identifier_cannot_forge_an_extra_claim_line(clean_b5_tables):
+    """
+    `identifier` is `hashtagName` off TikTok's trending surface. Anyone can
+    create a hashtag, so this is attacker-INFLUENCABLE input, not a
+    hypothetical one.
+
+    The payload borrows a REAL row id, so the forged line resolves: it would
+    have satisfied `test_every_claim_line_traces_to_a_row` in both halves --
+    reference present, reference resolvable -- which is precisely why the
+    renderer, not the test, had to become the control.
+
+    Mutation-verified: dropping `AfterValidator(_single_line)` from
+    `TrendEntry.identifier` turns this red with two lines in the TRENDS section.
+    """
+    conn = clean_b5_tables
+    borrowed = _seed(conn, "innocuous", "rising", 3.0)
+    row_id = _seed(
+        conn,
+        f"alpha\n{FORGED_TREND_LINE} [#{borrowed}]\ntail",
+        "rising",
+        2.0,
+    )
+
+    text = render_digest(build_digest(conn, None))
+    section = _trends_section(text)
+
+    assert len(section) == 2, (
+        f"a third-party string added a line to the TRENDS section: {section}"
+    )
+    assert section[0].endswith(f"[#{borrowed}]"), section
+    assert section[1].endswith(f"[#{row_id}]"), section
+    # And nothing landed in another section either.
+    assert _row_claim_lines(text) == [line[2:] for line in section]
+
+    # The hostile content is still VISIBLE rather than silently dropped --
+    # folded onto the one line it belongs to, where an operator can see what
+    # the source actually said.
+    assert any("totallyreal" in line for line in section)
+
+
+def test_a_hostile_competitor_name_or_url_cannot_forge_a_claim_line():
+    """
+    The same vector through the other two third-party strings the renderer
+    interpolates. `CompetitorPostExtract.url` enforces an `https://` prefix and
+    a `min_length`; it constrains no character set, so a newline survives it.
+    """
+    # Same two-newline shape as FORGED_TREND_LINE, and borrowing row 9's own
+    # reference so the forged line resolves.
+    forged = (
+        '\n  [42.00x] "ghost" on tiktok - 1,000,000 views - a/b/c/d/e - '
+        "https://www.tiktok.com/@ghost/video/1 [#post:9]\ntail"
+    )
+    for hostile_name, hostile_url in (
+        ("real" + forged, "https://www.tiktok.com/@real/video/9"),
+        ("real", "https://www.tiktok.com/@real/video/9" + forged),
+    ):
+        model = DigestModel(
+            asset_id=1,
+            generated_at=dt.datetime(2026, 9, 5, tzinfo=dt.timezone.utc),
+            competitor_outliers=[
+                OutlierEntry(
+                    row_id=9,
+                    competitor_id=3,
+                    competitor_name=hostile_name,
+                    platform="tiktok",
+                    url=hostile_url,
+                    outlier_score=2.0,
+                    views=10.0,
+                )
+            ],
+        )
+        section = _section_lines(render_digest(model), "COMPETITOR OUTLIERS")
+        assert len(section) == 1, (
+            f"a competitor name or url added a line to the section: {section}"
+        )
+        assert section[0].endswith("[#post:9]")
+        assert "ghost" in section[0], "the hostile content must stay visible"
+
+
+def test_the_fold_covers_the_separators_a_newline_only_replacement_misses():
+    r"""
+    `\n` is the obvious one and the only one an obvious fix would handle.
+    `str.splitlines` -- which `_claim_lines`, `notify/telegram.py`'s chunker and
+    any log reader use -- also breaks on `\r`, `\v`, `\f`, NEL (U+0085), LINE
+    SEPARATOR (U+2028) and PARAGRAPH SEPARATOR (U+2029).
+
+    Mutation-verified: narrowing `_LINE_BREAKERS` to `[\n]` turns this red on
+    the `\r` case.
+    """
+    # ESCAPES, never literals: a raw U+2028 in a test file is invisible
+    # in every editor and every diff, so a coverage claim written
+    # with one is unreviewable.
+    for breaker in ("\n", "\r", "\v", "\f", "\x85", "\u2028", "\u2029", "\x00"):
+        folded = _single_line(f"a{breaker}b")
+        assert folded == "a b", (breaker, folded)
+        assert len(folded.splitlines()) == 1, breaker
+
+
+# ---------------------------------------------------------------------------
+# The scope of the control is DERIVED from the models, not listed in a test
+# ---------------------------------------------------------------------------
+
+
+def _sanitised(metadata) -> bool:
+    return any(
+        isinstance(m, AfterValidator) and m.func is _single_line for m in metadata
+    )
+
+
+def _bare_text_slots(annotation, path: str) -> list[str]:
+    """
+    Every place a `str` VALUE can sit in `annotation` without the fold applied.
+
+    Dict KEYS are deliberately excluded: the only `dict[str, ...]` fields here
+    are the five-layer tag maps, whose keys come from `research.tagging.LAYERS`
+    -- this project's own constants -- and the renderer reads them by
+    subscripting with a `LAYERS` value rather than by printing them.
+    """
+    origin = get_origin(annotation)
+    if origin is Annotated:
+        base, *metadata = get_args(annotation)
+        if base is str:
+            return [] if _sanitised(metadata) else [path]
+        return _bare_text_slots(base, path)
+    if annotation is str:
+        return [path]
+    if origin is dict:
+        _key, value = get_args(annotation)
+        return _bare_text_slots(value, f"{path}[value]")
+    if origin in (list, tuple, set, frozenset):
+        found: list[str] = []
+        for index, arg in enumerate(get_args(annotation)):
+            if arg is Ellipsis:
+                continue
+            found += _bare_text_slots(arg, f"{path}[{index}]")
+        return found
+    if origin in (typing.Union, types.UnionType):
+        found = []
+        for arg in get_args(annotation):
+            found += _bare_text_slots(arg, path)
+        return found
+    return []
+
+
+def test_every_free_text_field_on_the_digest_models_is_single_line():
+    """
+    The scope of the fold is DERIVED from the models rather than listed here,
+    so it cannot be outlived.
+
+    A hand-maintained list of "the fields that need sanitising" is a list
+    somebody has to remember to extend, and the failure mode of "remembered" is
+    silent -- the same argument `research/worker_launch.py` makes for an
+    allowlist over a denylist. Add a `str` field to any model in
+    `research/digest.py` without the `SingleLine` annotation and this fails,
+    naming it.
+
+    Mutation-verified: reverting `SkippedSource.detail` to a bare `str` turns
+    this red naming `SkippedSource.detail`, and reverting `PatternEntry.tags`
+    to `dict[str, str]` names `PatternEntry.tags[value]`.
+    """
+    models = [
+        DigestModel,
+        MetricMovement,
+        OutlierEntry,
+        PatternEntry,
+        PendingEntry,
+        PerformanceEntry,
+        SkippedSource,
+        TrendEntry,
+    ]
+    # The model list above must itself be complete, and is checked the same way
+    # rather than trusted.
+    discovered = {
+        obj
+        for obj in vars(digest_module).values()
+        if isinstance(obj, type)
+        and issubclass(obj, _PydanticBaseModel)
+        and obj.__module__ == digest_module.__name__
+    }
+    assert discovered == set(models), (
+        "a pydantic model was added to research/digest.py without being covered "
+        f"here: {sorted(m.__name__ for m in discovered.symmetric_difference(models))}"
+    )
+
+    unsanitised: list[str] = []
+    for model in models:
+        for name, field in model.model_fields.items():
+            annotation = field.annotation
+            if field.metadata:
+                annotation = Annotated[tuple([annotation, *field.metadata])]
+            unsanitised += _bare_text_slots(annotation, f"{model.__name__}.{name}")
+
+    assert not unsanitised, (
+        "these digest fields carry free text into a rendered line without the "
+        f"newline fold, so a third-party string can forge a claim: {unsanitised}"
+    )
