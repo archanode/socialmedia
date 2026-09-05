@@ -147,6 +147,50 @@ evidence_thresholds: {}
 # onto whatever is currently winning. null = not yet set by the operator.
 exploration_floor: null
 
+# --- Pairwise attribute-correlation ceiling (Phase 5, REQ-021) --------------
+# The highest pairwise association the calendar's attribute design may show
+# before the quarter is judged confounded. Measured as CRAMER'S V -- a
+# chi-squared-based statistic bounded [0, 1], where 0 is "these two attributes
+# vary independently" and 1 is "knowing one tells you the other exactly".
+#
+# What it gates: `strategy.correlation.audit_calendar_correlation`, which is
+# the check behind Phase 5's criterion 5. Every pair of the six categorical
+# `content_attributes` columns (15 pairs) is measured over a planned quarter,
+# and a pair at or above this number is reported as an offender.
+#
+# Why it matters: if question-hooks always land in the evening block, then a
+# lift attributed to question-hooks is equally well explained by the evening
+# block, and nothing downstream can tell them apart. That confound does not
+# announce itself -- the analysis still produces a number, and the number is
+# still confident. REQ-021 exists to make the calendar answerable.
+#
+#   null is FAIL-CLOSED. The audit REFUSES with
+#   `CorrelationCeilingNotConfigured` (an `InvariantNotSet` subclass) until an
+#   operator writes a number -- the same rule, and the same reason, as
+#   competitor_median_min_n above. An unset ceiling is not a ceiling of 1.0.
+#
+# DELIBERATELY LEFT NULL, and this one has never had a defined value at all.
+# The roadmap's criterion 5 says correlation "stays below the defined ceiling"
+# as though one existed; it does not -- checked against REQUIREMENTS.md's full
+# REQ-021 text, the roadmap's own Phase 5 section, and this file. 05-RESEARCH
+# proposes Cramer's V at 0.3 and flags it as Assumption A1 in the same breath:
+# 0.3 is a general-statistics "moderate association" convention, sourced from
+# no requirement, no brief section and no measurement this project has taken.
+# Writing it here would turn somebody's textbook default into a governance
+# constant that later work would cite as settled -- the [M]-into-fact failure
+# CLAUDE.md names as this project's most likely cause of death.
+#
+# The trade the operator is actually making: tighter (say 0.15) catches
+# confounds sooner but rejects calendars that are perfectly usable, wasting
+# generation slots; looser (say 0.5) accepts calendars whose attribute effects
+# cannot be separated, which is the exact causal read REQ-021 and Brief §A5
+# depend on. For scale, the design in strategy/allocator.py measures 0.03-0.07
+# on its worst pair over a quarter (measured 2026-09-05), so anything from
+# ~0.10 upwards would pass today's design -- meaning the number chosen is a
+# statement about how much DRIFT to tolerate, not about whether the current
+# design is acceptable.
+pairwise_correlation_ceiling: null
+
 # --- Brand voice constraints -------------------------------------------------
 # Portfolio-level voice rules that no per-asset strategy may override.
 brand_voice: {}

@@ -13,6 +13,7 @@ returning None or infinity, so a missing value can never be mistaken for
 
 from __future__ import annotations
 
+import math
 import pathlib
 from decimal import Decimal
 from typing import Any
@@ -58,6 +59,22 @@ class InvariantNotSet(Exception):
     Raised rather than returning a default, because every invariant in that file
     is a circuit breaker and a silently-defaulted circuit breaker is an absent
     one. Callers are expected to let this propagate and refuse the work.
+    """
+
+
+class CorrelationCeilingNotConfigured(InvariantNotSet):
+    """
+    `pairwise_correlation_ceiling` is null, so the REQ-021 audit cannot judge.
+
+    A NAMED subclass rather than a bare `InvariantNotSet`, so a caller can tell
+    "the operator has not chosen a correlation ceiling" apart from "the spend
+    cap is unset" without matching on message text -- while every existing
+    `except InvariantNotSet` handler keeps catching it, which is what makes the
+    fail-closed behaviour uniform rather than a new special case.
+
+    It lives here, beside the reader that raises it, because config/ cannot
+    import strategy/. `strategy.correlation` re-exports it so the module that
+    documents the audit also names its refusal.
     """
 
 
@@ -236,6 +253,46 @@ def get_competitor_median_min_n() -> int:
             f"floor nothing can fail, i.e. no floor at all."
         )
     return floor
+
+
+def get_pairwise_correlation_ceiling() -> float:
+    """
+    Highest pairwise Cramer's V the calendar design may show (REQ-021).
+
+    Fail-closed, and the shape is `get_competitor_median_min_n`'s exactly --
+    for a sharper version of the same reason. That one guards a number the
+    brief at least discussed; this one guards a number NOTHING in this project
+    has ever defined. The roadmap's criterion 5 says correlation "stays below
+    the defined ceiling", and no ceiling is defined in REQUIREMENTS.md, in the
+    roadmap, or in invariants.yaml. 05-RESEARCH proposes 0.3 and labels it
+    Assumption A1 in the same sentence: a general-statistics convention, not a
+    project decision.
+
+    So the null is not an oversight to be tidied up with a sensible default. It
+    is the honest state of the question, and defaulting it -- here, or in a
+    test that omits the argument -- would manufacture the governance decision
+    instead of surfacing it.
+
+    Raises `CorrelationCeilingNotConfigured`, which subclasses `InvariantNotSet`
+    so every handler already written for a missing invariant keeps working.
+    """
+    value = load_invariants().get("pairwise_correlation_ceiling")
+    if value is None:
+        raise CorrelationCeilingNotConfigured(
+            "pairwise_correlation_ceiling is null in config/invariants.yaml. "
+            "The calendar correlation audit is refused until an operator sets "
+            "a number. This is fail-closed on purpose: an unset ceiling is not "
+            "a ceiling of 1.0, and REQ-021's 'defined ceiling' has never been "
+            "defined anywhere in this project -- see the comment on the key."
+        )
+    ceiling = float(value)
+    if not math.isfinite(ceiling) or not (0.0 < ceiling <= 1.0):
+        raise CorrelationCeilingNotConfigured(
+            f"pairwise_correlation_ceiling is {value!r}. Cramer's V is bounded "
+            f"[0, 1], so a ceiling outside (0, 1] is either a ceiling nothing "
+            f"can fail or one nothing can pass."
+        )
+    return ceiling
 
 
 def research_trigger_enabled() -> bool:

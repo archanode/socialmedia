@@ -72,6 +72,19 @@ Known limits, written down rather than discovered later:
   `posts_per_week` mid-cycle restarts the design at the new slot count; the
   replayed history for that cycle is then hypothetical, and the audit -- which
   reads the rows that were actually written -- is the thing that would notice.
+* **A 13-week audit window that STRADDLES a cycle boundary measures worse than
+  an aligned one**, because it sees the tail of one truncated design and the
+  head of another rather than one complete design. Measured 2026-09-06 on this
+  project's vocabulary: aligned, the worst pair is 0.03-0.07 at every slot
+  count tested; straddling, it is 0.045 at 21 slots/week, 0.086 at 10, and
+  **0.244 at 4** -- still under the 0.3 the research proposes, but not
+  comfortably, and at four posts a week the margin is mostly luck. Use
+  `design_cycle_window` to align an audit window, and treat a low-volume
+  channel's straddled quarter as a weak measurement rather than a clean pass.
+  A rolling trailing-13-week variant was tried as a fix and is WORSE (0.66 at
+  4 slots/week, measured the same day): each week then optimises against a
+  history the next week does not share, so the weeks stop composing into a
+  design at all.
 
 Where the bandit may act, and where it may not
 ------------------------------------------------
@@ -116,6 +129,7 @@ __all__ = [
     "assign_attribute_combinations",
     "attribute_columns",
     "build_week_calendar",
+    "design_cycle_window",
     "design_week_index",
     "exploration_slot_indices",
 ]
@@ -242,6 +256,21 @@ def design_week_index(week_start: dt.datetime) -> int:
             f"{DESIGN_EPOCH.isoformat()}."
         )
     return delta.days // 7
+
+
+def design_cycle_window(week_index: int) -> tuple[int, int]:
+    """
+    The [first, next_first) week indices of the cycle containing `week_index`.
+
+    Exists so an audit window can be aligned to a complete design rather than
+    straddling two truncated ones -- see the docstring's measured figures. A
+    caller that ignores this gets a valid but weaker measurement, which is why
+    this returns the window instead of enforcing it.
+    """
+    if week_index < 0:
+        raise ValueError(f"week_index must be non-negative, got {week_index!r}")
+    first = (week_index // DESIGN_CYCLE_WEEKS) * DESIGN_CYCLE_WEEKS
+    return first, first + DESIGN_CYCLE_WEEKS
 
 
 def _design_positions(
