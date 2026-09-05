@@ -42,9 +42,11 @@ import datetime as dt
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 from collections.abc import Mapping
+from urllib.parse import unquote
 
 from config import settings
 from research.identity import (
@@ -212,13 +214,63 @@ def worker_command() -> list[str]:
     return [str(pathlib.Path(sys.executable).resolve()), "-m", "worker_scraper"]
 
 
+REDACTED = "<redacted>"
+
+#: Below this length a blind `str.replace` is more destructive than useful: a
+#: one-character username would replace every occurrence of that letter and
+#: shred the traceback the scrub exists to preserve. It is NOT a licence to
+#: print a short credential -- `_redact_fragment` falls back to a
+#: token-anchored match below the floor, so every fragment is still removed.
+#:
+#: The old code used this number as a floor on REDACTING AT ALL, which meant a
+#: three-character credential came out in the clear. That is the wrong
+#: direction for a function whose entire job is not leaking one.
+_BLIND_REPLACE_MIN_LEN = 4
+
+#: What may sit against a short credential without it being that credential.
+#: Percent signs and hyphens are included because they are the characters a
+#: userinfo fragment is escaped WITH, so `%2D` must not read as a boundary.
+_CREDENTIAL_ADJACENT = r"\w%\-"
+
+
+def _redact_fragment(text: str, fragment: str) -> str:
+    """Remove one credential fragment, without shredding the surrounding text."""
+    if not fragment:
+        return text
+    if len(fragment) >= _BLIND_REPLACE_MIN_LEN:
+        return text.replace(fragment, REDACTED)
+    # Short: anchor it, so `u` matches `user:u@host` and `password='u'` but not
+    # the `u` in every other word.
+    pattern = (
+        f"(?<![{_CREDENTIAL_ADJACENT}])"
+        f"{re.escape(fragment)}"
+        f"(?![{_CREDENTIAL_ADJACENT}])"
+    )
+    return re.sub(pattern, REDACTED, text)
+
+
 def _scrub(text: str, spec: Mapping[str, object]) -> str:
     """
     Remove the proxy subscription credential from anything that will be logged.
 
     A worker traceback can echo its own job spec, and the launcher raises an
-    exception somebody logs. The HOST is kept -- it is the debugging information
-    and it is not the secret; only the userinfo is removed.
+    exception somebody logs -- via `_dead_letter(reason=...)` into `log_event`,
+    into `notifier.page` (Telegram), and into `log.warning`. The HOST is kept:
+    it is the debugging information and it is not the secret.
+
+    BOTH ENCODINGS, and that is the fix the 04 audit found missing.
+    `worker_scraper/proxy.py::split_proxy_credential` percent-DECODES the
+    userinfo (a residential-pool password routinely contains characters that
+    must be escaped to survive being written inside a URL) and hands the decoded
+    form to Playwright and to CDP `continue_with_auth`. So the string that
+    actually appears in a driver traceback is the DECODED one, while this
+    function was splitting the spec's still-ENCODED URL. Measured against this
+    project's own test credential: `s3cr3t%2Dpw` in the spec, `s3cr3t-pw` in the
+    traceback, and the scrub passed it through untouched.
+
+    That is the CR-03 argv lesson arriving in the log path instead: a leak in
+    the other encoding is still a leak. Every fragment is therefore redacted in
+    both the form the spec carries and the form the drivers use.
     """
     proxy_url = spec.get("proxy_url")
     if not isinstance(proxy_url, str) or "@" not in proxy_url:
@@ -227,12 +279,23 @@ def _scrub(text: str, spec: Mapping[str, object]) -> str:
     userinfo, _, host = remainder.rpartition("@")
     if not userinfo:
         return text
-    text = text.replace(proxy_url, f"{scheme}://<redacted>@{host}" if scheme else host)
-    # Also catch the credential appearing on its own, which is how a traceback
-    # that unpacked the URL would print it.
+
+    # The whole URL first, in both encodings, so the replacement keeps the host
+    # visible instead of leaving `<redacted>:<redacted>@host` behind.
+    whole = f"{scheme}://{REDACTED}@{host}" if scheme else host
+    for form in (proxy_url, unquote(proxy_url)):
+        text = text.replace(form, whole)
+
+    # Then the credential appearing on its own, which is how a traceback that
+    # unpacked the URL prints it -- and `split_proxy_credential` unpacks it
+    # decoded. Longest first: redacting `pw` before `s3cr3t-pw` would leave the
+    # rest of the longer secret in the clear.
+    fragments = set()
     for fragment in userinfo.split(":"):
-        if len(fragment) >= 4:
-            text = text.replace(fragment, "<redacted>")
+        fragments.add(fragment)
+        fragments.add(unquote(fragment))
+    for fragment in sorted(fragments, key=lambda f: (-len(f), f)):
+        text = _redact_fragment(text, fragment)
     return text
 
 

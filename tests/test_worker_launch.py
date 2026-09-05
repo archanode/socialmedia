@@ -383,6 +383,117 @@ def test_the_proxy_credential_is_scrubbed_out_of_a_failure_message():
 
 
 # ---------------------------------------------------------------------------
+# 3b. The scrub covers BOTH encodings of the credential
+#
+# `worker_scraper/proxy.py::split_proxy_credential` percent-DECODES the userinfo
+# and hands the decoded form to Playwright and to CDP `continue_with_auth`. So
+# the string a driver traceback actually prints is the decoded one, while
+# `_scrub` was splitting the spec's still-encoded URL. A leak in the other
+# encoding is still a leak -- the CR-03 argv lesson, arriving in the log path.
+#
+# The path this text travels is not hypothetical:
+#   worker stderr -> WorkerFailed -> _dead_letter(reason=...) -> log_event
+#                                                             -> notifier.page
+#                                                             -> log.warning
+# ---------------------------------------------------------------------------
+
+#: This project's own test credential, from `worker_scraper/proxy.py`'s suite.
+ENCODED_PASSWORD = "s3cr3t%2Dpw"
+DECODED_PASSWORD = "s3cr3t-pw"
+ENCODED_PROXY = f"http://user:{ENCODED_PASSWORD}@proxy.example:8000"
+
+
+def test_the_decoded_proxy_credential_is_scrubbed_too():
+    """
+    Mutation-verified: dropping `unquote(fragment)` from `_scrub`'s fragment set
+    turns this red, and the assertion that turns red is the DECODED one -- the
+    encoded assertion passes either way, which is exactly why the gap survived.
+    """
+    from research.worker_launch import _scrub
+
+    spec = {"job": "probe", "proxy_url": ENCODED_PROXY}
+    traceback_text = (
+        "BrowserUnavailable: nodriver failed to fetch a page "
+        f"(ProxyError: 407 for ProxyEndpoint(server='http://proxy.example:8000', "
+        f"username='user', password='{DECODED_PASSWORD}'))"
+    )
+
+    scrubbed = _scrub(traceback_text, spec)
+
+    assert DECODED_PASSWORD not in scrubbed, (
+        "split_proxy_credential hands the DECODED password to the drivers, so "
+        "the decoded form is the one a driver traceback prints"
+    )
+    assert ENCODED_PASSWORD not in scrubbed
+    assert "proxy.example" in scrubbed, "the host is the debugging information"
+
+
+def test_the_whole_url_is_scrubbed_in_either_encoding():
+    from research.worker_launch import _scrub
+
+    spec = {"job": "probe", "proxy_url": ENCODED_PROXY}
+    decoded_url = f"http://user:{DECODED_PASSWORD}@proxy.example:8000"
+
+    for echoed in (ENCODED_PROXY, decoded_url):
+        scrubbed = _scrub(f"failed on {echoed}", spec)
+        assert DECODED_PASSWORD not in scrubbed, echoed
+        assert ENCODED_PASSWORD not in scrubbed, echoed
+        assert "proxy.example:8000" in scrubbed, echoed
+
+
+def test_a_short_credential_is_redacted_rather_than_printed():
+    """
+    The old floor (`len(fragment) >= 4`) was a floor on REDACTING AT ALL, so a
+    three-character credential came out in the clear -- the wrong direction for
+    a function whose whole job is not leaking one.
+
+    It is kept only as the boundary between a blind `str.replace` and a
+    token-anchored one, because a blind replace of a one-character username
+    would shred the traceback this scrub exists to preserve. Both halves are
+    asserted: the credential goes, the prose stays.
+
+    Mutation-verified: restoring the `if len(fragment) >= 4:` guard turns the
+    first assertion red; deleting the anchoring and always calling
+    `str.replace` turns the last one red.
+    """
+    from research.worker_launch import _scrub
+
+    spec = {"job": "probe", "proxy_url": "http://u:abc@proxy.example:8000"}
+    text = "ProxyError: rejected credentials u / abc for the upstream pool"
+
+    scrubbed = _scrub(text, spec)
+
+    assert "abc" not in scrubbed
+    assert " u " not in scrubbed
+    assert "upstream pool" in scrubbed, (
+        "a blind replace of the one-character username 'u' would have eaten "
+        "every 'u' in the message, including this one"
+    )
+
+
+def test_a_longer_credential_containing_a_shorter_one_is_fully_redacted():
+    """
+    Fragments are redacted LONGEST-FIRST, and both fragments here are long
+    enough for the blind `str.replace` branch -- which is where the ordering is
+    load-bearing. Shortest-first would replace the username `s3cr` inside the
+    password, leaving `<redacted>3t-pw`: most of the secret, in the clear, and
+    now unmatchable because the string it was part of no longer exists.
+
+    Mutation-found: the first version of this test used a two-character
+    username, and reversing the sort left it GREEN -- the short fragment takes
+    the token-anchored branch, which cannot match inside a longer word, so the
+    ordering was not what the test was probing. A mutation that survives is a
+    statement about the test, not about the code.
+    """
+    from research.worker_launch import _scrub
+
+    spec = {"job": "probe", "proxy_url": "http://s3cr:s3cr3t-pw@proxy.example:8000"}
+    scrubbed = _scrub("password=s3cr3t-pw user=s3cr", spec)
+    assert "s3cr" not in scrubbed, scrubbed
+    assert "3t-pw" not in scrubbed, scrubbed
+
+
+# ---------------------------------------------------------------------------
 # 4. The worker holds no privilege. Structurally.
 # ---------------------------------------------------------------------------
 
