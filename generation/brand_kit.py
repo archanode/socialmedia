@@ -48,6 +48,8 @@ from typing import Any, Iterable
 
 import yaml
 
+from config.settings import ASSETS_DIR
+
 #: Every entry a COMPLETE kit has, mapped to the filenames the loader looks for.
 #:
 #: An ordered mapping rather than scattered `if path.exists()` checks: the keys
@@ -76,7 +78,24 @@ REQUIRED_ENTRIES: dict[str, tuple[str, ...]] = {
 }
 
 #: Where kits live, one directory per asset slug.
-DEFAULT_KIT_ROOT = pathlib.Path("config/assets/brand")
+#:
+#: Anchored on `settings.ASSETS_DIR`, not relative (WR-09). It was
+#: `pathlib.Path("config/assets/brand")`, the only relative path in production
+#: code, and it resolves against the process CWD -- which for the NSSM service
+#: is whatever `AppDirectory` says, plausibly `C:\Windows\System32`. The failure
+#: is not a missing-file traceback: `load_brand_kit` finds nothing and raises
+#: `BrandKitIncomplete`, which is the exact message 03-06-PROGRESS treats as the
+#: operator-delivery request. The operator would be told their brand kit is
+#: missing while it sits in the repo.
+DEFAULT_KIT_ROOT = ASSETS_DIR / "brand"
+
+
+def _resolved(directory: pathlib.Path) -> pathlib.Path:
+    """`resolve()`, but never let path resolution break an error message."""
+    try:
+        return pathlib.Path(directory).resolve()
+    except OSError:
+        return pathlib.Path(directory)
 
 
 class BrandKitIncomplete(RuntimeError):
@@ -97,7 +116,11 @@ class BrandKitIncomplete(RuntimeError):
         self.missing = sorted(missing)
         super().__init__(
             f"brand kit for {slug!r} is incomplete: missing {self.missing} "
-            f"under {directory}. These are the files the operator must deliver; "
+            # RESOLVED, so the message names the directory the code actually
+            # looked in. A relative path here tells the operator nothing about
+            # where a LocalSystem service was standing when it looked (WR-09).
+            f"under {_resolved(directory)}. These are the files the operator "
+            f"must deliver; "
             f"compositing does NOT fall back to a default typeface, because an "
             f"off-brand render that succeeds is worse than one that refuses "
             f"(REQ-025). Expected names: "

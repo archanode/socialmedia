@@ -156,8 +156,21 @@ def test_the_production_directory_refuses_until_the_operator_delivers():
     """
     if (DEFAULT_KIT_ROOT / "ginrummysuper").is_dir():
         pytest.skip("the operator's kit has landed -- retire this test")
-    with pytest.raises(BrandKitIncomplete):
+    with pytest.raises(BrandKitIncomplete) as caught:
         load_brand_kit("ginrummysuper")
+
+    # WR-09. The default root is anchored on the repo, not on the process CWD,
+    # and the refusal names the ABSOLUTE directory the code looked in.
+    #
+    # The relative `pathlib.Path("config/assets/brand")` this replaces was the
+    # only relative path in production code. Under NSSM the service's CWD is
+    # whatever `AppDirectory` says -- plausibly `C:\Windows\System32` -- so the
+    # loader would find nothing and raise THIS exception, the one 03-06-PROGRESS
+    # treats as the operator-delivery request. The operator would be told their
+    # kit is missing while it sits in the repo, and told so against a relative
+    # path that does not say where anything looked.
+    assert DEFAULT_KIT_ROOT.is_absolute()
+    assert str(DEFAULT_KIT_ROOT.resolve()) in str(caught.value)
 
 
 # ---------------------------------------------------------------------------
