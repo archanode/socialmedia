@@ -64,7 +64,7 @@ import argparse
 import dataclasses
 import pathlib
 import sys
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 # Running this as a SCRIPT (`python ops/submit.py`) puts `ops/` on sys.path
 # rather than the repo root, so `from publish.orchestrator import ...` would fail
@@ -112,10 +112,12 @@ from publish.orchestrator import (  # noqa: E402
     publish_item,
 )
 from publish.upload import public_url_for, upload_asset  # noqa: E402
+from strategy.correlation import CATEGORICAL_COLUMNS  # noqa: E402
 
 __all__ = [
     "AccountNotConfigured",
     "AmbiguousChannel",
+    "AttributesIncomplete",
     "NoSelectedVariant",
     "SubmitResult",
     "UnconfiguredAccount",
@@ -129,6 +131,7 @@ __all__ = [
     "cmd_submit",
     "cmd_submit_variant",
     "main",
+    "parse_attr_flags",
     "post_info_for",
     "production_adapters",
     "run_submit",
@@ -529,6 +532,109 @@ def _resolve_channels(
     return resolved
 
 
+class AttributesIncomplete(ValueError):
+    """
+    REQ-021: a hand-written post reached `run_submit` without its attributes.
+
+    Raised here rather than left to `publish.guard.AttributesNotSet` at the
+    publish seam, and the difference matters to the operator: this fires BEFORE
+    the `content_items` row is written, so a submit with missing attributes
+    leaves nothing behind to clean up. The guard is the backstop that makes the
+    rule structural; this is the error message that tells the person at the
+    terminal which six values they still owe.
+    """
+
+
+def _require_attributes(attributes: Any) -> dict[str, Any]:
+    """
+    The six categorical columns, all present, all non-empty strings.
+
+    The column list is IMPORTED from `strategy.correlation`, which owns it,
+    rather than restated: REQ-021's decorrelation audit reads exactly these six
+    and refuses a NULL in any of them, so a hand-written post tagged with five
+    of them would be a post the audit can never include. Two lists that agree
+    today is the drift this codebase keeps naming.
+
+    `uses_trend_audio` and `template_id` are deliberately NOT required.
+    `uses_trend_audio` is a boolean the schema defaults to false and REQ-026
+    keeps false (audio is generated or silent, never platform-native), and
+    `template_id` is an identifier rather than a category -- neither is part of
+    the attribute-level read the requirement exists to make valid.
+    """
+    if not isinstance(attributes, Mapping):
+        raise AttributesIncomplete(
+            f"attributes must be a mapping of the six categorical "
+            f"content_attributes columns {list(CATEGORICAL_COLUMNS)}; got "
+            f"{type(attributes).__name__}"
+        )
+    missing = [
+        column
+        for column in CATEGORICAL_COLUMNS
+        if not isinstance(attributes.get(column), str)
+        or not attributes[column].strip()
+    ]
+    if missing:
+        raise AttributesIncomplete(
+            f"REQ-021 requires every post to carry a content_attributes row "
+            f"written BEFORE publish, and this submit is missing "
+            f"{missing}. They are required rather than defaulted because an "
+            f"attribute this code chose is not an attribute anybody decided -- "
+            f"and in the table it is indistinguishable from one that was. "
+            f"Supply them with --attr NAME=VALUE, one per column: "
+            f"{list(CATEGORICAL_COLUMNS)}."
+        )
+    unknown = sorted(set(attributes) - set(CATEGORICAL_COLUMNS) - {"template_id"})
+    if unknown:
+        raise AttributesIncomplete(
+            f"unknown content_attributes column(s) {unknown}; a misspelled "
+            f"column would be silently dropped and the post would publish "
+            f"tagged with less than the operator thought. Known: "
+            f"{list(CATEGORICAL_COLUMNS)} plus optional 'template_id'."
+        )
+    return {
+        column: attributes[column].strip() for column in CATEGORICAL_COLUMNS
+    } | ({"template_id": attributes["template_id"]} if "template_id" in attributes else {})
+
+
+def _insert_hand_written_attributes(
+    conn: Any, content_item_id: int, attributes: Mapping[str, Any]
+) -> None:
+    """
+    The operator's own attribute row, written in the item's transaction.
+
+    A near-twin of `strategy.allocator._insert_content_attributes` and NOT a
+    call to it, deliberately. That function is half of the calendar's
+    fractional-factorial design: the values it writes come from a design that
+    balances them across a 13-week cycle, and importing it here would make an
+    ad-hoc operator post look, to any later reader of the call graph, like part
+    of that design. It is not -- a hand-written post is a one-off whose
+    attributes the operator chose, and REQ-021's decorrelation guarantee is a
+    claim about the CALENDAR, never about this row. Two INSERTs, two provenances,
+    said out loud.
+
+    `uses_trend_audio` is left to the schema's `NOT NULL DEFAULT false` rather
+    than written: REQ-026 keeps it false on every path (audio is generated or
+    silent), and a column this function set explicitly would be a column a
+    future caller could set the other way.
+    """
+    conn.execute(
+        "INSERT INTO content_attributes "
+        "(content_item_id, hook_type, format, topic_cluster, cta_type, "
+        " length_bucket, time_block, template_id) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+        (
+            content_item_id,
+            attributes["hook_type"],
+            attributes["format"],
+            attributes["topic_cluster"],
+            attributes["cta_type"],
+            attributes["length_bucket"],
+            attributes["time_block"],
+            attributes.get("template_id"),
+        ),
+    )
+
+
 def run_submit(
     conn: Any,
     *,
@@ -537,6 +643,7 @@ def run_submit(
     kind: str,
     caption: str,
     channel_handles: Sequence[str],
+    attributes: Mapping[str, Any],
     notifier: Any,
     adapter_for: Callable[[ChannelTarget, str | None], Any] | None = None,
     upload: Callable[[str, str | None], str] | None = None,
@@ -581,26 +688,44 @@ def run_submit(
     if not channel_handles:
         raise ValueError("at least one channel handle is required")
 
+    # BEFORE the INSERT, so an incomplete submit leaves no orphan item behind.
+    resolved_attributes = _require_attributes(attributes)
+
     asset_id = _resolve_asset(conn, asset_slug)
 
-    # `uuid` defaults server-side via gen_random_uuid(), so the stable external
-    # identifier REQ-001 builds on exists from the instant the row does -- it is
-    # never supplied by the caller and never generated in Python.
-    content_item_id, content_uuid = conn.execute(
-        "INSERT INTO content_items (asset_id, kind, status) "
-        "VALUES (%s, %s, %s) RETURNING id, uuid::text",
-        (asset_id, kind, "draft"),
-    ).fetchone()
+    # ONE transaction for the item and its attributes, copied from
+    # `strategy.allocator.build_week_calendar` for its reason: REQ-021's
+    # guarantee is that the attributes existed before the post did, and a
+    # process that dies between the two INSERTs must leave NEITHER. An item
+    # without attributes is not merely untagged -- it is an item the publish
+    # guard will refuse forever, sitting in `content_items` looking publishable.
+    #
+    # `content_variants` joins the same transaction for the D-40 reason applied
+    # one level down: three rows describing one post should not be able to exist
+    # in two-thirds.
+    with conn.transaction():
+        # `uuid` defaults server-side via gen_random_uuid(), so the stable
+        # external identifier REQ-001 builds on exists from the instant the row
+        # does -- it is never supplied by the caller and never generated in
+        # Python.
+        content_item_id, content_uuid = conn.execute(
+            "INSERT INTO content_items (asset_id, kind, status) "
+            "VALUES (%s, %s, %s) RETURNING id, uuid::text",
+            (asset_id, kind, "draft"),
+        ).fetchone()
 
-    # The hand-written post's bytes and copy land where a generated one will:
-    # `content_variants` is the schema's home for asset_path + caption_text, and
-    # Phase 3 selects a variant here instead of a human writing one.
-    conn.execute(
-        "INSERT INTO content_variants "
-        "(content_item_id, label, asset_path, caption_text, is_selected) "
-        "VALUES (%s, %s, %s, %s, true)",
-        (content_item_id, "hand-written", file_path, caption),
-    )
+        _insert_hand_written_attributes(conn, content_item_id, resolved_attributes)
+
+        # The hand-written post's bytes and copy land where a generated one
+        # will: `content_variants` is the schema's home for asset_path +
+        # caption_text, and Phase 3 selects a variant here instead of a human
+        # writing one.
+        conn.execute(
+            "INSERT INTO content_variants "
+            "(content_item_id, label, asset_path, caption_text, is_selected) "
+            "VALUES (%s, %s, %s, %s, true)",
+            (content_item_id, "hand-written", file_path, caption),
+        )
 
     resolved = _resolve_channels(conn, asset_id, channel_handles)
 
@@ -1159,6 +1284,33 @@ def production_adapters(conn: Any, channel_ids: Sequence[int]) -> dict[int, Any]
 # ---------------------------------------------------------------------------
 
 
+def parse_attr_flags(raw: Sequence[str]) -> dict[str, str]:
+    """
+    `--attr NAME=VALUE` repeated, into the mapping `run_submit` wants.
+
+    Splits on the FIRST `=` only, so a value may contain one. A repeated name
+    is an error rather than a last-one-wins overwrite: a shell history where the
+    operator edited a flag and left the old copy in place is exactly how the
+    wrong attribute gets recorded, and silently taking the second is the version
+    of that bug nobody sees.
+    """
+    parsed: dict[str, str] = {}
+    for entry in raw:
+        name, sep, value = entry.partition("=")
+        if not sep or not name.strip():
+            raise AttributesIncomplete(
+                f"--attr expects NAME=VALUE; got {entry!r}"
+            )
+        name = name.strip()
+        if name in parsed:
+            raise AttributesIncomplete(
+                f"--attr {name} was given twice ({parsed[name]!r} then "
+                f"{value.strip()!r}); refusing rather than picking one"
+            )
+        parsed[name] = value.strip()
+    return parsed
+
+
 def cmd_submit(args: argparse.Namespace) -> int:
     handles = [h.strip() for h in args.channels.split(",") if h.strip()]
     if not handles:
@@ -1168,6 +1320,12 @@ def cmd_submit(args: argparse.Namespace) -> int:
     source = pathlib.Path(args.file)
     if not source.is_file():
         print(f"submit: no such file: {source}", file=sys.stderr)
+        return 1
+
+    try:
+        attributes = _require_attributes(parse_attr_flags(getattr(args, "attrs", [])))
+    except AttributesIncomplete as exc:
+        print(f"submit: {exc}", file=sys.stderr)
         return 1
 
     # The real connection (through the D-05 chokepoint) and the real notifier
@@ -1185,6 +1343,7 @@ def cmd_submit(args: argparse.Namespace) -> int:
             kind=args.kind,
             caption=args.caption,
             channel_handles=handles,
+            attributes=attributes,
             notifier=notifier,
             privacy_level=args.privacy_level,
         )
@@ -1279,6 +1438,21 @@ def main(argv: list[str] | None = None) -> int:
         owner.add_argument("--kind", choices=list(CONTENT_KINDS))
         owner.add_argument("--caption", help="caption text")
         owner.add_argument("--channels", help="comma-separated channel handles")
+        owner.add_argument(
+            "--attr",
+            action="append",
+            default=[],
+            metavar="NAME=VALUE",
+            dest="attrs",
+            help=(
+                "one content_attributes value, repeatable. REQ-021 requires all "
+                "six of "
+                + ", ".join(CATEGORICAL_COLUMNS)
+                + " before publish; 'template_id' is optional. There is no "
+                "default for any of them, because an attribute this tool chose "
+                "is indistinguishable, in the table, from one the operator did."
+            ),
+        )
         _add_privacy_level(owner)
 
     variant = sub.add_parser(

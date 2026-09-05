@@ -49,6 +49,7 @@ from publish.orchestrator import (
 )
 
 from ops.submit import build_post_info
+from tests.conftest import seed_content_attributes
 
 pytestmark = pytest.mark.usefixtures("clean_b5_tables")
 
@@ -117,6 +118,10 @@ def _seed(db_conn, asset_path, *, with_lineage: bool) -> int:
         "VALUES (%s, 'image', 'generated') RETURNING id",
         (asset_id,),
     ).fetchone()[0]
+    # REQ-021 (plan 05-03): the publish guard refuses an item with no
+    # content_attributes row, which would refuse every item here before the
+    # provenance check this file is about ever ran.
+    seed_content_attributes(db_conn, item_id)
     variant_id = db_conn.execute(
         "INSERT INTO content_variants "
         "(content_item_id, label, asset_path, caption_text, is_selected) "

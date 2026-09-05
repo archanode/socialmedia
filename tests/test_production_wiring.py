@@ -50,6 +50,7 @@ from ops.submit import (
 from publish.guard import DISCLOSURE_FIELDS
 from publish.orchestrator import KIND
 
+from tests.conftest import SEEDED_ATTRIBUTES
 from tests.test_publish_idempotency import (  # reuse 02-01's proven doubles
     ApprovalNotifier,
     RecordingUpload,
@@ -106,6 +107,11 @@ def _submit(conn, *, handles, adapters=None, notifier=None, upload=None, **kw):
         kind="image",
         caption="a hand-written tracer post",
         channel_handles=list(handles),
+        # REQ-021 (plan 05-03): required on `run_submit`. Every test in this
+        # file is about the production WIRING rather than about attribute
+        # tagging, so the shared constructed set from conftest is supplied here
+        # once instead of in each caller.
+        attributes=SEEDED_ATTRIBUTES,
         notifier=notifier or ApprovalNotifier(),
     )
     if adapters is not None:

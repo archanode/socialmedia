@@ -71,6 +71,7 @@ from publish.orchestrator import (
 )
 
 from ops.submit import UnsupportedPlatform, build_post_info, run_submit
+from tests.conftest import SEEDED_ATTRIBUTES, seed_content_attributes
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -233,7 +234,16 @@ def tracer(clean_b5_tables):
 
 
 def _submit(conn, *, adapters, notifier=None, upload=None, handles=("@tracer_ig",), **kw):
-    """Drive the real entry point with injected edges."""
+    """
+    Drive the real entry point with injected edges.
+
+    `attributes` is supplied here rather than per test: REQ-021 (plan 05-03)
+    makes it required on `run_submit`, and every test in this file is about the
+    idempotency path rather than about attribute tagging. The values are the
+    shared CONSTRUCTED set from conftest -- see `SEEDED_ATTRIBUTES` there for why
+    they are labelled as constructed.
+    """
+    kw.setdefault("attributes", SEEDED_ATTRIBUTES)
     return run_submit(
         conn,
         asset_slug="tracer-asset",
@@ -1035,6 +1045,9 @@ def test_a_pending_intent_with_no_probe_pages_instead_of_retrying(tracer):
         "INSERT INTO content_items (asset_id, kind, status) VALUES (%s, %s, %s) RETURNING id",
         (asset_id, "image", "approved"),
     ).fetchone()[0]
+    # REQ-021 (05-03): an item with no attributes row is refused at the guard,
+    # which would mask the needs_operator outcome this test is about.
+    seed_content_attributes(conn, item_id)
 
     class Unprobeable(FakeZernioPublisher):
         published_post_id = None  # not callable -> no probe available

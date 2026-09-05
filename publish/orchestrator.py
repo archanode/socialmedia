@@ -57,7 +57,12 @@ import psycopg
 from connectors.ports import AccountStatusUnavailable, extract_post_id
 from db.client import log_event
 from db.outbox import CrashInjected, begin_intent, clear_intent, pending_intents
-from publish.guard import PublishRefused, enforce_publish_invariants, idempotency_key_for
+from publish.guard import (
+    PublishRefused,
+    enforce_attributes_present,
+    enforce_publish_invariants,
+    idempotency_key_for,
+)
 
 __all__ = [
     "ApprovalOutcome",
@@ -738,6 +743,24 @@ def _publish_one_channel(
     fresh_attempt: str | None = None,
 ) -> ChannelResult:
     # -- the guard, unconditionally, before ANY external side effect (D-41) ----
+    #
+    # TWO functions, one seam. `enforce_publish_invariants` holds REQ-001 and
+    # REQ-002; `enforce_attributes_present` holds REQ-021's before-publish half.
+    # They are siblings in the same family rather than one widened function
+    # because D-41 marks that signature costly to change (Phase 5's hook is
+    # written against it) and the attributes check needs nothing it carries.
+    #
+    # Here, and only here. This is the single call site both `ops/submit.py`
+    # paths -- `run_submit` for a hand-written post and `submit_variant` for a
+    # generated one -- reach through `publish_item`, so one wiring covers both.
+    # A per-path copy of the check would be the two-readings-of-one-payload
+    # failure class D-41 exists to prevent: two call sites that agree today and
+    # drift on the day somebody edits one.
+    #
+    # Order is deliberate: REQ-001 first. An item that already published and
+    # also lacks attributes must be reported as already-published, because that
+    # is the fact a caller must act on -- "do not post again" outranks "this row
+    # was never tagged", and the second is not fixable by retrying anyway.
     try:
         key = enforce_publish_invariants(
             conn,
@@ -745,6 +768,13 @@ def _publish_one_channel(
             channel_id=target.channel_id,
             platform=target.platform,
             post_info=target.post_info,
+        )
+        enforce_attributes_present(
+            conn,
+            content_item_id=content_item_id,
+            channel_id=target.channel_id,
+            platform=target.platform,
+            idempotency_key=key,
         )
     except PublishRefused as exc:
         # Zero external side effects: no upload, no platform call, no marker, and

@@ -491,6 +491,55 @@ def clean_b5_tables(db_conn):
     return db_conn
 
 
+#: A complete, plausible `content_attributes` row for a seeded content item.
+#:
+#: CONSTRUCTED, and labelled as constructed: no calendar produced these values
+#: and no attribute-level result may be read off a test that uses them. They
+#: exist so a seeded item is PUBLISHABLE -- `publish.guard.enforce_attributes_
+#: present` refuses an item with no attributes row (REQ-021, plan 05-03), which
+#: is exactly what a hand-seeded item used to be.
+#:
+#: The SHAPE was checked against the two real writers rather than invented:
+#: `strategy.allocator._insert_content_attributes` writes these six categorical
+#: columns and leaves `uses_trend_audio` to the schema default and `template_id`
+#: NULL; `ops.submit._insert_hand_written_attributes` writes the same six plus an
+#: optional `template_id`. A fixture that modelled a shape production cannot
+#: produce would make every test using it evidence about nothing.
+SEEDED_ATTRIBUTES = {
+    "hook_type": "question",
+    "format": "single_image",
+    "topic_cluster": "card_strategy",
+    "cta_type": "comment_prompt",
+    "length_bucket": "short",
+    "time_block": "evening",
+}
+
+
+def seed_content_attributes(conn, content_item_id: int) -> int:
+    """
+    Give a hand-seeded `content_items` row the attributes REQ-021 requires.
+
+    One helper rather than eight copies of the INSERT, for the reason the
+    correlation audit's own tests give: a seeded shape copied into several files
+    drifts in one of them, and the one it drifts in is the one nobody re-reads.
+    """
+    conn.execute(
+        "INSERT INTO content_attributes "
+        "(content_item_id, hook_type, format, topic_cluster, cta_type, "
+        " length_bucket, time_block) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+        (
+            content_item_id,
+            SEEDED_ATTRIBUTES["hook_type"],
+            SEEDED_ATTRIBUTES["format"],
+            SEEDED_ATTRIBUTES["topic_cluster"],
+            SEEDED_ATTRIBUTES["cta_type"],
+            SEEDED_ATTRIBUTES["length_bucket"],
+            SEEDED_ATTRIBUTES["time_block"],
+        ),
+    )
+    return content_item_id
+
+
 def write_probe_snapshot(saved) -> pathlib.Path:
     """
     Park the operator's probe rows on DISK before anything deletes them (CR-03).

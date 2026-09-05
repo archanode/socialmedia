@@ -43,6 +43,7 @@ from ops.submit import (
     submit_variant,
 )
 from publish.guard import DISCLOSURE_FIELDS
+from tests.conftest import seed_content_attributes
 
 from tests.test_publish_idempotency import (  # reuse 02-01's proven doubles
     ApprovalNotifier,
@@ -144,6 +145,11 @@ def seed_generated_item(
         "VALUES (%s, %s, 'generated') RETURNING id",
         (asset_id, kind),
     ).fetchone()[0]
+    # REQ-021 (plan 05-03). A pipeline-made item's attributes come from the
+    # calendar, which writes them in the item's own transaction; a hand-seeded
+    # item has to say so explicitly or the publish guard refuses it before any
+    # of the four variant refusals this file is about can run.
+    seed_content_attributes(conn, item_id)
     variant_id = conn.execute(
         "INSERT INTO content_variants "
         "(content_item_id, label, asset_path, caption_text, qa_json, is_selected) "

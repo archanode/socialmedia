@@ -52,6 +52,7 @@ __all__ = [
     "PRIVACY_LEVELS",
     "SELF_ONLY",
     "AlreadyPublished",
+    "AttributesNotSet",
     "CapabilityNotProbed",
     "DisclosureNotProbed",
     "DisclosureNotSet",
@@ -61,6 +62,7 @@ __all__ = [
     "VisibilityNotProbed",
     "VisibilityNotSet",
     "capability_probe_passed",
+    "enforce_attributes_present",
     "enforce_publish_invariants",
     "facebook_media_types",
     "facebook_media_types_of",
@@ -271,6 +273,32 @@ class DisclosureNotProbed(CapabilityNotProbed, DisclosureNotSet):
     """
 
     reason = "disclosure_not_probed"
+
+
+class AttributesNotSet(PublishRefused):
+    """
+    REQ-021: this content item has no `content_attributes` row.
+
+    A SIBLING of the other refusals in this family rather than a subclass of any
+    of them, because it answers a question none of them asks. `DisclosureNotSet`
+    is about the payload, `AlreadyPublished` is about the world, and this is
+    about a fact that had to be recorded BEFORE either mattered. What it shares
+    with them -- and the only thing it needs to share -- is `PublishRefused`, so
+    every existing `except PublishRefused` caller is already correct for it.
+
+    Why this must be a refusal and never a repair
+    ----------------------------------------------
+    The obvious "helpful" version of this check writes the missing row, or
+    infers attributes from the caption, or fills defaults. Every one of those
+    chooses the attributes while the outcome is either known or imminent, which
+    is the exact confound REQ-021 exists to prevent: Brief §A5's causal reads are
+    valid only because the attribute was fixed before the post went out. An
+    inferred row does not merely fail to help -- it looks identical, in the
+    table, to one that was chosen honestly, so it poisons every later analysis
+    silently. There is no repair path in this module and none may be added.
+    """
+
+    reason = "attributes_not_set"
 
 
 class AlreadyPublished(PublishRefused):
@@ -580,6 +608,74 @@ def enforce_publish_invariants(
     )
 
     return key
+
+
+def enforce_attributes_present(
+    conn: psycopg.Connection,
+    *,
+    content_item_id: int,
+    channel_id: int,
+    platform: str,
+    idempotency_key: str,
+) -> None:
+    """
+    REQ-021's before-publish half: refuse an item with no `content_attributes`.
+
+    A SIBLING of `enforce_publish_invariants`, not an extension of it. D-41
+    marks that signature costly to change because Phase 5's publish hook is
+    written against it, and this check needs nothing that signature carries --
+    it reads one row keyed on the content item. So it is its own function, and
+    the orchestrator calls both at the same pre-platform seam. One call site,
+    two rules, no widened contract.
+
+    Read-only, and that is a guarantee rather than an implementation note. See
+    `AttributesNotSet` on why a repair path would be worse than the gap it
+    closes.
+
+    "Before or never" is a property of the schema, not of this function
+    -------------------------------------------------------------------------
+    `content_attributes` has no surrogate `id`; its primary key IS
+    `content_item_id` (migration 002, and §B5 gives the table no id column). So
+    the table can hold exactly zero or one row per item, there is no
+    `ON CONFLICT ... DO UPDATE` shape that lets a late write masquerade as an
+    on-time one without a second visible statement, and a row that exists here
+    at publish time is a row that was written before publish time. This check is
+    therefore a genuine test of the invariant rather than a proxy for it -- which
+    is not true of most "was this recorded?" gates, and is worth stating because
+    it is the reason no timestamp comparison is needed.
+
+    Raises
+    ------
+    AttributesNotSet -- no `content_attributes` row for `content_item_id`.
+    """
+    row = conn.execute(
+        "SELECT 1 FROM content_attributes WHERE content_item_id = %s",
+        (content_item_id,),
+    ).fetchone()
+    if row is not None:
+        return
+
+    exc = AttributesNotSet(
+        f"content item {content_item_id} has no content_attributes row, so "
+        f"REQ-021 refuses to publish it. Attributes must be written BEFORE "
+        f"publish, never inferred after: attributes chosen knowing the outcome "
+        f"are what makes an attribute-level read confounded, and the confounded "
+        f"row is indistinguishable in the table from an honest one. This guard "
+        f"does not write, default or infer the row, deliberately -- the only two "
+        f"outcomes are a pre-existing row or this refusal. "
+        f"`strategy.allocator.build_week_calendar` writes the item and its "
+        f"attributes in ONE transaction, which is the path that produces a "
+        f"publishable item."
+    )
+    _refuse(
+        conn,
+        exc,
+        content_item_id=content_item_id,
+        channel_id=channel_id,
+        platform=platform,
+        idempotency_key=idempotency_key,
+    )
+    raise exc
 
 
 def _enforce_probe_gates(
