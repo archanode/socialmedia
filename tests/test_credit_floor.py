@@ -411,3 +411,69 @@ def test_a_torn_credential_is_not_flattened_into_an_unreadable_balance(
     monkeypatch.setattr(higgsfield_cli, "call_with_credential_watch", torn)
     with pytest.raises(higgsfield_cli.CredentialsTorn):
         higgsfield_cli.credit_balance()
+
+
+def test_the_guard_does_not_re_flatten_the_torn_credential_one_layer_up(
+    clean_ops_tables, db_conn, floor_set
+):
+    """
+    WR-01. The test above proves `credit_balance` keeps the distinction; this
+    proves `check_credit_floor` does not immediately undo it.
+
+    Its `except Exception` converted every reader failure into
+    `CreditBalanceUnreadable`, whose `reason` tells the pager to fix the vendor
+    connection. For a torn credential the correct instruction is the opposite --
+    do NOT retry, re-run `higgsfield auth login` interactively -- because a
+    retry against a half-written credential is how a recoverable incident
+    becomes a lost account. Two layers each doing the right thing and the merge
+    happening between them is exactly the shape that survives review.
+    """
+
+    def torn():
+        raise higgsfield_cli.CredentialsTorn("credentials.json unparseable")
+
+    with pytest.raises(higgsfield_cli.CredentialsTorn) as caught:
+        check_credit_floor(
+            db_conn,
+            balance_reader=torn,
+            provider=PROVIDER,
+            reraise_types=(higgsfield_cli.CredentialsTorn,),
+        )
+    assert "credentials.json unparseable" in str(caught.value)
+
+    # And it is NOT filed in the event log as a credit-balance refusal, which
+    # would put the wrong reason in front of whoever reads the timeline.
+    reasons = [
+        row[0]
+        for row in db_conn.execute(
+            "SELECT detail->>'reason' FROM events WHERE category = %s",
+            ("spend.refused",),
+        ).fetchall()
+    ]
+    assert "credit_balance_unreadable" not in reasons
+
+
+def test_an_unlisted_reader_exception_is_still_an_unreadable_balance(
+    clean_ops_tables, db_conn, floor_set
+):
+    """
+    The negative control for the test above.
+
+    `reraise_types` must be a named, narrow exemption -- not a hole that lets
+    every reader failure escape as itself. An escaping `CreditBalanceUnavailable`
+    would stop being a `SpendCapExceeded`, and `orchestrator/state_machine.py`'s
+    `except SpendCapExceeded` handler -- the one that pages and leaves the run
+    RESUMABLE -- would no longer catch it.
+    """
+
+    def unreachable():
+        raise higgsfield_cli.CreditBalanceUnavailable("hf.exe timed out")
+
+    with pytest.raises(CreditBalanceUnreadable) as caught:
+        check_credit_floor(
+            db_conn,
+            balance_reader=unreachable,
+            provider=PROVIDER,
+            reraise_types=(higgsfield_cli.CredentialsTorn,),
+        )
+    assert caught.value.reason == "credit_balance_unreadable"

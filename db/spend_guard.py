@@ -201,6 +201,7 @@ def check_credit_floor(
     *,
     balance_reader: Callable[[], Decimal],
     provider: str,
+    reraise_types: tuple[type[BaseException], ...] = (),
     asset_id: int | None = None,
     window_days: int | None = None,
     run_id: int | None = None,
@@ -220,6 +221,20 @@ def check_credit_floor(
     `balance_reader` is injected rather than imported. This module sits behind
     the D-05 chokepoint and must not grow a dependency on any vendor adapter;
     the composition root passes `generation.higgsfield_cli.credit_balance`.
+
+    `reraise_types` names exceptions from the reader that must reach the caller
+    with their own type and message intact instead of being converted to
+    `CreditBalanceUnreadable` (WR-01). It exists because a torn credential is
+    not "the vendor was unreachable": `credit_balance` catches and re-raises
+    `CredentialsTorn` separately precisely so the two are not merged, and an
+    `except Exception` here put them back together one layer up. The pager reads
+    `reason`, so the operator was told to fix the vendor connection when the
+    correct instruction is the opposite -- do NOT retry, re-run
+    `higgsfield auth login` interactively, because retrying against a
+    half-written credential is how a recoverable incident becomes a lost
+    account. Passed as a parameter rather than imported for the D-05 reason
+    above: naming the type here would be exactly the vendor dependency this
+    module refuses.
 
     When `window_days` is supplied, a `spend.reconciled` event records the live
     balance alongside the ledger sum for the same window. That event is the only
@@ -244,6 +259,12 @@ def check_credit_floor(
 
     try:
         balance = balance_reader()
+    except reraise_types:
+        # WR-01. A distinction the reader went out of its way to preserve is not
+        # this function's to flatten. No refusal event is logged either: the
+        # event this raise carries is not a credit-balance refusal, and filing
+        # it as one is the same merge in the event log.
+        raise
     except Exception as exc:
         refusal = CreditBalanceUnreadable(
             f"the live {provider} credit balance could not be read "

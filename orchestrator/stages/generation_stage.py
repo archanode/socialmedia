@@ -68,7 +68,7 @@ from db.client import log_event
 from db.spend_guard import check_credit_floor
 from generation import attribution, brand_kit as brand_kit_module, pipeline
 from generation.copy import CopyGenerationFailed, CopyRefused, generate_copy
-from generation.higgsfield_cli import credit_balance
+from generation.higgsfield_cli import CredentialsTorn, credit_balance
 from generation.pipeline import (
     PROVIDER,
     GenerationFailed,
@@ -223,6 +223,12 @@ def run_generation_stage(
     balance = check_credit_floor(
         conn,
         balance_reader=balance_reader if balance_reader is not None else credit_balance,
+        # WR-01. This is the composition root, so it is the place that knows the
+        # vendor's exception vocabulary. `CredentialsTorn` must arrive at the
+        # state machine as itself: "re-authenticate, do not retry" is the
+        # opposite instruction from `CreditBalanceUnreadable`'s "fix the vendor
+        # connection", and the pager reads the type.
+        reraise_types=(CredentialsTorn,),
         provider=PROVIDER,
         asset_id=asset_id,
         window_days=window_days,

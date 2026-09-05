@@ -38,6 +38,7 @@ from PIL import Image
 from db import spend_guard
 from generation import pipeline
 from generation.compositing import BrandKit
+from generation.higgsfield_cli import CredentialsTorn
 from generation.pipeline import GenerationPending, SubmitOutcomeUnknown
 from generation.qa_gates import SafetyResult, VisionQAResult
 from orchestrator import state_machine
@@ -669,6 +670,34 @@ def test_an_unreadable_balance_refuses_before_any_port_call(
     port = StagePort(background)
     with pytest.raises(spend_guard.CreditBalanceUnreadable):
         tick(db_conn, seeded, port, tmp_path, balance_reader=unreachable)
+    assert port.calls == []
+
+
+def test_a_torn_credential_reaches_the_stage_boundary_as_itself(
+    seeded, db_conn, background, tmp_path
+):
+    """
+    WR-01, asserted where it is actually wired.
+
+    `tests/test_credit_floor.py` proves `check_credit_floor` honours
+    `reraise_types`; this proves the composition root PASSES it. Without the
+    argument the guard's `except Exception` converts a torn credential into
+    `CreditBalanceUnreadable`, whose `reason` tells the 3am operator to fix the
+    vendor connection -- while the right move is to re-authenticate and, above
+    all, not retry.
+
+    `credit_balance` is also the production default here, and `workspace list`
+    is the command 03-RESEARCH measured silently rotating the token, so this is
+    not a hypothetical path: it is the most likely place a torn credential is
+    first observed.
+    """
+
+    def torn():
+        raise CredentialsTorn("credentials.json unparseable")
+
+    port = StagePort(background)
+    with pytest.raises(CredentialsTorn):
+        tick(db_conn, seeded, port, tmp_path, balance_reader=torn)
     assert port.calls == []
 
 
