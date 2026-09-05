@@ -1,0 +1,330 @@
+"""
+REQ-011's mechanical gate: a strategy with no falsifiable claim cannot exist.
+
+Why this is a schema and not a checker
+---------------------------------------
+REQ-011's wording is precise and unusual: a narrative-only strategy "fails
+schema validation" -- *rejected by the schema, not by review*. That is a claim
+about WHERE the refusal happens, and it is only true if a caller cannot obtain
+the bad object at all. Both call paths in this system satisfy that structurally:
+`orchestrator.agent_stage.run_agent_stage` calls `schema.model_validate()` and
+returns `None` (dead-lettering the stage) when it fails, and
+`run_structured_call` raises `StructuredCallFailed`. Neither can hand back an
+unvalidated object, so the `strategies` INSERT downstream is unreachable for a
+strategy that is only prose.
+
+The `strategies_active_needs_evidence` CHECK in `db/migrations/002_full_schema
+.sql` is a DIFFERENT and narrower guarantee -- it constrains `evidence_refs` at
+`status='active'` only, and says nothing about `hypotheses_json` at any status.
+It does not substitute for this file, and this file does not substitute for it.
+
+What makes a hypothesis mechanically disconfirmable
+-----------------------------------------------------
+Four properties, not three. Stage 6 (Phase 6) has to be able to evaluate a
+hypothesis without a human deciding what the words meant:
+
+  target_kpi              a metric drawn from a CLOSED vocabulary that is
+                          already measured. This is the property the roadmap's
+                          "KPI-tied" wording does not spell out and that the
+                          schema cannot do without: a hypothesis tied to a KPI
+                          nobody measures is not disconfirmable, it is
+                          unfalsifiable BY OMISSION. A free-text KPI field lets
+                          a model invent `"brand_resonance"` and produce a
+                          hypothesis that reads rigorous and can never come out
+                          false.
+  predicted_direction     which way, so a result can contradict it.
+  threshold               how much, range-checked -- see below.
+  evaluation_window_days  by when, so "not yet" stops being an answer.
+
+Where each KPI is measured
+----------------------------
+`percentile_rank` and `composite_score` are `post_scores` columns verbatim
+(`db/migrations/002_full_schema.sql`, the `post_scores` CREATE TABLE).
+`breakout_rate` is not a column: it is the POPULATION metric REQ-020 names
+("% of posts exceeding the 90th percentile of trailing history"), whose
+per-post ingredient is the `post_scores.breakout` boolean. The vocabulary names
+the metric a hypothesis can be tested against, which for breakout is the rate,
+not the flag. `tests/test_hypotheses.py` asserts all three against the
+migration text so this paragraph cannot quietly stop being true.
+
+Why the threshold is range-checked for ALL THREE, composite_score included
+----------------------------------------------------------------------------
+A bounded direction and a window are not enough on their own. `threshold:
+-999999` against `composite_score` is falsifiable in FORM and vacuous in
+SUBSTANCE -- schema-valid narrative wearing a number, which is precisely the
+"trendslop" failure REQ-011 exists to stop. `percentile_rank` and
+`breakout_rate` are proportions by definition, so [0,1] is not a judgement call
+for them. `composite_score` is a harder case and the bound is recorded here as
+a CONTRACT rather than a measurement: REQ-020 defines the score as
+percentile-relative (the log transform and winsorization apply to raw counts
+BEFORE the percentile is taken), so a [0,1] scale is what that definition
+implies -- but nothing implements the scorer yet, so nothing has measured it.
+This validator is the single place that changes if Phase 6 ratifies a different
+scale, and it is deliberately a hard refusal rather than a warning so that
+ratification is a code change somebody reviews.
+
+Non-finite thresholds are refused for the same reason and separately, because
+`nan` passes every comparison-based range check ever written: `0.0 <= nan <=
+1.0` is `False`, so it happens to be caught here, but `nan >= 0.0` is also
+`False`, so a validator written the other way round would let it through. The
+refusal is explicit rather than incidental.
+
+Trust boundary, and what this module does NOT do
+--------------------------------------------------
+The free text on these models (`claim`, `narrative`, `mechanism`,
+`baseline_ref`, `conflicts`) originates from a model whose prompt contained
+third-party research text (T-05-01). It is sanitized ON THE WAY IN, at the
+prompt boundary in `strategy/cmo.py`, following the `research/digest.py`
+`SingleLine` precedent. It is deliberately NOT re-sanitized here: this module is
+a leaf that both `agents/` and `strategy/` import, `research/digest.py` owns the
+canonical fold, and a second copy of a security control is the "two readings of
+one payload" defect this project has already paid for. Nothing in Phase 5
+renders these fields into a line-oriented operator artifact; anything that
+later does must route them through `research.digest.SingleLine` rather than
+adding a second implementation here.
+
+No DB access, no imports from `strategy/`. This is a leaf.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Annotated, Any, Literal, get_args
+
+from pydantic import Field, StringConstraints, model_validator
+
+from agents.schemas import StageOutput
+
+__all__ = [
+    "AGENT_ROLE_VOCABULARY",
+    "AgentRole",
+    "ChannelVocabulary",
+    "CritiqueVerdict",
+    "Hypothesis",
+    "KPI_MEASUREMENT_SITES",
+    "KPI_VOCABULARY",
+    "StrategyOutput",
+    "TacticOutput",
+    "TargetKPI",
+    "THRESHOLD_RANGE",
+]
+
+
+#: The closed KPI vocabulary, as a Literal so BOTH a static checker and the
+#: runtime agree on it.
+#:
+#: Written as an explicit Literal rather than `Literal[KPI_VOCABULARY]`: the
+#: tuple-subscript form the phase research sketches works at runtime but is
+#: invisible to static analysis, and a vocabulary that two tools disagree about
+#: is not closed. The tuple is derived FROM the Literal below, so there is
+#: exactly one spelling of these three strings in the codebase.
+TargetKPI = Literal["percentile_rank", "composite_score", "breakout_rate"]
+
+#: Runtime view of `TargetKPI`. Derived, never restated.
+KPI_VOCABULARY: tuple[str, ...] = get_args(TargetKPI)
+
+#: Where each KPI in the vocabulary is actually measured, as a `post_scores`
+#: column name.
+#:
+#: This mapping exists so that "the vocabulary is closed AND already measured"
+#: is one checkable fact rather than a paragraph of prose. A KPI added to
+#: `TargetKPI` without an entry here fails `tests/test_hypotheses.py`, which
+#: derives its work from `KPI_VOCABULARY` -- so a future KPI cannot be admitted
+#: on the strength of sounding measurable.
+#:
+#: `breakout_rate` maps to the `breakout` boolean deliberately: the rate is the
+#: population metric REQ-020 names, and the boolean is its per-post ingredient.
+#: The two are different things and this is the only place that says so.
+KPI_MEASUREMENT_SITES: dict[str, str] = {
+    "percentile_rank": "percentile_rank",
+    "composite_score": "composite_score",
+    "breakout_rate": "breakout",
+}
+
+#: The seven standing agents. Defined HERE rather than in `agents/roster.py`
+#: because this module is the leaf both `agents/` and `strategy/` import, and
+#: `CritiqueVerdict`/`TacticOutput` need the vocabulary. `roster.py` derives
+#: `AGENT_ROLES` from this literal, so the roles also have one spelling.
+AgentRole = Literal[
+    "cmo",
+    "smm",
+    "copywriter",
+    "art_director",
+    "video_producer",
+    "growth_analytics",
+    "community_manager",
+]
+
+AGENT_ROLE_VOCABULARY: tuple[str, ...] = get_args(AgentRole)
+
+#: The inclusive threshold band. See the module docstring for why it covers
+#: `composite_score` as a contract rather than as a measurement.
+THRESHOLD_RANGE = (0.0, 1.0)
+
+#: Free text that must be present and must not be whitespace. `strip_whitespace`
+#: before `min_length` is what makes `"   "` a refusal rather than a value.
+NonBlank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+class Hypothesis(StageOutput):
+    """One disconfirmable, KPI-tied, time-bounded claim (REQ-011)."""
+
+    claim: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=10, max_length=280)
+    ] = Field(
+        description=(
+            "The claim in one sentence. Must be something a measurement could "
+            "contradict."
+        )
+    )
+    target_kpi: TargetKPI = Field(
+        description=(
+            "Which measured KPI decides this. One of percentile_rank, "
+            "composite_score, breakout_rate -- no other value exists."
+        )
+    )
+    predicted_direction: Literal["increase", "decrease"]
+    threshold: float = Field(
+        description=(
+            "The value the KPI must reach for the claim to hold, in [0,1]."
+        )
+    )
+    evaluation_window_days: int = Field(ge=1, le=180)
+    baseline_ref: NonBlank = Field(
+        description="What population this is measured against."
+    )
+
+    @model_validator(mode="after")
+    def _threshold_is_a_meaningful_number_for_its_kpi(self) -> "Hypothesis":
+        """
+        Refuse a threshold that cannot decide anything.
+
+        Two refusals, in this order, and the order matters: a non-finite value
+        has to be caught by an explicit `isfinite` check rather than by the
+        range comparison, because `nan` compares False against everything --
+        it happens to fail `0.0 <= nan <= 1.0`, but it would silently PASS a
+        range check written as `if threshold < 0 or threshold > 1: raise`, and
+        the two forms look equivalent to a reader.
+
+        Both messages name the KPI and the offending value, because the caller
+        that sees this is `run_agent_stage`'s dead-letter payload and an
+        operator reading it needs to know which of several hypotheses in one
+        strategy was the bad one.
+        """
+        low, high = THRESHOLD_RANGE
+        if not math.isfinite(self.threshold):
+            raise ValueError(
+                f"{self.target_kpi} threshold {self.threshold!r} is not a finite "
+                f"number. A hypothesis whose threshold is nan or infinity can "
+                f"never be evaluated -- it is unfalsifiable in substance while "
+                f"looking falsifiable in form."
+            )
+        if not (low <= self.threshold <= high):
+            raise ValueError(
+                f"{self.target_kpi} threshold {self.threshold!r} is outside "
+                f"[{low}, {high}]. percentile_rank and breakout_rate are "
+                f"proportions by definition; composite_score is bounded by the "
+                f"same contract because REQ-020 defines it as percentile-"
+                f"relative. An out-of-band threshold is a claim nothing could "
+                f"ever disconfirm."
+            )
+        return self
+
+
+class StrategyOutput(StageOutput):
+    """
+    What the CMO and every SMM cascade level must return.
+
+    `constraints` is the BINDING half -- the object the next cascade level
+    receives and is bound by. It is required non-empty because a strategy that
+    constrains nothing propagates nothing, and the cascade would then be
+    passing narrative downward under a typed name.
+
+    `narrative` is optional, unconstrained prose, and it exists for a specific
+    reason: without it, a model that returns only prose is refused by
+    `extra="forbid"` for using an undeclared key -- a true refusal for the wrong
+    reason, which would keep passing if `min_length=1` on `hypotheses` were
+    ever deleted. Declaring the field makes the refusal attributable to the
+    missing hypothesis, which is the property REQ-011 actually asserts. It is
+    not persisted to any `strategies` column (there is none); it survives in
+    `pipeline_stages.output_json`, which `run_agent_stage` writes from
+    `model_dump()`.
+    """
+
+    constraints: dict[str, Any] = Field(
+        min_length=1,
+        description=(
+            "Binding constraints the next cascade level must obey. At least one."
+        ),
+    )
+    hypotheses: list[Hypothesis] = Field(
+        min_length=1,
+        description=(
+            "At least one disconfirmable, KPI-tied, time-bounded hypothesis. "
+            "A strategy without one is rejected outright (REQ-011)."
+        ),
+    )
+    narrative: str | None = Field(
+        default=None,
+        max_length=4000,
+        description="Optional reasoning. Never binding, never a substitute.",
+    )
+
+
+class TacticOutput(StageOutput):
+    """
+    One specialist's tactic. Maps field-for-field onto the `tactics` columns.
+
+    Tactics carry the falsifiability discipline too: `target_kpi` is the same
+    closed Literal and `eval_window_days` is required. A tactic with no KPI is
+    an intention, and Stage 6 cannot grade an intention.
+    """
+
+    owner_agent: AgentRole
+    description: str | None = Field(default=None, max_length=2000)
+    target_kpi: TargetKPI
+    mechanism: NonBlank = Field(
+        description="Concretely, what changes in the work. Not why."
+    )
+    eval_window_days: int = Field(ge=1, le=180)
+
+
+class CritiqueVerdict(StageOutput):
+    """
+    One specialist's rubric-bound verdict on its OWN domain slice.
+
+    No shared conversation and no rebuttal: this is one bounded call whose
+    prompt contains only that agent's slice of `constraints_json`. `conflicts`
+    is capped because an unbounded list is how a critique becomes a monologue.
+    """
+
+    agent_role: AgentRole
+    approves: bool
+    conflicts: tuple[NonBlank, ...] = Field(default=(), max_length=10)
+
+
+class ChannelVocabulary(StageOutput):
+    """
+    The closed value set the calendar allocator may draw attributes from.
+
+    One field per CATEGORICAL `content_attributes` column. Every list is
+    required and required non-empty, which is the point of the model: without
+    it the allocator would have to invent values when a channel supplied none,
+    and an invented vocabulary makes the attribute-level analysis in Brief §A5
+    read variation that was never designed.
+
+    `uses_trend_audio` and `template_id` are absent deliberately -- the first is
+    a boolean (no vocabulary to draw from) and the second is an identifier, not
+    a category.
+    """
+
+    hook_type: tuple[NonBlank, ...] = Field(min_length=1)
+    format: tuple[NonBlank, ...] = Field(min_length=1)
+    topic_cluster: tuple[NonBlank, ...] = Field(min_length=1)
+    cta_type: tuple[NonBlank, ...] = Field(min_length=1)
+    length_bucket: tuple[NonBlank, ...] = Field(min_length=1)
+    time_block: tuple[NonBlank, ...] = Field(min_length=1)
+
+    def columns(self) -> dict[str, tuple[str, ...]]:
+        """The vocabulary keyed by `content_attributes` column name."""
+        return {name: getattr(self, name) for name in type(self).model_fields}
