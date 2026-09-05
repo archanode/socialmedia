@@ -91,6 +91,25 @@ SENTINEL_KEY = "AIzaSyRESEARCHSTAGE00000000000000000"
 #: only job is to be non-empty, which is what `run_scrape` branches on.
 FAKE_PROXY = "http://user:secret@proxy.invalid:8080"
 
+#: REQ-013 clause 1, injected. Two DIFFERENT documentation-range addresses
+#: (RFC 5737), because the whole control is a string inequality and a fixture
+#: that reused one value would make every scrape test assert a breach.
+#:
+#: These are REQUIRED, not conveniences: `run_scrape` measures egress behind the
+#: proxy branch, and a test passing `proxy_url=FAKE_PROXY` without them dials
+#: `proxy.invalid` for real and refuses. That is the control working.
+SCRAPER_EGRESS_IP = "203.0.113.9"
+PUBLISHER_EGRESS_IP = "198.51.100.4"
+
+
+def diverging_egress() -> dict:
+    """The `run_scrape` kwargs for a MEASURED, divergent egress pair."""
+    return {
+        "egress_probe": lambda _proxy_url: SCRAPER_EGRESS_IP,
+        "publisher_ip_reader": lambda: PUBLISHER_EGRESS_IP,
+    }
+
+
 #: The competitor handle whose TikTok page the fixture describes, and whose
 #: YouTube channel the doc-grounded fake answers for.
 TIKTOK_HANDLE = "smallformat"
@@ -334,6 +353,11 @@ def full_run_kwargs(*, notifier, recorder=None, tagger=None):
         },
         STAGE_SCRAPE: {
             "proxy_url": FAKE_PROXY,
+            # REQ-013 clause 1 is measured behind the proxy branch, so a seam
+            # that supplies a proxy must supply the measurement too. Injected
+            # rather than defaulted for the same reason `launch` is: the
+            # production leg opens a socket.
+            **diverging_egress(),
             "launch": launch,
             "notifier": notifier,
             # The instagram-post template has no competitor target (a post URL
@@ -751,6 +775,7 @@ def test_the_canary_exercises_every_stored_template_even_with_no_queued_target(
         conn,
         asset_id=asset_id,
         proxy_url=FAKE_PROXY,
+        **diverging_egress(),
         launch=launch,
         notifier=notifier,
         canary_targets={INSTAGRAM_TEMPLATE: "https://www.instagram.com/p/CANARY/"},
@@ -800,6 +825,7 @@ def test_a_template_with_no_target_is_reported_unexercised_never_invented(wired)
         conn,
         asset_id=asset_id,
         proxy_url=FAKE_PROXY,
+        **diverging_egress(),
         launch=launch,
         notifier=notifier,
     )
@@ -850,6 +876,7 @@ def test_a_canary_failure_routes_into_the_same_heal_path(wired, monkeypatch):
         conn,
         asset_id=asset_id,
         proxy_url=FAKE_PROXY,
+        **diverging_egress(),
         launch=launch,
         notifier=notifier,
         model_call=fixed_model("script#__UNIVERSAL_DATA_V2__"),
@@ -892,6 +919,7 @@ def test_the_canary_persists_nothing(wired):
         conn,
         asset_id=asset_id,
         proxy_url=FAKE_PROXY,
+        **diverging_egress(),
         launch=launch,
         notifier=notifier,
         jobs=[],  # no production sweep at all
@@ -928,6 +956,232 @@ def _stage_id(conn, run_id, stage_name) -> int:
         "SELECT id FROM pipeline_stages WHERE run_id = %s AND stage_name = %s",
         (run_id, stage_name),
     ).fetchone()[0]
+
+
+# ---------------------------------------------------------------------------
+# 4b. REQ-013 clause 1, measured -- the control the purchase must ACTIVATE
+#
+# `check_egress_isolation` was a correct, fail-closed harness with no
+# production caller. What enforced clause 1 was `browser_proxy_for`'s refusal,
+# which enforces "a proxy is configured", not "the egress diverges". The two
+# come apart on exactly the day the control is first needed.
+#
+# Every test here asserts TWO things, and the second is the one that matters:
+# the stage refused, AND no fetch left the machine. A refusal after the first
+# page has gone is a report.
+# ---------------------------------------------------------------------------
+
+
+def _scrape_with_egress(wired, notifier, **egress):
+    """Run the scrape sub-stage with a recording launcher and injected egress."""
+    conn, asset_id, _competitor_id = wired
+    launched: list = []
+
+    def launch(spec, **kwargs):
+        launched.append(spec)
+        raise AssertionError(
+            "a worker was launched before REQ-013 clause 1 was established"
+        )
+
+    run_id = create_run(conn, asset_id, PIPELINE_TYPE, PIPELINES[PIPELINE_TYPE])
+    output = run_scrape(
+        run_id,
+        _stage_id(conn, run_id, STAGE_SCRAPE),
+        conn,
+        asset_id=asset_id,
+        proxy_url=FAKE_PROXY,
+        launch=launch,
+        notifier=notifier,
+        **egress,
+    )
+    return conn, output, launched
+
+
+def test_a_shared_egress_address_refuses_the_scrape_and_pages(wired):
+    """
+    Both legs MEASURED and identical: a live REQ-013 breach.
+
+    It pages, because "the pool is routing through the publishing address" is
+    not a wait-till-morning fact, and both measured addresses land on the event
+    row so a handler can tell this from "we could not measure".
+
+    Mutation-verified: deleting the `check_egress_isolation` call from
+    `run_scrape` turns this red -- the launcher is reached and raises.
+    """
+    notifier = RecordingNotifier()
+    conn, output, launched = _scrape_with_egress(
+        wired,
+        notifier,
+        egress_probe=lambda _p: PUBLISHER_EGRESS_IP,
+        publisher_ip_reader=lambda: PUBLISHER_EGRESS_IP,
+    )
+
+    assert launched == [], "a browser session opened despite a shared egress IP"
+    assert output["skipped"] is True
+    assert output["rows_written"] == 0
+    assert output["skipped_sources"][0]["reason"] == "shared_egress_ip"
+
+    detail = conn.execute(
+        "SELECT detail FROM events WHERE category = 'research.scrape_skipped'"
+    ).fetchone()[0]
+    assert detail["reason"] == "shared_egress_ip"
+    assert detail["scraper_ip"] == PUBLISHER_EGRESS_IP
+    assert detail["publisher_ip"] == PUBLISHER_EGRESS_IP
+
+    titles = [t for t, _b, _m in notifier.pages]
+    assert any("REQ-013 BREACH" in t for t in titles), titles
+
+
+@pytest.mark.parametrize(
+    ("egress", "expected_reason"),
+    [
+        (
+            {
+                "egress_probe": lambda _p: (_ for _ in ()).throw(OSError("no route")),
+                "publisher_ip_reader": lambda: PUBLISHER_EGRESS_IP,
+            },
+            "scraper_ip_unreadable",
+        ),
+        (
+            {
+                "egress_probe": lambda _p: None,
+                "publisher_ip_reader": lambda: PUBLISHER_EGRESS_IP,
+            },
+            "scraper_ip_unreadable",
+        ),
+        (
+            {
+                "egress_probe": lambda _p: SCRAPER_EGRESS_IP,
+                "publisher_ip_reader": lambda: None,
+            },
+            "publisher_ip_unknown",
+        ),
+    ],
+    ids=["probe_raises", "probe_returns_nothing", "publisher_unknown"],
+)
+def test_an_unmeasurable_egress_refuses_rather_than_assuming_isolation(
+    wired, egress, expected_reason
+):
+    """
+    An unreachable proxy is not evidence of isolation, and neither is an unknown
+    publisher address. Both refuse, and the UNMEASURED leg stays `None` on the
+    event row -- never a zero, never an empty string. A zero reads as a
+    measurement and this is the absence of one.
+    """
+    notifier = RecordingNotifier()
+    conn, output, launched = _scrape_with_egress(wired, notifier, **egress)
+
+    assert launched == []
+    assert output["skipped"] is True
+    assert output["skipped_sources"][0]["reason"] == expected_reason
+
+    detail = conn.execute(
+        "SELECT detail FROM events WHERE category = 'research.scrape_skipped'"
+    ).fetchone()[0]
+    assert detail["reason"] == expected_reason
+    assert detail["scraper_ip"] is None, (
+        "an unmeasured scraper leg must stay None on the event row"
+    )
+    if expected_reason == "publisher_ip_unknown":
+        assert detail["publisher_ip"] is None
+
+    # It refuses, but it does NOT fail the stage: that would halt the run and
+    # cost the operator the three sections that need no scraper (the same
+    # trade the missing-purchase skip already makes, for the same reason).
+    assert output["jobs"] == 0
+    assert notifier.pages == [] or all(
+        "REQ-013 BREACH" not in t for t, _b, _m in notifier.pages
+    ), "an unmeasured egress is not a measured breach and must not page as one"
+
+
+def test_a_measured_divergence_records_the_proof_and_lets_the_scrape_run(wired):
+    """
+    The purchase activates a MEASUREMENT, not merely a permission -- so the
+    passing case has to leave evidence too. `proxy_host` only: the proxy URL
+    carries the subscription credential and this row is built to be read.
+    """
+    conn, asset_id, _competitor_id = wired
+    notifier = RecordingNotifier()
+    launch = fake_launch(
+        {
+            TIKTOK_JOB: [
+                one_page(
+                    f"https://www.tiktok.com/@{TIKTOK_HANDLE}",
+                    page("tiktok_profile_small_account.html"),
+                )
+            ]
+        }
+    )
+    run_id = create_run(conn, asset_id, PIPELINE_TYPE, PIPELINES[PIPELINE_TYPE])
+    output = run_scrape(
+        run_id,
+        _stage_id(conn, run_id, STAGE_SCRAPE),
+        conn,
+        asset_id=asset_id,
+        proxy_url=FAKE_PROXY,
+        launch=launch,
+        notifier=notifier,
+        **diverging_egress(),
+    )
+
+    assert output["skipped"] is False
+    detail = conn.execute(
+        "SELECT detail FROM events WHERE category = 'research.egress_verified'"
+    ).fetchone()[0]
+    assert detail["scraper_ip"] == SCRAPER_EGRESS_IP
+    assert detail["publisher_ip"] == PUBLISHER_EGRESS_IP
+    assert detail["proxy_host"] == "proxy.invalid:8080"
+    assert "secret" not in json.dumps(detail), (
+        "the subscription credential reached an event row"
+    )
+
+
+def test_the_egress_check_is_reached_before_anything_is_seeded_or_fetched(wired):
+    """
+    ORDER, read off the source, because the behavioural half above can be
+    satisfied by luck of exception ordering.
+
+    `seed_default_selectors` writes to the database and `run_selector_canary`
+    fetches. Both must sit after the clause-1 measurement inside `run_scrape`.
+    """
+    source = (
+        REPO_ROOT / "orchestrator" / "stages" / "research_stage.py"
+    ).read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    body = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and node.name == "run_scrape"
+    )
+    order = [
+        name
+        for _l, _c, name in sorted(
+            (node.lineno, node.col_offset, getattr(node.func, "id", ""))
+            for node in ast.walk(body)
+            if isinstance(node, ast.Call)
+        )
+    ]
+    for after in ("seed_default_selectors", "run_selector_canary", "ingest_competitor_posts"):
+        assert after in order, f"{after} is not called in run_scrape at all"
+        assert order.index("check_egress_isolation") < order.index(after), (
+            f"{after} runs before REQ-013 clause 1 is established: {order}"
+        )
+
+
+def test_the_production_egress_seams_are_the_real_ones():
+    """
+    The defaults must be the LIVE probes, not a placeholder. A wired control
+    whose production default is a stub is the same gap this fix closed, one
+    layer down.
+    """
+    import inspect
+
+    from research.egress import probe_egress_ip, publisher_egress_ip
+
+    source = inspect.getsource(run_scrape)
+    assert "probe_egress_ip" in source and "publisher_egress_ip" in source
+    assert research_stage.probe_egress_ip is probe_egress_ip
+    assert research_stage.publisher_egress_ip is publisher_egress_ip
 
 
 # ---------------------------------------------------------------------------

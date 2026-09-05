@@ -609,24 +609,163 @@ def test_live_egress_divergence_through_the_configured_proxy():
     It SKIPS rather than passing, and it must stay that way. A clause nobody can
     check yet reported as green is exactly the laundering CLAUDE.md's evidence
     discipline forbids.
+
+    It exercises the PRODUCTION probes from `research/egress.py`, not a pair
+    hand-rolled here. It used to hand-roll them, and that was harmless only
+    while nothing in production had any -- now that `run_scrape` injects these
+    two functions, a live test measuring with its own client would be capable
+    of passing against probes production never runs.
     """
     proxy_url = _stored_proxy_url()
     if not proxy_url:
         pytest.skip(NO_PROXY_SKIP_REASON)
 
-    import httpx
-
-    def probe(url: str) -> str:
-        with httpx.Client(proxy=url, timeout=30.0) as client:
-            return client.get("https://api.ipify.org").text.strip()
-
-    with httpx.Client(timeout=30.0) as client:
-        publisher_ip = client.get("https://api.ipify.org").text.strip()
+    from research.egress import probe_egress_ip, publisher_egress_ip
 
     proof = check_egress_isolation(
-        proxy_url=proxy_url, probe=probe, publisher_ip=publisher_ip
+        proxy_url=proxy_url,
+        probe=probe_egress_ip,
+        publisher_ip=publisher_egress_ip(),
     )
     assert proof.scraper_ip != proof.publisher_ip
+
+
+# ---------------------------------------------------------------------------
+# The probes themselves -- offline
+# ---------------------------------------------------------------------------
+
+
+class _StubResponse:
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    def raise_for_status(self) -> None:
+        return None
+
+
+class _StubClient:
+    """Enough of `httpx.Client` for `_read_echo`, recording its kwargs."""
+
+    last_kwargs: dict = {}
+
+    def __init__(self, text: str = "", boom: Exception | None = None):
+        self._text = text
+        self._boom = boom
+
+    def __call__(self, **kwargs):
+        type(self).last_kwargs = kwargs
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def get(self, _url):
+        if self._boom is not None:
+            raise self._boom
+        return _StubResponse(self._text)
+
+
+def _patch_httpx(monkeypatch, stub: _StubClient) -> None:
+    import httpx
+
+    monkeypatch.setattr(httpx, "Client", stub)
+
+
+def test_the_probe_strips_the_trailing_newline_the_echo_actually_sends(monkeypatch):
+    """
+    `[V]` measured 2026-09-05: `https://checkip.amazonaws.com` answers with a
+    bare IPv4 and a TRAILING NEWLINE.
+
+    That is precisely the input defect 04 review WR-01 fixed
+    `check_egress_isolation` for -- `"1.2.3.4" != "1.2.3.4\\n"` read as
+    divergence and the function whose whole purpose is refusing an unverifiable
+    result failed OPEN. The production probe would have delivered it on the
+    first live run, so it is stripped here too, before the value reaches an
+    event row or an `EgressProof` an operator reads.
+    """
+    from research import egress
+
+    _patch_httpx(monkeypatch, _StubClient(text="203.0.113.7\n"))
+    assert egress.probe_egress_ip("http://u:p@proxy.example:8000") == "203.0.113.7"
+    assert egress.publisher_egress_ip() == "203.0.113.7"
+
+
+def test_the_probe_sends_the_proxy_only_on_the_scraper_leg(monkeypatch):
+    """
+    The publisher leg is this orchestrator's own path. Routing it through the
+    proxy too would compare the pool with itself and pass forever.
+    """
+    from research import egress
+
+    stub = _StubClient(text="203.0.113.7")
+    _patch_httpx(monkeypatch, stub)
+
+    egress.probe_egress_ip("http://u:p@proxy.example:8000")
+    assert _StubClient.last_kwargs["proxy"] == "http://u:p@proxy.example:8000"
+
+    egress.publisher_egress_ip()
+    assert "proxy" not in _StubClient.last_kwargs
+
+
+def test_a_body_that_is_not_an_address_is_not_measured(monkeypatch):
+    """
+    An echo endpoint answering with an HTML error page must read as NOT
+    MEASURED, not as an address. A page of third-party text compared against
+    an IP would diverge from everything and pass forever, and it would land
+    in an event row on the way.
+    """
+    from research import egress
+
+    _patch_httpx(monkeypatch, _StubClient(text="<html>" + "x" * 4000))
+    assert egress.probe_egress_ip("http://proxy.example:8000") is None
+    _patch_httpx(monkeypatch, _StubClient(text="   \n  "))
+    assert egress.publisher_egress_ip() is None
+
+
+def test_the_publisher_leg_returns_none_rather_than_raising(monkeypatch):
+    """
+    `None` means NOT MEASURED and `check_egress_isolation` turns it into
+    `publisher_ip_unknown` -- a refusal. Never a cached last-known value: a
+    stale address compared against a fresh one is two moments dressed as one
+    measurement.
+
+    The SCRAPER leg is the opposite and deliberately so: it lets the exception
+    escape, because the harness catches any probe failure and owns that
+    decision in one place.
+    """
+    from research import egress
+
+    _patch_httpx(monkeypatch, _StubClient(boom=OSError("no route to host")))
+    assert egress.publisher_egress_ip() is None
+    with pytest.raises(OSError):
+        egress.probe_egress_ip("http://proxy.example:8000")
+
+
+def test_both_legs_read_the_same_endpoint():
+    """
+    Two endpoints can disagree about representation -- one answering IPv4 and
+    the other IPv6 -- and turn a formatting difference into a passing
+    divergence nobody measured.
+    """
+    import ast
+    import inspect
+
+    from research import egress
+
+    source = inspect.getsource(egress)
+    urls = {
+        node.value
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and node.value.startswith("http")
+    }
+    assert urls == {egress.IP_ECHO_URL}, (
+        f"more than one echo endpoint is reachable from this module: {urls}"
+    )
 
 
 def test_the_skip_reason_names_the_secret_that_would_activate_the_live_check():

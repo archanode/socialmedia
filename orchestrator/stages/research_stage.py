@@ -77,6 +77,12 @@ from notify import NotifierNotConfigured, NullNotifier, build_notifier
 from orchestrator.state_machine import PIPELINES, STAGE_REGISTRY
 from research.creative_center import CreativeCenterUnavailable, snapshot_trends
 from research.digest import SCRAPE_SOURCE, SkippedSource, deliver_digest
+from research.egress import probe_egress_ip, publisher_egress_ip
+from research.identity import (
+    IdentityIsolationUnverifiable,
+    IdentityIsolationViolation,
+    check_egress_isolation,
+)
 from research.scoring import compute_outlier_scores
 from research.scrape_ingest import (
     ScrapeJob,
@@ -153,6 +159,33 @@ def _scrape_skip_detail() -> str:
         f"sub-stage activates with no code change. Until then the competitor "
         f"sections rest on API-tier ingest only -- this is a missing purchase, "
         f"not a quiet week."
+    )
+
+
+def _egress_skip_detail(exc: Exception, proxy_url: str) -> str:
+    """
+    Why the scrape refused after a proxy WAS configured -- three outcomes, three
+    operator responses, in the shape `db/spend_guard.py` established.
+    """
+    from research.egress import IP_ECHO_URL
+    from research.identity import IdentityIsolationUnverifiable, proxy_host
+
+    host = proxy_host(proxy_url)
+    if isinstance(exc, IdentityIsolationUnverifiable):
+        return (
+            f"Competitor scraping did NOT run: REQ-013 clause 1 could not be "
+            f"MEASURED ({getattr(exc, 'reason', 'unverifiable')}). A residential "
+            f"proxy IS configured ({host}), so this is not a missing purchase -- "
+            f"the egress comparison against {IP_ECHO_URL} did not complete, and "
+            f"an unmeasured egress is refused rather than assumed isolated. "
+            f"{exc}"
+        )
+    return (
+        f"Competitor scraping did NOT run and this is a LIVE REQ-013 BREACH: the "
+        f"scraper's egress through {host} and the publisher's are the SAME "
+        f"address. Platforms cluster on IP and can quarantine everything behind "
+        f"a flagged one, which on this system means the revenue account. Do not "
+        f"re-enable the scrape by retrying; fix the pool. {exc}"
     )
 
 
@@ -692,6 +725,8 @@ def run_scrape(
     canary_targets: Mapping[str, str] | None = None,
     browser: str | None = None,
     attempts: HealAttempts | None = None,
+    egress_probe: Callable[[str], str | None] | None = None,
+    publisher_ip_reader: Callable[[], str | None] | None = None,
 ) -> dict[str, Any]:
     """
     Competitor pages plus REQ-017's canary -- or a loud, complete no-op.
@@ -701,6 +736,34 @@ def run_scrape(
     and the digest never gets built -- so a missing purchase would cost the
     operator the three sections that do not need it. The skip is recorded as an
     event, in `output_json`, and in the digest's own competitor-section header.
+
+    REQ-013 CLAUSE 1 IS MEASURED HERE, behind the proxy branch
+    ----------------------------------------------------------
+    `research/identity.py::check_egress_isolation` was a correct, fail-closed
+    harness with no production caller: what actually enforced clause 1 was
+    `worker_scraper/proxy.py::browser_proxy_for`'s refusal, and that enforces
+    "a proxy is configured", not "the egress diverges". The two come apart on
+    the exact day the control is first needed -- the operator buys a proxy,
+    `browser_proxy_for` starts returning a URL, sessions open, and nothing
+    compares two addresses. So the purchase activates a MEASUREMENT.
+
+    It runs BEFORE `seed_default_selectors`, before the canary and before the
+    sweep, because the refusal is worthless after the first fetch has left.
+
+    An unverifiable or breached result SKIPS rather than FAILS, and the choice
+    is the same one this function already makes for the missing purchase, for
+    the same reason: a failed stage costs the operator the trends, patterns and
+    own-performance sections, which need no scraper at all. The security
+    property is untouched either way -- no browser session opens -- and the
+    skip is loud in three places: an event row, `output_json`, and the digest's
+    own competitor-section header, which renders the reason code. A MEASURED
+    breach also pages, because "the pool is routing through the publishing
+    address" is not a wait-till-morning fact.
+
+    `egress_probe` and `publisher_ip_reader` are injectable for tests, and are
+    two parameters rather than one `publisher_ip` string on purpose: `None`
+    would then mean both "measure it" and "it is unknown", which are the two
+    outcomes this check exists to keep apart.
     """
     asset_id = _require_asset_id(conn, run_id, asset_id)
     notifier = notifier if notifier is not None else _resolve_notifier(None)
@@ -736,6 +799,71 @@ def run_scrape(
                 }
             ],
         }
+
+    # REQ-013 clause 1, measured. Before ANY fetch: a refusal after the first
+    # page has left the machine is a report, not a control.
+    try:
+        proof = check_egress_isolation(
+            proxy_url=proxy_url,
+            probe=egress_probe if egress_probe is not None else probe_egress_ip,
+            publisher_ip=(
+                publisher_ip_reader() if publisher_ip_reader is not None
+                else publisher_egress_ip()
+            ),
+        )
+    except IdentityIsolationViolation as exc:
+        detail = _egress_skip_detail(exc, proxy_url)
+        reason = getattr(exc, "reason", "egress_isolation_unverifiable")
+        log_event(
+            conn,
+            "research.scrape_skipped",
+            run_id=run_id,
+            stage_id=stage_id,
+            asset_id=asset_id,
+            reason=reason,
+            detail=detail,
+            # `None` where a leg was NOT MEASURED, never a placeholder. The
+            # exception carries both legs precisely so a handler can tell
+            # "measured and identical" from "never measured" without parsing
+            # a message, and that distinction must survive into the event row.
+            scraper_ip=getattr(exc, "scraper_ip", None),
+            publisher_ip=getattr(exc, "publisher_ip", None),
+        )
+        if not isinstance(exc, IdentityIsolationUnverifiable):
+            # MEASURED breach. Both addresses were read and they are the same.
+            logger.error("research scrape refused: %s", detail)
+            _page(
+                notifier,
+                "REQ-013 BREACH: scraper and publisher share an egress address",
+                detail,
+                reason=reason,
+            )
+        else:
+            logger.warning("research scrape refused: %s", detail)
+        return {
+            "asset_id": asset_id,
+            "skipped": True,
+            "jobs": 0,
+            "rows_written": 0,
+            "canary": [],
+            "skipped_sources": [
+                {"source": SCRAPE_SOURCE, "reason": reason, "detail": detail}
+            ],
+        }
+
+    log_event(
+        conn,
+        "research.egress_verified",
+        run_id=run_id,
+        stage_id=stage_id,
+        asset_id=asset_id,
+        # host:port only. The proxy URL carries the subscription credential and
+        # this row is built to be read.
+        proxy_host=proof.proxy_host,
+        scraper_ip=proof.scraper_ip,
+        publisher_ip=proof.publisher_ip,
+        measured_at=proof.measured_at.isoformat(),
+    )
 
     # The store has to exist before the canary reads it. Idempotent, and never a
     # revert -- `ingest_competitor_posts` calls it again at its own start.

@@ -483,6 +483,14 @@ def _proxy_host(proxy_url: str) -> str:
     return authority.rsplit("@", 1)[-1]
 
 
+#: The same function under a public name, because the orchestrator's egress
+#: skip message needs host:port too and reaching across a module boundary for a
+#: private name is how a private name stops being one -- and how the
+#: userinfo-stripping that makes this safe to log gets reimplemented slightly
+#: differently somewhere else.
+proxy_host = _proxy_host
+
+
 def check_egress_isolation(
     *,
     proxy_url: str | None,
