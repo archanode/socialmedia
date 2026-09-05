@@ -57,6 +57,7 @@ exploration items would starve the floor before the code enforcing it exists.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import json
 import logging
 import pathlib
@@ -222,7 +223,20 @@ def run_generation_stage(
 
     balance = check_credit_floor(
         conn,
-        balance_reader=balance_reader if balance_reader is not None else credit_balance,
+        # WR-02. `check_credit_floor` invokes the reader as `balance_reader()`,
+        # so a bare `credit_balance` runs with `conn=None` -- and then
+        # `call_with_credential_watch(..., conn=None)` cannot write
+        # `higgsfield.credential_rotated`. The call it makes is `workspace
+        # list`, the exact command 03-RESEARCH measured silently rotating the
+        # token [V, 2026-09-03], and it now runs on EVERY generation tick. The
+        # credential-watch machinery was fully built and its most frequent
+        # production trigger was forensically blind; the raise still worked, so
+        # nothing looked broken.
+        balance_reader=(
+            balance_reader
+            if balance_reader is not None
+            else functools.partial(credit_balance, conn=conn)
+        ),
         # WR-01. This is the composition root, so it is the place that knows the
         # vendor's exception vocabulary. `CredentialsTorn` must arrive at the
         # state machine as itself: "re-authenticate, do not retry" is the

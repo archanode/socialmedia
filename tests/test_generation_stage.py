@@ -701,6 +701,69 @@ def test_a_torn_credential_reaches_the_stage_boundary_as_itself(
     assert port.calls == []
 
 
+def test_the_production_balance_reader_can_record_a_rotation(
+    seeded, db_conn, background, tmp_path, monkeypatch
+):
+    """
+    WR-02. The production reader runs with a `conn`, so a rotation is recorded.
+
+    `check_credit_floor` invokes the reader as `balance_reader()`, so passing
+    the bare `credit_balance` gave it `conn=None` -- and
+    `call_with_credential_watch(..., conn=None)` writes no event. The credential
+    watch was fully built, and its MOST FREQUENT production trigger was
+    forensically blind: the balance read runs `workspace list` on every tick,
+    which 03-RESEARCH measured silently rotating the token [V, 2026-09-03].
+
+    So this test injects NO `balance_reader` -- the point is the production
+    default -- and fakes only the two things below `credit_balance`: the
+    subprocess and the credential fingerprint.
+    """
+    from generation import higgsfield_cli
+
+    monkeypatch.setattr(
+        higgsfield_cli, "WORKSPACE_CONFIG_PATH", tmp_path / "absent.json"
+    )
+    monkeypatch.setattr(
+        higgsfield_cli,
+        "_run",
+        lambda *a, **k: [
+            {"id": "ws-1", "credits": 912.84, "is_selected": True},
+        ],
+    )
+
+    # A rotation across the call: both snapshots usable, refresh fingerprint
+    # changed. That is the branch REQ-015 cares about -- an access token renewed
+    # against an unchanged refresh token is routine; a changed refresh token is
+    # the one that can strand the account if a crash lands in its window.
+    snapshots = iter(
+        [
+            {"present": True, "access_fp": "a1", "refresh_fp": "r1"},
+            {"present": True, "access_fp": "a2", "refresh_fp": "r2"},
+        ]
+    )
+    monkeypatch.setattr(higgsfield_cli, "_snapshot", lambda: next(snapshots))
+
+    port = StagePort(background)
+    tick(db_conn, seeded, port, tmp_path, brief_for=None, balance_reader=None)
+
+    rows = db_conn.execute(
+        "SELECT detail FROM events WHERE category = %s",
+        ("higgsfield.credential_rotated",),
+    ).fetchall()
+    assert len(rows) == 1, (
+        "the rotation went unrecorded, which means the production balance "
+        "reader ran without a conn"
+    )
+    detail = rows[0][0]
+    if isinstance(detail, str):
+        detail = json.loads(detail)
+    assert detail["context"] == "workspace list"
+    # Fingerprints only. A raw token in the forensic log would be worse than no
+    # log at all.
+    assert detail["after"]["refresh_fp"] == "r2"
+    assert "refresh_token" not in json.dumps(detail)
+
+
 def test_the_reconciliation_event_carries_both_numbers(
     seeded, db_conn, background, tmp_path
 ):
