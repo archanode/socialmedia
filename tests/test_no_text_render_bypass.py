@@ -652,6 +652,22 @@ def test_the_scanned_package_list_has_not_drifted():
         # not here.
         "research",
         "site",
+        # Phase 5's strategy cascade. Irrelevant on a CHECKABLE ground, proved
+        # by `test_the_strategy_package_cannot_reach_a_renderer` below rather
+        # than asserted here: no module under `strategy/` imports `generation`
+        # at all, so it cannot compose a generation prompt or hand text to an
+        # image or video model even by accident. What it produces is JSON --
+        # constraints, hypotheses, tactics -- and `content_attributes` rows.
+        #
+        # Revisit the moment a `content_attributes` value or a tactic's
+        # `mechanism` reaches `build_generation_brief`. That is a plausible
+        # future: the calendar's attribute values are MODEL-CHOSEN vocabulary
+        # strings, and a later phase wiring "this slot is a question hook about
+        # X" into a per-post brief is the obvious next step. On that day
+        # `strategy` moves into SCANNED_PACKAGES; it is out today because the
+        # import graph says the path does not exist, not because nobody thought
+        # it might.
+        "strategy",
         "tests",
         "tools",
         # Phase 4's scraper worker. Irrelevant on a checkable ground: it holds
@@ -669,6 +685,46 @@ def test_the_scanned_package_list_has_not_drifted():
         f"package(s) {sorted(unaccounted)} exist on disk and are neither "
         f"scanned by this tripwire nor listed as irrelevant to it. Decide "
         f"which, and say so here."
+    )
+
+
+def test_the_strategy_package_cannot_reach_a_renderer():
+    """
+    The checkable ground for excluding `strategy/` from this tripwire.
+
+    The exclusion note above claims the cascade cannot hand text to an image or
+    video model. This is that claim as a test rather than as a comment, because
+    a comment is not a control -- which is the argument the note two lines up
+    makes about inclusion lists, applied to the exclusion beside it.
+
+    Import graph, not call graph, deliberately: a module that cannot IMPORT
+    `generation` cannot call anything in it, and that is checkable without
+    reasoning about which functions reach a renderer.
+    """
+    offenders: dict[str, list[str]] = {}
+    for path in sorted((REPO_ROOT / "strategy").rglob("*.py")):
+        reached = []
+        for node in ast.walk(parse(path)):
+            if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[
+                0
+            ] == "generation":
+                reached.append(node.module or "")
+            if isinstance(node, ast.Import):
+                reached += [
+                    a.name for a in node.names if a.name.split(".")[0] == "generation"
+                ]
+            if isinstance(node, ast.Call) and getattr(
+                node.func, "id", getattr(node.func, "attr", "")
+            ) == BUILDER:
+                reached.append(f"{BUILDER}()")
+        if reached:
+            offenders[relative(path)] = reached
+
+    assert not offenders, (
+        f"`strategy/` now reaches the generation package: {offenders}. That "
+        f"invalidates the exclusion in `test_the_scanned_package_list_has_not_"
+        f"drifted` -- move 'strategy' into SCANNED_PACKAGES and let this "
+        f"tripwire cover it."
     )
 
 

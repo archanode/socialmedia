@@ -1335,3 +1335,219 @@ def test_the_truncate_list_covers_every_table_in_the_schema(db_conn):
         f"B5_TABLES names tables that do not exist: {sorted(phantom)}. TRUNCATE "
         "would raise on the first test to use the fixture."
     )
+
+
+# ---------------------------------------------------------------------------
+# Phase 5 -- the cascade's call sites
+#
+# The phase's shape rests on one prohibition: the seven standing agents are
+# BOUNDED FUNCTION CALLS, never SDK subagents. `agents=` plus the `Agent` tool
+# is open-ended, model-decided, multi-turn control flow -- the literal thing
+# CLAUDE.md's cost rule forbids for anything running more often than monthly,
+# and the mistake is attractive because the ROADMAP's own scope line uses the
+# SDK's exact type name. A prohibition nothing checks is a comment.
+# ---------------------------------------------------------------------------
+
+#: Packages the Phase 5 call-site scan covers. Named rather than derived: this
+#: scan makes a claim about the cascade specifically, and silently widening it
+#: to the whole tree would make a failure elsewhere read as a cascade defect.
+PHASE_5_PACKAGES = ("strategy", "agents")
+
+#: SDK names that open model-decided control flow. `query` and `ClaudeSDKClient`
+#: are transports (`orchestrator/agent_stage.py` owns the only use of the
+#: first); `AgentDefinition` is the subagent mechanism itself.
+FORBIDDEN_SDK_NAMES = frozenset(
+    {"AgentDefinition", "ClaudeSDKClient", "query"}
+)
+
+#: The two seams a Phase 5 model call is allowed to go through. Both validate
+#: the answer against a Pydantic schema internally, which is what makes
+#: REQ-011's "rejected by the schema" true of every call rather than of the one
+#: somebody remembered to check.
+MODEL_ENTRYPOINTS = frozenset({"run_agent_stage", "run_structured_call"})
+
+
+def phase_5_files() -> list[pathlib.Path]:
+    files: list[pathlib.Path] = []
+    for package in PHASE_5_PACKAGES:
+        files.extend(sorted((REPO_ROOT / package).rglob("*.py")))
+    assert files, "the Phase 5 scan found no files -- the scan itself is broken"
+    return files
+
+
+def _agents_keyword_offenders(tree: ast.Module) -> list[str]:
+    offenders: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        for keyword in node.keywords:
+            if keyword.arg == "agents":
+                offenders.append(call_name(node) or "<anonymous call>")
+    return offenders
+
+
+def _forbidden_sdk_offenders(tree: ast.Module) -> list[str]:
+    offenders: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "claude_agent_sdk":
+            for alias in node.names:
+                if alias.name in FORBIDDEN_SDK_NAMES:
+                    offenders.append(f"from claude_agent_sdk import {alias.name}")
+        if isinstance(node, ast.Call):
+            name = call_name(node)
+            if name in FORBIDDEN_SDK_NAMES:
+                offenders.append(f"{name}(...)")
+    return offenders
+
+
+def test_no_phase_5_call_site_passes_the_subagent_keyword():
+    offenders = {
+        relative(path): found
+        for path in phase_5_files()
+        if (found := _agents_keyword_offenders(parse(path)))
+    }
+    assert not offenders, (
+        f"`agents=` is passed at these Phase 5 call sites: {offenders}. That is "
+        f"the SDK's subagent delegation mechanism: a parent agent decides, turn "
+        f"by turn, whether to invoke a named subagent through the Agent tool. "
+        f"CLAUDE.md's cost rule forbids exactly that for stages 3-5, where cost "
+        f"would then scale with post volume x 15. The roster is typed Python "
+        f"records invoked as bounded functions -- see agents/roster.py."
+    )
+
+
+def test_no_phase_5_module_reaches_for_the_subagent_or_transport_types():
+    offenders = {
+        relative(path): found
+        for path in phase_5_files()
+        if (found := _forbidden_sdk_offenders(parse(path)))
+    }
+    assert not offenders, (
+        f"Phase 5 modules name SDK types that open model-decided control flow "
+        f"or bypass the two schema-validating seams: {offenders}"
+    )
+
+
+def test_every_model_call_in_the_cascade_goes_through_a_schema_validating_seam():
+    """
+    `strategy/` may only reach a model through the two enumerable entrypoints.
+
+    This is what makes REQ-011 structural rather than diligent. Both
+    `run_agent_stage` and `run_structured_call` call `schema.model_validate()`
+    internally and cannot return an object that failed it -- so if these are the
+    only two doors, there is no path by which an unvalidated strategy reaches
+    the `strategies` INSERT. A third door would not break any existing test; it
+    would just quietly stop being true.
+    """
+    seen: set[str] = set()
+    for path in sorted((REPO_ROOT / "strategy").rglob("*.py")):
+        tree = parse(path)
+        imported = {
+            alias.name
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom)
+            and node.module == "orchestrator.agent_stage"
+            for alias in node.names
+        }
+        seen |= imported & MODEL_ENTRYPOINTS
+
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            name = call_name(node)
+            # A call whose name looks like a model driver must be one of the two.
+            if name.startswith("run_") and "agent" in name and name not in (
+                MODEL_ENTRYPOINTS | {"run_agent_stage_sync"}
+            ):
+                raise AssertionError(
+                    f"{relative(path)} calls {name}(), which is not one of the "
+                    f"schema-validating seams {sorted(MODEL_ENTRYPOINTS)}"
+                )
+
+    assert seen == MODEL_ENTRYPOINTS, (
+        f"the cascade imports {sorted(seen)} from orchestrator.agent_stage. It "
+        f"is supposed to use BOTH seams -- run_agent_stage for the CMO's "
+        f"monthly session, run_structured_call for every bounded specialist. "
+        f"If one has disappeared, either a call site moved off the chokepoint "
+        f"or the phase's architecture changed without this test being told."
+    )
+
+
+def test_no_gated_tool_name_is_written_into_the_cascade():
+    """
+    No `strategy/` or `agents/` string constant IS a gated tool name.
+
+    Narrower than the allowlist scan above and complementary to it: that one
+    checks the allowlists this codebase builds, this one checks that a Phase 5
+    module does not carry a gated name as data waiting to be passed to one.
+
+    Only IDENTIFIER-SHAPED constants count, and the first draft of this test did
+    not make that distinction -- it used `is_gated` directly, whose regex looks
+    for the words anywhere in a string, and it flagged `agents/options.py` for
+    the sentence explaining why publish is gated. That is the exact failure this
+    file's own docstring warns about: the check flags the prose, and the obvious
+    fix is to delete the explanation, which is precisely backwards. A sentence
+    containing the word "publish" is not a tool name; `"publish_content_item"`
+    is. `_scanner_would_catch` below keeps the narrowing from gutting the check.
+    """
+    offenders: dict[str, list[str]] = {}
+    for path in phase_5_files():
+        named = [
+            value
+            for value in string_constants(parse(path))
+            if _is_gated_tool_identifier(value)
+        ]
+        if named:
+            offenders[relative(path)] = named
+    assert not offenders, (
+        f"Phase 5 modules carry gated tool names as string data: {offenders}"
+    )
+
+
+#: A bare tool identifier: no whitespace, no punctuation a sentence would carry.
+_TOOL_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]*$")
+
+
+def _is_gated_tool_identifier(value: str) -> bool:
+    stripped = value.strip()
+    return bool(_TOOL_IDENTIFIER_RE.match(stripped)) and is_gated(stripped)
+
+
+def test_the_gated_name_scanner_still_catches_a_real_tool_name():
+    """The narrowing above must not have turned the check into a no-op."""
+    assert _is_gated_tool_identifier("publish_content_item")
+    assert _is_gated_tool_identifier("spend_credits")
+    assert _is_gated_tool_identifier("delete_publication")
+    # And must not fire on prose that merely mentions the words.
+    assert not _is_gated_tool_identifier(
+        "publish, spend and delete are hook-gated and absent from every allowlist"
+    )
+    assert not _is_gated_tool_identifier("republished")
+
+
+def test_the_subagent_scanner_would_catch_a_planted_violation(tmp_path):
+    """
+    The scanner, scanned. A check that cannot fail proves nothing.
+
+    Both halves are planted, because they are caught by different code paths and
+    a scanner that had quietly lost one would still pass a single-shape probe.
+    """
+    planted = tmp_path / "rogue.py"
+    planted.write_text(
+        "from claude_agent_sdk import AgentDefinition\n"
+        "def build():\n"
+        "    return build_agent_options(agents={'copywriter': AgentDefinition()})\n",
+        encoding="utf-8",
+    )
+    tree = parse(planted)
+    assert _agents_keyword_offenders(tree) == ["build_agent_options"]
+    assert "from claude_agent_sdk import AgentDefinition" in _forbidden_sdk_offenders(
+        tree
+    )
+
+
+def test_the_production_package_list_covers_the_strategy_package():
+    # Stated separately from the derived drift check so the failure message
+    # names the package rather than a set difference.
+    assert "strategy" in PRODUCTION_PACKAGES
+    assert (REPO_ROOT / "strategy" / "__init__.py").exists()

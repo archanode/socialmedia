@@ -436,6 +436,86 @@ def test_a_failed_level_stops_the_cascade_instead_of_orphaning_a_child(
     assert strategies_of(conn, seed.asset_id, "channel") == []
 
 
+def test_a_failed_asset_level_cannot_leave_a_channel_row_chained_past_it(
+    clean_b5_tables, monkeypatch
+):
+    """
+    Added because a mutation nearly survived.
+
+    Making `cascade_asset_strategy` swallow a failed ASSET level and carry on
+    (`asset_row = portfolio`) turned exactly one assertion red -- and only the
+    incidental one, `caught.value.level == "asset"`, which happened to see
+    `"channel"` because the scripted stream in that test clamps and fails the
+    second call too. Had the channel call SUCCEEDED, the mutation would have
+    written a channel row parented straight to the portfolio, skipping a level,
+    and the whole suite would have stayed green.
+
+    That row is the dangerous artefact: a recursive walk up `parent_version_id`
+    terminates cleanly on it, so the chain reads as a complete strategy tree
+    with an asset level nobody wrote. This test scripts precisely that -- the
+    asset call fails, the channel call would succeed -- and asserts no channel
+    row exists at all.
+    """
+    conn = clean_b5_tables
+    seed, run_id = seeded_run(conn)
+    stage = first_stage(conn, run_id, STAGE_CASCADE)
+    assert claim_stage(conn, stage["id"])
+
+    install_scripted_model(
+        monkeypatch,
+        RecordingQuery(
+            success_stream(portfolio_payload()),
+            success_stream(narrative_only_payload()),  # the asset level fails
+            success_stream(channel_payload()),  # ... and the channel one would not
+        ),
+    )
+    portfolio = asyncio.run(
+        run_cmo_cascade(conn, run_id, stage["id"], seed.asset_id)
+    )
+    with pytest.raises(CascadeFailed):
+        cascade_asset_strategy(
+            conn,
+            portfolio=portfolio,
+            asset_id=seed.asset_id,
+            channel_id=seed.channel_id,
+            channel_platform="tiktok",
+        )
+
+    assert strategies_of(conn, seed.asset_id, "channel") == []
+    assert strategies_of(conn, seed.asset_id, "asset") == []
+
+
+def test_no_channel_row_may_skip_the_asset_level(clean_b5_tables, monkeypatch):
+    """
+    The chain invariant itself, stated once as a property of the stored rows.
+
+    Companion to the test above: that one proves the bad row is not written on
+    the failure path, this one proves what the good path produces. Every
+    `channel` row's parent must BE an `asset` row, and none may be parentless.
+    """
+    conn = clean_b5_tables
+    seed, run_id = seeded_run(conn)
+    install_scripted_model(monkeypatch, full_cascade_stream())
+    monkeypatch.setattr(
+        strategy_stage, "resolve_exploration_floor", lambda: TEST_EXPLORATION_FLOOR
+    )
+    assert resume_run(conn, run_id) == "completed"
+
+    pairs = conn.execute(
+        "SELECT c.id, p.level FROM strategies c "
+        "  JOIN strategies p ON p.id = c.parent_version_id "
+        " WHERE c.level = 'channel'"
+    ).fetchall()
+    assert pairs, "no channel row was written at all"
+    assert all(parent_level == "asset" for _id, parent_level in pairs)
+
+    orphans = conn.execute(
+        "SELECT count(*) FROM strategies "
+        " WHERE level <> 'portfolio' AND parent_version_id IS NULL"
+    ).fetchone()[0]
+    assert orphans == 0
+
+
 def test_the_tactic_hangs_off_the_channel_strategy(clean_b5_tables, monkeypatch):
     conn = clean_b5_tables
     seed, run_id = seeded_run(conn)
@@ -904,6 +984,91 @@ def test_every_cascade_call_site_writes_its_own_ledger_row(
 # ---------------------------------------------------------------------------
 # 7. The whole pipeline, on a fake model
 # ---------------------------------------------------------------------------
+
+
+def completion_order(conn, run_id) -> list[str]:
+    """
+    The order the STATE MACHINE recorded, not the order the test hoped for.
+
+    Read from `events` rather than from `pipeline_stages.completed_at`: the
+    timestamps come from `now()`, which is the transaction clock, and four
+    stages completing inside one fast fake run can tie to the microsecond. The
+    events table's IDENTITY id is strictly increasing by construction, so it is
+    a total order that cannot degenerate on a fast machine.
+    """
+    return [
+        row[0]
+        for row in conn.execute(
+            "SELECT detail->>'stage_name' FROM events "
+            " WHERE category = 'stage.completed' "
+            "   AND (detail->>'run_id')::bigint = %s "
+            " ORDER BY id",
+            (run_id,),
+        ).fetchall()
+    ]
+
+
+def test_the_four_stages_execute_in_cascade_critique_tactics_calendar_order(
+    clean_b5_tables, monkeypatch
+):
+    """
+    Asserted at the SEAM, not by unit-testing each body.
+
+    Phase 3's assembly was nearly shipped built-but-unwired, and the lesson is
+    that a module tested alone looks identical to a wired one in a green suite.
+    Four bodies that each pass their own test prove nothing about whether
+    `resume_run` drives them, or in what order -- and the order is load-bearing:
+    the calendar reads a tactic the tactics stage writes, so a swapped pair
+    produces a run that fails for a reason nobody would connect to the pipeline
+    list.
+    """
+    conn = clean_b5_tables
+    seed, run_id = seeded_run(conn)
+    install_scripted_model(monkeypatch, full_cascade_stream())
+    monkeypatch.setattr(
+        strategy_stage, "resolve_exploration_floor", lambda: TEST_EXPLORATION_FLOOR
+    )
+
+    assert resume_run(conn, run_id) == "completed"
+    assert completion_order(conn, run_id) == [
+        STAGE_CASCADE,
+        STAGE_CRITIQUE,
+        STAGE_TACTICS,
+        STAGE_CALENDAR,
+    ]
+
+
+def test_the_pipeline_list_is_what_decides_that_order(clean_b5_tables, monkeypatch):
+    """
+    The order comes from `PIPELINES['strategy']`, and this proves it does.
+
+    Without this, the order test above would pass just as happily if the order
+    were an accident of how `create_run` happened to insert rows. Reversing the
+    registered list here must reverse what the state machine records -- and it
+    must ALSO break the run, because the calendar cannot build without a tactic.
+    """
+    conn = clean_b5_tables
+    monkeypatch.setitem(
+        PIPELINES,
+        PIPELINE_TYPE,
+        [STAGE_CASCADE, STAGE_CRITIQUE, STAGE_CALENDAR, STAGE_TACTICS],
+    )
+    seed = seed_strategy_inputs(conn)
+    run_id = create_run(conn, seed.asset_id, PIPELINE_TYPE, PIPELINES[PIPELINE_TYPE])
+    install_scripted_model(monkeypatch, full_cascade_stream())
+    monkeypatch.setattr(
+        strategy_stage, "resolve_exploration_floor", lambda: TEST_EXPLORATION_FLOOR
+    )
+
+    assert resume_run(conn, run_id) == "failed"
+    assert completion_order(conn, run_id) == [STAGE_CASCADE, STAGE_CRITIQUE]
+    assert conn.execute("SELECT count(*) FROM content_items").fetchone()[0] == 0
+
+    calendar = first_stage(conn, run_id, STAGE_CALENDAR)
+    error = conn.execute(
+        "SELECT error FROM pipeline_stages WHERE id = %s", (calendar["id"],)
+    ).fetchone()[0]
+    assert "no tactic" in error
 
 
 def test_the_strategy_pipeline_is_registered_with_all_four_stages():
