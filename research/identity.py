@@ -515,6 +515,21 @@ def check_egress_isolation(
             reason="proxy_not_configured",
         )
 
+    # NORMALISE BOTH LEGS, and normalise them the same way. The comparison at
+    # the bottom of this function is the entire REQ-013 clause-1 control, and it
+    # is a string equality: whitespace on either side turns a SHARED address
+    # into a passing `EgressProof`. `scraper_ip` was already stripped because
+    # raw probe output obviously needs it; `publisher_ip` was not, even though
+    # it arrives from exactly the same kinds of source -- an echo service, a
+    # file, a `subprocess` capture -- all of which routinely carry a trailing
+    # newline. `"1.2.3.4" != "1.2.3.4\n"` read as divergence and the one
+    # function in this phase whose whole purpose is refusing an unverifiable
+    # result failed OPEN, on its most likely input defect (04 review WR-01).
+    #
+    # Stripped before the emptiness test, so a whitespace-only string is
+    # `publisher_ip_unknown` rather than a value that compares unequal to
+    # everything.
+    publisher_ip = publisher_ip.strip() if publisher_ip else publisher_ip
     if not publisher_ip:
         raise EgressIsolationUnverifiable(
             "the publishing identity's egress address is unknown, so divergence "

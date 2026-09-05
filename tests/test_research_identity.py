@@ -350,6 +350,77 @@ def test_two_measured_and_IDENTICAL_ips_are_a_violation_not_an_unverifiable():
     assert exc.publisher_ip == "203.0.113.9"
 
 
+@pytest.mark.parametrize(
+    ("publisher_ip", "scraper_ip"),
+    [
+        ("203.0.113.7\n", "203.0.113.7"),
+        ("203.0.113.7", "203.0.113.7\n"),
+        (" 203.0.113.7 ", "203.0.113.7\r\n"),
+    ],
+)
+def test_whitespace_cannot_turn_a_shared_egress_ip_into_a_passing_proof(
+    publisher_ip, scraper_ip
+):
+    """
+    04 review WR-01. The check FAILED OPEN on its most likely input defect.
+
+    The REQ-013 clause-1 control is a string equality, and `publisher_ip` was
+    used exactly as supplied while `scraper_ip` was stripped. An IP read from an
+    echo service, a file or a `subprocess` capture routinely carries a trailing
+    newline, so `"1.2.3.4" != "1.2.3.4\\n"` read as DIVERGENCE and the function
+    returned an `EgressProof` asserting isolation for two identities sitting on
+    the same address. This is the one function in the phase whose entire purpose
+    is refusing an unverifiable result.
+
+    Both directions are parametrised because normalising only the leg that
+    happened to be reported would leave the mirror-image bug in place.
+    """
+    with pytest.raises(IdentityIsolationViolation) as excinfo:
+        check_egress_isolation(
+            proxy_url="http://proxy.example:8000",
+            probe=lambda _url: scraper_ip,
+            publisher_ip=publisher_ip,
+        )
+    exc = excinfo.value
+    assert not isinstance(exc, IdentityIsolationUnverifiable)
+    assert exc.reason == "shared_egress_ip"
+    assert exc.scraper_ip == "203.0.113.7"
+    assert exc.publisher_ip == "203.0.113.7"
+
+
+def test_a_whitespace_only_publisher_ip_is_unknown_rather_than_a_value():
+    """
+    Stripping has to happen BEFORE the emptiness test, not after it.
+
+    A `"\\n"` publisher IP is the absence of a measurement. Compared raw it is a
+    value that differs from every real address, which is the fail-open case
+    again wearing different clothes -- so it must reach `publisher_ip_unknown`.
+    """
+    with pytest.raises(EgressIsolationUnverifiable) as excinfo:
+        check_egress_isolation(
+            proxy_url="http://proxy.example:8000",
+            probe=_never_probed,
+            publisher_ip="   \n",
+        )
+    assert excinfo.value.reason == "publisher_ip_unknown"
+    assert excinfo.value.publisher_ip is None
+
+
+def test_a_proof_records_the_normalised_addresses_not_the_raw_ones():
+    """
+    The proof is a logged artefact, so what it records is what an operator
+    later reads as the measurement. Trailing whitespace in that record would
+    make two identical proofs compare unequal.
+    """
+    proof = check_egress_isolation(
+        proxy_url="http://proxy.example:8000",
+        probe=lambda _url: " 198.51.100.7\n",
+        publisher_ip="203.0.113.9\n",
+    )
+    assert proof.scraper_ip == "198.51.100.7"
+    assert proof.publisher_ip == "203.0.113.9"
+
+
 def test_measured_divergence_returns_a_proof_carrying_both_ips():
     proof = check_egress_isolation(
         proxy_url="http://user:pw@proxy.example:8000",
