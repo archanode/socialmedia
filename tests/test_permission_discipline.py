@@ -80,6 +80,13 @@ PRODUCTION_PACKAGES = (
     # a scan that silently stopped covering it would stop covering the newest
     # untrusted input path in the tree.
     "research",
+    # Phase 5's strategy cascade. Added in the same commit that creates the
+    # package -- the sixth time, and the drift check below is why it is not the
+    # sixth time it was forgotten. This package is where untrusted model output
+    # becomes GOVERNANCE data: constraints every level below is bound by, and
+    # hypotheses Phase 6 will grade agents against. A scan that stopped covering
+    # it would stop covering the newest place a model's answer turns into a rule.
+    "strategy",
     "tools",
     # Phase 4's scraper worker. Added in the same commit that creates the
     # package -- the fifth time. It is the package in this tree with the

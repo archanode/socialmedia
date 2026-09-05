@@ -1,0 +1,282 @@
+"""
+The strategy cascade package, and the two writers its modules share.
+
+Why anything at all lives in a package `__init__`
+--------------------------------------------------
+Two things in this package are needed by more than one of its modules, and both
+are the kind of thing that goes wrong when it exists twice:
+
+  * the REQ-009 ledger shape -- check the cap, RESERVE a documented bound
+    BEFORE the model call, reconcile against the measured cost afterwards, and
+    record an unmeasured cost as an ABSENCE. 04-VERIFICATION measured what
+    happens when a call site re-derives this instead of reusing it: `research/
+    tagging.py` ledgered $0.0050 for a call the SDK refused at $0.10, so
+    REQ-009's rolling-sum breaker was reading a number at least 20x too small.
+    Three call sites in this package spend money; one implementation.
+
+  * the `strategies` INSERT, because `version` and `parent_version_id` are the
+    cascade's chain. A second writer that computed `version` its own way would
+    produce two rows claiming to be version 3 of the same level, and the
+    recursive walk up `parent_version_id` would then have two answers.
+
+This module deliberately imports NONE of its own submodules. `cmo.py`,
+`cascade.py` and `allocator.py` all import from here, so an import back down
+would be a cycle.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+from decimal import Decimal
+from typing import Any, Callable
+
+from config import settings
+from db.client import log_event
+from db.spend_guard import check_spend_cap
+
+__all__ = [
+    "LedgerReservation",
+    "StrategyRow",
+    "insert_strategy",
+    "next_version",
+    "reserve_model_call",
+    "settle_reservation",
+]
+
+
+@dataclasses.dataclass
+class LedgerReservation:
+    """
+    One `cost_ledger` row written before a model call, awaiting reconciliation.
+
+    `measured_usd` stays `None` until the SDK reports a cost. `reported` is a
+    separate flag rather than being inferred from `measured_usd is None`,
+    because "the SDK told us the cost was None" and "the SDK never told us
+    anything" are different facts and only one of them is worth an event
+    saying the reservation stands.
+    """
+
+    ledger_id: int
+    ref_id: str
+    agent_role: str
+    reserved_usd: Decimal
+    measured_usd: Decimal | None = None
+    reported: bool = False
+
+
+def reserve_model_call(
+    conn: Any,
+    *,
+    asset_id: int,
+    agent_role: str,
+    ref_id: str,
+    reserved_usd: Decimal,
+) -> LedgerReservation:
+    """
+    Fail closed on the spend cap, then write the reservation. Before the call.
+
+    What goes in is the per-call CEILING, because at this instant it is the only
+    figure about this call that is known to be true: the SDK is handed the same
+    number as `max_budget_usd` and refuses past it, so the eventual cost is
+    bounded above by what is written here. `settle_reservation` replaces it with
+    the measurement. Between the two the ledger reads HIGH, never low, and
+    REQ-009's breaker is only a breaker if it errs in that direction.
+
+    Raises `SpendCapExceeded`/`SpendCapNotConfigured` before writing anything.
+    There is no proceed-anyway branch.
+    """
+    cap_usd, window_days = settings.get_spend_cap()
+    check_spend_cap(conn, asset_id, cap_usd, window_days)
+
+    ledger_id = conn.execute(
+        "INSERT INTO cost_ledger "
+        "(asset_id, agent_role, provider, category, amount_usd, ref_id) "
+        "VALUES (%s, %s, 'anthropic', 'llm', %s, %s) RETURNING id",
+        (asset_id, agent_role, reserved_usd, ref_id),
+    ).fetchone()[0]
+
+    return LedgerReservation(
+        ledger_id=int(ledger_id),
+        ref_id=ref_id,
+        agent_role=agent_role,
+        reserved_usd=reserved_usd,
+    )
+
+
+def cost_sink_for(
+    conn: Any, reservation: LedgerReservation
+) -> Callable[[Any], None]:
+    """
+    The `on_cost` callback that reconciles one reservation.
+
+    Reconciles from INSIDE the call rather than after it: the sink fires while
+    the SDK driver is still on the stack, so a call that reports a cost and THEN
+    fails -- which is exactly what a budget refusal does -- still leaves the
+    measurement on the row.
+
+    A reported `None` updates nothing. The reservation STANDS at its ceiling,
+    because a measurement that did not happen and a measurement of nothing are
+    different facts and only one of them is safe to sum. `db/spend_guard.py`'s
+    `refusal.balance` leaves None for the same reason.
+    """
+
+    def sink(amount_usd: Any) -> None:
+        reservation.reported = True
+        if amount_usd is None:
+            return
+        measured = Decimal(str(amount_usd))
+        reservation.measured_usd = measured
+        conn.execute(
+            "UPDATE cost_ledger SET amount_usd = %s WHERE id = %s",
+            (measured, reservation.ledger_id),
+        )
+
+    return sink
+
+
+def settle_reservation(
+    conn: Any, reservation: LedgerReservation, **context: Any
+) -> None:
+    """
+    Record what the call actually cost, or record that nothing measured it.
+
+    The unmeasured branch writes an event rather than staying silent. That event
+    is the only thing standing between "no measurement was available" and "a
+    plausible constant was quietly substituted", and the second of those is the
+    defect this whole shape exists to prevent.
+    """
+    if reservation.measured_usd is None:
+        log_event(
+            conn,
+            "strategy.model_cost_unmeasured",
+            agent_role=reservation.agent_role,
+            ref_id=reservation.ref_id,
+            reserved_usd=str(reservation.reserved_usd),
+            sdk_reported=reservation.reported,
+            **context,
+        )
+        return
+    log_event(
+        conn,
+        "strategy.model_cost_measured",
+        agent_role=reservation.agent_role,
+        ref_id=reservation.ref_id,
+        reserved_usd=str(reservation.reserved_usd),
+        measured_usd=str(reservation.measured_usd),
+        **context,
+    )
+
+
+@dataclasses.dataclass(frozen=True)
+class StrategyRow:
+    """One committed `strategies` row, as the cascade reads it back."""
+
+    id: int
+    asset_id: int
+    channel_id: int | None
+    level: str
+    version: int
+    status: str
+    constraints: dict[str, Any]
+    hypotheses: list[dict[str, Any]]
+    created_by_agent: str
+    parent_version_id: int | None
+
+
+def next_version(
+    conn: Any, *, asset_id: int, level: str, channel_id: int | None
+) -> int:
+    """
+    The next `version` for one (asset, level, channel) lineage.
+
+    `IS NOT DISTINCT FROM` rather than `=` for `channel_id`: portfolio and asset
+    rows carry NULL there, and `NULL = NULL` is NULL, so an equality predicate
+    would match nothing and every portfolio strategy would forever be version 1.
+    """
+    row = conn.execute(
+        "SELECT COALESCE(MAX(version), 0) + 1 FROM strategies "
+        "WHERE asset_id = %s AND level = %s "
+        "AND channel_id IS NOT DISTINCT FROM %s",
+        (asset_id, level, channel_id),
+    ).fetchone()
+    return int(row[0])
+
+
+def insert_strategy(
+    conn: Any,
+    *,
+    asset_id: int,
+    channel_id: int | None,
+    level: str,
+    output: Any,
+    created_by_agent: str,
+    evidence_refs: list[int] | tuple[int, ...] = (),
+    parent_version_id: int | None = None,
+    status: str = "draft",
+) -> StrategyRow:
+    """
+    Write one `strategies` row from a VALIDATED `StrategyOutput`.
+
+    `output` has already been through `StrategyOutput` validation by the time it
+    reaches here -- neither `run_agent_stage` nor `run_structured_call` can
+    return an object that has not. That is what makes REQ-011's "rejected by the
+    schema, not by review" literally true at this line: there is no code path by
+    which a narrative-only strategy arrives at this INSERT.
+
+    `hypotheses_json` is built from `model_dump(mode="json")` rather than from
+    the raw model response, so what lands in the database is the shape the
+    schema accepted, not the shape the model happened to emit.
+    """
+    version = next_version(
+        conn, asset_id=asset_id, level=level, channel_id=channel_id
+    )
+    dumped = output.model_dump(mode="json")
+    constraints = dumped["constraints"]
+    hypotheses = dumped["hypotheses"]
+
+    strategy_id = conn.execute(
+        "INSERT INTO strategies "
+        "(asset_id, channel_id, level, version, parent_version_id, "
+        " constraints_json, hypotheses_json, status, created_by_agent, "
+        " evidence_refs) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+        (
+            asset_id,
+            channel_id,
+            level,
+            version,
+            parent_version_id,
+            json.dumps(constraints),
+            json.dumps(hypotheses),
+            status,
+            created_by_agent,
+            json.dumps(list(evidence_refs)),
+        ),
+    ).fetchone()[0]
+
+    log_event(
+        conn,
+        "strategy.row_written",
+        strategy_id=int(strategy_id),
+        asset_id=asset_id,
+        channel_id=channel_id,
+        level=level,
+        version=version,
+        created_by_agent=created_by_agent,
+        hypotheses=len(hypotheses),
+        evidence_refs=len(list(evidence_refs)),
+    )
+
+    return StrategyRow(
+        id=int(strategy_id),
+        asset_id=asset_id,
+        channel_id=channel_id,
+        level=level,
+        version=version,
+        status=status,
+        constraints=constraints,
+        hypotheses=hypotheses,
+        created_by_agent=created_by_agent,
+        parent_version_id=parent_version_id,
+    )

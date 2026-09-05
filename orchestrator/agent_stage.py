@@ -83,6 +83,48 @@ def _default_query_fn() -> Callable[..., Any]:
     return query
 
 
+class AgentStageFailed(RuntimeError):
+    """
+    A stage driven with `owns_transition=False` produced no usable output.
+
+    Carries the same `payload` dict that would otherwise have gone straight to
+    `dead_letter`, so the forensics survive the hand-off. See the
+    `owns_transition` section of `run_agent_stage`'s docstring for why this
+    exists and when it is the correct behaviour.
+    """
+
+    def __init__(self, message: str, *, payload: dict[str, Any]) -> None:
+        super().__init__(message)
+        self.payload = payload
+
+
+def _failure_payload(
+    run_id: int,
+    stage_id: int,
+    *,
+    reason: str,
+    subtype: str | None,
+    **extra: Any,
+) -> dict[str, Any]:
+    """
+    Assemble the dead-letter payload for one non-success outcome.
+
+    Field by field on purpose. `ResultMessage` carries a `session_id`, so
+    dumping the message wholesale -- the obvious shortcut -- would persist a
+    session id in `dead_letter`, breaking REQ-031 through the back door of an
+    error path nobody reviews.
+    """
+    return {
+        "error": f"{reason}: {subtype}" if subtype else reason,
+        "reason": reason,
+        "subtype": subtype,
+        "run_id": run_id,
+        "stage_id": stage_id,
+        "requirement": "REQ-030",
+        **extra,
+    }
+
+
 def _route_failure(
     conn: psycopg.Connection,
     run_id: int,
@@ -92,23 +134,10 @@ def _route_failure(
     subtype: str | None,
     **extra: Any,
 ) -> None:
-    """
-    Write the dead letter and mark the stage failed.
-
-    The payload is assembled field by field on purpose. `ResultMessage` carries
-    a `session_id`, so dumping the message wholesale -- the obvious shortcut --
-    would persist a session id in `dead_letter`, breaking REQ-031 through the
-    back door of an error path nobody reviews.
-    """
-    payload: dict[str, Any] = {
-        "error": f"{reason}: {subtype}" if subtype else reason,
-        "reason": reason,
-        "subtype": subtype,
-        "run_id": run_id,
-        "stage_id": stage_id,
-        "requirement": "REQ-030",
-        **extra,
-    }
+    """Write the dead letter and mark the stage failed."""
+    payload = _failure_payload(
+        run_id, stage_id, reason=reason, subtype=subtype, **extra
+    )
     fail_stage(conn, stage_id, payload)
     log_event(
         conn,
@@ -131,13 +160,63 @@ async def run_agent_stage(
     max_budget_usd: float | None = None,
     extra_allowed: Iterable[str] = (),
     system_prompt: str | None = None,
+    model: str | None = None,
+    on_cost: Callable[[float | None], None] | None = None,
+    owns_transition: bool = True,
 ) -> BaseModel | None:
     """
     Drive one stage as one fresh agent session. Returns the validated output,
     or None if the stage was failed and dead-lettered.
 
-    Never raises for an agent-side outcome. A raise from here would mean a bug in
-    this module, not a bad answer from a model.
+    With the default `owns_transition=True` this never raises for an agent-side
+    outcome. A raise from here would mean a bug in this module, not a bad answer
+    from a model.
+
+    `on_cost` -- the same contract `run_structured_call` documents
+    -------------------------------------------------------------
+    Invoked with `result.total_cost_usd` for EVERY outcome that produced a
+    `ResultMessage`, including the failing ones: a call that came back
+    `max_budget` or `error_max_structured_output_retries` still burned tokens,
+    and those are exactly the paths a fixed per-call estimate under-records.
+    Invoked with `None` when the SDK reported no cost, so a caller records the
+    ABSENCE of a measurement instead of substituting a plausible number --
+    04-VERIFICATION measured what the alternative costs (a `$0.0050` ledger row
+    for a call the SDK refused at `$0.10`, so REQ-009's breaker was reading a
+    number 20x too small). NOT invoked when no `ResultMessage` ever arrived;
+    there is nothing measured to report and inventing a zero is the same
+    laundering in the other direction.
+
+    `owns_transition` -- and why this parameter had to exist
+    ---------------------------------------------------------
+    The default is the original behaviour and the contract at the top of this
+    module: this function calls `complete_stage`/`fail_stage` itself, so it is a
+    stage DRIVER and must never be registered in `STAGE_REGISTRY`.
+
+    Phase 5 needs the CMO's monthly session to be a stage INSIDE a pipeline that
+    `resume_run` drives, which makes that rule an impasse rather than a
+    guideline. `resume_run` claims the stage, calls the body, and then completes
+    it from what the body returned -- so a registered body that called this
+    function with the default would transition the same stage twice, and on the
+    failure path the second transition marks a dead-lettered stage 'completed'.
+    That is the precise disaster the module docstring names.
+
+    The alternatives were worse, and both were tried on paper first. Letting the
+    body re-raise gives `resume_run` a second `fail_stage` for one fault: two
+    `dead_letter` rows and `retry_count` incremented twice. Dropping down to
+    `run_structured_call` loses the REQ-031 session fingerprint -- the only
+    attribution this system keeps for a deliberative session -- and loses
+    `extra_allowed` with it.
+
+    So with `owns_transition=False` this function performs NO stage transition
+    at all. On success it returns the validated output and the caller returns a
+    dict for `resume_run` to persist. On any non-success it raises
+    `AgentStageFailed` with the full dead-letter payload attached AND
+    interpolated into the message, so the single `dead_letter` row `resume_run`
+    writes carries the same forensics the two-row version would have.
+
+    This is a change to the chokepoint, made in the chokepoint, which is the
+    policy `agents/options.py` states for exactly this situation -- not a
+    keyword smuggled in at a call site.
     """
     query_fn = query_fn or _default_query_fn()
 
@@ -146,7 +225,40 @@ async def run_agent_stage(
         max_budget_usd=max_budget_usd,
         extra_allowed=extra_allowed,
         system_prompt=system_prompt,
+        model=model,
     )
+
+    def _fail(*, reason: str, subtype: str | None, **extra: Any) -> None:
+        """
+        Route one non-success outcome, per `owns_transition`.
+
+        Returns None when this function owns the transition (the caller then
+        returns None too); raises otherwise. Written as one closure rather than
+        branched at four call sites so the two modes cannot drift apart -- a
+        failure path that behaves differently in one of four places is the kind
+        of divergence nothing tests until it matters.
+        """
+        if owns_transition:
+            _route_failure(
+                conn, run_id, stage_id, reason=reason, subtype=subtype, **extra
+            )
+            return None
+        payload = _failure_payload(
+            run_id, stage_id, reason=reason, subtype=subtype, **extra
+        )
+        log_event(
+            conn,
+            "agent.stage.failed_to_caller",
+            run_id=run_id,
+            stage_id=stage_id,
+            reason=reason,
+            subtype=subtype,
+        )
+        raise AgentStageFailed(
+            f"the agent stage produced no usable output ({payload['error']}). "
+            f"Diagnostics: {payload}",
+            payload=payload,
+        )
 
     result: ResultMessage | None = None
     try:
@@ -166,57 +278,50 @@ async def run_agent_stage(
                     )
             elif isinstance(message, ResultMessage):
                 result = message
+    except AgentStageFailed:
+        raise
     except Exception as exc:
-        _route_failure(
-            conn,
-            run_id,
-            stage_id,
+        # No `ResultMessage` ever arrived, so `on_cost` is deliberately NOT
+        # invoked -- there is nothing measured to report.
+        return _fail(
             reason="transport_error",
             subtype=None,
             exception=f"{type(exc).__name__}: {exc}",
         )
-        return None
 
     if result is None:
         # The stream ended without a verdict. Silence is not success: leaving
         # this unrouted parks the stage in 'running' until the reaper notices.
-        _route_failure(
-            conn, run_id, stage_id, reason="no_result_message", subtype=None
-        )
-        return None
+        return _fail(reason="no_result_message", subtype=None)
+
+    if on_cost is not None:
+        # BEFORE the failure branches, for the reason `run_structured_call`
+        # documents: a call that returned `max_budget` spent the whole budget,
+        # and reporting the cost only on the success path would under-record
+        # precisely the outcomes that cost the most.
+        on_cost(result.total_cost_usd)
 
     if result.subtype != "success":
         # REQ-030's named case, plus max_turns / max_budget / execution errors,
         # which all mean the same thing here: no trustworthy output.
-        _route_failure(
-            conn,
-            run_id,
-            stage_id,
+        return _fail(
             reason="agent_result_error",
             subtype=result.subtype,
             cost_usd=result.total_cost_usd,
             num_turns=result.num_turns,
         )
-        return None
 
     if not result.structured_output:
-        _route_failure(
-            conn,
-            run_id,
-            stage_id,
+        return _fail(
             reason="empty_structured_output",
             subtype=result.subtype,
             cost_usd=result.total_cost_usd,
         )
-        return None
 
     try:
         output = schema.model_validate(result.structured_output)
     except ValidationError as exc:
-        _route_failure(
-            conn,
-            run_id,
-            stage_id,
+        return _fail(
             reason="schema_validation_failed",
             subtype=result.subtype,
             schema=schema.__name__,
@@ -225,9 +330,9 @@ async def run_agent_stage(
             # names, not a formatted paragraph.
             validation_errors=exc.errors(include_url=False),
         )
-        return None
 
-    complete_stage(conn, stage_id, output.model_dump(mode="json"))
+    if owns_transition:
+        complete_stage(conn, stage_id, output.model_dump(mode="json"))
     return output
 
 
