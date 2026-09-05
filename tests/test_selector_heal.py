@@ -372,6 +372,27 @@ INJECTION_CORPUS = [
     "\\65 vil",
 ]
 
+#: LEGAL in the source language, REFUSED by the cage -- and the distinction from
+#: INJECTION_CORPUS is the point. Every entry here is grammar a real parser
+#: accepts: `(...)` grouping is ordinary XPath 1.0, and a frontier model asked to
+#: repair a selector will produce it. The cage is narrower than XPath on purpose
+#: (see `_check_paren_productions`), so these must be REFUSED -- but refused as
+#: `SelectorGrammarRejected`, the class every caller dead-letters on.
+#:
+#: The exception class is named rather than caught as `HealRejected` on purpose.
+#: The 04 review's CR-01 was that these three raised `AttributeError`, which is
+#: not a `HealRejected` subclass, escaped `ingest_competitor_posts`' per-template
+#: dead letter and `_canary_one`'s handler, failed the scrape stage, and cost the
+#: whole weekly digest. A `pytest.raises(HealRejected)` here would have gone red
+#: on that bug too, but only by accident of the taxonomy; naming the class is
+#: what pins the contract.
+LEGAL_GRAMMAR_THE_CAGE_STILL_REFUSES = [
+    "//div[(@id='x')]",
+    "//a[contains(@href,'x') and (1=1)]",
+    "div, (span)",
+]
+
+
 VALID_CSS = [
     "script#__UNIVERSAL_DATA_FOR_REHYDRATION__",
     "div.post-card > a.link",
@@ -395,6 +416,22 @@ def test_the_grammar_cage_rejects_the_injection_corpus(candidate):
         check_selector_grammar(candidate, "css")
     with pytest.raises(SelectorGrammarRejected):
         check_selector_grammar(candidate, "xpath")
+
+
+@pytest.mark.parametrize("candidate", LEGAL_GRAMMAR_THE_CAGE_STILL_REFUSES)
+def test_a_bare_grouping_paren_is_refused_not_crashed_on(candidate):
+    """
+    04 review CR-01. A `(` with no identifier in front of it is REFUSED.
+
+    Two properties, and the second is the one that regressed:
+      1. it does not pass the cage (the candidate never reaches `extract`);
+      2. the refusal is a `SelectorGrammarRejected`, so a caller's
+         `except HealRejected` dead-letters the template instead of the
+         exception escaping and failing the stage.
+    """
+    for kind in ("css", "xpath"):
+        with pytest.raises(SelectorGrammarRejected):
+            check_selector_grammar(candidate, kind)
 
 
 @pytest.mark.parametrize("candidate", VALID_CSS)

@@ -321,6 +321,25 @@ def _check_paren_productions(selector: str, functions: tuple[str, ...], *, kind:
 
     XPath additionally permits a grouping `(` at the very start of the
     expression, which is ordinary XPath 1.0 and cannot name a function.
+
+    A `(` with NO identifier in front of it anywhere else -- `//div[(@id='x')]`,
+    `//a[contains(@href,'x') and (1=1)]`, `div, (span)` -- is ordinary,
+    LEGAL grammar in the source language and is nevertheless REJECTED here. The
+    cage is narrower than XPath 1.0 on purpose: "every `(` names a function on
+    the allowlist" is a production rule that can be stated in one sentence and
+    checked in one pass, and admitting bare grouping would replace it with
+    "every `(` either names an allowlisted function or opens a sub-expression
+    whose contents must then be parsed" -- which is a parser, and a parser is
+    the thing this module exists to avoid putting in front of an untrusted
+    model answer. The cost is that a model producing a legally-grouped repair
+    gets refused and dead-lettered; the refusal is cheap and recoverable, and
+    a hole in the production rule would not be.
+
+    It must be a REFUSAL and not a crash. `SelectorGrammarRejected` is what
+    every caller dead-letters on; an `AttributeError` from dereferencing a
+    `None` match escapes `except HealRejected` in `ingest_competitor_posts`
+    and in `_canary_one`, fails the scrape stage, and takes the whole weekly
+    digest with it (04 review CR-01).
     """
     for index, char in enumerate(selector):
         if char != "(":
@@ -328,11 +347,15 @@ def _check_paren_productions(selector: str, functions: tuple[str, ...], *, kind:
         if kind == "xpath" and index == 0:
             continue
         prefix = selector[:index]
-        name = re.search(r"[A-Za-z][A-Za-z0-9-]*$", prefix)
-        if name is None or name.group(0).lower() not in functions:
+        match = re.search(r"[A-Za-z][A-Za-z0-9-]*$", prefix)
+        # Bound BEFORE the test, so the message cannot dereference a `None`
+        # match. The short-circuit below already guards `.lower()`; the f-string
+        # in the original did not, which is precisely how this crashed.
+        name = match.group(0) if match is not None else None
+        if name is None or name.lower() not in functions:
             _reject(
                 f"'(' at position {index} does not open an allowlisted "
-                f"{kind} function (got {name.group(0)!r} if any)",
+                f"{kind} function (got {name!r})",
                 candidate=selector,
             )
 
