@@ -78,7 +78,12 @@ from orchestrator.state_machine import PIPELINES, STAGE_REGISTRY
 from research.creative_center import CreativeCenterUnavailable, snapshot_trends
 from research.digest import SCRAPE_SOURCE, SkippedSource, deliver_digest
 from research.scoring import compute_outlier_scores
-from research.scrape_ingest import ScrapeJob, ingest_competitor_posts, read_proxy_url
+from research.scrape_ingest import (
+    ScrapeJob,
+    build_worker_spec,
+    ingest_competitor_posts,
+    read_proxy_url,
+)
 from research.selector_heal import HealAttempts, HealRejected, heal_selector
 from research.selectors import (
     TEMPLATES,
@@ -568,16 +573,19 @@ def _canary_one(
     if job_name is None:
         return CanaryOutcome(template_id, "no_target", "no_worker_job_for_template")
 
-    spec: dict[str, Any] = {
-        "job": job_name,
-        "targets": [target],
-        "template_id": template_id,
-        "canary": True,
-    }
-    if proxy_url:
-        spec["proxy_url"] = proxy_url
-    if browser:
-        spec["browser"] = browser
+    # THE shared builder, not a second hand-rolled dict. The canary launches a
+    # real worker against a real page, so it needs everything a production spec
+    # carries -- including the `publishing_identifiers` its post-run profile
+    # scan matches against (REQ-013 clause 2). A near-copy here is how that key
+    # would have been added to the sweep and quietly missed on the canary.
+    spec = build_worker_spec(
+        job=job_name,
+        targets=[target],
+        template_id=template_id,
+        proxy_url=proxy_url,
+        browser=browser,
+        canary=True,
+    )
 
     try:
         envelope = launch(spec)

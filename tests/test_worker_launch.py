@@ -267,6 +267,9 @@ def test_the_startup_order_is_what_the_source_actually_says():
         "ensure_nodriver_importable",
         "_read_spec",
         "throwaway_profile",
+        # The spec's identifiers are read INSIDE the throwaway_profile call, so
+        # this also pins that the profile is opened knowing what to scan for.
+        "_spec_identifiers",
     ]
     positions = []
     for name in required:
@@ -275,6 +278,53 @@ def test_the_startup_order_is_what_the_source_actually_says():
     assert positions == sorted(positions), (
         f"startup calls are out of order: {ordered}. Required sequence: {required}"
     )
+
+
+def test_the_profile_is_opened_with_the_identifiers_from_the_spec():
+    """
+    T-04-12's second clause, wired at the seam the worker actually uses.
+
+    Structural, because the behavioural end of this needs a browser that logs
+    into a business account -- which is the thing that must never happen. What
+    IS checkable without one: `throwaway_profile` is called with
+    `identifiers=` fed from the spec, and `throwaway_profile` refuses to be
+    called without it (`tests/test_research_identity.py`).
+
+    Mutation-verified: changing the call to `throwaway_profile()` turns this
+    red -- and also turns the whole worker red, because the parameter has no
+    default.
+    """
+    tree = ast.parse(WORKER_MAIN.read_text(encoding="utf-8"), filename=str(WORKER_MAIN))
+    call = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and getattr(node.func, "id", None) == "throwaway_profile"
+    )
+    keywords = {kw.arg: kw.value for kw in call.keywords}
+    assert "identifiers" in keywords, (
+        "the worker opens a throwaway profile without telling it what to scan "
+        "for -- clause 2's identifier half is unwired"
+    )
+    source = keywords["identifiers"]
+    assert isinstance(source, ast.Call), ast.dump(source)
+    assert getattr(source.func, "id", None) == "_spec_identifiers"
+
+
+def test_the_worker_ignores_a_non_string_in_the_identifier_list():
+    """
+    `str(None)` would put the needle `"none"` into a byte-substring scan over a
+    whole browser profile. That matches somewhere in almost any binary, so
+    coercing rather than dropping would turn clause 2 into a guaranteed false
+    positive -- and a check that always fires is a check everyone turns off.
+    """
+    from worker_scraper.__main__ import _spec_identifiers
+
+    assert _spec_identifiers({"publishing_identifiers": ["@brand", None, 7, "  "]}) == (
+        "@brand",
+    )
+    assert _spec_identifiers({}) == ()
+    assert _spec_identifiers({"publishing_identifiers": "@brand"}) == ()
 
 
 # ---------------------------------------------------------------------------

@@ -50,6 +50,7 @@ from collections.abc import Callable, Sequence
 from typing import Any, Literal
 
 from db.client import log_event
+from research.identity import publishing_identifiers
 from research.selector_heal import (
     HealAttempts,
     HealRejected,
@@ -71,6 +72,7 @@ __all__ = [
     "NotIngestible",
     "ScrapeJob",
     "TemplateOutcome",
+    "build_worker_spec",
     "ingest_competitor_posts",
     "persist_posts",
     "read_proxy_url",
@@ -180,27 +182,65 @@ def persist_posts(
     return written
 
 
-def _build_spec(
-    job: ScrapeJob, *, proxy_url: str | None, browser: str | None
+def build_worker_spec(
+    *,
+    job: str,
+    targets: Sequence[str],
+    template_id: str,
+    proxy_url: str | None,
+    browser: str | None,
+    **extra: Any,
 ) -> dict[str, Any]:
     """
-    The job spec the worker receives.
+    THE job spec every worker launch goes through. One builder, on purpose.
 
     The proxy is read ORCHESTRATOR-side and passed in the spec, because the
     worker holds no orchestrator privilege and cannot read the machine secret
     store (04-03). It travels on stdin, never argv -- the URL carries the
     subscription credential and argv is visible to every process on the machine.
+
+    `publishing_identifiers` travels the same way and for the same reason: it is
+    read from `config/assets/` and the worker has no config access. It is what
+    the worker's post-run profile scan (REQ-013 clause 2, T-04-12) matches
+    against, and it is why this function exists as ONE builder rather than two.
+
+    The key is not new prose. `research/identity.publishing_identifiers`'s own
+    docstring has always said "the worker receives the resulting tuple in its
+    job spec", and the two spec builders -- this one and the REQ-017 canary's --
+    between them set `job`, `targets`, `template_id`, `canary`, `proxy_url` and
+    `browser`, and nothing else. The docstring described a wire that did not
+    exist. This is the wire; the audit's instruction was to make the sentence
+    true rather than to delete the claim.
+
+    Two builders would have meant adding the key to one of them and leaving the
+    canary -- which launches a real worker against a real page -- scanning its
+    profile against an empty identifier list. That is the drift this collapses.
     """
     spec: dict[str, Any] = {
-        "job": job.job,
-        "targets": list(job.targets),
-        "template_id": job.template_id,
+        "job": job,
+        "targets": list(targets),
+        "template_id": template_id,
+        "publishing_identifiers": list(publishing_identifiers()),
+        **extra,
     }
     if proxy_url:
         spec["proxy_url"] = proxy_url
     if browser:
         spec["browser"] = browser
     return spec
+
+
+def _build_spec(
+    job: ScrapeJob, *, proxy_url: str | None, browser: str | None
+) -> dict[str, Any]:
+    """The production sweep's spec. See `build_worker_spec`."""
+    return build_worker_spec(
+        job=job.job,
+        targets=job.targets,
+        template_id=job.template_id,
+        proxy_url=proxy_url,
+        browser=browser,
+    )
 
 
 def read_proxy_url() -> str | None:

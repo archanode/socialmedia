@@ -152,6 +152,16 @@ def fake_launch(pages_by_job: dict[str, list[dict]], recorder: list | None = Non
             recorder.append(
                 ("launch", spec["job"], bool(spec.get("canary")), tuple(spec["targets"]))
             )
+        # T-04-12: EVERY launch, canary or production, must carry the
+        # publishing-identity surface the worker's post-run profile scan
+        # matches against. Asserted here rather than in one test because the
+        # gap was precisely that one of the two spec builders had it and the
+        # other did not -- so the check belongs at the seam every launch
+        # crosses, not at a call site somebody remembered.
+        assert spec.get("publishing_identifiers"), (
+            f"a worker spec reached launch() without publishing_identifiers: "
+            f"{sorted(spec)}"
+        )
         return {
             "job": spec["job"],
             "status": "ok",

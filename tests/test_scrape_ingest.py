@@ -949,3 +949,97 @@ def test_a_live_scrape_through_the_real_worker_and_a_configured_proxy():
     )
     pages = envelope["results"]["pages"]
     assert pages and pages[0]["html"]
+
+
+# ---------------------------------------------------------------------------
+# T-04-12: the publishing identifiers actually travel in the spec
+#
+# `research/identity.publishing_identifiers`'s docstring has always said "the
+# worker receives the resulting tuple in its job spec". `_build_spec` set
+# `job`, `targets`, `template_id`, `proxy_url` and `browser` and nothing else,
+# and the REQ-017 canary hand-rolled a near-copy of the same dict. The
+# docstring described a wire that did not exist, and the worker's post-run
+# credential scan therefore had nothing to match against.
+# ---------------------------------------------------------------------------
+
+import ast  # noqa: E402
+
+from research.identity import publishing_identifiers  # noqa: E402
+from research.scrape_ingest import build_worker_spec  # noqa: E402
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+
+def test_the_spec_carries_the_publishing_identifiers_the_scan_needs():
+    spec = build_worker_spec(
+        job=TIKTOK_JOB,
+        targets=["https://www.tiktok.com/@x"],
+        template_id=TIKTOK,
+        proxy_url=None,
+        browser=None,
+    )
+    assert spec["publishing_identifiers"] == list(publishing_identifiers())
+    assert spec["publishing_identifiers"], (
+        "the known business-host floor must always be present, even with no "
+        "asset files configured -- an empty list would make clause 2's "
+        "identifier half vacuous"
+    )
+
+
+def test_only_one_place_in_the_codebase_builds_a_worker_spec():
+    """
+    A DERIVED tripwire rather than a reviewed convention.
+
+    Two builders is how T-04-12 happened in the first place: add the key to
+    the production sweep, miss the REQ-017 canary, and the canary -- which
+    launches a real worker against a real page -- scans its profile against an
+    empty identifier list. Nothing fails, and the control is half-wired.
+
+    So the shape of a spec is defined in exactly one function, and this finds
+    any second construction of one. It matches on the KEY SET, not on a name,
+    so a copy-paste under a different variable name is caught too, and it
+    covers both the `{...}` and the `dict(...)` spellings -- one form escaping
+    the tripwire is how a tripwire becomes decoration.
+
+    Mutation-verified in both spellings: restoring the canary's hand-rolled
+    spec in `orchestrator/stages/research_stage.py` turns this red either way.
+    """
+    offenders: list[str] = []
+    for path in sorted(
+        [*(REPO_ROOT / "research").rglob("*.py"), *(REPO_ROOT / "orchestrator").rglob("*.py")]
+    ):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Dict):
+                keys = {
+                    k.value
+                    for k in node.keys
+                    if isinstance(k, ast.Constant) and isinstance(k.value, str)
+                }
+            elif isinstance(node, ast.Call) and getattr(node.func, "id", None) == "dict":
+                keys = {kw.arg for kw in node.keywords if kw.arg}
+            else:
+                continue
+            if {"job", "targets"} <= keys:
+                offenders.append(
+                    f"{path.relative_to(REPO_ROOT).as_posix()}:{node.lineno}"
+                )
+
+    assert offenders == ["research/scrape_ingest.py:%d" % _builder_dict_lineno()], (
+        "a worker job spec is built somewhere other than "
+        f"`build_worker_spec`: {offenders}"
+    )
+
+
+def _builder_dict_lineno() -> int:
+    """The line of `build_worker_spec`'s own dict literal, found not hardcoded."""
+    source = (REPO_ROOT / "research" / "scrape_ingest.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    builder = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and node.name == "build_worker_spec"
+    )
+    return next(
+        node.lineno for node in ast.walk(builder) if isinstance(node, ast.Dict)
+    )

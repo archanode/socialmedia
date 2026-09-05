@@ -11,7 +11,7 @@ before it parses its own job spec):
     3. _read_spec(stdin)                                take the job
     4. throwaway_profile()                              a profile that dies with the run
     5. dispatch                                         do the work
-    6. profile cleanup                                  in a finally, via the context manager
+    6. profile credential scan, then cleanup            in a finally, via the context manager
     7. envelope -> stdout                               the only bytes on stdout
 
 Steps 1 and 2 come before step 3 on purpose. Step 1 is the fail-closed startup
@@ -171,6 +171,35 @@ JOBS = {
 # ---------------------------------------------------------------------------
 
 
+#: The job-spec key carrying the publishing-identity surface the post-run
+#: profile scan matches against. One name, so `research/scrape_ingest.py`'s
+#: `_build_spec` and this worker cannot drift apart on it -- the drift is
+#: exactly what T-04-12 was: a docstring claiming the tuple travelled in the
+#: spec, and a `_build_spec` that never put it there.
+SPEC_IDENTIFIERS_KEY = "publishing_identifiers"
+
+
+def _spec_identifiers(spec: dict[str, Any]) -> tuple[str, ...]:
+    """
+    The publishing identifiers from the spec. Orchestrator-side by construction.
+
+    Empty when the key is absent, which is the diagnostic-job case (`probe`,
+    `env-echo`) and nothing else in production. Empty is NOT "scan skipped": the
+    artefact-name half of `assert_profile_has_no_business_credential` does not
+    read this list, so a `Login Data` or `key4.db` in the profile is still a
+    refusal. It only means the handle/host match has nothing to match.
+
+    Non-strings are dropped rather than coerced: `str(None)` would put the
+    needle `"none"` into a byte-substring scan over a whole browser profile,
+    which matches somewhere in almost any binary and would turn clause 2 into a
+    guaranteed false positive.
+    """
+    raw = spec.get(SPEC_IDENTIFIERS_KEY)
+    if not isinstance(raw, (list, tuple)):
+        return ()
+    return tuple(value for value in raw if isinstance(value, str) and value.strip())
+
+
 def _dispatch(stream: Any) -> dict[str, Any]:
     """
     The ordered startup path. Do not reorder -- a test reads this function's
@@ -185,7 +214,7 @@ def _dispatch(stream: Any) -> dict[str, Any]:
     if handler is None:
         raise BadSpec(f"unknown job type {job!r}; known jobs are {sorted(JOBS)}")
 
-    with throwaway_profile() as profile:
+    with throwaway_profile(identifiers=_spec_identifiers(spec)) as profile:
         results = handler(spec, profile=profile)
 
     return {

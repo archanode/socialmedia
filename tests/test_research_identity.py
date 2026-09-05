@@ -494,7 +494,7 @@ def test_a_configured_proxy_is_returned_for_a_platform_target():
 def test_a_throwaway_profile_is_unique_and_deleted_on_the_happy_path():
     seen = []
     for _ in range(2):
-        with throwaway_profile() as profile:
+        with throwaway_profile(identifiers=("@ginrummysuper",)) as profile:
             assert profile.is_dir()
             (profile / "Cookies").write_bytes(b"x")
             seen.append(profile)
@@ -505,7 +505,7 @@ def test_a_throwaway_profile_is_unique_and_deleted_on_the_happy_path():
 def test_a_throwaway_profile_is_deleted_even_when_the_job_raises():
     captured: list[pathlib.Path] = []
     with pytest.raises(RuntimeError):
-        with throwaway_profile() as profile:
+        with throwaway_profile(identifiers=("@ginrummysuper",)) as profile:
             captured.append(profile)
             (profile / "Cookies").write_bytes(b"x")
             raise RuntimeError("scrape blew up")
@@ -513,6 +513,80 @@ def test_a_throwaway_profile_is_deleted_even_when_the_job_raises():
         "a failed run left its profile on disk -- accumulated state across runs "
         "is the linkable fingerprint REQ-013 exists to prevent"
     )
+
+
+# ---------------------------------------------------------------------------
+# T-04-12's SECOND clause: the post-run credential scan, wired
+#
+# The register's mitigation is "throwaway per-run profile with finally-block
+# deletion; post-run credential scan". The deletion was built, the scanner was
+# built, and nothing connected them --
+# `assert_profile_has_no_business_credential` had no caller outside these
+# tests. A control with no production caller is a paragraph.
+# ---------------------------------------------------------------------------
+
+
+def test_the_exit_path_scans_the_profile_before_deleting_it():
+    """
+    Mutation-verified: removing the `assert_profile_has_no_business_credential`
+    call from `throwaway_profile`'s exit path turns this red -- the block
+    completes with no exception at all.
+    """
+    captured: list[pathlib.Path] = []
+    with pytest.raises(IdentityIsolationViolation) as excinfo:
+        with throwaway_profile(identifiers=("@ginrummysuper",)) as profile:
+            captured.append(profile)
+            (profile / "prefs.json").write_bytes(b'{"last_user": "@ginrummysuper"}')
+
+    assert excinfo.value.reason == "business_identity_in_profile"
+    assert not captured[0].exists(), (
+        "the finding must not buy the profile a reprieve -- the deletion is in "
+        "its own finally, inside the scan's"
+    )
+
+
+def test_a_credential_artefact_is_caught_even_with_no_identifiers():
+    """
+    An explicitly empty identifier list is not "scan skipped".
+
+    The artefact-name half does not read the identifier list at all, which is
+    the half that catches a DPAPI-encrypted store -- a content scan reads
+    ciphertext and reports the profile clean while a full password store sits
+    in it.
+    """
+    with pytest.raises(IdentityIsolationViolation) as excinfo:
+        with throwaway_profile(identifiers=()) as profile:
+            (profile / "Login Data").write_bytes(b"SQLite format 3\x00")
+    assert excinfo.value.reason == "credential_artefact_present"
+
+
+def test_a_credential_finding_does_not_swallow_the_scrapes_own_failure():
+    """
+    Raising from a `finally` replaces the in-flight exception. That is the right
+    trade here -- a scrape error is a data problem the next run retries, a
+    business credential in the research profile is a live REQ-013 breach whose
+    danger is that nobody notices -- but the diagnosis must still be reachable,
+    and Python chains it onto `__context__`.
+    """
+    with pytest.raises(IdentityIsolationViolation) as excinfo:
+        with throwaway_profile(identifiers=("@ginrummysuper",)) as profile:
+            (profile / "prefs.json").write_bytes(b'{"last_user": "@ginrummysuper"}')
+            raise RuntimeError("the page never loaded")
+
+    context = excinfo.value.__context__
+    assert isinstance(context, RuntimeError)
+    assert "the page never loaded" in str(context)
+
+
+def test_identifiers_has_no_default_so_a_call_site_cannot_skip_clause_2():
+    """
+    A default of `()` would let a new call site omit the identifier match by
+    saying nothing -- silent by default, which is what
+    `research/worker_launch.py` rejects a denylist for. Omission is a TypeError.
+    """
+    with pytest.raises(TypeError):
+        with throwaway_profile():
+            pass
 
 
 # ---------------------------------------------------------------------------
