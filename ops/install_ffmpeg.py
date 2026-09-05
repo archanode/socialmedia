@@ -69,6 +69,8 @@ from typing import Any, Callable
 
 import httpx
 
+from ops.child_env import ffmpeg_env
+
 #: Machine-scoped root, same as `ops/secrets.py` and `generation/c2pa_embed.py`.
 INSTALL_ROOT = (
     pathlib.Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData"))
@@ -129,6 +131,15 @@ def _probe_version(exe: pathlib.Path) -> str | None:
     nonzero exit, timeout, unparseable banner -- because every one of them means
     the same thing to every caller: this binary cannot be relied on. Which of
     them it was is interesting for a log line and never for a branch.
+
+    `env=ffmpeg_env()` is not decoration on a "harmless" `-version` call. This
+    function is on the RENDER path: `generation.assembly.assemble` calls
+    `require_toolchain()` -> `toolchain_status` -> here, twice, before it
+    launches the encode. Without it, every video render launched two children
+    holding the orchestrator's whole `os.environ` -- the Agent SDK's credentials
+    included -- immediately before launching one that had been carefully
+    stripped. `ops/health.py` reaches the same code on every sweep. WR-06's
+    finding, in the location its tripwire could not see (T-03-25).
     """
     if not exe.is_file():
         return None
@@ -139,6 +150,7 @@ def _probe_version(exe: pathlib.Path) -> str | None:
             text=True,
             timeout=_VERSION_TIMEOUT_S,
             shell=False,
+            env=ffmpeg_env(),
         )
     except (OSError, subprocess.SubprocessError):
         return None

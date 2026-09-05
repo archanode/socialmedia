@@ -75,6 +75,7 @@ import subprocess
 import tempfile
 from typing import Any, Iterable, Sequence
 
+from ops.child_env import FFMPEG_ALLOWED_ENV, ffmpeg_env
 from ops.install_ffmpeg import FFMPEG, FFPROBE, FfmpegUnavailable, require_toolchain
 
 # ---------------------------------------------------------------------------
@@ -341,42 +342,18 @@ def _scrub(text: str) -> str:
 #: Agent SDK. Shorter than the CLI's list because ffmpeg needs less: no
 #: `USERPROFILE` (it has no per-user state), and `TEMP`/`TMP` only because a
 #: filter graph can spill.
-_FFMPEG_ALLOWED_ENV: tuple[str, ...] = (
-    "SystemRoot",
-    "SystemDrive",
-    "windir",
-    "COMSPEC",
-    "PATHEXT",
-    "NUMBER_OF_PROCESSORS",
-    "PROCESSOR_ARCHITECTURE",
-    "TEMP",
-    "TMP",
-)
-
-
-def ffmpeg_env() -> dict[str, str]:
-    """
-    Build the ffmpeg child's environment from the allowlist and refuse a leak.
-
-    Public rather than `_private` so `tests/test_no_text_render_bypass.py`'s
-    subprocess scan can name it as the one legal source of an `env=` in this
-    package, instead of matching on the shape of a dict literal.
-    """
-    from research.identity import assert_no_publishing_token_in_env
-    from research.worker_launch import minimal_path
-
-    env = {
-        name: value
-        for name in _FFMPEG_ALLOWED_ENV
-        if (value := os.environ.get(name)) is not None
-    }
-    env["PATH"] = minimal_path()
-    assert_no_publishing_token_in_env(
-        env,
-        child="the ffmpeg subprocess",
-        why="ffmpeg reads and writes files and needs no credential at all.",
-    )
-    return env
+#:
+#: LIFTED to `ops/child_env.py` (T-03-25) and re-exported here. `ops` launches
+#: ffmpeg too -- `install_ffmpeg._probe_version` runs `-version` on both
+#: binaries, and `assemble` reaches it through `require_toolchain()` before
+#: every render -- and `ops` importing this module would invert the dependency,
+#: since the FFMPEG/FFPROBE constants above come the other way. Two allowlists
+#: for one binary is one allowlist that gets fixed and one that does not.
+#:
+#: The names stay bound here because the tripwire and the WR-06 test both name
+#: `assembly.ffmpeg_env` by hand, and because this is where a reader looking for
+#: "what does the encode see" will look first.
+_FFMPEG_ALLOWED_ENV = FFMPEG_ALLOWED_ENV
 
 
 def _run(

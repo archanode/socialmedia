@@ -40,7 +40,15 @@ REPO_ROOT = settings.REPO_ROOT
 #: and the drift check at the bottom is what stops it from quietly covering
 #: less than it claims -- the exact failure `test_permission_discipline.py`
 #: records happening when `publish/` was added to the tree and to no list.
-SCANNED_PACKAGES = ("generation", "orchestrator")
+#:
+#: `ops` joined on 2026-09-05 (T-03-25). It was listed as irrelevant below, and
+#: it was not: `ops/install_ffmpeg._probe_version` launches `ffmpeg.exe
+#: -version` and `ffprobe.exe -version`, and `generation.assembly.assemble`
+#: reaches it through `require_toolchain()` before EVERY render. So the
+#: constructed-environment scan below was reporting green on a package that
+#: launched two unallowlisted children per video, and the list said so in a
+#: comment nobody re-read. That is the failure mode an inclusion list has.
+SCANNED_PACKAGES = ("generation", "ops", "orchestrator")
 
 #: The single sanctioned prompt constructor.
 BUILDER = "build_generation_brief"
@@ -294,6 +302,62 @@ def _subprocess_launches(tree: ast.AST) -> list[ast.Call]:
     return found
 
 
+#: Packages a human has looked at and accepted as launching child processes.
+#:
+#: NOT the scan's scope -- `packages_with_a_subprocess_launcher()` is, and it is
+#: derived, so the environment scan below cannot under-cover the way
+#: SCANNED_PACKAGES did. This tuple is the LEDGER: the drift test asserts the
+#: derived set is a subset of it, so a package that grows its first subprocess
+#: launcher turns red until somebody writes it down here and says why the child
+#: is allowed to exist. `research` is on it because `worker_launch` spawns the
+#: scraper worker -- REQ-013's own launcher, which has built its environment by
+#: allowlist since Phase 4.
+ENV_SCANNED_PACKAGES = ("generation", "ops", "orchestrator", "research")
+
+
+def _first_party_packages() -> set[str]:
+    """Top-level directories in this repo that contain Python."""
+    return {
+        entry.name
+        for entry in REPO_ROOT.iterdir()
+        if entry.is_dir()
+        and not entry.name.startswith(".")
+        and any(entry.rglob("*.py"))
+    }
+
+
+def packages_with_a_subprocess_launcher() -> dict[str, list[str]]:
+    """
+    Every first-party package containing a `subprocess.<launcher>` call site.
+
+    DERIVED, walked fresh on every run, because the alternative is what
+    T-03-25 found: `ops/` launched `ffmpeg.exe` and `icacls` for two phases
+    while an inclusion list two files away said it was irrelevant to this scan.
+    A scanner that silently stops covering a package is worse than no scanner,
+    because it reads as enforced.
+
+    `tests/` is excluded: a test that shells something is exercising a launcher,
+    not shipping one, and this repo's own fixtures run `icacls` to inspect an
+    ACL.
+    """
+    found: dict[str, list[str]] = {}
+    for package in sorted(_first_party_packages() - {"tests"}):
+        for path in sorted((REPO_ROOT / package).rglob("*.py")):
+            for call in _subprocess_launches(parse(path)):
+                found.setdefault(package, []).append(
+                    f"{relative(path)}:{call.lineno}"
+                )
+    return found
+
+
+def env_scanned_files() -> list[pathlib.Path]:
+    """Every file in every package that actually launches a child process."""
+    files: list[pathlib.Path] = []
+    for package in sorted(packages_with_a_subprocess_launcher()):
+        files.extend(sorted((REPO_ROOT / package).rglob("*.py")))
+    return files
+
+
 def test_no_subprocess_call_inherits_the_parent_environment():
     """
     WR-06. Every child launched from this package gets a CONSTRUCTED environment.
@@ -316,19 +380,114 @@ def test_no_subprocess_call_inherits_the_parent_environment():
     and the credential assertion live in `_hf_env` / `ffmpeg_env`, which have
     their own tests. An AST scan cannot evaluate a dict; it can prove nobody
     skipped the seam.
+
+    SCOPE IS DERIVED, not `SCANNED_PACKAGES` (T-03-25). Whichever packages hold
+    a launcher today are the packages scanned today, so this control cannot be
+    outlived by a list -- which is exactly how `ops/install_ffmpeg.py:136` and
+    `ops/secrets.py:168` stayed uncovered while this test was green.
     """
+    scope = packages_with_a_subprocess_launcher()
+    assert {"generation", "ops"} <= set(scope), (
+        f"the derived scope no longer sees the packages this control was "
+        f"written for; it found {sorted(scope)}. A scan that cannot find the "
+        f"launchers is a scan that passes for the wrong reason."
+    )
+
     violations: list[str] = []
-    for path in scanned_files():
+    for path in env_scanned_files():
         for node in _subprocess_launches(parse(path)):
             if not any(kw.arg == "env" for kw in node.keywords):
                 violations.append(f"{relative(path)}:{node.lineno}")
     assert not violations, (
         "these subprocess calls inherit os.environ from the orchestrator "
         "process, which holds the Agent SDK's credentials. Build the child's "
-        "environment from an allowlist -- `higgsfield_cli._hf_env` and "
-        "`assembly.ffmpeg_env` are the two that exist:\n  "
+        "environment from an allowlist -- `higgsfield_cli._hf_env`, "
+        "`ops.child_env.ffmpeg_env` and `ops.child_env.os_utility_env` are the "
+        "ones that exist:\n  "
         + "\n  ".join(violations)
     )
+
+
+def test_every_package_that_launches_a_child_is_written_down():
+    """
+    The coverage-drift check, and the half of T-03-25 that matters most.
+
+    The scan above derives its own scope, so it cannot under-cover. What it
+    CANNOT do is make anybody notice that a new package started launching child
+    processes -- and "a package nobody decided about is spawning children with
+    the orchestrator's credentials in reach" is the decision, not the `env=`.
+    This is `test_audio_rights.py::test_the_scan_covers_every_package_that_can_build_a_payload`'s
+    pattern: derive the fact from the tree, compare it against the written-down
+    list, fail on the difference.
+
+    Non-vacuity first. A derivation that finds nothing would satisfy every
+    assertion after it.
+    """
+    scope = packages_with_a_subprocess_launcher()
+    assert scope, (
+        "no package in this repo appears to launch a subprocess, which is "
+        "false -- the derivation is broken, and every check built on it is "
+        "passing vacuously."
+    )
+    for package in ENV_SCANNED_PACKAGES:
+        assert (REPO_ROOT / package).is_dir(), (
+            f"{package!r} is written down as launching child processes but is "
+            f"not on disk"
+        )
+
+    undeclared = {
+        package: sites
+        for package, sites in scope.items()
+        if package not in ENV_SCANNED_PACKAGES
+    }
+    assert not undeclared, (
+        f"package(s) {sorted(undeclared)} launch child processes and are not in "
+        f"ENV_SCANNED_PACKAGES. Add them and say why the child is allowed to "
+        f"exist -- an unallowlisted child of the orchestrator inherits the "
+        f"Agent SDK's credentials (WR-06, measured). Call sites: "
+        + "; ".join(
+            f"{package}: {', '.join(sites)}" for package, sites in sorted(undeclared.items())
+        )
+    )
+
+
+def test_the_coverage_drift_check_notices_a_new_launcher_package(tmp_path, monkeypatch):
+    """
+    Mutation-verified in the test itself. The check above is green today and
+    would stay green if `packages_with_a_subprocess_launcher` quietly stopped
+    walking the tree -- so plant a package that launches a child and assert the
+    derivation finds it and the comparison rejects it.
+
+    The plant is a REAL directory with a REAL `subprocess.run` in it, walked by
+    the same code the production check uses. A stubbed return value would test
+    the assertion and not the derivation, which is the half that broke.
+    """
+    import tests.test_no_text_render_bypass as module
+
+    (tmp_path / "generation").mkdir()
+    (tmp_path / "generation" / "a.py").write_text(
+        "import subprocess\nsubprocess.run(['x'], env={})\n", encoding="utf-8"
+    )
+    (tmp_path / "newthing").mkdir()
+    (tmp_path / "newthing" / "b.py").write_text(
+        "import subprocess\nsubprocess.run(['x'])\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(module, "REPO_ROOT", tmp_path)
+
+    scope = module.packages_with_a_subprocess_launcher()
+    assert "newthing" in scope, "the derivation missed a package that shells out"
+    assert scope["newthing"] == ["newthing/b.py:2"]
+    assert "newthing" not in module.ENV_SCANNED_PACKAGES
+
+    # And the env scan itself sees the un-`env=`'d call in the new package,
+    # rather than only the packages somebody remembered to list.
+    unenvd = [
+        f"{module.relative(path)}:{node.lineno}"
+        for path in module.env_scanned_files()
+        for node in module._subprocess_launches(module.parse(path))
+        if not any(kw.arg == "env" for kw in node.keywords)
+    ]
+    assert unenvd == ["newthing/b.py:2"]
 
 
 def test_the_env_scanner_finds_a_launcher_that_skips_it():
@@ -475,7 +634,6 @@ def test_the_scanned_package_list_has_not_drifted():
         "db",
         "metrics",
         "notify",
-        "ops",
         "publish",
         # Phase 4's research engine. Irrelevant to THIS tripwire on a specific
         # and checkable ground, not on a vibe: nothing in `research/` composes a

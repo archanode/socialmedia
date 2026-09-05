@@ -58,6 +58,8 @@ import subprocess
 from ctypes import wintypes
 from pathlib import Path
 
+from ops.child_env import os_utility_env
+
 SERVICE = "media-system"
 
 # ProgramData, not the repo and not a user profile: LocalSystem must reach it,
@@ -164,10 +166,18 @@ def _harden(directory: Path) -> None:
     user = os.environ.get("USERNAME")
     if user:
         grants += ["/grant:r", f"{user}:(OI)(CI)(F)"]
+    # `env=` for the same reason every other child in this tree has one (WR-06,
+    # extended to `ops/` by T-03-25). icacls is a Microsoft-signed System32
+    # binary handed a fixed argv, so the exfiltration path is not obvious -- and
+    # that is exactly why it gets an allowlist rather than an exemption. The
+    # exemption is the thing that grows; the tuple costs nothing. `USERNAME` is
+    # read in THIS process above and travels in argv, so the child needs none of
+    # the parent's environment to do its job.
     try:
         subprocess.run(
             ["icacls", str(directory), "/inheritance:r", *grants],
             check=True, capture_output=True, text=True,
+            env=os_utility_env(),
         )
     except (subprocess.CalledProcessError, FileNotFoundError) as exc:
         detail = getattr(exc, "stderr", "") or str(exc)
