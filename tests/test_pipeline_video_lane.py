@@ -36,7 +36,7 @@ from decimal import Decimal
 
 import pytest
 
-from generation import assembly, c2pa_embed, compositing, pipeline, qa_gates
+from generation import assembly, c2pa_embed, compositing, pipeline, qa_gates, voices
 from generation.compositing import BrandKit
 from generation.qa_gates import SafetyResult, VisionQAResult
 from ops.install_ffmpeg import FFMPEG, require_toolchain
@@ -224,6 +224,239 @@ def test_the_variants_asset_is_the_assembled_cut_not_a_generated_clip(
     ).fetchone()[0]
     assert recorded == result["asset_path"]
     assert pathlib.Path(recorded).is_file()
+
+
+class ResumingVideoPort(VideoPort):
+    """
+    A port for the SECOND process: it polls handles it never submitted.
+
+    `VideoPort.poll` looks the handle up in a dict its own `submit` filled, which
+    is right for a single run and wrong for a resume -- a fresh process has no
+    memory of the submit, which is the entire reason the handle is persisted.
+    Resolving the clip from the handle instead is what lets `calls.count("submit")
+    == 0` mean "nothing was resubmitted" rather than "the port could not cope".
+    """
+
+    def poll(self, job_id):
+        self.calls.append("poll")
+        index = int(str(job_id).rsplit("-", 1)[-1]) % len(self.clips)
+        return {
+            "id": job_id,
+            "status": "completed",
+            "result_url": self.clips[index].as_uri(),
+            "job_type": "text2video_kling3_0",
+        }
+
+
+def _insert_tts_row(db_conn, variant_id: int, *, job_id: str = "tts-job-0") -> int:
+    """
+    A `text2speech_v2` row against this variant, shaped like `voices` writes it.
+
+    Hand-built rather than driven through `generate_voiceover`, because the
+    scenario needs the row to exist at a chosen point in the id order and the
+    real function always appends. What keeps it honest is the CONSTANT: `model`
+    comes from `voices.TTS_JOB_TYPE`, the same name the producer writes, and
+    `test_audio_rights.py::test_a_voiceover_writes_a_generation_jobs_row_naming_the_voice`
+    asserts the real call lands that exact value in that exact column. Rename
+    the job type and both move together.
+    """
+    return db_conn.execute(
+        "INSERT INTO generation_jobs "
+        "(variant_id, provider, model, request_json, status, started_at) "
+        "VALUES (%s, %s, %s, %s, 'completed', now()) RETURNING id",
+        (
+            variant_id,
+            pipeline.PROVIDER,
+            voices.TTS_JOB_TYPE,
+            json.dumps(
+                {
+                    "job_type": voices.TTS_JOB_TYPE,
+                    "prompt": "Deal, meld, knock.",
+                    "audio_rights": "generated",
+                    pipeline.PROVIDER_JOB_ID_KEY: job_id,
+                    "cost": {"credits": "3", "amount_usd": "0.1000"},
+                }
+            ),
+        ),
+    ).fetchone()[0]
+
+
+def test_a_voiceover_row_never_stands_in_for_a_clip_on_RESUME(
+    asset_and_item, db_conn, clip_files, tmp_path
+):
+    """
+    T-03-23 / WR-11. A variant's `generation_jobs` rows are not all the same
+    KIND of job, and the resume matched them to prompts POSITIONALLY.
+
+    `_existing_jobs` selected every row for the variant `ORDER BY id` with no
+    filter on `model`, and `voices.generate_voiceover` writes a
+    `text2speech_v2` row against the same `variant_id`. So a variant carrying a
+    voiceover lined three clip prompts up against four rows and hit the
+    fail-closed `len(existing) > len(prompts)` refusal -- a paid-for, perfectly
+    resumable variant declared unreconcilable.
+
+    Latent when it was found: nothing in production wires `generate_voiceover`
+    yet. It arms the moment Phase 5 closes that stub, which is next, and by
+    then the symptom is a stuck variant nobody can explain.
+
+    Driven end to end with a FRESH port so "nothing was resubmitted" is
+    observed at the seam rather than inferred from a row count.
+    """
+    first = run_video(db_conn, asset_and_item[1], VideoPort(clip_files), tmp_path)
+    variant_id = first["variant_id"]
+
+    tts_job_id = _insert_tts_row(db_conn, variant_id)
+
+    # The premise: four rows, three prompts. Without the model filter this is
+    # the fail-closed refusal.
+    assert len(pipeline._existing_jobs(db_conn, variant_id)) == len(CLIP_PROMPTS) + 1
+
+    context = pipeline.resume_context(db_conn, variant_id)
+    resume_port = ResumingVideoPort(clip_files)
+    resumed = pipeline.generate_variant(
+        db_conn,
+        resume_variant_id=variant_id,
+        classifier=passing_classifier,
+        brand_kit=BrandKit(palette={"headline": "#FFFFFF", "cta": "#F5C542"}),
+        port=resume_port,
+        work_dir=tmp_path / "resume",
+        poll_interval_s=0,
+        **context,
+    )
+
+    assert resume_port.calls.count("submit") == 0, (
+        "a resume must not re-submit a clip that is already paid for"
+    )
+    assert resumed["generation_job_ids"] == first["generation_job_ids"]
+    assert tts_job_id not in resumed["generation_job_ids"], (
+        "the TTS row is not a clip and must never be reported as one"
+    )
+
+
+def test_the_resume_match_refuses_to_line_a_prompt_up_against_a_TTS_row(
+    asset_and_item, db_conn
+):
+    """
+    The SILENT half, which is the one that costs bytes rather than an exception.
+
+    The refusal above only fires when the extra row pushes the count past the
+    prompt count. Crash after two of three clips with a voiceover already
+    recorded and you get three rows for three prompts -- so nothing trips, and
+    prompt 0 resumes against the TTS job: an unsubmitted clip is treated as
+    done and an audio URL is downloaded as a video clip. Under the old query the
+    row at index 0 IS the TTS row, because it has the lowest id.
+
+    Built by hand at the row level, because reaching this state through
+    `generate_variant` means crashing it mid-loop and the thing under test is
+    the query, not the crash.
+    """
+    item_id = asset_and_item[1]
+    variant_id = db_conn.execute(
+        "INSERT INTO content_variants (content_item_id, label) "
+        "VALUES (%s, 'v-mixed') RETURNING id",
+        (item_id,),
+    ).fetchone()[0]
+
+    # Voiceover FIRST -- the natural order, and the one that puts the TTS row at
+    # the lowest id where positional matching maps it to clip 0.
+    tts_job_id = _insert_tts_row(db_conn, variant_id)
+    clip_job_ids = [
+        db_conn.execute(
+            "INSERT INTO generation_jobs "
+            "(variant_id, provider, model, request_json, status, started_at) "
+            "VALUES (%s, %s, 'text2video_kling3_0', %s, 'completed', now()) "
+            "RETURNING id",
+            (
+                variant_id,
+                pipeline.PROVIDER,
+                json.dumps(
+                    {
+                        pipeline.PROVIDER_JOB_ID_KEY: f"clip-{index}",
+                        "cost": {"credits": "8"},
+                    }
+                ),
+            ),
+        ).fetchone()[0]
+        for index in range(2)
+    ]
+
+    unfiltered = [job["id"] for job in pipeline._existing_jobs(db_conn, variant_id)]
+    assert unfiltered == [tts_job_id, *clip_job_ids], (
+        "the premise: three rows for what is a two-clip resume, TTS first"
+    )
+
+    filtered = pipeline._existing_jobs(
+        db_conn, variant_id, model="text2video_kling3_0"
+    )
+    assert [job["id"] for job in filtered] == clip_job_ids
+    assert filtered[0][pipeline.PROVIDER_JOB_ID_KEY] == "clip-0", (
+        "clip 0 must resume against clip 0's provider handle, not against the "
+        "voiceover's -- polling that handle downloads an mp3 as a video clip"
+    )
+
+
+def test_the_replay_record_is_found_even_when_a_TTS_row_owns_the_lowest_id(
+    asset_and_item, db_conn, clip_files, tmp_path
+):
+    """
+    `resume_context` is the one caller that legitimately reads every row -- it
+    is recovering `job_type`, so it cannot filter on it -- and it took
+    `jobs[0]`. A voiceover generated before the clips owns the lowest id, and
+    that row carries no replay record, so a resumable variant reported itself as
+    predating stage-tick resume and got parked as unreconcilable.
+
+    The fix looks for the KEY rather than trusting position. The refusal keeps
+    its force: no row carrying one is still a hard LookupError, asserted below,
+    never a reconstructed guess.
+    """
+    result = run_video(db_conn, asset_and_item[1], VideoPort(clip_files), tmp_path)
+
+    # The replay record, taken VERBATIM off a real run rather than written out
+    # here. A hand-typed context would test this function against a shape only
+    # this test believes in, which is the failure the coverage test at the
+    # bottom of `test_generation_stage.py` exists to prevent.
+    real_request = db_conn.execute(
+        "SELECT request_json FROM generation_jobs WHERE variant_id = %s "
+        "ORDER BY id LIMIT 1",
+        (result["variant_id"],),
+    ).fetchone()[0]
+    if not isinstance(real_request, dict):
+        real_request = json.loads(real_request)
+    assert pipeline.VARIANT_CONTEXT_KEY in real_request
+
+    # `id` is GENERATED ALWAYS, so the order is fixed at insert time: a second
+    # variant, voiceover row first, then the clip row carrying the real record.
+    other_variant = db_conn.execute(
+        "INSERT INTO content_variants (content_item_id, label) "
+        "VALUES (%s, 'v-vo-first') RETURNING id",
+        (asset_and_item[1],),
+    ).fetchone()[0]
+    tts_job_id = _insert_tts_row(db_conn, other_variant, job_id="tts-job-9")
+    db_conn.execute(
+        "INSERT INTO generation_jobs "
+        "(variant_id, provider, model, request_json, status, started_at) "
+        "VALUES (%s, %s, 'text2video_kling3_0', %s, 'completed', now())",
+        (other_variant, pipeline.PROVIDER, json.dumps(real_request)),
+    )
+
+    rows = pipeline._existing_jobs(db_conn, other_variant)
+    assert rows[0]["id"] == tts_job_id, (
+        "the premise: the TTS row is the oldest, so `jobs[0]` is not a clip"
+    )
+    assert not rows[0]["request"].get(pipeline.VARIANT_CONTEXT_KEY)
+
+    context = pipeline.resume_context(db_conn, other_variant)
+    assert context["job_type"] == "text2video_kling3_0"
+    assert list(context["clip_prompts"]) == list(CLIP_PROMPTS)
+
+    # And the refusal still refuses: strip every replay record and it raises.
+    db_conn.execute(
+        "UPDATE generation_jobs SET request_json = request_json - %s "
+        "WHERE variant_id = %s",
+        (pipeline.VARIANT_CONTEXT_KEY, other_variant),
+    )
+    with pytest.raises(LookupError):
+        pipeline.resume_context(db_conn, other_variant)
 
 
 def test_one_generation_per_shot_not_one_reused_clip(

@@ -566,8 +566,12 @@ def generate_variant(
     # the stored figure is the one those rows were computed from. Re-pricing
     # would also be a second subprocess launch per clip for a number already on
     # disk.
+    # `model=job_type` is load-bearing, not tidiness (T-03-23). These rows get
+    # zipped against `prompts` positionally, and a variant can hold rows this
+    # loop did not write -- a `text2speech_v2` voiceover row against the same
+    # variant_id. See `_existing_jobs` for the two ways that goes wrong.
     existing = (
-        _existing_jobs(conn, resume_variant_id)
+        _existing_jobs(conn, resume_variant_id, model=job_type)
         if resume_variant_id is not None
         else []
     )
@@ -910,19 +914,47 @@ def _variant_context(**fields: Any) -> dict[str, Any]:
     return context
 
 
-def _existing_jobs(conn: Any, variant_id: int) -> list[dict[str, Any]]:
+def _existing_jobs(
+    conn: Any, variant_id: int, *, model: str | None = None
+) -> list[dict[str, Any]]:
     """
-    Every `generation_jobs` row for a variant, oldest first, with its handle.
+    A variant's `generation_jobs` rows, oldest first, with their handles.
 
     Ordered by id, which is the submit order -- clip 0 is the hook. That
     ordering is what lets a resume line rows up against prompts positionally,
     and it holds because the ids are IDENTITY values assigned in the loop.
+
+    `model` NARROWS the match, and passing it is mandatory anywhere the result
+    is zipped against prompts (WR-11 / T-03-23). Positional matching is only
+    sound over rows that are all the same KIND of job, and a variant's rows are
+    not: `generation/voices.generate_voiceover` writes a `text2speech_v2` row
+    against the same `variant_id`. Unfiltered, a variant with a voiceover lines
+    clip prompts up against a TTS row and gets one of two outcomes, both wrong.
+    Either the fail-closed `len(existing) > len(prompts)` refusal trips on a
+    variant that is perfectly resumable, or -- with a shot list long enough to
+    absorb the extra row -- an unsubmitted clip is treated as already done and
+    the TTS job's audio URL is downloaded as a video clip.
+
+    Latent when it was found: nothing in production calls `generate_voiceover`
+    yet. It arms the moment Phase 5 wires the stub, which is why it is fixed
+    now rather than filed.
+
+    `model=None` means every row, and exactly one caller wants that:
+    `resume_context`, which is looking for a replay record rather than lining
+    anything up.
     """
-    rows = conn.execute(
-        "SELECT id, status, request_json FROM generation_jobs "
-        "WHERE variant_id = %s ORDER BY id",
-        (variant_id,),
-    ).fetchall()
+    if model is None:
+        rows = conn.execute(
+            "SELECT id, status, request_json FROM generation_jobs "
+            "WHERE variant_id = %s ORDER BY id",
+            (variant_id,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT id, status, request_json FROM generation_jobs "
+            "WHERE variant_id = %s AND model = %s ORDER BY id",
+            (variant_id, model),
+        ).fetchall()
     jobs: list[dict[str, Any]] = []
     for job_id, status, request in rows:
         if not isinstance(request, dict):
@@ -972,12 +1004,28 @@ def resume_context(conn: Any, variant_id: int) -> dict[str, Any]:
             f"variant {variant_id} has no generation_jobs rows, so there is "
             f"nothing to resume."
         )
-    context = jobs[0]["request"].get(VARIANT_CONTEXT_KEY)
+    # The FIRST ROW CARRYING ONE, not `jobs[0]` (T-03-23). This is the one
+    # caller that wants every row -- it is recovering `job_type`, so it cannot
+    # filter on it -- and `jobs[0]` assumed the oldest row is a clip row.
+    # `generate_voiceover` can write a `text2speech_v2` row for the same variant
+    # and, if it ran first, would own the lowest id. The replay record is
+    # written by `generate_variant` on its own index-0 row and by nothing else,
+    # so looking for the key is both narrower and more honest than trusting
+    # position. The refusal below is unchanged in force: no row carrying one is
+    # still a hard LookupError, never a reconstructed guess.
+    context = next(
+        (
+            job["request"][VARIANT_CONTEXT_KEY]
+            for job in jobs
+            if job["request"].get(VARIANT_CONTEXT_KEY)
+        ),
+        None,
+    )
     if not context:
         raise LookupError(
-            f"variant {variant_id}'s first generation_jobs row carries no "
-            f"{VARIANT_CONTEXT_KEY!r}. It predates stage-tick resume, or it was "
-            f"created by a caller that bypassed generate_variant."
+            f"none of variant {variant_id}'s {len(jobs)} generation_jobs rows "
+            f"carries a {VARIANT_CONTEXT_KEY!r}. It predates stage-tick resume, "
+            f"or it was created by a caller that bypassed generate_variant."
         )
     context = dict(context)
     extra = dict(context.pop("params", None) or {})
