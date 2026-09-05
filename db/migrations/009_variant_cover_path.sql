@@ -1,0 +1,59 @@
+-- 009_variant_cover_path.sql
+--
+-- A durable home for the assembled cut's cover frame.
+--
+-- WHY THIS COLUMN EXISTS
+-- ---------------------------------------------------------------------------
+-- ROADMAP criterion 5 for Phase 3 reads: shots assemble into a 15-30s cut with
+-- the hook first, captions burned in, and a SELECTED cover frame.
+--
+-- 03-VERIFICATION measured that the last clause was not met, and neither the
+-- code review nor the security audit had caught it. `assembly.extract_cover`
+-- cuts a real JPEG at the plan's timestamp, `generate_variant` receives it as
+-- `assembled.cover`, and then it goes nowhere: `content_variants` had no cover
+-- column, the generation stage never persisted it, and a grep for any
+-- cover/thumbnail concept across `publish/` and `connectors/` returned
+-- nothing. The frame was written into a `mkdtemp` directory and became
+-- unreachable the moment the function returned. One is EXTRACTED; nothing
+-- could SELECT it.
+--
+-- WHAT THIS FIXES, AND WHAT IT DELIBERATELY DOES NOT
+-- ---------------------------------------------------------------------------
+-- This makes the frame reachable. It does not build a thumbnail feature.
+--
+-- The publish path is left alone on purpose, and the reason is the same shape
+-- as the one CLAUDE.md already applies to the TikTok bridge: under D-29 the
+-- first publish goes through a provider's pre-approved app, and whether that
+-- provider exposes a cover/thumbnail parameter at all is unverified -- exactly
+-- like the AI-disclosure flag, which CLAUDE.md makes a gate rather than an
+-- assumption. Wiring a cover upload into `publish/` today would mean inventing
+-- a parameter for an API nobody has read, uploading a second asset before
+-- approval (which `publish/upload.public_url_for` refuses on principle: "
+-- refused content never gets one"), and shipping a feature the criterion did
+-- not ask for. The criterion asks for the frame to be SELECTABLE. A row that
+-- names it is selectable; a temp file nobody recorded is not.
+--
+-- SAME KIND OF VALUE AS asset_path, AND THEREFORE THE SAME OBLIGATION
+-- ---------------------------------------------------------------------------
+-- A LOCAL FILE PATH, not a URL -- `content_variants.asset_path`'s contract,
+-- for its reasons, argued at length at `generation/pipeline.py`'s record step.
+-- The cover is written as a sibling of the assembled cut in the same work
+-- directory the signed artifact lives in, so it inherits `asset_path`'s
+-- lifetime obligation exactly: anything that sweeps that directory (WR-10,
+-- still open) must exclude these bytes or move them somewhere durable and
+-- store THAT path here.
+--
+-- The cover is extracted from the cut BEFORE C2PA signing and is therefore
+-- itself unsigned. That is deliberate and already asserted by
+-- `test_the_cover_frame_is_not_signed_and_does_not_pretend_to_be`: a JPEG
+-- carrying no manifest is honest about carrying no manifest, whereas signing a
+-- derived still with the video's manifest would assert provenance the bytes do
+-- not have. Any future consumer of this column inherits that fact and must not
+-- present the cover as a signed artifact.
+--
+-- Nullable, with no default. Only the video lane produces a cover; an image
+-- variant genuinely has none, and an empty string would be a value that looks
+-- like a path and is not.
+
+ALTER TABLE content_variants
+    ADD COLUMN IF NOT EXISTS cover_path TEXT;

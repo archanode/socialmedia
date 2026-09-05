@@ -892,3 +892,69 @@ def test_the_image_lane_still_composites_and_never_assembles(
     assert result["duration_s"] is None
     assert result["cover_path"] is None
     assert result["asset_path"].endswith(".jpg")
+
+    # And NULL on the row, not the empty string. Only the video lane has a
+    # cover; a value that looks like a path and is not is worse than no value.
+    assert (
+        db_conn.execute(
+            "SELECT cover_path FROM content_variants WHERE id = %s",
+            (result["variant_id"],),
+        ).fetchone()[0]
+        is None
+    )
+
+
+# ---------------------------------------------------------------------------
+# The cover frame reaches a durable row (03-VERIFICATION, criterion 5)
+# ---------------------------------------------------------------------------
+
+
+def test_the_cover_frame_is_persisted_on_the_variant_row(
+    asset_and_item, db_conn, clip_files, tmp_path
+):
+    """
+    ROADMAP criterion 5 asks for a SELECTED cover frame. Extraction alone is
+    not selection.
+
+    Before migration 009 this lane cut a real frame at the plan's timestamp,
+    returned its path in `generate_variant`'s dict, and dropped it: no column
+    held it, the generation stage never read it, and the file died with the
+    work directory. Every other assertion in this file stayed green throughout
+    -- which is exactly why the gap survived a code review and a security
+    audit and was only found by verification.
+
+    So this asserts the DURABLE fact, read back out of the database rather than
+    off the return value. A `generate_variant` that returned a plausible
+    `cover_path` and persisted nothing fails here and nowhere else.
+    """
+    port = VideoPort(clip_files)
+    result = run_video(db_conn, asset_and_item[1], port, tmp_path)
+
+    recorded_asset, recorded_cover = db_conn.execute(
+        "SELECT asset_path, cover_path FROM content_variants WHERE id = %s",
+        (result["variant_id"],),
+    ).fetchone()
+
+    assert recorded_cover is not None, (
+        "the cover frame was extracted and then dropped -- criterion 5's "
+        "'selected cover frame' has nothing to select"
+    )
+    assert recorded_cover == result["cover_path"]
+
+    # It is the FRAME, not the cut. A row that stored the video path in the
+    # cover column would satisfy "not None" and be useless.
+    assert recorded_cover != recorded_asset
+    assert pathlib.Path(recorded_cover).suffix == ".jpg"
+    assert pathlib.Path(recorded_asset).suffix == ".mp4"
+
+    # A LOCAL FILE PATH, `asset_path`'s contract: still on this machine when
+    # the row is read back, which is the property the publish path depends on.
+    cover = pathlib.Path(recorded_cover)
+    assert cover.is_file()
+    assert cover.read_bytes()[:2] == b"\xff\xd8", "not JPEG bytes"
+
+    # And it is honest about being unsigned: the frame is cut from the
+    # assembled video BEFORE the C2PA embed, so it carries no manifest. A
+    # future consumer reading this column must not present it as signed.
+    with pytest.raises(c2pa_embed.ManifestMissing):
+        c2pa_embed.verify_manifest(cover)

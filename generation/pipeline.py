@@ -846,12 +846,25 @@ def generate_variant(
     # URL would silently stop matching the one a real human clicked, and the
     # rows it fails to match are historical installs that then attribute to
     # nothing.
+    #
+    # `cover_path` is persisted for the same reason and under the same terms
+    # (migration 009). Before it, `extract_cover` cut a real frame at the
+    # plan's timestamp and `generate_variant` returned the path in a dict that
+    # nothing durable ever read -- so the file died with the work directory and
+    # ROADMAP criterion 5's "a SELECTED cover frame" had nothing to select.
+    # It is a local path, not a URL, and it is a sibling of the signed
+    # artifact, so it inherits the lifetime obligation stated above verbatim.
+    # It is also UNSIGNED: the frame is cut from the assembled video before
+    # C2PA embedding, which
+    # `test_the_cover_frame_is_not_signed_and_does_not_pretend_to_be` asserts
+    # on purpose. A consumer of this column must not present it as signed.
     conn.execute(
-        "UPDATE content_variants SET asset_path = %s, caption_text = %s, "
-        "attribution_url = %s, qa_json = %s, is_selected = %s, "
-        "generation_job_id = %s WHERE id = %s",
+        "UPDATE content_variants SET asset_path = %s, cover_path = %s, "
+        "caption_text = %s, attribution_url = %s, qa_json = %s, "
+        "is_selected = %s, generation_job_id = %s WHERE id = %s",
         (
             str(signed),
+            str(cover_path) if cover_path else None,
             caption,
             attribution_url,
             _json(verdicts),

@@ -85,9 +85,17 @@ B5_SCHEMA: dict[str, frozenset[str]] = {
     # exact failure the set-equality check exists to catch. Adding the name here
     # is the discharge; loosening the assertion to a subset check would not be.
     # Rationale for the column lives in db/migrations/005_attribution_url.sql.
+    #
+    # `cover_path` is the second such extension, added by migration 009 after
+    # 03-VERIFICATION found that the assembled cut's cover frame was extracted
+    # and then dropped -- so ROADMAP criterion 5's "a SELECTED cover frame" had
+    # nothing to select. Recorded by NAME here for the reason stated above: the
+    # discharge for a deliberate extension is writing it down, not relaxing the
+    # equality check that would otherwise have caught it. Rationale lives in
+    # db/migrations/009_variant_cover_path.sql.
     "content_variants": frozenset(
         "id content_item_id label asset_path caption_text generation_job_id "
-        "qa_json is_selected attribution_url".split()
+        "qa_json is_selected attribution_url cover_path".split()
     ),
     "generation_jobs": frozenset(
         "id variant_id provider model request_json cost_usd status "
