@@ -47,7 +47,10 @@ import sys
 from collections.abc import Mapping
 
 from config import settings
-from research.identity import assert_no_publishing_token_in_env
+from research.identity import (
+    IdentityIsolationViolation,
+    assert_no_publishing_token_in_env,
+)
 
 REPO_ROOT = settings.REPO_ROOT
 
@@ -166,7 +169,32 @@ def build_worker_env(
     extra = spec.get("env")
     if isinstance(extra, Mapping):
         for name, value in extra.items():
-            env[str(name)] = str(value)
+            key = str(name)
+            # ENFORCE the prefix. It was declared, documented and never checked
+            # (04 review WR-06), which made it a dead constant rather than a
+            # control: `spec["env"]` could set or override `PATH`, `PYTHONPATH`,
+            # `COMSPEC` or `SystemRoot` -- every value the allowlist above
+            # deliberately constructs -- subject only to
+            # `assert_no_publishing_token_in_env`, which matches credential-ish
+            # NAMES and would not blink at `PATH`.
+            #
+            # A hijacked `PATH` is the whole isolation argument undone: the
+            # worker resolves its own interpreter and its browser binaries
+            # through it. This module's claim is "the default is empty and every
+            # name present was chosen"; an unenforced prefix gave the last word
+            # to whoever builds the spec instead.
+            #
+            # Latent rather than live -- `_build_spec` never sets `env` -- which
+            # is why this is a refusal added now rather than an incident.
+            if not key.startswith(SPEC_ENV_PREFIX):
+                raise IdentityIsolationViolation(
+                    f"spec['env'] may only set {SPEC_ENV_PREFIX}* names; got "
+                    f"{key!r}. Everything else in the child's environment is "
+                    "constructed by the allowlist, and a spec that can override "
+                    "PATH or PYTHONPATH can choose what the worker executes.",
+                    reason="spec_env_outside_prefix",
+                )
+            env[key] = str(value)
 
     assert_no_publishing_token_in_env(env)
     return env

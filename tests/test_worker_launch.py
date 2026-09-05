@@ -119,9 +119,55 @@ def test_the_worker_environment_is_built_by_allowlist_not_by_scrubbing(
 
 
 def test_the_launcher_refuses_a_spec_that_smuggles_a_marker_into_the_env():
+    """
+    The CREDENTIAL-MARKER layer, and the name is chosen so it still reaches it.
+
+    This used to pass `ZERNIO_API_KEY`. Once `SPEC_ENV_PREFIX` became enforced
+    (04 review WR-06) that name is refused one step earlier, for a different
+    reason, and this test would have gone on passing while no longer exercising
+    the control it is named after. `SCRAPER_ZERNIO_API_KEY` clears the prefix
+    gate and must still be refused by the marker check -- which is what makes
+    the two layers independent rather than one layer with a spare.
+    """
     with pytest.raises(IdentityIsolationViolation) as excinfo:
-        build_worker_env({"env": {"ZERNIO_API_KEY": "x"}})
-    assert "ZERNIO_API_KEY" in str(excinfo.value)
+        build_worker_env({"env": {"SCRAPER_ZERNIO_API_KEY": "x"}})
+    assert excinfo.value.reason == "credential_marker_in_env"
+
+
+@pytest.mark.parametrize(
+    "name", ["PATH", "PYTHONPATH", "COMSPEC", "SystemRoot", "ZERNIO_API_KEY"]
+)
+def test_a_spec_cannot_set_a_name_outside_the_scraper_prefix(name):
+    """
+    04 review WR-06. `SPEC_ENV_PREFIX` was declared, documented and never checked.
+
+    A spec could therefore set or override `PATH`, `PYTHONPATH`, `COMSPEC` or
+    `SystemRoot` -- every value the allowlist deliberately constructs -- subject
+    only to `assert_no_publishing_token_in_env`, which matches credential-ish
+    NAMES and would not blink at `PATH`. A hijacked `PATH` undoes the whole
+    isolation argument: the worker resolves its interpreter and its browser
+    binaries through it.
+
+    Latent rather than live -- `_build_spec` never sets `env` -- so this is the
+    hole closed before something walks through it, not an incident.
+    """
+    with pytest.raises(IdentityIsolationViolation) as excinfo:
+        build_worker_env({"env": {name: "C:\\evil"}})
+    assert excinfo.value.reason == "spec_env_outside_prefix"
+    assert name in str(excinfo.value)
+
+
+def test_the_prefix_refusal_does_not_swallow_the_constructed_values():
+    """
+    Negative control on the refusal: a legitimate spec still gets a working env.
+
+    A prefix check that refused everything would satisfy the test above and
+    leave the worker unable to start.
+    """
+    env = build_worker_env({"env": {"SCRAPER_LOCALE": "en-GB"}})
+    assert env["SCRAPER_LOCALE"] == "en-GB"
+    assert env["PYTHONPATH"] == str(REPO_ROOT)
+    assert env["PATH"]
 
 
 def test_a_spec_declared_scraper_variable_does_pass_through():
