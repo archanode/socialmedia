@@ -77,10 +77,32 @@ def _signed_asset_file(tmp_path_factory):
     Module-scoped and autouse because `seed_generated_item`'s default has to
     resolve to it, and a signed artifact is immutable once written -- there is
     nothing for one test to do to it that another would notice.
+
+    ACTUALLY SIGNED as of T-03-26, which it was not before: this fixture was
+    named `_signed_asset_file`, its docstring said "what `generate_variant`
+    leaves behind", and it wrote a bare JPEG. That was harmless while nothing
+    downstream looked, and it stopped being harmless the moment
+    `publish_item` began re-verifying provenance immediately before the upload.
+    A fixture whose name asserts a property it does not have is a test that
+    passes for a reason nobody chose.
+
+    A throwaway signer under tmp, never the production
+    `C:\\ProgramData\\media-system\\c2pa` directory -- `test_c2pa_embed.py`'s
+    fixture makes the isolation argument and it applies unchanged.
     """
     global ASSET_PATH
-    path = tmp_path_factory.mktemp("generated") / "final-job-0.jpg"
-    Image.new("RGB", (1080, 1350), (28, 64, 44)).save(path, quality=92)
+    from generation import c2pa_embed
+
+    work = tmp_path_factory.mktemp("generated")
+    raw = work / "composite.jpg"
+    Image.new("RGB", (1080, 1350), (28, 64, 44)).save(raw, quality=92)
+    path = c2pa_embed.embed_manifest(
+        raw,
+        work / "final-job-0.jpg",
+        model="text2image_soul_v2",
+        prompt_digest=c2pa_embed.digest_prompt("a card table still life"),
+        signing_dir=tmp_path_factory.mktemp("c2pa-signer"),
+    )
     ASSET_PATH = str(path)
     yield path
     ASSET_PATH = ""

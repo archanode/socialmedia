@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import pathlib
 from typing import Any, Callable, Iterable, Sequence
 
 import psycopg
@@ -64,6 +65,7 @@ __all__ = [
     "ChannelTarget",
     "NeedsOperator",
     "NotApproved",
+    "ProvenanceLost",
     "approve_and_begin",
     "publish_item",
 ]
@@ -91,6 +93,110 @@ class NeedsOperator(Exception):
 
 class NotApproved(Exception):
     """The operator did not approve, or never answered. Nothing was published."""
+
+
+class ProvenanceLost(Exception):
+    """
+    The bytes about to be uploaded do not carry the provenance they were signed
+    with. T-03-26.
+
+    Raised out of the lazy `public_url` closure, so it lands in
+    `_publish_one_channel`'s upload handler -- the one site that CLEARS the
+    intent marker, because an upload that never returned a URL is provably
+    upstream of `adapter.publish` and "it did not happen" is a fact rather than
+    a guess. The channel fails with the reason recorded, no platform call is
+    made, and no operator is paged to confirm a post that does not exist.
+
+    It fails every channel identically, which is the correct outcome without
+    being a special case: this is a property of the ARTIFACT, so no channel
+    could have published it, and D-40's independence is preserved rather than
+    bypassed with an item-level abort.
+
+    Deliberately NOT a `PublishRefused`. The guard's refusals are decisions about
+    a PAYLOAD, checked before the upload exists; this is a decision about bytes.
+    """
+
+
+#: The C2PA validation states this path will publish.
+#:
+#: RESTATED rather than imported from `generation/c2pa_embed.VALID_STATES`, for
+#: the reason `generation/compliance.py` restates the disclosure marker: the
+#: layer doing the checking must not take its RULE from the layer being checked,
+#: or the check can be relaxed by editing the thing it is checking.
+#: `test_provenance_before_upload.py::test_the_accepted_states_agree_with_the_signer`
+#: compares the two, so drift is a test failure rather than a live surprise.
+#:
+#: The MECHANISM is shared: `verify_manifest` is a twenty-line wrapper over
+#: `c2pa.Reader`, the authority here is the c2pa library rather than any code of
+#: ours, and a second hand-rolled reader would be a second place to get "read
+#: the manifest" wrong. Sharing a reader and restating a rule is the line.
+ACCEPTED_VALIDATION_STATES: frozenset[str] = frozenset({"Valid", "Trusted"})
+
+
+def _require_provenance(asset_path: str | None, content_item_id: int) -> None:
+    """
+    Re-verify the signature on the bytes, HERE, immediately before they are read.
+
+    T-03-26. `embed_manifest` proves the bytes were valid at signing time, in
+    that process. `content_variants.asset_path` then names a file in a
+    `tempfile.mkdtemp` work dir that has to survive until the operator approves
+    -- hours later, in a different process -- and `upload_asset` checked only
+    `source.is_file()`. A file substituted in that window with a stripped,
+    forged or re-signed manifest uploaded clean, and nothing could have detected
+    it even in principle: `generation_jobs.request_json` records the PROMPT
+    digest, never an artifact digest.
+
+    Medium, not high: exploiting it needs local write access to the work dir,
+    which buys an attacker worse things. What makes it worth one function call
+    is that the same call closes truncation and accidental corruption too, and
+    it is the only control standing between a swept work dir (WR-10, unfixed)
+    and a publish of bytes nobody signed.
+
+    Position is the point. Not in `_publishable_variant`, which runs BEFORE the
+    operator is paged and would leave the whole approval wait uncovered; not in
+    `upload_asset`, which is also `run_submit`'s uploader and would refuse every
+    hand-made post, none of which has a manifest and none of which should
+    (`ops/submit.py` contains no c2pa code, by design -- a human's JPEG is not
+    AI-generated). Here: after approval, inside the lazy `public_url` closure,
+    one statement before the bytes are read, and reached only for a variant the
+    database says this pipeline generated.
+
+    `verify_manifest` REPORTS rather than judges (`c2pa_embed.py:409-423`)
+    precisely so a caller can make this decision; the judgement is the two lines
+    below and it lives in this file.
+    """
+    from generation.c2pa_embed import ManifestMissing, verify_manifest
+
+    # ABSENCE is somebody else's refusal, and a better-worded one. `upload_asset`
+    # runs on the very next line, does `pathlib.Path(...).is_file()` and raises
+    # `UploadRefused: no such asset file: <path>` -- which is the right message
+    # for a NULL column, for a URL written where a path belongs (CR-01), and for
+    # an artifact a work-dir sweep deleted. Preempting it with a provenance
+    # complaint would send the operator looking for tampering when the fault is
+    # that there are no bytes at all. Nothing is bypassed: a SUBSTITUTED file
+    # exists, and everything that exists is checked below.
+    if not asset_path or not pathlib.Path(str(asset_path)).is_file():
+        return
+    try:
+        state = verify_manifest(asset_path)["validation_state"]
+    except ManifestMissing as exc:
+        raise ProvenanceLost(
+            f"content {content_item_id}'s selected variant was generated by "
+            f"this pipeline, so it was signed -- and {asset_path} carries no "
+            f"readable C2PA manifest now: {exc}. Something replaced, truncated "
+            f"or re-encoded the file between signing and this upload. Refusing "
+            f"to publish bytes whose origin nothing can check (REQ-002)."
+        ) from exc
+
+    if state not in ACCEPTED_VALIDATION_STATES:
+        raise ProvenanceLost(
+            f"content {content_item_id}'s asset {asset_path} carries a manifest "
+            f"whose validation state is {state!r}, not one of "
+            f"{sorted(ACCEPTED_VALIDATION_STATES)}. It verified at signing time, "
+            f"so the bytes or the signature changed afterwards. "
+            f"Embedded-but-unverifiable provenance asserts an origin nothing "
+            f"can check, which is worse than none."
+        )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -313,10 +419,22 @@ def approve_and_begin(
 # ---------------------------------------------------------------------------
 
 
-def _content_ref(conn: psycopg.Connection, content_item_id: int) -> tuple[str, str | None]:
-    """The item's stable UUID (D-35's object key) and the selected asset's path."""
+def _content_ref(
+    conn: psycopg.Connection, content_item_id: int
+) -> tuple[str, str | None, bool]:
+    """
+    The item's stable UUID (D-35's object key), the selected asset's path, and
+    whether those bytes came out of this pipeline.
+
+    The third value is D-50's lineage fact, read from the same row rather than
+    inferred: `content_variants.generation_job_id` is set by
+    `generation/pipeline.generate_variant` in the SAME `UPDATE` that writes
+    `asset_path`, and a hand-made `run_submit` post leaves it NULL. It is what
+    lets `publish_item` demand provenance of generated bytes without demanding
+    it of a human's JPEG (T-03-26).
+    """
     row = conn.execute(
-        "SELECT ci.uuid::text, cv.asset_path "
+        "SELECT ci.uuid::text, cv.asset_path, cv.generation_job_id "
         "FROM content_items ci "
         "LEFT JOIN content_variants cv "
         "  ON cv.content_item_id = ci.id AND cv.is_selected "
@@ -327,7 +445,7 @@ def _content_ref(conn: psycopg.Connection, content_item_id: int) -> tuple[str, s
     ).fetchone()
     if row is None:
         raise LookupError(f"no content_items row with id={content_item_id}")
-    return row[0], row[1]
+    return row[0], row[1], row[2] is not None
 
 
 def _platform_post_id(response: Any) -> str | None:
@@ -883,7 +1001,7 @@ def publish_item(
         raise ValueError(f"unknown crash_at {crash_at!r}; expected one of {CRASH_POINTS}")
 
     targets = list(channels)
-    content_uuid, asset_path = _content_ref(conn, content_item_id)
+    content_uuid, asset_path, machine_made = _content_ref(conn, content_item_id)
 
     # One read of the pending markers for the whole fan-out. Per-channel reads
     # would chatter across a networked Postgres AND write a duplicate
@@ -897,6 +1015,8 @@ def publish_item(
 
     def public_url() -> str:
         if "url" not in uploaded:
+            if machine_made:
+                _require_provenance(asset_path, content_item_id)
             uploaded["url"] = upload(content_uuid, asset_path)
         return uploaded["url"]
 
