@@ -935,18 +935,28 @@ def run_gates(
     # pay the resize twice to produce two identical files.
     inspect_path = inspection_copy(judged)
 
+    # BEFORE the call, not after (WR-05). `pipeline.py`'s docstring point 1,
+    # `copy.py` and `voices.py` all write the ledger row first, for the stated
+    # reason that a call which crashed still consumed tokens and a ledger
+    # written afterwards misses precisely those. `run_gates` was the exception,
+    # and `_default_classifier` raising -- `StructuredCallFailed`, a budget
+    # overrun, a killed process -- left the tokens spent and no row. The
+    # docstring for `llm_cost_usd` above argues for the FIXED figure using
+    # exactly this failure mode, so ordering the write after it was the one
+    # place the mode still bit. A row for a call that produced nothing is the
+    # honest record; that is the whole argument.
+    _record_llm_cost(conn, asset_id, agent_role, llm_cost_usd, "vision_qa")
     vision, aesthetic = _gate_vision_and_aesthetic(
         inspect_path, classifier=classifier, brand_colors=brand_colors
     )
-    _record_llm_cost(conn, asset_id, agent_role, llm_cost_usd, "vision_qa")
     record(vision)
     record(aesthetic)
     if not (vision.passed and aesthetic.passed):
         skip_rest("vision_qa" if not vision.passed else "aesthetic")
         return verdicts
 
-    safety = _gate_safety(inspect_path, classifier=classifier, rules=rules)
     _record_llm_cost(conn, asset_id, agent_role, llm_cost_usd, "safety")
+    safety = _gate_safety(inspect_path, classifier=classifier, rules=rules)
     record(safety)
     return verdicts
 

@@ -326,6 +326,62 @@ def test_the_qa_gates_write_their_own_llm_rows(
     assert {p for _, p in rows[1:]} == {"anthropic"}
 
 
+def test_a_gate_call_that_crashes_still_leaves_its_ledger_row(
+    clean_b5_tables, generated_image, tmp_path
+):
+    """
+    WR-05. The gates' ledger rows are written BEFORE the model call, like every
+    other spend site in this phase.
+
+    `run_gates` was the one exception -- both `_record_llm_cost` calls sat AFTER
+    their gate -- and `_default_classifier` raising (`StructuredCallFailed`, a
+    budget overrun, a killed process) left the tokens spent and no row. Ironic,
+    because the docstring for `llm_cost_usd` argues for the fixed figure using
+    exactly this failure mode: "a gate that failed to produce output still
+    consumed tokens".
+
+    Asserted on the crash path, not on the happy path. A row written afterwards
+    satisfies "two llm rows exist" on every green run and vanishes precisely
+    when the money was still spent -- the same shape as REQ-001's double-post
+    hazard, and the reason `test_the_ledger_row_is_written_before_the_platform_call`
+    exists one function up.
+    """
+    conn = clean_b5_tables
+    asset_id, item_id = seed_asset_and_item(conn)
+
+    def exploding(image_path, *, prompt, schema):
+        raise RuntimeError("the SDK gave up after retries")
+
+    port = FakePort(image_path=generated_image)
+    with pytest.raises(RuntimeError, match="gave up"):
+        pipeline.generate_variant(
+            conn,
+            content_item_id=item_id,
+            job_type="text2image_soul_v2",
+            scene_prompt=SCENE,
+            brand_kit=fixture_kit(),
+            headline="Deal yourself in",
+            cta="Free on the App Store",
+            port=port,
+            classifier=exploding,
+            work_dir=tmp_path / "work",
+            poll_interval_s=0,
+        )
+
+    refs = [
+        r[0]
+        for r in conn.execute(
+            "SELECT ref_id FROM cost_ledger WHERE asset_id = %s AND category = 'llm' "
+            "ORDER BY id",
+            (asset_id,),
+        ).fetchall()
+    ]
+    # The vision call was made and it consumed tokens. The safety gate was never
+    # reached, so it has no row -- which is also correct, and is what makes this
+    # an ordering assertion rather than "always write two rows".
+    assert refs == ["qa:vision_qa"]
+
+
 # ---------------------------------------------------------------------------
 # Fail-closed
 # ---------------------------------------------------------------------------
