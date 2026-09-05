@@ -256,6 +256,7 @@ def run_structured_call(
     model: str | None = None,
     max_budget_usd: float | None = None,
     query_fn: Callable[..., Any] | None = None,
+    on_cost: Callable[[float | None], None] | None = None,
 ) -> BaseModel:
     """
     One bounded, schema-constrained model call. No stage, no dead letter, no run.
@@ -291,6 +292,30 @@ def run_structured_call(
     a QA gate that silently returns "fine" when the model never answered is the
     worst possible failure in this file's neighbourhood. So it raises, and
     `generation/qa_gates.py` lets it abort the variant.
+
+    `on_cost` -- reporting what the call ACTUALLY cost
+    ---------------------------------------------------
+    `ResultMessage.total_cost_usd` is the only measurement of a call's price
+    that exists anywhere in this system, and until this callback it was read,
+    dropped on the floor, and replaced downstream by a hardcoded per-call
+    constant. 04-VERIFICATION measured the consequence: `research/tagging.py`
+    ledgered `$0.0050` for a call the SDK refused at `$0.10`, so REQ-009's
+    rolling-sum breaker was reading a number at least 20x too small -- which
+    authorises 20x too much spend before it trips.
+
+    The callback is invoked with `result.total_cost_usd` for EVERY outcome that
+    produced a `ResultMessage`, including the failing ones below. That is
+    deliberate: a call that came back `max_budget` or `error_max_structured
+    _output_retries` still burned tokens, and those are exactly the paths a
+    fixed estimate under-records. It is invoked with `None` when the SDK
+    reported no cost, so a caller can record the ABSENCE of a measurement
+    rather than substitute a plausible number for it.
+
+    It is NOT invoked when no `ResultMessage` ever arrived (transport death, or
+    an exception raised out of the SDK's own iterator -- which is how a budget
+    refusal surfaces as `ResultError`). There is nothing measured to report in
+    that case, and inventing a zero would be the same laundering in the other
+    direction.
     """
     import asyncio
 
@@ -312,6 +337,12 @@ def run_structured_call(
                 "the stream ended with no ResultMessage -- the transport died. "
                 "Silence is not success."
             )
+        if on_cost is not None:
+            # BEFORE the failure branches, not after. A call that returned
+            # `max_budget` spent the whole budget, and reporting the cost only
+            # on the success path would under-record precisely the outcomes
+            # that cost the most.
+            on_cost(result.total_cost_usd)
         if result.subtype != "success":
             raise StructuredCallFailed(
                 f"the call returned subtype {result.subtype!r} "

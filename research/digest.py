@@ -84,7 +84,7 @@ from pydantic import AfterValidator, BaseModel, Field
 
 from db.client import log_event
 from metrics.collector import DEFAULT_MATURATION_DAYS, MATURATION_DAYS
-from research.tagging import LAYERS, trusted_patterns
+from research.tagging import LAYERS, TAGGING_SOURCE, trusted_patterns
 
 __all__ = [
     "DEFAULT_LOOKBACK_HOURS",
@@ -695,7 +695,24 @@ def render_digest(model: DigestModel) -> str:
             )
 
     lines.append("")
-    lines.append("RECURRING PATTERNS")
+    # Same rule as COMPETITOR OUTLIERS above, for the same reason and one the
+    # 04 verification measured rather than imagined. "No tag combination has
+    # reached the trust floor" is a true and useful sentence when the
+    # classifier ran across every untagged post and found no combination with
+    # enough evidence. It is a lie by omission when the classifier was never
+    # asked -- and a transient budget error really did produce that state on
+    # one of two live runs. Same bytes, opposite meanings.
+    tagging_skip = next(
+        (s for s in model.skipped_sources if s.source == TAGGING_SOURCE), None
+    )
+    if tagging_skip is None:
+        lines.append("RECURRING PATTERNS")
+    else:
+        lines.append(
+            f"RECURRING PATTERNS — TAGGING DID NOT COMPLETE THIS RUN "
+            f"({tagging_skip.reason}); anything below rests on posts tagged in "
+            f"earlier runs only"
+        )
     if not model.trusted_patterns:
         lines.append(
             f"  {_scope_prefix(model)}No tag combination has reached the trust "

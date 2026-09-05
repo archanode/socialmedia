@@ -98,7 +98,7 @@ from research.selectors import (
     load_selector,
     seed_default_selectors,
 )
-from research.tagging import tag_posts
+from research.tagging import TAGGING_SOURCE, TaggingUnavailable, tag_posts
 from research.worker_launch import launch_scrape_job
 from research.youtube import YouTubeUnavailable, ingest_youtube_competitors
 
@@ -936,8 +936,38 @@ def run_score(
     default. Passing an explicit floor is the test seam, and passing an explicit
     `None` still refuses -- an explicit None is not more of a floor than an
     absent one (04-02).
+
+    `TaggingUnavailable` does NOT propagate, and the asymmetry with
+    `ScoringConfigNotSet` is the point rather than an inconsistency
+    ------------------------------------------------------------------
+    04-VERIFICATION ran the phase's live end-to-end test twice and lost the
+    whole digest on one of them: a `ResultError: Reached maximum budget ($0.1)`
+    out of the live Haiku call propagated from `tag_posts` through here, failed
+    the stage, and `research_digest` never ran. Four sections of digest thrown
+    away over one transient vendor error affecting one of them.
+
+    The two refusals this stage can receive are genuinely different questions:
+
+      * `ScoringConfigNotSet` asks the OPERATOR for a number. There is nothing
+        to wait for and nothing to route around, and an empty outlier section
+        with a footnote every week forever is how a refusal stops being one.
+        It propagates, dead-letters and pages. Unchanged.
+
+      * `TaggingUnavailable` says the vendor did not answer this week. Waiting
+        helps -- it answered last week and will answer next week. So it
+        degrades, exactly as `run_ingest` treats `CreativeCenterUnavailable`
+        and `run_scrape` treats `WorkerFailed` since CR-04, through the same
+        `_record_unavailable` helper, so the event, the `output_json` entry and
+        the digest's SOURCE SKIPPED line all appear without a second mechanism.
+
+    What still fails the stage: everything that is not a vendor error at the
+    classifier call. `tag_posts` narrows the catch to the SDK's own exception
+    family, so a bug in this system's code is not eligible to be reported as a
+    bad week at Anthropic.
     """
     asset_id = _require_asset_id(conn, run_id, asset_id)
+
+    outcome: dict[str, Any] = {"asset_id": asset_id}
 
     scoring_kwargs: dict[str, Any] = {}
     if min_n is not None:
@@ -947,10 +977,28 @@ def run_score(
     tagging_kwargs: dict[str, Any] = {}
     if classifier is not None:
         tagging_kwargs["classifier"] = classifier
-    tagged = tag_posts(conn, asset_id, **tagging_kwargs)
+    try:
+        tagged = tag_posts(conn, asset_id, **tagging_kwargs)
+    except TaggingUnavailable as exc:
+        # The partial counts are real work that really committed. Reporting
+        # zero tagged because the last batch failed would understate the run
+        # and make a mostly-successful tagging pass look like a dead source.
+        tagged = exc.partial
+        _record_unavailable(
+            conn,
+            outcome,
+            TAGGING_SOURCE,
+            exc.reason,
+            f"Five-layer tagging did NOT complete: {exc}. The digest's "
+            f"RECURRING PATTERNS section rests only on posts tagged in "
+            f"EARLIER runs, so a thin or empty section this week is a missing "
+            f"classifier call, not a missing pattern. Nothing is lost: "
+            f"untagged posts stay untagged and are re-sent by the next run, "
+            f"because tagging selects on `tags_json` rather than marking "
+            f"attempts.",
+        )
 
-    outcome = {
-        "asset_id": asset_id,
+    outcome |= {
         "partitions_scored": len(scored.scored),
         "partitions_refused": [
             {

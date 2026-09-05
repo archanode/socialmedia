@@ -718,3 +718,316 @@ def test_the_vocabulary_rides_in_the_system_prompt_and_captions_in_the_user_prom
     assert "how_to" in first["system_prompt"]
     assert "day one of learning to solder" not in first["system_prompt"]
     assert "day one of learning to solder" in first["prompt"]
+
+
+# ---------------------------------------------------------------------------
+# REQ-009: the ledger AMOUNT, and the two ways it can be a lie
+#
+# 04-VERIFICATION measured the defect these cover. `TAGGING_LLM_COST_USD =
+# Decimal("0.0050")` was a fixed per-call figure its own comment called
+# "conservative"; the SDK refused a call from this same path at $0.10, so the
+# ledger under-recorded by at least 20x -- the exact condition that comment
+# said makes REQ-009's breaker trip LATE. Worse, `04-06-SUMMARY.md` reported
+# "$0.0050" as this module's MEASURED live cost, which was the constant being
+# read back out of the row it had just written.
+#
+# The ordering tests above are unchanged and still the first line of defence.
+# These are about the NUMBER, which no test previously looked at.
+# ---------------------------------------------------------------------------
+
+
+def _amounts(conn, asset_id):
+    return [
+        row[0]
+        for row in conn.execute(
+            "SELECT amount_usd FROM cost_ledger WHERE asset_id = %s ORDER BY id",
+            (asset_id,),
+        ).fetchall()
+    ]
+
+
+def test_the_reservation_is_the_calls_own_ceiling_then_reconciles_to_the_measurement(
+    clean_b5_tables, monkeypatch
+):
+    """
+    Reserve the bound, then record what it actually cost. Both halves observed.
+
+    The pre-call amount is read AT CALL TIME by the classifier itself, which is
+    the only moment it exists on its own -- afterwards the reconciliation has
+    overwritten it, and a test looking only at the final row could not tell
+    reserve-then-measure apart from an implementation that wrote nothing until
+    the call returned (which would leave the ledger empty on exactly the crash
+    path REQ-009 cares about).
+
+    Why the ceiling and not an estimate: `max_budget_usd=TAGGING_MAX_BUDGET_USD`
+    is handed to the SDK and the call is refused past it, so the ceiling is
+    known to be an UPPER bound on the true cost. Between reserve and reconcile
+    the ledger reads high, never low, and a breaker that errs high trips early.
+    The old constant erred low and authorised 20x too much.
+    """
+    from research.tagging import TAGGING_COST_RESERVATION_USD, TAGGING_MAX_BUDGET_USD
+
+    conn = clean_b5_tables
+    _cheap_cap(monkeypatch)
+    seeded = seed_research(conn)
+
+    assert TAGGING_COST_RESERVATION_USD == Decimal(str(TAGGING_MAX_BUDGET_USD)), (
+        "the reservation must BE the per-call ceiling. Any other number is an "
+        "estimate again, and an estimate is what was measured to be 20x low."
+    )
+
+    seen_at_call_time: list[Decimal] = []
+
+    class Metered(FakeClassifier):
+        def __call__(self, prompt, schema, *, posts, cost_sink=None, **kwargs):
+            seen_at_call_time.append(
+                conn.execute(
+                    "SELECT amount_usd FROM cost_ledger WHERE asset_id = %s "
+                    "ORDER BY id DESC LIMIT 1",
+                    (seeded.asset_id,),
+                ).fetchone()[0]
+            )
+            cost_sink(0.0731)
+            return super().__call__(prompt, schema, posts=posts, **kwargs)
+
+    classifier = Metered()
+    tag_posts(conn, seeded.asset_id, classifier=classifier, now=SEED_NOW)
+
+    assert seen_at_call_time, "the classifier was never called"
+    assert set(seen_at_call_time) == {TAGGING_COST_RESERVATION_USD}
+
+    assert _amounts(conn, seeded.asset_id) == [
+        Decimal("0.0731")
+    ] * len(classifier.calls), (
+        "the ledger still holds the reservation -- the measured cost never "
+        "reached the row"
+    )
+
+
+def test_a_classifier_that_reports_no_cost_leaves_the_reservation_and_says_so(
+    clean_b5_tables, monkeypatch
+):
+    """
+    Record the absence; do not invent a plausible small number.
+
+    `db/spend_guard.py` keeps `refusal.balance` as None rather than zero for
+    the same reason: "not measured" and "measured as nothing" are different
+    facts and only one of them is safe to sum. Here the safe fallback is the
+    ceiling already reserved -- an upper bound is a defensible thing to leave
+    in a spend ledger; a fabricated 0.0050 is not.
+
+    The event is what stops this being silent. Every injected double lands
+    here, and so would a future production classifier that forgot to forward
+    `cost_sink` -- which is precisely how a fixed per-call figure would get
+    re-created by accident.
+    """
+    from research.tagging import TAGGING_COST_RESERVATION_USD
+
+    conn = clean_b5_tables
+    _cheap_cap(monkeypatch)
+    seeded = seed_research(conn)
+
+    classifier = FakeClassifier()  # never touches cost_sink
+    tag_posts(conn, seeded.asset_id, classifier=classifier, now=SEED_NOW)
+
+    assert _amounts(conn, seeded.asset_id) == [
+        TAGGING_COST_RESERVATION_USD
+    ] * len(classifier.calls)
+
+    unmeasured = _events(conn, "research.tagging_cost_unmeasured")
+    assert len(unmeasured) == len(classifier.calls)
+    assert Decimal(unmeasured[0]["reserved_usd"]) == TAGGING_COST_RESERVATION_USD
+
+
+def test_the_measured_cost_travels_the_whole_real_seam_from_a_ResultMessage(
+    clean_b5_tables, monkeypatch
+):
+    """
+    End to end with only the network faked: the number in the ledger is the
+    number the SDK reported.
+
+    Every other cost test injects at the classifier seam, which leaves the
+    production `_default_classifier` -> `run_structured_call` -> `on_cost`
+    chain untested -- the built-but-unwired shape this project has been bitten
+    by twice. Here only `claude_agent_sdk.query` is replaced, so the real
+    classifier, the real `run_structured_call`, the real options build and the
+    real `ResultMessage.total_cost_usd` read all execute.
+    """
+    import orchestrator.agent_stage as agent_stage
+    from tests.agent_fakes import RecordingQuery, result_message
+
+    conn = clean_b5_tables
+    _cheap_cap(monkeypatch)
+    seeded = seed_research(conn)
+
+    untagged = conn.execute(
+        "SELECT p.url FROM competitor_posts p JOIN competitors c "
+        "ON c.id = p.competitor_id WHERE c.asset_id = %s "
+        "AND jsonb_typeof(p.tags_json) <> 'object' "
+        "AND coalesce(p.captured_json->>'caption', '') <> '' "
+        "AND p.posted_at >= %s AND p.posted_at <= %s ORDER BY p.id",
+        (seeded.asset_id, SEED_NOW - dt.timedelta(days=90), SEED_NOW),
+    ).fetchall()
+    assert untagged, "the seed produced nothing taggable"
+    payload = {"items": [{"url": url, **COMBO_A} for (url,) in untagged]}
+
+    query = RecordingQuery(
+        [result_message(structured_output=payload, total_cost_usd=0.0417)]
+    )
+    monkeypatch.setattr(agent_stage, "_default_query_fn", lambda: query)
+
+    # No `classifier=`: the PRODUCTION default is what runs.
+    result = tag_posts(
+        conn, seeded.asset_id, now=SEED_NOW, batch_size=len(untagged)
+    )
+
+    assert result.calls == 1
+    assert _amounts(conn, seeded.asset_id) == [Decimal("0.0417")], (
+        "the SDK's own total_cost_usd never reached the ledger"
+    )
+    measured = _events(conn, "research.tagging_cost_measured")
+    assert len(measured) == 1
+    assert measured[0]["measured_usd"] == "0.0417"
+
+
+def test_a_cost_is_recorded_even_when_the_call_comes_back_over_budget(
+    clean_b5_tables, monkeypatch
+):
+    """
+    The failure paths are the ones a fixed estimate under-records worst.
+
+    A call that returns `max_budget` spent the whole budget and produced
+    nothing. Reporting cost only on the success path would leave exactly those
+    calls billed at whatever the estimate happened to be -- which is how the
+    ledger came to be 20x low in the first place.
+
+    This also pins the degradation at the same seam: the failure surfaces as
+    `TaggingUnavailable`, not as a raw SDK error and not as a silent zero-tag
+    success.
+    """
+    import orchestrator.agent_stage as agent_stage
+    from research.tagging import TaggingUnavailable
+    from tests.agent_fakes import RecordingQuery, result_message
+
+    conn = clean_b5_tables
+    _cheap_cap(monkeypatch)
+    seeded = seed_research(conn)
+
+    query = RecordingQuery(
+        [result_message(subtype="error_max_budget", total_cost_usd=0.0999)]
+    )
+    monkeypatch.setattr(agent_stage, "_default_query_fn", lambda: query)
+
+    with pytest.raises(TaggingUnavailable):
+        tag_posts(conn, seeded.asset_id, now=SEED_NOW)
+
+    assert _amounts(conn, seeded.asset_id)[0] == Decimal("0.0999"), (
+        "a call that failed still cost money and the ledger must say how much"
+    )
+
+
+# ---------------------------------------------------------------------------
+# A vendor failure degrades; a bug in our own code does not
+# ---------------------------------------------------------------------------
+
+
+def test_a_vendor_failure_becomes_TaggingUnavailable_carrying_what_was_tagged(
+    clean_b5_tables, monkeypatch
+):
+    """
+    04-VERIFICATION ran the live weekly test twice and lost the whole digest on
+    one of them: `ResultError: Reached maximum budget ($0.1)` propagated out of
+    here, through `run_score`, and `research_digest` never ran.
+
+    Two properties, and the second is what makes the first honest: the error is
+    TYPED so the stage can route it, and it carries the work that really did
+    commit before the failure. Batches commit as they go, so reporting zero
+    tagged after a batch-2 failure would be its own small lie.
+    """
+    from orchestrator.agent_stage import StructuredCallFailed
+    from research.tagging import TaggingUnavailable
+
+    conn = clean_b5_tables
+    _cheap_cap(monkeypatch)
+    seeded = seed_research(conn)
+
+    class DiesOnSecondBatch(FakeClassifier):
+        def __call__(self, prompt, schema, *, posts, **kwargs):
+            if len(self.calls) >= 1:
+                raise StructuredCallFailed("Reached maximum budget ($0.1)")
+            return super().__call__(prompt, schema, posts=posts, **kwargs)
+
+    classifier = DiesOnSecondBatch()
+    with pytest.raises(TaggingUnavailable) as caught:
+        tag_posts(
+            conn, seeded.asset_id, classifier=classifier, now=SEED_NOW, batch_size=2
+        )
+
+    assert caught.value.reason == "StructuredCallFailed"
+    assert caught.value.partial.calls == 1
+    assert caught.value.partial.tagged > 0, (
+        "the first batch's tags committed; the partial must report them"
+    )
+    # And they really are in the database, not just in the dataclass.
+    assert (
+        conn.execute(
+            "SELECT count(*) FROM competitor_posts "
+            "WHERE jsonb_typeof(tags_json) = 'object'"
+        ).fetchone()[0]
+        == caught.value.partial.tagged
+    )
+    assert _events(conn, "research.tagging_unavailable")
+
+
+def test_a_bug_in_our_own_code_is_not_disguised_as_a_bad_week_at_the_vendor(
+    clean_b5_tables, monkeypatch
+):
+    """
+    The non-vacuity proof for the `except` above, and the reason it names types
+    instead of catching `Exception`.
+
+    Degrading everything is how a broken pipeline reports healthy forever: a
+    `TypeError` in this module's own batching would become "tagging was
+    unavailable this week", every week, and the digest would carry a plausible
+    SOURCE SKIPPED line blaming the vendor for our bug. Widen the catch and
+    this test goes red -- which is the only reason it is worth its runtime.
+    """
+    conn = clean_b5_tables
+    _cheap_cap(monkeypatch)
+    seeded = seed_research(conn)
+
+    class OurBug(FakeClassifier):
+        def __call__(self, prompt, schema, *, posts, **kwargs):
+            raise TypeError("argument of type 'NoneType' is not iterable")
+
+    with pytest.raises(TypeError):
+        tag_posts(conn, seeded.asset_id, classifier=OurBug(), now=SEED_NOW)
+
+    # Not caught, not relabelled, not recorded as a dead source.
+    assert not _events(conn, "research.tagging_unavailable")
+
+
+def test_the_spend_breaker_still_propagates_and_is_not_a_degradable_source(
+    clean_b5_tables, monkeypatch
+):
+    """
+    REQ-009's breaker is only a breaker if it cannot be routed around.
+
+    `SpendCapExceeded` is raised before the call, outside the vendor `except`,
+    and must stay outside it. A cap refusal that degraded to "tagging skipped
+    this week" would be a spend limit that spends the money and then apologises
+    in a footnote.
+    """
+    conn = clean_b5_tables
+    seeded = seed_research(conn)
+    monkeypatch.setattr(settings, "get_spend_cap", lambda: (Decimal("1.00"), 7))
+    conn.execute(
+        "INSERT INTO cost_ledger "
+        "(asset_id, agent_role, provider, category, amount_usd, ref_id) "
+        "VALUES (%s, 'researcher', 'anthropic', 'llm', %s, 'seed')",
+        (seeded.asset_id, Decimal("1.50")),
+    )
+
+    with pytest.raises(SpendCapExceeded):
+        tag_posts(conn, seeded.asset_id, classifier=FakeClassifier(), now=SEED_NOW)
+    assert not _events(conn, "research.tagging_unavailable")

@@ -60,10 +60,12 @@ __all__ = [
     "PostTagBatch",
     "PostTags",
     "TAGGING_AGENT_ROLE",
-    "TAGGING_LLM_COST_USD",
+    "TAGGING_COST_RESERVATION_USD",
     "TAGGING_MAX_BUDGET_USD",
     "TAGGING_MODEL",
+    "TAGGING_SOURCE",
     "TaggingResult",
+    "TaggingUnavailable",
     "TrustedPattern",
     "UNCLEAR",
     "VOCABULARIES",
@@ -231,11 +233,33 @@ TAGGING_MAX_BUDGET_USD = 0.10
 #: `cost_ledger.agent_role` for every row this module writes.
 TAGGING_AGENT_ROLE = "researcher"
 
-#: Conservative fixed per-call ledger amount, inheriting `COPY_LLM_COST_USD`'s
-#: reasoning and its stub: the SDK reports cost per query, but a call that
-#: produced no usable output still consumed tokens, and a ledger that
-#: under-records the failure path makes REQ-009's breaker trip LATE.
-TAGGING_LLM_COST_USD = Decimal("0.0050")
+#: The source name this module reports itself as when tagging could not run.
+#: Named here rather than spelled in the stage and the renderer so all three
+#: agree by construction -- `research/digest.py`'s `SCRAPE_SOURCE` precedent.
+TAGGING_SOURCE = "tagging"
+
+#: What is written to `cost_ledger` BEFORE the call, and it is a BOUND rather
+#: than an estimate.
+#:
+#: This used to be `TAGGING_LLM_COST_USD = Decimal("0.0050")`, a fixed figure
+#: its own comment called "conservative". 04-VERIFICATION measured that it was
+#: not: the SDK refused a call from this very code path at `$0.10`, so the
+#: ledger under-recorded by at least 20x -- exactly the condition the comment
+#: said makes REQ-009's breaker trip LATE. A spend guard fed a number 20x too
+#: small authorises 20x too much. And the `$0.0050` reported as this module's
+#: measured live cost in `04-06-SUMMARY.md` was the constant being read back
+#: out of the row it had just written, which is the `[M]`-laundered-into-fact
+#: failure CLAUDE.md names as this project's most likely cause of death.
+#:
+#: So this is no longer a guess at what a call costs. It is the SDK's own
+#: per-call ceiling: `max_budget_usd=TAGGING_MAX_BUDGET_USD` is handed to the
+#: call, and the call is refused past it, so the actual cost CANNOT exceed
+#: this. Recording the ceiling up front and reconciling it down to
+#: `ResultMessage.total_cost_usd` afterwards means the ledger is never low --
+#: only ever provisionally high, for the duration of one call, which makes the
+#: breaker trip EARLY. That is the safe direction; the old constant had it
+#: backwards.
+TAGGING_COST_RESERVATION_USD = Decimal(str(TAGGING_MAX_BUDGET_USD))
 
 #: Posts per model call. Bounded so one hostile caption sits alongside a known
 #: number of others, and so a rejected batch loses a bounded amount of work.
@@ -291,6 +315,7 @@ def _default_classifier(
     *,
     posts: tuple[tuple[str, str], ...],
     system_prompt: str,
+    cost_sink: Callable[[float | None], None] | None = None,
 ) -> BaseModel:
     """
     One bounded, schema-constrained Haiku call. Not an agent loop.
@@ -309,6 +334,11 @@ def _default_classifier(
     keyword exists so a test double can answer by identity instead of parsing
     prose back out of the prompt, which would make the double agree with a
     `tag_posts` that had mislabelled every post.
+
+    `cost_sink` is how the MEASURED price of this call gets back to the ledger.
+    It is passed to every classifier, production or double, with no branch --
+    a double that ignores it simply never reports a cost, and `tag_posts` says
+    so out loud rather than assuming one.
     """
     from orchestrator.agent_stage import run_structured_call
 
@@ -318,6 +348,7 @@ def _default_classifier(
         system_prompt=system_prompt,
         model=TAGGING_MODEL,
         max_budget_usd=TAGGING_MAX_BUDGET_USD,
+        on_cost=cost_sink,
     )
 
 
@@ -340,6 +371,70 @@ class TaggingResult:
     #: refused, and this is a post the model was never asked about. Defaulted so
     #: existing positional construction keeps working.
     skipped_no_text: int = 0
+
+
+class TaggingUnavailable(RuntimeError):
+    """
+    The classifier could not answer for a VENDOR reason. Not a bug in us.
+
+    Why this type exists at all
+    ----------------------------
+    04-VERIFICATION ran the phase's live end-to-end test twice: it failed once
+    with `ResultError: Reached maximum budget ($0.1)` out of the Haiku tagging
+    call, and passed once. `tag_posts` had no `except` anywhere around the
+    classifier, so that error propagated through `run_score`, failed the stage,
+    and `research_digest` never ran. The operator got NOTHING -- not a digest
+    with an empty patterns section, not a degraded digest, nothing at all --
+    roughly as often as they got a digest.
+
+    That is the exact shape CR-04 fixed for the scrape stage, where the comment
+    now argues at length that losing "the trends and own-performance sections
+    that need no scraper at all" is unacceptable. The identical argument holds
+    here: tagging feeds ONE of the digest's four sections.
+
+    So this mirrors `CreativeCenterUnavailable` / `YouTubeUnavailable`: a typed
+    dead source the stage catches and records, rather than an untyped failure
+    that kills the run.
+
+    What it deliberately does NOT cover
+    -------------------------------------
+    Only errors raised by the CLASSIFIER CALL ITSELF, and only the SDK's own
+    exception family plus `StructuredCallFailed`. A `TypeError` in this
+    module's own batching, a psycopg error on the ledger write, and
+    `SpendCapExceeded` from the pre-call breaker all still propagate untouched
+    and still fail the stage. A bug in our code must never be able to disguise
+    itself as a bad week at the vendor -- degrading everything is how a broken
+    pipeline reports healthy forever.
+
+    `partial` carries what DID get tagged before the failure. Batches commit as
+    they go, so a run that died on batch 4 of 5 really did tag three batches'
+    worth of posts, and reporting zero would be its own small lie.
+    """
+
+    def __init__(self, message: str, *, reason: str, partial: "TaggingResult"):
+        super().__init__(message)
+        self.reason = reason
+        self.partial = partial
+
+
+def _vendor_call_errors() -> tuple[type[BaseException], ...]:
+    """
+    The exception types a classifier failure is allowed to be.
+
+    Resolved at call time rather than imported at module scope, for the reason
+    `_default_classifier` defers its own import: this module must stay
+    importable on a machine with no Claude Code CLI installed, which every
+    non-slow test in the suite relies on. A missing SDK narrows the tuple
+    rather than raising -- `StructuredCallFailed` alone still covers the
+    injected-seam failures.
+    """
+    from orchestrator.agent_stage import StructuredCallFailed
+
+    try:
+        from claude_agent_sdk import ClaudeSDKError
+    except ImportError:  # pragma: no cover - the SDK is a hard dependency today
+        return (StructuredCallFailed,)
+    return (StructuredCallFailed, ClaudeSDKError)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -398,7 +493,7 @@ def tag_posts(
     classifier: Callable[..., Any] | None = None,
     now: dt.datetime | None = None,
     batch_size: int = BATCH_SIZE,
-    llm_cost_usd: Decimal | str = TAGGING_LLM_COST_USD,
+    cost_reservation_usd: Decimal | str = TAGGING_COST_RESERVATION_USD,
 ) -> TaggingResult:
     """
     Tag every untagged in-window competitor post for one asset.
@@ -407,6 +502,13 @@ def tag_posts(
     if the rolling ledger has reached the operator's cap. There is no "proceed
     anyway" branch: REQ-009's breaker is only a breaker if what it guards cannot
     run past it.
+
+    Raises `TaggingUnavailable` if the classifier fails for a vendor reason --
+    see that class for why it is a distinct type and what it refuses to cover.
+    Everything already tagged is committed and travels on the exception.
+
+    The ledger amount is RESERVED then RECONCILED, not estimated. See
+    `TAGGING_COST_RESERVATION_USD`.
     """
     call = classifier or _default_classifier
     generated_at = now or dt.datetime.now(dt.timezone.utc)
@@ -424,6 +526,7 @@ def tag_posts(
     ).fetchall()
 
     system_prompt = _build_system_prompt()
+    vendor_errors = _vendor_call_errors()
     tagged = rejected = calls = skipped_no_text = 0
 
     # REFUSE TO TAG FROM NOTHING. 04 review WR-07.
@@ -488,21 +591,100 @@ def tag_posts(
         check_spend_cap(conn, asset_id, cap_usd, window_days)
 
         # BEFORE the model call. A call that crashed still consumed tokens.
+        #
+        # What goes in is the per-call CEILING, because at this instant it is
+        # the only figure about this call that is known to be true: the SDK is
+        # handed `max_budget_usd=TAGGING_MAX_BUDGET_USD` and refuses past it,
+        # so the eventual cost is bounded above by what is written here. The
+        # reconciliation below replaces it with the measurement. Between the
+        # two the ledger reads high, never low, and REQ-009's breaker is only
+        # a breaker if it errs in that direction.
         ref = f"tagging:{asset_id}:{chunk[0][0]}"
-        conn.execute(
+        ledger_id = conn.execute(
             "INSERT INTO cost_ledger "
             "(asset_id, agent_role, provider, category, amount_usd, ref_id) "
-            "VALUES (%s, %s, 'anthropic', 'llm', %s, %s)",
-            (asset_id, TAGGING_AGENT_ROLE, Decimal(str(llm_cost_usd)), ref),
-        )
+            "VALUES (%s, %s, 'anthropic', 'llm', %s, %s) RETURNING id",
+            (asset_id, TAGGING_AGENT_ROLE, Decimal(str(cost_reservation_usd)), ref),
+        ).fetchone()[0]
 
-        answer = call(
-            _build_prompt(posts),
-            PostTagBatch,
-            posts=posts,
-            system_prompt=system_prompt,
-        )
+        # RECONCILE, from inside the call rather than after it. The sink fires
+        # while `call` is still on the stack, so a classifier that reports a
+        # cost and THEN raises (which is what a budget refusal carrying a
+        # ResultMessage does) still leaves the measurement on the row.
+        measured: list[Any] = []
+
+        def cost_sink(amount_usd: Any, _ledger_id: int = ledger_id) -> None:
+            measured.append(amount_usd)
+            if amount_usd is None:
+                # Recorded as ABSENT, not as zero. `db/spend_guard.py`'s
+                # `refusal.balance` stays None for the same reason: a
+                # measurement that did not happen and a measurement of nothing
+                # are different facts, and only one of them is safe to sum.
+                return
+            conn.execute(
+                "UPDATE cost_ledger SET amount_usd = %s WHERE id = %s",
+                (Decimal(str(amount_usd)), _ledger_id),
+            )
+
+        try:
+            answer = call(
+                _build_prompt(posts),
+                PostTagBatch,
+                posts=posts,
+                system_prompt=system_prompt,
+                cost_sink=cost_sink,
+            )
+        except vendor_errors as exc:
+            log_event(
+                conn,
+                "research.tagging_unavailable",
+                asset_id=asset_id,
+                reason=type(exc).__name__,
+                detail=str(exc),
+                ref_id=ref,
+                batches_completed=calls,
+                tagged_so_far=tagged,
+                reserved_usd=str(Decimal(str(cost_reservation_usd))),
+            )
+            raise TaggingUnavailable(
+                f"the tagging classifier failed after {calls} completed "
+                f"batch(es): {type(exc).__name__}: {exc}",
+                reason=type(exc).__name__,
+                partial=TaggingResult(
+                    asset_id=asset_id,
+                    considered=len(rows),
+                    tagged=tagged,
+                    rejected=rejected,
+                    calls=calls,
+                    skipped_no_text=skipped_no_text,
+                ),
+            ) from exc
         calls += 1
+
+        if not measured:
+            # The classifier never reported a price. The reservation therefore
+            # STANDS -- it is not silently swapped for a smaller plausible
+            # number, which is the whole defect this replaced. Every injected
+            # test double lands here, and so would a future classifier that
+            # forgot to forward `cost_sink`; the event is how that stays
+            # visible instead of quietly re-creating a fixed per-call figure.
+            log_event(
+                conn,
+                "research.tagging_cost_unmeasured",
+                asset_id=asset_id,
+                ref_id=ref,
+                reserved_usd=str(Decimal(str(cost_reservation_usd))),
+                classifier=type(call).__name__,
+            )
+        else:
+            log_event(
+                conn,
+                "research.tagging_cost_measured",
+                asset_id=asset_id,
+                ref_id=ref,
+                reserved_usd=str(Decimal(str(cost_reservation_usd))),
+                measured_usd=None if measured[0] is None else str(measured[0]),
+            )
 
         payload = answer if isinstance(answer, dict) else None
         if payload is None and isinstance(answer, BaseModel):

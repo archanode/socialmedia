@@ -79,7 +79,13 @@ metrics:
   completed: 2026-09-05
   suite_before: 1879
   suite_after: 1907
-  live_cost_usd: 0.005
+  # CORRECTED 2026-09-05. This read `0.005`, which was NOT a measurement -- it
+  # was `TAGGING_LLM_COST_USD`, the hardcoded constant this run had just written
+  # into `cost_ledger`, read back out of the row it wrote. The live cost of that
+  # call was never measured and is not recoverable now. See the correction note
+  # in the body.
+  live_cost_usd: null
+  live_cost_usd_note: "unmeasured -- the recorded 0.005 was a restated constant"
 ---
 
 # Phase 4 Plan 06: The research engine becomes one weekly pipeline — Summary
@@ -112,9 +118,28 @@ inventory, so it is asserted rather than described:
 | **Tagging** | **LIVE** | **The first live execution of `research/tagging.py::_default_classifier` anywhere in this project.** One bounded batch, 3 posts tagged into the closed vocabulary, `tagging_calls == 1` |
 | **Digest** | **DELIVERED** | 1 outlier, persisted to `research_findings`, and it passes the SAME traceability assertion the unit suite applies |
 
-**Cost: $0.0050**, exactly one `cost_ledger` row, `('researcher', 'anthropic', 'llm')`, asserted
-by count and by content. REQ-009's ordering was proven at this call site by 04-02's mutation 5;
-what this adds is that the row is real and the model on the other end answered.
+**Cost: ~~$0.0050~~ UNMEASURED — corrected 2026-09-05.** Exactly one `cost_ledger` row,
+`('researcher', 'anthropic', 'llm')`, asserted by count and by content, and that part stands.
+The **amount** did not. `$0.0050` was `TAGGING_LLM_COST_USD`, a hardcoded constant this run
+wrote to the row and then read back — so this line reported a constant as a measurement, which
+is the `[M]`-laundered-into-fact failure CLAUDE.md names as this project's most likely cause of
+death, and it is the second such correction in this phase (the first was the velocity figure).
+
+`04-VERIFICATION.md` found it by measurement rather than by inspection: the SDK **refused a
+call from this same code path at $0.10**, so the ledger was under-recording by at least 20x —
+precisely the condition the constant's own comment said makes REQ-009's breaker trip LATE. What
+this live run actually cost was never captured and cannot be recovered.
+
+Fixed 2026-09-05: `TAGGING_LLM_COST_USD` is gone. The ledger now writes
+`TAGGING_COST_RESERVATION_USD` — the call's own `max_budget_usd` ceiling, which is a BOUND
+rather than an estimate — before the call, then reconciles it to `ResultMessage.total_cost_usd`
+when the SDK reports one. A call that reports no cost leaves the ceiling standing and writes
+`research.tagging_cost_unmeasured`; nothing substitutes a plausible small number for a
+measurement that did not happen. REQ-009's ordering (row before call) is unchanged and still
+proven by 04-02's mutation 5.
+
+What this run does still demonstrate, unchanged: the row is real and the model on the other end
+answered.
 
 **04-02 said `_default_classifier` "has never been executed against the live SDK" and that its
 first live execution belonged to this plan's pipeline run.** It did. The bounded Haiku call
@@ -399,9 +424,12 @@ fact that must have one home. Renamed `read_proxy_url`, added to `__all__`.
 ## Evidence discipline
 
 - **`[V]` measured here:** the live Creative Center fetch answered and staged 3 rows; the live
-  Haiku tagging call answered and produced 3 valid closed-vocabulary tag sets for $0.0050 with
-  exactly one ledger row; `youtube_api_key` and `research_proxy_url` are both still absent from
-  the machine store.
+  Haiku tagging call answered and produced 3 valid closed-vocabulary tag sets with exactly one
+  ledger row; `youtube_api_key` and `research_proxy_url` are both still absent from the machine
+  store.
+- **Wrongly tagged `[V]` here, and withdrawn 2026-09-05:** "for $0.0050". That figure was a
+  hardcoded constant restated, not a measured cost — see the correction above. The call's real
+  price is unknown.
 - **`[M]`, and not promoted:** every page fixture, including the new one; the two seeded selectors;
   the three competitor rows the live run's digest rests on.
 - **NOT measured, and not claimed:** any live extraction, any live scrape, any egress divergence,
@@ -471,7 +499,9 @@ Enabling it now would schedule a weekly run that fails at scoring and pages abou
 - Live slow run: **1 passed**, legs recorded above.
 - Six mutations applied, all reverted; five caught, **one survived and exposed a weak ordering
   assertion that is now rewritten**.
-- Cost: **$0.0050** — one live Haiku tagging call. No generation call, no paid API beyond it.
+- Cost: **UNMEASURED** (corrected 2026-09-05; the `$0.0050` originally recorded here was a
+  restated constant, not a measurement). One live Haiku tagging call. No generation call, no
+  paid API beyond it — the COUNT of paid calls is measured; the AMOUNT was not.
 
 ## What the next phases get
 

@@ -1227,6 +1227,112 @@ def test_an_unset_scoring_floor_fails_the_stage_through_the_standard_handler(
     assert any("Pipeline stage failed" in title for title, _b, _m in notifier.pages)
 
 
+def test_a_transient_tagging_failure_degrades_the_section_and_still_delivers(
+    wired, monkeypatch
+):
+    """
+    The digest survives a bad week at the vendor. 04-VERIFICATION's new finding.
+
+    That verifier ran the phase's live end-to-end test twice: once it passed,
+    once it died with `ResultError: Reached maximum budget ($0.1)` out of the
+    live Haiku tagging call. `tag_posts` had no `except`, so the error went
+    through `run_score`, failed the stage, and `research_digest` never ran --
+    the operator got NOTHING, roughly as often as they got a digest. Trends and
+    own-performance need no classifier at all and were lost with it.
+
+    This is CR-04's argument for the scrape stage applied to the score stage.
+    So the run must COMPLETE, the digest must be DELIVERED, and the degradation
+    must be VISIBLE in the one artefact the operator reads -- all three, because
+    any two without the third is a worse outcome than failing loudly.
+    """
+    from orchestrator.agent_stage import StructuredCallFailed
+    from research.tagging import TAGGING_SOURCE
+
+    conn, asset_id, _competitor_id = wired
+    notifier = RecordingNotifier()
+
+    class DeadVendor:
+        def __call__(self, prompt, schema, *, posts, **kwargs):
+            raise StructuredCallFailed("Reached maximum budget ($0.1)")
+
+    run_id, status = drive_run(
+        conn,
+        asset_id,
+        monkeypatch=monkeypatch,
+        notifier=notifier,
+        **full_run_kwargs(notifier=notifier, tagger=DeadVendor()),
+    )
+
+    assert status == "completed", _stage_debug(conn, run_id)
+    stages = {
+        s["stage_name"]: s["status"] for s in state_machine.load_stages(conn, run_id)
+    }
+    assert stages[STAGE_SCORE] == "completed"
+    assert stages[STAGE_DIGEST] == "completed", (
+        "the digest is the whole point -- losing it to a transient tagging "
+        "error is the defect, not the fallback"
+    )
+
+    # Recorded in the stage's own output, which is what survives a crash and a
+    # resume, and is where `collected_skips` reads it from.
+    score_out = conn.execute(
+        "SELECT output_json FROM pipeline_stages "
+        "WHERE run_id = %s AND stage_name = %s",
+        (run_id, STAGE_SCORE),
+    ).fetchone()[0]
+    skipped = {s["source"] for s in score_out.get("skipped_sources", [])}
+    assert TAGGING_SOURCE in skipped
+
+    # And it reaches the phone. Both places: the run-level SOURCE SKIPPED line
+    # and the section header, because a reader scanning only the sections would
+    # otherwise read "No tag combination has reached the trust floor" as a
+    # finding about the data rather than about the run.
+    _title, body, _meta = notifier.pages[-1]
+    assert f"SOURCE SKIPPED: {TAGGING_SOURCE}" in body
+    assert "RECURRING PATTERNS — TAGGING DID NOT COMPLETE THIS RUN" in body
+
+    # Scoring is a SEPARATE source and must not have been collaterally skipped.
+    assert "posts_scored" in score_out
+
+
+def test_a_tagging_bug_in_our_own_code_still_fails_the_stage(wired, monkeypatch):
+    """
+    The non-vacuity half of the test above, at the stage boundary.
+
+    If the degradation were written as `except Exception`, a `TypeError` in
+    this system's own tagging code would become "the vendor was unavailable
+    this week" -- forever, silently, with a plausible SOURCE SKIPPED line
+    blaming Anthropic. The run would go green every week while the patterns
+    section was permanently dead. Only vendor errors degrade.
+    """
+    import functools
+
+    conn, asset_id, _competitor_id = wired
+    notifier = RecordingNotifier()
+
+    class OurBug:
+        def __call__(self, prompt, schema, *, posts, **kwargs):
+            raise TypeError("argument of type 'NoneType' is not iterable")
+
+    seams = full_run_kwargs(notifier=notifier, tagger=OurBug())
+    for name, extra in seams.items():
+        monkeypatch.setitem(
+            STAGE_REGISTRY, name, functools.partial(STAGE_REGISTRY[name], **extra)
+        )
+    run_id = create_run(conn, asset_id, PIPELINE_TYPE, PIPELINES[PIPELINE_TYPE])
+    status = resume_run(conn, run_id, notifier=notifier)
+
+    assert status == "failed"
+    stages = {
+        s["stage_name"]: s["status"] for s in state_machine.load_stages(conn, run_id)
+    }
+    assert stages[STAGE_SCORE] == "failed"
+    dead = conn.execute(
+        "SELECT error_payload FROM dead_letter ORDER BY id DESC LIMIT 1"
+    ).fetchone()[0]
+    assert "TypeError" in dead["error"]
+
+
 def test_the_config_floor_is_still_unset(monkeypatch):
     """
     Guards the two tests above from going vacuous the day an operator sets it.
