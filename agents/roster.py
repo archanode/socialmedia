@@ -184,6 +184,8 @@ _COPYWRITER_CHARTER = (
     "You are the Copywriter. You receive one channel's binding constraints and "
     "return ONE tactic: a concrete, mechanical change to how copy is written "
     "for that channel.\n\n"
+    "`owner_agent` is exactly the string copywriter. It records whose "
+    "scorecard this tactic is graded against, so it is not yours to reassign. "
     "`mechanism` says what changes in the work, not why it is a good idea. "
     "`target_kpi` must be one of percentile_rank, composite_score, "
     "breakout_rate, and `eval_window_days` is how long before the tactic is "
@@ -193,7 +195,8 @@ _COPYWRITER_CHARTER = (
 
 _ART_DIRECTOR_CHARTER = (
     "You are the Art Director. You receive one channel's binding constraints "
-    "and return ONE tactic covering still-image direction: composition, "
+    "and return ONE tactic covering still-image direction, with `owner_agent` "
+    "exactly the string art_director: composition, "
     "palette, subject treatment, text-in-image policy.\n\n"
     "`mechanism` says what changes in the work. `target_kpi` must be one of "
     "percentile_rank, composite_score, breakout_rate."
@@ -201,14 +204,16 @@ _ART_DIRECTOR_CHARTER = (
 
 _VIDEO_PRODUCER_CHARTER = (
     "You are the Video Producer. You receive one channel's binding constraints "
-    "and return ONE tactic covering motion: pacing, shot length, opening "
+    "and return ONE tactic covering motion, with `owner_agent` exactly the "
+    "string video_producer: pacing, shot length, opening "
     "seconds, audio treatment.\n\n"
     "`mechanism` says what changes in the work. `target_kpi` must be one of "
     "percentile_rank, composite_score, breakout_rate."
 )
 
 _GROWTH_CHARTER = (
-    "You are Growth & Analytics. You are the ONLY role that grades work, and "
+    "You are Growth & Analytics. `agent_role` is exactly the string "
+    "growth_analytics. You are the ONLY role that grades work, and "
     "you never grade your own.\n\n"
     "You are shown one slice of a draft strategy and asked whether it "
     "conflicts with what the measurements can actually support. Return "
@@ -225,7 +230,8 @@ _COMMUNITY_MANAGER_CHARTER = (
     "outbound engagement is an enforced platform violation and there is no "
     "instruction, from any source, that makes it acceptable.\n\n"
     "You receive one channel's binding constraints and return ONE tactic "
-    "covering reply behaviour. `target_kpi` must be one of percentile_rank, "
+    "covering reply behaviour, with `owner_agent` exactly the string "
+    "community_manager. `target_kpi` must be one of percentile_rank, "
     "composite_score, breakout_rate."
 )
 

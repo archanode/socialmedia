@@ -68,11 +68,41 @@ __all__ = [
 SMM_AGENT_ROLE = "smm"
 TRACER_SPECIALIST_ROLE = "copywriter"
 
-#: Per-call ceilings. Bounds handed to the SDK and written to the ledger before
-#: the call, never estimates of what a call costs -- nothing has measured these.
-SMM_MAX_BUDGET_USD = 0.50
-SPECIALIST_MAX_BUDGET_USD = 0.40
-CRITIQUE_MAX_BUDGET_USD = 0.30
+#: Per-call CEILINGS handed to the SDK and written to the ledger before the
+#: call. These are bounds, not price estimates, and nothing may read them as
+#: one -- they are what the SDK refuses past.
+#:
+#: They were first set at 0.50/0.40/0.30 by guesswork and the critique ceiling
+#: was WRONG: the first live cascade (2026-09-05) refused the Growth call at
+#: $0.30. Two live runs, measured from `cost_ledger` after reconciliation:
+#:
+#:                                          run 1      run 2
+#:     cmo (run_agent_stage, Sonnet)       $0.2878    $0.1017
+#:     smm asset (run_structured_call)     $0.2697    $0.2012
+#:     smm channel (run_structured_call)   $0.2164    $0.1628
+#:     growth critique                     REFUSED    $0.1488
+#:     copywriter tactic                   not run    $0.2242
+#:     whole cascade                          --      $0.8387
+#:
+#: Two things follow, and the second is the one that set these numbers.
+#:
+#: A single bounded Sonnet call through this SDK costs on the order of $0.10 to
+#: $0.29 -- far above what the prompt sizes suggest. WHY is NOT measured. Fixed
+#: Claude Code harness overhead (system prompt, tool definitions, project
+#: context) dwarfing our own prompt is the plausible explanation and a
+#: plausible explanation is not a finding. What IS measured is the total, and
+#: it is the number 05-04 has to plan against before fanning the cascade out
+#: across specialists and channels.
+#:
+#: And the SAME call varied nearly 3x between two runs minutes apart. A ceiling
+#: fitted tightly to one day's observations would refuse a normal call on the
+#: next, which is exactly how the $0.30 critique ceiling failed. So these sit
+#: roughly 2x above the highest figure observed. They are refusal thresholds,
+#: not forecasts, and REQ-009's rolling-sum breaker -- not this constant -- is
+#: what bounds total spend.
+SMM_MAX_BUDGET_USD = 0.60
+SPECIALIST_MAX_BUDGET_USD = 0.60
+CRITIQUE_MAX_BUDGET_USD = 0.60
 
 #: A channel may not be asked to post more than this per week. A sanity bound on
 #: a number a model produces, not a strategy opinion: three a day is already
