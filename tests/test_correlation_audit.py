@@ -295,6 +295,101 @@ def test_a_null_attribute_value_is_refused():
         )
 
 
+def test_each_axis_is_indexed_by_its_OWN_level_list():
+    """
+    The direct test added because the mis-keyed-tally mutation SURVIVED the two
+    tests that were supposed to catch it. Recorded in full in 05-02-SUMMARY.md.
+
+    Replacing the column lookup with the ROW attribute's index -- the classic
+    hand-rolled copy-paste -- left
+    `test_the_worked_example_matches_the_hand_computed_value_to_six_places`
+    green, because that example's two axes share a vocabulary in the same
+    order, so the mis-key resolves to the identical index. And it could not
+    have been caught by any assertion on V even in principle: **Cramer's V is
+    invariant under every injective re-indexing**, so a mis-key that resolves
+    at all is a permutation and V does not move. The only mis-keys V can see
+    are the ones that crash.
+
+    So this asserts on the COUNTS MATRIX -- the evidence V throws away -- with
+    the two axes sharing a vocabulary in DIFFERENT orders, which is exactly the
+    configuration where a resolving mis-key produces a different placement.
+    """
+    pairs = (
+        [("lo", "lo")] * 10
+        + [("lo", "hi")] * 20
+        + [("hi", "lo")] * 30
+        + [("hi", "hi")] * 40
+    )
+    table = contingency_table(
+        observations(pairs),
+        row_attribute="row",
+        column_attribute="col",
+        row_levels=("lo", "hi"),
+        column_levels=("hi", "lo"),  # SAME values, reversed order.
+    )
+    # Row "lo": 20 with column "hi", 10 with column "lo" -- in COLUMN order.
+    assert table.counts == ((20, 10), (40, 30)), (
+        "the column axis was not indexed by column_levels; a mis-keyed tally "
+        "would place these as ((10, 20), (30, 40))"
+    )
+    assert table.row_levels == ("lo", "hi")
+    assert table.column_levels == ("hi", "lo")
+
+    # ...and V is the SAME either way, which is the point: only the counts can
+    # see this bug.
+    reordered = contingency_table(
+        observations(pairs),
+        row_attribute="row",
+        column_attribute="col",
+        row_levels=("lo", "hi"),
+        column_levels=("lo", "hi"),
+    )
+    assert cramers_v(table) == pytest.approx(cramers_v(reordered))
+    assert table.counts != reordered.counts
+
+
+def test_every_cell_of_a_three_by_two_tally_lands_where_it_belongs():
+    """
+    The same property on an ASYMMETRIC table, where a mis-key cannot even be a
+    permutation. Asserted cell by cell against counts derived by hand.
+    """
+    pairs = (
+        [("a", "x")] * 1
+        + [("a", "y")] * 2
+        + [("b", "x")] * 3
+        + [("b", "y")] * 4
+        + [("c", "x")] * 5
+        + [("c", "y")] * 6
+    )
+    table = contingency_table(
+        observations(pairs),
+        row_attribute="row",
+        column_attribute="col",
+        row_levels=("a", "b", "c"),
+        column_levels=("x", "y"),
+    )
+    assert table.counts == ((1, 2), (3, 4), (5, 6))
+    assert table.n == 21
+
+
+def test_a_perfect_association_built_from_pairs_measures_one():
+    """
+    The perfectly-associated case THROUGH the tally rather than from a
+    hand-built table -- the other half of what the surviving mutation showed
+    was untested, since `table_from` bypasses the builder entirely.
+    """
+    pairs = [("a", "z")] * 7 + [("b", "y")] * 5 + [("c", "x")] * 9
+    table = contingency_table(
+        observations(pairs),
+        row_attribute="row",
+        column_attribute="col",
+        row_levels=("a", "b", "c"),
+        column_levels=("x", "y", "z"),
+    )
+    assert table.counts == ((0, 0, 7), (0, 5, 0), (9, 0, 0))
+    assert cramers_v(table) == pytest.approx(1.0)
+
+
 def test_levels_derived_from_observations_cover_exactly_what_was_seen():
     table = contingency_table(
         observations([("lo", "x"), ("hi", "y"), ("lo", "y")]),
