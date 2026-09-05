@@ -100,6 +100,27 @@ _LEAF_CN = "Media System Content Signer"
 _VALID_DAYS = 3650
 
 
+#: Validation states that mean "the signature verifies against the chain".
+#:
+#: EXACT membership against an allowlist, not a substring test. The state
+#: vocabulary was MEASURED rather than assumed: on this build
+#: `str(reader.get_validation_state())` returns the bare word `'Valid'` or
+#: `'Invalid'` (2026-09-05), not the `ValidationState.Valid` repr one might
+#: expect from an enum. `"Valid" not in state` happens to be correct for those
+#: two exact spellings -- the capital V saves it -- but it is correct by
+#: accident: a `.casefold()` anywhere, or a future repr of `ValidationState.
+#: Invalid`, makes the substring form accept the failure it was written to
+#: catch. Exact membership cannot acquire that bug, and an unrecognised state
+#: is refused rather than pattern-matched.
+#:
+#: `Trusted` is the C2PA spec's stronger state -- signer present in a recognised
+#: trust list -- and is accepted so that installing a real certificate one day
+#: does not start failing every embed. This project's self-signed chain reads
+#: `Valid`, and that is NOT platform-recognised disclosure; see the module
+#: docstring and `platform_recognised_disclosure`, which stays `None` either way.
+VALID_STATES: frozenset[str] = frozenset({"Valid", "Trusted"})
+
+
 class ManifestMissing(RuntimeError):
     """
     The bytes on disk carry no readable C2PA manifest.
@@ -357,7 +378,31 @@ def embed_manifest(
 
     # Same-process read-back. 03-RESEARCH Pitfall 4 asks for this, and the probe
     # gave it a proven failure mechanism to detect rather than a theoretical one.
-    verify_manifest(dest)
+    #
+    # The STATE is checked, not merely the presence of a manifest (WR-08).
+    # `verify_manifest` only raises when `c2pa.Reader` itself throws, and
+    # measured on this machine 2026-09-05, both of these SIGN AND READ BACK
+    # WITHOUT AN ERROR while reporting `validation_state == 'Invalid'`:
+    #
+    #   * a chain and a key that do not belong together (IN-02's partial-state
+    #     regeneration produces exactly this pair);
+    #   * a signed file whose pixels were altered afterwards -- the JUMBF box
+    #     survives, so the manifest is present and the hash binding is broken.
+    #
+    # The second is the one that matters: it is the same event the ordering rule
+    # exists to prevent, and until now the read-back reported success on it. The
+    # module docstring's whole `[V]` claim is that "the signature verifies
+    # against the certificate chain embedded alongside it", which is precisely
+    # the thing that was not being asserted.
+    state = verify_manifest(dest)["validation_state"]
+    if state not in VALID_STATES:
+        raise ManifestMissing(
+            f"{dest} carries a manifest whose validation state is {state!r}, "
+            f"not one of {sorted(VALID_STATES)}. Embedded-but-unverifiable "
+            f"provenance is worse than none: it asserts an origin nothing can "
+            f"check. Two measured causes -- a mismatched signer key/chain pair, "
+            f"and bytes rewritten after the signature."
+        )
     return dest
 
 
@@ -369,6 +414,12 @@ def verify_manifest(path: str | pathlib.Path) -> dict[str, Any]:
     `validation_state` being `Valid` means the signature verifies against the
     chain embedded next to it -- see the module docstring before reading more
     into that word than it carries.
+
+    This function REPORTS the state; it does not judge it. A manifest that is
+    present and `Invalid` returns normally from here, and that is deliberate:
+    a reader that wants to inspect a bad file needs to be able to. The
+    fail-closed judgement lives in `embed_manifest`, which is the only place
+    that is producing bytes for publication (WR-08).
     """
     target = pathlib.Path(path)
     try:
