@@ -54,7 +54,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Callable
 
-from worker_scraper.proxy import browser_proxy_for
+from worker_scraper.proxy import ProxyEndpoint, browser_proxy_for, split_proxy_credential
 
 log = logging.getLogger(__name__)
 
@@ -194,27 +194,71 @@ def _fetch_with_nodriver(url: str, *, proxy_url: str, profile: Path) -> str:
 
     import nodriver
 
+    # The credential is split off HERE and never reaches `browser_args`. See
+    # `split_proxy_credential` for why (04 review CR-03): an argv is readable by
+    # every process on the machine, which is the exact leak the STDIN job spec
+    # and `worker_launch._scrub` exist to prevent, and it is the one place
+    # `_scrub` cannot reach because the leak is not in our stderr.
+    endpoint = split_proxy_credential(proxy_url)
+
     async def _drive() -> str:
-        browser = await nodriver.start(
-            headless=True,
-            user_data_dir=str(profile),
-            browser_args=[
-                f"--proxy-server={proxy_url}",
-                "--blink-settings=imagesEnabled=false",
-                "--mute-audio",
-                "--no-first-run",
-                "--disable-background-networking",
-            ],
-        )
+        browser = None
         try:
-            tab = await browser.get(url)
-            await tab.send(
-                nodriver.cdp.network.set_blocked_ur_ls(list(BLOCKED_MEDIA_PATTERNS))
+            browser = await nodriver.start(
+                headless=True,
+                user_data_dir=str(profile),
+                browser_args=[
+                    # SERVER ONLY. Chromium's documented `--proxy-server`
+                    # grammar is `[<scheme>://]<host>[:<port>]` and has no
+                    # userinfo production anyway, so the credential was never
+                    # going to authenticate from here -- it was only going to
+                    # leak.
+                    f"--proxy-server={endpoint.server}",
+                    "--blink-settings=imagesEnabled=false",
+                    "--mute-audio",
+                    "--no-first-run",
+                    "--disable-background-networking",
+                ],
             )
+            # Open a BLANK tab first. Everything below has to be installed
+            # before the only navigation in this function, and `browser.get(url)`
+            # navigates. Installing the media block after the navigation (04
+            # review WR-03) meant every image, font and video segment of the
+            # page had already crossed the metered proxy -- the module calls
+            # this block "the single largest lever on the running cost of the
+            # scrape lane", and `imagesEnabled=false` does not cover `*.mp4`,
+            # `*.m4s`, `*.ts` or `*.woff2`, which is most of a TikTok profile's
+            # payload.
+            tab = await browser.get("about:blank")
+            await tab.send(nodriver.cdp.network.enable())
+            await tab.send(
+                # `urls=`, by keyword, NOT positionally. The first positional
+                # parameter is `url_patterns: list[BlockPattern]` and the
+                # binding calls `.to_json()` on every element, so passing a list
+                # of plain strings there raises `AttributeError: 'str' object
+                # has no attribute 'to_json'` -- the block would not have been
+                # late on first live use, it would have crashed the driver.
+                # `urls` is marked deprecated in the protocol and is the
+                # long-standing string form every Chrome build accepts.
+                nodriver.cdp.network.set_blocked_ur_ls(
+                    urls=list(BLOCKED_MEDIA_PATTERNS)
+                )
+            )
+            await _install_proxy_auth(tab, endpoint)
+            await tab.get(url)
             await tab.sleep(2)
             return await tab.get_content()
         finally:
-            browser.stop()
+            # `browser` is bound to None BEFORE the try, so a cancellation that
+            # lands while suspended inside `nodriver.start()` still reaches this
+            # clause. Previously the assignment was outside the try: the outer
+            # `asyncio.wait_for` timing out at that moment left the Chrome
+            # process running with nobody holding a handle to it, and the
+            # orphan kept the throwaway profile directory open so
+            # `throwaway_profile`'s own cleanup then failed too. On a weekly
+            # cadence against a flaky proxy that leaks both processes and disk.
+            if browser is not None:
+                browser.stop()
 
     try:
         return asyncio.run(asyncio.wait_for(_drive(), NAVIGATION_TIMEOUT_S))
@@ -223,6 +267,55 @@ def _fetch_with_nodriver(url: str, *, proxy_url: str, profile: Path) -> str:
             f"nodriver failed to fetch a page ({type(exc).__name__}: {exc}). "
             f"No HTML was returned; the stage must not proceed on a partial page."
         ) from exc
+
+
+async def _install_proxy_auth(tab: Any, endpoint: ProxyEndpoint) -> None:
+    """
+    Answer the proxy's 407 over CDP, because the credential is not on argv.
+
+    UNEXERCISED, like everything else below `_fetch_with_*`, and flagged rather
+    than assumed: nobody has bought the residential subscription, so no 407 has
+    ever been answered by this code. What IS checked is the shape -- the
+    `Fetch` domain, `handle_auth_requests`, `AuthChallengeResponse` and
+    `continue_request` signatures were read off the installed nodriver 0.50.3
+    bindings, not recalled.
+
+    A no-op when the proxy URL carries no credential, which keeps an
+    unauthenticated pool (and every test that injects one) off this path
+    entirely.
+
+    `Fetch.enable` with a pattern pauses matching requests, so the
+    `RequestPaused` handler that resumes them is not optional garnish -- without
+    it the first request hangs until the navigation timeout.
+    """
+    if endpoint.username is None and endpoint.password is None:
+        return
+
+    from nodriver.cdp import fetch as cdp_fetch
+
+    async def _on_auth(event: Any) -> None:
+        await tab.send(
+            cdp_fetch.continue_with_auth(
+                event.request_id,
+                cdp_fetch.AuthChallengeResponse(
+                    response="ProvideCredentials",
+                    username=endpoint.username,
+                    password=endpoint.password,
+                ),
+            )
+        )
+
+    async def _on_paused(event: Any) -> None:
+        await tab.send(cdp_fetch.continue_request(event.request_id))
+
+    tab.add_handler(cdp_fetch.AuthRequired, _on_auth)
+    tab.add_handler(cdp_fetch.RequestPaused, _on_paused)
+    await tab.send(
+        cdp_fetch.enable(
+            patterns=[cdp_fetch.RequestPattern(url_pattern="*")],
+            handle_auth_requests=True,
+        )
+    )
 
 
 def _fetch_with_camoufox(url: str, *, proxy_url: str, profile: Path) -> str:
@@ -235,10 +328,22 @@ def _fetch_with_camoufox(url: str, *, proxy_url: str, profile: Path) -> str:
     """
     from camoufox.sync_api import Camoufox
 
+    # Same split as the nodriver path, and for the same reason (04 review
+    # CR-03). Playwright -- which camoufox wraps -- takes `username` and
+    # `password` as SEPARATE keys precisely because `server` is not a place a
+    # credential belongs; embedding userinfo in `server` was both a leak and,
+    # by Playwright's own contract, not how authentication is supplied.
+    endpoint = split_proxy_credential(proxy_url)
+    proxy: dict[str, str] = {"server": endpoint.server}
+    if endpoint.username is not None:
+        proxy["username"] = endpoint.username
+    if endpoint.password is not None:
+        proxy["password"] = endpoint.password
+
     try:
         with Camoufox(
             headless=True,
-            proxy={"server": proxy_url},
+            proxy=proxy,
             block_images=True,
             os=["windows"],
         ) as browser:

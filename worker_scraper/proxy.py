@@ -34,6 +34,8 @@ skip the proxy.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from typing import NamedTuple
+from urllib.parse import unquote, urlsplit
 
 from research.identity import EgressIsolationUnverifiable
 
@@ -76,6 +78,59 @@ def resolve_proxy(spec: Mapping[str, object]) -> str | None:
     if isinstance(value, str) and value.strip():
         return value.strip()
     return None
+
+
+class ProxyEndpoint(NamedTuple):
+    """
+    A proxy URL split into the part a browser may see and the part it may not.
+
+    `server` is `scheme://host[:port]` with the userinfo REMOVED, so it is safe
+    to put on a command line, in a log, or in a crash dump. `username` and
+    `password` are the subscription credential and are `None` when the URL
+    carries none.
+    """
+
+    server: str
+    username: str | None
+    password: str | None
+
+
+def split_proxy_credential(proxy_url: str) -> ProxyEndpoint:
+    """
+    Separate the credential from the endpoint. 04 review CR-03.
+
+    The whole phase goes out of its way to keep the residential-proxy
+    subscription credential off any process's command line -- the job spec
+    travels on STDIN for exactly this reason (see this module's header),
+    `research/worker_launch.py::_scrub` exists for it, and `EgressProof`
+    deliberately strips userinfo before being logged. The nodriver driver then
+    handed the whole URL, credential included, to Chrome as
+    `--proxy-server={proxy_url}`, which is an argv: readable by every process on
+    the machine through the process list, and captured by any crash dump or
+    process monitor. It is also the one leak `_scrub` cannot reach, because it
+    is not in our stderr.
+
+    Splitting here rather than at each driver means the two drivers cannot drift
+    apart on it, and it gives the property a test can assert directly: no
+    element of `browser_args` contains `password`.
+
+    Independently of the leak, embedding userinfo did not work: Chromium's
+    documented `--proxy-server` grammar is `[<scheme>://]<host>[:<port>]` with
+    no userinfo production, and Playwright's proxy option takes `username` and
+    `password` as separate keys rather than inside `server`. So the split is
+    what the two drivers actually want anyway.
+
+    Percent-decoded, because a residential-pool password routinely contains
+    characters that have to be escaped to survive being written inside a URL,
+    and the proxy expects the decoded bytes.
+    """
+    parts = urlsplit(proxy_url)
+    host = parts.hostname or ""
+    authority = f"{host}:{parts.port}" if parts.port is not None else host
+    scheme = parts.scheme or "http"
+    username = unquote(parts.username) if parts.username else None
+    password = unquote(parts.password) if parts.password else None
+    return ProxyEndpoint(f"{scheme}://{authority}", username, password)
 
 
 def browser_proxy_for(target_url: str, *, spec: Mapping[str, object]) -> str:
