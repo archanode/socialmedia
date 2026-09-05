@@ -64,7 +64,7 @@ from research.selectors import (
     load_selector,
     seed_default_selectors,
 )
-from research.worker_launch import launch_scrape_job
+from research.worker_launch import WorkerFailed, launch_scrape_job
 
 __all__ = [
     "IngestReport",
@@ -281,13 +281,30 @@ def ingest_competitor_posts(
                 proxy_url=proxy_url,
                 browser=browser,
             )
-        except HealRejected as exc:
+        # BOTH failure families, and `WorkerFailed` is the one the 04 review
+        # caught missing (CR-04). It is a bare `RuntimeError`, so it is not a
+        # `HealRejected`, and `launch()` raises it for a timeout, a nonzero
+        # exit, unparseable stdout, a malformed envelope, or a job-level error.
+        # Uncaught it escaped this loop, escaped `run_scrape`, and made
+        # `resume_run` fail the stage and `break` -- so `research_score` and
+        # `research_digest` never ran and the operator lost the whole weekly
+        # digest, including the trends and own-performance sections that need
+        # no scraper at all. That is exactly what this function's docstring
+        # says must not happen. The trigger is routine, not exotic:
+        # `DEFAULT_TIMEOUT_S` is 900s and `browser.pace()` sleeps a jittered
+        # 20-55s between every page.
+        #
+        # Nothing is lost by dead-lettering here rather than propagating: a
+        # `WorkerFailed` means the launcher returned no envelope, so this job
+        # persisted nothing, and the dead letter's `rows_written=0` is the
+        # truth rather than a rounding of it.
+        except (HealRejected, WorkerFailed) as exc:
             outcomes.append(
                 _dead_letter(
                     conn,
                     job=job,
                     notifier=notifier,
-                    reason=f"{exc.reason}: {exc}",
+                    reason=f"{getattr(exc, 'reason', 'worker_failed')}: {exc}",
                 )
             )
             continue

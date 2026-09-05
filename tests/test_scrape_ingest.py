@@ -32,6 +32,7 @@ from research import identity, scrape_ingest, selectors
 from research.scrape_ingest import ScrapeJob, ingest_competitor_posts
 from research.selector_heal import HealAttempts
 from research.selectors import load_selector, seed_default_selectors
+from research.worker_launch import WorkerFailed
 
 PAGES = pathlib.Path(__file__).resolve().parent / "fixtures" / "research" / "pages"
 TIKTOK = "tiktok-profile"
@@ -435,6 +436,85 @@ def test_one_broken_template_does_not_kill_the_weekly_run(clean_b5_tables):
     ).fetchone()[0] == 1
 
 
+def test_a_failed_worker_is_dead_lettered_and_the_next_job_still_ingests(
+    clean_b5_tables,
+):
+    """
+    04 review CR-04. `WorkerFailed` is a bare `RuntimeError`, not a `HealRejected`.
+
+    `launch()` raises it for a timeout, a nonzero exit, unparseable stdout, a
+    malformed envelope or a job-level error, and until this fix
+    `ingest_competitor_posts` caught only `HealRejected` -- so a worker failure
+    escaped the per-template dead letter, escaped `run_scrape`, and made
+    `resume_run` fail the stage and `break`. `research_score` and
+    `research_digest` never ran, so one competitor's bad night cost the whole
+    weekly digest INCLUDING the trends and own-performance sections that need no
+    scraper at all. The trigger is routine: `DEFAULT_TIMEOUT_S` is 900s and
+    `browser.pace()` sleeps a jittered 20-55s between every page.
+
+    The second job is the assertion that matters. A test that only checked
+    "does not raise" would pass on a version that swallowed the failure and
+    stopped the sweep, which is the same outage wearing a quieter face.
+    """
+    conn = clean_b5_tables
+    asset_id, competitor_id = seed_asset_and_competitor(conn)
+    seed_default_selectors(conn)
+
+    jobs = [
+        tiktok_job(competitor_id),
+        ScrapeJob(
+            competitor_id=competitor_id,
+            template_id=INSTAGRAM,
+            job=IG_JOB,
+            targets=("https://www.instagram.com/p/Cx7bR2LqAAA/",),
+        ),
+    ]
+
+    healthy = fake_launch(
+        {
+            IG_JOB: [
+                one_page(
+                    "https://www.instagram.com/p/Cx7bR2LqAAA/",
+                    page("instagram_post_ok.html"),
+                )
+            ]
+        }
+    )
+
+    def launch(spec, **kwargs):
+        if spec["job"] == TIKTOK_JOB:
+            raise WorkerFailed("worker exited 1 after 900s: navigation timed out")
+        return healthy(spec, **kwargs)
+
+    notifier = RecordingNotifier()
+    report = ingest_competitor_posts(
+        conn,
+        asset_id=asset_id,
+        jobs=jobs,
+        notifier=notifier,
+        launch=launch,
+    )
+
+    statuses = {out.template_id: out.status for out in report.outcomes}
+    assert statuses == {TIKTOK: "dead_lettered", INSTAGRAM: "ingested"}
+    assert report.rows_written == 1
+    assert (
+        conn.execute(
+            "SELECT count(*) FROM competitor_posts WHERE platform = 'instagram'"
+        ).fetchone()[0]
+        == 1
+    )
+
+    # And it is recorded, not only survived. A failure whose only trace is a
+    # non-crash is indistinguishable from a competitor that had no new posts.
+    rows = conn.execute(
+        "SELECT detail FROM events WHERE category = 'research.template_dead_lettered'"
+    ).fetchall()
+    assert len(rows) == 1
+    assert rows[0][0]["template_id"] == TIKTOK
+    assert "worker_failed" in rows[0][0]["reason"]
+
+
 def test_a_dead_letter_is_logged_as_an_event_not_only_paged(clean_b5_tables):
     """A page can be muted, missed or rate-limited. The forensic row is what an
     operator queries in the morning."""
@@ -699,6 +779,144 @@ def test_media_is_blocked_at_the_browser_so_the_proxy_bill_is_bytes_not_video():
     patterns = " ".join(browser.BLOCKED_MEDIA_PATTERNS)
     for extension in ("mp4", "jpg", "png", "webp", "woff"):
         assert extension in patterns
+
+
+# ---------------------------------------------------------------------------
+# The proxy CREDENTIAL never reaches a command line -- 04 review CR-03
+# ---------------------------------------------------------------------------
+
+#: A proxy URL shaped like a real residential subscription: userinfo in the URL,
+#: percent-encoded password, host:port. The credential fragments are distinctive
+#: strings so a substring assertion cannot pass by accident.
+CREDENTIALED_PROXY = "http://sub-user-42:s3cr3t%2Dpw@gate.residential.test:8080"
+PROXY_USER = "sub-user-42"
+PROXY_PASSWORD = "s3cr3t-pw"  # decoded form of `s3cr3t%2Dpw`
+
+
+def test_split_proxy_credential_separates_the_endpoint_from_the_subscription():
+    """
+    The pure half of CR-03: `server` is what may be logged or put on an argv.
+
+    Percent-decoding is asserted because a residential-pool password routinely
+    contains characters that have to be escaped to survive inside a URL, and
+    handing Chrome the still-escaped form would authenticate against the wrong
+    secret while looking correct.
+    """
+    from worker_scraper.proxy import split_proxy_credential
+
+    endpoint = split_proxy_credential(CREDENTIALED_PROXY)
+    assert endpoint.server == "http://gate.residential.test:8080"
+    assert endpoint.username == PROXY_USER
+    assert endpoint.password == PROXY_PASSWORD
+    assert PROXY_USER not in endpoint.server
+    assert PROXY_PASSWORD not in endpoint.server
+
+    # A pool with no credential must not grow empty-string ones -- Playwright
+    # treats `username: ""` as an attempt to authenticate.
+    plain = split_proxy_credential("http://gate.residential.test:8080")
+    assert plain == ("http://gate.residential.test:8080", None, None)
+
+
+def test_the_proxy_credential_is_never_placed_on_the_browser_argv(tmp_path, monkeypatch):
+    """
+    04 review CR-03, at the driver boundary where the leak actually was.
+
+    `--proxy-server={proxy_url}` put the residential subscription credential on
+    Chrome's command line, readable by every process on the machine through the
+    process list and captured by any crash dump. That is the exact leak the job
+    spec travels on STDIN to avoid (`research/worker_launch.py`'s own docstring
+    says so), and it is the one place `_scrub` cannot reach, because the leak is
+    not in our stderr.
+
+    `nodriver.start` is intercepted rather than stubbed at the module level so
+    the assertion is made against the arguments the REAL driver builds.
+    """
+    nodriver = pytest.importorskip(
+        "nodriver",
+        reason=(
+            "nodriver's import is fragile on 3.14 (SPIKE-003 / upstream #2293). "
+            "The argv guarantee is still asserted structurally by "
+            "test_split_proxy_credential_separates_the_endpoint_from_the_subscription."
+        ),
+    )
+    from worker_scraper import browser
+
+    captured: dict = {}
+
+    class _Abort(Exception):
+        pass
+
+    async def _fake_start(**kwargs):
+        captured.update(kwargs)
+        raise _Abort("stop before a real Chrome is launched")
+
+    monkeypatch.setattr(nodriver, "start", _fake_start)
+
+    with pytest.raises(browser.BrowserUnavailable):
+        browser._fetch_with_nodriver(
+            "https://www.tiktok.com/@brightfoldstudio",
+            proxy_url=CREDENTIALED_PROXY,
+            profile=tmp_path,
+        )
+
+    argv = " ".join(captured["browser_args"])
+    # BOTH forms. Mutation-found: asserting only the DECODED password lets a
+    # verbatim `--proxy-server={proxy_url}` through, because what sits on the
+    # argv in that case is the still-percent-encoded `s3cr3t%2Dpw`. A leak in
+    # escaped form is a leak.
+    assert PROXY_PASSWORD not in argv, "the subscription password is on Chrome's argv"
+    assert "s3cr3t%2Dpw" not in argv, "the ENCODED password is on Chrome's argv"
+    assert PROXY_USER not in argv, "the subscription username is on Chrome's argv"
+    assert "@" not in argv, "userinfo survived into --proxy-server"
+    # And the proxy is still actually configured -- a fix that dropped the proxy
+    # entirely would pass every assertion above and breach REQ-013 instead.
+    assert "--proxy-server=http://gate.residential.test:8080" in argv
+
+
+def test_the_camoufox_driver_passes_the_credential_as_playwright_keys(
+    tmp_path, monkeypatch
+):
+    """
+    Same guarantee on the fallback driver, plus Playwright's actual contract.
+
+    Playwright takes `username` and `password` as separate keys; embedding
+    userinfo in `server` was both a leak and, by its own API, not how
+    authentication is supplied -- so the old code would have failed a real 407
+    even if nobody had been reading the process list.
+    """
+    camoufox_sync = pytest.importorskip("camoufox.sync_api")
+    from worker_scraper import browser
+
+    captured: dict = {}
+
+    class _Abort(Exception):
+        pass
+
+    class _FakeCamoufox:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+        def __enter__(self):
+            raise _Abort("stop before a real Firefox is launched")
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(camoufox_sync, "Camoufox", _FakeCamoufox)
+
+    with pytest.raises(browser.BrowserUnavailable):
+        browser._fetch_with_camoufox(
+            "https://www.tiktok.com/@brightfoldstudio",
+            proxy_url=CREDENTIALED_PROXY,
+            profile=tmp_path,
+        )
+
+    proxy = captured["proxy"]
+    assert proxy["server"] == "http://gate.residential.test:8080"
+    assert PROXY_PASSWORD not in proxy["server"]
+    assert PROXY_USER not in proxy["server"]
+    assert proxy["username"] == PROXY_USER
+    assert proxy["password"] == PROXY_PASSWORD
 
 
 # ---------------------------------------------------------------------------
