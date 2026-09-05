@@ -39,7 +39,16 @@ findings:
   warning: 10
   info: 8
   total: 22
-status: issues_found
+status: remediated
+# Was `issues_found` when written 2026-09-05. All four Criticals (grammar-cage
+# AttributeError, hardcoded velocity divisor, proxy credential on argv,
+# WorkerFailed escaping the dead letter) and WR-01, WR-02, WR-05, WR-06, WR-07
+# are fixed and committed, plus the security pass's UF-1/UF-2/UF-3 and T-04-12
+# (b84e729, e7ac1ee, 0011269, 5237a3b). Re-verified in the tree by
+# 04-VALIDATION's binding pass rather than taken from a report. STILL OPEN:
+# WR-04 (outlier section unwindowed), WR-08 (rows_written=0 after a mid-job
+# HealRejected), WR-09 (no unique index on trend_signals), WR-10 (900s timeout
+# vs 20-55s pacing), and 8 Infos.
 ---
 
 # Phase 4: Code Review Report

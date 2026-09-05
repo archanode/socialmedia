@@ -36,7 +36,16 @@ findings:
   warning: 13
   info: 5
   total: 20
-status: issues_found
+status: remediated
+# Was `issues_found` when written 2026-09-05. Both Criticals (CR-01 asset_path
+# type mismatch, CR-02 the permanent generation wedge) and WR-01..WR-09, WR-11,
+# WR-13 are fixed and committed (8a9a3be..5ca5773, plus the security pass
+# c5c3f79..04294a8). Verified in code by 03-VERIFICATION, not off commit
+# subjects. STILL OPEN by decision or dependency: WR-10 (temp dirs never swept
+# — whoever fixes it must keep the signed artifact alive), WR-12/DV-1
+# (health_check outside the credential watch — open by decision, since it
+# could then block boot), T-03-24 (re-download verify, needs 03-06 Task 3),
+# and IN-01/02/03/05.
 ---
 
 # Phase 3: Code Review Report
