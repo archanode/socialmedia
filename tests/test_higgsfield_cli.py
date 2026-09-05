@@ -431,7 +431,6 @@ def run_pipeline(conn, item_id, tmp_path, port):
         cta="Free on the App Store",
         port=port,
         classifier=passing_classifier,
-        upload=lambda uuid, path: f"https://example.invalid/{uuid}.jpg",
         work_dir=tmp_path / "work",
         poll_interval_s=0,
     )

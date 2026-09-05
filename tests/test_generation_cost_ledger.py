@@ -180,7 +180,6 @@ def run_pipeline(conn, item_id, generated_image, tmp_path, port, **kwargs):
         cta="Free on the App Store",
         port=port,
         classifier=passing_classifier,
-        upload=lambda uuid, path: f"https://example.invalid/{uuid}.jpg",
         work_dir=tmp_path / "work",
         poll_interval_s=0,
         **kwargs,
@@ -387,7 +386,6 @@ def test_a_refused_brief_spends_nothing_at_all(
             cta="c",
             port=port,
             classifier=passing_classifier,
-            upload=lambda uuid, path: "https://example.invalid/x.jpg",
             work_dir=tmp_path / "work",
         )
 
@@ -465,7 +463,6 @@ def test_a_failing_gate_leaves_the_variant_unselected(
         cta="Free on the App Store",
         port=port,
         classifier=unsafe,
-        upload=lambda uuid, path: f"https://example.invalid/{uuid}.jpg",
         work_dir=tmp_path / "work",
         poll_interval_s=0,
     )

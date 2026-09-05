@@ -215,7 +215,6 @@ def tick(db_conn, seeded, port, tmp_path, *, n=0, **kwargs):
     kwargs.setdefault("copywriter", fake_copywriter)
     kwargs.setdefault("brand_kit", BrandKit(palette={"headline": "#FFFFFF"}))
     kwargs.setdefault("balance_reader", lambda: Decimal("912.84"))
-    kwargs.setdefault("upload", lambda uuid, path: f"https://example.invalid/{uuid}")
     return run_generation_stage(
         seeded["run_id"],
         seeded["stage_id"],
@@ -280,7 +279,14 @@ def test_a_submit_on_one_tick_is_polled_to_completion_on_the_next(
     ).fetchall()
     assert len(variant) == 1
     assert variant[0][0] is True
-    assert variant[0][1].startswith("https://example.invalid/")
+    # `asset_path` is a LOCAL FILE, because that is what the only two readers of
+    # this column require: `publish/orchestrator._content_ref` hands it to
+    # `publish.upload.upload_asset`, which refuses anything that is not a file
+    # on this machine, and `ops/submit.run_submit` writes a file path into it
+    # for a hand-made post. This assertion used to require an
+    # `https://example.invalid/...` prefix, which pinned the injected stub's
+    # return value and let CR-01 through.
+    assert pathlib.Path(variant[0][1]).is_file()
     assert variant[0][2] == FakeCopy.caption
 
     assert db_conn.execute(
@@ -749,3 +755,137 @@ def test_an_absent_flag_reads_as_off_not_as_on(monkeypatch):
 
     monkeypatch.setattr(settings, "load_invariants", lambda **kw: {})
     assert settings.generation_trigger_enabled() is False
+
+
+# ---------------------------------------------------------------------------
+# CR-01 -- the generation -> publish seam, against the REAL upload precondition
+# ---------------------------------------------------------------------------
+
+
+class _StorageStub:
+    """
+    Stands in for `supabase.storage.from_(BUCKET)` and NOTHING else.
+
+    Deliberately not a stand-in for `upload_asset`. The bug this section exists
+    for was a recording double that replaced `upload_asset` itself, so the
+    assertion pinned the double's contract -- a URL in, a URL out -- while the
+    production function's `pathlib.Path(...).is_file()` precondition was never
+    reached. Stubbing one layer lower keeps that precondition in the test.
+    """
+
+    def __init__(self) -> None:
+        self.uploads: list[tuple[str, bytes, dict]] = []
+
+    # -- the supabase client shape `upload_asset` walks --
+    @property
+    def storage(self):
+        return self
+
+    def from_(self, bucket: str):
+        self.bucket = bucket
+        return self
+
+    def upload(self, *, path, file, file_options):
+        self.uploads.append((path, file, file_options))
+
+    def get_public_url(self, key: str) -> str:
+        return f"https://stub.invalid/storage/v1/object/public/content-assets/{key}"
+
+
+def test_the_recorded_asset_path_satisfies_the_real_upload_asset(
+    seeded, db_conn, background, tmp_path
+):
+    r"""
+    A generated variant's `asset_path` is publishable by `upload_asset` itself.
+
+    CR-01: `generate_variant` used to write the URL its own injected upload
+    returned into `content_variants.asset_path`, while
+    `publish/orchestrator._content_ref` reads that column and hands it to
+    `publish.upload.upload_asset` as a FILE. Every machine-generated post
+    therefore failed at publish with
+
+        UploadRefused: no such asset file: https:/xxxx.supabase.co/...
+
+    -- one slash, because `pathlib.Path` normalised it -- and no hand-made post
+    ever did, because `run_submit` writes a real file path into the same column.
+
+    This test crosses the seam with nothing faked between the stage and
+    `upload_asset`: the storage CLIENT is stubbed, the upload function is not.
+    Put a URL back in that column and this fails on the first branch of
+    `upload_asset`'s body.
+    """
+    from generation import c2pa_embed
+    from publish.upload import upload_asset
+
+    port = StagePort(background)
+    result = tick(db_conn, seeded, port, tmp_path, n=1)
+    assert len(result["started"]) == 1
+
+    content_uuid, asset_path = db_conn.execute(
+        "SELECT ci.uuid::text, cv.asset_path "
+        "FROM content_items ci JOIN content_variants cv "
+        "  ON cv.content_item_id = ci.id AND cv.is_selected "
+        "WHERE ci.id = %s",
+        (seeded["item_id"],),
+    ).fetchone()
+
+    client = _StorageStub()
+    url = upload_asset(content_uuid, asset_path, client=client)
+
+    # The bytes that reached storage are the SIGNED bytes, byte for byte.
+    assert len(client.uploads) == 1
+    key, body, options = client.uploads[0]
+    assert body == pathlib.Path(asset_path).read_bytes()
+    # D-35: the object key IS the item's uuid, with nothing in between. The old
+    # generation-side upload used `{uuid}-v{variant_id}`, so the bytes the
+    # platform fetched were never the object the manifest was verified against
+    # in process.
+    assert key == content_uuid
+    assert options["content-type"] == "image/jpeg"
+    assert url.endswith(content_uuid)
+
+    # And they still carry the provenance the ordering rule exists to produce.
+    assert c2pa_embed.verify_manifest(asset_path)["validation_state"] == "Valid"
+
+
+def test_generation_leaves_no_public_object_before_approval(
+    seeded, db_conn, background, tmp_path, monkeypatch
+):
+    """
+    A refused render must not acquire a permanent public URL.
+
+    `publish/upload.public_url_for` states the licence for D-35's public,
+    permanent, unguessable-in-practice URLs plainly: "refused content never gets
+    one". The generation-side upload ran unconditionally, BEFORE approval and
+    regardless of `is_selected`, so every gate-refused render got one anyway.
+    The fix is structural -- generation has no upload seam at all -- and this
+    asserts the structural fact rather than a flag: `upload_asset` is never
+    reached from a generation tick, not even on the path that produced bytes.
+    """
+    import publish.upload as upload_module
+
+    calls: list[tuple] = []
+
+    def exploding_upload(*args, **kwargs):
+        calls.append((args, kwargs))
+        raise AssertionError(
+            "generation called the publish path's upload. Bytes reached a "
+            "world-readable bucket before an operator approved anything."
+        )
+
+    monkeypatch.setattr(upload_module, "upload_asset", exploding_upload)
+
+    port = StagePort(background)
+    refused = tick(
+        db_conn, seeded, port, tmp_path, n=1, classifier=garbled_classifier
+    )
+
+    assert len(refused["gate_failed"]) == 1
+    assert calls == []
+    # The bytes exist locally and the row points at them, so an operator can
+    # still see what the gate refused.
+    path = db_conn.execute(
+        "SELECT asset_path FROM content_variants WHERE content_item_id = %s",
+        (seeded["item_id"],),
+    ).fetchone()[0]
+    assert pathlib.Path(path).is_file()

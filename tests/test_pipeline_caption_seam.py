@@ -174,7 +174,6 @@ def run(db_conn, item_id, image, tmp_path, classifier=None, **kwargs):
         cta="Play free today",
         port=FakePort(image_path=image),
         classifier=classifier or CountingClassifier(),
-        upload=lambda uuid, path: f"https://example.invalid/{uuid}.jpg",
         work_dir=tmp_path / "work",
         poll_interval_s=0,
         **kwargs,

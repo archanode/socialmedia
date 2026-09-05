@@ -11,7 +11,7 @@ as 03-03's unwired caption filter, which 03-04 had to come back and connect.
 
 So this file asserts the CONNECTION and the ORDER, not the parts:
 
-    submit/poll (once per clip) -> assemble -> gates -> C2PA -> verify -> upload
+    submit/poll (once per clip) -> assemble -> gates -> C2PA -> verify
 
 The order is observed at the seams by wrapping the real functions, because
 "the output is an mp4" is satisfied by half a dozen wrong pipelines. Two
@@ -164,12 +164,6 @@ def asset_and_item(clean_b5_tables, db_conn):
 
 
 def run_video(db_conn, item_id, port, tmp_path, **kwargs):
-    uploads: list[tuple[str, str]] = []
-
-    def upload(content_uuid, path):
-        uploads.append((content_uuid, path))
-        return f"https://example.invalid/{content_uuid}.mp4"
-
     kwargs.setdefault("classifier", passing_classifier)
     kwargs.setdefault("clip_prompts", CLIP_PROMPTS)
     result = pipeline.generate_variant(
@@ -184,12 +178,10 @@ def run_video(db_conn, item_id, port, tmp_path, **kwargs):
         headline="Deal yourself in",
         cta="Play free today",
         port=port,
-        upload=upload,
         work_dir=tmp_path / "work",
         poll_interval_s=0,
         **kwargs,
     )
-    result["_uploads"] = uploads
     return result
 
 
@@ -223,8 +215,15 @@ def test_the_variants_asset_is_the_assembled_cut_not_a_generated_clip(
     assert (streams["video"]["width"], streams["video"]["height"]) == (1080, 1920)
     assert streams["audio"]["codec_name"] == "aac"
 
-    # The uploaded path is the SIGNED cut, not the composite or a raw clip.
-    assert result["_uploads"][0][1] == result["asset_path"]
+    # The path RECORDED for publish is the SIGNED cut, not the composite, not a
+    # raw clip, and not a URL. `publish.upload.upload_asset` reads this column
+    # and refuses anything that is not a file on this machine (CR-01).
+    recorded = db_conn.execute(
+        "SELECT asset_path FROM content_variants WHERE id = %s",
+        (result["variant_id"],),
+    ).fetchone()[0]
+    assert recorded == result["asset_path"]
+    assert pathlib.Path(recorded).is_file()
 
 
 def test_one_generation_per_shot_not_one_reused_clip(
@@ -260,7 +259,7 @@ def test_the_call_order_across_the_seams(
     asset_and_item, db_conn, clip_files, tmp_path, monkeypatch
 ):
     """
-    submit/poll xN -> assemble -> gates -> c2pa -> verify -> upload.
+    submit/poll xN -> assemble -> gates -> c2pa -> verify, and nothing after.
 
     Observed by wrapping the real functions rather than inferred from the
     output, because the output is satisfied by several wrong orders -- notably
@@ -308,11 +307,7 @@ def test_the_call_order_across_the_seams(
 
     port = OrderedPort(clip_files)
 
-    def upload(content_uuid, path):
-        order.append("upload")
-        return f"https://example.invalid/{content_uuid}.mp4"
-
-    pipeline.generate_variant(
+    result = pipeline.generate_variant(
         db_conn,
         content_item_id=asset_and_item[1],
         kind="video",
@@ -326,7 +321,6 @@ def test_the_call_order_across_the_seams(
         cta="Play free today",
         classifier=passing_classifier,
         port=port,
-        upload=upload,
         work_dir=tmp_path / "work",
         poll_interval_s=0,
     )
@@ -337,12 +331,16 @@ def test_the_call_order_across_the_seams(
     tail = order[2 * len(CLIP_PROMPTS) :]
     # `verify` appears twice: `embed_manifest` reads its own output back in the
     # same process (03-RESEARCH Pitfall 4), which is the read that proves the
-    # bytes about to be uploaded still carry the manifest.
+    # bytes recorded for publish still carry the manifest.
     assert tail[0] == "assemble"
     assert tail[1] == "gates"
     assert tail[2] == "c2pa"
     assert "verify" in tail[3:]
-    assert tail[-1] == "upload"
+    # C2PA is the LAST thing that touches these bytes. There is no upload seam
+    # here any more (CR-01): the signed file is recorded by path and the publish
+    # path uploads it after approval, so the tail ends at the signature.
+    assert tail[-1] == "verify"
+    assert pathlib.Path(result["asset_path"]).is_file()
 
     assert order.index("assemble") < order.index("c2pa"), (
         "C2PA must come after every ffmpeg encode. Signing first leaves "
@@ -351,21 +349,25 @@ def test_the_call_order_across_the_seams(
     )
 
 
-def test_the_uploaded_bytes_carry_a_verifiable_manifest(
+def test_the_recorded_bytes_carry_a_verifiable_manifest(
     asset_and_item, db_conn, clip_files, tmp_path
 ):
     """
     The end state the ordering exists to protect, asserted on the file itself.
 
     The order test can be satisfied by calls in the right sequence over the
-    wrong file. This reads the manifest back off exactly the path that was
-    handed to `upload`.
+    wrong file. This reads the manifest back off exactly the path stored in
+    `content_variants.asset_path` -- the value the publish path will hand to
+    `upload_asset`, not an intermediate the test happens to know about.
     """
     port = VideoPort(clip_files)
     result = run_video(db_conn, asset_and_item[1], port, tmp_path)
 
-    uploaded = pathlib.Path(result["_uploads"][0][1])
-    read_back = c2pa_embed.verify_manifest(uploaded)
+    recorded = db_conn.execute(
+        "SELECT asset_path FROM content_variants WHERE id = %s",
+        (result["variant_id"],),
+    ).fetchone()[0]
+    read_back = c2pa_embed.verify_manifest(pathlib.Path(recorded))
     assert read_back["validation_state"] == "Valid"
     assert read_back["digital_source_type"] == (
         c2pa_embed.COMPOSITE_WITH_TRAINED_ALGORITHMIC_MEDIA
@@ -648,7 +650,6 @@ def test_the_image_lane_still_composites_and_never_assembles(
         cta="Play free today",
         classifier=passing_classifier,
         port=port,
-        upload=lambda uuid, path: f"https://example.invalid/{uuid}.jpg",
         work_dir=tmp_path / "work",
         poll_interval_s=0,
     )

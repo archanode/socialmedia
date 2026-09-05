@@ -428,11 +428,11 @@ def test_live_tracer_one_image_end_to_end(clean_b5_tables, tmp_path):
     work. This is the only test that can say otherwise, which is why it runs
     against the live CLI, live Haiku and the live database rather than fakes.
 
-    The upload is a recording stub. `upload_asset` is Phase 2's proven path and
-    re-proving it here would put a permanent public object in the brand's bucket
-    on every suite run, for a step this plan did not change. What IS asserted is
-    that the bytes handed to upload carry a verifiable manifest -- which is the
-    property the ordering rule exists to produce.
+    Nothing is uploaded. Generation records a local signed FILE in
+    `content_variants.asset_path` and the publish path uploads it after approval
+    (CR-01), so a suite run leaves no public object in the brand's bucket. What
+    IS asserted is that the bytes named by that column carry a verifiable
+    manifest -- which is the property the ordering rule exists to produce.
     """
     from db.client import get_conn
 
@@ -452,12 +452,6 @@ def test_live_tracer_one_image_end_to_end(clean_b5_tables, tmp_path):
         "VALUES (%s, 'image_post', 'planned') RETURNING id",
         (asset_id,),
     ).fetchone()[0]
-
-    uploaded: list[tuple[str, str]] = []
-
-    def recording_upload(content_uuid: str, file_path: str) -> str:
-        uploaded.append((content_uuid, file_path))
-        return f"https://example.invalid/tracer/{content_uuid}.jpg"
 
     # Record the envelopes the run actually observes, so the fixtures 03-02's
     # fake is built against stay honest rather than becoming a snapshot of one
@@ -486,7 +480,6 @@ def test_live_tracer_one_image_end_to_end(clean_b5_tables, tmp_path):
         headline="Deal yourself in this autumn",
         cta="Free on the App Store",
         port=HiggsfieldCLI(conn=conn),
-        upload=recording_upload,
         work_dir=tmp_path,
         on_poll_record=capture,
         aspect_ratio="1:1",
@@ -500,7 +493,10 @@ def test_live_tracer_one_image_end_to_end(clean_b5_tables, tmp_path):
     ).fetchone()
     assert row is not None
     asset_path, qa_json, is_selected, gen_job_id = row
-    assert asset_path == result["asset_url"]
+    assert asset_path == result["asset_path"]
+    # The column is a LOCAL FILE, which is what `publish.upload.upload_asset`
+    # requires of it. A URL here fails every generated publish (CR-01).
+    assert pathlib.Path(asset_path).is_file()
     # SET equality, not list. `qa_json` is a Postgres `jsonb` column and jsonb
     # does not preserve key insertion order -- it stores keys sorted by length
     # then bytewise, so this round-trips as spec, phash, safety, aesthetic,
@@ -541,10 +537,8 @@ def test_live_tracer_one_image_end_to_end(clean_b5_tables, tmp_path):
         "so it precedes the QA gates' llm rows"
     )
 
-    # -- the bytes that were uploaded still carry the manifest ---------------
-    assert len(uploaded) == 1
-    _, uploaded_path = uploaded[0]
-    info = verify_manifest(uploaded_path)
+    # -- the bytes RECORDED FOR PUBLISH still carry the manifest -------------
+    info = verify_manifest(asset_path)
     assert info["validation_state"] == "Valid"
     assert info["digital_source_type"].endswith("compositeWithTrainedAlgorithmicMedia")
     # And the honest half: this is NOT platform-recognised disclosure. D-49's

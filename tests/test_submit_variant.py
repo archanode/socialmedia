@@ -25,8 +25,10 @@ tell a wired path from an unwired one.
 from __future__ import annotations
 
 import json
+import pathlib
 
 import pytest
+from PIL import Image
 
 import ops.submit as submit_module
 from connectors.fakes.fake_zernio import FakeZernioPublisher
@@ -51,7 +53,37 @@ from tests.test_publish_idempotency import (  # reuse 02-01's proven doubles
 )
 
 CAPTION = "A calm Sunday hand of gin rummy. Made with AI."
-ASSET_URL = "https://fake.supabase.invalid/storage/v1/object/public/content-assets/x.jpg"
+
+#: The `content_variants.asset_path` a generated variant carries: a LOCAL FILE
+#: on this machine, set by `_signed_asset_file` below.
+#:
+#: It used to be a URL constant, and that single line is what let CR-01 through
+#: undetected for a whole phase. `publish.upload.upload_asset` -- the production
+#: seam `submit_variant` calls -- does `pathlib.Path(...).is_file()` and refuses
+#: anything else, so a URL seeded here can only ever pass against a recording
+#: double that replaced `upload_asset` itself. Every test in this file agreed
+#: with the double instead of with the function.
+ASSET_PATH: str = ""
+
+#: "the caller did not say", distinct from an explicit `asset_path=None`.
+_DEFAULT_ASSET = object()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _signed_asset_file(tmp_path_factory):
+    """
+    Real bytes on disk, standing in for what `generate_variant` leaves behind.
+
+    Module-scoped and autouse because `seed_generated_item`'s default has to
+    resolve to it, and a signed artifact is immutable once written -- there is
+    nothing for one test to do to it that another would notice.
+    """
+    global ASSET_PATH
+    path = tmp_path_factory.mktemp("generated") / "final-job-0.jpg"
+    Image.new("RGB", (1080, 1350), (28, 64, 44)).save(path, quality=92)
+    ASSET_PATH = str(path)
+    yield path
+    ASSET_PATH = ""
 
 
 def passing_verdicts(**overrides) -> dict:
@@ -70,7 +102,7 @@ def seed_generated_item(
     *,
     qa_json=None,
     caption=CAPTION,
-    asset_path=ASSET_URL,
+    asset_path=_DEFAULT_ASSET,
     is_selected=True,
     with_lineage=True,
     kind="image",
@@ -80,6 +112,11 @@ def seed_generated_item(
     variant with bytes, a caption and verdicts, and a generation_jobs row
     proving the media came out of this pipeline.
     """
+    # A sentinel rather than `None`, because `asset_path=None` is a REAL case
+    # here: `test_refused_when_the_variant_has_no_bytes_or_no_caption` seeds a
+    # NULL column on purpose, and a default that swallowed it would delete that
+    # refusal's coverage while leaving the test green.
+    asset_path = ASSET_PATH if asset_path is _DEFAULT_ASSET else asset_path
     item_id = conn.execute(
         "INSERT INTO content_items (asset_id, kind, status) "
         "VALUES (%s, %s, 'generated') RETURNING id",
@@ -163,6 +200,127 @@ def adapter_post_info(fake, content_item_id, channel_id):
 # ---------------------------------------------------------------------------
 
 
+class StorageStub:
+    """
+    `supabase.storage.from_(BUCKET)`, and nothing above it.
+
+    The point of stubbing HERE rather than at `upload_asset` is that everything
+    above this line stays production code: the `is_file()` precondition, the
+    object key derivation, the content-type derivation and the byte read all
+    run for real.
+    """
+
+    def __init__(self) -> None:
+        self.uploads: list[tuple[str, bytes, dict]] = []
+
+    @property
+    def storage(self):
+        return self
+
+    def from_(self, bucket: str):
+        self.bucket = bucket
+        return self
+
+    def upload(self, *, path, file, file_options):
+        self.uploads.append((path, file, file_options))
+
+    def get_public_url(self, key: str) -> str:
+        return f"https://stub.invalid/storage/v1/object/public/content-assets/{key}"
+
+
+def test_it_publishes_through_the_real_upload_asset_not_a_double(generated):
+    r"""
+    The generation -> publish seam, with `upload_asset` itself in the path.
+
+    CR-01. Every other test in this file injects `RecordingUpload`, which
+    accepts whatever it is handed and returns a URL. That double is what made a
+    whole phase's worth of green tests compatible with a column holding a URL
+    where `upload_asset` requires a file:
+
+        UploadRefused: no such asset file: https:/xxxx.supabase.co/...
+
+    Here the only thing faked is the Supabase CLIENT. `upload_asset` runs, so
+    its precondition runs, so seeding this file's variant with a URL again --
+    or having `generate_variant` write one -- turns this green test red.
+    """
+    import functools
+
+    from publish.upload import upload_asset
+
+    conn, _asset_id, channels, item_id, _variant_id = generated
+    channel_id = channels["instagram"]
+    fake = FakeZernioPublisher(platform="instagram")
+    client = StorageStub()
+
+    result = drive(
+        conn,
+        item_id,
+        handles=("@gen_ig",),
+        adapters={channel_id: fake},
+        upload=functools.partial(upload_asset, client=client),
+    )
+
+    assert [r.status for r in result.results] == ["published"], (
+        f"the publish failed with the real upload seam in the path: "
+        f"{[r.error for r in result.results]}"
+    )
+
+    # Exactly one object, keyed by the item's uuid (D-35), carrying the
+    # variant's own bytes.
+    assert len(client.uploads) == 1
+    key, body, options = client.uploads[0]
+    assert key == result.content_uuid
+    assert body == pathlib.Path(ASSET_PATH).read_bytes()
+    assert options["content-type"] == "image/jpeg"
+
+    # And the URL the platform was handed is the one storage returned for that
+    # key -- not a value this test or the variant row invented.
+    shipped_url = next(
+        c["asset_path"] for c in fake.calls if c["method"] == "publish"
+    )
+    assert shipped_url == client.get_public_url(key)
+
+
+def test_a_variant_whose_asset_path_is_not_a_local_file_fails_at_upload(generated):
+    """
+    The negative control for the test above, and the exact CR-01 symptom.
+
+    Without this, the positive test could pass because `upload_asset` had been
+    quietly loosened to accept anything. This pins the refusal that makes the
+    positive test meaningful: a URL in `asset_path` is not publishable, and the
+    channel fails at the upload rather than posting something.
+    """
+    import functools
+
+    from publish.upload import upload_asset
+
+    conn, asset_id, channels, _item_id, _variant_id = generated
+    channel_id = channels["instagram"]
+    item_id, _variant = seed_generated_item(
+        conn,
+        asset_id,
+        asset_path=(
+            "https://fake.supabase.invalid/storage/v1/object/public/"
+            "content-assets/x.jpg"
+        ),
+    )
+    fake = FakeZernioPublisher(platform="instagram")
+    client = StorageStub()
+
+    result = drive(
+        conn,
+        item_id,
+        handles=("@gen_ig",),
+        adapters={channel_id: fake},
+        upload=functools.partial(upload_asset, client=client),
+    )
+
+    assert [r.status for r in result.results] == ["failed"]
+    assert "no such asset file" in (result.results[0].error or "")
+    assert client.uploads == []
+    assert [c for c in fake.calls if c["method"] == "publish"] == []
+
+
 def test_a_gated_variant_publishes_with_its_own_caption_and_media(generated):
     """
     The caption on the wire is the variant's `caption_text`, byte-identical.
@@ -188,7 +346,7 @@ def test_a_gated_variant_publishes_with_its_own_caption_and_media(generated):
 
     # The bytes uploaded are the VARIANT's asset_path, resolved by the publish
     # path itself -- this function does not pass media in, and must not.
-    assert upload.calls == [(result.content_uuid, ASSET_URL)]
+    assert upload.calls == [(result.content_uuid, ASSET_PATH)]
 
     rows = conn.execute(
         "SELECT status, platform_post_id, ai_disclosed FROM publications "

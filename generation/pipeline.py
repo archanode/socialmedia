@@ -1,5 +1,5 @@
 """
-`generate_variant()`: brief -> model -> composite/assemble -> gates -> C2PA -> upload.
+`generate_variant()`: brief -> model -> composite/assemble -> gates -> C2PA -> record.
 
 Two lanes, one sequence
 ------------------------
@@ -10,7 +10,7 @@ with the hook first and captions burned in, and hands that cut to the same tail.
 The lanes diverge for exactly one step -- `compositing.composite_image` versus
 `assembly.assemble` -- and share everything before and after it: the REQ-025
 brief gate, the REQ-009 ledger-before-the-call ordering, the ambiguous-failure
-handling, the five gates, the C2PA embed, the upload and the row updates. That
+handling, the five gates, the C2PA embed and the row updates. That
 is deliberate. A second pipeline for video would be a second place for the
 ordering rules below to be got wrong, and the rules are the product.
 
@@ -36,11 +36,11 @@ three points in it are contractual rather than stylistic:
      answered gets 'failed'. Recording an unknown outcome as a known one is the
      same defect REQ-001's outbox exists to prevent, one boundary over.
 
-  4. `embed_manifest` is the LAST write and `upload_asset` immediately follows.
-     Nothing touches the file in between -- 03-TOOLING-PROBE.md §4 measured that
-     a Pillow re-encode after signing leaves `ManifestNotFound`, so a reordering
-     here silently publishes unprovenanced bytes while every function still
-     returns success.
+  4. `embed_manifest` is the LAST write to the bytes, and the path it produces
+     is what goes into `content_variants.asset_path`. Nothing touches the file
+     after it -- 03-TOOLING-PROBE.md §4 measured that a Pillow re-encode after
+     signing leaves `ManifestNotFound`, so a reordering here silently publishes
+     unprovenanced bytes while every function still returns success.
 
      The video lane inherits this rule UNCHANGED, and it had to be re-measured
      before that could be said: sign an assembled mp4, re-encode it with ffmpeg,
@@ -54,11 +54,19 @@ three points in it are contractual rather than stylistic:
 
 Injectable seams, production defaults
 --------------------------------------
-`port`, `classifier` and `upload` default to the real HiggsfieldCLI, the real
-Haiku call and Phase 2's `publish.upload.upload_asset`. The parameters exist so
-unit tests can drive the whole sequence without the CLI, the SDK or Supabase --
-the same `run_submit` precedent Phase 2 established, and the reason the ordering
-assertions above can be tested at all.
+`port` and `classifier` default to the real HiggsfieldCLI and the real Haiku
+call. The parameters exist so unit tests can drive the whole sequence without
+the CLI or the SDK -- the same `run_submit` precedent Phase 2 established, and
+the reason the ordering assertions above can be tested at all.
+
+There is deliberately NO upload seam (CR-01). This function produces a signed
+file and records its LOCAL PATH in `content_variants.asset_path`; the bytes
+reach Supabase from the publish path, after approval, under the item's own
+object key. Two reasons, and neither is tidiness: `publish.upload.upload_asset`
+refuses anything that is not a file on this machine, so a URL in that column
+fails every generated publish; and `publish/upload.public_url_for`'s licence for
+D-35's public, permanent URLs is that "refused content never gets one", which an
+upload running before the gates' verdict is read cannot honour.
 
 Polling
 --------
@@ -460,7 +468,6 @@ def generate_variant(
     label: str = "v1",
     classifier: Callable[..., Any] | None = None,
     port: Any = None,
-    upload: Callable[..., str] | None = None,
     work_dir: pathlib.Path | None = None,
     poll_timeout_s: int = POLL_TIMEOUT_S,
     poll_interval_s: int = POLL_INTERVAL_S,
@@ -473,8 +480,15 @@ def generate_variant(
     Take one brief -- or one shot list -- to a selected `content_variants` row.
 
     Returns `{"variant_id", "generation_job_id", "generation_job_ids", "job_id",
-    "job_ids", "asset_url", "asset_path", "cover_path", "duration_s", "kind",
+    "job_ids", "asset_path", "cover_path", "duration_s", "kind",
     "qa_json", "is_selected", "credits", "cost_usd"}`.
+
+    `asset_path` -- the value written to `content_variants.asset_path` -- is a
+    LOCAL FILE PATH to the signed artifact, never a URL. This function does not
+    upload: the upload step belongs to the publish path (D-34/35/36), which is
+    also what keeps refused content from ever acquiring a public URL. See the
+    comment at the record step for the full argument and the lifetime
+    obligation it creates.
 
     `kind="video"` requires `clip_prompts`: one prompt per shot, each submitted
     and polled separately, then assembled. `hook_clip_index` names which of them
@@ -782,7 +796,7 @@ def generate_variant(
     )
     selected = qa_gates.all_passed(verdicts)
 
-    # -- 7. C2PA LAST, then upload, with nothing in between ------------------
+    # -- 7. C2PA LAST, and it is the LAST write to these bytes ----------------
     #
     # Same step, same position, both lanes. The only difference is the suffix,
     # and it has to be the RIGHT suffix: `c2pa` selects its container binding
@@ -795,11 +809,34 @@ def generate_variant(
         prompt_digest=c2pa_embed.digest_prompt(scene_prompt),
     )
 
-    content_uuid = _content_uuid(conn, content_item_id, variant_id)
-    do_upload = upload or _default_upload
-    asset_url = do_upload(content_uuid, str(signed))
-
     # -- 7. Record -----------------------------------------------------------
+    #
+    # `asset_path` is a LOCAL FILE PATH. It is not a URL, and this is the one
+    # place in the system that could plausibly make it one, so the reasoning
+    # lives here (CR-01, 03-REVIEW):
+    #
+    #   * `publish/orchestrator._content_ref` reads this column and hands it
+    #     straight to `publish.upload.upload_asset`, which does
+    #     `pathlib.Path(...).is_file()` and REFUSES anything that is not a file
+    #     on this machine. `ops/submit.run_submit` writes a real file path into
+    #     the same column for a hand-made post. Two readers already agree on
+    #     "local path"; a URL written here fails every generated publish with
+    #     `no such asset file: https:/...` -- a mangled single slash, because
+    #     pathlib normalised it -- and nothing in that message points at the
+    #     real cause.
+    #   * Generation must not upload. D-34/35/36 put the upload step in the
+    #     PUBLISH path, and `publish/upload.public_url_for`'s stated licence for
+    #     public, permanent, unguessable-in-practice URLs is that "refused
+    #     content never gets one". An upload here runs BEFORE approval and
+    #     regardless of `selected`, so every gate-refused render would get a
+    #     permanent public URL. That is the property, not a tidiness argument.
+    #
+    # The lifetime obligation this creates is real and is stated so it cannot be
+    # broken by accident: these bytes must still be on disk when the operator
+    # approves, which may be hours later and in a different process. Anything
+    # that sweeps `work` (see WR-10) must exclude the signed artifact or move it
+    # somewhere durable first and store THAT path here.
+    #
     # `attribution_url` is stored as PUBLISHED, not recomputed on read (D-51).
     # If the base link is ever rotated or the parameter renamed, a recomputed
     # URL would silently stop matching the one a real human clicked, and the
@@ -810,7 +847,7 @@ def generate_variant(
         "attribution_url = %s, qa_json = %s, is_selected = %s, "
         "generation_job_id = %s WHERE id = %s",
         (
-            asset_url,
+            str(signed),
             caption,
             attribution_url,
             _json(verdicts),
@@ -837,7 +874,6 @@ def generate_variant(
         "job_id": job_id,
         "job_ids": job_ids,
         "kind": kind,
-        "asset_url": asset_url,
         "asset_path": str(signed),
         "cover_path": str(cover_path) if cover_path else None,
         "duration_s": duration_s,
@@ -1002,29 +1038,14 @@ def _price(port: Any, job_type: str, scene_prompt: str, *, conn: Any, **params: 
     return cost_dry_run(job_type, scene_prompt, conn=conn, **params)
 
 
-def _content_uuid(conn: Any, content_item_id: int, variant_id: int) -> str:
-    """
-    The storage object key (D-35: the key IS the uuid, nothing in between).
-
-    Per VARIANT, not per item: several variants of one item are several distinct
-    objects, and keying on the item would have the second overwrite the first.
-    """
-    row = conn.execute(
-        "SELECT uuid FROM content_items WHERE id = %s", (content_item_id,)
-    ).fetchone()
-    if row is None or not row[0]:
-        raise LookupError(
-            f"content_items {content_item_id} has no uuid. The column is NOT "
-            f"NULL DEFAULT gen_random_uuid(), so this means the row is missing, "
-            f"not that the uuid is optional."
-        )
-    return f"{row[0]}-v{variant_id}"
-
-
-def _default_upload(content_uuid: str, file_path: str) -> str:
-    from publish.upload import upload_asset
-
-    return upload_asset(content_uuid, file_path)
+# There is deliberately no `_content_uuid` / `_default_upload` here any more.
+# They existed to give generation its own storage object key
+# (`{item_uuid}-v{variant_id}`) and its own upload step, which put the same
+# bytes in the bucket under a DIFFERENT key from the one the publish path uses
+# (`{item_uuid}`, `publish/upload._object_key`) and wrote the resulting URL into
+# the column both other readers treat as a file path. Both halves are CR-01.
+# Generation produces bytes; publish uploads them, once, under the item's own
+# key, after approval.
 
 
 def _json(value: Any) -> str:

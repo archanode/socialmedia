@@ -142,7 +142,6 @@ def run_generation_stage(
     copywriter: Callable[..., Any] | None = None,
     generator: Callable[..., dict[str, Any]] | None = None,
     port: Any = None,
-    upload: Callable[..., str] | None = None,
     classifier: Callable[..., Any] | None = None,
     work_dir: pathlib.Path | None = None,
 ) -> dict[str, Any]:
@@ -152,10 +151,14 @@ def run_generation_stage(
     Returns the dict persisted to `pipeline_stages.output_json`.
 
     Every external seam is a parameter with a production default, `run_submit`
-    style: the balance reader, the copywriter, the generator, the port, the
-    upload step and the classifier. There is no test-only branch anywhere in
-    the flow, because a branch is where the tested path and the real path start
-    to disagree.
+    style: the balance reader, the copywriter, the generator, the port and the
+    classifier. There is no test-only branch anywhere in the flow, because a
+    branch is where the tested path and the real path start to disagree.
+
+    There is deliberately no `upload` seam. Generation writes a local signed
+    file into `content_variants.asset_path`; the bytes reach Supabase from the
+    PUBLISH path, after approval (CR-01, and `publish/upload.py`'s D-34/35/36
+    argument that refused content must never acquire a public URL).
 
     Raises rather than swallowing when the stage cannot proceed at all -- a
     refused spend, an unreadable balance, an undelivered brand kit. The state
@@ -247,7 +250,6 @@ def run_generation_stage(
                 wait=False,
                 brand_kit=kit,
                 port=port,
-                upload=upload,
                 classifier=classifier,
                 work_dir=work_dir,
                 **context,
@@ -314,7 +316,6 @@ def run_generation_stage(
                 attribution_url=attribution_url,
                 brand_kit=kit,
                 port=port,
-                upload=upload,
                 classifier=classifier,
                 work_dir=work_dir,
                 **brief.params,
