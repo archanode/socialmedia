@@ -433,6 +433,18 @@ last_updated: 2026-09-04T18:20:00.000Z
     "reason": "",
     "recorded_at": "2026-09-04T18:20:00.000Z",
     "resolved_at": null
+  },
+  {
+    "id": 33,
+    "kind": "structural-gap",
+    "phase": "04",
+    "file": "db/migrate.py",
+    "line": null,
+    "description": "NOTHING BUT THE TEST SUITE APPLIES MIGRATIONS. Confirmed by direct query 2026-09-05: production's schema_migrations holds only 001-004, while db/migrations/ holds 008. Missing there: 005_attribution_url (Phase 3's per-post Singular column), 006_competitor_median_grain, 007_selector_store, 008_competitor_post_identity. grep for the runner finds db/migrate.py itself plus tests/conftest.py and two test modules -- no caller in orchestrator/, ops/, or any service startup path. The suite migrates its OWN database (the one Phase 2 gave it), so 2,041 tests pass green against a fully-migrated schema while production sits four behind and nothing reports the drift until a runtime error. This is why 04-VERIFICATION found the research pipeline cannot execute in production at all, and why Phase 3's attribution would fail the first time it ran. The operator was offered a startup gate (refuse / auto-apply / warn) and chose to run the migration by hand for now, so the STRUCTURAL half stays open: the same drift will recur the next time a phase adds a migration. Whoever closes it should note that auto-applying DDL from an unattended LocalSystem service is the riskier of the two obvious fixes -- a migration that succeeds but is wrong is far harder to notice than one that refused to start.",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-09-05T00:00:00.000Z",
+    "resolved_at": null
   }
 ]
 ````
