@@ -64,6 +64,67 @@ def test_the_baseline_is_normalised_to_a_48h_equivalent_window():
     assert compute_velocity(100, 3000) == pytest.approx(0.5)
 
 
+@pytest.mark.parametrize("days", [7, 30, 90])
+def test_a_flat_series_is_neutral_in_every_supported_window(days):
+    """
+    04 review CR-02. The property that pins the divisor to the SERIES.
+
+    A perfectly flat popularity curve is neither rising nor decaying, in any
+    window, and the only ratio that says so is exactly 1.0. Before the fix the
+    divisor was the hardcoded `BASELINE_WINDOWS` (30/2 = 15) regardless of how
+    many points were supplied, so the same flat curve returned 4.286 at n=7
+    (staging `rising`) and 0.333 at n=90 (staging `saturated`) -- the formula
+    was reporting the REQUEST, not the series.
+
+    7, 30 and 90 are not arbitrary: `fetch_trending_hashtags` validates
+    `period_days in (7, 30, 90)` and `snapshot_trends` passes the choice
+    through to `expected_days`, so all three are supported inputs rather than
+    misuse.
+
+    The stage assertion is deliberately here as well as the ratio. A test that
+    only checked the number could still pass while the number meant nothing to
+    the operator; `stage_for` is what reaches the digest.
+    """
+    ratio = velocity_from_daily_series([100.0] * days, expected_days=days)
+    assert ratio == pytest.approx(1.0)
+    assert stage_for(ratio, [100.0] * days) == "peak"
+
+
+def test_the_divisor_follows_the_series_length_not_the_requested_window():
+    """
+    The companion to the flat-series test: a series LONGER than requested.
+
+    `expected_days` is a floor, not an equality -- a surface may return more
+    points than were asked for, and `baseline` is the sum of the WHOLE series.
+    So the divisor has to come from `len(values)`, and using `expected_days`
+    would be a second, subtler version of the same bug. 40 flat points against
+    a 30-day expectation is still a flat series and still 1.0.
+    """
+    assert velocity_from_daily_series([5.0] * 40, expected_days=30) == pytest.approx(1.0)
+
+    # And a genuinely non-flat 90-day series still moves, so the fix has not
+    # simply flattened the statistic into always-1.0.
+    spiky = [1.0] * 88 + [50.0, 50.0]
+    ratio = velocity_from_daily_series(spiky, expected_days=90)
+    assert ratio > RISING_RATIO_MIN
+    assert stage_for(ratio, spiky) == "rising"
+
+
+def test_an_impossible_baseline_window_count_refuses():
+    """
+    `baseline_windows` is a divisor, so zero or negative is not a baseline.
+
+    Unreachable from `velocity_from_daily_series` (the `series_too_short` guard
+    already forces at least `TRAILING_WINDOW_DAYS` points, so the derived count
+    is at least 1.0), but `compute_velocity` is exported and a future caller
+    could pass one. Refusing beats a ZeroDivisionError or a negative ratio.
+    """
+    for bad in (0, -15.0):
+        with pytest.raises(VelocityUnmeasurable) as exc:
+            compute_velocity(200, 3000, baseline_windows=bad)
+        assert exc.value.reason == "baseline_windows_invalid"
+
+
 def test_a_zero_baseline_refuses_instead_of_dividing():
     """
     The division-blowup guard. `inf`, `0.0` and `1.0` are all claims this data

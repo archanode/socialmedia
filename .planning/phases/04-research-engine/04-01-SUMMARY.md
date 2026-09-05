@@ -180,9 +180,34 @@ falsified the row.
 - every named trend in the rendered body carries `[#<row_id>]` **on the same line**.
 
 Real staging spread from the captured 30-day envelope: `sohochic` 1.206 → **rising**,
-`tiktokshopbacktoschool` 0.598 → **saturated**, `creatorcareerprogram` 0.270 → **saturated**. The
-same `sohochic` over a 90-day window stages **peak** at 0.929 — the window is part of the claim, which
-is why it is stored alongside it.
+`tiktokshopbacktoschool` 0.598 → **saturated**, `creatorcareerprogram` 0.270 → **saturated**.
+
+> **CORRECTION, 2026-09-05 (04 review CR-02).** This paragraph originally read: "The same
+> `sohochic` over a 90-day window stages **peak** at 0.929 — the window is part of the claim, which
+> is why it is stored alongside it." **Both halves of that were wrong.**
+>
+> **The number was wrong.** `velocity_from_daily_series` divided by a hardcoded
+> `BASELINE_WINDOWS = 30/2 = 15` no matter how long the supplied series was, so every non-30-day
+> window came out scaled by `30/n`. 0.929 is 1/3 of the true value. Re-measured against the same
+> captured envelope (`tests/fixtures/research/creative_center/hashtag_list_90d_us.json`) after the
+> fix: `sohochic` over 90 days is **2.788 → rising**, not 0.929 → peak. The sign of the finding
+> inverts — the hashtag the 30-day window called rising is rising harder over 90 days, where the
+> original text had it flattening off. Also re-measured from the same 90-day envelope: `rushready`
+> **1.091 → saturated** (mid-band ratio, and the series maximum sits outside the trailing window,
+> which is the branch `stage_for`'s `history` argument exists for), and `quietonthecreek` still
+> **refused** on `baseline_window_incomplete` with its 62-point curve. The 30-day figures above are
+> unaffected — 30 was the only window the old divisor was correct for, which is why this survived
+> to review.
+>
+> **The claim about storage was wrong.** The window is NOT stored alongside the ratio.
+> `trend_signals` (`db/migrations/002_full_schema.sql`) has `velocity_ratio`, `stage`, `uses_48h`,
+> `uses_30d` and `detected_at`, and no column naming the baseline period, so a 90-day row and a
+> 30-day row are indistinguishable once written. `research/trends.py::_trailing_baseline` keeps its
+> own rows honest by trimming to 30 days before calling in; `research/creative_center.py` passes
+> `period_days` straight through and does not. That gap is real, is unfixed, and is recorded in
+> `research/velocity.py`'s module docstring — closing it needs a schema column and a decision about
+> existing rows, which is a migration, not a fix-pass edit. The production stage uses the default
+> 30-day window, so no row written to date is affected by either defect.
 
 Cost: **$0.00**. No model call anywhere in this plan, by design and proven by AST.
 

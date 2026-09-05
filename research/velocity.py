@@ -14,6 +14,36 @@ A ratio of 1.0 means the last two days ran at exactly the thirty-day average.
 2.0 means twice the average. That normalisation is the whole reason the number
 is comparable across hashtags with wildly different absolute volumes.
 
+The divisor is 15 BECAUSE the baseline is 30 days, not independently of it
+-----------------------------------------------------------------------------
+Generalised: `velocity_ratio = trailing_48h / (baseline_sum / baseline_windows)`
+where `baseline_windows` is how many 48-hour windows the baseline figure
+actually spans. For criterion 5's own case that is 30/2 = 15, which is the
+default. It is a PARAMETER and not a constant because the baseline is not
+always 30 days: `fetch_trending_hashtags` accepts `period_days in (7, 30, 90)`
+and `snapshot_trends` passes the choice straight through to the series wrapper.
+
+Holding the divisor at 15 while the series length varied was a real defect
+(04 review CR-02), and the property that pins it is worth stating because it is
+the one a reader can check without arithmetic: a FLAT series must return exactly
+1.0 in every window. It is neither rising nor decaying, and a formula that
+reports a flat 90-day curve as `saturated` (0.333) and a flat 7-day curve as
+`rising` (4.29) -- both measured before the fix -- is not measuring the series,
+it is measuring the request.
+
+The window is part of the claim, and it is NOT in the row
+----------------------------------------------------------
+`trend_signals` stores `velocity_ratio` and `stage` with no column naming the
+baseline window (see `db/migrations/002_full_schema.sql`). A 7-day-baseline
+ratio and a 30-day-baseline ratio are therefore indistinguishable once written,
+even though they answer different questions. `research/trends.py` handles this
+by TRIMMING to `BASELINE_WINDOW_DAYS` before calling in, so every row it writes
+means the same thing; `research/creative_center.py` passes `period_days`
+through, so a non-default call there writes a row whose baseline nobody can
+reconstruct. Fixing the arithmetic does not fix that, and it is deliberately not
+fixed here -- it needs a schema column, which is a migration and a decision
+about existing rows. The production stage uses the default 30.
+
 Why the ratio is scale-invariant, and why that matters here
 -----------------------------------------------------------
 The two arguments must be measured in the SAME unit over the SAME series, but
@@ -63,9 +93,17 @@ TRAILING_WINDOW_DAYS = 2
 #: The long window criterion 5 names. Thirty days.
 BASELINE_WINDOW_DAYS = 30
 
-#: How many trailing windows fit in the baseline. 30 / 2 = 15. Derived rather
-#: than typed as a literal so the two constants above cannot drift away from
-#: the divisor that depends on them.
+#: How many trailing windows fit in the DEFAULT baseline. 30 / 2 = 15. Derived
+#: rather than typed as a literal so the two constants above cannot drift away
+#: from the divisor that depends on them.
+#:
+#: It is the default only. `compute_velocity` takes `baseline_windows` as a
+#: parameter and `velocity_from_daily_series` derives it from the series it was
+#: actually handed, because a caller may legitimately supply a 7- or 90-day
+#: window (`fetch_trending_hashtags` validates `period_days in (7, 30, 90)` and
+#: `snapshot_trends` passes it straight through). Hardcoding 15 for those made
+#: the ratio wrong by a factor of `30/n` -- see the 04 review's CR-02 and the
+#: flat-series test that now pins it.
 BASELINE_WINDOWS = BASELINE_WINDOW_DAYS / TRAILING_WINDOW_DAYS
 
 # --- Staging cutoffs --------------------------------------------------------
@@ -111,9 +149,21 @@ class VelocityUnmeasurable(Exception):
         self.identifier = identifier
 
 
-def compute_velocity(trailing_48h: float | int | None, trailing_30d: float | int | None) -> float:
+def compute_velocity(
+    trailing_48h: float | int | None,
+    trailing_30d: float | int | None,
+    *,
+    baseline_windows: float = BASELINE_WINDOWS,
+) -> float:
     """
     Criterion 5, verbatim: trailing 48h against a 48h-equivalent 30d baseline.
+
+    `baseline_windows` is how many trailing windows the baseline figure spans.
+    It defaults to `BASELINE_WINDOWS` (15, criterion 5's own 30-day case) and it
+    is keyword-only so no positional caller can supply it by accident. It exists
+    because the baseline argument is not always a 30-day figure: a caller
+    handing over a 7- or 90-day sum must say so, or the returned ratio is scaled
+    by `30/n` and reads as a stage it is not.
 
     Both arguments must be measured over the SAME series in the SAME unit --
     two counts, or two sums of the same index. The function cannot check that
@@ -143,7 +193,14 @@ def compute_velocity(trailing_48h: float | int | None, trailing_30d: float | int
             f"negative window figures are not measurements: 48h={trailing_48h!r}, "
             f"30d={trailing_30d!r}",
         )
-    baseline = trailing_30d / BASELINE_WINDOWS
+    if baseline_windows <= 0:
+        raise VelocityUnmeasurable(
+            "baseline_windows_invalid",
+            f"a baseline spanning {baseline_windows!r} trailing windows is not a "
+            "baseline. The divisor must come from a series that was actually "
+            "measured.",
+        )
+    baseline = trailing_30d / baseline_windows
     if baseline == 0:
         raise VelocityUnmeasurable(
             "baseline_zero",
@@ -195,8 +252,17 @@ def velocity_from_daily_series(
         )
     trailing = sum(values[-TRAILING_WINDOW_DAYS:])
     baseline = sum(values)
+    # Derived from the series ACTUALLY SUPPLIED, not from `BASELINE_WINDOW_DAYS`
+    # and not from `expected_days`. `baseline` above is the sum of the whole
+    # series, so the only divisor that makes this `mean(trailing) / mean(series)`
+    # is the number of trailing windows the whole series spans. `expected_days`
+    # would be wrong whenever a surface returns MORE points than were asked for,
+    # and a hardcoded 15 was wrong for every window except 30 -- a flat 90-day
+    # series returned 0.333 and staged `saturated`, a flat 7-day series returned
+    # 4.29 and staged `rising` (04 review CR-02). A flat series is neither.
+    baseline_windows = len(values) / TRAILING_WINDOW_DAYS
     try:
-        return compute_velocity(trailing, baseline)
+        return compute_velocity(trailing, baseline, baseline_windows=baseline_windows)
     except VelocityUnmeasurable as exc:
         # Re-raise carrying the identifier the pure formula never saw, so the
         # refusal event names which hashtag was skipped rather than just why.
