@@ -1,19 +1,19 @@
 ---
 gsd_state_version: 1.0
-current_phase: 4
-current_phase_name: Research engine
+current_phase: 5
+current_phase_name: Agent team and strategy cascade
 status: executing
-stopped_at: "PHASE 4 IS BUILT -- all six plans executed and sealed with SUMMARYs. Suite 1,907 non-slow passing, 0 failing (phase started at 1,432), whole-phase cost $0.005, Creative Center LIVE and anonymous. NEITHER phase 3 nor 4 is COMPLETE and both tails are operator-gated. PHASE 4 BLOCKERS: competitor_median_min_n ships null and refuses, so a real weekly run fails at research_score BY DESIGN -- the one item blocking the cycle rather than deferring a proof; a residential proxy stored as research_proxy_url unblocks criterion 3 clause 1, live scraping, the REQ-017 canary (which today cannot execute at all, run_scrape returns before it) and Trends; a YouTube key stored as youtube_api_key activates that path with zero code change. Criterion 3 is PARTIAL 2-of-3 and its live test SKIPS rather than passing. REQ-017 is NOT met: the canary is built, but no selector has seen a live page and no frontier model has ever generated one. PHASE 3 TAIL STILL OPEN: brand kit, higgsfield_credit_reserve_floor, ratification of higgsfield_credit_usd_rate 0.033, and the per-asset-vs-portfolio cap framing -- those four gate the two live posts that close ROADMAP criteria 1 and 5. D-52: nodriver is AGPL-3.0, which SPIKE-003 had asserted otherwise without checking; operator accepted 2026-09-04."
-last_updated: "2026-09-05T12:00:00.000Z"
+stopped_at: "Completed 05-01-PLAN.md — the Phase 5 tracer. Seeded findings travelled the whole cascade spine against LIVE Sonnet: portfolio + asset + channel strategies, a Copywriter tactic, a Growth critique, and a ten-slot calendar with its content_attributes rows, all read back from the database. Whole cascade measured $0.8387. Criterion 2 proven IN THE LIVE PATH — a narrative-only answer dead-letters the stage and writes no row, one dead letter for one fault. Suite 2,267 non-slow passing from a 2,057 baseline. TWO MUTATION SURVIVORS, both closed with new direct tests: disabling the explicit isfinite refusal left 99 tests green (the range check catches nan incidentally, so the next person to simplify it ships a gate that accepts nan), and a failed asset level falling through would have written a channel row parented straight to the portfolio with the suite still green. FINDING: a bounded Sonnet call through this SDK measured $0.10-$0.29 and the SAME call varied nearly 3x between two runs minutes apart — a guessed $0.30 critique ceiling refused a normal call on run 1. Why it costs that is NOT measured. 05-04 must plan against ~$0.84 per five-call cascade before fanning out. NOT IN FORCE: exploration_floor is null, so no calendar has ever been built on the invariant path."
+last_updated: "2026-09-05T20:46:04.292Z"
 last_activity: 2026-09-05
-last_activity_desc: "Phase 4 built end to end: 6/6 plans, suite 1,907 non-slow from 1,432. The documented Creative Center endpoint was DEAD and failed as HTTP 200 with a refusal in the body, which a status_code branch would have ingested as an empty week forever; the live surface was found in the page's own JS route manifest and the no-login premise held. D-52: nodriver is AGPL-3.0, accepted. Mutation testing caught a real credential leak (a mutated launcher let a child inherit live tokens from pytest), a YouTube API key that would have leaked on the HAPPY path via googleapiclient's DEBUG URI log, a URL-normalisation bug that defeated the same-domain check, and a tenth weak test."
-state_head: 5d1a6c809e3f802ff2ada2976e3127a0cb439f06
+last_activity_desc: "Phase 5 plan 01 (the tracer) executed: the cascade spine runs end to end against LIVE Sonnet on SEEDED findings, and every artefact says the findings are seeded — Phase 4 cannot produce real ones today, so this is evidence about the cascade and not about research. REQ-011's gate is proven where it matters: an AST scan establishes that run_agent_stage and run_structured_call are the ONLY two doors into a model from strategy/, both validate internally, and a narrative-only answer therefore dead-letters the stage rather than becoming a row. Two mutation SURVIVORS were caught and closed with new direct tests rather than reshaped assertions. Cost is the phase's live finding: $0.8387 for a five-call cascade, single calls measured $0.10-$0.29 with nearly 3x run-to-run variance, and a ceiling I had guessed at $0.30 refused a normal call — which incidentally exercised the unmeasured-cost absence path live and unplanned. current_phase advanced to 5; Phases 3 and 4 remain built-but-unsealed with their operator tails open."
+state_head: 95f47c7826a32a2fdfa0e036df6a2b6a45b00263
 progress:
   total_phases: 8
   completed_phases: 2
-  total_plans: 26
-  completed_plans: 24
-  percent: 26
+  total_plans: 31
+  completed_plans: 25
+  percent: 25
 ---
 
 # Project State
@@ -668,10 +668,12 @@ are recorded as open in 04-06-SUMMARY.md rather than smoothed over:
 
 1. **Criterion 3 is PARTIAL, 2 of 3 clauses.** Live egress divergence (REQ-013 clause 1) needs a
    residential proxy nobody has bought. The test SKIPS; it does not pass.
+
 2. **REQ-017 is NOT met.** The weekly canary the requirement names is now built and tested, but no
    selector has ever seen a live page and **no frontier model has ever generated one** — which is
    the requirement's own opening sentence. A dark trigger cannot prove it; a real weekly run over
    a real DOM would.
+
 3. **`competitor_median_min_n` still ships `null` and refuses all outlier scoring.** The
    consequence is operational, not theoretical: **a real weekly research run today FAILS at the
    `research_score` stage**, by design, with a dead letter and a page. That is the correct
@@ -734,6 +736,7 @@ Progress: [███░░░░░░░] 25%
 | Phase 03 P02 | 20min | 2 tasks | 7 files |
 | Phase 03 P05 | 175min | 3 tasks | 13 files |
 | Phase 04 P05 | ~2h | 2 tasks | 16 files |
+| Phase 5 P1 | ~3h | 3 tasks | 15 files |
 
 ## Accumulated Context
 
@@ -835,6 +838,9 @@ Decisions are logged in PROJECT.md Key Decisions table. Locked at initialization
 - [Phase 3]: REQ-018 stays Partial for a NEW reason: the ffprobe clause is met (five failing video artifacts), but on the video lane four of five gates judge one extracted still, so a defect at 0:12 passes -- which matters most for the safety gate's hard 18+ floor. Multi-frame sampling is an operator cost decision
 - [Phase 3]: D-53: the YouTube API key travels in an X-goog-api-key REQUEST HEADER, never via google-api-python-client's own developerKey= — MEASURED 2026-09-05: developerKey puts the key in the query string, from where googleapiclient.discovery logs it at DEBUG on EVERY SUCCESSFUL CALL and HttpError embeds it in its repr. Structural, not a scrub. Do not simplify it back
 - [Phase 3]: D-54: research/trends.py is deliberately consumer-less and egress-gated. Trends corroborates trend velocity and never carries it — criterion 5 is already delivered by Creative Center's popularityCurve. The AST isolation allowlist is EMPTY and NAMED so 04-06's optional hook site must be added on purpose
+- [Phase 5]: 05-01: Opus 5 has NO Phase 5 call site. CLAUDE.md reserves it for quarterly resets; this cascade is monthly and the quarterly reset is Phase 6's cadence. Recorded in agents/roster.py and asserted on record fields so the prose explaining it cannot satisfy the test checking it.
+- [Phase 5]: 05-01: run_agent_stage gained owns_transition=False (in the chokepoint, per its own stated policy) so a resume_run-driven body can drive an agent session without transitioning the same stage twice. The rejected alternatives cost either a second dead_letter row per fault or the REQ-031 session fingerprint.
+- [Phase 5]: 05-01: the calendar's attribute vocabulary and posts_per_week come DOWN the cascade from the channel strategy; the allocator has no defaults and refuses. REQ-021's attribute analysis is only valid if the vocabulary was chosen before the outcomes were seen.
 
 ### Pending Todos
 
@@ -915,6 +921,7 @@ URI. Checklist at `.planning/spikes/002-tiktok-round-trip/CHECKLIST-human-steps.
 - REQ-009 is only half met: 01-03 shipped the cost_ledger guard; the max_budget_usd and subagent env caps belong to 01-05, so REQ-009 stays Pending until both land
 - D-ITEM-01: tests/conftest.py TRUNCATEs the shared Supabase ops tables, so concurrent pytest processes (parallel plan waves) destroy each other's rows. Intermittent, unreproducible failures. Fix: pg_advisory_lock held for the test session.
 - test_paging.py's package tuple in test_no_module_outside_the_notify_package_imports_the_telegram_transport is hand-maintained with NO disk assertion, unlike PRODUCTION_PACKAGES. Third instance in this phase of an inclusion list that silently stops covering new code. Flagged for 02 code review.
+- REQ-012 is built but NOT IN FORCE: exploration_floor is null in config/invariants.yaml, so the calendar stage fails closed and no calendar has ever been built on the invariant path. Every test and the live tracer supply 0.20 explicitly. Operator item: write a number in 0.15-0.25.
 
 ## Deferred Items
 
@@ -922,6 +929,6 @@ None yet.
 
 ## Session
 
-**Last session:** 2026-09-05T02:00:00.000Z
-**Stopped at:** Completed 04-06-PLAN.md — Phase 4 execution complete, 6/6 plans
+**Last session:** 2026-09-05T20:46:03.994Z
+**Stopped at:** Completed 05-01-PLAN.md — the Phase 5 tracer. Seeded findings travelled the whole cascade spine against LIVE Sonnet: portfolio + asset + channel strategies, a Copywriter tactic, a Growth critique, and a ten-slot calendar with its content_attributes rows, all read back from the database. Whole cascade measured $0.8387. Criterion 2 proven IN THE LIVE PATH — a narrative-only answer dead-letters the stage and writes no row, one dead letter for one fault. Suite 2,267 non-slow passing from a 2,057 baseline. TWO MUTATION SURVIVORS, both closed with new direct tests: disabling the explicit isfinite refusal left 99 tests green (the range check catches nan incidentally, so the next person to simplify it ships a gate that accepts nan), and a failed asset level falling through would have written a channel row parented straight to the portfolio with the suite still green. FINDING: a bounded Sonnet call through this SDK measured $0.10-$0.29 and the SAME call varied nearly 3x between two runs minutes apart — a guessed $0.30 critique ceiling refused a normal call on run 1. Why it costs that is NOT measured. 05-04 must plan against ~$0.84 per five-call cascade before fanning out. NOT IN FORCE: exploration_floor is null, so no calendar has ever been built on the invariant path.
 **Resume file:** None

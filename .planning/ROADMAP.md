@@ -399,11 +399,11 @@ The CMO's output is binding constraints, not narrative. Critique is rubric-bound
 reviews the draft only against their own domain's constraints — which resists the documented
 sycophancy failure mode without multi-round debate cost.
 
-**Plans**: 5 plans
+**Plans**: 1/5 plans executed
 
 Plans:
 
-- [ ] 05-01-PLAN.md — REQ-011 schema gate + seven-agent roster + live cascade tracer (seeded findings → CMO → SMM → tactic → calendar with attributes)
+- [x] 05-01-PLAN.md — REQ-011 schema gate + seven-agent roster + live cascade tracer (seeded findings → CMO → SMM → tactic → calendar with attributes)
 - [ ] 05-02-PLAN.md — construction-time exploration quota that survives a confident bandit + Cramér's V audit with fail-closed null ceiling
 - [ ] 05-03-PLAN.md — REQ-007 scorecard single-writer (AST-scanned, self-grading refused) + attributes-before-publish refusal at the D-41 seam
 - [ ] 05-04-PLAN.md — five-critic rubric-bound critique, Community Manager (reply tools only), full resumable cascade, dark monthly trigger
@@ -521,7 +521,7 @@ verified, and what to change in the roadmap.
 | 2. Publish path | 7/7 | Complete    | 2026-08-31 |
 | 3. Generation pipeline | 5/6 | In Progress|  |
 | 4. Research engine | 5/6 | In Progress | Criterion 2 is **MET** (04-04) — a deliberately broken selector heals to a replacement proven working by re-running it, and a malformed-but-non-empty extraction (including the HTTP-200-with-refusal-body shape) heals rather than being ingested; three controls each mutation-verified. REQ-017 itself stays **PARTIAL**: no selector has seen a live page, no frontier model has generated one, and the weekly canary is 04-06's. Criterion 3 is **PARTIAL, 2 of 3 clauses** (04-03) — the egress clause needs a residential proxy purchase and refuses fail-closed until then; it is not counted as met. 04-05 adds a SECOND fail-closed egress refusal (Google Trends) rather than a second proof, and its YouTube live path is **UNVERIFIED** pending an operator-created `youtube_api_key`; both skip with asserted reasons |
-| 5. Agent team and strategy cascade | 0/TBD | Not started | - |
+| 5. Agent team and strategy cascade | 1/5 | In Progress|  |
 | 6. Learning loop | 0/TBD | Not started | - |
 | 7. Dashboard, graduation and hardening | 0/TBD | Not started | - |
 
