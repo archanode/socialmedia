@@ -32,6 +32,8 @@ import json
 import logging
 import pathlib
 import re
+import threading
+import time
 
 import pytest
 
@@ -41,6 +43,7 @@ from connectors.fakes.fake_youtube import (
     FakeYouTube,
     load_fixture,
 )
+from db.client import get_conn
 from research import youtube as yt
 from research.scoring import read_views
 
@@ -236,6 +239,88 @@ def test_reingesting_the_same_videos_writes_no_duplicate_rows(
     assert second.written_ids == []
     assert len(second.skipped_existing) == 3
     assert conn.execute("SELECT count(*) FROM competitor_posts").fetchone()[0] == 3
+
+
+def test_two_concurrent_writers_do_not_poison_a_transaction(
+    competitor_with_a_youtube_handle,
+):
+    """
+    04 review WR-05. Genuine concurrency, because nothing weaker catches it.
+
+    `_write_post` used `INSERT ... SELECT ... WHERE NOT EXISTS` and the
+    docstring claimed that made a re-run unable "to interleave with itself into
+    a duplicate". Under READ COMMITTED that is the textbook check-then-act race:
+    two transactions both see no row and both insert. Since migration 008 added
+    `uq_competitor_posts_competitor_url` the loser no longer merely duplicates
+    -- it raises `UniqueViolation`, which in psycopg poisons the ENTIRE
+    transaction, so every subsequent statement in `ingest_youtube_competitors`
+    (including the quota `log_event` rows) fails too.
+
+    MUTATION-DRIVEN. The first version of this test pre-inserted a COMMITTED row
+    on the same connection and then called `_write_post`. It passed against the
+    reverted `WHERE NOT EXISTS` -- the mutation SURVIVED -- because a single
+    connection sees its own committed row, so the subquery finds it and both
+    forms skip identically. The bug lives entirely in the window where the other
+    writer's row exists but is NOT YET VISIBLE, which only a second connection
+    holding an open transaction can produce.
+
+    So: writer A inserts inside an uncommitted transaction; writer B then runs
+    `_write_post` on a different connection, where A's row is invisible. With
+    `ON CONFLICT` B blocks on the index until A commits and then does nothing.
+    With `WHERE NOT EXISTS` B's subquery finds nothing, B inserts, and B raises
+    `UniqueViolation` when A commits.
+    """
+    conn, _asset_id, competitor_id = competitor_with_a_youtube_handle
+    item = load_fixture("videos_list.json")["items"][0]
+    url = yt.video_url(item["id"])
+
+    result = yt.IngestResult()
+
+    with get_conn() as other:
+        with other.transaction():
+            # Writer A. Uncommitted, so invisible to `conn` under READ
+            # COMMITTED -- this is the whole point of using a second connection.
+            other.execute(
+                "INSERT INTO competitor_posts "
+                "(competitor_id, platform, url, captured_json, posted_at) "
+                "VALUES (%s, 'youtube', %s, '{}', now())",
+                (competitor_id, url),
+            )
+            assert (
+                conn.execute(
+                    "SELECT count(*) FROM competitor_posts WHERE url = %s", (url,)
+                ).fetchone()[0]
+                == 0
+            ), "the premise failed: writer A's row is already visible to writer B"
+
+            # Writer B, in a thread because `ON CONFLICT` correctly BLOCKS on
+            # the index until A resolves. Running it inline would deadlock the
+            # test rather than exercise it.
+            error: list[BaseException] = []
+
+            def _writer_b() -> None:
+                try:
+                    yt._write_post(conn, competitor_id, item, result)
+                except BaseException as exc:  # noqa: BLE001 - recorded, re-raised below
+                    error.append(exc)
+
+            thread = threading.Thread(target=_writer_b)
+            thread.start()
+            # Give B time to reach the index and block before A commits.
+            time.sleep(1.0)
+        # A commits here, releasing B.
+        thread.join(timeout=30)
+
+    assert not thread.is_alive(), "writer B never resolved"
+    assert not error, f"writer B raised instead of deferring to the index: {error}"
+
+    assert result.written_ids == []
+    assert result.skipped_existing == [url]
+    assert conn.execute("SELECT count(*) FROM competitor_posts").fetchone()[0] == 1
+
+    # The transaction survived. A `UniqueViolation` would have aborted it and
+    # this read would raise instead of answering.
+    assert conn.execute("SELECT 1").fetchone()[0] == 1
 
 
 # ---------------------------------------------------------------------------

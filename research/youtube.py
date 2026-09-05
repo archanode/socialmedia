@@ -642,10 +642,16 @@ def ingest_youtube_competitors(
     own `publishedAt`. Nothing here scores anything -- see the module docstring
     on the median grain.
 
-    Idempotent on `(competitor_id, url)`, enforced by an
-    `INSERT ... WHERE NOT EXISTS` rather than by reading first and hoping: the
-    check and the write are then one statement, so a re-run cannot interleave
-    with itself into a duplicate.
+    Idempotent on `(competitor_id, url)`, enforced STRUCTURALLY by migration
+    008's `uq_competitor_posts_competitor_url` and an `ON CONFLICT DO NOTHING`
+    that defers to it.
+
+    This docstring used to claim the guarantee came from an
+    `INSERT ... WHERE NOT EXISTS`, "so a re-run cannot interleave with itself
+    into a duplicate". That was false: under READ COMMITTED that form is the
+    textbook check-then-act race, two concurrent transactions both see no row
+    and both insert. The index is what makes the claim true; the statement only
+    has to stop turning the index into an exception.
     """
     key = api_key if api_key is not None else get_api_key()
     if client is None:
@@ -792,14 +798,29 @@ def _write_post(
 
     posted_at = _parse_published_at(snippet.get("publishedAt"))
 
+    # `ON CONFLICT ... DO NOTHING` against migration 008's
+    # `uq_competitor_posts_competitor_url`, NOT `INSERT ... WHERE NOT EXISTS`.
+    #
+    # The old form was the textbook check-then-act race (04 review WR-05): under
+    # READ COMMITTED two concurrent transactions both see no row and both
+    # insert. Since migration 008 added the unique index the loser no longer
+    # merely duplicates -- it raises `UniqueViolation`, which in psycopg poisons
+    # the whole transaction, so every subsequent statement in
+    # `ingest_youtube_competitors` including the quota `log_event` rows fails
+    # too. Migration 008's own header makes this exact argument ("a
+    # check-then-act is correct right up until two things run at once and then
+    # it is silently wrong") for the sibling writer, and
+    # `scrape_ingest.persist_posts` already does the right thing against the
+    # same index.
+    #
+    # `RETURNING id` still yields no row when the insert was skipped, so the
+    # written/skipped bookkeeping below is unchanged.
     row = conn.execute(
         "INSERT INTO competitor_posts "
         "(competitor_id, platform, url, captured_json, posted_at) "
-        "SELECT %s, 'youtube', %s, %s, %s "
-        "WHERE NOT EXISTS ("
-        "  SELECT 1 FROM competitor_posts WHERE competitor_id = %s AND url = %s"
-        ") RETURNING id",
-        (competitor_id, url, json.dumps(captured), posted_at, competitor_id, url),
+        "VALUES (%s, 'youtube', %s, %s, %s) "
+        "ON CONFLICT (competitor_id, url) DO NOTHING RETURNING id",
+        (competitor_id, url, json.dumps(captured), posted_at),
     ).fetchone()
 
     if row is None:
