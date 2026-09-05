@@ -27,6 +27,7 @@ from generation.brand_kit import (
     REQUIRED_ENTRIES,
     BrandKit,
     BrandKitIncomplete,
+    BrandKitUnreadable,
     load_brand_kit,
     palette_from_asset_record,
 )
@@ -205,6 +206,153 @@ def test_an_unparseable_brand_yaml_is_incomplete_not_a_yaml_error(kit_root):
     )
     with pytest.raises(BrandKitIncomplete):
         load_brand_kit("ginrummysuper", root=kit_root)
+
+
+# ---------------------------------------------------------------------------
+# 3b. Present-but-CORRUPT counts as missing too (T-03-16)
+# ---------------------------------------------------------------------------
+#
+# The gap this section closes, and why it was worth a phase's attention:
+# `load_brand_kit` checked `is_file()` and loaded only the PALETTE. So a font or
+# logo that was present and broken sailed through, and the failure surfaced
+# inside `compositing.composite_image` -- which runs AFTER `_submit_and_poll`
+# has spent the generation credits and downloaded the bytes. The threat register
+# claimed the kit check happened "before any generation spend"; for three of the
+# four entries it did not. It cost real money per attempt, and it arrived at the
+# state machine as a bare Pillow `OSError` rather than as a delivery request.
+
+
+def _corrupt(path: pathlib.Path, payload: bytes) -> None:
+    path.write_bytes(payload)
+
+
+@pytest.mark.parametrize(
+    "entry,relative_path",
+    [
+        ("headline_font", "fonts/headline.otf"),
+        ("body_font", "fonts/body.otf"),
+        ("logo", "logo.png"),
+    ],
+)
+@pytest.mark.parametrize(
+    "flavour,payload",
+    [
+        # Every one of these is a delivery accident somebody has actually had.
+        ("empty", b""),
+        ("lfs_pointer", b"version https://git-lfs.github.com/spec/v1\noid sha256:0\n"),
+        ("wrong_format", b"\x89PNG\r\n\x1a\n" + b"\x00" * 64),
+    ],
+)
+def test_a_present_but_corrupt_entry_is_refused_at_LOAD_time(
+    kit_root, entry, relative_path, flavour, payload
+):
+    """
+    Nine cases, because the entry and the corruption are independent axes and a
+    check written for one font tends to cover only that font.
+
+    `BrandKitUnreadable` is asserted through its PARENT: the point of the
+    subclass is that `generation_stage`'s third refusal -- which catches nothing
+    and lets `BrandKitIncomplete` stop the stage -- covers this with no edit.
+    """
+    _corrupt(kit_root / "ginrummysuper" / relative_path, payload)
+
+    with pytest.raises(BrandKitIncomplete) as caught:
+        load_brand_kit("ginrummysuper", root=kit_root)
+
+    assert isinstance(caught.value, BrandKitUnreadable)
+    assert caught.value.missing == [entry], (
+        "the entry key is the delivery request; a corrupt file is the same "
+        "request as an absent one"
+    )
+    assert relative_path.rsplit("/", 1)[-1] in str(caught.value), (
+        "the message must name the FILE the operator has to re-send"
+    )
+    # Not the "missing" wording: the file is right there, and sending someone to
+    # look for it is the one unhelpful thing this message could do.
+    assert "exists but could not be loaded" in str(caught.value)
+
+
+def test_a_truncated_font_that_parses_and_renders_NOTHING_is_refused(kit_root):
+    """
+    The case a `truetype()`-only check passes, measured rather than imagined.
+
+    On this machine 2026-09-05, `headline.otf` cut to half its bytes parses
+    without an error, `getlength` returns a plausible 222.0, and the glyph mask
+    comes back 222x0 -- the headline composites as nothing, and every function
+    on the path returns success. That is the exact "off-brand render that
+    succeeds" `brand_kit`'s docstring says is worse than a refusal, so a probe
+    that only parsed would have been a control that passes on the failure it
+    was written for.
+
+    Mutation to check this test with: delete the `getmask` call from
+    `_probe_font` and keep `truetype`. This must go red; the parametrised cases
+    above must stay green.
+    """
+    font = kit_root / "ginrummysuper" / "fonts" / "headline.otf"
+    intact = font.read_bytes()
+    font.write_bytes(intact[: len(intact) // 2])
+
+    # The premise, asserted rather than assumed -- if a Pillow upgrade starts
+    # rejecting this outright, the test below is passing for a different reason
+    # and somebody should know.
+    from PIL import ImageFont
+
+    parsed = ImageFont.truetype(str(font), size=32)
+    assert parsed.getmask("Ag1").size[1] == 0, (
+        "the premise no longer holds: this truncation now renders. Re-measure "
+        "and pick a truncation that reproduces the silent-empty-glyph case."
+    )
+
+    with pytest.raises(BrandKitUnreadable) as caught:
+        load_brand_kit("ginrummysuper", root=kit_root)
+    assert caught.value.missing == ["headline_font"]
+    assert "renders nothing" in str(caught.value)
+
+
+def test_a_truncated_logo_is_refused(kit_root):
+    """Truncation is the realistic corruption for a file that arrived over a
+    flaky upload, and the header survives it."""
+    logo = kit_root / "ginrummysuper" / "logo.png"
+    intact = logo.read_bytes()
+    logo.write_bytes(intact[: len(intact) // 2])
+
+    with pytest.raises(BrandKitUnreadable) as caught:
+        load_brand_kit("ginrummysuper", root=kit_root)
+    assert caught.value.missing == ["logo"]
+
+
+def test_the_refusal_is_catchable_as_the_type_the_stage_already_refuses_on():
+    """
+    Structural, not behavioural, and it is the reason for the subclass.
+
+    `orchestrator/stages/generation_stage.py` documents `load_brand_kit` as its
+    third refusal and deliberately does not catch it. A sibling exception class
+    would have escaped every handler that knows about `BrandKitIncomplete` and
+    reached the state machine as an unclassified fault -- which is what the
+    bare `OSError` did before this fix, so shipping a NEW untyped escape while
+    fixing the old one would be a lateral move.
+    """
+    assert issubclass(BrandKitUnreadable, BrandKitIncomplete)
+
+
+def test_a_corrupt_entry_is_refused_BEFORE_the_palette_is_read(kit_root):
+    """
+    Ordering, because ordering is the finding.
+
+    Position in the tick is what makes this fix worth anything: the whole
+    complaint is that the font check landed after the spend. Within the loader
+    the same principle applies one level down -- if the palette were parsed
+    first, a kit with both a broken font and a broken palette would report the
+    palette, and the operator would re-send the wrong file. Both are broken
+    here; the font is what gets named.
+    """
+    kit = kit_root / "ginrummysuper"
+    (kit / "fonts" / "headline.otf").write_bytes(b"")
+    (kit / "brand.yaml").write_text("notes: tbd\n", encoding="utf-8")
+
+    with pytest.raises(BrandKitIncomplete) as caught:
+        load_brand_kit("ginrummysuper", root=kit_root)
+    assert caught.value.missing == ["headline_font"]
 
 
 def test_alternate_filename_spellings_are_accepted(kit_root):

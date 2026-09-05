@@ -13,7 +13,15 @@ catch. By then it is published.
 
 So a missing entry is `BrandKitIncomplete`, and the exception ENUMERATES what is
 absent -- `['logo', 'headline_font']`, not "the brand kit is incomplete". That
-list is the delivery request. The operator is blocked on supplying these files
+list is the delivery request.
+
+And "missing" means unusable, not merely absent (T-03-16). The loader used to
+check `is_file()` and load only the palette, so a present-but-corrupt font or
+logo got past it and blew up inside `composite_image` -- which runs after the
+generation credits are spent and the bytes are downloaded. Every entry is now
+opened with the call the renderer will make, and the failure is
+`BrandKitUnreadable`, a `BrandKitIncomplete` so nothing that already refuses on
+one needs to learn about the other. The operator is blocked on supplying these files
 (plan 03-06 places them), and generating the request from the code means it
 cannot drift from what the code actually looks for, which a transcribed list in
 an email would.
@@ -132,6 +140,58 @@ class BrandKitIncomplete(RuntimeError):
         )
 
 
+class BrandKitUnreadable(BrandKitIncomplete):
+    """
+    A required entry is PRESENT and cannot be used. T-03-16.
+
+    A subclass rather than a sibling, and that is the whole design. Everything
+    that already refuses on `BrandKitIncomplete` -- `orchestrator/stages/
+    generation_stage.py`'s third refusal, which is deliberately uncaught so the
+    stage generates nothing rather than something off-brand -- refuses on this
+    too, with no edit and no chance of a handler that covers one and not the
+    other. `.missing` still carries the entry keys, because a corrupt font is
+    the same delivery request as an absent one: send this file again.
+
+    The MESSAGE differs because the operator's next action does. "missing
+    ['headline_font']" sends someone looking for a file that is sitting right
+    there; this says the file is there, names it, and quotes what the font
+    engine said about it.
+    """
+
+    def __init__(
+        self,
+        slug: str,
+        directory: pathlib.Path,
+        entry: str,
+        path: pathlib.Path,
+        reason: str,
+    ):
+        self.slug = slug
+        self.directory = directory
+        self.missing = [entry]
+        self.entry = entry
+        self.path = path
+        #: A SENTENCE, not the exception. Some of these failures have no
+        #: exception to quote -- a font that parses and renders nothing raises
+        #: nothing at all -- and the original error, where there is one, is on
+        #: `__cause__` already.
+        self.reason = reason
+        # RuntimeError's, not BrandKitIncomplete's: the parent's message is
+        # built around the word "missing", which is the one thing this is not.
+        RuntimeError.__init__(
+            self,
+            f"brand kit for {slug!r} has an unusable {entry}: {path} exists but "
+            f"could not be loaded ({reason}). Under "
+            f"{_resolved(directory)}. A file that passes `is_file()` and fails "
+            f"in the font engine is the expensive kind of bad: without this "
+            f"check it surfaces inside `composite_image`, which runs AFTER the "
+            f"generation credits are spent and the bytes are downloaded "
+            f"(T-03-16). Re-deliver {entry}; compositing does NOT fall back to "
+            f"a default typeface (REQ-025). Expected names: "
+            + " | ".join(REQUIRED_ENTRIES.get(entry, ())),
+        )
+
+
 @dataclasses.dataclass(frozen=True)
 class BrandKit:
     """
@@ -186,6 +246,11 @@ def load_brand_kit(
     A missing DIRECTORY and an empty one are the same outcome and report the
     same list -- everything. Distinguishing them would only tell the operator
     something they can see, at the cost of two error paths that have to agree.
+
+    LOAD means load (T-03-16). Every entry is opened with the same library call
+    the renderer will make, here, before the caller spends anything -- so
+    `BrandKitUnreadable` (a `BrandKitIncomplete`) is what a corrupt font or logo
+    produces, at the same point in the tick a missing one does.
     """
     directory = pathlib.Path(root) / slug
 
@@ -201,6 +266,25 @@ def load_brand_kit(
     if missing:
         raise BrandKitIncomplete(slug, directory, missing)
 
+    # -- Present is not the same as usable (T-03-16) -------------------------
+    #
+    # The check above is `is_file()` and nothing more, and the threat register
+    # claimed it happened "before any generation spend". It did not. A
+    # present-but-corrupt font -- a renamed PNG, a Git LFS pointer, a truncated
+    # upload, a zero-byte placeholder -- passes `is_file()` and raises a bare
+    # `OSError` out of `ImageFont.truetype` (compositing.py `_font`); a corrupt
+    # logo raises `UnidentifiedImageError` out of `Image.open` (`_paste_logo`).
+    # Both fire inside `composite_image`, which runs AFTER `_submit_and_poll`
+    # has spent the credits and downloaded the bytes, and both arrive at the
+    # state machine as an untyped Pillow error rather than as a delivery
+    # request. Only the palette was actually LOADED here; now all four are.
+    #
+    # This is timely rather than theoretical: the real kit is about to be
+    # delivered, and a subtly bad font would burn credits on every attempt.
+    for key in ("headline_font", "body_font"):
+        _probe_font(slug, directory, key, found[key])
+    _probe_image(slug, directory, "logo", found["logo"])
+
     palette = _load_palette(found["palette"])
 
     return BrandKit(
@@ -210,6 +294,93 @@ def load_brand_kit(
         palette=palette,
         loaded_from_disk=True,
     )
+
+
+#: Any size parses the whole face; 32 is a size `compositing._font` really gets
+#: asked for, so nothing here is exercised at a size production never uses.
+_FONT_PROBE_SIZE = 32
+
+#: Ascender and descender in three characters. The mask this produces is what
+#: the check below measures, so the string has to have vertical extent: a probe
+#: of `"..."` would report zero height for a perfectly good face.
+_FONT_PROBE_TEXT = "Ag1"
+
+
+def _probe_font(
+    slug: str, directory: pathlib.Path, entry: str, path: pathlib.Path
+) -> None:
+    """
+    Parse the face AND render with it, because parsing is not enough.
+
+    `ImageFont.truetype` is the exact API `compositing._font` uses, deliberately:
+    a cheaper check (magic bytes, extension, size > 0) would pass files this one
+    rejects. It catches a renamed PNG (`OSError: unknown file format`) and a
+    zero-byte placeholder (`OSError: cannot open resource`).
+
+    It does NOT catch truncation, and that is measured, not assumed. On this
+    machine 2026-09-05, `headline.otf` cut to 25% and to 50% of its bytes BOTH
+    parsed without an error and rendered a glyph mask of height 0 -- i.e. the
+    headline composites as nothing at all, invisibly, with every function
+    returning success. That is precisely the "off-brand render that succeeds"
+    this module exists to refuse, so `truetype()` alone would have been a check
+    that passes on the failure it was written for. Cut to 10% it does raise; the
+    band in between is the dangerous one.
+
+    Hence the render. `getmask` is what Pillow's text drawing calls underneath,
+    and a face that cannot produce a non-degenerate mask for three Latin
+    characters cannot set a headline. A brand headline font that legitimately
+    has no Latin coverage would be refused here -- correctly, for this system.
+
+    The parsed object is thrown away rather than cached on the kit: `BrandKit`
+    is a frozen dataclass of PATHS, callers construct one by hand in tests, and
+    caching a font object would make the kit unpicklable for no gain --
+    `truetype` on a warm page cache is sub-millisecond.
+    """
+    from PIL import ImageFont
+
+    try:
+        font = ImageFont.truetype(str(path), size=_FONT_PROBE_SIZE)
+        width, height = font.getmask(_FONT_PROBE_TEXT).size
+    except Exception as exc:  # noqa: BLE001 - re-typed; nothing untyped escapes
+        raise BrandKitUnreadable(
+            slug, directory, entry, path, f"{type(exc).__name__}: {exc}"
+        ) from exc
+
+    if width <= 0 or height <= 0:
+        raise BrandKitUnreadable(
+            slug,
+            directory,
+            entry,
+            path,
+            f"the face parses but renders nothing: {_FONT_PROBE_TEXT!r} at "
+            f"{_FONT_PROBE_SIZE}px produced a {width}x{height} glyph mask. A "
+            f"truncated font does exactly this -- it raises no error and "
+            f"composites invisible text",
+        )
+
+
+def _probe_image(
+    slug: str, directory: pathlib.Path, entry: str, path: pathlib.Path
+) -> None:
+    """
+    Decode the image, not just its header.
+
+    `.load()` rather than `.verify()`, because `.load()` is what `_paste_logo`
+    effectively does (`Image.open(...).convert("RGBA")`) and the only failures
+    worth refusing here are the ones the renderer will hit. Measured on this
+    machine 2026-09-05, both calls do reject a truncated PNG -- so this is a
+    match-the-renderer choice rather than a claim that `verify()` is weaker for
+    this format.
+    """
+    from PIL import Image
+
+    try:
+        with Image.open(path) as image:
+            image.load()
+    except Exception as exc:  # noqa: BLE001 - re-typed; nothing untyped escapes
+        raise BrandKitUnreadable(
+            slug, directory, entry, path, f"{type(exc).__name__}: {exc}"
+        ) from exc
 
 
 def _load_palette(path: pathlib.Path) -> dict[str, str]:
