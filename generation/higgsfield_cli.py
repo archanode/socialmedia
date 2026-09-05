@@ -191,9 +191,70 @@ def _fingerprint(value: Any) -> str | None:
 # ---------------------------------------------------------------------------
 
 
+#: Everything hf.exe is allowed to see, by name. WR-06.
+#:
+#: An ALLOWLIST, and `research/worker_launch.ALLOWED_ENV`'s argument applies
+#: unchanged: a variable nobody thought of is ABSENT from an allowlist and
+#: PRESENT in a denylist, so this direction fails towards isolation and the
+#: other fails towards leakage. The cost -- a genuinely needed variable has to
+#: be added deliberately -- is a reviewable diff instead of invisible
+#: inheritance.
+#:
+#: This was `os.environ.copy()`. The orchestrator process is the one running the
+#: Agent SDK, so on the production machine its environment plausibly carries
+#: `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN`, plus whatever NSSM and the
+#: operator's profile contribute -- and hf.exe is a third-party binary vendored
+#: inside an npm tree that, by this module's own docstring, "an npm operation
+#: can restructure". Phase 4 measured exactly this shape: with only a launcher
+#: mutated to `env=None`, a child inherited live tokens including
+#: `CLAUDE_CODE_MESSAGING_TOKEN` and `MEDIA_DB_SECRET_ENTRY`.
+#:
+#: `USERPROFILE` is not in this tuple because it is CONSTRUCTED below, never
+#: inherited: pointing Go's `os.UserHomeDir()` at the operator's profile is the
+#: whole reason `_hf_env` exists (Pitfall 2), and inheriting LocalSystem's would
+#: silently undo it.
+_HF_ALLOWED_ENV: tuple[str, ...] = (
+    "SystemRoot",
+    "SystemDrive",
+    "windir",
+    "COMSPEC",
+    "PATHEXT",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "TEMP",
+    "TMP",
+    "LOCALAPPDATA",
+)
+
+
 def _hf_env() -> dict[str, str]:
-    env = os.environ.copy()
+    """
+    Build hf.exe's environment from the allowlist and refuse a credential leak.
+
+    Constructed, never copied. `assert_no_publishing_token_in_env` is the same
+    check REQ-013 runs on the scraper worker, reused rather than reimplemented:
+    the value is in there being ONE marker list, so a credential family added
+    for one child is covered for the other on the next run.
+    """
+    from research.identity import assert_no_publishing_token_in_env
+    from research.worker_launch import minimal_path
+
+    env = {
+        name: value
+        for name in _HF_ALLOWED_ENV
+        if (value := os.environ.get(name)) is not None
+    }
+    # Constructed, so these overwrite anything the allowlist brought in.
     env["USERPROFILE"] = str(OPERATOR_PROFILE)
+    env["PATH"] = minimal_path()
+    assert_no_publishing_token_in_env(
+        env,
+        child="the Higgsfield CLI subprocess",
+        why=(
+            "hf.exe is a third-party binary and needs exactly one credential, "
+            "the one it keeps in its own credentials.json under USERPROFILE."
+        ),
+    )
     return env
 
 

@@ -201,15 +201,36 @@ def _is_marker(key: str) -> bool:
     return any(fragment in upper for fragment in GENERIC_MARKER_SUBSTRINGS)
 
 
-def assert_no_publishing_token_in_env(env: Mapping[str, str]) -> None:
+#: The default `child`/`why` pair, so the two REQ-013 call sites keep their
+#: exact wording while other children can supply their own.
+_SCRAPER_CHILD = "the scraper worker"
+_SCRAPER_WHY = (
+    "The worker fetches and returns; persistence, model calls and publishing "
+    "all happen orchestrator-side."
+)
+
+
+def assert_no_publishing_token_in_env(
+    env: Mapping[str, str],
+    *,
+    child: str = _SCRAPER_CHILD,
+    why: str = _SCRAPER_WHY,
+) -> None:
     """
     REQ-013 clause 3. Raise `IdentityIsolationViolation` naming every leaked key.
 
-    Called TWICE by design: `research/worker_launch.py` builds the child's
-    environment by allowlist, and `worker_scraper/__main__.py` re-checks what it
-    actually received before doing anything else. Defence in depth, because the
-    launcher and the worker can drift apart and the worker is the one holding
-    the browser.
+    Called TWICE by design for the scraper: `research/worker_launch.py` builds
+    the child's environment by allowlist, and `worker_scraper/__main__.py`
+    re-checks what it actually received before doing anything else. Defence in
+    depth, because the launcher and the worker can drift apart and the worker is
+    the one holding the browser.
+
+    `child` and `why` exist because the marker list is the reusable part and the
+    prose is not (WR-06). `generation/higgsfield_cli.py` and
+    `generation/assembly.py` launch third-party binaries from the same
+    orchestrator process and need the same check; telling their operator that
+    "the scraper worker" leaked a token would send them to the wrong package.
+    The DEFAULTS are the scraper's, so neither existing call site changes.
 
     Every offending key is reported, not just the first: an operator told to fix
     one variable fixes it, reruns, and is told about the next one.
@@ -220,11 +241,10 @@ def assert_no_publishing_token_in_env(env: Mapping[str, str]) -> None:
     leaked = sorted(key for key in env if _is_marker(key))
     if leaked:
         raise IdentityIsolationViolation(
-            "the scraper worker's environment carries credential markers it must "
-            f"never hold: {leaked}. The worker fetches and returns; persistence, "
-            "model calls and publishing all happen orchestrator-side. Build the "
-            "child environment with research.worker_launch.build_worker_env, "
-            "never by copying os.environ. (values withheld deliberately)",
+            f"{child}'s environment carries credential markers it must "
+            f"never hold: {leaked}. {why} Build the child environment from an "
+            "allowlist, never by copying os.environ. "
+            "(values withheld deliberately)",
             reason="credential_marker_in_env",
         )
 

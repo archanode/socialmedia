@@ -67,6 +67,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -331,6 +332,53 @@ def _scrub(text: str) -> str:
     return "\n".join(lines[-12:])
 
 
+#: Everything ffmpeg/ffprobe is allowed to see. WR-06, and the same argument as
+#: `higgsfield_cli._HF_ALLOWED_ENV`: an allowlist fails towards isolation, a
+#: denylist fails towards leakage.
+#:
+#: `_run` passed no `env=` at all, which means ffmpeg got `os.environ` whole --
+#: and the process it inherits from is the orchestrator, the one running the
+#: Agent SDK. Shorter than the CLI's list because ffmpeg needs less: no
+#: `USERPROFILE` (it has no per-user state), and `TEMP`/`TMP` only because a
+#: filter graph can spill.
+_FFMPEG_ALLOWED_ENV: tuple[str, ...] = (
+    "SystemRoot",
+    "SystemDrive",
+    "windir",
+    "COMSPEC",
+    "PATHEXT",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "TEMP",
+    "TMP",
+)
+
+
+def ffmpeg_env() -> dict[str, str]:
+    """
+    Build the ffmpeg child's environment from the allowlist and refuse a leak.
+
+    Public rather than `_private` so `tests/test_no_text_render_bypass.py`'s
+    subprocess scan can name it as the one legal source of an `env=` in this
+    package, instead of matching on the shape of a dict literal.
+    """
+    from research.identity import assert_no_publishing_token_in_env
+    from research.worker_launch import minimal_path
+
+    env = {
+        name: value
+        for name in _FFMPEG_ALLOWED_ENV
+        if (value := os.environ.get(name)) is not None
+    }
+    env["PATH"] = minimal_path()
+    assert_no_publishing_token_in_env(
+        env,
+        child="the ffmpeg subprocess",
+        why="ffmpeg reads and writes files and needs no credential at all.",
+    )
+    return env
+
+
 def _run(
     args: Sequence[str],
     *,
@@ -339,11 +387,16 @@ def _run(
     cwd: pathlib.Path | None = None,
 ) -> subprocess.CompletedProcess:
     """
-    One ffmpeg/ffprobe invocation: absolute path, no shell, explicit timeout.
+    One ffmpeg/ffprobe invocation: absolute path, no shell, explicit timeout,
+    constructed environment.
 
     The timeout is T-03-20's mitigation and it is on EVERY call, not only the
     encode: a corrupt clip can hang a probe just as easily, and a stage blocked
     forever on a subprocess is a pipeline that never reports anything at all.
+
+    `env=` is likewise on every call. Omitting it hands the child `os.environ`,
+    and the parent here is the orchestrator process that runs the Agent SDK
+    (WR-06).
     """
     try:
         result = subprocess.run(  # noqa: S603 - absolute path, fixed argv, shell=False
@@ -352,6 +405,7 @@ def _run(
             text=True,
             timeout=timeout,
             shell=False,
+            env=ffmpeg_env(),
             cwd=str(cwd) if cwd is not None else None,
         )
     except FileNotFoundError as exc:

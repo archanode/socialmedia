@@ -105,7 +105,7 @@ class WorkerFailed(RuntimeError):
     """
 
 
-def _minimal_path() -> str:
+def minimal_path() -> str:
     """
     A constructed PATH, not the operator's.
 
@@ -125,6 +125,12 @@ def _minimal_path() -> str:
             ]
         )
     return "/usr/bin:/bin"
+
+
+#: Kept as the private spelling this module used before  needed it
+#: too (WR-06). One constructed PATH, so the scraper worker and hf.exe cannot
+#: disagree about what a minimal PATH is.
+_minimal_path = minimal_path
 
 
 def build_worker_env(
@@ -150,7 +156,7 @@ def build_worker_env(
             env[name] = value
 
     # Constructed, so these overwrite anything inherited above.
-    env["PATH"] = _minimal_path()
+    env["PATH"] = minimal_path()
     env["PYTHONPATH"] = str(REPO_ROOT)
     env["PYTHONIOENCODING"] = "utf-8"
     # A worker killed at its timeout must not lose its stderr to a stdio buffer;

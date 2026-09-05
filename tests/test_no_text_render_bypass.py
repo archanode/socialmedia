@@ -276,6 +276,129 @@ def test_no_subprocess_call_uses_a_shell():
     )
 
 
+def _subprocess_launches(tree: ast.AST) -> list[ast.Call]:
+    """Every `subprocess.run` / `.Popen` / `.call` / `.check_*` Call node."""
+    launchers = {"run", "Popen", "call", "check_call", "check_output"}
+    found: list[ast.Call] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if (
+            isinstance(func, ast.Attribute)
+            and func.attr in launchers
+            and isinstance(func.value, ast.Name)
+            and func.value.id == "subprocess"
+        ):
+            found.append(node)
+    return found
+
+
+def test_no_subprocess_call_inherits_the_parent_environment():
+    """
+    WR-06. Every child launched from this package gets a CONSTRUCTED environment.
+
+    Omitting `env=` hands the child `os.environ` whole, and the parent here is
+    the orchestrator -- the process running the Agent SDK, started by NSSM, so
+    on the production machine its environment plausibly carries
+    `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN` and whatever else the
+    service configuration contributes. Both children are third-party binaries,
+    one of them vendored inside an npm tree that `higgsfield_cli`'s own
+    docstring says "an npm operation can restructure".
+
+    This is Phase 4's measured finding one package over: with a single launcher
+    mutated to `env=None`, a child inherited live tokens including
+    `CLAUDE_CODE_MESSAGING_TOKEN` and `MEDIA_DB_SECRET_ENTRY`. So the control is
+    structural rather than a note: adding a subprocess call here without an
+    `env=` turns this red.
+
+    `env=` PRESENT is what is checked, not what it is set to -- the allowlists
+    and the credential assertion live in `_hf_env` / `ffmpeg_env`, which have
+    their own tests. An AST scan cannot evaluate a dict; it can prove nobody
+    skipped the seam.
+    """
+    violations: list[str] = []
+    for path in scanned_files():
+        for node in _subprocess_launches(parse(path)):
+            if not any(kw.arg == "env" for kw in node.keywords):
+                violations.append(f"{relative(path)}:{node.lineno}")
+    assert not violations, (
+        "these subprocess calls inherit os.environ from the orchestrator "
+        "process, which holds the Agent SDK's credentials. Build the child's "
+        "environment from an allowlist -- `higgsfield_cli._hf_env` and "
+        "`assembly.ffmpeg_env` are the two that exist:\n  "
+        + "\n  ".join(violations)
+    )
+
+
+def test_the_env_scanner_finds_a_launcher_that_skips_it():
+    """
+    Non-vacuity. The test above also passes on a scanner that recognises no
+    subprocess call at all, and that is the failure mode a structural control
+    dies of quietly.
+    """
+    bad = ast.parse(
+        "import subprocess\n"
+        "def go():\n"
+        "    return subprocess.run(['hf.exe'], capture_output=True)\n"
+    )
+    calls = _subprocess_launches(bad)
+    assert len(calls) == 1
+    assert not any(kw.arg == "env" for kw in calls[0].keywords)
+
+    good = ast.parse(
+        "import subprocess\n"
+        "def go():\n"
+        "    return subprocess.run(['hf.exe'], env=_hf_env())\n"
+    )
+    assert any(kw.arg == "env" for kw in _subprocess_launches(good)[0].keywords)
+
+
+def test_both_constructed_environments_refuse_a_credential_marker(monkeypatch):
+    """
+    The half the AST cannot see: what the constructed environment CONTAINS.
+
+    Both builders run the same `assert_no_publishing_token_in_env` REQ-013 uses
+    on the scraper worker -- one marker list, so a credential family added for
+    one child covers the other on the next run. Asserted through the real
+    builders, because an allowlist that silently grew an entry is exactly the
+    regression worth catching.
+    """
+    from research.identity import IdentityIsolationViolation
+
+    from generation import assembly, higgsfield_cli
+
+    # Planted, not hoped for. Asserting these are absent from a parent that
+    # never had them is a test of nothing -- and "the CI box has no
+    # ANTHROPIC_API_KEY" is precisely why the production-only leak survived.
+    # These are the exact names Phase 4 measured a child inheriting.
+    leaks = {
+        "ANTHROPIC_API_KEY": "sk-ant-planted",
+        "CLAUDE_CODE_OAUTH_TOKEN": "oauth-planted",
+        "CLAUDE_CODE_MESSAGING_TOKEN": "msg-planted",
+        "MEDIA_DB_SECRET_ENTRY": "entry-planted",
+    }
+    for name, value in leaks.items():
+        monkeypatch.setenv(name, value)
+
+    for builder in (higgsfield_cli._hf_env, assembly.ffmpeg_env):
+        env = builder()
+        for name, value in leaks.items():
+            assert name not in env, f"{builder.__name__} passed {name} to the child"
+            assert value not in env.values()
+
+    # And the assertion is live, not decoration: force a marker into the
+    # allowlist's source and the builder refuses rather than passing it on.
+    monkeypatch.setattr(
+        higgsfield_cli, "_HF_ALLOWED_ENV", ("SystemRoot", "ANTHROPIC_API_KEY")
+    )
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-not-a-real-key")
+    with pytest.raises(IdentityIsolationViolation) as caught:
+        higgsfield_cli._hf_env()
+    assert "ANTHROPIC_API_KEY" in str(caught.value)
+    assert "sk-ant-not-a-real-key" not in str(caught.value)
+
+
 # ---------------------------------------------------------------------------
 # 3. No hardcoded credit table (the T-03-04 prohibition)
 # ---------------------------------------------------------------------------
