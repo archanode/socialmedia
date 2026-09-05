@@ -79,6 +79,7 @@ class StagePort:
         self.busy_polls = busy_polls
         self._seen: dict[str, int] = {}
         self.poll_error: BaseException | None = None
+        self.submit_error: BaseException | None = None
 
     def cost(self, job_type, prompt, **params):
         self.calls.append("cost")
@@ -86,6 +87,10 @@ class StagePort:
 
     def submit(self, request):
         self.calls.append("submit")
+        if self.submit_error is not None:
+            # NOT counted as a submit: `subprocess.TimeoutExpired` means we do
+            # not know whether the platform got it, which is the whole point.
+            raise self.submit_error
         job_id = f"job-{self.submits}"
         self.submits += 1
         return {"job_id": job_id, "job_ids": [job_id], "raw": [job_id]}
@@ -374,6 +379,11 @@ def test_a_resumed_row_with_no_handle_is_reconciliation_not_a_retry(
     unwritten -- and the database cannot tell them apart. Only one is free to
     retry. Guessing wrong pays twice for one image, so this refuses and names
     reconciliation.
+
+    The refusal is a per-ITEM outcome, not a stage crash (CR-02). This test used
+    to assert `pytest.raises(SubmitOutcomeUnknown)` off the stage, which pinned
+    the wedge as the contract: a failed run is not resumable, so the next tick
+    built a fresh run and died here again, forever.
     """
     port = StagePort(background, busy_polls=5)
     tick(db_conn, seeded, port, tmp_path, n=1)
@@ -386,9 +396,16 @@ def test_a_resumed_row_with_no_handle_is_reconciliation_not_a_retry(
     )
 
     before = port.submits
-    with pytest.raises(SubmitOutcomeUnknown, match="reconcile"):
-        tick(db_conn, seeded, port, tmp_path, n=2)
+    result = tick(db_conn, seeded, port, tmp_path, n=2)
+
+    # The refusal itself: nothing was resubmitted.
     assert port.submits == before
+    assert result["resumed"] == []
+    assert len(result["unresumable"]) == 1
+    parked = result["unresumable"][0]
+    assert parked["reason"] == "reconciliation_required"
+    assert "reconcile" in parked["why"]
+    assert SubmitOutcomeUnknown.__name__ in parked["why"]
 
 
 def test_a_variant_with_no_replay_record_is_recorded_never_regenerated(
@@ -414,6 +431,154 @@ def test_a_variant_with_no_replay_record_is_recorded_never_regenerated(
 
     assert len(result["unresumable"]) == 1
     assert port.submits == before
+    assert (
+        db_conn.execute(
+            "SELECT count(*) FROM dead_letter WHERE stage_id = %s",
+            (seeded["stage_id"],),
+        ).fetchone()[0]
+        == 1
+    )
+
+
+# ---------------------------------------------------------------------------
+# CR-02 -- an ambiguous submit must not wedge generation permanently
+# ---------------------------------------------------------------------------
+
+
+def _plant_the_ambiguous_submit(db_conn, seeded, background, tmp_path):
+    """
+    Reproduce the exact state a hung `hf.exe` leaves behind, through the code.
+
+    Not hand-written SQL: the value of this setup is that `_submit_and_poll`
+    decides what to write. It classifies `subprocess.TimeoutExpired` as
+    AMBIGUOUS and deliberately leaves the row 'submitted' WITH an error and
+    WITHOUT a handle -- "we told them, we do not know what happened" -- rather
+    than claiming 'failed'. That is correct, and it is also the precondition for
+    the wedge.
+    """
+    import subprocess
+
+    port = StagePort(background)
+    port.submit_error = subprocess.TimeoutExpired(
+        cmd=["hf.exe", "generate", "create"], timeout=120
+    )
+
+    # Tick 1 pages, which is right: an ambiguous submit may have queued and
+    # charged for a job whose handle never reached us. `TimeoutExpired` is not a
+    # `GenerationFailed`, so it escapes the stage exactly as it did before.
+    with pytest.raises(subprocess.TimeoutExpired):
+        tick(db_conn, seeded, port, tmp_path, n=1)
+
+    rows = jobs_for(db_conn, seeded["item_id"])
+    assert len(rows) == 1
+    assert rows[0][1] == "submitted"
+    assert pipeline.PROVIDER_JOB_ID_KEY not in rows[0][2]
+
+    port.submit_error = None
+    return port
+
+
+def test_an_ambiguous_submit_does_not_wedge_generation_forever(
+    seeded, db_conn, background, tmp_path
+):
+    r"""
+    The permanent wedge, reproduced and then drained.
+
+    02:40, hf.exe hangs on one submit. Before CR-02 was fixed, from then on:
+
+      * `pending_variants` returns that variant on every tick, because its job
+        is 'submitted' and `asset_path` is NULL;
+      * the resume raises `SubmitOutcomeUnknown`, which IS a `GenerationFailed`
+        and was NOT caught;
+      * the stage dies, the state machine writes a dead_letter and pages;
+      * 'failed' is not in `ACTIVE_RUN_STATUSES`, so the next tick does not
+        resume the dead run -- it builds a FRESH one and dies at the same
+        variant.
+
+    A page every 30 minutes forever, and zero new generation for the asset,
+    because the resume pass runs before the submit pass and never reached it.
+    Recovery needed a human editing `generation_jobs` by hand.
+
+    The two assertions that matter are the last two: the variant leaves the
+    resume set STRUCTURALLY (not by a flag a later tick can ignore), and the
+    very same tick goes on to start real new work.
+    """
+    port = _plant_the_ambiguous_submit(db_conn, seeded, background, tmp_path)
+    wedged_variant = pipeline.pending_variants(db_conn, seeded["asset_id"])
+    assert len(wedged_variant) == 1
+
+    # A second planned item, so "did the stage get past the wedge" is observable
+    # as work rather than as an empty list.
+    second_item = db_conn.execute(
+        "INSERT INTO content_items (asset_id, kind, status) "
+        "VALUES (%s, 'image', 'planned') RETURNING id",
+        (seeded["asset_id"],),
+    ).fetchone()[0]
+
+    result = tick(db_conn, seeded, port, tmp_path, n=2)
+
+    # 1. The refusal is a per-item outcome, not a stage crash.
+    assert len(result["unresumable"]) == 1
+    parked = result["unresumable"][0]
+    assert parked["variant_id"] == wedged_variant[0]
+    assert parked["reason"] == "reconciliation_required"
+
+    # 2. Structural exclusion: the job row no longer matches the query that
+    #    kept handing the variant back.
+    assert pipeline.pending_variants(db_conn, seeded["asset_id"]) == []
+    status, error = db_conn.execute(
+        "SELECT status, error FROM generation_jobs WHERE variant_id = %s",
+        (wedged_variant[0],),
+    ).fetchone()
+    assert status == "needs_reconciliation"
+    # 'failed' would be a CLAIM -- "this did not happen" -- and that is the one
+    # thing nobody knows here. The FIRST error survives, so the row still says
+    # what actually happened rather than what the parking pass thought of it.
+    assert "TimeoutExpired" in error
+
+    # 3. The item is terminal where an operator queries, and it says what to do
+    #    (WR-13: it used to sit at 'planned' forever, in neither pass).
+    assert db_conn.execute(
+        "SELECT status FROM content_items WHERE id = %s", (seeded["item_id"],)
+    ).fetchone()[0] == generation_stage.STATUS_NEEDS_RECONCILIATION
+
+    # 4. The drain: the SAME tick started the next item. This is the property
+    #    that was lost, and it is not asserted anywhere else.
+    assert result["started"] == [
+        db_conn.execute(
+            "SELECT id FROM content_variants WHERE content_item_id = %s",
+            (second_item,),
+        ).fetchone()[0]
+    ]
+    assert db_conn.execute(
+        "SELECT status FROM content_items WHERE id = %s", (second_item,)
+    ).fetchone()[0] == generation_stage.STATUS_GENERATED
+
+
+def test_the_wedged_variant_is_never_revisited_on_later_ticks(
+    seeded, db_conn, background, tmp_path
+):
+    """
+    The other half: parking is permanent, and it costs one dead letter, not one
+    per tick.
+
+    A handler that dead-lettered without moving the job rows would satisfy every
+    assertion about tick 2 and still page every 30 minutes forever -- the
+    original bug wearing a handled outcome's clothes.
+    """
+    port = _plant_the_ambiguous_submit(db_conn, seeded, background, tmp_path)
+
+    second = tick(db_conn, seeded, port, tmp_path, n=2)
+    third = tick(db_conn, seeded, port, tmp_path, n=3)
+    fourth = tick(db_conn, seeded, port, tmp_path, n=4)
+
+    assert len(second["unresumable"]) == 1
+    assert third["unresumable"] == []
+    assert fourth["unresumable"] == []
+
+    # One dead letter for the whole episode. `_plant_the_ambiguous_submit`
+    # raises out of the stage without the state machine around it, so nothing
+    # else has written one.
     assert (
         db_conn.execute(
             "SELECT count(*) FROM dead_letter WHERE stage_id = %s",

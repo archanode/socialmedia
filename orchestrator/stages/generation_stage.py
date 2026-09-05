@@ -69,7 +69,12 @@ from db.spend_guard import check_credit_floor
 from generation import attribution, brand_kit as brand_kit_module, pipeline
 from generation.copy import CopyGenerationFailed, CopyRefused, generate_copy
 from generation.higgsfield_cli import credit_balance
-from generation.pipeline import PROVIDER, GenerationPending
+from generation.pipeline import (
+    PROVIDER,
+    GenerationFailed,
+    GenerationPending,
+    SubmitOutcomeUnknown,
+)
 from orchestrator.state_machine import PIPELINES, STAGE_REGISTRY
 
 logger = logging.getLogger(__name__)
@@ -98,6 +103,25 @@ STATUS_GENERATED = "generated"
 #: writing anything here is that the next tick must not regenerate it, because
 #: an item that is picked up forever is a credit loop wearing a retry's costume.
 STATUS_GATE_FAILED = "gate_failed"
+
+#: Written when a variant cannot be resumed and a human has to settle it.
+#:
+#: A THIRD spelling, distinct from both 'gate_failed' and 'refused', because the
+#: operator instruction is different from either: nothing is wrong with the
+#: words or the picture, and there may be nothing wrong at all -- an ambiguous
+#: submit may have queued and charged for a job whose handle never reached us.
+#: The action is "list the provider's recent jobs and reconcile", never "retry".
+#: Terminal for the automatic passes either way: it is not in
+#: `GENERATION_INPUT_STATUSES`, and the variant's job rows are moved out of
+#: `pending_variants`' reach in the same handler.
+STATUS_NEEDS_RECONCILIATION = "needs_reconciliation"
+
+#: Written when generation definitively failed for this item -- a clip that came
+#: back terminally not-success, a resume whose recorded state does not add up.
+#: Distinct from 'needs_reconciliation' because here the platform DID answer, so
+#: there is nothing at the vendor to go looking for. Distinct from 'gate_failed'
+#: because no gate ran: there is no artifact to judge.
+STATUS_GENERATION_FAILED = "generation_failed"
 
 #: How many NEW items one tick may start. One, deliberately. A tick that starts
 #: a batch spends the whole batch's credits before any of it has been seen, and
@@ -166,6 +190,16 @@ def run_generation_stage(
     resumable. A per-ITEM problem is different: a gate failure is a handled
     outcome, recorded and moved past, because a bad render is an expected
     result of generating and not a stage crash.
+
+    A per-item refusal that CANNOT be retried is the third case, and it needs
+    more than recording (CR-02). `GenerationFailed` out of `generate` -- most
+    importantly `SubmitOutcomeUnknown`, the reconciliation task an ambiguous
+    submit leaves behind -- is caught, dead-lettered, and the variant's job rows
+    are moved out of `pending_variants`' reach so the next tick cannot re-enter
+    it. Letting it escape was a permanent wedge rather than a single page: a
+    failed run is not resumable, so the following tick built a fresh run and
+    died at the same variant, forever, while the resume pass ran first and the
+    asset never generated anything again.
     """
     asset_id = asset_id if asset_id is not None else _run_asset_id(conn, run_id)
     if asset_id is None:
@@ -230,16 +264,14 @@ def run_generation_stage(
             # A variant with no replay record. Recorded, never regenerated:
             # inventing a replacement brief would publish words nobody wrote and
             # spend credits doing it.
-            outcome["unresumable"].append({"variant_id": variant_id, "why": str(exc)})
-            _dead_letter(
+            _park_unresumable_variant(
                 conn,
                 stage_id,
-                {
-                    "error": "generation.unresumable_variant",
-                    "reason": "no_variant_context",
-                    "variant_id": variant_id,
-                    "detail": str(exc),
-                },
+                variant_id,
+                exc,
+                outcome,
+                reason="no_variant_context",
+                item_status=STATUS_NEEDS_RECONCILIATION,
             )
             continue
 
@@ -256,6 +288,44 @@ def run_generation_stage(
             )
         except GenerationPending as exc:
             outcome["pending"].append(_pending_record(exc))
+            continue
+        except GenerationFailed as exc:
+            # CR-02. A variant that cannot be resumed is ONE item's problem, not
+            # the stage's, and letting it escape here is a PERMANENT wedge, not a
+            # one-off page:
+            #
+            #   hf.exe hangs on a submit -> `_submit_and_poll` correctly leaves
+            #   the job 'submitted' with an error and no handle (an ambiguous
+            #   outcome is not a definite one) -> `pending_variants` returns the
+            #   variant on every tick -> resume raises `SubmitOutcomeUnknown`,
+            #   which IS a `GenerationFailed` -> the stage dies -> 'failed' is
+            #   not in `ACTIVE_RUN_STATUSES`, so the next tick builds a FRESH run
+            #   and dies at the same variant. A dead letter and a page every 30
+            #   minutes forever, zero new generation for the asset (the resume
+            #   pass runs first and never reaches the submit pass), and the
+            #   sibling clips that genuinely were in flight are never polled --
+            #   bytes already paid for, never collected.
+            #
+            # The graceful handling for the `no_variant_context` case sits three
+            # lines up and this is the same class of event: a human must
+            # reconcile ONE variant. Same treatment.
+            _park_unresumable_variant(
+                conn,
+                stage_id,
+                variant_id,
+                exc,
+                outcome,
+                reason=(
+                    "reconciliation_required"
+                    if isinstance(exc, SubmitOutcomeUnknown)
+                    else "resume_failed"
+                ),
+                item_status=(
+                    STATUS_NEEDS_RECONCILIATION
+                    if isinstance(exc, SubmitOutcomeUnknown)
+                    else STATUS_GENERATION_FAILED
+                ),
+            )
             continue
 
         outcome["resumed"].append(result["variant_id"])
@@ -323,6 +393,69 @@ def run_generation_stage(
         except GenerationPending as exc:
             outcome["pending"].append(_pending_record(exc))
             continue
+        except GenerationFailed as exc:
+            # WR-13, and the same argument as the resume branch. A clip that
+            # came back terminally not-success leaves a `content_variants` row
+            # with `asset_path IS NULL` and the item at 'planned'. From then on
+            # the item is in NEITHER pass -- `pending_variants` wants a job in
+            # ('submitted','running') and the only job is 'failed';
+            # `_claimable_items` excludes any item that already has a variant --
+            # so it sits at 'planned' indefinitely with nothing in the table
+            # saying why. Recording the terminal state where the operator
+            # actually queries is the whole fix.
+            variant_row = conn.execute(
+                "SELECT id FROM content_variants WHERE content_item_id = %s "
+                "ORDER BY id DESC LIMIT 1",
+                (item["id"],),
+            ).fetchone()
+            if variant_row is None:
+                # The refusal landed before any variant row existed (pricing,
+                # the cap re-check between clips, a brief refused). There is
+                # nothing to park; mark the item so it is not silently reclaimed
+                # and let the operator see it.
+                conn.execute(
+                    "UPDATE content_items SET status = %s WHERE id = %s",
+                    (STATUS_GENERATION_FAILED, item["id"]),
+                )
+                outcome["unresumable"].append(
+                    {
+                        "variant_id": None,
+                        "content_item_id": item["id"],
+                        "reason": "generation_failed_before_variant",
+                        "status": STATUS_GENERATION_FAILED,
+                        "why": f"{type(exc).__name__}: {exc}",
+                    }
+                )
+                _dead_letter(
+                    conn,
+                    stage_id,
+                    {
+                        "error": "generation.unresumable_variant",
+                        "reason": "generation_failed_before_variant",
+                        "variant_id": None,
+                        "content_item_id": item["id"],
+                        "detail": f"{type(exc).__name__}: {exc}",
+                    },
+                )
+                continue
+            _park_unresumable_variant(
+                conn,
+                stage_id,
+                int(variant_row[0]),
+                exc,
+                outcome,
+                reason=(
+                    "reconciliation_required"
+                    if isinstance(exc, SubmitOutcomeUnknown)
+                    else "generation_failed"
+                ),
+                item_status=(
+                    STATUS_NEEDS_RECONCILIATION
+                    if isinstance(exc, SubmitOutcomeUnknown)
+                    else STATUS_GENERATION_FAILED
+                ),
+            )
+            continue
 
         outcome["started"].append(result["variant_id"])
         _record_variant_outcome(conn, stage_id, result, outcome)
@@ -382,6 +515,79 @@ def _record_variant_outcome(
             # without a second query. They are also on `content_variants.qa_json`
             # -- this copy is for the operator reading a dead letter at 3am.
             "qa_json": result.get("qa_json"),
+        },
+    )
+
+
+def _park_unresumable_variant(
+    conn: Any,
+    stage_id: int,
+    variant_id: int,
+    exc: BaseException,
+    outcome: dict[str, Any],
+    *,
+    reason: str,
+    item_status: str,
+) -> None:
+    """
+    Take one variant out of the resume set, permanently, and say why.
+
+    Recording the failure is not enough and never was. `pending_variants`
+    selects on `generation_jobs.status IN ('submitted','running')`, so a variant
+    that was merely dead-lettered comes back on the NEXT tick and every tick
+    after it -- the same refusal, the same dead letter, the same page, forever.
+    The exclusion has to be STRUCTURAL: the job rows move to a status that query
+    does not match, which is a fact in the database rather than a flag a later
+    tick can forget to read.
+
+    'needs_reconciliation' is deliberately not 'failed'. 'failed' is a CLAIM --
+    "this did not happen" -- and the case this exists for is precisely the one
+    where we do not know: an ambiguous submit may have queued and charged for a
+    job whose handle never reached us. `_submit_and_poll` goes to some trouble
+    not to make that claim and this must not make it on its behalf. `error` is
+    preserved with COALESCE so the FIRST explanation survives; a later pass
+    cannot overwrite the one that describes what actually happened.
+
+    `content_items.status` is written too (WR-13). Without it the item sits at
+    'planned' forever and is invisible to BOTH passes -- `pending_variants` no
+    longer returns the variant, and `_claimable_items` excludes any item that
+    has one -- so an operator querying the table sees a post that has been
+    "planned" for three weeks with nothing anywhere saying why.
+    """
+    detail = f"{type(exc).__name__}: {exc}"
+    conn.execute(
+        "UPDATE generation_jobs SET status = 'needs_reconciliation', "
+        "error = COALESCE(error, %s) WHERE variant_id = %s "
+        "AND status IN ('submitted', 'running')",
+        (detail[:2000], variant_id),
+    )
+    item_row = conn.execute(
+        "SELECT content_item_id FROM content_variants WHERE id = %s", (variant_id,)
+    ).fetchone()
+    content_item_id = int(item_row[0]) if item_row is not None else None
+    if content_item_id is not None:
+        conn.execute(
+            "UPDATE content_items SET status = %s WHERE id = %s",
+            (item_status, content_item_id),
+        )
+    outcome["unresumable"].append(
+        {
+            "variant_id": variant_id,
+            "content_item_id": content_item_id,
+            "reason": reason,
+            "status": item_status,
+            "why": detail,
+        }
+    )
+    _dead_letter(
+        conn,
+        stage_id,
+        {
+            "error": "generation.unresumable_variant",
+            "reason": reason,
+            "variant_id": variant_id,
+            "content_item_id": content_item_id,
+            "detail": detail,
         },
     )
 
