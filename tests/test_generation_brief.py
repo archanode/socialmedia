@@ -19,6 +19,7 @@ import pytest
 
 from generation.briefs import (
     _MARKER_RE,
+    _TEXT_PARAM_WORDS,
     _TEXT_RENDER_MARKERS,
     GenerationBriefRefused,
     build_generation_brief,
@@ -143,3 +144,84 @@ def test_params_pass_through_verbatim():
         "aspect_ratio": "1:1",
         "seed": 7,
     }
+
+
+# ---------------------------------------------------------------------------
+# WR-03 -- the params are a second door into the same model
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("word", sorted(_TEXT_PARAM_WORDS))
+def test_a_param_name_that_asks_for_text_is_refused(word: str):
+    """
+    Parametrized over the real constant, same reason as the marker list above.
+
+    The name is the only place this request is visible. `params={"text": "GIN
+    RUMMY SUPER"}` -- WR-03's worked example -- contains no marker phrase in the
+    value, and `_param_args` turns it into `["--text", "GIN RUMMY SUPER"]` and
+    hands it to the image model.
+    """
+    with pytest.raises(GenerationBriefRefused) as caught:
+        build_generation_brief(
+            "text2image_soul_v2", "an autumn card table", **{word: "GIN RUMMY SUPER"}
+        )
+    assert caught.value.marker == word
+
+
+def test_a_compound_param_name_is_split_on_underscores():
+    """
+    `--overlay-text` is the spelling a future model will ship, and it is not in
+    the word list as a whole. Splitting on `_` is what makes one entry cover
+    every compound that contains it.
+    """
+    for key in ("overlay_text", "text_overlay", "caption_style", "burn_in_subtitles"):
+        with pytest.raises(GenerationBriefRefused):
+            build_generation_brief("text2image_soul_v2", "a card table", **{key: "x"})
+
+
+def test_a_param_value_carrying_a_marker_phrase_is_refused():
+    """
+    The other half. A legitimately-named param can still carry the instruction.
+    """
+    with pytest.raises(GenerationBriefRefused) as caught:
+        build_generation_brief(
+            "text2image_soul_v2",
+            "an autumn card table",
+            negative_prompt="a sign that reads GIN RUMMY",
+        )
+    assert caught.value.marker == "sign that reads"
+
+
+def test_the_value_check_sees_what_argv_sees_not_only_strings():
+    """
+    `_param_args` does `str(value)` on everything, so the check does too.
+
+    A list or a dict that stringifies to a text-render instruction reaches the
+    model exactly as a bare string would; a check written against `isinstance(
+    value, str)` would look at a different thing from the one being sent.
+    """
+    with pytest.raises(GenerationBriefRefused):
+        build_generation_brief(
+            "text2image_soul_v2", "a card table", style=["moody", "with the caption"]
+        )
+
+
+def test_ordinary_params_still_pass():
+    """
+    The false-refusal direction, which matters as much here as for the prompt.
+
+    These are the params the pipeline actually sends today. A gate that refuses
+    `aspect_ratio` gets deleted within a week.
+    """
+    brief = build_generation_brief(
+        "text2video_kling3_0",
+        "a card table, warm afternoon light",
+        aspect_ratio="9:16",
+        quality="high",
+        duration=5,
+        seed=7,
+        negative_prompt="blurry, textured noise, add textural depth",
+        style=None,
+    )
+    assert brief["aspect_ratio"] == "9:16"
+    assert brief["negative_prompt"].startswith("blurry")

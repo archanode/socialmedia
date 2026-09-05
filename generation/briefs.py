@@ -28,6 +28,18 @@ paraphrase -- "spell out the brand" in a language it does not know, say. That is
 why the vision-QA gate independently checks `garbled_text` on the rendered
 image: two controls at different layers, neither claiming to be complete. Do not
 read the deny-list as a proof of absence.
+
+The prompt is not the only thing that reaches the model (WR-03)
+----------------------------------------------------------------
+`**params` is forwarded verbatim into argv by `higgsfield_cli._param_args` --
+`{"aspect_ratio": "1:1"}` becomes `["--aspect-ratio", "1:1"]` -- so a param is a
+second door into the same model, and for a whole phase nothing looked at it.
+`params` originates in `ItemBrief.params`, which is Phase 5's calendar, which is
+machine-generated: not an operator typo, a generated value. Both the NAME and
+the stringified VALUE now go through the same refusal. The name needs its own
+list because parameter names are a different grammar from sentences -- nobody
+writes `--text-that-says`, they write `--text`, and the value it carries ("GIN
+RUMMY SUPER") contains no marker phrase at all.
 """
 
 from __future__ import annotations
@@ -86,6 +98,47 @@ _MARKER_RE = re.compile(
 )
 
 
+#: Param NAMES that ask for rendered text, matched word-by-word after splitting
+#: on `_`.
+#:
+#: A separate list from `_TEXT_RENDER_MARKERS` because a parameter name is a
+#: different grammar from a sentence: nobody writes `--text-that-says`, they
+#: write `--text` or `--caption`, and neither is in the phrase list. WR-03's
+#: worked example -- `params={"text": "GIN RUMMY SUPER"}` -- is caught by THIS
+#: list and by nothing else, because the value "GIN RUMMY SUPER" is not a marker
+#: phrase either.
+#:
+#: `logo` and `label` are here for the same reason REQ-025 names them: they are
+#: composited after generation, so a vendor flag asking the model for one is the
+#: request the invariant forbids, whatever it is called.
+_TEXT_PARAM_WORDS: frozenset[str] = frozenset(
+    {
+        "text",
+        "texts",
+        "caption",
+        "captions",
+        "subtitle",
+        "subtitles",
+        "watermark",
+        "watermarks",
+        "typography",
+        "lettering",
+        "word",
+        "words",
+        "wordmark",
+        "logo",
+        "logos",
+        "label",
+        "labels",
+    }
+)
+# Deliberately NOT here: `overlay`. `text_overlay` already splits to `text`, so
+# the realistic spelling is covered, and a bare `--overlay` is plausibly an
+# ordinary compositing flag. Same false-refusal argument the phrase list makes:
+# a gate that refuses legitimate work gets worked around, and a worked-around
+# gate protects nothing.
+
+
 class GenerationBriefRefused(ValueError):
     """
     A brief was constructed that REQ-025 forbids. Never caught-and-continued.
@@ -125,6 +178,59 @@ def _refuse_text_render(scene_prompt: str) -> None:
         )
 
 
+def _refuse_text_render_params(params: dict[str, Any]) -> None:
+    """
+    The same refusal, over the vendor passthrough. WR-03.
+
+    `build_generation_brief` gated `scene_prompt` and then returned
+    `{..., **params}` untouched, and `higgsfield_cli._param_args` forwards every
+    one of those verbatim to argv: `{"aspect_ratio": "1:1"}` becomes
+    `["--aspect-ratio", "1:1"]`. So `params` reaches the model exactly as the
+    prompt does, and nothing looked at it. That is a hole in the choke point
+    that claims to BE the choke point -- and `params` is caller-supplied all the
+    way from `ItemBrief.params`, i.e. from Phase 5's calendar, which is itself
+    machine-generated.
+
+    Both halves are checked, because they are two spellings of one request:
+
+      * the VALUE, against the same phrase list the prompt is checked against,
+        via `str(value)` -- which is precisely what `_param_args` sends, so
+        there is no shape (list, dict, number) that reaches argv unexamined
+        while the check looked at something else;
+      * the NAME, against `_TEXT_PARAM_WORDS`. A param called `text` carrying
+        "GIN RUMMY SUPER" contains no marker phrase anywhere; the name is the
+        only place the request is visible.
+    """
+    for key, value in params.items():
+        if value is None:
+            # `_param_args` skips these, so they never reach the model.
+            continue
+
+        words = {part for part in str(key).casefold().split("_") if part}
+        offending = words & _TEXT_PARAM_WORDS
+        if offending:
+            raise GenerationBriefRefused(
+                f"generation parameter {key!r} asks the model to render text. "
+                f"REQ-025: all text, logo and CTA are composited "
+                f"programmatically after generation, never requested from the "
+                f"model. Every param here is forwarded verbatim to the CLI as "
+                f"`--{str(key).replace('_', '-')}`, so this is the same request "
+                f"as putting it in the prompt, made through a different door.",
+                marker=sorted(offending)[0],
+            )
+
+        hit = _MARKER_RE.search(str(value).casefold())
+        if hit is not None:
+            raise GenerationBriefRefused(
+                f"generation parameter {key!r} carries a text-render "
+                f"instruction ({hit.group(0)!r}). REQ-025: describe the SCENE; "
+                f"generation/compositing.py adds the words. A param value is "
+                f"forwarded to the model verbatim, so it is not a safer place "
+                f"to put this than the prompt.",
+                marker=hit.group(0),
+            )
+
+
 def build_generation_brief(
     job_type: str, scene_prompt: str, **params: Any
 ) -> dict[str, Any]:
@@ -137,7 +243,8 @@ def build_generation_brief(
     second, prettier copy that could drift from the request actually sent.
 
     Raises:
-        GenerationBriefRefused: the scene prompt asks the model to render text.
+        GenerationBriefRefused: the scene prompt, or any vendor param name or
+            value, asks the model to render text.
         ValueError: an empty job type or scene prompt.
     """
     if not job_type or not job_type.strip():
@@ -149,5 +256,6 @@ def build_generation_brief(
         )
 
     _refuse_text_render(scene_prompt)
+    _refuse_text_render_params(params)
 
     return {"job_type": job_type, "prompt": scene_prompt, **params}
