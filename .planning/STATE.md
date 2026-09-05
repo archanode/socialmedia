@@ -3,16 +3,16 @@ gsd_state_version: 1.0
 current_phase: 5
 current_phase_name: Agent team and strategy cascade
 status: executing
-stopped_at: "Completed 05-01-PLAN.md — the Phase 5 tracer. Seeded findings travelled the whole cascade spine against LIVE Sonnet: portfolio + asset + channel strategies, a Copywriter tactic, a Growth critique, and a ten-slot calendar with its content_attributes rows, all read back from the database. Whole cascade measured $0.8387. Criterion 2 proven IN THE LIVE PATH — a narrative-only answer dead-letters the stage and writes no row, one dead letter for one fault. Suite 2,267 non-slow passing from a 2,057 baseline. TWO MUTATION SURVIVORS, both closed with new direct tests: disabling the explicit isfinite refusal left 99 tests green (the range check catches nan incidentally, so the next person to simplify it ships a gate that accepts nan), and a failed asset level falling through would have written a channel row parented straight to the portfolio with the suite still green. FINDING: a bounded Sonnet call through this SDK measured $0.10-$0.29 and the SAME call varied nearly 3x between two runs minutes apart — a guessed $0.30 critique ceiling refused a normal call on run 1. Why it costs that is NOT measured. 05-04 must plan against ~$0.84 per five-call cascade before fanning out. NOT IN FORCE: exploration_floor is null, so no calendar has ever been built on the invariant path."
-last_updated: "2026-09-05T20:46:04.292Z"
-last_activity: 2026-09-05
-last_activity_desc: "Phase 5 plan 01 (the tracer) executed: the cascade spine runs end to end against LIVE Sonnet on SEEDED findings, and every artefact says the findings are seeded — Phase 4 cannot produce real ones today, so this is evidence about the cascade and not about research. REQ-011's gate is proven where it matters: an AST scan establishes that run_agent_stage and run_structured_call are the ONLY two doors into a model from strategy/, both validate internally, and a narrative-only answer therefore dead-letters the stage rather than becoming a row. Two mutation SURVIVORS were caught and closed with new direct tests rather than reshaped assertions. Cost is the phase's live finding: $0.8387 for a five-call cascade, single calls measured $0.10-$0.29 with nearly 3x run-to-run variance, and a ceiling I had guessed at $0.30 refused a normal call — which incidentally exercised the unmeasured-cost absence path live and unplanned. current_phase advanced to 5; Phases 3 and 4 remain built-but-unsealed with their operator tails open."
+stopped_at: "Completed 05-02-PLAN.md — REQ-012's quota and REQ-021's audit. Criterion 3 is now a construction-ORDER property: allocate_exploration_slots is bound before the bandit callable is evaluated, proven by a call-order-recording stub AND by a pure-reorder mutation (the same count, computed after the bandit) that went red on the order assertion while every numeric assertion stayed green. The bandit seam permutes the week's already-designed combinations and can do nothing else, so no Phase 6 signal can move a contingency table. 05-01's correlated round-robin is replaced by a pairwise-balanced greedy design on a 13-week cycle: worst pair 0.027-0.072 Cramer's V over an ALIGNED quarter, 0.775 over one week — both asserted, so the quarter-scope caveat cannot go stale. FINDING: a quarter that STRADDLES a cycle boundary measures 0.244 at four posts/week; design_cycle_window added so a caller can align, and a rolling-window fix was built, measured at 0.66, and rejected. MUTATION SURVIVOR: the plan's mis-keyed-tally mutation left both tests it was predicted to kill GREEN — Cramer's V is invariant under every injective re-indexing, so a mis-key that resolves is a permutation and only the crashing ones are visible to the statistic; closed by three new tests asserting on the counts matrix. Suite 2,397 non-slow, $0.00 spent. NOT IN FORCE: exploration_floor AND pairwise_correlation_ceiling are both null and both refuse. PRIOR: Completed 05-01-PLAN.md — the Phase 5 tracer. Seeded findings travelled the whole cascade spine against LIVE Sonnet: portfolio + asset + channel strategies, a Copywriter tactic, a Growth critique, and a ten-slot calendar with its content_attributes rows, all read back from the database. Whole cascade measured $0.8387. Criterion 2 proven IN THE LIVE PATH — a narrative-only answer dead-letters the stage and writes no row, one dead letter for one fault. Suite 2,267 non-slow passing from a 2,057 baseline. TWO MUTATION SURVIVORS, both closed with new direct tests: disabling the explicit isfinite refusal left 99 tests green (the range check catches nan incidentally, so the next person to simplify it ships a gate that accepts nan), and a failed asset level falling through would have written a channel row parented straight to the portfolio with the suite still green. FINDING: a bounded Sonnet call through this SDK measured $0.10-$0.29 and the SAME call varied nearly 3x between two runs minutes apart — a guessed $0.30 critique ceiling refused a normal call on run 1. Why it costs that is NOT measured. 05-04 must plan against ~$0.84 per five-call cascade before fanning out. NOT IN FORCE: exploration_floor is null, so no calendar has ever been built on the invariant path."
+last_updated: "2026-09-06T00:00:00.000Z"
+last_activity: 2026-09-06
+last_activity_desc: "Phase 5 plan 02 executed: criteria 3 and 5 became mechanical properties. The exploration quota is fixed BEFORE any confidence is consulted and the order is what is asserted — a pure-reorder mutation with byte-identical output still goes red. The calendar's attribute assignment is now a pairwise-balanced greedy design measuring 0.027-0.072 Cramer's V over an aligned quarter, and the module asserts BOTH that the quarter is decorrelated and that one week is not, so the scope caveat cannot rot. pairwise_correlation_ceiling ships null and refuses, because criterion 5's 'defined ceiling' is defined nowhere in this project and 0.3 is an [ASSUMED] textbook convention that lives only in the invariants comment and in explicit test arguments, policed by an AST scan. Two findings worth carrying: a straddled 13-week window at four posts/week reaches 0.244 (a rolling-window fix was measured at 0.66 and rejected), and the plan's mis-keyed-tally mutation SURVIVED both tests it was predicted to kill because Cramer's V is invariant under every injective re-indexing — closed with three new counts-matrix tests. Suite 2,397 non-slow, zero spend. PRIOR: Phase 5 plan 01 (the tracer) executed: the cascade spine runs end to end against LIVE Sonnet on SEEDED findings, and every artefact says the findings are seeded — Phase 4 cannot produce real ones today, so this is evidence about the cascade and not about research. REQ-011's gate is proven where it matters: an AST scan establishes that run_agent_stage and run_structured_call are the ONLY two doors into a model from strategy/, both validate internally, and a narrative-only answer therefore dead-letters the stage rather than becoming a row. Two mutation SURVIVORS were caught and closed with new direct tests rather than reshaped assertions. Cost is the phase's live finding: $0.8387 for a five-call cascade, single calls measured $0.10-$0.29 with nearly 3x run-to-run variance, and a ceiling I had guessed at $0.30 refused a normal call — which incidentally exercised the unmeasured-cost absence path live and unplanned. current_phase advanced to 5; Phases 3 and 4 remain built-but-unsealed with their operator tails open."
 state_head: 95f47c7826a32a2fdfa0e036df6a2b6a45b00263
 progress:
   total_phases: 8
   completed_phases: 2
   total_plans: 31
-  completed_plans: 25
+  completed_plans: 26
   percent: 25
 ---
 
@@ -708,6 +708,12 @@ Progress: [███░░░░░░░] 25%
 | Phase | Plans | Total | Avg/Plan |
 |-------|-------|-------|----------|
 | 2 | 7 | - | - |
+| 5 | 2 | ~7h | ~3.5h |
+
+| Plan | Duration | Tasks | Files | Live cost |
+|------|----------|-------|-------|-----------|
+| 05-01 | ~3h | 3 | 15 | $0.8387 |
+| 05-02 | ~4h | 2 | 8 | $0.00 |
 
 **Recent Trend:**
 
@@ -848,6 +854,28 @@ None yet.
 
 ### Blockers/Concerns
 
+**`pairwise_correlation_ceiling` is null and REFUSES the REQ-021 correlation audit (05-02).**
+Third null governance number, same shape as the two below, and the sharpest of the three: the
+roadmap's criterion 5 says pairwise correlation "stays below the defined ceiling" as though one
+existed, and it does not — re-verified this session against REQUIREMENTS.md's full REQ-021 text,
+the roadmap's Phase 5 section and `config/invariants.yaml`. 05-RESEARCH proposes Cramér's V at 0.3
+and labels it Assumption A1 in the same sentence: a general-statistics "moderate association"
+convention sourced from no requirement, brief section or measurement. So the key ships null,
+`get_pairwise_correlation_ceiling` raises `CorrelationCeilingNotConfigured` (an `InvariantNotSet`
+subclass, so existing handlers keep working), and 0.3 exists in this repository only as prose in
+the invariants comment and as an explicit test argument — enforced by an AST scan over `strategy/`.
+**Measured context for the operator's decision:** today's design sits at 0.027–0.072 on an aligned
+quarter and 0.244 on a quarter straddling a cycle boundary at four posts/week, so a ceiling of 0.10
+would pass today and catch the straddled low-volume case, while 0.3 passes both. The number is a
+statement about tolerated *drift*, not about whether the current design is acceptable. Nothing in
+the pipeline calls the audit yet; 05-04 owns wiring it into the cascade's stage output.
+
+**`exploration_floor` is null and REFUSES the calendar stage (05-01, unchanged by 05-02).**
+REQ-012 is built and mutation-proven — the quota is fixed before any confidence is consulted, and
+that ORDER is what the tests assert — but no calendar has ever been built on the invariant path.
+Every test in `tests/test_calendar_allocator.py` and `tests/test_correlation_audit.py` supplies
+0.20 explicitly and says so. A number in 0.15–0.25 makes the calendar stage runnable unattended.
+
 **`competitor_median_min_n` is null and REFUSES all outlier scoring (04-01, unchanged by 04-02).**
 Until an operator writes a number in `config/invariants.yaml`, `compute_outlier_scores` raises
 `ScoringConfigNotSet` before touching a row and the digest's outlier section renders empty with an
@@ -929,6 +957,20 @@ None yet.
 
 ## Session
 
-**Last session:** 2026-09-05T20:46:03.994Z
-**Stopped at:** Completed 05-01-PLAN.md — the Phase 5 tracer. Seeded findings travelled the whole cascade spine against LIVE Sonnet: portfolio + asset + channel strategies, a Copywriter tactic, a Growth critique, and a ten-slot calendar with its content_attributes rows, all read back from the database. Whole cascade measured $0.8387. Criterion 2 proven IN THE LIVE PATH — a narrative-only answer dead-letters the stage and writes no row, one dead letter for one fault. Suite 2,267 non-slow passing from a 2,057 baseline. TWO MUTATION SURVIVORS, both closed with new direct tests: disabling the explicit isfinite refusal left 99 tests green (the range check catches nan incidentally, so the next person to simplify it ships a gate that accepts nan), and a failed asset level falling through would have written a channel row parented straight to the portfolio with the suite still green. FINDING: a bounded Sonnet call through this SDK measured $0.10-$0.29 and the SAME call varied nearly 3x between two runs minutes apart — a guessed $0.30 critique ceiling refused a normal call on run 1. Why it costs that is NOT measured. 05-04 must plan against ~$0.84 per five-call cascade before fanning out. NOT IN FORCE: exploration_floor is null, so no calendar has ever been built on the invariant path.
+**Last session:** 2026-09-06
+**Stopped at:** Completed 05-02-PLAN.md — the exploration quota's construction-order proof and
+REQ-021's correlation audit. Suite 2,397 non-slow, 0 failing, $0.00 spent (no model call exists in
+either module and none may be added to the allocator). Three commits: 5a7f7c6 (allocator design +
+bandit seam), 8be6ad4 (correlation module + null ceiling + getter), 007bea0 (the counts-matrix
+tests closing the surviving mutation).
+
+**Two operator items are now open, and both are the same shape.** `exploration_floor` and
+`pairwise_correlation_ceiling` are both `null` in `config/invariants.yaml`, both refuse their code
+paths, and both are therefore *built and proven under explicitly-supplied values, not in force*.
+The exploration floor wants a number in 0.15–0.25. The correlation ceiling wants a Cramér's V:
+research proposes 0.3 and labels it `[ASSUMED]`, today's design measures 0.03–0.07 on an aligned
+quarter, so the number chosen is a statement about tolerated DRIFT rather than about whether the
+current design is acceptable.
+
+**PRIOR:** Completed 05-01-PLAN.md — the Phase 5 tracer. Seeded findings travelled the whole cascade spine against LIVE Sonnet: portfolio + asset + channel strategies, a Copywriter tactic, a Growth critique, and a ten-slot calendar with its content_attributes rows, all read back from the database. Whole cascade measured $0.8387. Criterion 2 proven IN THE LIVE PATH — a narrative-only answer dead-letters the stage and writes no row, one dead letter for one fault. Suite 2,267 non-slow passing from a 2,057 baseline. TWO MUTATION SURVIVORS, both closed with new direct tests: disabling the explicit isfinite refusal left 99 tests green (the range check catches nan incidentally, so the next person to simplify it ships a gate that accepts nan), and a failed asset level falling through would have written a channel row parented straight to the portfolio with the suite still green. FINDING: a bounded Sonnet call through this SDK measured $0.10-$0.29 and the SAME call varied nearly 3x between two runs minutes apart — a guessed $0.30 critique ceiling refused a normal call on run 1. Why it costs that is NOT measured. 05-04 must plan against ~$0.84 per five-call cascade before fanning out. NOT IN FORCE: exploration_floor is null, so no calendar has ever been built on the invariant path.
 **Resume file:** None
