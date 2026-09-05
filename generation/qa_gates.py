@@ -623,7 +623,12 @@ def build_safety_prompt(rules: compliance.ComplianceRules | None) -> str:
     `config/assets/<slug>.yaml`, and a prompt that paraphrases them is a second
     copy of a compliance record -- the exact thing `generation/compliance.py`
     exists not to have. Editing the yaml changes what the gate asks on the next
-    call, with no code change and no redeploy.
+    call, with no code change, no redeploy and no service restart -- the reader
+    keys its cache on the file's `(st_mtime_ns, st_size)`, so a save invalidates
+    it (WR-07). That claim was false when it was first written: the cache was
+    per-process and only an explicit `refresh=True`, which no production call
+    site passes, could clear it, so an operator tightening a `never_say` term on
+    the running service changed nothing until the next restart.
 
     `None` yields the generic rubric alone. That is a DEGRADATION, not a bypass:
     all three SafetyResult findings are still asked unconditionally, and

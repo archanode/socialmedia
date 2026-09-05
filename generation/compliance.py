@@ -57,6 +57,7 @@ can later prove was seen.
 from __future__ import annotations
 
 import dataclasses
+import pathlib
 import re
 from typing import Any, Iterable, Mapping
 
@@ -193,8 +194,31 @@ class ComplianceVerdict:
 # Loading
 # ---------------------------------------------------------------------------
 
-_cache: dict[str, ComplianceRules] = {}
-_record_cache: dict[str, dict] = {}
+#: Both caches are keyed on the FILE's identity, not just the slug (WR-07).
+#:
+#: They were plain `{slug: value}` dicts, populated on first read and never
+#: invalidated except by an explicit `refresh=True` that no production call site
+#: passes -- and the Windows service runs indefinitely. So an operator
+#: tightening a `never_say` term on the running system changed nothing until the
+#: next service restart, while `qa_gates.build_safety_prompt`'s docstring
+#: promised the opposite: "Editing the yaml changes what the gate asks on the
+#: next call, with no code change and no redeploy." For a file this module's own
+#: docstring calls "the compliance record ... the file a lawyer would be shown",
+#: silently not applying a tightening is the wrong direction to be wrong in.
+#:
+#: `(st_mtime_ns, st_size)` rather than a hash: it is one `stat` per call
+#: instead of a re-read, and the two together do not coincide across an edit
+#: that changes anything. The `stat` is also what makes a DELETED record raise
+#: instead of serving the last good parse forever.
+_CacheStamp = tuple[int, int]
+
+_cache: dict[str, tuple[_CacheStamp, ComplianceRules]] = {}
+_record_cache: dict[str, tuple[_CacheStamp, dict]] = {}
+
+
+def _stamp(path: pathlib.Path) -> _CacheStamp:
+    stat = path.stat()
+    return (stat.st_mtime_ns, stat.st_size)
 
 
 def load_asset_record(asset_slug: str, *, refresh: bool = False) -> dict:
@@ -207,17 +231,23 @@ def load_asset_record(asset_slug: str, *, refresh: bool = False) -> dict:
     says. `generation/copy.py` wants `voice` and `content_pillars`; this module
     wants `never_say` and `gambling_positioning`; both go through here.
 
+    The cache is invalidated by an EDIT to the file, not only by `refresh=True`
+    (WR-07). `load_compliance_rules` and `attribution.load_attribution_config`
+    both come through here, so all three consumers see the change.
+
     Raises `ComplianceRulesUnloadable` for a missing file or a parse error. The
     permissive path is deliberately absent -- see the module docstring.
     """
-    if not refresh and asset_slug in _record_cache:
-        return _record_cache[asset_slug]
-
     path = ASSETS_DIR / f"{asset_slug}.yaml"
     if not path.exists():
         raise ComplianceRulesUnloadable(
             f"no asset record at {path}. Compliance rules cannot be defaulted."
         )
+
+    stamp = _stamp(path)
+    cached = _record_cache.get(asset_slug)
+    if not refresh and cached is not None and cached[0] == stamp:
+        return cached[1]
     try:
         # safe_load, never load. Same reasoning as config/settings.py: a YAML
         # parser that can construct arbitrary Python objects has no business
@@ -232,7 +262,7 @@ def load_asset_record(asset_slug: str, *, refresh: bool = False) -> dict:
     if not isinstance(parsed, dict):
         raise ComplianceRulesUnloadable(f"{path} did not parse to a mapping")
 
-    _record_cache[asset_slug] = parsed
+    _record_cache[asset_slug] = (stamp, parsed)
     return parsed
 
 
@@ -273,14 +303,24 @@ def load_compliance_rules(
     asset_slug: str, *, refresh: bool = False
 ) -> ComplianceRules:
     """
-    Parse one asset's compliance block. Cached per process; `refresh` re-reads.
+    Parse one asset's compliance block. Cached until the yaml file changes.
+
+    The cache key includes the file's `(st_mtime_ns, st_size)`, so an operator
+    edit takes effect on the next call rather than on the next service restart
+    (WR-07). `refresh=True` still forces a re-read.
 
     Raises `ComplianceRulesUnloadable` for a missing file, a parse error, or an
     absent expected key. There is deliberately no permissive path.
     """
-    if not refresh and asset_slug in _cache:
-        return _cache[asset_slug]
+    path = ASSETS_DIR / f"{asset_slug}.yaml"
+    stamp = _stamp(path) if path.exists() else None
+    cached = _cache.get(asset_slug)
+    if not refresh and stamp is not None and cached is not None and cached[0] == stamp:
+        return cached[1]
 
+    # Not cached, or the file moved underneath the cache. `load_asset_record`
+    # raises for a missing file, which is why a `None` stamp falls through to
+    # here rather than being handled: one refusal, in one place.
     parsed = load_asset_record(asset_slug, refresh=refresh)
 
     never_say = _require(parsed, "never_say", asset_slug)
@@ -352,7 +392,10 @@ def load_compliance_rules(
         known_platforms=frozenset(known_platforms),
         term_sources=dict(sources),
     )
-    _cache[asset_slug] = rules
+    # Re-stamped AFTER the parse, not reused from the top of the function: if
+    # the file was rewritten while we were reading it, caching under the older
+    # stamp would pin a half-observed record until the NEXT edit.
+    _cache[asset_slug] = (_stamp(path), rules)
     return rules
 
 

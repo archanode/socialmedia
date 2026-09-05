@@ -120,6 +120,104 @@ def test_a_missing_asset_record_raises(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# WR-07 -- an operator edit takes effect without a service restart
+# ---------------------------------------------------------------------------
+
+
+_MINIMAL_RECORD = """\
+slug: cachetest
+never_say:
+  winnings_and_value:
+    terms: {terms}
+gambling_positioning:
+  casino_word_policy:
+    blocked_terms_social: []
+  must_never_imply: []
+  may_lean_on: []
+age_rating:
+  consequence:
+    min_target_age: 18
+channels:
+  - platform: instagram
+    disclosure_via: caption_or_flag
+"""
+
+
+def _write_record(path, terms):
+    path.write_text(_MINIMAL_RECORD.format(terms=terms), encoding="utf-8")
+
+
+def test_tightening_a_never_say_term_takes_effect_on_the_next_call(
+    tmp_path, monkeypatch
+):
+    """
+    WR-07. The caches key on the file, not only on the slug.
+
+    They were plain per-slug dicts cleared by nothing except an explicit
+    `refresh=True` that NO production call site passes, and the Windows service
+    runs indefinitely. So an operator adding a term to `never_say` on the
+    running system changed nothing until the next restart -- while
+    `qa_gates.build_safety_prompt`'s docstring promised the opposite in so many
+    words. For "the file a lawyer would be shown", a tightening that silently
+    does not apply is the wrong direction to be wrong in.
+
+    NO `refresh=True` anywhere in this test, deliberately. Passing it would test
+    the escape hatch instead of the production path, which is the whole gap.
+    """
+    monkeypatch.setattr(compliance, "ASSETS_DIR", tmp_path)
+    compliance._cache.pop("cachetest", None)
+    compliance._record_cache.pop("cachetest", None)
+    path = tmp_path / "cachetest.yaml"
+
+    _write_record(path, "[]")
+    assert check_caption(
+        "double your jackpot today", platform="instagram",
+        rules=load_compliance_rules("cachetest"),
+    ).status == PASS
+
+    # The operator tightens the record on the running service.
+    _write_record(path, '["jackpot"]')
+
+    assert check_caption(
+        "double your jackpot today", platform="instagram",
+        rules=load_compliance_rules("cachetest"),
+    ).status == DENY, (
+        "the tightened term did not take effect: the compliance record is still "
+        "being served from a cache that only a service restart clears"
+    )
+
+
+def test_the_cache_is_still_a_cache_when_nothing_changed(tmp_path, monkeypatch):
+    """
+    The other direction, and it is not decoration.
+
+    A "fix" that simply deleted the caches would pass the test above and
+    re-parse the yaml on every gate call, every caption and every attribution
+    lookup -- which is exactly the "second reader of one file" cost the module
+    exists to avoid. This pins that an unchanged file is parsed once.
+    """
+    monkeypatch.setattr(compliance, "ASSETS_DIR", tmp_path)
+    compliance._cache.pop("cachetest", None)
+    compliance._record_cache.pop("cachetest", None)
+    path = tmp_path / "cachetest.yaml"
+    _write_record(path, '["jackpot"]')
+
+    loads: list[int] = []
+    real_safe_load = compliance.yaml.safe_load
+
+    def counting_safe_load(*args, **kwargs):
+        loads.append(1)
+        return real_safe_load(*args, **kwargs)
+
+    monkeypatch.setattr(compliance.yaml, "safe_load", counting_safe_load)
+
+    first = load_compliance_rules("cachetest")
+    for _ in range(5):
+        assert load_compliance_rules("cachetest") is first
+    assert len(loads) == 1
+
+
+# ---------------------------------------------------------------------------
 # HANDOFF carry-forward 2, pinned by name
 # ---------------------------------------------------------------------------
 
