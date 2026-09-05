@@ -335,6 +335,11 @@ class TaggingResult:
     tagged: int
     rejected: int
     calls: int
+    #: In-window, untagged, and carrying NO text to tag from. Counted separately
+    #: from `rejected` on purpose: a rejection is a model answer this module
+    #: refused, and this is a post the model was never asked about. Defaulted so
+    #: existing positional construction keeps working.
+    skipped_no_text: int = 0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -419,17 +424,61 @@ def tag_posts(
     ).fetchall()
 
     system_prompt = _build_system_prompt()
-    tagged = rejected = calls = 0
+    tagged = rejected = calls = skipped_no_text = 0
 
-    for start in range(0, len(rows), batch_size):
-        chunk = rows[start : start + batch_size]
+    # REFUSE TO TAG FROM NOTHING. 04 review WR-07.
+    #
+    # `_build_prompt` renders one `caption: <text>` line per post, and the
+    # schema then REQUIRES the model to answer with a value from each of five
+    # closed vocabularies. Handed `caption: ` it still answers -- it has no way
+    # to decline per-layer beyond `unclear`, and an all-`unclear` combination is
+    # the one thing `trusted_patterns` excludes, so the pressure is toward
+    # guessing. Whatever comes back was written to `tags_json`, fed
+    # `trusted_patterns`, and rendered on the digest's outlier line, with
+    # nothing downstream able to tell a tag derived from content apart from one
+    # derived from an empty string.
+    #
+    # That is the `[M]`-laundered-into-fact failure CLAUDE.md names as this
+    # project's most likely cause of death, and it was not hypothetical: until
+    # the companion fix in `research/youtube.py::_write_post`, YouTube's
+    # `captured_json` had no `caption` key at all, so EVERY YouTube post was
+    # tagged from an empty string.
+    #
+    # Filtering here rather than only at the YouTube boundary is deliberate and
+    # is not redundant with it. Rows already written before that fix still carry
+    # no caption; a scraped post can lose its caption to a template change; and
+    # this is the last point before a model call, which makes it the only place
+    # the guarantee holds for every source at once.
+    #
+    # Skipped posts are LOGGED per post, so "not tagged" stays distinguishable
+    # from "tagged from nothing". They are not marked in any way that stops them
+    # being reconsidered: a later run whose caption has been backfilled will
+    # pick them up, which is the behaviour that makes this a refusal rather than
+    # a discard.
+    taggable = []
+    for post_id, competitor_id, url, captured in rows:
+        caption = str((captured or {}).get("caption", "")).strip()
+        if not caption:
+            skipped_no_text += 1
+            log_event(
+                conn,
+                "research.tag_skipped_no_text",
+                post_id=post_id,
+                competitor_id=competitor_id,
+                url=url,
+                reason="no_caption_text",
+            )
+            continue
+        taggable.append((post_id, competitor_id, url, caption))
+
+    for start in range(0, len(taggable), batch_size):
+        chunk = taggable[start : start + batch_size]
         posts = tuple(
-            (url, str((captured or {}).get("caption", "")))
-            for _post_id, _competitor_id, url, captured in chunk
+            (url, caption) for _post_id, _competitor_id, url, caption in chunk
         )
         allowed = {
             url: (post_id, competitor_id)
-            for post_id, competitor_id, url, _captured in chunk
+            for post_id, competitor_id, url, _caption in chunk
         }
 
         # Fail-closed, before the call. Re-checked per batch rather than once at
@@ -522,16 +571,22 @@ def tag_posts(
         considered=len(rows),
         tagged=tagged,
         rejected=rejected,
+        skipped_no_text=skipped_no_text,
         calls=calls,
         model=TAGGING_MODEL,
     )
 
     return TaggingResult(
         asset_id=asset_id,
+        # Everything in the window, including what was skipped. `considered` is
+        # the denominator an operator reads coverage against, so shrinking it to
+        # the taggable subset would make a run that tagged nothing because it
+        # could read nothing look like a run with perfect coverage.
         considered=len(rows),
         tagged=tagged,
         rejected=rejected,
         calls=calls,
+        skipped_no_text=skipped_no_text,
     )
 
 

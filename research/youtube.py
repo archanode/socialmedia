@@ -763,7 +763,34 @@ def _write_post(
         # `read_views`, which is honest; a 0 would read as a measurement.
         captured["views"] = views
 
-    posted_at = _parse_published_at((item.get("snippet") or {}).get("publishedAt"))
+    snippet = item.get("snippet") or {}
+
+    # `caption` is the key `research/tagging.py::tag_posts` reads, and until now
+    # this writer did not produce one -- so every YouTube post reached the
+    # classifier as `caption: ` and was tagged from an empty string, with the
+    # guess stored in `tags_json` as a fact (04 review WR-07).
+    #
+    # Title plus description is the honest analogue on this platform: it is the
+    # text the uploader wrote about the video, which is what a TikTok or
+    # Instagram caption is. It is NOT a transcript and does not claim to be --
+    # nothing here reads the video.
+    #
+    # Written only when there is something to write. An empty string would
+    # defeat the companion refusal in `tag_posts`, which skips a post with no
+    # caption text precisely so an untaggable post stays visibly untagged
+    # instead of acquiring a five-layer guess.
+    caption = "\n".join(
+        part
+        for part in (
+            str(snippet.get("title") or "").strip(),
+            str(snippet.get("description") or "").strip(),
+        )
+        if part
+    )
+    if caption:
+        captured["caption"] = caption
+
+    posted_at = _parse_published_at(snippet.get("publishedAt"))
 
     row = conn.execute(
         "INSERT INTO competitor_posts "

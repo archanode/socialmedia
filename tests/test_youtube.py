@@ -126,6 +126,77 @@ def test_ingestion_writes_competitor_posts_rows_with_verbatim_bodies(
         assert posted_at == expected
 
 
+def test_a_written_row_carries_the_caption_key_the_tagger_reads(
+    competitor_with_a_youtube_handle,
+):
+    """
+    04 review WR-07, the supply half. This writer produced no `caption` at all.
+
+    `research/tagging.py::tag_posts` reads `captured_json["caption"]`, and this
+    module wrote `{"source", "video", "views"}` -- so every YouTube post reached
+    Haiku as `caption: ` and the five-layer answer it guessed was stored as a
+    fact. Title plus description is the honest analogue of a caption here: it is
+    the text the uploader wrote about the video. It is NOT a transcript and
+    nothing claims it is.
+
+    The seeded fixture used by the tagging and digest tests gave its YouTube
+    posts a caption this writer never emitted, which is precisely why a green
+    suite did not catch it. This assertion is made against the REAL writer so
+    the fixture and production now agree for a checkable reason.
+    """
+    conn, _asset_id, _competitor_id = competitor_with_a_youtube_handle
+    _ingest(conn, FakeYouTube())
+
+    videos = {item["id"]: item for item in load_fixture("videos_list.json")["items"]}
+    rows = conn.execute(
+        "SELECT url, captured_json FROM competitor_posts ORDER BY id"
+    ).fetchall()
+    assert rows
+
+    for url, captured in rows:
+        snippet = videos[url.rsplit("=", 1)[-1]]["snippet"]
+        caption = captured["caption"]
+        assert caption.strip(), "an empty caption defeats tag_posts' own refusal"
+        assert snippet["title"] in caption
+        assert snippet["description"] in caption
+        # The verbatim item is still nested and untouched -- the caption is a
+        # derived convenience, not a replacement for what the API said.
+        assert captured["video"]["snippet"] == snippet
+
+
+def test_a_video_with_no_title_or_description_gets_no_caption_key(
+    competitor_with_a_youtube_handle,
+):
+    """
+    No text means NO KEY, not an empty string.
+
+    An empty `caption` would satisfy `tag_posts`' `.get("caption", "")` lookup
+    and then be filtered by its `.strip()` anyway -- but writing one would claim
+    the field had been populated. Absent is the honest record, and it is the
+    same rule `views` already follows: only written when it parsed.
+    """
+    conn, _asset_id, competitor_id = competitor_with_a_youtube_handle
+
+    result = yt.IngestResult()
+    yt._write_post(
+        conn,
+        competitor_id,
+        {
+            "id": "notext00001",
+            "snippet": {"title": "  ", "description": "", "publishedAt": "2026-09-01T00:00:00Z"},
+            "statistics": {"viewCount": "12"},
+        },
+        result,
+    )
+
+    captured = conn.execute(
+        "SELECT captured_json FROM competitor_posts WHERE url LIKE %s",
+        ("%notext00001",),
+    ).fetchone()[0]
+    assert "caption" not in captured
+    assert captured["views"] == 12
+
+
 def test_view_counts_arrive_as_strings_and_are_coerced_for_the_scorer(
     competitor_with_a_youtube_handle,
 ):

@@ -414,6 +414,123 @@ def test_another_assets_posts_are_not_tagged(clean_b5_tables, monkeypatch):
     assert "https://x.example/1" not in sent
 
 
+@pytest.mark.parametrize(
+    "captured",
+    [
+        '{"views": 400}',  # no caption key at all -- YouTube's real shape
+        '{"views": 400, "caption": ""}',
+        '{"views": 400, "caption": "   \\n  "}',
+        "null",  # captured_json absent entirely
+    ],
+)
+def test_a_post_with_no_text_is_not_tagged_from_nothing(
+    clean_b5_tables, monkeypatch, captured
+):
+    """
+    04 review WR-07. A guess stored as a fact is the failure this project names.
+
+    `_build_prompt` renders `caption: <text>` and the schema then REQUIRES a
+    value from each of five closed vocabularies. Handed `caption: ` the model
+    still answers -- its only way to decline is `unclear`, and an all-`unclear`
+    combination is the one thing `trusted_patterns` excludes, so the pressure is
+    toward guessing. Whatever came back was written to `tags_json`, fed
+    `trusted_patterns`, and rendered on the digest's outlier line, with nothing
+    downstream able to tell a tag derived from content from one derived from an
+    empty string.
+
+    Not hypothetical: `research/youtube.py::_write_post` wrote
+    `{"source", "video", "views"}` and no `caption`, so EVERY YouTube post was
+    tagged this way. It survived a green suite because
+    `tests/fixtures/research/seeded/competitors.json` gives its YouTube posts a
+    `caption` the real writer never produced -- the fixture modelled a shape
+    production could not emit.
+
+    Three properties, and the third is the one that keeps this a refusal rather
+    than a discard: the post is not sent, no tags are stored, and nothing marks
+    it so a later run cannot pick it up once the text exists.
+    """
+    conn = clean_b5_tables
+    _cheap_cap(monkeypatch)
+    seeded = seed_research(conn)
+    competitor_id = next(iter(seeded.competitors.values()))
+    url = "https://www.youtube.com/watch?v=notext01"
+    post_id = conn.execute(
+        "INSERT INTO competitor_posts "
+        "(competitor_id, platform, url, captured_json, posted_at) "
+        "VALUES (%s, 'youtube', %s, %s, %s) RETURNING id",
+        (competitor_id, url, captured, SEED_NOW - dt.timedelta(days=1)),
+    ).fetchone()[0]
+
+    classifier = FakeClassifier()
+    result = tag_posts(conn, seeded.asset_id, classifier=classifier, now=SEED_NOW)
+
+    sent = {u for call in classifier.calls for u in call}
+    assert url not in sent, "an untaggable post was sent to the model anyway"
+    # `tags_json` defaults to `[]`, not NULL, and `tag_posts`' own candidate
+    # query keys off `jsonb_typeof(...) <> 'object'` -- so "untagged" is
+    # asserted the same way the production code decides it. An `is None` check
+    # here would have passed against a version that wrote a guess as an array.
+    assert not isinstance(_tags(conn, url), dict), (
+        "a five-layer guess was stored as a fact"
+    )
+    assert result.skipped_no_text == 1
+
+    # Counted, not hidden. `considered` stays the whole in-window population so
+    # a run that could read nothing does not report perfect coverage.
+    assert result.considered > result.tagged
+    assert result.rejected == 0, (
+        "a post nobody asked the model about is not a rejected answer"
+    )
+
+    skips = _events(conn, "research.tag_skipped_no_text")
+    assert len(skips) == 1
+    assert skips[0]["post_id"] == post_id
+    assert skips[0]["url"] == url
+    assert skips[0]["reason"] == "no_caption_text"
+
+    # Still eligible: nothing was written to the post, so a backfilled caption
+    # brings it straight back into the next run's candidate set.
+    assert (
+        conn.execute(
+            "SELECT count(*) FROM competitor_posts WHERE id = %s "
+            "AND jsonb_typeof(tags_json) <> 'object'",
+            (post_id,),
+        ).fetchone()[0]
+        == 1
+    )
+
+
+def test_a_post_with_text_is_still_tagged_alongside_one_without(
+    clean_b5_tables, monkeypatch
+):
+    """
+    The control on the refusal: it must skip the textless post and NOTHING else.
+
+    A filter that emptied the batch, or that dropped the whole chunk containing
+    an untaggable post, would satisfy every assertion in the test above while
+    quietly costing the run its real work.
+    """
+    conn = clean_b5_tables
+    _cheap_cap(monkeypatch)
+    seeded = seed_research(conn)
+    competitor_id = next(iter(seeded.competitors.values()))
+    conn.execute(
+        "INSERT INTO competitor_posts "
+        "(competitor_id, platform, url, captured_json, posted_at) "
+        "VALUES (%s, 'youtube', 'https://www.youtube.com/watch?v=notext02', "
+        "'{\"views\": 1}', %s)",
+        (competitor_id, SEED_NOW - dt.timedelta(days=1)),
+    )
+
+    classifier = FakeClassifier()
+    result = tag_posts(conn, seeded.asset_id, classifier=classifier, now=SEED_NOW)
+
+    assert result.skipped_no_text == 1
+    assert result.tagged > 0
+    # Every seeded post carries a caption, so all of them are still tagged.
+    assert result.tagged == result.considered - 1
+
+
 def test_calls_are_batched_rather_than_one_per_post(clean_b5_tables, monkeypatch):
     conn = clean_b5_tables
     _cheap_cap(monkeypatch)
