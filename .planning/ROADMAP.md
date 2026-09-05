@@ -399,11 +399,15 @@ The CMO's output is binding constraints, not narrative. Critique is rubric-bound
 reviews the draft only against their own domain's constraints — which resists the documented
 sycophancy failure mode without multi-round debate cost.
 
-**Plans**: TBD
+**Plans**: 5 plans
 
 Plans:
 
-- [ ] 05-01: TBD at `/gsd:plan-phase 5`
+- [ ] 05-01-PLAN.md — REQ-011 schema gate + seven-agent roster + live cascade tracer (seeded findings → CMO → SMM → tactic → calendar with attributes)
+- [ ] 05-02-PLAN.md — construction-time exploration quota that survives a confident bandit + Cramér's V audit with fail-closed null ceiling
+- [ ] 05-03-PLAN.md — REQ-007 scorecard single-writer (AST-scanned, self-grading refused) + attributes-before-publish refusal at the D-41 seam
+- [ ] 05-04-PLAN.md — five-critic rubric-bound critique, Community Manager (reply tools only), full resumable cascade, dark monthly trigger
+- [ ] 05-05-PLAN.md — phase gate: seeded mechanism cycle + degraded-live cycle with measured cost and null-key inventory
 
 ---
 
