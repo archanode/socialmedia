@@ -632,6 +632,19 @@ def test_the_scanned_package_list_has_not_drifted():
         "config",
         "connectors",
         "db",
+        # Phase 5's learning-tier write paths (plan 05-03). Irrelevant on the
+        # same CHECKABLE ground as `strategy` below, and proved by the same
+        # parametrized test: no module under `learning/` imports `generation`,
+        # so it cannot compose a generation prompt or hand text to a renderer
+        # even by accident. What it writes is numbers and verdicts -- KPI JSON
+        # Growth measured, a percentile, a composite score.
+        #
+        # Revisit if a learning module ever feeds a playbook string into
+        # `build_generation_brief`. That is a plausible Phase 6 future -- "this
+        # hook type outperforms" is exactly the sort of learned text somebody
+        # would want in a brief -- and on that day `learning` moves into
+        # SCANNED_PACKAGES.
+        "learning",
         "metrics",
         "notify",
         "publish",
@@ -688,11 +701,13 @@ def test_the_scanned_package_list_has_not_drifted():
     )
 
 
-def test_the_strategy_package_cannot_reach_a_renderer():
+@pytest.mark.parametrize("package", ["strategy", "learning"])
+def test_a_phase_five_package_cannot_reach_a_renderer(package: str):
     """
-    The checkable ground for excluding `strategy/` from this tripwire.
+    The checkable ground for excluding `strategy/` and `learning/` from this
+    tripwire.
 
-    The exclusion note above claims the cascade cannot hand text to an image or
+    The exclusion notes above claim neither package can hand text to an image or
     video model. This is that claim as a test rather than as a comment, because
     a comment is not a control -- which is the argument the note two lines up
     makes about inclusion lists, applied to the exclusion beside it.
@@ -702,7 +717,7 @@ def test_the_strategy_package_cannot_reach_a_renderer():
     reasoning about which functions reach a renderer.
     """
     offenders: dict[str, list[str]] = {}
-    for path in sorted((REPO_ROOT / "strategy").rglob("*.py")):
+    for path in sorted((REPO_ROOT / package).rglob("*.py")):
         reached = []
         for node in ast.walk(parse(path)):
             if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[
@@ -721,9 +736,9 @@ def test_the_strategy_package_cannot_reach_a_renderer():
             offenders[relative(path)] = reached
 
     assert not offenders, (
-        f"`strategy/` now reaches the generation package: {offenders}. That "
+        f"`{package}/` now reaches the generation package: {offenders}. That "
         f"invalidates the exclusion in `test_the_scanned_package_list_has_not_"
-        f"drifted` -- move 'strategy' into SCANNED_PACKAGES and let this "
+        f"drifted` -- move {package!r} into SCANNED_PACKAGES and let this "
         f"tripwire cover it."
     )
 

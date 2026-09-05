@@ -58,6 +58,15 @@ PRODUCTION_PACKAGES = (
     # covering it would be missing the two things in this tree most worth
     # scanning.
     "generation",
+    # Phase 5's learning-tier write paths (plan 05-03). Added in the same commit
+    # that creates the package -- the seventh time, and the drift check below is
+    # why it is not the seventh time it was forgotten. This package holds
+    # REQ-007's single-writer chokepoint for `agent_scorecards` and
+    # `post_scores`, which means it is the one package whose whole purpose is to
+    # be the ONLY place something happens. A scan that stopped covering it would
+    # stop covering the module a second write path would most plausibly be
+    # tucked into -- next to the first one, where it looks like it belongs.
+    "learning",
     # Plan 02-05's metrics warehouse. Listed in the same commit that creates the
     # package, which is what the drift check below exists to force: the previous
     # two packages (`publish`, then this one) both proved that "add it to the
