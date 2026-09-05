@@ -670,3 +670,47 @@ def test_the_schema_is_a_pydantic_model_with_bounded_fields():
     for name in ("hook", "caption", "cta"):
         constraints = CopySet.model_fields[name].metadata
         assert constraints, f"{name} is an unbounded string, which is not a schema"
+
+
+# ---------------------------------------------------------------------------
+# WR-04 -- the per-channel caption-link policy, at the caption
+# ---------------------------------------------------------------------------
+
+
+def test_no_attribution_url_means_no_link_in_the_caption(asset_row, db_conn):
+    """
+    The Instagram half of D-51's policy, asserted on the published string.
+
+    `attribution.py` says it plainly: Instagram captions do not linkify, so a
+    URL there is dead text that costs characters and reads as a mistake. The
+    stage used to hand `generate_copy` the URL unconditionally, and an explicit
+    `attribution_url` OVERRIDES the per-channel branch below it, so the link was
+    appended anyway (WR-04).
+    """
+    result = generate_copy(
+        db_conn,
+        asset_slug=ASSET,
+        platform="instagram",
+        occasion_brief=BRIEF,
+        model_call=stub(),
+        attribution_url=None,
+    )
+    assert "http" not in result.caption
+
+
+def test_an_explicit_attribution_url_is_appended_to_the_caption(asset_row, db_conn):
+    """
+    The negative control. Without it the test above passes on a `generate_copy`
+    that had simply stopped appending links at all, which would silently break
+    Facebook -- the channel where the link is the entire point.
+    """
+    url = "https://gin.sng.link/D2ghj/1517/2ixb?pcrid=abc-123"
+    result = generate_copy(
+        db_conn,
+        asset_slug=ASSET,
+        platform="facebook",
+        occasion_brief=BRIEF,
+        model_call=stub(),
+        attribution_url=url,
+    )
+    assert url in result.caption

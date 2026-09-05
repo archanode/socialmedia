@@ -26,6 +26,7 @@ No credits are spent. The port is a fake returning a locally generated PNG.
 
 from __future__ import annotations
 
+import dataclasses
 import inspect
 import json
 import pathlib
@@ -699,6 +700,69 @@ def test_a_torn_credential_reaches_the_stage_boundary_as_itself(
     with pytest.raises(CredentialsTorn):
         tick(db_conn, seeded, port, tmp_path, balance_reader=torn)
     assert port.calls == []
+
+
+@pytest.mark.parametrize(
+    ("platform", "expect_link_in_caption"),
+    [("instagram", False), ("facebook", True)],
+)
+def test_the_caption_link_is_per_channel_but_the_column_is_not(
+    seeded, db_conn, background, tmp_path, platform, expect_link_in_caption
+):
+    """
+    WR-04. `attribution_for_post` returns two values and both are load-bearing.
+
+    The stage computed `in_caption` and threw it away, then passed the URL to
+    `generate_copy` -- where an explicit `attribution_url` OVERRIDES the
+    per-channel branch. Result: the raw link glued onto every caption, including
+    Instagram's, where it does not linkify. The first post to 1,885 followers
+    would have carried a naked `https://gin.sng.link/...?pcrid=<uuid>` after the
+    AI disclosure.
+
+    Parametrized over both channels because either half alone is satisfiable by
+    a wrong implementation: "never pass it" breaks Facebook, "always pass it" is
+    the bug.
+
+    The COLUMN is asserted too, and separately, because it is the thing that
+    must NOT become per-channel: Stage 6 needs the per-post identifier on the
+    row whatever route the link took to a human.
+    """
+    seen: list[dict] = []
+
+    def recording_copywriter(conn, **kwargs):
+        seen.append(kwargs)
+        return FakeCopy()
+
+    port = StagePort(background)
+    brief = dataclasses.replace(BRIEF, platform=platform)
+    result = tick(
+        db_conn,
+        seeded,
+        port,
+        tmp_path,
+        n=1,
+        brief_for=lambda conn, item: brief,
+        copywriter=recording_copywriter,
+    )
+    assert len(result["started"]) == 1
+    assert len(seen) == 1
+
+    passed = seen[0]["attribution_url"]
+    if expect_link_in_caption:
+        assert passed and passed.startswith("http")
+    else:
+        assert passed is None, (
+            "the stage handed the copywriter a link for a channel whose captions "
+            "do not linkify; an explicit attribution_url overrides the "
+            "per-channel policy inside generate_copy"
+        )
+
+    # The row records it either way.
+    stored = db_conn.execute(
+        "SELECT attribution_url FROM content_variants WHERE id = %s",
+        (result["started"][0],),
+    ).fetchone()[0]
+    assert stored and "pcrid=" in stored
 
 
 def test_the_production_balance_reader_can_record_a_rotation(

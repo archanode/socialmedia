@@ -363,7 +363,7 @@ def run_generation_stage(
 
     for item in _claimable_items(conn, asset_id, limit=max_items):
         brief = brief_for(conn, item)
-        attribution_url, _in_caption = attribution.attribution_for_post(
+        attribution_url, link_in_caption = attribution.attribution_for_post(
             asset_slug, item["uuid"], platform=brief.platform
         )
         try:
@@ -372,7 +372,23 @@ def run_generation_stage(
                 asset_slug=asset_slug,
                 platform=brief.platform,
                 occasion_brief=brief.occasion_brief,
-                attribution_url=attribution_url,
+                # WR-04. `attribution_for_post` returns two things and the
+                # second is not decoration: an EXPLICIT `attribution_url`
+                # OVERRIDES the per-channel policy in `generate_copy` -- the
+                # `if caption_link is None` branch that would have applied
+                # `in_caption` never runs -- so passing it unconditionally glued
+                # the raw link onto every caption, Instagram's included.
+                # `attribution.py` states the policy in its own docstring:
+                # Instagram captions do not linkify, so a URL there is dead text
+                # that costs characters and reads as a mistake. The first post
+                # to 1,885 followers would have carried a naked
+                # `https://gin.sng.link/...?pcrid=<uuid>` after the disclosure.
+                #
+                # The URL is still RECORDED for every channel -- `generate`
+                # below gets the full value for the column, because Stage 6
+                # needs the identifier however the link reaches a human. Only
+                # the CAPTION is per-channel.
+                attribution_url=attribution_url if link_in_caption else None,
             )
         except (CopyGenerationFailed, CopyRefused) as exc:
             # Both are already dead-lettered by `generate_copy` (REQ-030 for the
