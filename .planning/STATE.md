@@ -6,13 +6,13 @@ status: executing
 stopped_at: "Completed 05-02-PLAN.md — REQ-012's quota and REQ-021's audit. Criterion 3 is now a construction-ORDER property: allocate_exploration_slots is bound before the bandit callable is evaluated, proven by a call-order-recording stub AND by a pure-reorder mutation (the same count, computed after the bandit) that went red on the order assertion while every numeric assertion stayed green. The bandit seam permutes the week's already-designed combinations and can do nothing else, so no Phase 6 signal can move a contingency table. 05-01's correlated round-robin is replaced by a pairwise-balanced greedy design on a 13-week cycle: worst pair 0.027-0.072 Cramer's V over an ALIGNED quarter, 0.775 over one week — both asserted, so the quarter-scope caveat cannot go stale. FINDING: a quarter that STRADDLES a cycle boundary measures 0.244 at four posts/week; design_cycle_window added so a caller can align, and a rolling-window fix was built, measured at 0.66, and rejected. MUTATION SURVIVOR: the plan's mis-keyed-tally mutation left both tests it was predicted to kill GREEN — Cramer's V is invariant under every injective re-indexing, so a mis-key that resolves is a permutation and only the crashing ones are visible to the statistic; closed by three new tests asserting on the counts matrix. Suite 2,397 non-slow, $0.00 spent. NOT IN FORCE: exploration_floor AND pairwise_correlation_ceiling are both null and both refuse. PRIOR: Completed 05-01-PLAN.md — the Phase 5 tracer. Seeded findings travelled the whole cascade spine against LIVE Sonnet: portfolio + asset + channel strategies, a Copywriter tactic, a Growth critique, and a ten-slot calendar with its content_attributes rows, all read back from the database. Whole cascade measured $0.8387. Criterion 2 proven IN THE LIVE PATH — a narrative-only answer dead-letters the stage and writes no row, one dead letter for one fault. Suite 2,267 non-slow passing from a 2,057 baseline. TWO MUTATION SURVIVORS, both closed with new direct tests: disabling the explicit isfinite refusal left 99 tests green (the range check catches nan incidentally, so the next person to simplify it ships a gate that accepts nan), and a failed asset level falling through would have written a channel row parented straight to the portfolio with the suite still green. FINDING: a bounded Sonnet call through this SDK measured $0.10-$0.29 and the SAME call varied nearly 3x between two runs minutes apart — a guessed $0.30 critique ceiling refused a normal call on run 1. Why it costs that is NOT measured. 05-04 must plan against ~$0.84 per five-call cascade before fanning out. NOT IN FORCE: exploration_floor is null, so no calendar has ever been built on the invariant path."
 last_updated: "2026-09-06T00:00:00.000Z"
 last_activity: 2026-09-06
-last_activity_desc: "Phase 5 plan 02 executed: criteria 3 and 5 became mechanical properties. The exploration quota is fixed BEFORE any confidence is consulted and the order is what is asserted — a pure-reorder mutation with byte-identical output still goes red. The calendar's attribute assignment is now a pairwise-balanced greedy design measuring 0.027-0.072 Cramer's V over an aligned quarter, and the module asserts BOTH that the quarter is decorrelated and that one week is not, so the scope caveat cannot rot. pairwise_correlation_ceiling ships null and refuses, because criterion 5's 'defined ceiling' is defined nowhere in this project and 0.3 is an [ASSUMED] textbook convention that lives only in the invariants comment and in explicit test arguments, policed by an AST scan. Two findings worth carrying: a straddled 13-week window at four posts/week reaches 0.244 (a rolling-window fix was measured at 0.66 and rejected), and the plan's mis-keyed-tally mutation SURVIVED both tests it was predicted to kill because Cramer's V is invariant under every injective re-indexing — closed with three new counts-matrix tests. Suite 2,397 non-slow, zero spend. PRIOR: Phase 5 plan 01 (the tracer) executed: the cascade spine runs end to end against LIVE Sonnet on SEEDED findings, and every artefact says the findings are seeded — Phase 4 cannot produce real ones today, so this is evidence about the cascade and not about research. REQ-011's gate is proven where it matters: an AST scan establishes that run_agent_stage and run_structured_call are the ONLY two doors into a model from strategy/, both validate internally, and a narrative-only answer therefore dead-letters the stage rather than becoming a row. Two mutation SURVIVORS were caught and closed with new direct tests rather than reshaped assertions. Cost is the phase's live finding: $0.8387 for a five-call cascade, single calls measured $0.10-$0.29 with nearly 3x run-to-run variance, and a ceiling I had guessed at $0.30 refused a normal call — which incidentally exercised the unmeasured-cost absence path live and unplanned. current_phase advanced to 5; Phases 3 and 4 remain built-but-unsealed with their operator tails open."
+last_activity_desc: "Phase 5 plan 03 executed: REQ-007's two clauses are enforced by two different mechanisms and mutated against each other in BOTH directions -- disabling the row-keyed self-grading refusal turned 3 tests red and left the single-writer AST scan green, planting a second writer turned 1 test red and left all 36 refusal tests green. Database grants were ruled out by BYPASSRLS, not by preference. REQ-021 now refuses a publish with no content_attributes row at the ONE pre-platform seam both ops/submit.py paths reach, and the WIRING itself is mutation-proven: deleting the call left all 21 unit tests green and turned 5 seam tests red. BREAKING: `python -m ops.submit` requires --attr NAME=VALUE for all six categorical columns, because run_submit creates the item it publishes and the guard may not infer attributes. Suite 2,462 non-slow, 0 failing, $0.00. PRIOR: Phase 5 plan 02 executed: criteria 3 and 5 became mechanical properties. The exploration quota is fixed BEFORE any confidence is consulted and the order is what is asserted — a pure-reorder mutation with byte-identical output still goes red. The calendar's attribute assignment is now a pairwise-balanced greedy design measuring 0.027-0.072 Cramer's V over an aligned quarter, and the module asserts BOTH that the quarter is decorrelated and that one week is not, so the scope caveat cannot rot. pairwise_correlation_ceiling ships null and refuses, because criterion 5's 'defined ceiling' is defined nowhere in this project and 0.3 is an [ASSUMED] textbook convention that lives only in the invariants comment and in explicit test arguments, policed by an AST scan. Two findings worth carrying: a straddled 13-week window at four posts/week reaches 0.244 (a rolling-window fix was measured at 0.66 and rejected), and the plan's mis-keyed-tally mutation SURVIVED both tests it was predicted to kill because Cramer's V is invariant under every injective re-indexing — closed with three new counts-matrix tests. Suite 2,397 non-slow, zero spend. PRIOR: Phase 5 plan 01 (the tracer) executed: the cascade spine runs end to end against LIVE Sonnet on SEEDED findings, and every artefact says the findings are seeded — Phase 4 cannot produce real ones today, so this is evidence about the cascade and not about research. REQ-011's gate is proven where it matters: an AST scan establishes that run_agent_stage and run_structured_call are the ONLY two doors into a model from strategy/, both validate internally, and a narrative-only answer therefore dead-letters the stage rather than becoming a row. Two mutation SURVIVORS were caught and closed with new direct tests rather than reshaped assertions. Cost is the phase's live finding: $0.8387 for a five-call cascade, single calls measured $0.10-$0.29 with nearly 3x run-to-run variance, and a ceiling I had guessed at $0.30 refused a normal call — which incidentally exercised the unmeasured-cost absence path live and unplanned. current_phase advanced to 5; Phases 3 and 4 remain built-but-unsealed with their operator tails open."
 state_head: 95f47c7826a32a2fdfa0e036df6a2b6a45b00263
 progress:
   total_phases: 8
   completed_phases: 2
   total_plans: 31
-  completed_plans: 26
+  completed_plans: 27
   percent: 25
 ---
 
@@ -708,12 +708,13 @@ Progress: [███░░░░░░░] 25%
 | Phase | Plans | Total | Avg/Plan |
 |-------|-------|-------|----------|
 | 2 | 7 | - | - |
-| 5 | 2 | ~7h | ~3.5h |
+| 5 | 3 | ~10h | ~3.3h |
 
 | Plan | Duration | Tasks | Files | Live cost |
 |------|----------|-------|-------|-----------|
 | 05-01 | ~3h | 3 | 15 | $0.8387 |
 | 05-02 | ~4h | 2 | 8 | $0.00 |
+| 05-03 | ~3h | 2 | 14 | $0.00 |
 
 **Recent Trend:**
 
@@ -847,6 +848,13 @@ Decisions are logged in PROJECT.md Key Decisions table. Locked at initialization
 - [Phase 5]: 05-01: Opus 5 has NO Phase 5 call site. CLAUDE.md reserves it for quarterly resets; this cascade is monthly and the quarterly reset is Phase 6's cadence. Recorded in agents/roster.py and asserted on record fields so the prose explaining it cannot satisfy the test checking it.
 - [Phase 5]: 05-01: run_agent_stage gained owns_transition=False (in the chokepoint, per its own stated policy) so a resume_run-driven body can drive an agent session without transitioning the same stage twice. The rejected alternatives cost either a second dead_letter row per fault or the REQ-031 session fingerprint.
 - [Phase 5]: 05-01: the calendar's attribute vocabulary and posts_per_week come DOWN the cascade from the channel strategy; the allocator has no defaults and refuses. REQ-021's attribute analysis is only valid if the vocabulary was chosen before the outcomes were seen.
+- [Phase 5]: 05-03: REQ-007's enforcement tier is a Python chokepoint plus an AST scan, NOT a Postgres grant. db/client.py's pooled connection is the Supabase service role carrying BYPASSRLS, so RLS is never evaluated -- not evaluated and passed, not evaluated at all. A second, differently-privileged role would need its own connection, contradicting D-05.
+- [Phase 5]: 05-03: the self-grading refusal keys on the ROW's agent_role, never on the caller. When Growth grades Growth the caller IS the legitimate one, so a caller-identity check answers YES on exactly the call that must be refused. `scored_by` exists on both writers as a declaration (not authentication) and is deliberately not what the refusal consults.
+- [Phase 5]: 05-03: write_post_score takes `scored_by`, not `agent_role`. post_scores has no agent_role column, so that parameter would be validated and discarded -- and one name meaning the row's SUBJECT in one function and the caller's IDENTITY in the other is the two-readings-of-one-name failure D-41 exists to prevent.
+- [Phase 5]: 05-03: the single-writer scan needs TWO rules. Rule W reads write statements out of non-prose literals; Rule D refuses composed SQL near either guarded table, because `"INSERT INTO " + table` puts the verb and the table in different AST nodes and no regex can see it. db/'s own no-dynamic-SQL scan covers only db/.
+- [Phase 5]: 05-03: `ops.submit run_submit` REQUIRES the six categorical attributes rather than defaulting them, and refuses before the content_items INSERT. The publish guard may not infer a missing attributes row -- an inferred row is indistinguishable, in the table, from one chosen before the outcome was known, which is the exact confound REQ-021 exists to prevent.
+- [Phase 5]: 05-03: ops/submit writes its own attributes INSERT rather than calling strategy.allocator._insert_content_attributes. That function is half of the calendar's fractional-factorial design; sharing it would make an ad-hoc operator post look, in the call graph, like part of a design it is not part of.
+- [Phase 5]: 05-03: REQ-001 is checked BEFORE REQ-021 at the publish seam. An item that already published and also lacks attributes reports already_published -- "do not post again" is the fact a caller must act on, and "this was never tagged" is not fixable by retrying.
 
 ### Pending Todos
 
@@ -958,7 +966,34 @@ None yet.
 ## Session
 
 **Last session:** 2026-09-06
-**Stopped at:** Completed 05-02-PLAN.md — the exploration quota's construction-order proof and
+**Stopped at:** Completed 05-03-PLAN.md — REQ-007's scorecard single-writer chokepoint and
+REQ-021's attributes-before-publish refusal. Suite **2,462** non-slow, 0 failing (baseline 2,397,
++65 tests), **$0.00** spent — no model call exists in either new path and none may be added. Two
+commits: 39aedd9 (learning/scorecards.py + the two-rule AST scan + the row-keyed self-grading
+refusal), 918fcdc (AttributesNotSet + the seam wiring + run_submit's required attributes).
+
+**Criterion 6's two clauses are proven APART, mutated in both directions.** Disabling the
+self-grading refusal turned 3 clause-2 tests red and left the single-writer scan green; planting a
+second writer in `learning/__init__.py` turned exactly 1 test red and left all 36 refusal tests
+green. The refusal keys on the ROW's `agent_role`, not the caller — `scored_by=growth_analytics`
+is driven deliberately so the caller check PASSES and only the row check can refuse. Database
+grants were ruled out by BYPASSRLS, not by preference.
+
+**Criterion 4 holds at the real seam and the WIRING itself is mutation-proven.** Deleting the
+`enforce_attributes_present` call from `publish/orchestrator.py` left all 21 unit tests green and
+turned 5 red — the seam test, the call-order test, the submit_variant path and the one-call-site
+AST scan. That is the measurement of "a module tested in isolation is indistinguishable, in a green
+suite, from a module nobody wired in".
+
+**BREAKING CHANGE for the operator: `python -m ops.submit` now requires `--attr NAME=VALUE`** for
+all six categorical `content_attributes` columns (hook_type, format, topic_cluster, cta_type,
+length_bucket, time_block). `run_submit` creates the item it publishes, so under the new invariant
+it could never publish again without them — and the guard may not infer them, because an inferred
+row is indistinguishable in the table from an honest one. Refused before the `content_items` INSERT
+so an incomplete submit leaves no orphan. `submit-variant` is unchanged; its items come from the
+calendar, which writes attributes atomically.
+
+**PRIOR:** Completed 05-02-PLAN.md — the exploration quota's construction-order proof and
 REQ-021's correlation audit. Suite 2,397 non-slow, 0 failing, $0.00 spent (no model call exists in
 either module and none may be added to the allocator). Three commits: 5a7f7c6 (allocator design +
 bandit seam), 8be6ad4 (correlation module + null ceiling + getter), 007bea0 (the counts-matrix
