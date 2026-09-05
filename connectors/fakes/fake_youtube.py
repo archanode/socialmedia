@@ -141,6 +141,14 @@ class _FakeHttp:
             raise TimeoutError("simulated YouTube Data API timeout")
         if owner.fail_mode == "network_reset":
             raise ConnectionResetError("simulated ambiguous network reset")
+        if owner.dns_failure:
+            # httplib2 converts `socket.gaierror` into this, and its MRO is
+            # (ServerNotFoundError, HttpLib2Error, Exception, ...) -- it is NOT
+            # an `OSError`, which is the entire point of the case. See
+            # `research/youtube.py::_execute` and 04 review WR-02.
+            raise httplib2.ServerNotFoundError(
+                "Unable to find the server at youtube.googleapis.com"
+            )
 
         status, payload = owner.response_for(uri)
         content = json.dumps(payload).encode("utf-8")
@@ -176,8 +184,19 @@ class FakeYouTube(FakeAdapterBase):
         *,
         unresolvable: bool = False,
         backend_error: bool = False,
+        dns_failure: bool = False,
     ) -> None:
         super().__init__(fail_mode)
+        #: A DNS lookup failure -- `httplib2.ServerNotFoundError`, which is what
+        #: httplib2 turns `socket.gaierror` into. The single most common
+        #: transient in an unattended 3am job, and NOT an `OSError`, so it
+        #: escaped `_execute`'s transport handler until 04 review WR-02.
+        #:
+        #: A constructor flag rather than a `FailMode`, following
+        #: `fake_creative_center`'s precedent: `FailMode` is a closed Literal
+        #: shared by every fake, and a YouTube-transport-specific failure does
+        #: not belong in a vocabulary the publishing fakes also read.
+        self.dns_failure = dns_failure
         #: The handle matches no channel: HTTP 200, `items: []`. Not a fail
         #: mode, because it is not a failure -- it is an answer.
         self.unresolvable = unresolvable

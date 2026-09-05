@@ -258,6 +258,68 @@ def test_a_transport_failure_raises_youtube_unavailable(
         _ingest(conn, FakeYouTube(fail_mode=mode))
 
 
+def test_a_dns_failure_raises_youtube_unavailable_and_does_not_kill_the_stage():
+    """
+    04 review WR-02. `httplib2.ServerNotFoundError` is not an `OSError`.
+
+    Verified against the installed package rather than assumed -- the assertion
+    below states the MRO fact the handler depends on, so if a future httplib2
+    reparents the class under `OSError` this test says so instead of quietly
+    becoming redundant.
+
+    The consequence is the one that matters: httplib2 converts `socket.gaierror`
+    into `ServerNotFoundError`, so an ordinary DNS blip -- the single most
+    common transient in an unattended 3am job -- escaped `_execute` as
+    something `run_ingest` does not catch. `run_ingest` catches only
+    `YouTubeUnavailable`, so the "a dead source DEGRADES, it does not kill the
+    stage" contract did not hold for the most likely dead-source case: the
+    stage failed, `resume_run` broke, and the weekly digest was lost. The
+    comment that used to sit on the handler claimed a "broad clause below" that
+    did not exist.
+    """
+    import httplib2
+
+    assert not issubclass(httplib2.ServerNotFoundError, OSError), (
+        "the handler lists HttpLib2Error explicitly BECAUSE it is not an "
+        "OSError; if that changed, the explicit clause is what to re-examine"
+    )
+    assert issubclass(httplib2.ServerNotFoundError, httplib2.HttpLib2Error)
+
+    fake = FakeYouTube(dns_failure=True)
+    request = (
+        yt.build_youtube_client(SENTINEL_KEY, http=fake.as_http())
+        .channels()
+        .list(part="id", forHandle="@GoogleDevelopers")
+    )
+    # `_execute` by name, not `request.execute()`. The conversion is what is
+    # under test, and calling the SDK method directly would only re-prove that
+    # httplib2 raises.
+    with pytest.raises(yt.YouTubeUnavailable) as exc:
+        yt._execute(request, endpoint="channels.list", key=SENTINEL_KEY)
+    assert not isinstance(exc.value, yt.YouTubeQuotaExceeded)
+    assert "ServerNotFoundError" in str(exc.value)
+    assert SENTINEL_KEY not in str(exc.value), "the key rode out in the refusal"
+
+
+def test_a_dns_failure_leaves_the_ingest_entry_point_as_youtube_unavailable(
+    competitor_with_a_youtube_handle,
+):
+    """
+    The same failure through the real entry point, which is the class boundary
+    `run_ingest` depends on.
+
+    `run_ingest` catches `YouTubeUnavailable` and nothing wider, so the whole
+    degrade contract rests on `ingest_youtube_competitors` never letting any
+    other class out. Exercising `_execute` alone would pass on a version whose
+    refusal was re-wrapped somewhere between the two;
+    `test_an_unavailable_api_source_degrades_rather_than_killing_the_stage` in
+    `tests/test_research_stage.py` holds the other half of the chain.
+    """
+    conn, _asset_id, _competitor_id = competitor_with_a_youtube_handle
+    with pytest.raises(yt.YouTubeUnavailable):
+        _ingest(conn, FakeYouTube(dns_failure=True))
+
+
 def test_a_backend_error_raises_youtube_unavailable_and_is_not_a_quota_refusal(
     competitor_with_a_youtube_handle,
 ):

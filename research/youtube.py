@@ -488,10 +488,22 @@ def _execute(request: Any, *, endpoint: str, key: str | None) -> dict[str, Any]:
             f"YouTube refused {endpoint}: HTTP {status} reason={reason!r}. "
             f"Body: {body}"
         ) from None
-    except (TimeoutError, ConnectionError, OSError) as exc:
-        # httplib2 surfaces transport failures as OSError subclasses (and
-        # `httplib2.HttpLib2Error` is itself not one, so it is caught below by
-        # the broad clause only if it ever appears -- it does not on this path).
+    except (TimeoutError, ConnectionError, OSError, httplib2.HttpLib2Error) as exc:
+        # `httplib2.HttpLib2Error` is listed EXPLICITLY because it is not an
+        # `OSError` -- its MRO is (HttpLib2Error, Exception, BaseException,
+        # object), verified against the installed package. The comment that used
+        # to stand here claimed it was "caught below by the broad clause"; there
+        # is no broad clause below, `_execute` ends at this handler, and the
+        # claim was false in the direction that costs a night's run (04 review
+        # WR-02).
+        #
+        # The case that matters is `httplib2.ServerNotFoundError`, which is what
+        # httplib2 converts `socket.gaierror` into -- an ordinary DNS failure,
+        # the single most common transient in an unattended 3am job. Escaping as
+        # a non-`YouTubeUnavailable` meant `run_ingest`'s "a dead source
+        # DEGRADES, it does not kill the stage" contract did not hold for the
+        # most likely dead-source case: the stage failed, `resume_run` broke,
+        # and the digest was lost.
         raise YouTubeUnavailable(
             f"YouTube {endpoint} was unreachable: "
             f"{type(exc).__name__}: {_scrub(str(exc), key)}"
