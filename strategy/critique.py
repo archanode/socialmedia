@@ -407,6 +407,39 @@ def critique_draft(
     `reserve_model_call`'s cap check, which runs before every one of them.
     """
     context = context or {}
+
+    # Read ONCE, and refuse an empty set before anything else happens.
+    #
+    # With no critics the loop body never runs, `conflicts_by_role` and
+    # `failures_by_role` stay empty, `blocked` is None and
+    # `CritiqueOutcome.approved` is True -- so a round in which nobody was
+    # asked is indistinguishable, to every caller, from one in which five
+    # specialists agreed. Since CR-03 the portfolio is the only level whose
+    # activation this gates, which makes approval-by-vacancy the sole gate on
+    # the one row that gets promoted.
+    #
+    # Unreachable today: `critic_roles()` derives five roles from ROSTER. But
+    # `critic_roles` deliberately reaches through `roster_module` so a test can
+    # substitute the roster, and a future edit that widens AUTHORING_ROLES
+    # until every role is an author empties this tuple and opens the gate in
+    # silence. A gate that passes when nothing was asked is the worst failure
+    # available here and the one that looks healthiest in a green run.
+    #
+    # Bound to a local rather than re-derived at each of the three use sites,
+    # so the set this refusal checked is the set the loop iterates and the set
+    # the event counts. Re-deriving would let a roster that changed mid-round
+    # make the check describe a different round than the one that ran.
+    roles = critic_roles()
+    if not roles:
+        raise CascadeFailed(
+            "the critique round has no critics, so there is nothing for an "
+            "approval to mean. An unreviewed draft must not read as an "
+            "approved one: with an empty critic set every verdict map stays "
+            "empty, `approved` is True, and `_activate_reviewed_drafts` "
+            "promotes on a review that never happened.",
+            level="critique",
+        )
+
     unclaimed = unclaimed_constraint_keys(strategy.constraints)
     if unclaimed:
         # Reported, never broadcast. See the module docstring: handing an
@@ -424,7 +457,7 @@ def critique_draft(
     conflicts_by_role: dict[str, tuple[str, ...]] = {}
     failures_by_role: dict[str, str] = {}
 
-    for role in critic_roles():
+    for role in roles:
         domain_slice = slice_constraints_for(role, strategy.constraints)
         hypotheses = strategy.hypotheses if role == GROWTH_AGENT_ROLE else None
         prompt = build_critique_prompt(role, domain_slice, hypotheses)
@@ -493,7 +526,7 @@ def critique_draft(
         "strategy.critique_round_complete",
         strategy_id=strategy.id,
         asset_id=asset_id,
-        critics=len(critic_roles()),
+        critics=len(roles),
         verdicts=len(verdicts),
         approved=outcome.approved,
         dissenting=sorted(conflicts_by_role),

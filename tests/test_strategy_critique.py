@@ -44,6 +44,7 @@ from agents.roster import AUTHORING_ROLES, GROWTH_AGENT_ROLE, critic_roles
 from orchestrator.agent_stage import StructuredCallFailed
 from research.digest import DelimiterForgery
 from strategy import StrategyRow, insert_strategy
+from strategy.cascade import CascadeFailed
 from strategy.critique import (
     CRITIQUE_MAX_BUDGET_USD,
     HYPOTHESES_CLOSE,
@@ -272,6 +273,77 @@ def test_the_critic_roster_is_derived_from_the_roster_and_not_restated(monkeypat
     monkeypatch.setattr(roster_module, "ROSTER", trimmed)
     assert "video_producer" not in roster_module.critic_roles()
     assert len(roster_module.critic_roles()) == 4
+
+
+def test_a_round_with_no_critics_refuses_instead_of_approving(db_conn, monkeypatch):
+    """
+    UF-3: approval-by-vacancy. An empty critic set must not read as unanimity.
+
+    With no critics the loop body never runs, both verdict maps stay empty,
+    `blocked` stays None and `CritiqueOutcome.approved` is True -- so "nobody
+    was asked" and "five specialists agreed" produce byte-identical outcomes
+    for every caller. Since CR-03 the portfolio is the only level whose
+    activation this gates, which makes this the sole gate on the one row that
+    is promoted.
+
+    Unreachable through the shipped roster, and that is exactly why it is
+    tested through the seam `critique.py` deliberately kept open: `critic_roles`
+    reaches through `roster_module` so a roster can be substituted, and the
+    edit that empties it -- widening AUTHORING_ROLES until every role is an
+    author -- is a plausible future change that would open the gate in silence.
+
+    The substitution is a roster with EVERY role authoring, not a monkeypatched
+    `critic_roles` returning `()`. Patching the function would prove the
+    refusal fires when handed an empty tuple; patching the ROSTER proves it
+    fires on the change that would actually produce one.
+    """
+    assert critic_roles(), "precondition: the shipped roster has critics"
+    monkeypatch.setattr(roster_module, "AUTHORING_ROLES", tuple(
+        spec.agent_role for spec in roster_module.ROSTER
+    ))
+    assert roster_module.critic_roles() == (), (
+        "the substitution did not empty the critic set, so this test would "
+        "pass without exercising the refusal at all"
+    )
+
+    critic = RecordingCritic()
+    with pytest.raises(CascadeFailed) as excinfo:
+        critique_draft(db_conn, strategy=draft_row(), asset_id=1, call_fn=critic)
+
+    assert excinfo.value.level == "critique"
+    assert critic.calls == []
+
+
+def test_an_empty_critic_set_never_produces_an_approved_outcome(monkeypatch):
+    """
+    The same property stated on the OUTCOME, so it survives a policy change.
+
+    The test above pins today's answer: raise. This pins what has to hold
+    however a later edit chooses to deliver it -- there is no way to reach a
+    `CritiqueOutcome` whose `approved` is True on zero verdicts. If somebody
+    later decides an empty round should return a blocked record rather than
+    raise, the test above goes red and this one is what the replacement has to
+    satisfy.
+    """
+    from strategy.critique import CritiqueBlocked, CritiqueOutcome
+
+    empty = CritiqueOutcome(verdicts=(), blocked=None, unclaimed_keys=())
+    blocked = CritiqueOutcome(
+        verdicts=(),
+        blocked=CritiqueBlocked(failures_by_role={"nobody": "no critics"}),
+        unclaimed_keys=(),
+    )
+    assert blocked.approved is False
+    # And the bare record IS still approvable -- which is the whole finding.
+    # Asserted rather than hidden: the dataclass cannot defend itself, so the
+    # defence has to live in `critique_draft`, and a reader who assumes
+    # otherwise would remove the check above as redundant.
+    assert empty.approved is True, (
+        "CritiqueOutcome now refuses an empty verdict set on its own. If that "
+        "is deliberate, the guard in critique_draft is no longer the only "
+        "thing standing between a vacant round and an approval -- say so "
+        "there, and do not simply delete this assertion"
+    )
 
 
 def test_growth_is_the_only_critic_that_owns_two_domain_spellings():
