@@ -117,9 +117,28 @@ B5_SCHEMA: dict[str, frozenset[str]] = {
         "id content_item_id requested_at decision decided_at decided_via "
         "notes".split()
     ),
+    # `metrics_state`, `metrics_state_reason` and `metrics_state_at` are the
+    # third documented extension, added by migration 012 on 2026-09-06. Recorded
+    # by NAME for the reason stated above `content_variants`: the discharge for a
+    # deliberate extension is writing it down, not relaxing the equality check.
+    #
+    # They record where METRICS collection for a publication stopped and why,
+    # after `connectors/zernio_client.py` learned to tell a per-post 404 from a
+    # transient failure -- previously the collector retried both to
+    # `RETENTION_DAYS = 90` and paged daily. `metrics_state` is NULL for every
+    # publication still being collected and `'unreadable'` once the platform
+    # answered 404 for that specific post.
+    #
+    # Worth noting HERE, next to the vocabulary, why they are not one more value
+    # of `status`: `status` is the publish path's own vocabulary and REQ-001's
+    # idempotency check reads it, so moving a row out of 'published' because its
+    # metrics became unreadable would invent a state the publish path has to
+    # interpret -- and the direction that fails in is a republish. Rationale
+    # lives in db/migrations/012_publications_metrics_state.sql.
     "publications": frozenset(
         "id content_item_id channel_id idempotency_key platform_post_id "
-        "ai_disclosed status published_at error".split()
+        "ai_disclosed status published_at error "
+        "metrics_state metrics_state_reason metrics_state_at".split()
     ),
     "metrics_timeseries": frozenset(
         "id publication_id metric_name value collected_at".split()
