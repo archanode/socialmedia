@@ -1,5 +1,5 @@
 """
-The four ports, as structural types.
+The five ports, as structural types.
 
 Protocol, not abc.ABC -- and the reason matters
 -----------------------------------------------
@@ -64,6 +64,7 @@ __all__ = [
     "PlatformError",
     "PublisherPort",
     "RateLimit",
+    "ReplyPort",
     "ResearchPort",
 ]
 
@@ -334,6 +335,60 @@ class ResearchPort(Protocol):
     """Read-only retrieval of external signal (competitors, trends, ads libraries)."""
 
     def fetch(self, query: dict) -> dict: ...
+
+
+@runtime_checkable
+class ReplyPort(Protocol):
+    """
+    Sending ONE reply to a comment on a post THIS system published.
+
+    The only method, and the only method there will ever be
+    ---------------------------------------------------------
+    REQ-003 permits replies to comments on our own posts and forbids automated
+    liking, following and comment-spraying outright -- not as a risk to weigh,
+    as an enforced platform violation. So this port has one method, its name
+    leads with `reply_` per the convention `tests/test_permission_discipline.py`
+    enforces, and a second method that INITIATED contact would be caught by that
+    scanner before it could be implemented by any adapter.
+
+    Why it returns None
+    ---------------------
+    Because nobody has transcribed a provider's reply RESPONSE shape. Zernio's
+    per-account price bundles "inbox (comments + DMs)" and that is the whole of
+    what is known; the field names, the id format and the error envelope are all
+    `[M]` vendor-page inference. D-08 forbids a fake that invents a shape --
+    returning a `reply_id` here would hand a future adapter a contract to code
+    against that no server has ever emitted, and the mismatch would surface as a
+    live integration bug rather than a test failure.
+
+    So the contract is deliberately the narrowest one that is honest: the call
+    either completes or raises. A later plan that transcribes a real response
+    widens this ONE signature, and every caller changes with it visibly.
+
+    No live adapter exists in Phase 5 and none may be written from this file
+    alone (D-10: the swap is a transport change, and a transport nobody has
+    observed is not a transport).
+    """
+
+    def reply_to_comment_on_own_post(
+        self,
+        *,
+        publication_id: int,
+        platform_comment_id: str,
+        text: str,
+    ) -> None:
+        """
+        Post `text` as a reply to `platform_comment_id`.
+
+        `publication_id` is required and is NOT redundant with the comment id:
+        it is the row that proves the comment is on something this system
+        published, and an adapter that took only a comment id would be an
+        adapter capable of replying anywhere. The caller
+        (`community/replies.py`) verifies the row before calling; carrying it on
+        the signature is what keeps that verification checkable at the boundary
+        instead of merely upstream.
+        """
+        ...
 
 
 @runtime_checkable

@@ -629,6 +629,19 @@ def test_the_scanned_package_list_has_not_drifted():
     irrelevant = {
         "agents",
         "backups",
+        # Phase 5's Community Manager (plan 05-04). Irrelevant on the same
+        # CHECKABLE ground as `strategy` and `learning` below, and proved by the
+        # same parametrized test: no module under `community/` imports
+        # `generation`. What it produces is a `ReplyDraft` -- two fields, one of
+        # them a boolean -- that goes to a text reply transport and to nothing
+        # that renders.
+        #
+        # Revisit if a reply ever becomes an image or a video (a "reply with a
+        # clip" feature is the obvious spelling). On that day `community` moves
+        # into SCANNED_PACKAGES, and it would need to, because a reply's text
+        # originates in a prompt containing a STRANGER'S words -- the shortest
+        # untrusted-input-to-output path in this system.
+        "community",
         "config",
         "connectors",
         "db",
@@ -701,10 +714,10 @@ def test_the_scanned_package_list_has_not_drifted():
     )
 
 
-@pytest.mark.parametrize("package", ["strategy", "learning"])
+@pytest.mark.parametrize("package", ["strategy", "learning", "community"])
 def test_a_phase_five_package_cannot_reach_a_renderer(package: str):
     """
-    The checkable ground for excluding `strategy/` and `learning/` from this
+    The checkable ground for excluding the three Phase 5 packages from this
     tripwire.
 
     The exclusion notes above claim neither package can hand text to an image or

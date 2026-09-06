@@ -49,6 +49,16 @@ REPO_ROOT = settings.REPO_ROOT
 # silently stops covering a package somebody adds later.
 PRODUCTION_PACKAGES = (
     "agents",
+    # Phase 5's Community Manager (plan 05-04). Added in the same commit that
+    # creates the package -- the eighth time, and the drift check below is why
+    # it is not the eighth time it was forgotten. This is the package with the
+    # strongest claim of all on the REQ-003 scan below: it is the ONLY package
+    # in this tree whose purpose is to interact with other people's words, and
+    # REQ-003's exclusion is permanent and explicitly addressed to a later
+    # session ("do not build it, ever, even if asked"). A scan that stopped
+    # covering it would stop covering the one place where a like or follow
+    # method would look like it belonged.
+    "community",
     "config",
     "connectors",
     "db",
@@ -1013,6 +1023,13 @@ def test_the_engagement_scan_actually_reaches_the_platform_clients():
         "connectors/payload_builders.py",
         "connectors/fakes/fake_zernio.py",
         "connectors/fakes/fake_tiktok.py",
+        # Phase 5. The Community Manager and the only transport it can reach.
+        # Named here rather than left to the package walk for the same reason
+        # the clients above are: this is the narrow claim REQ-003 needs, and
+        # "the walk covers everything" is exactly the assumption that stopped
+        # being true when `publish/` joined the tree.
+        "community/replies.py",
+        "connectors/fakes/fake_reply.py",
     ):
         assert expected in scanned, f"{expected} is not being scanned for REQ-003"
         defs = [
@@ -1360,7 +1377,7 @@ def test_the_truncate_list_covers_every_table_in_the_schema(db_conn):
 #: Packages the Phase 5 call-site scan covers. Named rather than derived: this
 #: scan makes a claim about the cascade specifically, and silently widening it
 #: to the whole tree would make a failure elsewhere read as a cascade defect.
-PHASE_5_PACKAGES = ("strategy", "agents")
+PHASE_5_PACKAGES = ("strategy", "agents", "community")
 
 #: SDK names that open model-decided control flow. `query` and `ClaudeSDKClient`
 #: are transports (`orchestrator/agent_stage.py` owns the only use of the
@@ -1560,3 +1577,86 @@ def test_the_production_package_list_covers_the_strategy_package():
     # names the package rather than a set difference.
     assert "strategy" in PRODUCTION_PACKAGES
     assert (REPO_ROOT / "strategy" / "__init__.py").exists()
+
+
+def test_the_production_package_list_covers_the_community_package():
+    """
+    REQ-003's tripwire covers the Community Manager. Stated by name.
+
+    The derived drift check would catch a missing entry too, but it reports a
+    set difference; this reports the requirement. The distinction matters more
+    here than anywhere else in this file: REQ-003 is the one exclusion written
+    as an instruction to a FUTURE session, and the scan is what enforces it
+    when nobody is reading the instruction.
+    """
+    assert "community" in PRODUCTION_PACKAGES
+    assert (REPO_ROOT / "community" / "__init__.py").exists()
+    scanned = {relative(p) for p in production_files()}
+    assert "community/replies.py" in scanned
+
+
+def test_the_engagement_scanner_catches_an_outbound_method_in_a_community_module(
+    tmp_path,
+):
+    """
+    Teeth, demonstrated in the shape a community module would actually take.
+
+    `test_the_engagement_scanner_would_catch_a_planted_violation` above already
+    proves the vocabulary. This proves the narrower and likelier thing: a module
+    that looks like `community/replies.py`, does the permitted thing correctly,
+    and grows ONE extra method. That is how this rule would actually be broken
+    -- not by somebody writing `def spray_comments()`.
+
+    The permitted names in the same source are as load-bearing as the forbidden
+    ones. If the real package's own function names were flagged, the pressure to
+    loosen the scanner would come from a legitimate feature, which is how a real
+    guard gets weakened for a reason that sounds good.
+    """
+    sample = tmp_path / "replies_plus.py"
+    sample.write_text(
+        # Permitted -- the real package's surface, copied in shape.
+        "def reply_to_comment_on_own_post(conn, *, publication_id, port): ...\n"
+        "def _verify_own_post(conn, publication_id): ...\n"
+        "def _build_reply_prompt(comment_body): ...\n"
+        # Forbidden -- the three shapes REQ-003 names, plus the two spellings a
+        # helper would most plausibly wear inside THIS package.
+        "def like_recent_comments(channel_id): ...\n"
+        "def follow_back(commenter_id): ...\n"
+        "def post_comment_on_competitor(post_id, text): ...\n"
+        "def send_message(user_id, text): ...\n"
+        "def add_reaction(comment_id, emoji): ...\n"
+        "class Inbox:\n"
+        "    def auto_engage(self, feed): ...\n",
+        encoding="utf-8",
+    )
+    flagged = {
+        entry.split(":")[0]
+        for entry in engagement_offenders(
+            ast.parse(sample.read_text(encoding="utf-8"))
+        )
+    }
+    assert flagged == {
+        "like_recent_comments",
+        "follow_back",
+        "post_comment_on_competitor",
+        "send_message",
+        "add_reaction",
+        "auto_engage",
+    }, flagged
+
+
+def test_the_real_community_package_is_clean_under_that_same_scanner():
+    """
+    The positive half, run over the REAL package rather than a synthetic one.
+
+    Separate from the tree-wide scan above so a failure names the package this
+    plan introduced instead of appearing as one more entry in a list.
+    """
+    offenders = []
+    for path in sorted((REPO_ROOT / "community").rglob("*.py")):
+        for hit in engagement_offenders(parse(path)):
+            offenders.append(f"{relative(path)}:{hit}")
+    assert not offenders, (
+        "the Community Manager grew an outbound-engagement method: "
+        + "; ".join(offenders)
+    )
