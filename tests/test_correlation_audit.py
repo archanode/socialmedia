@@ -50,11 +50,13 @@ from strategy.correlation import (
     ContingencyTable,
     CorrelationCeilingNotConfigured,
     UnknownAttributeLevel,
+    VocabularyNotDeclared,
     attribute_pairs,
     audit_calendar_correlation,
     chi_squared,
     contingency_table,
     cramers_v,
+    declared_levels,
 )
 from tests.seeded_strategy import (
     VOCABULARY,
@@ -444,6 +446,8 @@ def test_the_audit_refuses_when_no_ceiling_is_supplied(clean_b5_tables):
         audit_calendar_correlation(
             conn,
             asset_id=seed.asset_id,
+            channel_id=seed.channel_id,
+            vocabulary=vocabulary(),
             start=QUARTER_START,
             end=QUARTER_START + dt.timedelta(weeks=DESIGN_CYCLE_WEEKS),
         )
@@ -457,6 +461,8 @@ def test_a_ceiling_outside_cramers_vs_range_is_refused(clean_b5_tables, bad):
         audit_calendar_correlation(
             conn,
             asset_id=seed.asset_id,
+            channel_id=seed.channel_id,
+            vocabulary=vocabulary(),
             start=QUARTER_START,
             end=QUARTER_START + dt.timedelta(weeks=1),
             ceiling=bad,
@@ -500,6 +506,8 @@ def test_a_quarter_from_the_allocator_passes_under_an_explicit_ceiling(
     audit = audit_calendar_correlation(
         conn,
         asset_id=seed.asset_id,
+        channel_id=seed.channel_id,
+        vocabulary=vocabulary(),
         start=QUARTER_START,
         end=QUARTER_START + dt.timedelta(weeks=DESIGN_CYCLE_WEEKS),
         ceiling=ASSUMED_CEILING,
@@ -535,6 +543,8 @@ def test_a_collapsed_calendar_fails_the_same_audit_and_names_the_pair(
     audit = audit_calendar_correlation(
         conn,
         asset_id=seed.asset_id,
+        channel_id=seed.channel_id,
+        vocabulary=vocabulary(),
         start=QUARTER_START,
         end=QUARTER_START + dt.timedelta(weeks=DESIGN_CYCLE_WEEKS),
         ceiling=ASSUMED_CEILING,
@@ -577,6 +587,8 @@ def test_a_quarter_that_straddles_a_design_cycle_measures_worse(clean_b5_tables)
     audit = audit_calendar_correlation(
         conn,
         asset_id=seed.asset_id,
+        channel_id=seed.channel_id,
+        vocabulary=vocabulary(),
         start=straddling_start,
         end=straddling_start + dt.timedelta(weeks=DESIGN_CYCLE_WEEKS),
         ceiling=ASSUMED_CEILING,
@@ -605,6 +617,8 @@ def test_the_window_is_half_open_so_adjacent_quarters_do_not_double_count(
     first_week_only = audit_calendar_correlation(
         conn,
         asset_id=seed.asset_id,
+        channel_id=seed.channel_id,
+        vocabulary=vocabulary(),
         start=QUARTER_START,
         end=QUARTER_START + dt.timedelta(weeks=1),
         ceiling=ASSUMED_CEILING,
@@ -612,6 +626,8 @@ def test_the_window_is_half_open_so_adjacent_quarters_do_not_double_count(
     second_week_only = audit_calendar_correlation(
         conn,
         asset_id=seed.asset_id,
+        channel_id=seed.channel_id,
+        vocabulary=vocabulary(),
         start=QUARTER_START + dt.timedelta(weeks=1),
         end=QUARTER_START + dt.timedelta(weeks=2),
         ceiling=ASSUMED_CEILING,
@@ -619,6 +635,8 @@ def test_the_window_is_half_open_so_adjacent_quarters_do_not_double_count(
     both = audit_calendar_correlation(
         conn,
         asset_id=seed.asset_id,
+        channel_id=seed.channel_id,
+        vocabulary=vocabulary(),
         start=QUARTER_START,
         end=QUARTER_START + dt.timedelta(weeks=2),
         ceiling=ASSUMED_CEILING,
@@ -638,6 +656,8 @@ def test_an_empty_window_reports_every_pair_unmeasurable_and_does_not_pass(
     audit = audit_calendar_correlation(
         conn,
         asset_id=seed.asset_id,
+        channel_id=seed.channel_id,
+        vocabulary=vocabulary(),
         start=QUARTER_START,
         end=QUARTER_START + dt.timedelta(weeks=DESIGN_CYCLE_WEEKS),
         ceiling=ASSUMED_CEILING,
@@ -656,6 +676,8 @@ def test_an_inverted_or_empty_window_is_refused(clean_b5_tables):
         audit_calendar_correlation(
             conn,
             asset_id=seed.asset_id,
+            channel_id=seed.channel_id,
+            vocabulary=vocabulary(),
             start=QUARTER_START,
             end=QUARTER_START,
             ceiling=ASSUMED_CEILING,
@@ -664,6 +686,8 @@ def test_an_inverted_or_empty_window_is_refused(clean_b5_tables):
         audit_calendar_correlation(
             conn,
             asset_id=seed.asset_id,
+            channel_id=seed.channel_id,
+            vocabulary=vocabulary(),
             start=QUARTER_START,
             end=QUARTER_START - dt.timedelta(days=1),
             ceiling=ASSUMED_CEILING,
@@ -681,9 +705,16 @@ def test_a_single_level_attribute_is_reported_unmeasurable_not_zero(clean_b5_tab
     narrow = ChannelVocabulary.model_validate({**VOCABULARY, "cta_type": ["follow"]})
     _write_quarter(conn, seed, slots=10, weeks=2, vocab=narrow)
 
+    # The channel's OWN vocabulary, which is the narrow one it planned with.
+    # Passing the wide one would declare two cta_type levels the calendar was
+    # never allowed to draw -- and `cramers_v` counts levels ACTUALLY USED, so
+    # the pair would still be refused; the refusal would just be answering a
+    # question about a vocabulary this channel does not have.
     audit = audit_calendar_correlation(
         conn,
         asset_id=seed.asset_id,
+        channel_id=seed.channel_id,
+        vocabulary=narrow,
         start=QUARTER_START,
         end=QUARTER_START + dt.timedelta(weeks=2),
         ceiling=ASSUMED_CEILING,
@@ -700,6 +731,376 @@ def test_a_single_level_attribute_is_reported_unmeasurable_not_zero(clean_b5_tab
         "unmeasurable is not the same failure as confounded, and the two must "
         "stay distinguishable"
     )
+
+
+# ---------------------------------------------------------------------------
+# 4b. WR-06: ONE channel, and its OWN declared vocabulary
+#
+# 05-VERIFICATION called this the reason criterion 5 is NOT MET rather than
+# merely blocked: with a ceiling set and a caller wired, the number the audit
+# produced would still not have been the number the criterion asks about.
+# `_load_window` filtered on `asset_id` alone, and `contingency_table` was
+# called with no declared levels.
+# ---------------------------------------------------------------------------
+
+#: A second channel's vocabulary, DISJOINT from `VOCABULARY` at every column.
+#:
+#: Disjoint on purpose and not as an exaggeration. Each channel's vocabulary is
+#: chosen by its own SMM call from its own platform's constraints, so two
+#: channels sharing no level is a state the cascade can produce; and it is the
+#: state that makes the pooled window's damage MEASURABLE rather than a matter
+#: of degree. A partial overlap would confound the number by an amount nobody
+#: could pin, which is worse to reason about and impossible to assert on.
+OTHER_VOCABULARY = {
+    "hook_type": ["b_question", "b_statement", "b_stat"],
+    "format": ["b_talking_head", "b_broll", "b_screen"],
+    "topic_cluster": ["b_howto", "b_bts"],
+    "cta_type": ["b_follow", "b_comment"],
+    "length_bucket": ["b_short", "b_medium"],
+    "time_block": ["b_morning", "b_midday", "b_evening"],
+}
+
+
+def other_vocabulary() -> ChannelVocabulary:
+    return ChannelVocabulary.model_validate(OTHER_VOCABULARY)
+
+
+def _second_channel(conn, seed) -> int:
+    """A second active channel on the SAME asset. §B5 permits many."""
+    return int(
+        conn.execute(
+            "INSERT INTO channels (asset_id, platform, handle, follower_tier, "
+            " autonomy_level, status) "
+            "VALUES (%s, 'instagram', '@seeded_second_channel', 'nano', "
+            " 'gated', 'active') RETURNING id",
+            (seed.asset_id,),
+        ).fetchone()[0]
+    )
+
+
+def _pooled_observations(conn, seed) -> list[dict]:
+    """
+    Every attributes row of the ASSET in the quarter -- the pre-fix window.
+
+    Written out here rather than by calling the old `_load_window` (which no
+    longer exists) so the comparison is against a query anybody can read, not
+    against a deleted implementation.
+    """
+    selected = ", ".join(f"ca.{column}" for column in CATEGORICAL_COLUMNS)
+    rows = conn.execute(
+        f"SELECT {selected} FROM content_attributes ca "
+        "  JOIN content_items ci ON ci.id = ca.content_item_id "
+        " WHERE ci.asset_id = %s AND ci.planned_for >= %s AND ci.planned_for < %s "
+        " ORDER BY ci.planned_for, ci.id",
+        (seed.asset_id, QUARTER_START,
+         QUARTER_START + dt.timedelta(weeks=DESIGN_CYCLE_WEEKS)),
+    ).fetchall()
+    return [dict(zip(CATEGORICAL_COLUMNS, row)) for row in rows]
+
+
+def test_pooling_two_channels_manufactures_the_confound_the_audit_hunts(
+    clean_b5_tables,
+):
+    """
+    WR-06's first half, measured on both sides of the fix in one test.
+
+    Two channels of one asset, each planned by the production allocator over the
+    SAME cycle-aligned quarter, each from its own vocabulary. Measured
+    2026-09-06 on this project's own vocabulary at 10 posts/week over 13 weeks:
+
+        per channel   all 15 pairs 0.015 - 0.033   (worst: hook_type x length_bucket)
+        POOLED        all 15 pairs 0.448 - 0.578   (min:   hook_type x format)
+
+    Every pair of the pooled read clears 0.3 -- the ceiling the research
+    proposes -- by a wide margin, while each channel's own design sits an order
+    of magnitude below it. The pooled number is not measuring the calendar. It
+    is measuring the fact that the asset has two channels.
+
+    NOT 1.0, and the reason is worth writing down because 1.0 was this test's
+    first (wrong) guess. Two disjoint vocabularies make each contingency table
+    block-diagonal, and a row tells you which BLOCK but not which cell inside
+    it -- strong association, not a functional relationship. So the pre-fix
+    audit would not even have failed in an obviously broken way; it would have
+    reported a plausible-looking 0.45-0.58 that an operator could mistake for a
+    real finding about hooks and formats.
+
+    THE INTERACTION WITH `design_cycle_window`, which is the thing worth saying:
+    this window is ALIGNED. `QUARTER_START` starts a design cycle, so the
+    allocator's own advice -- align the window or take a weaker measurement --
+    was followed exactly, and it bought nothing. Alignment fixes a window that
+    straddles two truncated designs OF ONE CHANNEL; it has no purchase at all on
+    a window holding two channels' complete designs at once. So the two are
+    independent controls and both are needed: `design_cycle_window` for WHEN,
+    the channel scope for WHOSE. Before this fix an aligned two-channel quarter
+    read 1.0 while looking like the recommended usage.
+    """
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn)
+    assert design_week_index(QUARTER_START) % DESIGN_CYCLE_WEEKS == 0, (
+        "this test's claim is about an ALIGNED window; the fixture drifted"
+    )
+
+    channel_b = _second_channel(conn, seed)
+    _write_quarter(conn, seed, slots=10, weeks=DESIGN_CYCLE_WEEKS)
+    _write_quarter_for_channel(
+        conn, seed, channel_b, slots=10, weeks=DESIGN_CYCLE_WEEKS,
+        vocab=other_vocabulary(),
+    )
+
+    window = {
+        "start": QUARTER_START,
+        "end": QUARTER_START + dt.timedelta(weeks=DESIGN_CYCLE_WEEKS),
+        "ceiling": ASSUMED_CEILING,
+    }
+    first = audit_calendar_correlation(
+        conn, asset_id=seed.asset_id, channel_id=seed.channel_id,
+        vocabulary=vocabulary(), **window,
+    )
+    second = audit_calendar_correlation(
+        conn, asset_id=seed.asset_id, channel_id=channel_b,
+        vocabulary=other_vocabulary(), **window,
+    )
+
+    for audit, channel in ((first, seed.channel_id), (second, channel_b)):
+        assert audit.channel_id == channel
+        assert audit.items == 10 * DESIGN_CYCLE_WEEKS, (
+            "the window pooled channels or dropped rows"
+        )
+        assert audit.passed, audit.describe()
+        assert audit.worst is not None and audit.worst.value < 0.05, (
+            audit.describe()
+        )
+
+    # The same rows, read the way the audit read them before this fix.
+    pooled = _pooled_observations(conn, seed)
+    assert len(pooled) == 2 * 10 * DESIGN_CYCLE_WEEKS
+    pooled_values = [
+        cramers_v(
+            contingency_table(pooled, row_attribute=row, column_attribute=column)
+        )
+        for row, column in attribute_pairs()
+    ]
+    assert len(pooled_values) == 15
+    assert min(pooled_values) > ASSUMED_CEILING, (
+        f"pooling two disjoint-vocabulary channels must put EVERY pair over a "
+        f"plausible ceiling; the weakest measured {min(pooled_values):.4f}"
+    )
+    assert 0.40 < min(pooled_values) < 0.50, (
+        f"the pooled figure moved: {min(pooled_values):.4f}. Measured 0.4476 on "
+        f"2026-09-06; a large move means the design changed and this "
+        f"docstring's numbers are now wrong."
+    )
+    assert 0.55 < max(pooled_values) < 0.62, f"{max(pooled_values):.4f}"
+
+    # The gap, stated as the comparison the fix is about: every pooled pair is
+    # worse than the worst per-channel pair, by more than a factor of ten.
+    worst_per_channel = max(first.worst.value, second.worst.value)
+    assert worst_per_channel < 0.05
+    assert min(pooled_values) > 10 * worst_per_channel
+
+
+def test_an_item_no_tactic_claims_is_not_evidence_about_a_channel(clean_b5_tables):
+    """
+    WR-06's join, from the excluded side.
+
+    `content_items.tactic_id` is nullable and production holds four such rows --
+    Phase 3 hand-writes, and `ops.submit` writes more. An item no tactic claims
+    reaches no channel, belongs to no channel's design, and must not land in a
+    channel's measurement. The INNER join is what excludes it, so this test is
+    what notices if somebody makes the join LEFT to "not lose rows".
+    """
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn)
+    _write_quarter(conn, seed, slots=10, weeks=2)
+
+    orphan = int(
+        conn.execute(
+            "INSERT INTO content_items (asset_id, tactic_id, kind, planned_for, "
+            " is_exploration, status) "
+            "VALUES (%s, NULL, 'video', %s, false, 'planned') RETURNING id",
+            (seed.asset_id, QUARTER_START + dt.timedelta(days=1)),
+        ).fetchone()[0]
+    )
+    columns = ", ".join(CATEGORICAL_COLUMNS)
+    conn.execute(
+        f"INSERT INTO content_attributes (content_item_id, {columns}) "
+        f"VALUES (%s, %s, %s, %s, %s, %s, %s)",
+        (orphan, *[VOCABULARY[column][0] for column in CATEGORICAL_COLUMNS]),
+    )
+
+    audit = audit_calendar_correlation(
+        conn,
+        asset_id=seed.asset_id,
+        channel_id=seed.channel_id,
+        vocabulary=vocabulary(),
+        start=QUARTER_START,
+        end=QUARTER_START + dt.timedelta(weeks=2),
+        ceiling=ASSUMED_CEILING,
+    )
+    assert audit.items == 20, (
+        "an item with no tactic reached a channel's audit; it belongs to no "
+        "channel's design"
+    )
+
+
+def test_a_level_outside_the_channels_declared_vocabulary_is_refused(
+    clean_b5_tables,
+):
+    """
+    WR-06's second half: the refusal 05-02 built now runs on THIS path.
+
+    Declared levels were never passed, so the level set was whatever the window
+    happened to hold and an out-of-vocabulary value quietly became a new level.
+    A calendar drawing outside its own design is a defect, and a defect reported
+    as one more level is a defect reported as more variety.
+
+    It PROPAGATES rather than being folded into `unmeasurable`: reporting it per
+    pair would leave the audit answering confidently for the other fourteen
+    while one of them is built on rows the design did not authorise.
+    """
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn)
+    _write_quarter(conn, seed, slots=10, weeks=2)
+
+    conn.execute(
+        "UPDATE content_attributes SET hook_type = 'not_in_the_vocabulary' "
+        " WHERE content_item_id = ("
+        "   SELECT id FROM content_items WHERE asset_id = %s "
+        "    ORDER BY id LIMIT 1)",
+        (seed.asset_id,),
+    )
+
+    with pytest.raises(UnknownAttributeLevel) as caught:
+        audit_calendar_correlation(
+            conn,
+            asset_id=seed.asset_id,
+            channel_id=seed.channel_id,
+            vocabulary=vocabulary(),
+            start=QUARTER_START,
+            end=QUARTER_START + dt.timedelta(weeks=2),
+            ceiling=ASSUMED_CEILING,
+        )
+    assert "not_in_the_vocabulary" in str(caught.value)
+    assert "declared levels" in str(caught.value)
+
+
+def test_the_channel_and_the_vocabulary_have_no_defaults():
+    """
+    Neither WR-06 half may be re-opened by omitting an argument.
+
+    A `channel_id=None` meaning "every channel" IS the pooled window, and a
+    `vocabulary=None` meaning "whatever turned up" IS the derived level set. So
+    both are required keyword arguments and omitting either is a TypeError at
+    the call, not a quieter measurement at run time.
+    """
+    import inspect
+
+    parameters = inspect.signature(audit_calendar_correlation).parameters
+    for name in ("channel_id", "vocabulary"):
+        assert name in parameters, name
+        assert parameters[name].default is inspect.Parameter.empty, (
+            f"{name} acquired a default; the WR-06 defect is reachable again"
+        )
+        assert parameters[name].kind is inspect.Parameter.KEYWORD_ONLY
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {column: VOCABULARY[column] for column in list(VOCABULARY)[:5]},
+        {**VOCABULARY, "extra_column": ["a", "b"]},
+        {**VOCABULARY, "cta_type": []},
+        {**VOCABULARY, "cta_type": ["follow", "follow"]},
+        "not a mapping",
+        None,
+    ],
+)
+def test_an_unusable_declared_vocabulary_is_refused_rather_than_repaired(bad):
+    """
+    Five shapes, each of which would corrupt the measurement in its own way.
+
+    A missing column makes its five pairs unauditable; an extra one declares
+    levels nothing reads; an empty list gives an observation nothing to be
+    inside or outside of; a repeated level splits one value's count across two
+    cells, which reads as balance. None of them is tidied.
+    """
+    with pytest.raises(VocabularyNotDeclared):
+        declared_levels(bad)
+
+
+@pytest.mark.parametrize(
+    "slots,worst", [(4, 0.0720), (7, 0.0673), (10, 0.0325), (14, 0.0264), (21, 0.0274)]
+)
+def test_declaring_the_levels_does_not_move_an_honest_calendars_number(slots, worst):
+    """
+    The fix REFUSES a bad row without changing what a good calendar measures.
+
+    That is the claim a level-declaring change most needs to make and least
+    obviously does: declared levels add all-zero rows and columns to the table,
+    and if `min(r, c)` counted them, V's denominator would grow and every
+    quarter would silently start measuring lower -- a compliance improvement
+    made of arithmetic. `cramers_v` counts rows and columns ACTUALLY USED, so it
+    does not, and this measures that rather than trusting it: all 15 pairs, both
+    ways, at five slot counts.
+
+    The worst-pair figures are the ones REQ-021's traceability entry quotes
+    (0.027-0.072 over an aligned quarter), so they are pinned here too -- a
+    design change that moved them would otherwise leave that entry quietly
+    wrong.
+    """
+    levels = declared_levels(VOCABULARY)
+    observations = []
+    for week in range(DESIGN_CYCLE_WEEKS):
+        index = design_week_index(QUARTER_START + dt.timedelta(weeks=week))
+        observations += [
+            dict(combination)
+            for combination in assign_attribute_combinations(
+                vocabulary(), slots, index
+            )
+        ]
+    assert len(observations) == slots * DESIGN_CYCLE_WEEKS
+
+    derived_worst = 0.0
+    for row, column in attribute_pairs():
+        derived = cramers_v(
+            contingency_table(
+                observations, row_attribute=row, column_attribute=column
+            )
+        )
+        declared = cramers_v(
+            contingency_table(
+                observations,
+                row_attribute=row,
+                column_attribute=column,
+                row_levels=levels[row],
+                column_levels=levels[column],
+            )
+        )
+        assert declared == pytest.approx(derived, abs=1e-12), (
+            f"{row} x {column} moved when the levels were declared: "
+            f"{derived} -> {declared}"
+        )
+        derived_worst = max(derived_worst, derived)
+
+    assert derived_worst == pytest.approx(worst, abs=5e-4), (
+        f"the aligned quarter's worst pair at {slots} slots/week moved: "
+        f"{derived_worst:.4f}, measured {worst} on 2026-09-06"
+    )
+
+
+def test_the_declared_vocabulary_accepts_the_model_the_cascade_produces():
+    """
+    Non-vacuity, and the duck-typing contract stated as a test.
+
+    `ChannelVocabulary.columns()` is the accessor `strategy/correlation.py`
+    reaches for without importing the model -- so if that accessor were renamed,
+    this file is where it is noticed rather than at the first production call.
+    """
+    from_model = declared_levels(vocabulary())
+    from_mapping = declared_levels(VOCABULARY)
+    assert from_model == from_mapping
+    assert set(from_model) == set(CATEGORICAL_COLUMNS)
+    assert from_model["hook_type"] == tuple(VOCABULARY["hook_type"])
 
 
 # ---------------------------------------------------------------------------
@@ -825,13 +1226,13 @@ def test_the_only_place_zero_point_three_appears_is_prose():
 # ---------------------------------------------------------------------------
 
 
-def _tactic_for(conn, seed) -> int:
+def _tactic_for(conn, seed, *, channel_id=None) -> int:
     from strategy import insert_strategy
 
     channel_strategy = insert_strategy(
         conn,
         asset_id=seed.asset_id,
-        channel_id=seed.channel_id,
+        channel_id=seed.channel_id if channel_id is None else channel_id,
         level="channel",
         output=StrategyOutput.model_validate(channel_payload()),
         created_by_agent="smm",
@@ -856,13 +1257,29 @@ def _tactic_for(conn, seed) -> int:
 
 def _write_quarter(conn, seed, *, slots, weeks, start=None, vocab=None):
     """Consecutive weeks written by the PRODUCTION allocator."""
+    _write_quarter_for_channel(
+        conn, seed, seed.channel_id, slots=slots, weeks=weeks, start=start,
+        vocab=vocab,
+    )
+
+
+def _write_quarter_for_channel(
+    conn, seed, channel_id, *, slots, weeks, start=None, vocab=None
+):
+    """
+    The same, for any channel of the asset.
+
+    Split out for WR-06's two-channel test: the calendar reaches a channel
+    through its tactic's strategy, so a second channel needs its own channel
+    strategy and its own tactic, not merely a different `channel_id` argument.
+    """
     start = start or QUARTER_START
-    tactic_id = _tactic_for(conn, seed)
+    tactic_id = _tactic_for(conn, seed, channel_id=channel_id)
     for week in range(weeks):
         build_week_calendar(
             conn,
             asset_id=seed.asset_id,
-            channel_id=seed.channel_id,
+            channel_id=channel_id,
             tactic_id=tactic_id,
             week_start=start + dt.timedelta(weeks=week),
             slots=slots,

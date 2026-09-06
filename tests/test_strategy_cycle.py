@@ -625,10 +625,17 @@ def test_the_cycles_own_quarter_passes_a_supplied_ceiling_and_refuses_without_on
     audit = audit_calendar_correlation(
         conn,
         asset_id=seed.asset_id,
+        channel_id=seed.channel_id,
+        # The channel's OWN declared vocabulary -- the one the SMM call above
+        # produced and the one `build_week_calendar` drew from. WR-06: an audit
+        # scoped to the asset, or handed no levels, would not be measuring this
+        # channel's design.
+        vocabulary=vocabulary,
         start=quarter_start,
         end=quarter_end,
         ceiling=TEST_CORRELATION_CEILING,
     )
+    assert audit.channel_id == seed.channel_id
     assert audit.items == slots * DESIGN_CYCLE_WEEKS
     assert len(audit.pairs) == 15 == len(attribute_pairs())
     assert audit.unmeasurable == ()
@@ -639,7 +646,12 @@ def test_the_cycles_own_quarter_passes_a_supplied_ceiling_and_refuses_without_on
     # ...and the same audit, same rows, with nothing supplied.
     with pytest.raises(CorrelationCeilingNotConfigured) as refusal:
         audit_calendar_correlation(
-            conn, asset_id=seed.asset_id, start=quarter_start, end=quarter_end
+            conn,
+            asset_id=seed.asset_id,
+            channel_id=seed.channel_id,
+            vocabulary=vocabulary,
+            start=quarter_start,
+            end=quarter_end,
         )
     assert "pairwise_correlation_ceiling" in str(refusal.value)
     assert settings.load_invariants()["pairwise_correlation_ceiling"] is None, (

@@ -75,6 +75,73 @@ The window is the CALLER's, and it is not a research window
 happened, and this is a forward design cycle over slots being planned. They are
 different concepts that happen to be about a quarter long, and 05-RESEARCH flags
 conflating them as a live trap.
+
+ONE CHANNEL, and its OWN declared vocabulary (WR-06)
+-------------------------------------------------------
+The window is scoped to a single channel, and the channel's declared vocabulary
+is a REQUIRED argument. Both halves close 05-REVIEW WR-06, which 05-VERIFICATION
+found still open and called the reason criterion 5 is NOT MET rather than merely
+blocked: with a ceiling set and a caller wired, the number this produced would
+still not have been the number the criterion asks about.
+
+*Why one channel.* The window used to filter on `content_items.asset_id` alone.
+Every channel of an asset gets its OWN `ChannelVocabulary`, chosen by its own SMM
+call, and its own `posts_per_week`, so each channel is a DIFFERENT experimental
+design over a DIFFERENT level set. Pooling them makes `channel` a hidden
+variable that determines several attributes at once.
+
+MEASURED 2026-09-06 on this project's vocabulary, two channels at 10 posts/week
+over one aligned 13-week cycle, the second channel's vocabulary disjoint from
+the first's:
+
+    per channel   all 15 pairs   0.015 - 0.033
+    POOLED        all 15 pairs   0.448 - 0.578
+
+Every pooled pair clears the 0.3 the research proposes; every per-channel pair
+sits an order of magnitude below it. The pooled number is not measuring the
+calendar -- it is measuring the fact that the asset has two channels.
+
+It is NOT 1.0, and that is the uncomfortable part rather than a reassurance. A
+first pass at this asserted 1.0 on the reasoning that disjoint vocabularies make
+every table block-diagonal; the measurement refused it, because a row identifies
+the BLOCK and not the cell inside it. So the pre-fix audit would not have failed
+loudly. It would have reported a plausible 0.45-0.58 that reads exactly like a
+real finding about hooks and formats. Recorded in
+`tests/test_correlation_audit.py::test_pooling_two_channels_manufactures_the_confound_the_audit_hunts`,
+which pins both sides.
+
+`content_items` has no channel column -- an item reaches a channel through its
+tactic's strategy (§B5) -- so the scope is an INNER join
+`content_items -> tactics -> strategies`. That excludes items with a NULL
+`tactic_id`, which is correct rather than incidental: an item no tactic claims
+belongs to no channel's design, so it is not evidence about one. Production's
+four hand-written Phase-3 items are exactly that shape.
+
+*Why the levels are required.* `contingency_table` accepts declared levels and
+refuses a value outside them; it was called with none, so the levels were
+derived from whatever the window happened to contain and the out-of-vocabulary
+refusal 05-02 built and mutation-hardened never ran on this path. An OPTIONAL
+`levels=None` would have reproduced that exactly, so `vocabulary` has no
+default. A row carrying a level the channel never declared is a defect -- the
+calendar drawing outside its own design -- and it now raises rather than
+silently becoming a new level, which is the failure a passing audit cannot be
+distinguished from.
+
+Declaring levels does NOT move the number for an honest calendar: `cramers_v`
+counts rows and columns ACTUALLY USED, so a declared-but-unused level cannot
+inflate `min(r, c)` or rescue a degenerate table. Measured 2026-09-06 rather
+than reasoned: an aligned quarter of this design at 4/7/10/14/21 posts per week
+gives worst pairs 0.0720 / 0.0673 / 0.0325 / 0.0264 / 0.0274, and all 15 pairs
+agree with the derived-level figures to within 1e-12 at every slot count. So
+this change makes an out-of-vocabulary row REFUSE without altering what a
+compliant calendar measures. Pinned by
+`test_declaring_the_levels_does_not_move_an_honest_calendars_number`.
+
+The vocabulary is accepted as a plain mapping (or anything with a `.columns()`
+accessor, which is what `agents.hypotheses.ChannelVocabulary` provides). This
+module deliberately imports nothing from `agents/`: it is a statistics module
+that a guard on the publish path now depends on, and pulling a Pydantic model
+graph in behind it would put a model schema in the import path of a refusal.
 """
 
 from __future__ import annotations
@@ -99,10 +166,12 @@ __all__ = [
     "CorrelationCeilingNotConfigured",
     "PairCorrelation",
     "UnknownAttributeLevel",
+    "VocabularyNotDeclared",
     "attribute_pairs",
     "audit_calendar_correlation",
     "contingency_table",
     "cramers_v",
+    "declared_levels",
 ]
 
 #: The six CATEGORICAL `content_attributes` columns, in schema order.
@@ -144,6 +213,19 @@ class UnknownAttributeLevel(ValueError):
     of this bug -- would keep `n` intact and scramble the joint distribution,
     which is precisely the failure mode a passing audit cannot distinguish from
     a genuinely balanced calendar.
+    """
+
+
+class VocabularyNotDeclared(ValueError):
+    """
+    The audit was handed no usable declared vocabulary for the channel.
+
+    A `ValueError` and not a soft fallback to observed levels. Falling back is
+    WR-06 itself: it is what `contingency_table`'s `row_levels=None` path does,
+    and it turns "the calendar drew outside its design" into "the design has one
+    more level than we thought" without anybody being told. The vocabulary is a
+    thing the channel strategy DECIDED, so a caller that cannot produce it is a
+    caller that does not know what it is auditing.
     """
 
 
@@ -205,6 +287,10 @@ class CorrelationAudit:
     """
 
     asset_id: int
+    #: WHICH channel's design this measured. Not optional and not derived: an
+    #: audit that did not say which channel it read is an audit whose number
+    #: cannot be compared with next quarter's (WR-06).
+    channel_id: int
     start: dt.datetime
     end: dt.datetime
     ceiling: float
@@ -407,23 +493,96 @@ def cramers_v(table: ContingencyTable) -> float:
     return min(value, 1.0)
 
 
+def declared_levels(vocabulary: Any) -> dict[str, tuple[str, ...]]:
+    """
+    The channel's declared vocabulary as `{column: levels}`, validated.
+
+    Accepts a plain mapping or anything exposing `.columns()` --
+    `agents.hypotheses.ChannelVocabulary` does, and duck-typing it is how this
+    module stays free of an `agents/` import (see the module docstring: a guard
+    on the publish path imports this one).
+
+    Validated rather than trusted, because the levels are about to become the
+    thing an out-of-vocabulary value is refused AGAINST. A vocabulary missing a
+    column would make that column's pairs unauditable; one carrying an extra
+    column would declare levels for something no pair reads; a duplicated level
+    would give a contingency table two columns for one value and halve its
+    counts. All three are refused rather than tidied.
+    """
+    raw = vocabulary.columns() if hasattr(vocabulary, "columns") else vocabulary
+    if not isinstance(raw, Mapping):
+        raise VocabularyNotDeclared(
+            f"the declared vocabulary must be a mapping of the six categorical "
+            f"columns {list(CATEGORICAL_COLUMNS)} to their levels, or an object "
+            f"with a .columns() accessor; got {type(vocabulary).__name__}"
+        )
+
+    missing = [column for column in CATEGORICAL_COLUMNS if column not in raw]
+    extra = sorted(set(raw) - set(CATEGORICAL_COLUMNS))
+    if missing or extra:
+        raise VocabularyNotDeclared(
+            f"the declared vocabulary must name exactly "
+            f"{list(CATEGORICAL_COLUMNS)}; missing {missing}, unexpected "
+            f"{extra}. A column with no declared levels cannot be audited, and "
+            f"one nothing reads is a level list somebody will trust."
+        )
+
+    resolved: dict[str, tuple[str, ...]] = {}
+    for column in CATEGORICAL_COLUMNS:
+        levels = tuple(str(level) for level in raw[column])
+        if not levels:
+            raise VocabularyNotDeclared(
+                f"{column!r} declares no levels; there is nothing for an "
+                f"observation to be inside or outside of."
+            )
+        if len(set(levels)) != len(levels):
+            raise VocabularyNotDeclared(
+                f"{column!r} declares a level twice ({levels!r}); a repeated "
+                f"level gives the contingency table two cells for one value "
+                f"and splits its count between them."
+            )
+        resolved[column] = levels
+    return resolved
+
+
 def _load_window(
-    conn: Any, *, asset_id: int, start: dt.datetime, end: dt.datetime
+    conn: Any,
+    *,
+    asset_id: int,
+    channel_id: int,
+    start: dt.datetime,
+    end: dt.datetime,
 ) -> list[dict[str, str]]:
     """
-    The window's attribute rows: [start, end) on `content_items.planned_for`.
+    ONE channel's attribute rows in [start, end) on `content_items.planned_for`.
 
     Half-open, so two adjacent quarters partition the calendar instead of
     double-counting the boundary week.
+
+    Scoped to the channel, not merely to the asset (WR-06). `content_items` has
+    no channel column -- §B5 gives an item an asset and lets it reach a channel
+    through its tactic's strategy -- so the scope is an INNER join out to
+    `strategies.channel_id`. Two consequences, both intended:
+
+      * an item whose `tactic_id` is NULL is EXCLUDED. It belongs to no
+        channel's design, so it is not evidence about one. Production's four
+        hand-written Phase-3 items are exactly that shape.
+      * `asset_id` is kept in the predicate even though the channel already
+        implies it. It is redundant only while `channels.asset_id` and
+        `strategies.asset_id` agree; keeping it means a caller cannot read one
+        asset's calendar by passing another asset's channel id.
     """
     selected = ", ".join(f"ca.{column}" for column in CATEGORICAL_COLUMNS)
     rows = conn.execute(
         f"SELECT {selected} "
         "  FROM content_attributes ca "
         "  JOIN content_items ci ON ci.id = ca.content_item_id "
-        " WHERE ci.asset_id = %s AND ci.planned_for >= %s AND ci.planned_for < %s "
+        "  JOIN tactics t        ON t.id = ci.tactic_id "
+        "  JOIN strategies s     ON s.id = t.strategy_id "
+        " WHERE ci.asset_id = %s AND s.channel_id = %s "
+        "   AND ci.planned_for >= %s AND ci.planned_for < %s "
         " ORDER BY ci.planned_for, ci.id",
-        (asset_id, start, end),
+        (asset_id, channel_id, start, end),
     ).fetchall()
     return [dict(zip(CATEGORICAL_COLUMNS, row)) for row in rows]
 
@@ -432,16 +591,37 @@ def audit_calendar_correlation(
     conn: Any,
     *,
     asset_id: int,
+    channel_id: int,
+    vocabulary: Any,
     start: dt.datetime,
     end: dt.datetime,
     ceiling: float | None = None,
 ) -> CorrelationAudit:
     """
-    Measure all 15 categorical pairs over [start, end) and judge each.
+    Measure all 15 categorical pairs over ONE channel's [start, end) and judge each.
 
     `ceiling` omitted resolves the operator's invariant, which RAISES while it
     is null. There is no default, here or anywhere else: see the module
     docstring and the comment on the key.
+
+    `channel_id` and `vocabulary` are REQUIRED and neither has a default. They
+    are WR-06's two halves, and a default on either would restore the defect it
+    was added to remove -- a `None` channel meaning "all of them" is the pooled
+    window, and a `None` vocabulary meaning "whatever turned up" is the derived
+    level set. See the module docstring for what each one does to the number.
+
+    Raises
+    ------
+    CorrelationCeilingNotConfigured -- no ceiling supplied and none configured.
+    VocabularyNotDeclared -- the declared vocabulary is unusable.
+    UnknownAttributeLevel -- a row in the window carries a level this channel
+        never declared. Propagates rather than being reported per pair: it is a
+        defect in the CALENDAR, not an inability to measure this one pair, and
+        an audit that reported it as an unmeasurable pair would keep answering
+        for the other fourteen as though the calendar were sound.
+    AttributeValueMissing -- a row in the window has NULL in a categorical
+        column. Since migration 011 the schema refuses that shape, so reaching
+        this means the schema was relaxed.
     """
     if end <= start:
         raise ValueError(
@@ -458,7 +638,10 @@ def audit_calendar_correlation(
             f"ceiling {ceiling!r} is outside Cramer's V's range (0, 1]."
         )
 
-    observations = _load_window(conn, asset_id=asset_id, start=start, end=end)
+    levels = declared_levels(vocabulary)
+    observations = _load_window(
+        conn, asset_id=asset_id, channel_id=channel_id, start=start, end=end
+    )
 
     results: list[PairCorrelation] = []
     for row_attribute, column_attribute in attribute_pairs():
@@ -476,6 +659,10 @@ def audit_calendar_correlation(
             observations,
             row_attribute=row_attribute,
             column_attribute=column_attribute,
+            # DECLARED, not derived. This is the half of WR-06 that makes the
+            # out-of-vocabulary refusal reachable from production.
+            row_levels=levels[row_attribute],
+            column_levels=levels[column_attribute],
         )
         try:
             value = cramers_v(table)
@@ -500,6 +687,7 @@ def audit_calendar_correlation(
 
     return CorrelationAudit(
         asset_id=asset_id,
+        channel_id=channel_id,
         start=start,
         end=end,
         ceiling=resolved_ceiling,
