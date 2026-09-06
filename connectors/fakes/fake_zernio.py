@@ -112,13 +112,16 @@ from typing import Any
 from connectors.fakes.base import FakeAdapterBase
 from connectors.ports import (
     AccountStatusUnavailable,
+    AnalyticsEndpointGone,
     AnalyticsResult,
     FailMode,
     PlatformError,
+    PostUnreadable,
     RateLimit,
 )
 
 __all__ = [
+    "ANALYTICS_ENDPOINT_GONE_PAYLOAD",
     "ANALYTICS_FIELDS",
     "DISCLOSURE_FIELDS",
     "FACEBOOK_FIELDS",
@@ -127,6 +130,7 @@ __all__ = [
     "INSTAGRAM_FIELDS",
     "NO_ACCOUNT_STATUS_ENDPOINT",
     "PLATFORMS",
+    "POST_UNREADABLE_PAYLOAD_PLACEHOLDER",
     "PRIVACY_LEVELS",
     "TIKTOK_FIELDS",
     "TIKTOK_LEGAL_FIELDS",
@@ -280,6 +284,44 @@ INSTAGRAM_ANALYTICS_FIELDS = (
 # records these as OPT-OUT recorded absences, not as untested choices.
 NO_ACCOUNT_STATUS_ENDPOINT = ("instagram", "facebook")
 
+#: `[V] OBSERVED live 2026-08-31]` -- what Zernio answers when it does not ROUTE
+#: the request. This one is GROUNDED, and it is the reason the analytics path was
+#: corrected: `/analytics/get-analytics` was tagged `[CITED]`, transcribed from a
+#: docs page of that name, and the live API returned exactly this (WINDOWS #18).
+#:
+#: The `error` STRING is verbatim. The `details.openapi` VALUE is not -- WINDOWS
+#: #16 records only that the envelope carried a link there, which is how the API
+#: index was reached -- so the value below says PLACEHOLDER and nothing reads it.
+#: The key is present because its presence was observed; its content was not.
+ANALYTICS_ENDPOINT_GONE_PAYLOAD = {
+    "error": "No such API endpoint: GET /analytics/get-analytics",
+    "details": {"openapi": "PLACEHOLDER"},
+}
+
+#: PLACEHOLDER, and the label is the whole point (WINDOWS #4).
+#:
+#: Zernio's response to an analytics read whose `postId` names a post that no
+#: longer exists has NEVER been observed -- not in the docs fetched 2026-08-27,
+#: not in `zernio.com/openapi.json` v1.0.4, not in plan 02-07's live session,
+#: which created and deleted a draft but never asked about a deleted one.
+#:
+#: So this body is INVENTED and says so in its own value. Compare
+#: `ANALYTICS_ENDPOINT_GONE_PAYLOAD` above, which is a transcription and carries
+#: no marker. WINDOWS #4 is why the two are distinguishable at a glance: the
+#: publish envelope was an invented `{"data": {"postId": ...}}` wrapper, honestly
+#: labelled PLACEHOLDER, and it is why the 2026-08-31 defect survived 838 green
+#: tests -- every test exercised a shape production never sent.
+#:
+#: What a test built on this MAY assert: that the collector reaches its terminal
+#: path when the client raises `PostUnreadable`. What it may NOT assert: that any
+#: particular body causes that. The BODY is fiction; the classification rule
+#: lives in `connectors/zernio_client.py::_raise_for_404` and is tested against
+#: the shapes that were actually observed.
+POST_UNREADABLE_PAYLOAD_PLACEHOLDER = {
+    "error": "PLACEHOLDER_zernio_post_not_found",
+    "_shape": "PLACEHOLDER",
+}
+
 
 def _disclosed(post_info: Any, path: str) -> bool:
     """
@@ -317,6 +359,8 @@ class FakeZernioPublisher(FakeAdapterBase):
         landed_despite_failure: bool = False,
         analytics_pending: bool = False,
         analytics_all_failed: bool = False,
+        analytics_post_unreadable: bool = False,
+        analytics_endpoint_gone: bool = False,
     ) -> None:
         """
         `landed_despite_failure` models the one case the outbox exists for.
@@ -339,6 +383,29 @@ class FakeZernioPublisher(FakeAdapterBase):
         Zernio-specific mode to it would make three unrelated fakes owe an
         implementation of a state their platforms do not have. These are one
         endpoint's contract, so they live on the fake that has that endpoint.
+
+        `analytics_post_unreadable` and `analytics_endpoint_gone` are the two
+        HTTP 404s `connectors/zernio_client.py::_raise_for_404` now tells apart,
+        and they are separate knobs for the same reason -- plus a sharper one:
+        they are not two severities of one thing, they are two DIFFERENT things
+        that happen to share a status code. A single `analytics_404` knob would
+        reproduce inside the fake the exact collapse the client was just fixed
+        to stop making.
+
+          `analytics_post_unreadable` -- Zernio's application layer refused ONE
+              postId. Raises `PostUnreadable`, whose docstring is explicit that
+              the cause (deleted / wrong id / provider fault) is UNVERIFIED. Its
+              payload is `POST_UNREADABLE_PAYLOAD_PLACEHOLDER`, INVENTED and
+              labelled so: no such response has ever been observed.
+          `analytics_endpoint_gone` -- the router answered. Raises
+              `AnalyticsEndpointGone` carrying the payload that WAS observed on
+              2026-08-31. It is about the transport, so a caller must stop the
+              whole cycle rather than blame the post it happened to be holding.
+
+        Neither is a `FailMode` and neither is `analytics_all_failed`: a 424
+        means every platform's SYNC failed for a post that exists, which is a
+        third state again, and the fake is only useful if it keeps all three
+        distinguishable.
         """
         super().__init__(fail_mode)
         if platform not in PLATFORMS:
@@ -353,6 +420,8 @@ class FakeZernioPublisher(FakeAdapterBase):
         self.landed_despite_failure = landed_despite_failure
         self.analytics_pending = analytics_pending
         self.analytics_all_failed = analytics_all_failed
+        self.analytics_post_unreadable = analytics_post_unreadable
+        self.analytics_endpoint_gone = analytics_endpoint_gone
         #: Set by `creator_info()` on a TikTok instance, AFTER the raising modes.
         #: `publish()` refuses without it -- TikTok documents the query as a
         #: mandatory pre-publish step `[V]`.
@@ -680,6 +749,37 @@ class FakeZernioPublisher(FakeAdapterBase):
         """
         self._record("get_analytics", post_id=post_id, platform=self.platform)
         self._fail_if_configured()
+
+        if self.analytics_endpoint_gone:
+            # The ROUTER answered, not the post lookup `[V] 2026-08-31]`. Checked
+            # before the post-scoped 404 because it is the strictly more general
+            # failure: when the path is dead every postId gets this, so a fake
+            # that let a post-scoped refusal win would model a world in which
+            # one post is special on a path that serves none of them.
+            raise AnalyticsEndpointGone(
+                "Zernio GET /v1/analytics is not routed [V OBSERVED 2026-08-31]",
+                payload=dict(ANALYTICS_ENDPOINT_GONE_PAYLOAD),
+                status=404,
+            )
+
+        if self.analytics_post_unreadable:
+            # A per-post 404 from Zernio's application layer. `status=404` is
+            # asserted rather than left None -- unlike `error_status`, which
+            # stays None because no 4xx REJECTION status has been observed for
+            # the publish path. Here the status IS the observation: 404 is what
+            # a "not here" answer is, and `_raise_for_404` keys on it.
+            #
+            # The BODY, by contrast, is invented and labelled. See
+            # POST_UNREADABLE_PAYLOAD_PLACEHOLDER: nothing may be asserted about
+            # it, and the client's classification rule is tested elsewhere
+            # against shapes that were actually seen.
+            raise PostUnreadable(
+                "Zernio analytics: 404 for this postId. Cause UNVERIFIED -- "
+                "deleted, wrong id, or a provider fault are indistinguishable "
+                "in this response.",
+                payload=dict(POST_UNREADABLE_PAYLOAD_PLACEHOLDER),
+                status=404,
+            )
 
         if self.analytics_all_failed:
             # HTTP 424 `[CITED]`. Typed as a platform error because every
