@@ -908,6 +908,10 @@ def test_live_degraded_cycle_runs_on_the_research_phase_4_can_produce_today(
     # -- the round ran and the drafts were promoted --------------------------
     critique = stage_row(conn, run_id, STAGE_CRITIQUE)["output"]
     assert len(critique["verdicts"]) == len(critic_roles())
+    print("\nDEGRADED-LIVE PORTFOLIO CONSTRAINTS (what a real CMO returned):")
+    print(json.dumps(portfolio[5], indent=2, sort_keys=True, default=str))
+    print("\nDEGRADED-LIVE PORTFOLIO HYPOTHESES:")
+    print(json.dumps(portfolio[4], indent=2, sort_keys=True, default=str))
     print("\nDEGRADED-LIVE CRITIQUE VERDICTS (real models, sparse input):")
     for verdict in critique["verdicts"]:
         print(
@@ -915,6 +919,43 @@ def test_live_degraded_cycle_runs_on_the_research_phase_4_can_produce_today(
             f"conflicts={verdict['conflicts']}"
         )
     print(f"  approved={critique['approved']}")
+    # Added after the two runs recorded in 05-05-SUMMARY.md, so those two have
+    # no figure for it. A live CMO nests keys under domain names it invents, and
+    # `slice_constraints_for` is fail-closed: a key nobody owns reaches NO critic
+    # and is reported here rather than broadcast to all five.
+    print(f"  unclaimed constraint keys: {critique['unclaimed_constraint_keys']}")
+
+    # The CONSEQUENCE must follow the verdict, whichever way a live model went.
+    #
+    # Deliberately not pinned to `approved is True`. Whether five real critics
+    # approve a strategy written off three trend rows is a fact about the models
+    # and the input, and a test that demanded approval would be asserting the
+    # models are agreeable rather than that the gate works. What must hold
+    # either way is that activation obeys the round: a passing round promotes
+    # every level, a blocked one leaves every level reviewable, and NEITHER
+    # stops the tactics or the calendar.
+    statuses = {
+        str(row[0])
+        for row in conn.execute(
+            "SELECT DISTINCT status FROM strategies WHERE asset_id = %s",
+            (seed.asset_id,),
+        ).fetchall()
+    }
+    if critique["approved"]:
+        assert statuses == {"active"}
+        assert set(critique["activated"].values()) == {"activated"}
+    else:
+        assert statuses == {"draft"}, (
+            "the round blocked but a level was promoted anyway -- the critique "
+            "would then be a control that records rather than one that acts"
+        )
+        assert critique["blocked_by"]["conflicts"], (
+            "a blocked round with no recorded conflict gives an operator "
+            "nothing to act on"
+        )
+        assert critique["activation_refusals"] == {
+            "*": "critique blocked; every level stays draft and reviewable"
+        }
 
     # -- tactics and a calendar came out the other end -----------------------
     tactics = conn.execute(
