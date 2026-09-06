@@ -183,6 +183,13 @@ class StrategyRow:
     created_by_agent: str
     parent_version_id: int | None
 
+    #: Which `pipeline_runs` row wrote this one (migration 010). `None` for a
+    #: row written outside a run, and for every row written before that
+    #: migration. Last, with a default, so the many existing constructions of
+    #: this record stay valid -- a resume key is not something a reader of a
+    #: strategy needs, only something the stage body that might rewrite it does.
+    run_id: int | None = None
+
 
 def next_version(
     conn: Any, *, asset_id: int, level: str, channel_id: int | None
@@ -214,6 +221,7 @@ def insert_strategy(
     evidence_refs: list[int] | tuple[int, ...] = (),
     parent_version_id: int | None = None,
     status: str = "draft",
+    run_id: int | None = None,
 ) -> StrategyRow:
     """
     Write one `strategies` row from a VALIDATED `StrategyOutput`.
@@ -227,6 +235,12 @@ def insert_strategy(
     `hypotheses_json` is built from `model_dump(mode="json")` rather than from
     the raw model response, so what lands in the database is the shape the
     schema accepted, not the shape the model happened to emit.
+
+    `run_id` is the RESUME KEY (migration 010, CR-02). It is what lets a
+    re-entered stage body ask "did I already write this level?" and get an
+    answer about its OWN work rather than about the newest row -- which, days
+    after a monthly cascade, is a different run's. Optional because this
+    function is also reached from paths that have no run.
     """
     version = next_version(
         conn, asset_id=asset_id, level=level, channel_id=channel_id
@@ -239,8 +253,8 @@ def insert_strategy(
         "INSERT INTO strategies "
         "(asset_id, channel_id, level, version, parent_version_id, "
         " constraints_json, hypotheses_json, status, created_by_agent, "
-        " evidence_refs) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+        " evidence_refs, run_id) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
         (
             asset_id,
             channel_id,
@@ -252,6 +266,7 @@ def insert_strategy(
             status,
             created_by_agent,
             json.dumps(list(evidence_refs)),
+            run_id,
         ),
     ).fetchone()[0]
 
@@ -266,6 +281,7 @@ def insert_strategy(
         created_by_agent=created_by_agent,
         hypotheses=len(hypotheses),
         evidence_refs=len(list(evidence_refs)),
+        run_id=run_id,
     )
 
     return StrategyRow(
@@ -279,4 +295,5 @@ def insert_strategy(
         hypotheses=hypotheses,
         created_by_agent=created_by_agent,
         parent_version_id=parent_version_id,
+        run_id=run_id,
     )
