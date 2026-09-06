@@ -88,11 +88,58 @@ operator published and then deleted on 2026-08-31: `metrics.paged` five times,
                              history.
 
 "Page once" is structural rather than time-based, and that distinction is the
-point. The finding is raised at the TRANSITION, which happens exactly once
-because `_is_due` is False forever after; a finding re-derived from the state
-would be re-derived every cycle and re-paged whenever the hour cooldown lapsed.
-`check_metric_gaps` therefore skips a publication whose collection has stopped
--- reading `publications`, never `events`, so CR-01 stays structural.
+point. The finding is raised at the TRANSITION; a finding re-derived from the
+state would be re-derived every cycle and re-paged whenever the hour cooldown
+lapsed. `check_metric_gaps` therefore skips any publication carrying a
+`metrics_state` -- reading `publications`, never `events`, so CR-01 stays
+structural.
+
+The 202 that never ends, which is what was ACTUALLY paging (2026-09-07)
+------------------------------------------------------------------------
+The 404 machinery above is real and it was not what was happening. Checked
+against the production event timeline and payloads: the deleted posts answer
+**HTTP 202 "still syncing"**, every day since 2026-09-01, and are still doing
+it. `PostUnreadable` never fires. So the pending branch below wrote
+`metrics.pending`, moved on, and believed the provider indefinitely, while
+`check_metric_gaps` re-derived the same finding from the same row every cycle:
+
+    {"kind": "metrics.terminal_loss",
+     "detail": {"age_days": 5.49, "platform": "instagram", "readings": 0,
+                "publication_id": 2, "maturation_days": 3}, "subject": "2"}
+
+NOTHING BOUNDED HOW LONG `pending` MAY PERSIST. `_stall_pending` bounds it, with
+migration 013's second state and NO new number:
+
+  * `sync_stalled`  the provider answered 202 past the maturation window with
+                    ZERO readings. Recorded on the row, paged ONCE at the
+                    transition. Called `sync_stalled` and not `deleted` because
+                    this project has watched Zernio answer 202 for posts that
+                    WERE deleted -- which shows a 202 cannot establish a post is
+                    alive, not that it can establish one is dead (WINDOWS #34).
+
+Two things make that safe without inventing a bound:
+
+  1. The threshold is not new. `readings == 0 and age_days >= maturation_days`
+     is the exact condition `check_metric_gaps` has raised `metrics.terminal_loss`
+     on since day one, and D-43 justifies it: REQ-004 can never score a post
+     with no rows at window close, and the in-window series is not backfillable.
+     Only WHERE it is evaluated changed -- from a state re-derived daily to a
+     transition recorded once.
+
+  2. Polling is untouched. `sync_stalled` is deliberately NOT in
+     `COLLECTION_ENDING_STATES`, so `_is_due` keeps asking on the D-42 cadence
+     to `RETENTION_DAYS`. The bound that WOULD have needed evidence is "how long
+     may a legitimate sync take before we stop asking" -- unmeasured, no SLA in
+     the docs, and the only 202 duration ever observed here is the failing one.
+     By not stopping, the "too tight" direction (abandoning a slow sync, which
+     REQ-016 makes permanent loss) is removed rather than traded off. A
+     premature mark costs one page, and `_clear_sync_stalled` reverses it the
+     moment a reading lands.
+
+So the column now answers two questions, and `LivePublication` has a property
+for each: `terminal_reported` (any state -- stop REPORTING) gates the detector,
+`collection_stopped` (`COLLECTION_ENDING_STATES` only -- stop POLLING) gates
+`_is_due`.
 
 Raw names, raw values (D-44)
 ----------------------------
@@ -153,10 +200,12 @@ from ops.health import COOLDOWN_MINUTES, Finding
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "COLLECTION_ENDING_STATES",
     "CollectionResult",
     "DAILY_MARGIN_DAYS",
     "LivePublication",
     "MATURATION_DAYS",
+    "METRICS_STATE_SYNC_STALLED",
     "METRICS_STATE_UNREADABLE",
     "RETENTION_DAYS",
     "TAPER_INTERVAL_DAYS",
@@ -230,7 +279,7 @@ RETENTION_EDGE_DAYS = RETENTION_DAYS - TAPER_INTERVAL_DAYS
 #: not the record.
 TERMINAL_REPORT_DAYS = 7
 
-#: The one value `publications.metrics_state` may take (migration 012).
+#: `publications.metrics_state` value 1 of 2 (migration 012).
 #:
 #: `unreadable`, never `deleted`. The collector asked about one post and Zernio's
 #: application layer answered 404; what that MEANS is unverified, because
@@ -239,6 +288,46 @@ TERMINAL_REPORT_DAYS = 7
 #: that says so -- including the word UNVERIFIED -- so nothing downstream can
 #: read the row as a claim that a post was deleted.
 METRICS_STATE_UNREADABLE = "unreadable"
+
+#: `publications.metrics_state` value 2 of 2 (migration 013).
+#:
+#: The provider answered HTTP 202 "accepted, still syncing" `[CITED]`, kept
+#: answering it past the post's maturation window, and produced ZERO rows.
+#: `sync_stalled` is what was OBSERVED. It is not `deleted` and not `gone`:
+#: WINDOWS #34 is still open, and the two live rows that produced this fix are
+#: posts the operator DID delete and which Zernio nevertheless reports as
+#: syncing -- which proves only that a 202 does not establish a post is alive,
+#: never that it establishes one is dead. A provider-side sync fault answers
+#: identically.
+#:
+#: Unlike `unreadable` this state does NOT stop polling. See
+#: `COLLECTION_ENDING_STATES`.
+METRICS_STATE_SYNC_STALLED = "sync_stalled"
+
+#: The states that end POLLING, as distinct from the states that end REPORTING.
+#:
+#: Every `metrics_state` stops the gap detector re-deriving a finding about the
+#: publication (`LivePublication.terminal_reported`). Only these stop `_is_due`
+#: (`LivePublication.collection_stopped`). One column, two questions, because
+#: the two questions have different answers:
+#:
+#:   * `unreadable` -- Zernio's application layer refused this specific postId
+#:     with a 404. Another call gets the same refusal, so the call buys nothing
+#:     and polling ends.
+#:   * `sync_stalled` -- the provider says it is still syncing. It may be lying,
+#:     it may be broken, or it may be slow, and NOBODY HAS MEASURED how long a
+#:     legitimate Zernio sync can take: 202 carries no SLA in the docs, and the
+#:     only 202 duration this project has ever observed is the failing one. So
+#:     polling is left exactly where D-42 put it, ending at `RETENTION_DAYS`
+#:     where there is provably nothing left to fetch.
+#:
+#: That asymmetry is what removes the need to invent a bound. Marking a
+#: publication `sync_stalled` too early costs ONE page and then clears itself
+#: when a reading lands; it cannot cost a reading, because no reading is skipped.
+#: The "too tight" error direction -- abandoning a genuinely slow sync, which
+#: REQ-016 makes permanent rather than delayed -- is removed rather than traded
+#: against the "too loose" one.
+COLLECTION_ENDING_STATES = frozenset({METRICS_STATE_UNREADABLE})
 
 
 #: Stop calling when the provider says this much budget is left. `remaining` is
@@ -282,26 +371,46 @@ class LivePublication:
     age_days: float
     last_collected: dt.datetime | None
     readings: int
-    #: `publications.metrics_state` (migration 012). None for every publication
-    #: still being collected; `METRICS_STATE_UNREADABLE` once the platform
-    #: answered 404 for this specific post and the collector stopped asking.
+    #: `publications.metrics_state` (migrations 012 and 013). None for every
+    #: publication nothing has been concluded about; `METRICS_STATE_UNREADABLE`
+    #: once the platform answered 404 for this specific post, or
+    #: `METRICS_STATE_SYNC_STALLED` once the provider kept answering 202 past
+    #: the maturation window with nothing to show for it.
     metrics_state: str | None = None
     metrics_state_reason: str | None = None
 
     @property
-    def collection_stopped(self) -> bool:
+    def terminal_reported(self) -> bool:
         """
-        Has collection for this publication been ended by a typed platform answer?
+        Has a terminal finding for this publication ALREADY been raised, once?
 
-        Read by BOTH halves of this module, which is unusual here and is the
-        point. `_is_due` consults it to stop the D-42 cadence, and
-        `check_metric_gaps` consults it to stop reporting -- and because it is a
-        column on `publications`, the gap detector can read it without touching
-        `events`. That constraint is not incidental: D-43/CR-01 makes "the
-        detector never reads its own bookkeeping" structural, and a terminal
-        state stored as an event would have forced the detector to break it.
+        Read by `check_metric_gaps` to stop reporting. Every `metrics_state`
+        value sets it, because every value is written at a TRANSITION that
+        raised exactly one finding -- and re-deriving that finding from the
+        resulting state is the daily-page defect twice over (2026-09-06 for the
+        404, 2026-09-07 for the stalled sync).
+
+        Read from `publications`, never from `events`. That is not incidental:
+        D-43/CR-01 makes "the detector never reads its own bookkeeping"
+        structural, and a terminal state stored as an event would have forced
+        the detector to break it. It is exactly why migration 012 put the state
+        on the row.
         """
         return self.metrics_state is not None
+
+    @property
+    def collection_stopped(self) -> bool:
+        """
+        Has POLLING for this publication ended? Narrower than `terminal_reported`.
+
+        Read by `_is_due` to stop the D-42 cadence. Only the states in
+        `COLLECTION_ENDING_STATES` qualify: a publication whose sync stalled is
+        still asked, every cycle, on the unchanged cadence, because nobody has
+        measured how long a legitimate sync can take and a reading not taken
+        before the retention edge is permanent loss rather than a delayed read
+        (REQ-016).
+        """
+        return self.metrics_state in COLLECTION_ENDING_STATES
 
     @property
     def maturation_days(self) -> int:
@@ -340,6 +449,17 @@ class CollectionResult:
     #: from `failed` because they are the opposite of a failure to be retried:
     #: `failed` means "ask again tomorrow", this means "never ask again".
     stopped: int = 0
+    #: Publications marked `sync_stalled` this cycle: still `pending`, still
+    #: zero readings, now past their maturation window. Counted apart from both
+    #: `pending` and `stopped` because it is neither -- the provider is still
+    #: being asked (unlike `stopped`) and the operator has now been told once
+    #: (unlike `pending`, which is silent by design).
+    stalled: int = 0
+    #: Publications whose `sync_stalled` state CLEARED this cycle because a
+    #: reading finally landed. The premise of the state was "zero readings"; one
+    #: row falsifies it, so the state removes itself and normal gap detection
+    #: resumes. Counted so a cycle can say the recovery happened.
+    unstalled: int = 0
     #: Findings raised BY COLLECTION, as distinct from the gap detector's.
     #:
     #: They travel on the result rather than being paged here because paging
@@ -695,6 +815,186 @@ def _stop_collecting(
     )
 
 
+def _stall_pending(
+    conn: psycopg.Connection, publication: LivePublication, moment: dt.datetime
+) -> Finding:
+    """
+    Record that a `pending` sync has run out of window, and return ONE finding.
+
+    THE DEFECT THIS EXISTS TO CLOSE (live, 2026-09-01 to 2026-09-06)
+    ----------------------------------------------------------------
+    The 2026-09-06 pass fixed a 404 path that is real and was not what was
+    happening. Production answers HTTP 202 "accepted, still syncing" for the two
+    posts the operator published on 2026-08-31 and then deleted, and it has
+    answered 202 every day since -- so `PostUnreadable` never fires, the pending
+    branch below writes `metrics.pending` and moves on, `_is_due` stays True
+    forever, and `check_metric_gaps` re-derives this from the row's STATE every
+    single cycle:
+
+        {"kind": "metrics.terminal_loss",
+         "detail": {"age_days": 5.49, "platform": "instagram", "readings": 0,
+                    "publication_id": 2, "maturation_days": 3}, "subject": "2"}
+
+    One page a day, forever, about a decision nothing could ever settle.
+    NOTHING BOUNDED HOW LONG `pending` MAY PERSIST.
+
+    WHAT THRESHOLD THIS USES, AND WHY IT IS NOT A NEW NUMBER
+    ---------------------------------------------------------
+    `readings == 0 and age_days >= maturation_days`. That is not invented here.
+    It is the EXACT condition `check_metric_gaps` has been raising
+    `metrics.terminal_loss` on since this module was written, and D-43 defines
+    it: REQ-004 scores a post once its window closes, a post with zero rows at
+    window close can never be scored, and the per-day series inside the window
+    is not retrievable afterwards. The loss is already permanent at that instant.
+
+    All that changes is WHERE the condition is evaluated. It used to be a STATE
+    re-derived every cycle by the detector; it is now a TRANSITION, recorded on
+    the row, that happens exactly once -- matching `_stop_collecting`, and
+    matching the module docstring's own rule that "page once" must be structural
+    rather than time-based.
+
+    WHAT THIS DELIBERATELY DOES NOT DO
+    -----------------------------------
+    It does not stop polling. `METRICS_STATE_SYNC_STALLED` is absent from
+    `COLLECTION_ENDING_STATES`, so `_is_due` is unaffected and the D-42 cadence
+    runs on to `RETENTION_DAYS` exactly as before.
+
+    That is the whole reason no bound had to be invented -- no multiple of
+    `maturation_days`, no flat day count, no null invariant key standing in for
+    a number nobody has. The bound that WOULD have needed evidence is "how long
+    may a legitimate sync take before we stop asking", and nobody has measured
+    it: 202 carries no SLA in Zernio's docs and the only 202 duration this
+    project has observed is the failing one. By leaving polling alone, the
+    "too tight" error direction -- abandoning a slow sync and losing readings
+    REQ-016 makes unrecoverable -- does not exist in this design. A premature
+    mark costs one page, and `_clear_sync_stalled` undoes it the moment a row
+    lands.
+
+    It also does not touch `publications.status`, which stays 'published'
+    forever (REQ-001, migration 012's own reasoning). And it does not claim the
+    post is deleted: the two live rows ARE deleted posts that Zernio reports as
+    syncing, which shows a 202 cannot establish a post is alive -- not that it
+    can establish one is dead. WINDOWS #34 stays open.
+    """
+    reason = (
+        f"Zernio has answered HTTP 202 'still syncing' for post "
+        f"{publication.platform_post_id!r} on {publication.platform} while "
+        f"producing ZERO readings, and the post is now {publication.age_days:.1f} "
+        f"days old -- past its {publication.maturation_days}-day maturation "
+        f"window (REQ-004). CAUSE UNVERIFIED: the provider may be genuinely slow, "
+        f"the sync may have faulted, or the post may no longer exist. Zernio "
+        f"answers 202 for posts the operator has deleted (observed 2026-09-01 to "
+        f"2026-09-06), so a 202 does not establish that a post is alive -- and it "
+        f"does not establish that one is gone either. Collection CONTINUES on the "
+        f"unchanged D-42 cadence; only the repeated alert stops. This state "
+        f"clears itself if a reading ever lands."
+    )
+    conn.execute(
+        "UPDATE publications SET metrics_state = %s, metrics_state_reason = %s, "
+        "metrics_state_at = %s WHERE id = %s",
+        (METRICS_STATE_SYNC_STALLED, reason, moment, publication.publication_id),
+    )
+    log_event(
+        conn,
+        "metrics.sync_stalled",
+        publication_id=publication.publication_id,
+        platform=publication.platform,
+        platform_post_id=publication.platform_post_id,
+        metrics_state=METRICS_STATE_SYNC_STALLED,
+        readings=publication.readings,
+        age_days=round(publication.age_days, 2),
+        maturation_days=publication.maturation_days,
+        reason=reason,
+    )
+    return Finding(
+        kind="metrics.terminal_loss",
+        subject=str(publication.publication_id),
+        title=(
+            f"Publication {publication.publication_id} matured with no metrics; "
+            f"{publication.platform} sync has stalled"
+        ),
+        body=(
+            f"Publication {publication.publication_id} ({publication.platform}, "
+            f"post {publication.platform_post_id}) is {publication.age_days:.1f} "
+            f"days old -- past its {publication.maturation_days}-day maturation "
+            f"window -- and metrics_timeseries holds ZERO rows for it. Zernio has "
+            f"answered HTTP 202 'accepted, still syncing' on every attempt.\n\n"
+            f"REQ-004 scores a post once its window closes and there is nothing "
+            f"to score. The in-window daily series is already permanently lost; "
+            f"it cannot be backfilled by anyone.\n\n"
+            f"THE CAUSE IS UNVERIFIED. A genuinely slow provider, a faulted sync "
+            f"and a post that no longer exists all answer 202. This project has "
+            f"WATCHED Zernio answer 202 for posts that were deleted (2026-09-01 "
+            f"to 2026-09-06), so the answer proves nothing in either direction.\n\n"
+            f"COLLECTION HAS NOT STOPPED. Unlike a per-post 404, this publication "
+            f"is still asked on the D-42 cadence all the way to the "
+            f"{RETENTION_DAYS}-day retention edge, because nobody has measured "
+            f"how long a legitimate Zernio sync can take. If a reading ever "
+            f"lands, this state clears itself and normal gap detection resumes -- "
+            f"you will not need to do anything.\n\n"
+            f"WHAT STOPS is the daily alert. You are being told once. Before this "
+            f"fix the same finding was re-derived from the row every cycle and "
+            f"re-paged whenever the {COOLDOWN_MINUTES}-minute cooldown lapsed.\n\n"
+            f"If you want to be told again, re-arm it with:\n"
+            f"    UPDATE publications SET metrics_state = NULL, "
+            f"metrics_state_reason = NULL, metrics_state_at = NULL "
+            f"WHERE id = {publication.publication_id};\n"
+            f"That is not a repair -- collection never stopped. The repair, if "
+            f"the post is really live, is on the provider's side.\n\n"
+            f"Instagram drops Insights after {RETENTION_DAYS} days [V], so if the "
+            f"sync is going to recover it has until then."
+        ),
+        detail={
+            "publication_id": publication.publication_id,
+            "platform": publication.platform,
+            "platform_post_id": publication.platform_post_id,
+            "age_days": round(publication.age_days, 2),
+            "maturation_days": publication.maturation_days,
+            "readings": publication.readings,
+            "reason": "sync_stalled",
+            "cause": "UNVERIFIED",
+            "metrics_state": METRICS_STATE_SYNC_STALLED,
+            "collection_continues": True,
+        },
+    )
+
+
+def _clear_sync_stalled(
+    conn: psycopg.Connection, publication: LivePublication, rows_written: int
+) -> None:
+    """
+    A reading landed on a stalled publication. Remove the state; say so.
+
+    NOT optional bookkeeping -- it is what makes the mark safe to apply at the
+    already-decided maturation threshold. `terminal_reported` makes the gap
+    detector skip any publication carrying a `metrics_state`, so a stalled row
+    that recovered and kept the state would be invisible to gap detection for
+    the rest of its 90 days. The state's premise is literally "zero readings";
+    one row falsifies it, and a state that outlived its own premise would be
+    exactly the silent-suppression failure D-43/CR-01 exists to prevent.
+
+    Only `sync_stalled` is cleared. `unreadable` cannot reach here: it stops
+    polling, so it can never produce a reading, and clearing it is a human
+    decision the page spells out.
+    """
+    if publication.metrics_state != METRICS_STATE_SYNC_STALLED:
+        return
+    conn.execute(
+        "UPDATE publications SET metrics_state = NULL, metrics_state_reason = "
+        "NULL, metrics_state_at = NULL WHERE id = %s",
+        (publication.publication_id,),
+    )
+    log_event(
+        conn,
+        "metrics.sync_recovered",
+        publication_id=publication.publication_id,
+        platform=publication.platform,
+        platform_post_id=publication.platform_post_id,
+        rows_written=rows_written,
+        age_days=round(publication.age_days, 2),
+    )
+
+
 def _endpoint_gone_finding(exc: AnalyticsEndpointGone, remaining: int) -> Finding:
     """
     The SIBLING failure: the analytics PATH is dead, which is not about a post.
@@ -765,7 +1065,7 @@ def collect_metrics(
 
     clients: dict[tuple[str, str], Any] = {}
     rows: list[tuple[int, str, float, dt.datetime]] = []
-    collected = pending = failed = stopped = 0
+    collected = pending = failed = stopped = stalled = unstalled = 0
     findings: list[Finding] = []
     deferred = False
     retry_after: float | None = None
@@ -905,10 +1205,16 @@ def collect_metrics(
                 continue
 
             if result.pending:
-                # HTTP 202: accepted, still syncing `[CITED]`. The post exists and
-                # the numbers are not ready -- tomorrow's run gets them. Writing
-                # zeros here would be inventing observations, and treating it as a
-                # failure would make D-43 page about a reading that was merely early.
+                # HTTP 202: accepted, still syncing `[CITED]`. The numbers are
+                # not ready -- tomorrow's run may get them. Writing zeros here
+                # would be inventing observations, and treating it as a failure
+                # would make D-43 page about a reading that was merely early.
+                #
+                # This branch used to say "the post exists and the numbers are
+                # not ready", and believe it indefinitely. It does not establish
+                # that the post exists: production answered 202 for two deleted
+                # posts every day from 2026-09-01 to 2026-09-06 and is still
+                # answering it.
                 pending += 1
                 log_event(
                     conn,
@@ -916,6 +1222,29 @@ def collect_metrics(
                     publication_id=publication.publication_id,
                     platform=publication.platform,
                 )
+                if (
+                    publication.metrics_state is None
+                    and publication.readings == 0
+                    and publication.age_days >= publication.maturation_days
+                ):
+                    # THE FIX. Nothing bounded how long `pending` could persist,
+                    # so a publication that will never produce a reading sat
+                    # here forever while `check_metric_gaps` re-derived
+                    # `metrics.terminal_loss` from its row every cycle and
+                    # re-paged whenever the hour cooldown lapsed.
+                    #
+                    # The threshold is D-43's own, unchanged: zero readings at
+                    # maturation close is already terminal, because REQ-004 can
+                    # never score it and the in-window series is not
+                    # backfillable. What is new is that crossing it is a
+                    # TRANSITION recorded on the row -- so the page happens
+                    # exactly once -- rather than a state re-derived daily.
+                    #
+                    # Guarded on `metrics_state is None` because unlike
+                    # `PostUnreadable` this does NOT stop polling, so this branch
+                    # is reached again tomorrow and must not re-fire.
+                    stalled += 1
+                    findings.append(_stall_pending(conn, publication, moment))
                 if _rate_limit_exhausted(result):
                     deferred = True
                     log_event(
@@ -931,6 +1260,15 @@ def collect_metrics(
 
             numeric, skipped = _observations(result.payload)
             skipped_fields.update(skipped)
+            if numeric and publication.metrics_state == METRICS_STATE_SYNC_STALLED:
+                # The stalled sync delivered. The state said "zero readings";
+                # these rows falsify it, so it removes itself and the gap
+                # detector starts watching this publication again. Conditioned
+                # on `numeric` rather than on "did not raise": a 200 whose every
+                # field was non-numeric writes no rows, which leaves the premise
+                # standing.
+                unstalled += 1
+                _clear_sync_stalled(conn, publication, len(numeric))
             for field, value in numeric.items():
                 # D-44: platform prefix + the provider's own field name, verbatim.
                 # NOT `zernio.*` -- the bridge is the transport, not the source, and
@@ -983,6 +1321,8 @@ def collect_metrics(
             pending=pending,
             failed=failed,
             stopped=stopped,
+            stalled=stalled,
+            unstalled=unstalled,
             deferred=deferred,
             skipped_non_numeric=sorted(skipped_fields),
             aborted=aborted,
@@ -997,6 +1337,8 @@ def collect_metrics(
         deferred=deferred,
         retry_after=retry_after,
         stopped=stopped,
+        stalled=stalled,
+        unstalled=unstalled,
         findings=tuple(findings),
     )
 
@@ -1029,22 +1371,31 @@ def check_metric_gaps(
     findings: list[Finding] = []
 
     for pub in publications:
-        if pub.collection_stopped:
-            # Collection for this publication ended at a typed platform answer,
-            # and `collect_metrics` already raised its ONE finding at that
-            # transition. Re-deriving a finding from the resulting state would
-            # re-page it whenever the hour-long cooldown lapsed -- daily, for the
-            # rest of the 90-day window, about a decision already taken and
-            # already recorded. That is the alert-fatigue failure D-43 tiers to
-            # avoid, arriving through the back door of an unresolvable finding,
-            # which is the same reasoning TERMINAL_REPORT_DAYS is built on:
-            # what expires is the paging, not the record.
+        if pub.terminal_reported:
+            # `collect_metrics` already raised this publication's ONE finding,
+            # at the transition that wrote `metrics_state`. Re-deriving a
+            # finding from the resulting state would re-page it whenever the
+            # hour-long cooldown lapsed -- daily, for the rest of the 90-day
+            # window, about a decision already taken and already recorded. That
+            # is the alert-fatigue failure D-43 tiers to avoid, arriving through
+            # the back door of an unresolvable finding, and it is the same
+            # reasoning TERMINAL_REPORT_DAYS is built on: what expires is the
+            # paging, not the record.
             #
-            # This is NOT a way to silence a gap. The state is only ever written
-            # from `PostUnreadable` -- Zernio's own application layer answering
-            # 404 for one postId -- the reason is on the row in words including
-            # UNVERIFIED, the `metrics.collection_stopped` event is permanent,
-            # and clearing the column resumes both collection and this detector.
+            # `terminal_reported`, NOT `collection_stopped`. The two came apart
+            # in migration 013 and the difference is the point: `sync_stalled`
+            # publications are still being POLLED (nobody has measured how long
+            # a legitimate 202 can last), so `_is_due` still returns True for
+            # them -- but the operator has been told, once, and must not be told
+            # again. Using `collection_stopped` here would restore the daily
+            # page this fix removes.
+            #
+            # This is NOT a way to silence a gap. Both states are written only
+            # at a typed provider answer -- a 404 for one postId, or a 202 that
+            # outlived the maturation window with zero rows -- the reason is on
+            # the row in words including UNVERIFIED, the transition event is
+            # permanent, and `sync_stalled` CLEARS ITSELF the moment a reading
+            # lands, which puts this detector straight back on the publication.
             #
             # Read from `publications`, never from `events`: CR-01 makes "the
             # detector consults no bookkeeping of its own" structural, and that
