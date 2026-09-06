@@ -57,11 +57,13 @@ FAIL_MODES: tuple[str, ...] = get_args(FailMode)
 __all__ = [
     "FAIL_MODES",
     "AccountStatusUnavailable",
+    "AnalyticsEndpointGone",
     "AnalyticsResult",
     "FailMode",
     "GenerationPort",
     "NotificationPort",
     "PlatformError",
+    "PostUnreadable",
     "PublisherPort",
     "RateLimit",
     "ReplyPort",
@@ -131,6 +133,74 @@ class AccountStatusUnavailable(PlatformError):
     response class -- and subclassing means a caller who only knows about
     `PlatformError` still catches it, which fails safe: an adapter written
     against the base class refuses the channel rather than publishing blind.
+    """
+
+
+class PostUnreadable(PlatformError):
+    """
+    We asked the platform about ONE post and it answered "not here".
+
+    Named for what was OBSERVED -- a per-post refusal -- and deliberately NOT
+    named `PostDeleted`, because the cause is UNVERIFIED and this project has a
+    rule against promoting an inference to a fact. Three causes produce the same
+    answer and nothing in the response distinguishes them:
+
+      * the post was deleted from the platform after we published it,
+      * `platform_post_id` is wrong (a `[V]` real failure mode -- WINDOWS #21
+        recorded a successful publish as failed because two extractors disagreed
+        about where the id lives),
+      * the provider is having a bad hour and its edge answers for the resource.
+
+    Zernio's response to an analytics read for a post that no longer exists has
+    NEVER been observed. `connectors/fakes/fake_zernio.py` says so at the shape
+    it returns, and `connectors/zernio_client.py` says so at the rule that
+    raises this. `generation/higgsfield_cli.py::CreditBalanceUnavailable` is the
+    idiom being followed: a type whose whole content is "we cannot tell", so the
+    caller is forced to handle not-knowing instead of being handed a confident
+    default.
+
+    Why it is a TYPE and not a status code the caller re-parses
+    -----------------------------------------------------------
+    `AccountStatusUnavailable` set this precedent in this file and states the
+    reason: three layers have to agree, and the failure mode of disagreement is
+    an `except` that silently stops matching a `raise`. Here the layers are the
+    Zernio fake, `connectors/zernio_client.py`, and `metrics/collector.py`, which
+    catches exactly this to end a publication's retry cadence.
+
+    What the caller MUST NOT do with it
+    ------------------------------------
+    Treat it as proof of deletion. It ends the AUTOMATED retry and escalates to a
+    human ONCE; the human decides what it meant. Treating it as proof would
+    silently drop a live post's metrics on a provider blip, and REQ-016 makes
+    every un-taken reading permanent loss rather than a delayed one.
+
+    It subclasses `PlatformError` so a caller that only knows the base class
+    keeps today's behaviour (retry) rather than acquiring a new terminal path it
+    was never written for.
+    """
+
+
+class AnalyticsEndpointGone(PlatformError):
+    """
+    The provider says the ENDPOINT does not exist. Nothing to do with any post.
+
+    `[V] OBSERVED 2026-08-31]` -- Zernio answers a request it does not route with
+    a JSON body whose `error` reads `"No such API endpoint: <METHOD> <path>"`.
+    That observation is how `ANALYTICS_PATH` was found wrong: it had been tagged
+    `[CITED]`, transcribed from a documentation page of that name, and the live
+    API had no such route (WINDOWS #18).
+
+    This is the SIBLING of `PostUnreadable` and it is the one that matters at
+    fleet scale. Both arrive as HTTP 404 and today both collapse into a generic
+    `PlatformError`, so a dead analytics PATH -- a single fact about the
+    transport, affecting every publication at once -- is reported to the operator
+    as N separate publications missing their metrics. The cause is invisible in
+    the shape of the alert, and the alert repeats per publication per day.
+
+    Terminal for retries in the same sense `PostUnreadable` is (asking again
+    cannot help) and terminal in a completely different SCOPE: the remedy is a
+    code change, not a decision about one post. A caller must therefore stop the
+    whole cycle rather than record a per-post failure.
     """
 
 

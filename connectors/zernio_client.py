@@ -123,8 +123,10 @@ import httpx
 from connectors.ports import (
     POST_ID_PATHS,
     AccountStatusUnavailable,
+    AnalyticsEndpointGone,
     AnalyticsResult,
     PlatformError,
+    PostUnreadable,
     RateLimit,
     extract_post_id,
 )
@@ -140,6 +142,7 @@ __all__ = [
     "PUBLISH_PATH",
     "RATE_LIMIT_HEADERS",
     "TIMEOUT_SECONDS",
+    "NO_SUCH_ENDPOINT_PREFIX",
     "AllPlatformsFailed",
     "PublishResponseUnrecognised",
     "RateLimited",
@@ -266,6 +269,30 @@ _ERROR_ENVELOPE_KEYS = ("error", "errors")
 #: this moot -- but A1 is an inference from a chunk-size coincidence, so the code
 #: recognises the failure rather than assuming it cannot occur.
 URL_OWNERSHIP_UNVERIFIED = "url_ownership_unverified"
+
+
+#: `[V] OBSERVED live 2026-08-31]` -- the prefix Zernio puts in the `error` field
+#: of a JSON body when it does not ROUTE the request at all:
+#: `{"error": "No such API endpoint: GET /analytics/get-analytics",
+#:   "details": {"openapi": <link>}}`, HTTP 404.
+#:
+#: This is not a transcription and not an inference. It is the body this project
+#: actually received while `ANALYTICS_PATH` was wrong, and `details.openapi` is
+#: the link WINDOWS #16 followed to reach the API index. The `details` VALUE was
+#: not recorded verbatim, so nothing below reads it -- only `error` is matched,
+#: and only by prefix, because the trailing `<METHOD> <path>` varies per call.
+#:
+#: Matched case-insensitively on a prefix rather than compared for equality: the
+#: cost of a miss is this failure collapsing back into a generic retry (the
+#: defect being fixed), and the cost of a false positive is a loud, specific
+#: refusal an operator investigates. Those are not symmetric.
+NO_SUCH_ENDPOINT_PREFIX = "no such api endpoint"
+
+#: The one key `ZernioPublisher._parse` uses for a body that was NOT JSON -- an
+#: HTML 502 page, a CDN error, an edge appliance answering for the origin. Its
+#: PRESENCE is the evidence that a 404 did not come from Zernio's own
+#: application layer, and that distinction is load-bearing below.
+_NON_JSON_BODY_KEY = "_raw"
 
 
 class ZernioNotConfigured(RuntimeError):
@@ -677,6 +704,16 @@ class ZernioPublisher:
                     payload=payload,
                     status=status,
                 )
+            if status == 404:
+                # AFTER the url-ownership check, deliberately: that code is a
+                # SPECIFIC diagnosis and this dispatch is a classification of
+                # what is left. Putting it first would let a 404 carrying
+                # `url_ownership_unverified` be typed as an unreadable post,
+                # burying the one answer 02-RESEARCH Open Question 4 is waiting
+                # for. `_raise_for_404` returns without raising for the one case
+                # it refuses to classify, which falls through to the generic
+                # error below and is retried exactly as it is today.
+                self._raise_for_404(payload, method, path, status)
             raise PlatformError(
                 f"Zernio {method} {path} returned {status}",
                 payload=payload,
@@ -693,6 +730,90 @@ class ZernioPublisher:
                 payload=payload,
                 status=status,
             )
+
+    @staticmethod
+    def _raise_for_404(
+        payload: dict[str, Any], method: str, path: str, status: int
+    ) -> None:
+        """
+        Split HTTP 404 into the three genuinely different things it can mean.
+
+        THE DEFECT THIS EXISTS TO CLOSE (live, 2026-08-31 to 2026-09-06)
+        ----------------------------------------------------------------
+        Every `status >= 400` that was not 429/424/url-ownership raised a bare
+        `PlatformError`. `metrics/collector.py` catches `PlatformError`, records
+        `metrics.fetch_failed`, and leaves the publication in the retry set --
+        so D-42's cadence retried it daily to window close and then weekly to
+        `RETENTION_DAYS = 90`. The operator published two posts, deleted them
+        from the accounts, and the collector asked about them every day and paged
+        every day. `metrics.paged` five times; `metrics.terminal_loss` twice.
+
+        WHAT IS ACTUALLY KNOWN, AND WHAT IS NOT
+        ----------------------------------------
+        `[V]` A 404 from Zernio's ROUTER carries `error: "No such API endpoint:
+              <METHOD> <path>"` in a JSON body. Observed 2026-08-31, and it is
+              how `ANALYTICS_PATH` was found wrong (WINDOWS #18). That is a fact
+              about the TRANSPORT and says nothing about any post.
+
+        UNVERIFIED
+              What Zernio returns for an analytics read whose `postId` names a
+              post that no longer exists. Nobody has observed it -- not in the
+              docs fetched 2026-08-27, not in `zernio.com/openapi.json` v1.0.4,
+              not in plan 02-07's live session. So NOTHING below claims to
+              recognise a deletion. `PostUnreadable` is raised for what WAS seen
+              (a per-post 404 from Zernio's application layer) and its docstring
+              says the cause is unknown. Naming it `PostDeleted` would be an
+              `[M]` laundered into a fact, on the one inference this module is
+              least entitled to make.
+
+        THE NARROWEST DEFENSIBLE RULE
+        ------------------------------
+        1. JSON body whose `error` begins "No such API endpoint" -> the router
+           answered. `AnalyticsEndpointGone`. Cycle-fatal, never post-fatal.
+        2. NON-JSON body (`_raw` present -- an HTML error page, a CDN, an edge
+           appliance) -> this did not come from Zernio's application layer at
+           all. Generic `PlatformError`, RETRIED, unchanged from today. This is
+           the "a provider outage returning 404 at the edge" case, and it is
+           deliberately excluded from the terminal path: guessing terminal here
+           would silently lose a live post's metrics, which REQ-016 makes
+           permanent rather than delayed.
+        3. Any other JSON 404 -> Zernio's application layer refused this one
+           `postId`. `PostUnreadable`. Terminal for the automated retry, and
+           escalated to a human ONCE, who decides what it meant.
+
+        Rules 1 and 2 are grounded in observations. Rule 3 is the residue, and
+        it is typed as "we cannot tell" rather than as a cause.
+        """
+        error = payload.get("error")
+        if isinstance(error, str) and error.strip().lower().startswith(
+            NO_SUCH_ENDPOINT_PREFIX
+        ):
+            raise AnalyticsEndpointGone(
+                f"Zernio {method} {path} is not routed: {error!r}. This is a "
+                f"fact about the TRANSPORT, not about any post -- the path is "
+                f"wrong or the API moved. Retrying cannot help and every other "
+                f"call on this path will answer the same. Precedent: "
+                f"ANALYTICS_PATH was tagged [CITED] and 404'd exactly like this "
+                f"on 2026-08-31 (WINDOWS #18).",
+                payload=payload,
+                status=status,
+            )
+
+        if _NON_JSON_BODY_KEY in payload:
+            # Not Zernio's application layer. Falls through to the generic
+            # PlatformError below, which the collector retries -- deliberately.
+            return
+
+        raise PostUnreadable(
+            f"Zernio {method} {path} returned 404 for this post. The CAUSE IS "
+            f"UNVERIFIED: Zernio's response to a read for a post that no longer "
+            f"exists has never been observed, so this is equally consistent with "
+            f"the post having been deleted, with a wrong platform_post_id, and "
+            f"with a provider-side fault. Retrying cannot distinguish them; a "
+            f"human can.",
+            payload=payload,
+            status=status,
+        )
 
     # -- request surface 1 of 3: the pre-flight ------------------------------
 
