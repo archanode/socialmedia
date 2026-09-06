@@ -61,6 +61,7 @@ import datetime as dt
 import json
 import pathlib
 import re
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -717,7 +718,263 @@ def test_a_narrative_only_cmo_answer_leaves_every_table_empty(
 
 
 # ---------------------------------------------------------------------------
-# 5. The null-key refusal inventory
+# 5. The degraded-live cycle -- real models, the research Phase 4 can produce
+# ---------------------------------------------------------------------------
+#
+# What this leg is and is not, before anybody quotes it:
+#
+#   REAL       the three `trend_signals` rows, staged by `snapshot_trends`
+#              through the production fetch/parse/stage path from the response
+#              bodies captured live from TikTok Creative Center on 2026-09-04
+#              (`tests/fixtures/research/creative_center/`, verbatim HTTP).
+#   REAL       the one `research_findings` row: `deliver_digest`'s own output,
+#              written by the production digest, with its empty sections named
+#              in its own text.
+#   REAL       every model call. Sonnet and Haiku, live, through the production
+#              seams and the production budget ceilings.
+#   REAL       the state machine. `create_run` then `resume_run`.
+#   EMPTY      competitor outliers, recurring patterns, own performance -- and
+#              each empty section says WHY in the digest body rather than
+#              reading like a quiet week.
+#   SUPPLIED   the exploration floor. `exploration_floor` is null; this test
+#              passes 0.20 and says so, exactly like every other test here.
+#
+# So it is a DEGRADED-live cycle. A healthy-live one -- research sections
+# populated because the research ran -- is not proven by this or anything else,
+# and `CRITERION_EVIDENCE[1].not_proven` says so in the same file.
+
+
+#: The captured envelope the staged trend rows come from. Named as a constant
+#: so the provenance travels with the test rather than living in a comment.
+LIVE_CAPTURED_TRENDS = (
+    "tests/fixtures/research/creative_center/hashtag_list_30d_us.json"
+)
+
+
+def seed_degraded_research(conn, asset_id: int):
+    """
+    Stage the research Phase 4 can genuinely produce today, and nothing else.
+
+    Three real trend rows through the production staging path, then the
+    production digest -- with the three sources that CANNOT run declared as
+    `SkippedSource`s, which is what makes their empty sections read as degraded
+    rather than as findings. Returns (finding_id, digest_body).
+
+    The skips are not decoration. 04-VERIFICATION measured this exact hazard:
+    "no competitor post above 1.0x its own median" is a true sentence when the
+    scraper ran and a lie by omission when it never opened a browser, and the
+    bytes are identical either way.
+    """
+    from connectors.fakes import FakeNotificationPort
+    from connectors.fakes.fake_creative_center import FakeCreativeCenter
+    from research.creative_center import snapshot_trends
+    from research.digest import SCRAPE_SOURCE, deliver_digest
+    from research.tagging import TAGGING_SOURCE
+
+    snapshot = snapshot_trends(conn, client=FakeCreativeCenter().client())
+    assert snapshot.written_ids, "no trend row was staged; the leg has no real input"
+
+    skipped = [
+        _skipped(
+            SCRAPE_SOURCE,
+            "no_residential_proxy",
+            "Competitor scraping needs a residential proxy nobody has bought "
+            "(04-VERIFICATION criterion 3, clause 1). No competitor post was "
+            "fetched this cycle.",
+        ),
+        _skipped(
+            "competitor_scoring",
+            "competitor_median_min_n_null",
+            "Outlier scoring refuses while competitor_median_min_n is null in "
+            "config/invariants.yaml, so no competitor finding can be produced "
+            "even from posts that were fetched.",
+        ),
+        _skipped(
+            TAGGING_SOURCE,
+            "no_untagged_posts",
+            "No competitor post exists to tag, because the scrape above did "
+            "not run. Pattern trust floors therefore have nothing to measure.",
+        ),
+    ]
+
+    notifier = FakeNotificationPort()
+    finding_id, model = deliver_digest(
+        conn, asset_id, notifier, skipped_sources=skipped
+    )
+    assert model.trends, "the digest saw no trend rows"
+    assert not model.competitor_outliers
+    assert not model.trusted_patterns
+    assert not model.own_performance
+
+    body = conn.execute(
+        "SELECT summary FROM research_findings WHERE id = %s", (finding_id,)
+    ).fetchone()[0]
+    return finding_id, body
+
+
+def _skipped(source: str, reason: str, detail: str):
+    from research.digest import SkippedSource
+
+    return SkippedSource(source=source, reason=reason, detail=detail)
+
+
+@pytest.mark.slow
+def test_live_degraded_cycle_runs_on_the_research_phase_4_can_produce_today(
+    clean_b5_tables, monkeypatch
+):
+    """
+    A whole cascade against REAL models on REAL, SPARSE research. Spends money.
+
+    Budget: `expected_model_calls(1)` == 12 calls at the production ceilings.
+    The ceilings are NOT lowered for this run, deliberately. 05-01's run 1
+    proved what a guessed-low ceiling does -- a $0.30 critique ceiling refused a
+    normal call, and the refusal arrives as `ResultError` with no
+    `ResultMessage`, so `on_cost` never fires and the ledger keeps the
+    reservation with `strategy.model_cost_unmeasured` written beside it. The
+    $0.60 figure in `strategy/cascade.py` is already derived from the highest
+    single-call cost ever measured ($0.29) times the observed ~3x run-to-run
+    variance; re-deriving a smaller one here would be inventing a number.
+
+    ONE channel, not two. The multi-channel fan-out is proven mechanically at
+    one, two and three channels in `tests/test_strategy_stage_full.py`; what
+    only a live run can establish is whether real models clear the REQ-011 gate
+    and produce coherent constraints on sparse input, and that is answered at
+    one channel for two thirds of the money. Recorded as a choice, not as the
+    only shape the formula allows.
+
+    The measured cost printed below is a MEASUREMENT of this run on this day.
+    Nothing in the codebase may read it as a constant -- the same call varied
+    nearly 3x between two 05-01 runs minutes apart.
+    """
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn, with_findings=False)
+    assert (
+        conn.execute("SELECT count(*) FROM research_findings").fetchone()[0] == 0
+    ), "this leg seeds NO constructed findings; the digest below is the only one"
+
+    finding_id, digest_body = seed_degraded_research(conn, seed.asset_id)
+
+    # The degradation is NAMED, per source, in the artefact the CMO will read.
+    assert "COMPETITOR SCRAPE SKIPPED THIS RUN" in digest_body
+    assert "no_residential_proxy" in digest_body
+    assert "TAGGING DID NOT COMPLETE THIS RUN" in digest_body
+    assert "No publication has passed its maturation window" in digest_body
+    assert "TRENDS" in digest_body
+
+    monkeypatch.setattr(
+        strategy_stage, "resolve_exploration_floor", lambda: TEST_EXPLORATION_FLOOR
+    )
+    run_id = create_run(conn, seed.asset_id, PIPELINE_TYPE, STAGE_NAMES)
+
+    status = resume_run(conn, run_id)
+    if status != "completed":
+        failures = conn.execute(
+            "SELECT s.stage_name, d.error_payload FROM dead_letter d "
+            "  JOIN pipeline_stages s ON s.id = d.stage_id "
+            " WHERE s.run_id = %s ORDER BY d.id",
+            (run_id,),
+        ).fetchall()
+        raise AssertionError(f"the degraded-live cascade did not complete: {failures}")
+
+    # -- the cascade read the DEGRADED digest and nothing else ---------------
+    rows = conn.execute(
+        "SELECT level, id, parent_version_id, created_by_agent, hypotheses_json, "
+        "       constraints_json, evidence_refs, status "
+        "  FROM strategies WHERE asset_id = %s ORDER BY id",
+        (seed.asset_id,),
+    ).fetchall()
+    assert [r[0] for r in rows] == ["portfolio", "asset", "channel"]
+    portfolio, asset_row, channel_row = rows
+    assert asset_row[2] == portfolio[1] and channel_row[2] == asset_row[1]
+    assert list(portfolio[6] or []) == [finding_id], (
+        "the portfolio strategy cites evidence other than the one digest row "
+        "this cycle was given"
+    )
+
+    # -- REQ-011 survived a LIVE model at every level, on sparse input --------
+    for level, _id, _parent, _agent, hypotheses, constraints, _ev, _status in rows:
+        assert hypotheses, f"the {level} level came back with no hypothesis"
+        for raw in hypotheses:
+            model = Hypothesis.model_validate(raw)
+            assert model.target_kpi in KPI_VOCABULARY, (
+                "a KPI outside the closed vocabulary cannot be stored, so this "
+                "would already have dead-lettered -- asserted anyway because "
+                "the claim is about what the ROW contains"
+            )
+            assert 0.0 <= model.threshold <= 1.0
+            assert 1 <= model.evaluation_window_days <= 180
+        assert constraints
+
+    # -- the round ran and the drafts were promoted --------------------------
+    critique = stage_row(conn, run_id, STAGE_CRITIQUE)["output"]
+    assert len(critique["verdicts"]) == len(critic_roles())
+    print("\nDEGRADED-LIVE CRITIQUE VERDICTS (real models, sparse input):")
+    for verdict in critique["verdicts"]:
+        print(
+            f"  {verdict['agent_role']:<18} approves={verdict['approves']} "
+            f"conflicts={verdict['conflicts']}"
+        )
+    print(f"  approved={critique['approved']}")
+
+    # -- tactics and a calendar came out the other end -----------------------
+    tactics = conn.execute(
+        "SELECT owner_agent FROM tactics t "
+        "  JOIN strategies s ON s.id = t.strategy_id "
+        " WHERE s.asset_id = %s ORDER BY owner_agent",
+        (seed.asset_id,),
+    ).fetchall()
+    assert [t[0] for t in tactics] == sorted(tactic_roles())
+
+    items, exploring = conn.execute(
+        "SELECT count(*), count(*) FILTER (WHERE is_exploration) "
+        "  FROM content_items WHERE asset_id = %s",
+        (seed.asset_id,),
+    ).fetchone()
+    assert items >= 1
+    low, high = EXPLORATION_FLOOR_BAND
+    assert low <= exploring / items <= high + (1.0 / items)
+    orphans = conn.execute(
+        "SELECT count(*) FROM content_items ci "
+        "  LEFT JOIN content_attributes ca ON ca.content_item_id = ci.id "
+        " WHERE ci.asset_id = %s AND ca.content_item_id IS NULL",
+        (seed.asset_id,),
+    ).fetchone()[0]
+    assert orphans == 0
+
+    # -- measured cost, or a recorded absence. Never an estimate. ------------
+    ledger = conn.execute(
+        "SELECT agent_role, amount_usd, ref_id FROM cost_ledger "
+        " WHERE asset_id = %s ORDER BY id",
+        (seed.asset_id,),
+    ).fetchall()
+    unmeasured = conn.execute(
+        "SELECT count(*) FROM events "
+        " WHERE category = 'strategy.model_cost_unmeasured'"
+    ).fetchone()[0]
+    total = sum(row[1] for row in ledger)
+
+    print("\nDEGRADED-LIVE CASCADE MEASURED COST (this run, this day):")
+    for role, amount, ref in ledger:
+        print(f"  {role:<18} ${amount}  {ref}")
+    print(f"  {'TOTAL':<18} ${total}")
+    print(f"  calls the SDK did not price: {unmeasured}")
+    print(f"  digest finding row: #{finding_id}")
+
+    assert len(ledger) == expected_model_calls(1), (
+        f"{len(ledger)} ledger rows for {expected_model_calls(1)} expected "
+        f"calls: either a call site wrote no reservation or one made a call "
+        f"the formula does not know about"
+    )
+    if unmeasured == 0:
+        for role, amount, _ref in ledger:
+            assert amount < Decimal("0.60"), (
+                f"{role} is still at a reservation-shaped amount ({amount}); a "
+                f"priced call reconciles below its ceiling"
+            )
+
+
+# ---------------------------------------------------------------------------
+# 6. The null-key refusal inventory
 # ---------------------------------------------------------------------------
 
 
@@ -892,7 +1149,7 @@ def test_the_two_keys_phase_5_owns_are_the_two_its_criteria_cite():
 
 
 # ---------------------------------------------------------------------------
-# 6. The criterion cross-check map
+# 7. The criterion cross-check map
 # ---------------------------------------------------------------------------
 
 
@@ -926,6 +1183,10 @@ CRITERION_EVIDENCE: dict[int, CriterionEvidence] = {
             ),
             (
                 "tests/test_strategy_cycle.py",
+                "test_live_degraded_cycle_runs_on_the_research_phase_4_can_produce_today",
+            ),
+            (
+                "tests/test_strategy_cycle.py",
                 "test_the_critique_round_is_a_stage_the_pipeline_cannot_quietly_drop",
             ),
             (
@@ -953,8 +1214,11 @@ CRITERION_EVIDENCE: dict[int, CriterionEvidence] = {
         ),
         proven=(
             "MECHANISM, on CONSTRUCTED research findings and scripted model "
-            "answers, driven through create_run/resume_run; and LIVE on "
-            "constructed findings by 05-01's tracer."
+            "answers, driven through create_run/resume_run; LIVE on constructed "
+            "findings by 05-01's tracer; and DEGRADED-LIVE on real models over "
+            "the only research Phase 4 can produce today -- three real trend "
+            "rows and one real digest whose competitor, pattern and "
+            "own-performance sections are empty and say why."
         ),
         not_proven=(
             "A cycle on HEALTHY real research. Phase 4 cannot produce one: "
