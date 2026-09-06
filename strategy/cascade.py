@@ -42,6 +42,7 @@ from decimal import Decimal
 from typing import Any, Callable
 
 from agents.hypotheses import ChannelVocabulary, CritiqueVerdict, StrategyOutput, TacticOutput
+from agents import roster as roster_module
 from agents.roster import GROWTH_AGENT_ROLE, spec_for
 from db.client import log_event
 from orchestrator.agent_stage import StructuredCallFailed, run_structured_call
@@ -54,15 +55,20 @@ from strategy import (
 )
 
 __all__ = [
+    "ActivationRefused",
     "CRITIQUE_MAX_BUDGET_USD",
     "CascadeFailed",
     "ChannelPlan",
     "SMM_AGENT_ROLE",
     "SPECIALIST_MAX_BUDGET_USD",
     "SMM_MAX_BUDGET_USD",
+    "activate_strategy",
     "bounded_specialist_call",
+    "cascade_asset_level",
     "cascade_asset_strategy",
+    "cascade_channel_level",
     "cascade_tactics",
+    "expected_model_calls",
     "critique_strategy",
     "plan_from_constraints",
 ]
@@ -235,7 +241,53 @@ def cascade_asset_strategy(
     reader would take for a channel decision somebody made -- or be a slice
     invented by this function, which is the same fabrication one layer down. A
     cascade whose levels are copies of each other is not propagating anything.
+
+    Kept as a function in its own right because it is the smallest complete
+    cascade and the tracer's tests drive it. The multi-channel stage body calls
+    `cascade_asset_level` ONCE and `cascade_channel_level` per channel instead:
+    re-deriving the asset level per channel would give an asset with three
+    channels three different asset strategies, each channel narrowing a
+    different parent, and the lineage walk would then read as three complete
+    trees where there should be one.
     """
+    context = context or {}
+    asset_row = cascade_asset_level(
+        conn,
+        portfolio=portfolio,
+        asset_id=asset_id,
+        call_fn=call_fn,
+        context=context,
+    )
+    channel_row = cascade_channel_level(
+        conn,
+        asset_row=asset_row,
+        asset_id=asset_id,
+        channel_id=channel_id,
+        channel_platform=channel_platform,
+        call_fn=call_fn,
+        context=context,
+    )
+    log_event(
+        conn,
+        "strategy.cascade_levels_written",
+        asset_id=asset_id,
+        channel_id=channel_id,
+        portfolio_id=portfolio.id,
+        asset_strategy_id=asset_row.id,
+        channel_strategy_id=channel_row.id,
+    )
+    return asset_row, channel_row
+
+
+def cascade_asset_level(
+    conn: Any,
+    *,
+    portfolio: StrategyRow,
+    asset_id: int,
+    call_fn: Callable[..., Any] | None = None,
+    context: dict[str, Any] | None = None,
+) -> StrategyRow:
+    """One bounded SMM call: portfolio -> asset. Exactly one per run."""
     context = context or {}
 
     asset_output = bounded_specialist_call(
@@ -267,6 +319,30 @@ def cascade_asset_strategy(
         parent_version_id=portfolio.id,
         evidence_refs=[],
     )
+    return asset_row
+
+
+def cascade_channel_level(
+    conn: Any,
+    *,
+    asset_row: StrategyRow,
+    asset_id: int,
+    channel_id: int,
+    channel_platform: str,
+    call_fn: Callable[..., Any] | None = None,
+    context: dict[str, Any] | None = None,
+) -> StrategyRow:
+    """
+    One bounded SMM call narrowing the ASSET strategy to one channel.
+
+    Called once per active channel. Each channel gets its own call because each
+    needs its own `posts_per_week` and its own attribute `vocabulary`, and those
+    are the two inputs the calendar allocator refuses to invent -- copying one
+    channel's vocabulary onto another would put the same closed value set behind
+    two different audiences and make REQ-021's attribute analysis read variation
+    that nobody designed.
+    """
+    context = context or {}
 
     channel_output = bounded_specialist_call(
         conn,
@@ -308,17 +384,15 @@ def cascade_asset_strategy(
         parent_version_id=asset_row.id,
         evidence_refs=[],
     )
-
     log_event(
         conn,
-        "strategy.cascade_levels_written",
+        "strategy.channel_level_written",
         asset_id=asset_id,
         channel_id=channel_id,
-        portfolio_id=portfolio.id,
         asset_strategy_id=asset_row.id,
         channel_strategy_id=channel_row.id,
     )
-    return asset_row, channel_row
+    return channel_row
 
 
 def cascade_tactics(
@@ -455,6 +529,184 @@ def critique_strategy(
         conflicts=len(verdict.conflicts),
     )
     return verdict
+
+
+# ---------------------------------------------------------------------------
+# The per-run call count, as a formula
+# ---------------------------------------------------------------------------
+
+
+def expected_model_calls(channels: int) -> int:
+    """
+    Exactly how many model calls one strategy run makes. A FORMULA, not a total.
+
+    This is the regression guard on the thing CLAUDE.md's cost rule is about:
+    "cost scales with post volume x 15" is what happens when the number of calls
+    becomes something a model decides. Here it is arithmetic over the roster and
+    the channel count, and a test asserts a RECORDING FAKE's observed count
+    against this function -- so a second critique round, a retry loop or a
+    per-post specialist call turns a test red rather than showing up as a
+    surprise on a bill.
+
+    Written as a function of the roster rather than as a constant on purpose. A
+    constant would be a number checking itself: adding a seventh agent would
+    change the real cost and leave the assertion green.
+
+        1                                   the CMO's monthly session
+      + 1                                   the SMM's asset level, once per run
+      + channels                            the SMM's channel level, per channel
+      + len(critic_roles())                 the critique round, once per run
+      + channels * len(tactic_roles())      one tactic per domain per channel
+
+    The critique round is per RUN, not per channel: the critics review the
+    PORTFOLIO draft, which is one document however many channels hang off it.
+    """
+    if channels < 1:
+        raise ValueError(
+            f"a strategy run covers at least one channel; got {channels}. An "
+            f"asset with no active channel has nothing for the cascade to "
+            f"narrow to and never reaches this function."
+        )
+    return (
+        1
+        + 1
+        + channels
+        + len(roster_module.critic_roles())
+        + channels * len(roster_module.tactic_roles())
+    )
+
+
+# ---------------------------------------------------------------------------
+# Activation: the REQ-005 boundary, in one function
+# ---------------------------------------------------------------------------
+
+
+class ActivationRefused(RuntimeError):
+    """
+    A draft was not promoted to `active`. `.reason` is machine-readable.
+
+    A string reason rather than a subclass per case, because every caller does
+    the same thing with all of them -- records it and leaves the draft alone --
+    and only the operator reading the stage output needs to tell them apart.
+    """
+
+    def __init__(self, message: str, *, reason: str, strategy_id: int) -> None:
+        super().__init__(message)
+        self.reason = reason
+        self.strategy_id = strategy_id
+
+
+def activate_strategy(
+    conn: Any,
+    *,
+    strategy_id: int,
+    evidence_refs: list[int] | tuple[int, ...],
+) -> str:
+    """
+    Promote ONE draft to `active`, or refuse. The only path to `active`.
+
+    Returns `"activated"` or `"already_active"`; raises `ActivationRefused`
+    otherwise. One function, because REQ-005's boundary is exactly one rule and
+    a second copy of it is a second reading that agrees today.
+
+    Where the REQ-005 boundary actually falls
+    -------------------------------------------
+    REQ-005 forbids a STRATEGY CHANGE below the evidence threshold (~20-30
+    observations of the relevant attribute, computed from that attribute's own
+    variance). Two situations look similar and are not:
+
+      * NOTHING is active at this level. Activating a draft is not a change --
+        there is no prior strategy for it to be a change FROM. This is
+        bootstrap, and refusing it would leave a system that can never have a
+        first strategy.
+      * SOMETHING is active at this level. Replacing it IS a change, and the
+        evidence gating for that is Phase 6's promotion path (REQ-023's
+        symmetric promotion/demotion over measured posteriors). Nothing in this
+        phase has measured anything, so this function refuses and says so.
+
+    Refusing rather than writing `challenger` is deliberate: the status
+    vocabulary has that value, but what makes something a challenger is an
+    experiment design nobody has written, and inventing one here would put
+    Phase 6's policy in the file of whoever typed it.
+
+    `evidence_refs` is required non-empty, and the reason is not the CHECK
+    constraint -- `strategies_active_needs_evidence` would catch it anyway. It
+    is that the CHECK would surface as a raw Postgres error inside a stage
+    transaction, and an operator reading a dead letter needs "this cascade read
+    no research" rather than a constraint name.
+    """
+    row = conn.execute(
+        "SELECT asset_id, channel_id, level, status FROM strategies WHERE id = %s",
+        (strategy_id,),
+    ).fetchone()
+    if row is None:
+        raise ActivationRefused(
+            f"no strategies row with id {strategy_id}.",
+            reason="no_such_strategy",
+            strategy_id=strategy_id,
+        )
+    asset_id, channel_id, level, status = row
+
+    if status == "active":
+        # Idempotent, and it has to be: a crash between two levels' activations
+        # leaves the first one active, and the re-driven stage must finish the
+        # job rather than report that its own earlier work is in the way.
+        return "already_active"
+    if status != "draft":
+        raise ActivationRefused(
+            f"strategy {strategy_id} has status {status!r}, not 'draft'. Only "
+            f"a draft is promoted; a superseded or rolled-back row returning to "
+            f"active is REQ-023's reinstatement path, which does not exist.",
+            reason="not_a_draft",
+            strategy_id=strategy_id,
+        )
+
+    refs = list(evidence_refs)
+    if not refs:
+        raise ActivationRefused(
+            f"strategy {strategy_id} ({level} level) has no evidence_refs. A "
+            f"strategy activated on no research is a strategy nothing can be "
+            f"held against, and `strategies_active_needs_evidence` refuses to "
+            f"store one. The draft stays draft and is reviewable.",
+            reason="no_evidence",
+            strategy_id=strategy_id,
+        )
+
+    incumbent = conn.execute(
+        "SELECT id FROM strategies "
+        " WHERE asset_id = %s AND level = %s "
+        "   AND channel_id IS NOT DISTINCT FROM %s "
+        "   AND status = 'active' AND id <> %s "
+        " ORDER BY id LIMIT 1",
+        (asset_id, level, channel_id, strategy_id),
+    ).fetchone()
+    if incumbent is not None:
+        raise ActivationRefused(
+            f"refusing to activate strategy {strategy_id}: strategy "
+            f"{int(incumbent[0])} is already active at the {level!r} level for "
+            f"this (asset, channel). Replacing an active strategy is a STRATEGY "
+            f"CHANGE, and REQ-005 forbids one below the evidence threshold -- "
+            f"that path is Phase 6's evidence-gated promotion, not this "
+            f"cascade's. The draft stays draft.",
+            reason="active_exists",
+            strategy_id=strategy_id,
+        )
+
+    conn.execute(
+        "UPDATE strategies SET status = 'active', evidence_refs = %s "
+        " WHERE id = %s AND status = 'draft'",
+        (json.dumps(refs), strategy_id),
+    )
+    log_event(
+        conn,
+        "strategy.activated",
+        strategy_id=strategy_id,
+        asset_id=int(asset_id),
+        channel_id=None if channel_id is None else int(channel_id),
+        level=str(level),
+        evidence_refs=len(refs),
+    )
+    return "activated"
 
 
 def plan_from_constraints(channel: StrategyRow) -> ChannelPlan:

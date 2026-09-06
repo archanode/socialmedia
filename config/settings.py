@@ -311,6 +311,27 @@ def research_trigger_enabled() -> bool:
     return bool(load_invariants().get("research_trigger_enabled") or False)
 
 
+def strategy_trigger_enabled() -> bool:
+    """
+    Whether the scheduler registers a recurring monthly `strategy` trigger.
+
+    Absent or null reads as FALSE, matching `generation_trigger_enabled` and
+    `research_trigger_enabled`, and for the third time the same reason applies:
+    here the missing value and the safe value coincide, so raising would buy
+    nothing except a scheduler that cannot start.
+
+    What makes this one different from the other two is not the money -- though
+    a full cascade is seventeen model calls for a two-channel asset, measured
+    against 2026-09-05's $0.10-$0.29 per bounded call. It is that a cascade run
+    WRITES GOVERNANCE: constraints every level below is bound by, promoted to
+    `active` when the critique passes. An unattended job that changes what the
+    system is allowed to do is a different class of thing from one that collects
+    data, and turning it on is an operator edit made once, visibly, next to the
+    spend cap it interacts with.
+    """
+    return bool(load_invariants().get("strategy_trigger_enabled") or False)
+
+
 def get_evidence_thresholds() -> dict[str, Any]:
     """Evidence minimums for promotion. Empty dict is a legitimate value."""
     return dict(load_invariants().get("evidence_thresholds") or {})

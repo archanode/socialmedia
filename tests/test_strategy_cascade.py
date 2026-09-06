@@ -995,7 +995,8 @@ def test_every_cascade_call_site_writes_its_own_ledger_row(
     expected: dict[str, int] = {"cmo": 1, "smm": 2}
     for role in critic_roles():
         expected[role] = expected.get(role, 0) + 1
-    expected["copywriter"] = expected.get("copywriter", 0) + 1  # its tactic
+    for role in tactic_roles():
+        expected[role] = expected.get(role, 0) + 1  # its tactic, one per domain
     assert roles == sorted(expected.items())
 
 
@@ -1086,7 +1087,10 @@ def test_the_pipeline_list_is_what_decides_that_order(clean_b5_tables, monkeypat
     error = conn.execute(
         "SELECT error FROM pipeline_stages WHERE id = %s", (calendar["id"],)
     ).fetchone()[0]
-    assert "no tactic" in error
+    # The calendar files every item against the COPYWRITER's tactic (the one
+    # domain that applies to every slot), so that is the one it names as
+    # missing -- not "no tactic at all".
+    assert "no 'copywriter' tactic" in error
 
 
 def test_the_strategy_pipeline_is_registered_with_all_four_stages():
@@ -1122,7 +1126,9 @@ def test_a_whole_strategy_run_produces_a_populated_calendar(
     ).fetchall()
     assert levels == [("asset", 1), ("channel", 1), ("portfolio", 1)]
 
-    assert conn.execute("SELECT count(*) FROM tactics").fetchone()[0] == 1
+    assert conn.execute("SELECT count(*) FROM tactics").fetchone()[0] == len(
+        tactic_roles()
+    ), "one tactic per specialist DOMAIN, derived from the roster"
 
     items, exploring = conn.execute(
         "SELECT count(*), count(*) FILTER (WHERE is_exploration) "
@@ -1146,7 +1152,12 @@ def test_a_whole_strategy_run_produces_a_populated_calendar(
     assert [v["agent_role"] for v in output["verdicts"]] == list(critic_roles())
     assert output["approved"] is True
     assert output["blocked_by"] is None
-    assert output["enforced"] is False
+    # The critique now has a CONSEQUENCE: a passing round activates the drafts.
+    # `tests/test_strategy_stage_full.py` owns the activation policy's tests;
+    # asserted here so the tracer's own run cannot regress to recording-only.
+    assert output["enforced"] is True
+    assert len(output["activated"]) == 3  # portfolio, asset, one channel
+    assert set(output["activated"].values()) == {"activated"}
 
 
 def test_the_calendar_stage_refuses_while_the_exploration_floor_is_unset(

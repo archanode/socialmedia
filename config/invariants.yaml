@@ -137,6 +137,37 @@ competitor_median_min_n: null
 # tomorrow.
 research_trigger_enabled: false
 
+# --- Strategy cascade cadence (Phase 5, T-05-17) ----------------------------
+# Whether the scheduler registers a recurring monthly `strategy` trigger.
+#
+# FALSE, and it stays false until an operator turns it on. Same shape as
+# generation_trigger_enabled and research_trigger_enabled above, and absent
+# reads as false for the same reason: the safe state is "no unattended spend on
+# a cadence nobody chose", so a MISSING key must not switch spending on.
+#
+# What one tick costs, measured rather than guessed. The 2026-09-05 live tracer
+# ran five bounded calls for $0.8387, and a full cascade is more than five: one
+# CMO session, one asset-level call, one channel-level call PER CHANNEL, five
+# critics, and four specialist tactics PER CHANNEL. For a two-channel asset
+# that is seventeen calls (strategy.cascade.expected_model_calls), and at the
+# $0.10-$0.29 per-call range those runs measured it is single-digit dollars per
+# asset per month -- small, recurring, and nobody has agreed to it.
+#
+# Three reasons it ships dark, and the third is the one that is not about money:
+#  1. It SPENDS, on a monthly cadence, per asset, unattended.
+#  2. It WRITES GOVERNANCE. A cascade run sets constraints every level below is
+#     bound by and can promote them to `active`. An unattended job that changes
+#     what the system is allowed to do is a different class of thing from one
+#     that collects data.
+#  3. Nothing downstream consumes a calendar yet. generation_trigger_enabled is
+#     also false, so a monthly cascade today produces planned content_items
+#     that nothing picks up -- paying for a plan nobody executes.
+#
+# An EMERGENCY re-run does not need this flag: it is operator-initiated by
+# definition (orchestrator.main.trigger_emergency_strategy_rerun). The flag
+# gates the recurring cadence, not the ability to run a cascade.
+strategy_trigger_enabled: false
+
 # --- Evidence thresholds (REQ-027 / the learning loop) ----------------------
 # Minimum evidence a hypothesis must accumulate before it may be promoted.
 # Empty until the learning phase defines the metrics it is thresholding.

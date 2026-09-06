@@ -75,6 +75,7 @@ def build_scheduler(
     register_ops: bool = True,
     register_generation: bool | None = None,
     register_research: bool | None = None,
+    register_strategy: bool | None = None,
     notifier=None,
 ) -> BlockingScheduler:
     """
@@ -85,8 +86,9 @@ def build_scheduler(
 
     `register_generation=None` reads `generation_trigger_enabled` from
     invariants.yaml, which ships FALSE. `register_research=None` reads
-    `research_trigger_enabled`, which also ships FALSE. An explicit True/False
-    is for tests -- the operator's switch is the config file, not an argument,
+    `research_trigger_enabled`, which also ships FALSE. `register_strategy=None`
+    reads `strategy_trigger_enabled`, which ships FALSE too. An explicit
+    True/False is for tests -- the operator's switch is the config file, not an argument,
     because a cadence that can be turned on from a keyword nobody greps for is
     a cadence that gets turned on by accident.
     """
@@ -186,6 +188,54 @@ def build_scheduler(
             hour=RESEARCH_HOUR,
             minute=RESEARCH_MINUTE,
             id="trigger:research",
+            replace_existing=True,
+            kwargs={"notifier": notifier},
+        )
+
+    if register_strategy is None:
+        from config import settings
+
+        register_strategy = settings.strategy_trigger_enabled()
+
+    if register_strategy:
+        from orchestrator.main import trigger_strategy_pipeline
+        from orchestrator.stages.strategy_stage import (
+            STRATEGY_DAY_OF_MONTH,
+            STRATEGY_HOUR,
+            STRATEGY_MINUTE,
+        )
+
+        # DISABLED BY DEFAULT, T-05-17. The T-03-22/T-04-24 precedent applied a
+        # third time, and deliberately rather than by copy-paste: what makes
+        # this one worth its own paragraph is that the other two spend money or
+        # touch third parties, while this one WRITES GOVERNANCE. A cascade run
+        # sets the constraints every level below it is bound by and promotes
+        # them to `active` when the critique passes. An unattended job that
+        # changes what the system is allowed to do is a different class of
+        # thing from one that collects data.
+        #
+        # It also spends: seventeen model calls for a two-channel asset
+        # (`strategy.cascade.expected_model_calls`), monthly, per asset. And
+        # nothing downstream consumes a calendar yet -- `generation_trigger
+        # _enabled` is false too -- so a tick today pays for a plan nobody
+        # executes.
+        #
+        # Cron, not interval, for `job:backup`'s reason: an interval counts from
+        # process start, so a service restarting every few hours during a bad
+        # patch would never reach a 30-day interval and would silently never
+        # run. The day and hour live in `strategy_stage.py` next to the stage
+        # they belong to and are imported rather than restated.
+        #
+        # An EMERGENCY re-run bypasses this flag by design -- it is
+        # operator-initiated, so the cadence question does not arise. See
+        # `orchestrator.main.trigger_emergency_strategy_rerun`.
+        scheduler.add_job(
+            trigger_strategy_pipeline,
+            trigger="cron",
+            day=STRATEGY_DAY_OF_MONTH,
+            hour=STRATEGY_HOUR,
+            minute=STRATEGY_MINUTE,
+            id="trigger:strategy",
             replace_existing=True,
             kwargs={"notifier": notifier},
         )

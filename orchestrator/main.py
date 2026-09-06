@@ -42,7 +42,7 @@ import argparse  # noqa: E402
 import logging  # noqa: E402
 import sys  # noqa: E402
 
-from db.client import close_pool, get_conn  # noqa: E402
+from db.client import close_pool, get_conn, log_event  # noqa: E402
 from notify import build_notifier  # noqa: E402
 from orchestrator import stages  # noqa: E402,F401  (registers STAGE_REGISTRY)
 from orchestrator.state_machine import (  # noqa: E402
@@ -190,6 +190,92 @@ def trigger_research_pipeline(notifier=None) -> dict[str, str]:
                 statuses[slug] = f"error: {type(exc).__name__}: {exc}"
     logger.info("research tick: %s", statuses)
     return statuses
+
+
+STRATEGY_PIPELINE_TYPE = "strategy"
+
+
+def trigger_strategy_pipeline(notifier=None) -> dict[str, str]:
+    """
+    Create-or-resume one strategy run per ACTIVE asset and drive each.
+
+    Registered by the scheduler ONLY when `strategy_trigger_enabled` is true in
+    config/invariants.yaml, which ships false. See `orchestrator/scheduler.py`
+    for why (T-05-17): this is the one recurring job that writes GOVERNANCE, not
+    just data.
+
+    Resume before create, per asset, for `trigger_research_pipeline`'s reason
+    and one sharper version of it. A monthly cadence makes the failure mode
+    unmissable: a run interrupted by a Windows Update reboot is owed its
+    critique, its tactics and its calendar, and a trigger that created a fresh
+    run instead would re-invoke the CMO -- a second portfolio strategy for the
+    same month, at a second month's cost, with the first abandoned in
+    'interrupted' and its drafts never reviewed. Then again next month, forever.
+
+    Assets are driven in sequence and one asset's failure does not stop the
+    next (D-40).
+    """
+    notifier = notifier if notifier is not None else build_notifier()
+    statuses: dict[str, str] = {}
+    with get_conn() as conn:
+        assets = conn.execute(
+            "SELECT id, slug FROM assets WHERE status = 'active' ORDER BY id"
+        ).fetchall()
+        for asset_id, slug in assets:
+            run_id = create_or_resume_run(
+                conn,
+                asset_id,
+                STRATEGY_PIPELINE_TYPE,
+                PIPELINES[STRATEGY_PIPELINE_TYPE],
+            )
+            try:
+                statuses[slug] = resume_run(conn, run_id, notifier=notifier)
+            except Exception as exc:
+                logger.exception("strategy run %s failed for %s", run_id, slug)
+                statuses[slug] = f"error: {type(exc).__name__}: {exc}"
+    logger.info("strategy tick: %s", statuses)
+    return statuses
+
+
+def trigger_emergency_strategy_rerun(asset_id: int, notifier=None) -> str:
+    """
+    Run the cascade for ONE asset now, regardless of the cadence flag.
+
+    Brief §B2 Stage 2 is "monthly, cascading; emergency re-run on a detected
+    step-change". This is the re-run half, and it deliberately does NOT consult
+    `strategy_trigger_enabled`: that flag governs whether an unattended cadence
+    exists, and a re-run somebody asked for is by definition attended. Gating it
+    would mean an operator responding to a step-change had to first turn on a
+    recurring monthly job they may not want.
+
+    DETECTION is not here and is not in this phase. Deciding that a step-change
+    happened requires measured, matured outcomes against an evidence threshold
+    -- REQ-004 and REQ-005 -- which is Phase 6's learning loop. What exists
+    today is the entry point a human (or Phase 6, later) calls; nothing in this
+    repository calls it automatically, and a test asserts that.
+
+    Create-or-resume, not create: an emergency re-run while a run is already
+    in flight for that asset must finish the in-flight one, not start a rival
+    cascade writing a second portfolio strategy for the same month.
+    """
+    notifier = notifier if notifier is not None else build_notifier()
+    with get_conn() as conn:
+        run_id = create_or_resume_run(
+            conn,
+            asset_id,
+            STRATEGY_PIPELINE_TYPE,
+            PIPELINES[STRATEGY_PIPELINE_TYPE],
+        )
+        log_event(
+            conn,
+            "strategy.emergency_rerun_requested",
+            run_id=run_id,
+            asset_id=asset_id,
+            reason="operator-initiated; the cadence flag does not gate this path",
+        )
+        status = resume_run(conn, run_id, notifier=notifier)
+    logger.info("emergency strategy re-run for asset %s: %s", asset_id, status)
+    return status
 
 
 def _run_once(notifier=None) -> int:
