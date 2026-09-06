@@ -150,7 +150,57 @@ def full_run_stream(channels: int, *, approving: bool = True) -> RecordingQuery:
     return RecordingQuery(*streams)
 
 
-def wire(monkeypatch, query: RecordingQuery) -> RecordingQuery:
+class SchemaRoutedQuery:
+    """
+    A transport double that answers by WHAT WAS ASKED, not by call position.
+
+    `full_run_stream` scripts answers positionally, which is right for asserting
+    a call ORDER and wrong for one specific question: whether a resumed run
+    re-executes a completed stage. A positional script runs out of the right
+    answers the moment a stage repeats, so the run dead-letters -- and the test
+    then goes red on the run's STATUS rather than on the count it exists to
+    check. That is a test noticing a mutation without naming it.
+
+    This routes on the JSON-schema title in the options and, for the two
+    per-role schemas, on which charter the options carry. A repeated stage
+    therefore gets correct answers and SUCCEEDS, leaving the invocation count as
+    the only thing that can notice.
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    def __call__(self, *, prompt, options=None, **kwargs):
+        self.calls.append({"prompt": prompt, "options": options})
+        schema = (getattr(options, "output_format", None) or {}).get("schema", {})
+        title = schema.get("title")
+        charter = getattr(options, "system_prompt", "") or ""
+
+        if title == "StrategyOutput":
+            payload = (
+                channel_payload()
+                if "vocabulary" in prompt
+                else (asset_payload() if "one brand asset" in prompt else portfolio_payload())
+            )
+        elif title == "CritiqueVerdict":
+            role = next(r for r in critic_roles() if f"the string {r}." in charter)
+            payload = verdict_payload(role=role)
+        elif title == "TacticOutput":
+            role = next(r for r in tactic_roles() if f"string {r}" in charter)
+            payload = tactic_payload(owner=role)
+        else:  # pragma: no cover - a new schema must be taught to this double
+            raise AssertionError(f"unrouted schema {title!r}")
+
+        stream = success_stream(payload)
+
+        async def _iter():
+            for message in stream:
+                yield message
+
+        return _iter()
+
+
+def wire(monkeypatch, query) -> object:
     """Point both production model seams at the script and supply the floor."""
     monkeypatch.setattr(agent_stage, "_default_query_fn", lambda: query)
     monkeypatch.setattr(
@@ -764,6 +814,72 @@ def test_a_kill_after_the_cascade_resumes_without_re_invoking_the_cmo(
     # And the calls the resume made are exactly the ones the cascade did NOT.
     assert len(query.calls) == expected_model_calls(2)
     assert calls_after_kill == 1 + 1 + 2
+
+
+def test_the_resume_does_not_re_invoke_the_cmo_even_when_a_second_call_would_work(
+    clean_b5_tables, monkeypatch
+):
+    """
+    The invocation count as the thing that CAN fail, which it could not above.
+
+    Written because mutating `resume_run` to re-execute completed stages turned
+    the test above red on `resume_run(...) == "completed"` -- not on its
+    invocation-count assertion. The scripted stream ran out, the re-executed CMO
+    got a tactic payload, and the run dead-lettered. So the mutation was noticed
+    without being NAMED: the count assertion had never been the thing that
+    failed, and it would have stayed green if the script had been longer.
+
+    Doubling the positional script does NOT fix that -- the resume restarts at
+    call index 4, not 0, so the re-executed CMO still gets a critic's verdict.
+    What fixes it is a transport that answers by WHAT WAS ASKED
+    (`SchemaRoutedQuery`), under which a repeated stage succeeds and the run
+    completes. The only thing left that can notice is the count. Same shape as
+    05-03's `_prose_ids` finding: a new direct test for the exposed property,
+    not a reshaped assertion.
+    """
+    conn = clean_b5_tables
+    seed, _ = seed_two_channel_asset(conn)
+
+    wire(monkeypatch, SchemaRoutedQuery())
+    run_id = open_run(conn, seed.asset_id)
+
+    cmo_calls: list[int] = []
+    real_cmo = strategy_stage.run_cmo_cascade
+
+    async def counting_cmo(*args, **kwargs):
+        cmo_calls.append(1)
+        return await real_cmo(*args, **kwargs)
+
+    monkeypatch.setattr(strategy_stage, "run_cmo_cascade", counting_cmo)
+
+    def kill(**kwargs):
+        raise _SimulatedKill("power cut mid-critique")
+
+    original_critique = STAGE_REGISTRY[STAGE_CRITIQUE]
+    monkeypatch.setitem(STAGE_REGISTRY, STAGE_CRITIQUE, kill)
+    with pytest.raises(_SimulatedKill):
+        resume_run(conn, run_id)
+    assert len(cmo_calls) == 1
+
+    conn.execute(
+        "UPDATE pipeline_stages SET status = 'interrupted' "
+        " WHERE run_id = %s AND status = 'running'",
+        (run_id,),
+    )
+    monkeypatch.setitem(STAGE_REGISTRY, STAGE_CRITIQUE, original_critique)
+    assert resume_run(conn, run_id) == "completed"
+
+    assert len(cmo_calls) == 1, (
+        "the resume invoked the CMO a second time -- a second monthly session, "
+        "a second month's cost, and a second portfolio strategy for the month"
+    )
+    assert conn.execute("SELECT count(*) FROM strategies").fetchone()[0] == 4
+    assert (
+        conn.execute(
+            "SELECT count(*) FROM strategies WHERE level = 'portfolio'"
+        ).fetchone()[0]
+        == 1
+    )
 
 
 def test_a_kill_mid_calendar_does_not_duplicate_the_week_already_written(
