@@ -1284,6 +1284,60 @@ def test_a_torn_week_is_refused_rather_than_topped_up(clean_b5_tables, monkeypat
     assert conn.execute("SELECT count(*) FROM content_items").fetchone()[0] == 7
 
 
+def test_a_week_with_MORE_items_than_it_was_designed_with_is_refused(
+    clean_b5_tables, monkeypatch
+):
+    """
+    Added after a MUTATION SURVIVED, and it is the property the survivor exposed.
+
+    Recorded verbatim: restoring the `0 < count < slots` early-return guard left
+    `test_a_torn_week_is_refused_rather_than_topped_up` and
+    `test_a_reused_week_whose_posts_per_week_changed_is_reported_not_refused`
+    GREEN. Both plant a week with FEWER items than the current `slots`, and the
+    old inequality happens to catch that case too -- so neither could tell the
+    two checks apart on behaviour, only on the wording of the refusal.
+
+    A week with MORE items than its design is the case only the recorded-design
+    comparison can see: `0 < 11 < 10` is False, so the old check reported an
+    eleven-item week as a clean ten-slot reuse. That is the same silent
+    mislabelling WR-01 found in the other direction, and it is a state an
+    outside writer really does produce -- a backfill or a psql session adding
+    one row to a week this pipeline sized.
+
+    A new direct test rather than a reshaped assertion, following 05-04's K2 and
+    05-05's mutation-b: the existing tests still assert what they were written
+    to assert.
+    """
+    conn = clean_b5_tables
+    seed, channel_ids = seed_two_channel_asset(conn, channels=1)
+    wire(monkeypatch, full_run_stream(1, cited=seed.finding_ids))
+    assert resume_run(conn, open_run(conn, seed.asset_id)) == "completed"
+    assert conn.execute("SELECT count(*) FROM content_items").fetchone()[0] == 10
+
+    # One extra item in the same channel-week, hung off the same tactic. The
+    # `strategy.calendar_built` event still records the week as ten.
+    tactic_id, planned_for = conn.execute(
+        "SELECT ci.tactic_id, ci.planned_for FROM content_items ci "
+        " ORDER BY ci.id LIMIT 1"
+    ).fetchone()
+    conn.execute(
+        "INSERT INTO content_items (asset_id, tactic_id, kind, planned_for, "
+        " is_exploration, status) VALUES (%s, %s, 'video', %s, false, 'planned')",
+        (seed.asset_id, tactic_id, planned_for),
+    )
+    assert conn.execute("SELECT count(*) FROM content_items").fetchone()[0] == 11
+
+    second = open_run(conn, seed.asset_id)
+    wire(monkeypatch, full_run_stream(1, cited=seed.finding_ids))
+    assert resume_run(conn, second) == "failed", (
+        "an eleven-item week under a ten-slot design was reported as a clean "
+        "reuse -- `count < slots` cannot see a week that GREW"
+    )
+    error = _calendar_error(conn, second)
+    assert "11 planned items" in error
+    assert "designed with 10" in error
+
+
 def test_items_with_no_recorded_design_are_refused_as_written_by_something_else(
     clean_b5_tables, monkeypatch
 ):
