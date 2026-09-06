@@ -2049,3 +2049,97 @@ def test_the_metrics_state_vocabulary_is_closed_at_two(clean_b5_tables):
             "UPDATE publications SET metrics_state = %s WHERE id = %s", (value, pub)
         )
     assert metrics_state(conn, pub)[0] is None
+
+
+def test_the_migration_file_the_live_check_and_the_constants_all_agree(
+    clean_b5_tables,
+):
+    """
+    A DIRECT test, added because a mutation survived. Recorded verbatim:
+
+        M12-migration-keeps-vocabulary-at-one -- revert migration 013's CHECK to
+        `metrics_state IN ('unreadable')`, leaving the second value out.
+        44 passed, 0 failed. SURVIVOR.
+
+    `test_the_metrics_state_vocabulary_is_closed_at_two` looked like it covered
+    this. It does not, and the reason is WINDOWS #33 wearing a different hat.
+    `tests/conftest.py::_migrated_database` calls `db.migrate.apply_pending`,
+    which applies only UNAPPLIED files, and the suite's database PERSISTS
+    between sessions. So once 013 has run, its file can be edited to say
+    anything at all and every assertion about the CHECK still passes -- because
+    they are assertions about the DATABASE, which no longer has any connection
+    to the text that produced it. The migration file is not under test; the
+    residue of an old run is.
+
+    That is not a curiosity. It is the same drift WINDOWS #33 records between
+    the migrations directory and production, discovered here between the
+    migrations directory and the suite's own database -- and it means a wrong
+    or reverted migration ships green.
+
+    So this asserts a THREE-WAY agreement instead: the vocabulary the file
+    declares, the vocabulary the live constraint enforces, and the constants the
+    collector writes must all be the same set. Any two of them drifting apart is
+    red, whichever one moved.
+
+    The original test is left exactly as it was. It is still true, and it still
+    proves something this one cannot -- that the database REFUSES an illegal
+    value, which only real DDL can demonstrate.
+    """
+    import pathlib
+    import re
+
+    conn = clean_b5_tables
+
+    repo_root = pathlib.Path(collector.__file__).resolve().parent.parent
+    migration = (
+        repo_root
+        / "db"
+        / "migrations"
+        / "013_publications_metrics_state_sync_stalled.sql"
+    )
+    declared = re.search(
+        r"ADD CONSTRAINT\s+publications_metrics_state_vocabulary\s+CHECK\s*\("
+        r"(.*?)\);",
+        migration.read_text(encoding="utf-8"),
+        re.S,
+    )
+    assert declared is not None, (
+        f"{migration.name} no longer adds a constraint named "
+        f"publications_metrics_state_vocabulary; the live CHECK below is then "
+        f"the residue of a migration this repository no longer contains"
+    )
+    file_values = set(re.findall(r"'([^']*)'", declared.group(1)))
+
+    live = conn.execute(
+        "SELECT c.conname, pg_get_constraintdef(c.oid) "
+        "  FROM pg_constraint c "
+        "  JOIN pg_class t ON t.oid = c.conrelid "
+        "  JOIN pg_namespace n ON n.oid = t.relnamespace "
+        " WHERE t.relname = 'publications' AND n.nspname = current_schema() "
+        "   AND c.contype = 'c' "
+        "   AND pg_get_constraintdef(c.oid) LIKE '%metrics_state%'"
+    ).fetchall()
+    assert len(live) == 1, (
+        f"expected exactly one CHECK on publications.metrics_state, found "
+        f"{[row[0] for row in live]} -- 013 drops every one it finds before "
+        f"adding its own, so more than one means it did not run"
+    )
+    assert live[0][0] == "publications_metrics_state_vocabulary", (
+        f"the live constraint is {live[0][0]!r}, which is 012's auto-generated "
+        f"name -- migration 013 has not been applied to this database"
+    )
+    db_values = set(re.findall(r"'([^']*)'", live[0][1]))
+
+    constants = {
+        collector.METRICS_STATE_UNREADABLE,
+        collector.METRICS_STATE_SYNC_STALLED,
+    }
+    assert file_values == constants, (
+        f"migration 013 declares {sorted(file_values)} and the collector writes "
+        f"{sorted(constants)}; the suite's database cannot notice because "
+        f"apply_pending never re-runs an applied file"
+    )
+    assert db_values == constants, (
+        f"the live CHECK enforces {sorted(db_values)} and the collector writes "
+        f"{sorted(constants)}"
+    )
