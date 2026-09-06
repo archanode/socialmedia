@@ -714,6 +714,33 @@ class ZernioPublisher:
                 # it refuses to classify, which falls through to the generic
                 # error below and is retried exactly as it is today.
                 self._raise_for_404(payload, method, path, status)
+            # RECORDED, NOT FIXED -- the third instance of this same collapse.
+            #
+            # 401 and 403 still land in the generic error below, so a REVOKED
+            # API key is indistinguishable from a momentarily rejected one. The
+            # consequence is `AnalyticsEndpointGone`'s exactly: every
+            # publication in the fleet gets the identical answer, the collector
+            # records it per publication, retries daily to day 90 and pages on
+            # the way, and the alert's shape says "N posts lost their metrics"
+            # when the truth is "one credential is dead".
+            #
+            # Not fixed here because the evidence is not there yet and this
+            # module does not guess. What IS observed (plan 02-07, 2026-08-31)
+            # is that `X-API-Key` and no-auth both answer 401 -- controls proving
+            # the 200 meant authentication, not a survey of what a revoked key
+            # returns. Nobody has revoked a key and looked. Without that, a
+            # `CredentialRejected` type could only key on the status, which is
+            # exactly the reasoning `_raise_for_404` refuses.
+            #
+            # `ZernioNotConfigured` already covers the adjacent case (the secret
+            # is absent or unreadable) and the collector already treats it as
+            # per-account rather than fatal (WR-02), so the gap is specifically
+            # "the store had a key and the provider rejected it".
+            #
+            # To close it: revoke a key in the Zernio dashboard, call
+            # `get_analytics`, transcribe the body, and give it the
+            # `AnalyticsEndpointGone` treatment -- cycle-fatal, one finding
+            # subject'd on the credential, no publication marked.
             raise PlatformError(
                 f"Zernio {method} {path} returned {status}",
                 payload=payload,

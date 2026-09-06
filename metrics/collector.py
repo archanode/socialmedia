@@ -435,12 +435,43 @@ SELECT DISTINCT ON (p.id)
 """
 
 
+class MetricsSchemaOutOfDate(RuntimeError):
+    """
+    The database has no `publications.metrics_state`. Migration 012 is unapplied.
+
+    Typed, and loud, because of WINDOWS #33: NOTHING BUT THE TEST SUITE APPLIES
+    MIGRATIONS. The suite migrates its own database, so every test here passes
+    against a fully-migrated schema while production can sit several behind and
+    nothing reports the drift until a runtime error.
+
+    Without this, that runtime error would be an `UndefinedColumn` raised inside
+    `_live_publications`, caught by `metrics_job`'s outer handler, logged, and
+    turned into an empty finding list -- a collector that runs on schedule, logs
+    that it ran, and collects nothing. That is CR-01's failure exactly, and it
+    would be introduced BY the commit that fixed a different one.
+
+    So the message names the command instead:
+
+        .venv\\Scripts\\python.exe -m db.migrate
+    """
+
+
 def _live_publications(
     conn: psycopg.Connection, now: dt.datetime, horizon_days: int
 ) -> list[LivePublication]:
-    rows = conn.execute(
-        _LIVE_PUBLICATIONS_SQL, {"now": now, "horizon": horizon_days}
-    ).fetchall()
+    try:
+        rows = conn.execute(
+            _LIVE_PUBLICATIONS_SQL, {"now": now, "horizon": horizon_days}
+        ).fetchall()
+    except psycopg.errors.UndefinedColumn as exc:
+        raise MetricsSchemaOutOfDate(
+            "metrics collection needs publications.metrics_state, added by "
+            "db/migrations/012_publications_metrics_state.sql, and this "
+            "database does not have it. Nothing applies migrations "
+            "automatically (WINDOWS #33) -- run:  "
+            ".venv\\Scripts\\python.exe -m db.migrate\n"
+            f"Postgres said: {exc}"
+        ) from exc
     return [
         LivePublication(
             publication_id=row[0],
@@ -837,6 +868,31 @@ def collect_metrics(
                 # when the DPAPI store under C:\ProgramData is momentarily
                 # unreadable, which is a per-account configuration fact, not a
                 # reason to abandon the other nineteen publications.
+                #
+                # RECORDED, NOT FIXED -- the same terminal-vs-transient collapse
+                # a fourth time, and this one contradicts a docstring in this
+                # module. `MetricsAccountNotConfigured` says of itself that it is
+                # "typed rather than skipped silently: a publication nobody can
+                # collect for is a publication heading for
+                # `metrics.terminal_loss`, and the operator needs the cause
+                # recorded at the moment it is knowable, not inferred later from
+                # an alert about the consequence." It lands here instead, is
+                # recorded as one more `metrics.fetch_failed`, and the operator
+                # learns about it exactly as that docstring says they must not --
+                # from a gap alert days later, naming the consequence.
+                #
+                # Not fixed in this pass because the remedy differs. A missing
+                # `credential_ref` is an operator configuration fact about a post
+                # that is perfectly alive, so `metrics_state = 'unreadable'`
+                # would be the wrong word on the wrong row, and migration 012's
+                # CHECK deliberately closes the vocabulary at one value so a
+                # second one has to be an explicit decision rather than a new
+                # string in an UPDATE. The fix is a second state plus its own
+                # finding; the pattern to copy is `_stop_collecting`.
+                #
+                # This is the fourth seam where one control was built and its
+                # sibling left absent (404-for-a-post, the routing 404, 401/403
+                # in `connectors/zernio_client.py`, and this).
                 failed += 1
                 log_event(
                     conn,

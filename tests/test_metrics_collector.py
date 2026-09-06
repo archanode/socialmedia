@@ -44,7 +44,12 @@ from connectors.fakes.fake_zernio import (
     INSTAGRAM_ANALYTICS_FIELDS,
     FakeZernioPublisher,
 )
-from connectors.ports import AnalyticsResult, PlatformError, RateLimit
+from connectors.ports import (
+    AnalyticsResult,
+    PlatformError,
+    PostUnreadable,
+    RateLimit,
+)
 from connectors.zernio_client import RateLimited, ZernioNotConfigured
 from metrics import collector
 
@@ -956,6 +961,63 @@ def test_the_stop_is_recorded_on_the_row_with_the_cause_unverified(clean_b5_tabl
     assert stopped[0]["metrics_state"] == collector.METRICS_STATE_UNREADABLE
 
 
+class SilentlyUnreadableZernio(FakeZernioPublisher):
+    """
+    Raises `PostUnreadable` with a message that says NOTHING about uncertainty.
+
+    Exists for one mutation. The exception the real client raises already
+    contains "The CAUSE IS UNVERIFIED", so a test that only greps the recorded
+    reason for "UNVERIFIED" passes on the client's words even when the collector
+    contributes none of its own -- see the test below for the mutation that
+    proved it. This fake strips that borrowed evidence away.
+    """
+
+    def get_analytics(self, post_id: str):
+        raise PostUnreadable("404", status=404)
+
+
+def test_the_collector_writes_the_caveat_itself_not_borrowed_from_the_message(
+    clean_b5_tables,
+):
+    """
+    A DIRECT test, added because a mutation survived. Recorded verbatim:
+
+        M16-reason-drops-unverified -- delete "CAUSE UNVERIFIED:" from the reason
+        string `_stop_collecting` composes. 30 passed, 0 failed. SURVIVOR.
+
+    `test_the_stop_is_recorded_on_the_row_with_the_cause_unverified` asserts
+    `"UNVERIFIED" in reason` and looked like it covered this. It does not: the
+    reason appends `str(exc)`, and the client's own `PostUnreadable` message
+    already contains "The CAUSE IS UNVERIFIED", so the assertion was satisfied by
+    the exception's words while the collector contributed none of its own.
+
+    That matters beyond tidiness. `PlatformError`'s docstring is explicit that
+    forcing callers to read messages "is how a message reword becomes a
+    production incident" -- and here a reword of the client's message would
+    silently strip the caveat from every row this column ever holds, which is the
+    one place a future reader decides whether 'unreadable' meant 'deleted'.
+
+    So this drives an exception carrying NO uncertainty language at all. The
+    caveat has to come from the collector or it does not come.
+
+    The original assertion is left exactly as it was: it is still true, and
+    weakening or rewriting it would trade one blind spot for another.
+    """
+    conn = clean_b5_tables
+    pub = seed_publication(conn, platform="instagram", post_id="deleted-post")
+
+    collector.collect_metrics(
+        conn, lambda p: SilentlyUnreadableZernio(platform="instagram"), now=NOW
+    )
+
+    _state, reason, _at, _status = metrics_state(conn, pub)
+    assert "UNVERIFIED" in reason, (
+        "the collector borrowed its only statement of uncertainty from the "
+        "exception message; a reword upstream would silently strip it from the "
+        "row a human reads to decide whether the post was really deleted"
+    )
+
+
 def test_stopping_metrics_collection_never_touches_publication_status(
     clean_b5_tables,
 ):
@@ -1274,6 +1336,47 @@ def test_the_gap_detector_still_reads_rows_for_a_publication_it_can_fix(
 
     findings = collector.check_metric_gaps(conn, now=NOW)
     assert [f.subject for f in findings] == [str(pub)]
+
+
+def test_an_unmigrated_database_says_so_instead_of_collecting_nothing(
+    clean_b5_tables,
+):
+    """
+    The trap this fix would otherwise have set, per WINDOWS #33.
+
+    Nothing but the test suite applies migrations. The suite migrates its own
+    database, so every test above is green against a schema production may not
+    have -- and `_live_publications` now selects `publications.metrics_state`.
+
+    Untyped, that is an `UndefinedColumn` raised inside `_live_publications`,
+    swallowed by `metrics_job`'s outer handler, and turned into an empty finding
+    list: a collector that runs on schedule, logs that it ran, and collects
+    nothing. CR-01's exact failure, introduced by the commit that fixed a
+    different one.
+
+    The column is dropped by real DDL inside a transaction that unwinds -- the
+    idiom REQ-021's guard test established -- because a check that never meets a
+    missing column proves nothing about what happens when one is missing.
+    """
+    conn = clean_b5_tables
+    seed_publication(conn, platform="instagram", post_id="p")
+
+    with conn.transaction(force_rollback=True):
+        conn.execute("ALTER TABLE publications DROP COLUMN metrics_state")
+        with pytest.raises(collector.MetricsSchemaOutOfDate) as caught:
+            collector.collect_metrics(
+                conn, lambda p: NumericZernio(platform="instagram"), now=NOW
+            )
+
+    message = str(caught.value)
+    assert "012" in message, "the message must name the migration that is missing"
+    assert "db.migrate" in message, "and the command that applies it"
+
+    # The column is back, and collection works again -- so the test proves the
+    # rollback as well as the refusal.
+    assert collector.collect_metrics(
+        conn, lambda p: NumericZernio(platform="instagram"), now=NOW
+    ).collected == 1
 
 
 def test_a_dead_analytics_path_stops_the_cycle_and_blames_the_path(clean_b5_tables):
