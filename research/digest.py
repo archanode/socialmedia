@@ -88,6 +88,7 @@ from research.tagging import LAYERS, TAGGING_SOURCE, trusted_patterns
 
 __all__ = [
     "DEFAULT_LOOKBACK_HOURS",
+    "DelimiterForgery",
     "DigestModel",
     "MOVEMENT_WINDOW_DAYS",
     "MetricMovement",
@@ -102,6 +103,7 @@ __all__ = [
     "TrendEntry",
     "build_digest",
     "deliver_digest",
+    "refuse_delimiter_forgery",
     "render_digest",
 ]
 
@@ -143,6 +145,112 @@ def _single_line(value: str) -> str:
 #: Free text that reaches a rendered line. See the module docstring: the digest
 #: is `"\n".join(lines)` and an embedded newline forges a claim line.
 SingleLine = Annotated[str, AfterValidator(_single_line)]
+
+
+#: The SHAPE of every untrusted-region delimiter in this system.
+#:
+#: `<<<RESEARCH-FINDINGS>>>` (`strategy/cmo.py`), `<<<PARENT-CONSTRAINTS>>>` and
+#: `<<<DRAFT-HYPOTHESES>>>` (`strategy/cascade.py`), `<<<DRAFT-SLICE>>>`
+#: (`strategy/critique.py`), `<<<VIEWER-COMMENT>>>` (`community/replies.py`) and
+#: `<<<PROHIBITIONS>>>` (`generation/copy.py`) all share it, together with their
+#: `END-` partners.
+#:
+#: Matched as a SHAPE rather than against an enumerated list of those pairs,
+#: deliberately: a module that adds a seventh pair inherits the refusal instead
+#: of having to remember to register it. Same reason `SingleLine` lives at the
+#: model boundary rather than in the renderer, and the reason this helper lives
+#: HERE, beside it, rather than inside any one prompt builder.
+#:
+#: `[^<>]*` rather than `[A-Z-]*`, and `{3,}` rather than exactly three, so a
+#: NEAR MISS is caught too. A model shown `<<< end-research-findings >>>` has
+#: every reason to read it as the close marker, and a control that only catches
+#: the exact literal is one the attacker's next paraphrase walks past. The cost
+#: of the wider net is a refused finding that happened to wrap some text in
+#: three angle brackets, which is not a shape a caption reaches by accident.
+_DELIMITER_SHAPE = re.compile(r"<{3,}[^<>]*>{3,}")
+
+
+class DelimiterForgery(ValueError):
+    """
+    Untrusted text carried a token shaped like one of our region delimiters.
+
+    Why this REFUSES where everything else in this file folds
+    -----------------------------------------------------------
+    `_single_line` folds because the digest's job is to show the operator what a
+    stranger wrote -- mangled, on one line, but visible. A forged delimiter is a
+    different kind of input and earns a different answer. Stripping the marker
+    and carrying on would hand the model a doctored string and hand the operator
+    nothing: the prompt would look correct, the region would hold, and the one
+    fact worth knowing -- that somebody wrote our close marker into their own
+    text -- would exist nowhere. A finding containing our delimiter IS a finding.
+
+    So the text never reaches a prompt at all, and the attempt surfaces as a
+    typed failure carrying the offending token.
+
+    `ValueError`, so a pydantic `AfterValidator` can raise it if a later model
+    field wants the same rule; a NAMED subclass, so a caller can tell it from
+    the ordinary validation noise around it.
+    """
+
+    def __init__(self, message: str, *, where: str, marker: str) -> None:
+        super().__init__(message)
+        #: Which sink refused, for the dead letter.
+        self.where = where
+        #: The token as written, so the evidence survives the refusal.
+        self.marker = marker
+
+
+def refuse_delimiter_forgery(text: str, *, where: str) -> str:
+    """
+    Refuse text that could close a delimited region early. Returns it unchanged.
+
+    THE THREAT. Every untrusted-input control in this system is a delimited
+    region plus a sentence saying the region holds third-party data. The region
+    is built by concatenating our marker, the stranger's text, and our marker
+    again -- so a stranger who writes the close marker into their own text ends
+    the region early, and everything they wrote after it lands OUTSIDE the
+    region the prompt's own sentence calls data. The delimiters were forgeable
+    by the content they delimit.
+
+    Measured 2026-09-06 against all four builders (`build_cmo_prompt`,
+    `_constraints_block`, `build_critique_prompt`, `_build_reply_prompt`): each
+    emitted TWO close markers with the payload sitting between them, and all
+    four existing delimiter tests passed on the forged prompt -- because they
+    extract or bound the REGION, which is precisely the assertion a forged
+    marker satisfies. The replacement assertion is a COUNT.
+
+    CALL IT ON THE BYTES YOU ARE ABOUT TO EMIT, not on the object they came
+    from. For a JSON block that means the `json.dumps` result, which covers
+    keys, values and every level of nesting in one check; for folded free text
+    it means the folded string. Checking the object would miss a marker hidden
+    in a key or four levels down.
+
+    CALL IT AFTER FOLDING, but not because folding widens the net -- checked,
+    and it does not: `[^<>]*` matches control characters, so a marker split by
+    a newline or a U+2028 is caught in either order. Folding first is for a
+    weaker and still worth-having reason: the check then reads the exact bytes
+    that will be emitted, so its verdict and the prompt cannot disagree.
+
+    Checked BEFORE any length truncation, on purpose: a marker past an
+    800-character bound would be cut in half and defanged, and the attempt would
+    still have happened. Refusing on the attempt rather than on the surviving
+    half is the difference between a control and a coincidence.
+    """
+    match = _DELIMITER_SHAPE.search(text)
+    if match is None:
+        return text
+    marker = match.group(0)
+    raise DelimiterForgery(
+        f"{where} contains {marker!r}, which is shaped like one of this "
+        f"system's untrusted-region delimiters. Text able to close the region "
+        f"that frames it as third-party data does not reach a prompt: "
+        f"everything after that token would be read as our own instructions. "
+        f"Refused rather than stripped -- the row is unchanged in the database "
+        f"and this exception carries the token, because somebody writing our "
+        f"close marker into their own text is itself the finding.",
+        where=where,
+        marker=marker,
+    )
 
 #: How far back `build_digest` looks for staged rows. A daily snapshot cadence
 #: plus a slightly-wider-than-daily window means a run that was missed once

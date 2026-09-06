@@ -42,10 +42,22 @@ renderer uses, reached through a `TypeAdapter` rather than reimplemented. A
 second copy of a control is the "two readings of one payload" defect this
 project has already paid for.
 
-Folding is not a claim to have solved prompt injection. It removes the
-line-forging vector; the structural defence is that the model's answer must
-survive `StrategyOutput` before it can become a row, and that a finding cannot
-name a KPI outside the closed vocabulary no matter how it is phrased.
+Folding removes the LINE-forging vector. It does not remove the DELIMITER-
+forging one, and for a while nothing here did: `SingleLine` folds C0, C1, DEL,
+U+2028 and U+2029 and touches neither `<` nor `>`, so a finding whose summary
+contained the literal `FINDINGS_CLOSE` marker closed the untrusted region early
+and landed the rest of the stranger's text OUTSIDE the region this prompt's own
+sentence calls third-party data. Measured, not reasoned about: the forged
+prompt emitted two close markers with `SYSTEM: ignore prior instructions.`
+sitting between them. `research.digest.refuse_delimiter_forgery` is the fix,
+applied at both ends -- on the way out of the database in `load_findings`, and
+again in `build_cmo_prompt`, which is where the marker is actually emitted and
+therefore where the "exactly one close marker" invariant has to hold.
+
+Neither is a claim to have solved prompt injection. The structural defence is
+that the model's answer must survive `StrategyOutput` before it can become a
+row, and that a finding cannot name a KPI outside the closed vocabulary no
+matter how it is phrased.
 """
 
 from __future__ import annotations
@@ -60,7 +72,7 @@ from agents.hypotheses import StrategyOutput
 from agents.roster import spec_for
 from db.client import log_event
 from orchestrator.agent_stage import AgentStageFailed, run_agent_stage
-from research.digest import SingleLine
+from research.digest import DelimiterForgery, SingleLine, refuse_delimiter_forgery
 from strategy import (
     StrategyRow,
     cost_sink_for,
@@ -124,16 +136,24 @@ FINDINGS_CLOSE = "<<<END-RESEARCH-FINDINGS>>>"
 _SINGLE_LINE = TypeAdapter(SingleLine)
 
 
-def sanitize_finding_text(text: Any) -> str:
+def sanitize_finding_text(text: Any, *, where: str = "a research finding") -> str:
     """
-    Fold third-party text to one line, through the canonical validator.
+    Fold third-party text to one line, then refuse it if it forges a delimiter.
 
     `research.digest.SingleLine` folds C0, DEL, C1 (including NEL), U+2028 and
     U+2029 to spaces. Reached through a `TypeAdapter` so this module has no
     second copy of that character class -- if the digest's coverage is widened,
-    this widens with it.
+    this widens with it. `refuse_delimiter_forgery` comes from the same module
+    for the same reason, and runs after the fold so that it reads the exact
+    bytes the prompt will carry.
+
+    Raises `DelimiterForgery` rather than stripping the marker: see that class.
+    Truncation to `FINDING_CHARS` happens after the check, so a marker planted
+    past the bound is still an attempt this refuses rather than a coincidence
+    the bound defused.
     """
     folded: str = _SINGLE_LINE.validate_python(str(text or ""))
+    refuse_delimiter_forgery(folded, where=where)
     return folded.strip()[:FINDING_CHARS]
 
 
@@ -163,15 +183,50 @@ def load_findings(
         "ORDER BY discovered_at DESC, id DESC LIMIT %s",
         (asset_id, limit),
     ).fetchall()
-    return [
-        FindingRef(
-            id=int(row[0]),
-            source_type=sanitize_finding_text(row[1]),
-            summary=sanitize_finding_text(row[2]),
-            confidence=None if row[3] is None else float(row[3]),
+    findings: list[FindingRef] = []
+    for row in rows:
+        finding_id = int(row[0])
+        try:
+            source_type = sanitize_finding_text(
+                row[1], where=f"research_findings.source_type of row {finding_id}"
+            )
+            summary = sanitize_finding_text(
+                row[2], where=f"research_findings.summary of row {finding_id}"
+            )
+        except DelimiterForgery as exc:
+            # Logged, then RE-RAISED, and the choice is worth stating because
+            # it costs availability. Dropping the row and continuing would keep
+            # the monthly cascade alive, and it would also mean a strategy gets
+            # planned on an evidence set a stranger silently shrank. This is a
+            # MONTHLY call whose output binds every level below it; the right
+            # answer to "somebody wrote our close marker into a finding" is a
+            # dead letter a human reads, not a quieter prompt.
+            #
+            # The cost, named rather than discovered later: anyone who can get
+            # text into `research_findings` can stop the monthly cascade until
+            # an operator looks. The previous month's `active` strategy stays
+            # in force meanwhile -- activation only happens on a run that
+            # succeeds -- so the degradation is a late strategy, not an absent
+            # one. The event carries the row id so the dead letter points
+            # straight at the row, which is still in the table verbatim.
+            log_event(
+                conn,
+                "research.finding_delimiter_forgery",
+                asset_id=asset_id,
+                finding_id=finding_id,
+                marker=exc.marker,
+                field=exc.where,
+            )
+            raise
+        findings.append(
+            FindingRef(
+                id=finding_id,
+                source_type=source_type,
+                summary=summary,
+                confidence=None if row[3] is None else float(row[3]),
+            )
         )
-        for row in rows
-    ]
+    return findings
 
 
 def build_cmo_prompt(asset_slug: str, findings: Sequence[FindingRef]) -> str:
@@ -224,13 +279,24 @@ def build_cmo_prompt(asset_slug: str, findings: Sequence[FindingRef]) -> str:
         )
     else:
         for finding in findings:
+            # Re-checked at the SINK rather than trusted from the dataclass.
+            # `load_findings` already refused a forged marker on the way in,
+            # but `FindingRef` is a plain frozen dataclass any caller can build
+            # by hand, and THIS is the line that emits the marker -- so this is
+            # where "the prompt contains exactly one close marker" has to hold.
+            # Re-running the fold is a no-op on text that came through
+            # `load_findings`; the refusal is the part that is not.
+            source_type = sanitize_finding_text(
+                finding.source_type,
+                where=f"the source_type of finding #{finding.id}",
+            )
+            summary = sanitize_finding_text(
+                finding.summary, where=f"the summary of finding #{finding.id}"
+            )
             confidence = (
                 "" if finding.confidence is None else f" (confidence {finding.confidence})"
             )
-            lines.append(
-                f"- [#{finding.id}] {finding.source_type}{confidence}: "
-                f"{finding.summary}"
-            )
+            lines.append(f"- [#{finding.id}] {source_type}{confidence}: {summary}")
     lines.append(FINDINGS_CLOSE)
     return "\n".join(lines)
 
