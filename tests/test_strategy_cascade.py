@@ -345,6 +345,92 @@ def test_a_cmo_that_cites_nothing_produces_a_draft_that_cannot_be_activated(
     assert caught.value.reason == "no_evidence"
 
 
+class LosesTheActivationRace:
+    """
+    A connection proxy that lets somebody else win the CAS race.
+
+    Delegates everything, and exactly once -- immediately before the UPDATE
+    that promotes the draft -- moves the row out of `draft`, which is what a
+    concurrent stage, an operator's psql session or a re-driven resume can do
+    in the gap the autocommit connection leaves between the read and the write.
+
+    Done HERE rather than by monkeypatching a rowcount on purpose: the zero
+    then comes from Postgres evaluating the `AND status = 'draft'` predicate
+    against a row that really changed, not from a double asserting what
+    Postgres would have said. A test that stubs the number it is checking
+    proves only that the branch is reachable.
+    """
+
+    def __init__(self, conn):
+        self._conn = conn
+        self.raced = False
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+    def execute(self, query, params=None):
+        if not self.raced and "SET status = 'active'" in query:
+            self.raced = True
+            self._conn.execute(
+                "UPDATE strategies SET status = 'superseded' WHERE id = %s",
+                (params[1],),
+            )
+        return self._conn.execute(query, params)
+
+
+def test_an_activation_that_updates_no_rows_refuses_instead_of_reporting_success(
+    clean_b5_tables,
+):
+    """
+    UF-2: `activate_strategy` discarded its UPDATE's rowcount.
+
+    The UPDATE carries `AND status = 'draft'` -- a compare-and-swap -- and the
+    rowcount was the only thing that said whether the swap took. Thrown away,
+    zero rows updated returned `"activated"` and wrote a `strategy.activated`
+    event, and that lands in `pipeline_stages.output_json` where it reads as a
+    successful promotion forever. The row, meanwhile, is not active.
+
+    Two assertions, and the second is the one about ORDER. Refusing is not
+    enough if the event was already written: the forensic trail would then
+    assert a promotion the database disagrees with, which is worse than no
+    trail. So the test checks both that it raised AND that nothing was logged.
+    """
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn)
+    row = insert_strategy(
+        conn,
+        asset_id=seed.asset_id,
+        channel_id=None,
+        level="portfolio",
+        output=StrategyOutput.model_validate(portfolio_payload()),
+        created_by_agent="cmo",
+    )
+    racing = LosesTheActivationRace(conn)
+
+    with pytest.raises(ActivationRefused) as caught:
+        activate_strategy(
+            racing, strategy_id=row.id, evidence_refs=list(seed.finding_ids)
+        )
+
+    assert racing.raced, "the race never happened, so nothing was exercised"
+    assert caught.value.reason == "lost_race"
+    assert caught.value.strategy_id == row.id
+    assert (
+        conn.execute(
+            "SELECT status FROM strategies WHERE id = %s", (row.id,)
+        ).fetchone()[0]
+        != "active"
+    )
+    assert (
+        conn.execute(
+            "SELECT count(*) FROM events WHERE category = 'strategy.activated' "
+            "AND detail->>'strategy_id' = %s",
+            (str(row.id),),
+        ).fetchone()[0]
+        == 0
+    ), "an activation that did not happen was written to the forensic trail"
+
+
 def test_the_cmo_prompt_carries_the_seeded_findings_with_their_row_ids(
     clean_b5_tables,
 ):

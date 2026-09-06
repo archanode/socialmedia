@@ -200,6 +200,30 @@ def next_version(
     `IS NOT DISTINCT FROM` rather than `=` for `channel_id`: portfolio and asset
     rows carry NULL there, and `NULL = NULL` is NULL, so an equality predicate
     would match nothing and every portfolio strategy would forever be version 1.
+
+    What this function does NOT guarantee, checked while fixing UF-2
+    -----------------------------------------------------------------
+    `activate_strategy` had a compare-and-swap whose rowcount it discarded, so
+    a lost race reported success. This function was checked for the same shape
+    and does NOT have it: there is no UPDATE here, and `insert_strategy`
+    consumes its INSERT's `RETURNING id` rather than throwing it away.
+
+    It has a DIFFERENT and unfixed weakness, and it is written here rather than
+    left implied. This is a read (`MAX(version) + 1`) followed by an INSERT in
+    `insert_strategy`, on an autocommit connection, with NO unique index on
+    `(asset_id, level, channel_id, version)` -- verified against
+    `db/migrations/`, where the only unique index outside the primary keys is
+    `uq_competitor_posts_competitor_url`. So two concurrent writers for the
+    same lineage can both read 2 and both write version 3, and the recursive
+    `parent_version_id` walk would then have two answers. Nothing but serial
+    execution prevents it today.
+
+    The fix is a migration adding that index plus a partial unique index for
+    "one active row per level" (05-REVIEW WR-10), not a code change here, and
+    it is deliberately NOT bundled into the UF-2 fix: adding a unique index to
+    a table that may already hold a duplicate is its own operation with its own
+    failure mode, and hiding it inside a rowcount fix would be the wrong place
+    to discover that.
     """
     row = conn.execute(
         "SELECT COALESCE(MAX(version), 0) + 1 FROM strategies "

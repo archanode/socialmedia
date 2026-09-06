@@ -798,11 +798,41 @@ def activate_strategy(
             strategy_id=strategy_id,
         )
 
-    conn.execute(
+    # The UPDATE carries a CAS predicate (`AND status = 'draft'`) and its
+    # ROWCOUNT is the only thing that says whether the predicate held. The
+    # SELECT above read `draft`, but connections are autocommit and no
+    # transaction spans the two statements, so between the read and the write
+    # another writer -- a concurrent stage, an operator's psql session, a
+    # re-driven resume -- can flip the row. Discarding the rowcount made that
+    # window silent: zero rows updated returned "activated" and wrote a
+    # `strategy.activated` event for an activation that did not happen, into
+    # `pipeline_stages.output_json`, where it reads as success forever.
+    #
+    # Checked BEFORE `log_event`, not after. The event is the forensic record
+    # of a promotion; writing it and then raising would leave the trail
+    # asserting something the database does not agree with, which is worse than
+    # no trail at all.
+    #
+    # `!= 1` rather than `== 0`: more than one row is impossible against a
+    # primary key, so this branch is about zero -- but a predicate written as
+    # "exactly the row I meant" does not need the reader to know that.
+    cursor = conn.execute(
         "UPDATE strategies SET status = 'active', evidence_refs = %s "
         " WHERE id = %s AND status = 'draft'",
         (json.dumps(refs), strategy_id),
     )
+    if cursor.rowcount != 1:
+        raise ActivationRefused(
+            f"the activation of strategy {strategy_id} ({level} level) "
+            f"affected {cursor.rowcount} rows, not 1. The row read as 'draft' "
+            f"a moment ago and no longer matches `status = 'draft'`, so "
+            f"something else changed it between the read and the write -- "
+            f"these connections are autocommit and nothing holds the two "
+            f"statements together. Reporting this as an activation would put a "
+            f"promotion that did not happen into the stage output.",
+            reason="lost_race",
+            strategy_id=strategy_id,
+        )
     log_event(
         conn,
         "strategy.activated",
