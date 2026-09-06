@@ -122,12 +122,22 @@ B5_SCHEMA: dict[str, frozenset[str]] = {
     # by NAME for the reason stated above `content_variants`: the discharge for a
     # deliberate extension is writing it down, not relaxing the equality check.
     #
-    # They record where METRICS collection for a publication stopped and why,
-    # after `connectors/zernio_client.py` learned to tell a per-post 404 from a
-    # transient failure -- previously the collector retried both to
-    # `RETENTION_DAYS = 90` and paged daily. `metrics_state` is NULL for every
-    # publication still being collected and `'unreadable'` once the platform
-    # answered 404 for that specific post.
+    # They record what the collector CONCLUDED about a publication's metrics and
+    # why. `metrics_state` is NULL for every publication nothing has been
+    # concluded about, and one of two values otherwise -- a closed vocabulary,
+    # widened from one to two by migration 013 on 2026-09-07 and still closed:
+    #
+    #   'unreadable'    the platform answered 404 for that specific post.
+    #                   Polling STOPS (migration 012).
+    #   'sync_stalled'  the provider kept answering HTTP 202 'still syncing'
+    #                   past the post's maturation window with zero rows to show
+    #                   for it. Polling CONTINUES; only the repeated page stops,
+    #                   and the state clears itself if a reading lands
+    #                   (migration 013).
+    #
+    # Both replace the same defect from opposite ends: the collector used to
+    # retry a hopeless read to `RETENTION_DAYS = 90` and page every day on the
+    # way. Neither value claims a post was deleted -- see WINDOWS #34 and #36.
     #
     # Worth noting HERE, next to the vocabulary, why they are not one more value
     # of `status`: `status` is the publish path's own vocabulary and REQ-001's
