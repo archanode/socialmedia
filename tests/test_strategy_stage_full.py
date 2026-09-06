@@ -72,6 +72,14 @@ from tests.seeded_strategy import (
 #: reason `tests/test_strategy_cascade.py` says it: `exploration_floor` is null
 #: in `config/invariants.yaml`, so the production path refuses. No calendar in
 #: this file has ever been built from the invariant.
+#:
+#: AND THE PART THIS FILE ALONE CANNOT SAY (05-VERIFICATION):
+#: NO CALENDAR HERE HAS EVER BEEN BUILT BY CODE THAT READ THE INVARIANT --
+#: not in this file, not in the two cycle files, not in either LIVE run.
+#: Every proof of criterion 1's calendar leg patches the production refusal
+#: out. Stated in full at
+#: `tests/test_strategy_cycle.py::CALENDAR_PROVEN_ONLY_UNDER_A_PATCHED_REFUSAL`
+#: and checked by the test named there.
 TEST_EXPLORATION_FLOOR = 0.20
 
 SECOND_CHANNEL = {

@@ -391,7 +391,7 @@ def test_no_superseded_security_claims() -> None:
 
     The policy said platform tokens live in "the operating system credential
     store, not in files". Deviation 3 moved them to a DPAPI-encrypted file at
-    C:\ProgramData -- so the sentence became specifically, checkably wrong in a
+    C:\\ProgramData -- so the sentence became specifically, checkably wrong in a
     document written to be checked. Nothing failed, because nothing tied the
     prose to the implementation it describes. This does."""
     for path in (PRIVACY, TERMS):

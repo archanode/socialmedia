@@ -115,13 +115,47 @@ from tests.seeded_strategy import (
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 
+#: THE SENTENCE NO SINGLE DOCSTRING IN THIS REPOSITORY CAN SAY.
+#:
+#: 05-VERIFICATION's finding, and the reason it is written HERE rather than in
+#: one more test's docstring: every patch site is individually honest, and the
+#: honesty does not add up on its own. Each one says "this test supplies the
+#: floor because the invariant is null". None of them can say what is only true
+#: collectively, because none of them can see the others.
+#:
+#: NO CALENDAR HERE HAS EVER BEEN BUILT BY CODE THAT READ THE INVARIANT.
+#: `resolve_exploration_floor()` is the FIRST statement of
+#: `run_calendar` and raises `InvariantNotSet` while `exploration_floor` is
+#: null, so the calendar leg of criterion 1 -- "to a populated calendar with
+#: content items" -- and the whole of criterion 3 have been demonstrated ONLY
+#: by code handed a value the production code refuses to supply. That includes
+#: both LIVE runs: 05-01's tracer and 05-05's degraded-live cycle patch it too.
+#:
+#: This is a disclosure, not an accusation. The patches are legitimate: the
+#: floor is a governance number REQ-008 reserves to an operator, it is genuinely
+#: unset, and a test that wrote one would be the actual violation. What was
+#: missing is that a green suite reads, to anybody who has not counted the patch
+#: sites, as though the calendar path runs end to end on production settings. It
+#: does not, and it cannot until an operator writes a number in 0.15-0.25.
+#:
+#: `test_every_cycle_proof_in_this_repository_patches_the_production_refusal`
+#: keeps this true rather than merely stated: it counts the patch sites across
+#: the whole suite, requires this marker in every file that has one, and goes
+#: RED the moment the key is set -- which is exactly when this note stops being
+#: accurate and somebody has to re-read it.
+CALENDAR_PROVEN_ONLY_UNDER_A_PATCHED_REFUSAL = (
+    "NO CALENDAR HERE HAS EVER BEEN BUILT BY CODE THAT READ THE INVARIANT"
+)
+
 #: Supplied EXPLICITLY by every test in this file, and said out loud.
 #:
 #: `config/invariants.yaml` ships `exploration_floor: null`, so
 #: `strategy_stage.resolve_exploration_floor` raises on the production path.
 #: No calendar in this repository -- seeded, live or otherwise -- has ever been
 #: built from the invariant. 0.20 is the midpoint of REQ-012's band, chosen as a
-#: TEST value; nothing in this file writes it anywhere.
+#: TEST value; nothing in this file writes it anywhere. See
+#: `CALENDAR_PROVEN_ONLY_UNDER_A_PATCHED_REFUSAL` above for what that means when
+#: every such site in the suite is counted rather than read one at a time.
 TEST_EXPLORATION_FLOOR = 0.20
 
 #: Supplied EXPLICITLY wherever a correlation audit runs here.
@@ -1367,12 +1401,28 @@ CRITERION_EVIDENCE: dict[int, CriterionEvidence] = {
             "own-performance sections are empty and say why."
         ),
         not_proven=(
-            "A cycle on HEALTHY real research. Phase 4 cannot produce one: "
+            "TWO gaps, and the second was recorded nowhere until "
+            "05-VERIFICATION found it. "
+            "(1) A cycle on HEALTHY real research. Phase 4 cannot produce one: "
             "competitor_median_min_n is null so outlier scoring refuses, the "
             "REQ-017 canary is unreachable, and scraping needs an unpurchased "
             "residential proxy (04-VERIFICATION). The degraded-live leg is the "
-            "closest thing that exists."
+            "closest thing that exists. "
+            "(2) THE FINAL CLAUSE -- 'to a populated calendar with content "
+            "items' -- has never run on the production path. exploration_floor "
+            "is null, resolve_exploration_floor() is the first statement of "
+            "run_calendar and raises, and EVERY cycle proof in this repository "
+            "patches it out: eleven sites in three files, including BOTH live "
+            "runs. No calendar has ever been built by code that read the "
+            "invariant. Each patch is legitimate and each site says so; what "
+            "no single site can say is that they all do, which is why a green "
+            "suite reads as an end-to-end proof it is not. See "
+            "CALENDAR_PROVEN_ONLY_UNDER_A_PATCHED_REFUSAL and "
+            "test_every_cycle_proof_in_this_repository_patches_the_production_"
+            "refusal. Operator action: a number in 0.15-0.25, then one cycle "
+            "with no monkeypatch."
         ),
+        depends_on_null_key="exploration_floor",
     ),
     2: CriterionEvidence(
         keywords=("narrative", "schema validation", "not by review"),
@@ -1442,14 +1492,29 @@ CRITERION_EVIDENCE: dict[int, CriterionEvidence] = {
         proven=(
             "The quota is fixed before confidence is consulted -- proven by a "
             "pure-reorder mutation with byte-identical output that went red on "
-            "the ORDER assertion alone -- and the share lands in band under an "
-            "EXPLICITLY SUPPLIED floor of 0.20."
+            "the ORDER assertion alone -- and the share is at or above the "
+            "floor at every legal weekly volume, under an EXPLICITLY SUPPLIED "
+            "floor."
         ),
         not_proven=(
-            "REQ-012 IN FORCE. exploration_floor is null, so the production "
+            "TWO things, and neither is a coverage gap. "
+            "(1) REQ-012 IN FORCE. exploration_floor is null, so the production "
             "resolver refuses and no calendar has ever been built on the "
-            "invariant path. Every proof above supplies the floor as a test "
-            "argument. Operator action: write a number in 0.15-0.25."
+            "invariant path -- every proof above supplies the floor as a test "
+            "argument, and so does every other cycle proof in the repository "
+            "(eleven patch sites, three files, both live runs). Operator "
+            "action: write a number in 0.15-0.25. "
+            "(2) THE BAND AS THIS CRITERION WORDS IT. 'Within the 15-25% band' "
+            "reads as a claim about the resulting SHARE; the code enforces it "
+            "on the input FLOOR. Measured across the whole legal input space, "
+            "26 of 63 (slots x floor) combinations put the share above 25% -- "
+            "six posts a week at floor 0.20 is 33.3%. That is arithmetic, not "
+            "a defect: at 1, 2, 3 and 7 slots NO integer count lands inside the "
+            "band at all, and where one does at a small volume it is below the "
+            "operator's floor, which REQ-012 forbids. So the ruling is that the "
+            "band bounds the floor, the share is recorded per week rather than "
+            "clamped, and THIS CRITERION'S WORDING is what needs amending. That "
+            "amendment is the owner's and has not been made."
         ),
         depends_on_null_key="exploration_floor",
     ),
@@ -1524,11 +1589,23 @@ CRITERION_EVIDENCE: dict[int, CriterionEvidence] = {
             "rather than defaulting when no ceiling is supplied."
         ),
         not_proven=(
-            "THE CEILING ITSELF. pairwise_correlation_ceiling is null and 0.3 "
-            "exists only as [ASSUMED] prose. 'Below the defined ceiling' cannot "
-            "be true while no ceiling is defined. A window straddling a design "
-            "cycle boundary measures 0.244 -- under 0.3, but not by much, so the "
-            "number an operator picks is a real decision about tolerated drift."
+            "TWO, now that WR-06 is closed. "
+            "(1) THE CEILING ITSELF. pairwise_correlation_ceiling is null and "
+            "0.3 exists only as [ASSUMED] prose. 'Below the defined ceiling' "
+            "cannot be true while no ceiling is defined. A window straddling a "
+            "design cycle boundary measures 0.244 -- under 0.3, but not by "
+            "much, so the number an operator picks is a real decision about "
+            "tolerated drift. "
+            "(2) A PRODUCTION CALLER. audit_calendar_correlation has zero: no "
+            "stage invokes it, so nothing it measures reaches "
+            "pipeline_stages.output_json and the control cannot fire. "
+            "REQUIREMENTS.md said '05-04 wires it'; 05-04 did not, and that "
+            "sentence is withdrawn. No phase currently owns the wiring. "
+            "WR-06 -- the pooled window and the underived levels, which would "
+            "have made the audit answer the wrong question even with a ceiling "
+            "and a caller -- IS closed: the window is scoped to one channel "
+            "through its tactic's strategy and the channel's own vocabulary is "
+            "a required argument."
         ),
         depends_on_null_key="pairwise_correlation_ceiling",
     ),
@@ -1575,6 +1652,118 @@ CRITERION_EVIDENCE: dict[int, CriterionEvidence] = {
         ),
     ),
 }
+
+
+#: Every file that patches the production exploration-floor refusal, and how
+#: many times. A LITERAL, so a new patch site has to be added here deliberately
+#: and a removed one has to be noticed.
+#:
+#: 05-VERIFICATION named four sites. There are eleven, in three files -- so the
+#: finding was understated rather than overstated, and counting them is the only
+#: way anybody would know.
+EXPLORATION_FLOOR_PATCH_SITES: dict[str, int] = {
+    "tests/test_strategy_cascade.py": 7,
+    "tests/test_strategy_cycle.py": 3,
+    "tests/test_strategy_stage_full.py": 1,
+}
+
+
+def _floor_patch_lines(relative_path: str) -> list[int]:
+    """Line numbers where this file patches `resolve_exploration_floor` out."""
+    tree = ast.parse((REPO_ROOT / relative_path).read_text(encoding="utf-8"))
+    return sorted(
+        node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "setattr"
+        and len(node.args) >= 2
+        and isinstance(node.args[1], ast.Constant)
+        and node.args[1].value == "resolve_exploration_floor"
+    )
+
+
+def test_every_cycle_proof_in_this_repository_patches_the_production_refusal():
+    """
+    The collective fact, made checkable instead of merely written down.
+
+    Each patch site's own docstring is honest and none of them can see the
+    others, so the sentence that matters -- every proof of the calendar leg runs
+    on a patched path, including both LIVE ones -- was true and recorded
+    nowhere. This test is where it lives:
+
+      * it COUNTS the sites across the whole suite, against a literal, so a new
+        one is a deliberate edit here and a removed one is noticed;
+      * it requires every file that patches to carry the marker, so a reader who
+        arrives at any one of them is told what the other ten mean;
+      * it re-executes the real resolver, so "the production path refuses" is
+        measured in this session rather than inherited from a comment;
+      * and it goes RED the moment `exploration_floor` is SET -- which is
+        precisely when this whole note stops being true and somebody has to
+        re-read it rather than inherit a stale caveat.
+
+    Deleting a patch is what SHOULD happen once an operator writes a number. The
+    literal above is what makes that a conversation rather than a silent diff.
+    """
+    found = {
+        path: _floor_patch_lines(path)
+        for path in sorted(
+            str(p.relative_to(REPO_ROOT)).replace("\\", "/")
+            for p in (REPO_ROOT / "tests").glob("test_*.py")
+        )
+    }
+    patching = {path: len(lines) for path, lines in found.items() if lines}
+    assert patching == EXPLORATION_FLOOR_PATCH_SITES, (
+        f"the set of tests that patch out `resolve_exploration_floor` changed: "
+        f"{patching}. If a patch was REMOVED because an operator set the floor, "
+        f"CRITERION_EVIDENCE[1] and [3] and "
+        f"CALENDAR_PROVEN_ONLY_UNDER_A_PATCHED_REFUSAL all describe a gap that "
+        f"no longer exists and must be rewritten, not merely re-counted."
+    )
+    assert sum(patching.values()) == 11
+
+    for path in patching:
+        source = (REPO_ROOT / path).read_text(encoding="utf-8")
+        assert CALENDAR_PROVEN_ONLY_UNDER_A_PATCHED_REFUSAL in source, (
+            f"{path} patches the production calendar refusal without carrying "
+            f"the collective statement, so a reader of that file alone cannot "
+            f"tell that every other proof does the same"
+        )
+
+    # The refusal is real, executed here rather than quoted.
+    with pytest.raises(InvariantNotSet) as refusal:
+        strategy_stage.resolve_exploration_floor()
+    assert "exploration_floor" in str(refusal.value)
+
+    # And it is the FIRST thing run_calendar does, so no part of the stage runs
+    # before it. A refusal further down would leave partial work behind and
+    # would make "the stage cannot begin" false.
+    body = ast.parse(
+        pathlib.Path(strategy_stage.__file__).read_text(encoding="utf-8")
+    )
+    run_calendar = next(
+        node
+        for node in body.body
+        if isinstance(node, ast.FunctionDef) and node.name == "run_calendar"
+    )
+    statements = [
+        ast.unparse(node)
+        for node in run_calendar.body
+        if not (
+            isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
+        )
+    ]
+    assert any("resolve_exploration_floor()" in line for line in statements[:3]), (
+        f"the floor is no longer resolved at the top of run_calendar: "
+        f"{statements[:3]}"
+    )
+
+    assert settings.load_invariants()["exploration_floor"] is None, (
+        "exploration_floor has been SET. Run one cycle with NO monkeypatch, "
+        "then delete the patches this test counts and rewrite "
+        "CALENDAR_PROVEN_ONLY_UNDER_A_PATCHED_REFUSAL -- the gap it describes "
+        "is closeable now and leaving the note would understate the system."
+    )
 
 
 def _roadmap_criteria() -> dict[int, str]:

@@ -114,6 +114,16 @@ from tests.seeded_strategy import (
 #: calendar has ever been built from the invariant. 0.20 is the midpoint of
 #: REQ-012's band, chosen here as a TEST value and never written to the
 #: invariants file by anything in this repository.
+#:
+#: AND THE PART THIS FILE ALONE CANNOT SAY (05-VERIFICATION):
+#: NO CALENDAR HERE HAS EVER BEEN BUILT BY CODE THAT READ THE INVARIANT.
+#: The docstring at the live tracer below calls its own patch "the
+#: honest statement of the gap", and it is -- individually. What no single site
+#: can state is that EVERY cycle proof in the suite does the same, including
+#: both live runs, so criterion 1's final clause and the whole of criterion 3
+#: rest on a patched path. Stated once, in full, at
+#: `tests/test_strategy_cycle.py::CALENDAR_PROVEN_ONLY_UNDER_A_PATCHED_REFUSAL`
+#: and checked by the test named there.
 TEST_EXPLORATION_FLOOR = 0.20
 
 WEEK_START = dt.datetime(2026, 9, 7, 0, 0, 0, tzinfo=dt.timezone.utc)
