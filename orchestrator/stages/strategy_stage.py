@@ -462,10 +462,14 @@ NOT_REVIEWED_REFUSAL = (
     "level's constraints were written by the SMM and shown to no specialist, "
     "so nothing has approved them and this cascade does not promote them. The "
     "draft stays draft and is reviewable. Making them promotable means running "
-    "the critique round per level -- channels x len(critic_roles()) additional "
-    "bounded calls, roughly $0.35-$0.75 per channel per run at the rates "
-    "measured in strategy/cascade.py -- which is an operator's spending "
-    "decision and is recorded in 05-REVIEW CR-03 as the open option."
+    "the critique round per level -- (1 + channels) additional rounds of "
+    "len(critic_roles()) bounded calls each. The two full cascades measured in "
+    ".planning/phases/05-agent-team-and-strategy-cascade/05-05-SUMMARY.md put "
+    "ONE five-critic round at $0.4223 and $0.5537, inside 12-call cascades "
+    "totalling $1.3047 and $1.6285 (n=2 runs, one channel). Extrapolating "
+    "those to a per-level round is arithmetic on n=2, not a measurement of the "
+    "per-level round, which has never been run. Recurring spend of that size "
+    "is an operator's decision; 05-REVIEW CR-03 records it as the open option."
 )
 
 
@@ -564,12 +568,16 @@ def _activate_the_critiqued_draft(
     Two remedies close that gap and they are not equivalent:
 
       (a) run the critique round PER LEVEL. The honest reading of "five
-          specialists review the draft", and it costs `channels x
-          len(critic_roles())` additional bounded calls -- roughly $0.35-$0.75
-          per channel per run at the rates measured in `strategy/cascade.py`,
-          on top of a cascade already measured at $1.30-$1.63. That is
-          recurring spend, so it is an operator's decision, not a fix pass's.
-          It also has to land in `expected_model_calls` on the same commit.
+          specialists review the draft", and it costs `(1 + channels)`
+          additional rounds of `len(critic_roles())` bounded calls each. What
+          IS measured, in 05-05-SUMMARY.md and nowhere in this file: one
+          five-critic round cost $0.4223 and $0.5537 across two runs, inside
+          12-call cascades totalling $1.3047 and $1.6285. n=2, one channel.
+          Anything said about the per-level round's cost is arithmetic on
+          those two numbers, not a measurement -- the per-level round has
+          never been run. Recurring spend of that size is an operator's
+          decision, not a fix pass's, and it also has to land in
+          `expected_model_calls` on the same commit.
 
       (b) restrict activation to what was reviewed. Costs nothing per run,
           refuses rather than proceeding on the unverified, and is the same

@@ -59,14 +59,25 @@ B5_SCHEMA: dict[str, frozenset[str]] = {
         "detected_at".split()
     ),
     # --- strategy (versioned) ---
+    #
+    # `run_id` on BOTH tables is the third documented extension, added by
+    # migration 010 for 05-REVIEW CR-02. Recorded by NAME, for the reason the
+    # `attribution_url` comment above gives at length: the discharge for a
+    # deliberate extension is writing it down, not relaxing the equality check
+    # that would otherwise have caught it. Rationale lives in
+    # db/migrations/010_strategy_run_linkage.sql -- in short, `resume_run`
+    # re-enters an interrupted stage from line one, and the only safe answer to
+    # "did I already write this level?" is keyed on the RUN. Keyed on "the
+    # latest row" instead, an emergency re-run would mistake last month's
+    # cascade for its own work and write nothing.
     "strategies": frozenset(
         "id asset_id channel_id level version parent_version_id "
         "constraints_json hypotheses_json status created_by_agent "
-        "evidence_refs created_at".split()
+        "evidence_refs created_at run_id".split()
     ),
     "tactics": frozenset(
         "id strategy_id owner_agent description target_kpi mechanism "
-        "eval_window_days status created_at".split()
+        "eval_window_days status created_at run_id".split()
     ),
     # --- content ---
     "content_items": frozenset(
