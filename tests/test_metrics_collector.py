@@ -1452,3 +1452,600 @@ def test_a_dead_path_pages_once_however_many_publications_are_waiting(
         f"paged {len(notifier.pages)} times for one wrong constant"
     )
     assert collector.ANALYTICS_PATH in notifier.pages[0]["title"]
+
+
+# ===========================================================================
+# The 202 that never ends (the 2026-09-07 defect)
+# ===========================================================================
+#
+# The block above fixed a 404 path that is real and that production is not
+# taking. Checked against the live event timeline and payloads: the two posts
+# the operator published on 2026-08-31 and deleted answer HTTP 202 "accepted,
+# still syncing", have answered it every day since 2026-09-01, and are still
+# answering it. So `PostUnreadable` never fires, `metrics_state` is never
+# written, and nothing bounded how long `pending` could persist:
+#
+#     2026-09-01 02:15  metrics.pending
+#     2026-09-02 02:15  metrics.pending + finding + paged
+#     ... identical, every day since ...
+#
+#     {"kind": "metrics.terminal_loss",
+#      "detail": {"age_days": 5.49, "platform": "instagram", "readings": 0,
+#                 "publication_id": 2, "maturation_days": 3}, "subject": "2"}
+#
+# Note what a pending publication does to the cadence, because it is why this
+# ran daily rather than tapering: `last_collected` is `max(collected_at)` from
+# `metrics_timeseries`, and a 202 writes NO ROWS. So `last_collected` stays NULL
+# forever and `_is_due` returns True on every single cycle. The tests below rely
+# on that -- eight cycles are eight calls -- and it is the production behaviour,
+# not a fixture artefact.
+#
+# Same discipline as the block above: every test proving the terminal path has a
+# sibling proving the transient path is untouched. Here the "transient path" is
+# larger than usual, because `sync_stalled` deliberately does NOT stop polling.
+
+
+class PendingForeverZernio(NumericZernio):
+    """
+    Zernio answers 202 "still syncing" and never delivers. Counts its calls.
+
+    A subclass rather than `NumericZernio(analytics_pending=True)` at the call
+    site so a test can flip `analytics_pending` mid-run and watch the recovery,
+    which is the half that makes marking at the maturation threshold safe.
+    """
+
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("analytics_pending", True)
+        super().__init__(*args, **kwargs)
+
+
+def test_a_pending_sync_past_its_window_with_no_readings_is_marked_stalled(
+    clean_b5_tables,
+):
+    """
+    THE DEFECT, directly: `pending` is now bounded.
+
+    Five days old, Instagram's three-day maturation window closed, zero rows,
+    and the provider still saying "syncing". Before this the collector believed
+    it indefinitely.
+
+    The threshold is not a new number. `readings == 0 and age_days >=
+    maturation_days` is the exact condition `check_metric_gaps` has raised
+    `metrics.terminal_loss` on since this module was written, and D-43 justifies
+    it -- REQ-004 can never score a post with no rows at window close, and the
+    in-window daily series is not backfillable by anyone. What changed is that
+    crossing it is now a TRANSITION recorded on the row instead of a state
+    re-derived every cycle.
+    """
+    conn = clean_b5_tables
+    pub = seed_publication(
+        conn, platform="instagram", post_id="stuck-post", published_days_ago=5.0
+    )
+    client = PendingForeverZernio(platform="instagram")
+
+    result = collector.collect_metrics(conn, lambda p: client, now=NOW)
+
+    assert result.stalled == 1
+    assert result.pending == 1, "a stalled sync is still a pending answer"
+    assert result.failed == 0 and result.stopped == 0, (
+        "a stalled sync is neither a failure to retry nor an ended collection"
+    )
+    assert metrics_state(conn, pub)[0] == collector.METRICS_STATE_SYNC_STALLED
+    assert metric_rows(conn) == [], "202 must never be written as an observation"
+
+
+def test_a_pending_sync_inside_its_window_is_left_alone(clean_b5_tables):
+    """
+    The transient sibling, and the one that is worse to get wrong.
+
+    A post half a day old that is still syncing is doing exactly what 202 means.
+    Marking it would page about a reading that was merely early -- the false
+    alarm D-43 says gets an alert channel muted -- and would put a word on the
+    row that the evidence does not support.
+
+    Without this test the whole fix could be implemented as "any 202 is stalled"
+    and every other test in this block would still pass.
+    """
+    conn = clean_b5_tables
+    pub = seed_publication(
+        conn, platform="instagram", post_id="fresh-post", published_days_ago=0.5
+    )
+
+    result = collector.collect_metrics(
+        conn, lambda p: PendingForeverZernio(platform="instagram"), now=NOW
+    )
+
+    assert result.pending == 1
+    assert result.stalled == 0
+    assert metrics_state(conn, pub)[0] is None
+    assert collector.check_metric_gaps(conn, now=NOW) == []
+
+
+def test_a_pending_sync_that_has_already_produced_readings_is_never_marked(
+    clean_b5_tables,
+):
+    """
+    The zero-readings/some-readings split, decided and pinned.
+
+    A post that gave three readings and then stalled has partial data worth
+    keeping and a loss that is still accumulating; one that never gave any has
+    nothing, and REQ-004 can never score it. They are different situations and
+    they get different treatment.
+
+    A publication with readings stays with the gap detector, where its missed
+    readings surface as `metrics.gap` -- the recoverable WARNING tier -- and stop
+    on their own the moment collection resumes. Those findings repeat because
+    each new missed reading is a NEW fact, which is not the unresolvable
+    forever-alert this fix is about.
+
+    This is also the narrowness control for `_stall_pending`: a mark keyed on
+    "pending past maturation" alone would silence the detector for publications
+    it can still legitimately report on.
+    """
+    conn = clean_b5_tables
+    pub = seed_publication(
+        conn, platform="instagram", post_id="stalled-late", published_days_ago=5.0
+    )
+    seed_reading(conn, pub, hours_ago=96.0)
+
+    result = collector.collect_metrics(
+        conn, lambda p: PendingForeverZernio(platform="instagram"), now=NOW
+    )
+
+    assert result.stalled == 0
+    assert metrics_state(conn, pub)[0] is None, (
+        "a publication with real history was silenced by the stall mark"
+    )
+    assert collector.check_metric_gaps(conn, now=NOW), (
+        "the detector must keep reporting a publication whose loss is still "
+        "accumulating and still partly recoverable"
+    )
+
+
+def test_a_stalled_publication_pages_once_not_once_a_day(clean_b5_tables):
+    """
+    The half the operator actually felt: one identical page every day since
+    2026-09-01, and still arriving.
+
+    Eight daily cycles with the cooldown neutralised between them -- the
+    confound `test_a_stopped_publication_pages_once_not_once_a_day` documents,
+    removed the same way, because `_suppressed_keys` compares `events.ts` against
+    the DATABASE's `now()` while `now` is injected, so eight cycles would
+    otherwise land in one real second.
+
+    `metrics.finding` is asserted alongside the page count because it is logged
+    unconditionally: it is the cooldown-independent half of the claim, and the
+    one that distinguishes "page once" from "page once an hour forever".
+    """
+    conn = clean_b5_tables
+    pub = seed_publication(
+        conn, platform="instagram", post_id="stuck-post", published_days_ago=5.0
+    )
+    notifier = FakeNotificationPort()
+    client = PendingForeverZernio(platform="instagram")
+
+    for day in range(8):
+        collector.metrics_job(
+            conn,
+            client_factory=lambda p: client,
+            notifier=notifier,
+            now=NOW + dt.timedelta(days=day),
+        )
+        conn.execute(
+            "UPDATE events SET ts = ts - make_interval(days => 1) "
+            "WHERE category = 'metrics.paged'"
+        )
+
+    assert len(notifier.pages) == 1, (
+        f"paged {len(notifier.pages)} times over 8 cycles with the cooldown "
+        f"neutralised; production paged once a day for six days for exactly "
+        f"this reason"
+    )
+    assert len(events(conn, "metrics.finding")) == 1, (
+        "the finding is being re-derived from the row every cycle rather than "
+        "raised once at the transition"
+    )
+    assert metrics_state(conn, pub)[0] == collector.METRICS_STATE_SYNC_STALLED
+
+
+def test_without_the_bound_the_same_harness_reproduces_the_daily_page(
+    clean_b5_tables,
+):
+    """
+    The teeth control for the test above, and a reproduction of the live bug.
+
+    An assertion that something happened ONCE is worth only as much as the proof
+    that the harness could have counted more. Here the bound is removed the only
+    way a test can remove it without touching the code -- by clearing
+    `metrics_state` after every cycle, which is precisely the world before this
+    fix: nothing bounded how long `pending` could persist, so the transition was
+    never recorded and the detector re-derived the finding from the row forever.
+
+    Eight cycles, eight pages. That is the shape of the production timeline.
+    """
+    conn = clean_b5_tables
+    seed_publication(
+        conn, platform="instagram", post_id="stuck-post", published_days_ago=5.0
+    )
+    notifier = FakeNotificationPort()
+    client = PendingForeverZernio(platform="instagram")
+
+    for day in range(8):
+        collector.metrics_job(
+            conn,
+            client_factory=lambda p: client,
+            notifier=notifier,
+            now=NOW + dt.timedelta(days=day),
+        )
+        conn.execute(
+            "UPDATE events SET ts = ts - make_interval(days => 1) "
+            "WHERE category = 'metrics.paged'"
+        )
+        # Un-bound it: forget the transition ever happened.
+        conn.execute(
+            "UPDATE publications SET metrics_state = NULL, "
+            "metrics_state_reason = NULL, metrics_state_at = NULL"
+        )
+
+    assert len(notifier.pages) == 8, (
+        f"the harness counted {len(notifier.pages)} pages with the bound "
+        f"removed; if it cannot count more than one, the 'pages once' "
+        f"assertion above proves nothing"
+    )
+
+
+def test_a_stalled_publication_is_still_asked_every_cycle(clean_b5_tables):
+    """
+    The difference between `sync_stalled` and `unreadable`, and the reason no
+    bound had to be invented.
+
+    A per-post 404 ends polling: another call gets the same refusal. A stalled
+    sync does not, because NOBODY HAS MEASURED how long a legitimate Zernio sync
+    can take -- 202 carries no SLA in the docs and the only 202 duration this
+    project has ever observed is the failing one. Stopping on a guess would
+    abandon a slow sync, and REQ-016 makes an un-taken reading permanent loss
+    rather than a delayed read.
+
+    So the "too tight" error direction is REMOVED rather than traded off: the
+    mark costs one page and no readings at all. This test is what holds that
+    open, and it is asserted against the 404 client in the same cycle count so
+    the contrast is a measurement rather than a claim.
+    """
+    conn = clean_b5_tables
+    # Distinct `credential_ref`s on purpose: `collect_metrics` caches one client
+    # per (credential_ref, platform), so two publications sharing an account
+    # would share an instance and this test would be measuring one client's
+    # calls twice.
+    stalled_pub = seed_publication(
+        conn,
+        platform="instagram",
+        handle="@stalled",
+        credential_ref="acct-stalled",
+        post_id="stuck-post",
+        published_days_ago=5.0,
+    )
+    stalled_client = PendingForeverZernio(platform="instagram")
+    unreadable_client = UnreadablePostZernio(platform="instagram")
+    seed_publication(
+        conn,
+        platform="instagram",
+        handle="@unreadable",
+        credential_ref="acct-unreadable",
+        post_id="deleted-post",
+        published_days_ago=5.0,
+    )
+
+    def factory(pub):
+        if pub.publication_id == stalled_pub:
+            return stalled_client
+        return unreadable_client
+
+    for day in range(8):
+        collector.collect_metrics(conn, factory, now=NOW + dt.timedelta(days=day))
+
+    assert len(stalled_client.analytics_calls) == 8, (
+        "polling stopped for a publication whose sync merely stalled; a "
+        "provider that recovers on day nine would then be invisible forever"
+    )
+    assert unreadable_client.analytics_calls == ["deleted-post"], (
+        "the 404 control regressed -- the two states must not have collapsed "
+        "into one behaviour"
+    )
+
+
+def test_the_stalled_state_clears_itself_when_a_reading_finally_lands(
+    clean_b5_tables,
+):
+    """
+    What makes marking at the already-decided maturation threshold safe.
+
+    `terminal_reported` makes the gap detector skip ANY publication carrying a
+    `metrics_state`, so a stalled row that recovered and kept the state would be
+    invisible to gap detection for the rest of its ninety days -- the silent
+    suppression D-43/CR-01 exists to prevent, introduced by the commit that
+    stopped a false alarm.
+
+    The state's premise is literally "zero readings". One row falsifies it, so
+    the state removes itself, with no human in the loop: the operator was told
+    once that the sync had stalled and must not have to remember to undo it.
+    """
+    conn = clean_b5_tables
+    pub = seed_publication(
+        conn, platform="instagram", post_id="slow-post", published_days_ago=5.0
+    )
+    client = PendingForeverZernio(platform="instagram")
+
+    collector.collect_metrics(conn, lambda p: client, now=NOW)
+    assert metrics_state(conn, pub)[0] == collector.METRICS_STATE_SYNC_STALLED
+
+    # The provider delivers on day six.
+    client.analytics_pending = False
+    later = NOW + dt.timedelta(days=1)
+    result = collector.collect_metrics(conn, lambda p: client, now=later)
+
+    assert result.unstalled == 1
+    assert result.collected == 1
+    assert metric_rows(conn, pub), "the recovered reading was not written"
+    state, reason, at, _status = metrics_state(conn, pub)
+    assert (state, reason, at) == (None, None, None), (
+        "the state outlived its own premise; the gap detector is now blind to "
+        "this publication for the rest of its retention window"
+    )
+    assert len(events(conn, "metrics.sync_recovered")) == 1
+
+    # And the detector is watching it again: age it out of its cadence and it
+    # must flag, exactly as an ordinary publication would.
+    assert [
+        f.subject
+        for f in collector.check_metric_gaps(conn, now=later + dt.timedelta(days=9))
+    ] == [str(pub)]
+
+
+def test_a_stalled_publication_that_answers_with_no_numbers_stays_stalled(
+    clean_b5_tables,
+):
+    """
+    The narrowness control for the self-clear.
+
+    A 200 whose every field is non-numeric writes no rows -- `_observations`
+    records the names under `skipped_non_numeric` and returns nothing. The
+    state's premise, zero readings, still holds, so clearing on "the call did not
+    raise" rather than on "rows were produced" would re-arm the daily page for a
+    publication that is still producing nothing.
+    """
+    conn = clean_b5_tables
+    pub = seed_publication(
+        conn, platform="instagram", post_id="stringy-post", published_days_ago=5.0
+    )
+    client = PendingForeverZernio(platform="instagram")
+
+    collector.collect_metrics(conn, lambda p: client, now=NOW)
+    assert metrics_state(conn, pub)[0] == collector.METRICS_STATE_SYNC_STALLED
+
+    # The bare fake: CITED key names, PLACEHOLDER string values, no numbers.
+    bare = FakeZernioPublisher(platform="instagram")
+    result = collector.collect_metrics(
+        conn, lambda p: bare, now=NOW + dt.timedelta(days=1)
+    )
+
+    assert result.unstalled == 0
+    assert metric_rows(conn, pub) == []
+    assert metrics_state(conn, pub)[0] == collector.METRICS_STATE_SYNC_STALLED
+
+
+def test_the_stall_reason_says_unverified_and_never_claims_deletion(
+    clean_b5_tables,
+):
+    """
+    The `[M]`-into-fact seam, and this state's is worse than the 404's.
+
+    A 202 is the provider saying the post is FINE and merely late, and the
+    temptation is to record either that reassurance or its opposite. Neither is
+    supported. This project has watched Zernio answer 202 for two posts the
+    operator deleted, every day for six days -- which establishes that a 202
+    cannot establish a post is alive, and establishes nothing whatever about a
+    post being dead. WINDOWS #34 is still open.
+
+    Note what this test does NOT have to defend against, and why. The 404 path
+    needed `test_the_collector_writes_the_caveat_itself_not_borrowed_from_the_message`
+    because its reason appends `str(exc)` and the client's own message already
+    contained "The CAUSE IS UNVERIFIED", so the assertion was satisfied by
+    borrowed words. There is no exception on this path at all -- a 202 is a
+    success -- so every word in the reason is composed by `_stall_pending` and
+    the caveat cannot be borrowed from anywhere. The absence is asserted below
+    against the function's signature so it stays an absence.
+    """
+    conn = clean_b5_tables
+    pub = seed_publication(
+        conn, platform="instagram", post_id="stuck-post", published_days_ago=5.0
+    )
+
+    collector.collect_metrics(
+        conn, lambda p: PendingForeverZernio(platform="instagram"), now=NOW
+    )
+
+    state, reason, at, _status = metrics_state(conn, pub)
+    assert state == collector.METRICS_STATE_SYNC_STALLED
+    assert state not in ("deleted", "gone", "missing"), (
+        "a cause nobody observed was written to the schema"
+    )
+    assert "UNVERIFIED" in reason
+    assert "stuck-post" in reason, "the reason must name the post it is about"
+    assert at == NOW, "the moment is bound explicitly, from the collector's one clock"
+
+    stalled_events = events(conn, "metrics.sync_stalled")
+    assert len(stalled_events) == 1
+    assert stalled_events[0]["publication_id"] == pub
+    assert stalled_events[0]["readings"] == 0
+    assert stalled_events[0]["maturation_days"] == 3
+
+    # The caveat is the collector's own words, structurally: `_stall_pending`
+    # takes no exception, so there is no message for it to borrow one from.
+    signature = inspect.signature(collector._stall_pending)
+    assert "exc" not in signature.parameters, (
+        "if this function starts taking an exception, the UNVERIFIED assertion "
+        "above can be satisfied by the exception's words instead of its own -- "
+        "the mutation that survived on the 404 path"
+    )
+
+
+def test_the_stall_page_says_collection_continues_and_will_self_heal(
+    clean_b5_tables,
+):
+    """
+    The page is the only place a wrong classification meets a human, and this
+    one has to say something the 404 page does not.
+
+    The 404 page says "collection STOPPED, here is the UPDATE that resumes it".
+    Saying that here would be false -- collection never stopped -- and an
+    operator who ran the quoted UPDATE expecting a repair would only re-arm the
+    alert. So this page has to state that polling continues, that the state
+    clears itself, and that the quoted UPDATE is a re-arm rather than a fix.
+    """
+    conn = clean_b5_tables
+    pub = seed_publication(
+        conn, platform="instagram", post_id="stuck-post", published_days_ago=5.0
+    )
+    notifier = FakeNotificationPort()
+
+    collector.metrics_job(
+        conn,
+        client_factory=lambda p: PendingForeverZernio(platform="instagram"),
+        notifier=notifier,
+        now=NOW,
+    )
+
+    assert len(notifier.pages) == 1
+    body = notifier.pages[0]["body"]
+    assert "UNVERIFIED" in body
+    assert "COLLECTION HAS NOT STOPPED" in body
+    assert "clears itself" in body, (
+        "the operator must be told the recovery is automatic, or they will wait "
+        "for a repair nobody has to perform"
+    )
+    assert "not a repair" in body, (
+        "the quoted UPDATE re-arms the alert; presenting it as a fix would send "
+        "the operator after a problem that is on the provider's side"
+    )
+    assert f"WHERE id = {pub};" in body
+
+
+def test_marking_a_stalled_sync_never_touches_publication_status(clean_b5_tables):
+    """
+    REQ-001, for the second `metrics_state` value as well as the first.
+
+    `status` is one half of the publish path's vocabulary and the idempotency key
+    is the other. Nothing about reading a number may create a path that writes a
+    post, and the cheapest way to implement this badly is to reuse the status
+    column that was already there.
+    """
+    conn = clean_b5_tables
+    pub = seed_publication(
+        conn, platform="instagram", post_id="stuck-post", published_days_ago=5.0
+    )
+    before = conn.execute(
+        "SELECT status, platform_post_id, idempotency_key, ai_disclosed "
+        "FROM publications WHERE id = %s",
+        (pub,),
+    ).fetchone()
+
+    collector.collect_metrics(
+        conn, lambda p: PendingForeverZernio(platform="instagram"), now=NOW
+    )
+
+    after = conn.execute(
+        "SELECT status, platform_post_id, idempotency_key, ai_disclosed "
+        "FROM publications WHERE id = %s",
+        (pub,),
+    ).fetchone()
+    assert after == before
+    assert after[0] == "published", (
+        "the post WAS published -- a fact about the past that a stalled metrics "
+        "sync cannot amend, and one REQ-001's idempotency check depends on"
+    )
+
+
+def test_the_two_states_gate_different_things(clean_b5_tables):
+    """
+    The semantic split migration 013 introduces, asserted as a property of the
+    module rather than inferred from the behaviour tests above.
+
+    One column, two questions: `terminal_reported` (any state -- stop REPORTING)
+    gates the detector, `collection_stopped` (`COLLECTION_ENDING_STATES` only --
+    stop POLLING) gates `_is_due`. Collapsing them in either direction is a
+    regression with a different name each way: using `collection_stopped` in the
+    detector restores the daily page, and putting `sync_stalled` into
+    `COLLECTION_ENDING_STATES` abandons a slow sync's readings permanently.
+    """
+
+    def make(state):
+        return collector.LivePublication(
+            publication_id=1,
+            channel_id=1,
+            platform="instagram",
+            platform_post_id="p",
+            credential_ref="acct",
+            published_at=NOW - dt.timedelta(days=5),
+            age_days=5.0,
+            last_collected=None,
+            readings=0,
+            metrics_state=state,
+        )
+
+    unreadable = make(collector.METRICS_STATE_UNREADABLE)
+    stalled = make(collector.METRICS_STATE_SYNC_STALLED)
+    live = make(None)
+
+    assert (unreadable.terminal_reported, unreadable.collection_stopped) == (
+        True,
+        True,
+    )
+    assert (stalled.terminal_reported, stalled.collection_stopped) == (True, False), (
+        "a stalled publication must be silent to the detector and still visible "
+        "to the cadence"
+    )
+    assert (live.terminal_reported, live.collection_stopped) == (False, False)
+
+    assert (
+        collector.METRICS_STATE_SYNC_STALLED not in collector.COLLECTION_ENDING_STATES
+    )
+    assert collector._is_due(stalled, NOW) is True
+    assert collector._is_due(unreadable, NOW) is False
+
+
+def test_the_metrics_state_vocabulary_is_closed_at_two(clean_b5_tables):
+    """
+    Migration 013 widens 012's CHECK; it does not open it.
+
+    012 closed the vocabulary at one value on purpose, so that a second would be
+    an explicit decision made in a migration rather than a new string typed into
+    an UPDATE. This is the assertion that keeps that property after the second
+    value exists -- WINDOWS #35 already names two more candidates, and neither
+    has the observation behind it that this one does.
+
+    Only the database can produce a `CheckViolation`, so this test can only pass
+    against real DDL.
+    """
+    import psycopg
+
+    conn = clean_b5_tables
+    pub = seed_publication(conn, platform="instagram", post_id="p")
+
+    for value in ("deleted", "credential_rejected", "unconfigured", ""):
+        with pytest.raises(psycopg.errors.CheckViolation):
+            conn.execute(
+                "UPDATE publications SET metrics_state = %s WHERE id = %s",
+                (value, pub),
+            )
+
+    # And both legal values, plus NULL, are accepted -- otherwise the loop above
+    # would pass against a CHECK that rejected everything.
+    for value in (
+        collector.METRICS_STATE_UNREADABLE,
+        collector.METRICS_STATE_SYNC_STALLED,
+        None,
+    ):
+        conn.execute(
+            "UPDATE publications SET metrics_state = %s WHERE id = %s", (value, pub)
+        )
+    assert metrics_state(conn, pub)[0] is None
