@@ -126,9 +126,15 @@ into a plan's `must_haves`.
   sampling-algorithm discretion that can be quietly starved as confidence grows. Diversity entropy
   tracked with a floor that triggers novelty injection. This is also a compliance control: template
   convergence is what Instagram's originality push actually targets (Brief §A1) `[E]`.
-  **Verification:** test asserts each generated week's calendar contains `is_exploration=true` slots
-  within the 15–25% band; a second test drives the bandit to high confidence and asserts the quota
-  still holds. Entropy floor test asserts novelty injection fires when format/topic/hook entropy over
+  **Verification:** test asserts the operator's `exploration_floor` sits within the 15–25% band and
+  that each generated week reserves `is_exploration=true` slots at or above it; a second test drives
+  the bandit to high confidence and asserts the quota still holds. **Amended 2026-09-06** — this
+  previously asserted the resulting SHARE fell in the band, which no implementation can satisfy: at
+  1, 2, 3 and 7 slots no integer count lands inside [0.15, 0.25], and at 6 the only in-band count is
+  under the floor. The band bounds the floor input; `exploration_share()` records what was produced
+  and `share_above_band` flags a week over the top, so an over-quota week is visible rather than
+  silently compliant. The agent team chooses `posts_per_week`, so
+  `minimum_slots_for_in_band_share()` gives it the volumes where share and band agree. Entropy floor test asserts novelty injection fires when format/topic/hook entropy over
   the trailing 30 days drops below the floor.
 
 ### Reliability and Operations

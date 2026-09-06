@@ -379,8 +379,17 @@ Plans:
   2. A strategy object with only narrative and no disconfirmable, KPI-tied, time-bounded hypothesis
      fails schema validation — rejected by the schema, not by review.
 
-  3. The generated week's calendar carries `is_exploration=true` slots within the 15–25% band, and
-     the quota still holds after the bandit is driven to high confidence.
+  3. The generated week's calendar reserves `is_exploration=true` slots at or above the operator's
+     `exploration_floor`, which must itself sit in the 15–25% band, and the quota still holds after
+     the bandit is driven to high confidence. **Amended 2026-09-06** — this previously read "carries
+     slots within the 15–25% band", which is arithmetically unsatisfiable: at 1, 2, 3 and 7 slots no
+     integer count lands inside [0.15, 0.25] at all, and at 6 slots the only in-band count is 16.7%,
+     *below* a 0.20 floor — so meeting the old wording literally would have starved the very quota
+     REQ-012 exists to protect. The band therefore bounds the operator's floor INPUT; the resulting
+     share is recorded per week on `strategy.calendar_built` and flagged when it exceeds the top.
+     Because the agent team chooses `posts_per_week`, the volumes at which the share does land in
+     band are actionable guidance rather than a veto on cadence — `minimum_slots_for_in_band_share()`
+     computes them (8 at floor 0.15, 12 at 0.20; at 0.25 only multiples of 4).
 
   4. Every content item has a `content_attributes` row written before publish; publishing is refused
      without one.
