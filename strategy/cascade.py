@@ -54,11 +54,13 @@ from strategy import (
 )
 
 __all__ = [
+    "CRITIQUE_MAX_BUDGET_USD",
     "CascadeFailed",
     "ChannelPlan",
     "SMM_AGENT_ROLE",
     "SPECIALIST_MAX_BUDGET_USD",
     "SMM_MAX_BUDGET_USD",
+    "bounded_specialist_call",
     "cascade_asset_strategy",
     "cascade_tactics",
     "critique_strategy",
@@ -139,7 +141,7 @@ def _default_call(prompt: str, schema: type, **kwargs: Any) -> Any:
     return run_structured_call(prompt, schema, **kwargs)
 
 
-def _bounded_call(
+def bounded_specialist_call(
     conn: Any,
     *,
     asset_id: int,
@@ -150,6 +152,8 @@ def _bounded_call(
     max_budget_usd: float,
     call_fn: Callable[..., Any] | None,
     context: dict[str, Any],
+    schema: type | None = None,
+    system_prompt: str | None = None,
 ) -> Any:
     """
     One ledgered, schema-caged specialist call.
@@ -157,6 +161,19 @@ def _bounded_call(
     Order is the point and it is asserted by a test: cap check, ledger
     reservation, THEN the model call. A reservation written afterwards
     disappears on exactly the path where the money was still spent.
+
+    `schema` and `system_prompt` default to the roster entry's and are
+    overridable for ONE caller: `strategy/critique.py`, where the same
+    specialist is asked a different question. A copywriter reviewing a draft
+    returns a `CritiqueVerdict`, not the `TacticOutput` its roster charter
+    instructs; reusing the charter there would tell the model to produce an
+    object the schema refuses. The MODEL is still read from the roster in both
+    cases, so CLAUDE.md's model table keeps its single point of contact.
+
+    Package-public rather than private, because `critique.py` is a sibling that
+    must spend money through this exact shape. A second copy of the
+    reservation-then-reconcile order is the defect 04-VERIFICATION measured
+    (a call site that re-derived it ledgered 20x too little).
     """
     spec = spec_for(agent_role)
     call = call_fn or _default_call
@@ -171,8 +188,10 @@ def _bounded_call(
     try:
         return call(
             prompt,
-            spec.output_schema,
-            system_prompt=spec.system_prompt,
+            spec.output_schema if schema is None else schema,
+            system_prompt=(
+                spec.system_prompt if system_prompt is None else system_prompt
+            ),
             model=spec.model,
             max_budget_usd=max_budget_usd,
             on_cost=cost_sink_for(conn, reservation),
@@ -219,7 +238,7 @@ def cascade_asset_strategy(
     """
     context = context or {}
 
-    asset_output = _bounded_call(
+    asset_output = bounded_specialist_call(
         conn,
         asset_id=asset_id,
         agent_role=SMM_AGENT_ROLE,
@@ -249,7 +268,7 @@ def cascade_asset_strategy(
         evidence_refs=[],
     )
 
-    channel_output = _bounded_call(
+    channel_output = bounded_specialist_call(
         conn,
         asset_id=asset_id,
         agent_role=SMM_AGENT_ROLE,
@@ -319,7 +338,7 @@ def cascade_tactics(
     so that is a caller change rather than a rewrite.
     """
     context = context or {}
-    output = _bounded_call(
+    output = bounded_specialist_call(
         conn,
         asset_id=asset_id,
         agent_role=agent_role,
@@ -396,7 +415,7 @@ def critique_strategy(
     (a conflicting verdict blocking promotion to `active`).
     """
     context = context or {}
-    verdict = _bounded_call(
+    verdict = bounded_specialist_call(
         conn,
         asset_id=asset_id,
         agent_role=GROWTH_AGENT_ROLE,

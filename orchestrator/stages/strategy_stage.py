@@ -52,9 +52,9 @@ from strategy.allocator import build_week_calendar
 from strategy.cascade import (
     cascade_asset_strategy,
     cascade_tactics,
-    critique_strategy,
     plan_from_constraints,
 )
+from strategy.critique import critique_draft
 from strategy.cmo import run_cmo_cascade
 
 __all__ = [
@@ -222,16 +222,22 @@ def run_cascade(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
 
 def run_critique(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
     """
-    One Growth verdict on the portfolio strategy, recorded in `output_json`.
+    Five specialists review the portfolio draft, each seeing only its own slice.
 
-    Recorded, not enforced. The tracer proves the seam -- a specialist reviewing
-    someone else's work against its own rubric, never its own -- and 05-04 adds
-    the breadth and the consequence. Saying so here keeps a thin body from
-    reading later as a control that quietly does nothing.
+    A blocked critique is NOT a stage failure. The drafts are reviewable, the
+    tactics and calendar still run, and an operator reads the conflicts out of
+    this stage's `output_json`. Dead-lettering here would take a legitimate
+    cycle outcome and file it as a bug.
+
+    `enforced` is FALSE at this point in the plan and says so, exactly as the
+    tracer's single verdict did: the round has breadth but not yet a
+    consequence. Task 3 of this plan adds `activate_strategy` and flips it. A
+    field that claimed enforcement before the activation path existed would be
+    the "control that quietly does nothing" this key was added to prevent.
     """
     asset_id = _require_asset_id(conn, run_id)
     portfolio = _latest_strategy(conn, asset_id=asset_id, level="portfolio")
-    verdict = critique_strategy(
+    outcome = critique_draft(
         conn,
         strategy=portfolio,
         asset_id=asset_id,
@@ -240,10 +246,8 @@ def run_critique(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
     return {
         "asset_id": asset_id,
         "strategy_id": portfolio.id,
-        "agent_role": verdict.agent_role,
-        "approves": verdict.approves,
-        "conflicts": list(verdict.conflicts),
         "enforced": False,
+        **outcome.as_output(),
     }
 
 

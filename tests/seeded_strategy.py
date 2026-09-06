@@ -294,9 +294,20 @@ def tactic_payload(owner: str = "copywriter") -> dict[str, Any]:
     }
 
 
-def verdict_payload(approves: bool = True) -> dict[str, Any]:
+def verdict_payload(
+    approves: bool = True, *, role: str = "growth_analytics"
+) -> dict[str, Any]:
+    """
+    One critic's scripted verdict.
+
+    `role` exists because 05-04 fans the critique out to five specialists, each
+    reviewing its own domain slice, and a verdict's `agent_role` is checked
+    against the role that was ASKED -- a scripted answer signed by the wrong
+    specialist is recorded as a failure, not as a verdict, which is exactly
+    what a live model getting it wrong would produce.
+    """
     return {
-        "agent_role": "growth_analytics",
+        "agent_role": role,
         "approves": approves,
         "conflicts": [] if approves else ["percentile_rank needs 90d of history"],
     }

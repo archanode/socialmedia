@@ -35,6 +35,7 @@ from decimal import Decimal
 import pytest
 
 from agents.hypotheses import ChannelVocabulary, StrategyOutput, TacticOutput
+from agents.roster import critic_roles, tactic_roles
 from orchestrator import agent_stage
 from orchestrator.agent_stage import AgentStageFailed
 from orchestrator.stages import strategy_stage
@@ -102,20 +103,25 @@ WEEK_START = dt.datetime(2026, 9, 7, 0, 0, 0, tzinfo=dt.timezone.utc)
 
 def full_cascade_stream(*, portfolio=None):
     """
-    The five scripted SDK answers one whole strategy run consumes, in order.
+    Every scripted SDK answer one whole strategy run consumes, in call order.
 
-    cascade: CMO, SMM(asset), SMM(channel) -- critique: growth -- tactics:
-    copywriter. The calendar stage makes no model call, which is itself part of
-    what these tests assert: a governance quota is not something a model helps
-    decide.
+    cascade: CMO, SMM(asset), SMM(channel) -- critique: one per critic --
+    tactics: one per tactic-writing specialist. The calendar stage makes no
+    model call, which is itself part of what these tests assert: a governance
+    quota is not something a model helps decide.
+
+    The two role lists are DERIVED from the roster rather than typed out, so
+    this double stays correct when the roster changes and cannot silently
+    script the wrong specialist's answer into another's call.
     """
-    return RecordingQuery(
+    streams = [
         success_stream(portfolio or portfolio_payload()),
         success_stream(asset_payload()),
         success_stream(channel_payload()),
-        success_stream(verdict_payload()),
-        success_stream(tactic_payload()),
-    )
+    ]
+    streams += [success_stream(verdict_payload(role=r)) for r in critic_roles()]
+    streams += [success_stream(tactic_payload(owner=r)) for r in tactic_roles()]
+    return RecordingQuery(*streams)
 
 
 def install_scripted_model(monkeypatch, query) -> RecordingQuery:
@@ -982,12 +988,15 @@ def test_every_cascade_call_site_writes_its_own_ledger_row(
         "SELECT agent_role, count(*) FROM cost_ledger GROUP BY agent_role "
         "ORDER BY agent_role"
     ).fetchall()
-    assert roles == [
-        ("cmo", 1),
-        ("copywriter", 1),
-        ("growth_analytics", 1),
-        ("smm", 2),
-    ]
+    # DERIVED from the roster, not typed out: one critique call per critic and
+    # one tactic call per tactic-writing specialist, so the copywriter appears
+    # twice (it both reviews the draft and writes a tactic) and the SMM twice
+    # (asset level, then channel level).
+    expected: dict[str, int] = {"cmo": 1, "smm": 2}
+    for role in critic_roles():
+        expected[role] = expected.get(role, 0) + 1
+    expected["copywriter"] = expected.get("copywriter", 0) + 1  # its tactic
+    assert roles == sorted(expected.items())
 
 
 # ---------------------------------------------------------------------------
@@ -1134,7 +1143,9 @@ def test_a_whole_strategy_run_produces_a_populated_calendar(
     output = conn.execute(
         "SELECT output_json FROM pipeline_stages WHERE id = %s", (critique["id"],)
     ).fetchone()[0]
-    assert output["agent_role"] == "growth_analytics"
+    assert [v["agent_role"] for v in output["verdicts"]] == list(critic_roles())
+    assert output["approved"] is True
+    assert output["blocked_by"] is None
     assert output["enforced"] is False
 
 

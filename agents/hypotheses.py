@@ -98,6 +98,8 @@ from agents.schemas import StageOutput
 __all__ = [
     "AGENT_ROLE_VOCABULARY",
     "AgentRole",
+    "CASCADE_MECHANICAL_KEYS",
+    "CONSTRAINT_DOMAINS",
     "ChannelVocabulary",
     "CritiqueVerdict",
     "Hypothesis",
@@ -156,6 +158,51 @@ AgentRole = Literal[
 ]
 
 AGENT_ROLE_VOCABULARY: tuple[str, ...] = get_args(AgentRole)
+
+#: Which specialist owns which top-level key of a strategy's `constraints`.
+#:
+#: This is the CONSTRAINTS CONTRACT, and it lives here rather than in
+#: `strategy/critique.py` for the reason `AgentRole` lives here rather than in
+#: `agents/roster.py`: the critique slicer and the charters that instruct a
+#: model to produce these keys are two readings of one convention, and a
+#: convention with two spellings is one that drifts. `StrategyOutput.constraints`
+#: is a free-form object by necessity -- the cascade could not narrow anything
+#: if the schema fixed its shape -- so this mapping is the only place that says
+#: what its keys MEAN.
+#:
+#: Many-to-one is deliberate. `kpi` and `measurement` both belong to Growth &
+#: Analytics because a model asked for measurement constraints spells the key
+#: either way, and a slicer that recognised only one of them would hand Growth
+#: an empty slice and call that an approval.
+#:
+#: `cmo` and `smm` own NOTHING here, and that is the rule rather than an
+#: omission: the CMO wrote the draft and the SMM narrowed it, so neither
+#: reviews it. Same shape as REQ-007's "agents never grade themselves", applied
+#: one level up.
+CONSTRAINT_DOMAINS: dict[str, str] = {
+    "copy": "copywriter",
+    "visual": "art_director",
+    "video": "video_producer",
+    "kpi": "growth_analytics",
+    "measurement": "growth_analytics",
+    "community": "community_manager",
+}
+
+#: Constraint keys the cascade reads MECHANICALLY, owned by no critic.
+#:
+#: `posts_per_week` sizes the calendar loop, `vocabulary` is the closed
+#: attribute value set the allocator draws from, `primary_platform` and
+#: `topic_priorities` route the cascade. None of them is a domain opinion, so
+#: none of them is reviewable by a domain specialist -- and they are named here
+#: so that "this key reached no critic" can be distinguished from "this key
+#: reached no critic AND nobody knows what it is". The second is a finding; the
+#: first is the design.
+CASCADE_MECHANICAL_KEYS: tuple[str, ...] = (
+    "posts_per_week",
+    "primary_platform",
+    "topic_priorities",
+    "vocabulary",
+)
 
 #: The inclusive threshold band. See the module docstring for why it covers
 #: `composite_score` as a contract rather than as a measurement.
