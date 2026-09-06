@@ -46,6 +46,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [ ] **Phase 5: Agent team and strategy cascade** - Seven standing agents, ephemeral scouts, binding constraints, decorrelated tactics
 - [ ] **Phase 6: Learning loop** - Percentile scoring, Thompson sampling, hierarchical pooling, playbook, challenger promotion, rollback
 - [ ] **Phase 7: Dashboard, graduation and hardening** - FastAPI/HTMX dashboard, autonomy graduation, health monitoring, backup verification
+- [ ] **Phase 8: Sandbox — synthetic audience pre-testing** - INSERTED 2026-09-06 at operator request. Aggregate audience personas modelled from public competitor-channel data; posts pre-tested against them before publish. **Pre-filter and prior only, never a KPI (D-53)**
 
 ## Phase Details
 
@@ -492,6 +493,102 @@ API boundary an approve/reject queue does not need.
 Plans:
 
 - [ ] 07-01: TBD at `/gsd:plan-phase 7`
+
+---
+
+### Phase 8: Sandbox — synthetic audience pre-testing
+
+**INSERTED 2026-09-06**, operator request. Not in Brief §B — this is new scope, recorded as such.
+
+**Goal**: Posts are pre-tested against a synthetic audience before publish, and the sandbox's own
+predictive validity is *measured* rather than assumed.
+**Depends on**: Phase 3 (generation produces the artifacts under test). Buildable before Phase 6,
+because unlike the learning loop it needs no accumulated real KPI data to be useful.
+**Requirements**: REQ-006, REQ-007 (both constraining), plus a new provenance requirement.
+
+**D-53 — the two decisions that define this phase, operator 2026-09-06:**
+
+1. **Pre-filter and prior, NEVER a KPI.** The sandbox may reject content, rank it for diversity, and
+   propose attribute combinations worth exploring. It may **not** promote content, score it, or fire
+   a strategy change. REQ-007 is the reason and it is not negotiable here: a score the system
+   generates, about content the system generated, judged by an audience the system invented, is
+   self-assessment however it is dressed. The specific failure it prevents is a system that learns to
+   please its own simulation — a target that is measurable, improvable, and entirely fictional.
+2. **Public aggregate personas only.** Demographics, stated interests and engagement patterns
+   observable in aggregate on public competitor channels. **No identifiable individuals** are scraped,
+   stored or modelled. This is a GDPR decision for Medialogix Ltd (Malta), taken deliberately: profile
+   scraping would be personal-data processing and sits far beyond the public-post-metrics scraping
+   REQ-013 was scoped around.
+
+3. **The audience is tunable; the verdict is not.** Persona count and attributes are deliberately
+   dynamic — the operator's intent is a *better instrument*, not a better grade. So the constraint is
+   this: **persona parameters may only be adjusted against CALIBRATION ERROR versus real published-post
+   KPIs, never against sandbox scores themselves.**
+
+   The failure this forecloses is specific and would otherwise be invisible. Tune personas → posts
+   score better → conclude the personas got "more realistic" → repeat, and the system has quietly
+   optimised itself an audience that likes whatever it already makes. Every step looks like
+   improvement. It is Goodhart's law with the instrument inside the loop, and it is REQ-007's
+   self-grading failure one level up — which is why intent cannot be the control.
+
+   Three consequences follow, and they are what make it structural rather than aspirational:
+   - **A persona change is legitimate only if it reduces prediction error against real outcomes.** A
+     change that raises sandbox scores while leaving calibration flat or worse must be REJECTED, and
+     the rejection recorded — a tuning run that improved nothing is itself a finding about the sandbox.
+   - **Until real KPIs exist, personas cannot be tuned at all.** Fail-closed, like every other
+     governance value here. There is no calibration signal, so there is no legitimate basis for a
+     change, so the system refuses to make one.
+   - **Every persona version records the calibration set it was fit against**, so a later reader can
+     ask what evidence moved it. A persona generation with no calibration provenance is not a tuned
+     persona; it is an untested guess wearing a version number.
+
+   This ordering falls out of the constraint rather than being imposed on it: the **static-persona
+   pre-filter is buildable now**, and the **tuning half is gated behind the same real-KPI threshold as
+   Phase 6**. The sandbox can be useful long before it is allowed to change itself.
+
+**Success Criteria** (what must be TRUE):
+
+  1. Personas are built from public aggregate data only, and a test proves no identifiable individual
+     attribute can enter a persona record — enforced structurally, not by convention.
+
+  2. The sandbox can REJECT a post and can RANK a set, and there is no code path by which its output
+     reaches `post_scores`, `posteriors`, `playbook` or a strategy activation. Asserted the way
+     REQ-007's writer chokepoint is: an AST scan with a derived scope, plus a planted violation.
+
+  3. Every sandbox verdict is persisted with the post it judged, so that when real KPIs exist the two
+     can be correlated. **The sandbox writes its prediction before the post is published**, or the
+     correlation is worthless.
+
+  4. Sandbox-derived signal is structurally distinguishable from measured evidence everywhere it
+     appears — provenance is a column, not a comment. A playbook entry can never conflate a synthetic
+     prior with an observed posterior, and REQ-005's threshold gates on own-observation count only.
+
+  5. With no real KPI data, the sandbox's predictive validity is reported as UNKNOWN rather than
+     assumed — and the report is what a later phase updates, not replaces.
+
+  6. A persona-parameter change driven by sandbox scores is REFUSED; one driven by measured
+     calibration error against real published-post KPIs is permitted and records the calibration set
+     it was fit against. With no real KPIs present, every tuning attempt refuses. Proven the way the
+     other anti-gaming controls in this project are proven: mutate the guard and watch a named test
+     go red, not by asserting the intent.
+
+Scope detail: personas as typed records in versioned Python, generated by bounded calls per
+CLAUDE.md's cost rule — this runs per post, so it is stages 3–5 territory and must never be
+open-ended deliberation. Model assignment follows the existing rule: classification and simulated
+response are Haiku. The sandbox is a **stage that can refuse**, following the fail-closed idiom used
+by the spend guard, the egress harness and the brand-kit loader.
+
+**The honest caveat, recorded at the top of the phase rather than discovered in it**: LLM-simulated
+audience response is `[M]` at best as a predictor of real engagement. Simulated respondents are known
+to exhibit low variance, reproduce training-data stereotypes, and shift with prompt framing. This
+phase is built so that claim can be *tested* — criterion 3 exists for exactly that — and so that the
+system loses nothing if the answer turns out to be no.
+
+**Plans**: TBD
+
+Plans:
+
+- [ ] 08-01: TBD at `/gsd:plan-phase 8`
 
 ---
 
