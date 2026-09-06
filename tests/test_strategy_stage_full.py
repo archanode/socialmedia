@@ -126,7 +126,9 @@ def seed_two_channel_asset(conn, *, channels: int = 2):
     return seed, ids
 
 
-def full_run_stream(channels: int, *, approving: bool = True) -> RecordingQuery:
+def full_run_stream(
+    channels: int, *, approving: bool = True, cited=()
+) -> RecordingQuery:
     """
     Every scripted answer a `channels`-wide run consumes, in call order.
 
@@ -136,9 +138,16 @@ def full_run_stream(channels: int, *, approving: bool = True) -> RecordingQuery:
     that was asked is refused by `cascade_tactics`, and a `CritiqueVerdict`
     signed by the wrong role is recorded as a failure. Both would surface here
     as a red test rather than as a silently mis-attributed row.
+
+    `cited` is the `research_findings` ids the scripted CMO answer claims to
+    have used. It goes to `evidence_refs` verbatim (05-REVIEW WR-02), so a test
+    that needs an ACTIVATED portfolio has to pass the seed's finding ids: an
+    empty citation is an unevidenced strategy and `activate_strategy` refuses
+    to promote one. Defaulting it to the seed's ids would put the old defect
+    back in the double -- "everything shown" wearing the citation's name.
     """
     streams = [
-        success_stream(portfolio_payload()),
+        success_stream(portfolio_payload(cited)),
         success_stream(asset_payload()),
     ]
     streams += [success_stream(channel_payload()) for _ in range(channels)]
@@ -469,32 +478,133 @@ def test_the_calendar_stage_makes_no_model_call(clean_b5_tables, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_a_passing_critique_activates_every_level_with_the_cmos_evidence(
+def test_a_passing_critique_activates_the_level_it_reviewed_and_no_other(
     clean_b5_tables, monkeypatch
 ):
+    """
+    CR-03. The consequence covers exactly what the round covered.
+
+    This test used to assert the opposite -- four rows, all `active` -- and it
+    was faithful to the code: `_activate_reviewed_drafts` promoted the
+    portfolio row AND the asset row AND every channel row on the strength of a
+    review that only ever saw the portfolio. Three of the four were never
+    reviewed by anybody. `_SMM_CHARTER` embeds `_DOMAIN_KEYS_CHARTER`, so the
+    SMM emits `copy`/`visual`/`video`/`kpi`/`measurement`/`community` objects
+    of its own at the levels below, and those became binding `active`
+    constraints that `cascade_tactics` then broadcast to all four specialists.
+
+    Nothing downstream needs an asset or channel row to be `active`: the
+    tactics and calendar stages read the channel strategy by level and channel
+    with no status predicate. What changes is what the row CLAIMS.
+    """
     conn = clean_b5_tables
     seed, _ = seed_two_channel_asset(conn)
-    wire(monkeypatch, full_run_stream(2))
+    wire(monkeypatch, full_run_stream(2, cited=seed.finding_ids))
     run_id = open_run(conn, seed.asset_id)
     assert resume_run(conn, run_id) == "completed"
 
     rows = conn.execute(
-        "SELECT level, status, evidence_refs FROM strategies "
+        "SELECT level, status, evidence_refs, id FROM strategies "
         " WHERE asset_id = %s ORDER BY level, id",
         (seed.asset_id,),
     ).fetchall()
     assert [(r[0], r[1]) for r in rows] == [
-        ("asset", "active"),
-        ("channel", "active"),
-        ("channel", "active"),
+        ("asset", "draft"),
+        ("channel", "draft"),
+        ("channel", "draft"),
         ("portfolio", "active"),
     ]
-    for _level, _status, refs in rows:
-        assert sorted(int(x) for x in refs) == sorted(seed.finding_ids), (
-            "every activated level carries the research_findings ids the CMO "
-            "actually read -- the asset and channel levels read none of their "
-            "own, and what evidences them is the portfolio decision they narrow"
-        )
+
+    portfolio = next(r for r in rows if r[0] == "portfolio")
+    assert sorted(int(x) for x in portfolio[2]) == sorted(seed.finding_ids), (
+        "the activated level carries the research_findings ids the CMO cited"
+    )
+
+    output = stage_output(conn, run_id, STAGE_CRITIQUE)
+    assert output["activated"] == {str(portfolio[3]): "activated"}
+    assert sorted(output["unreviewed_levels"].values()) == sorted(
+        ["asset"] + [f"channel:{c}" for c in _channel_ids(conn, seed.asset_id)]
+    )
+    for row_id, refusal in output["activation_refusals"].items():
+        assert refusal.startswith("not_reviewed:")
+        assert row_id in output["unreviewed_levels"]
+        # The refusal names the alternative and its measured price, so the
+        # per-level critique round stays a decision somebody makes rather than
+        # a gap somebody rediscovers.
+        assert "critique round per level" in refusal
+
+
+def _channel_ids(conn, asset_id: int) -> list[int]:
+    return [
+        int(r[0])
+        for r in conn.execute(
+            "SELECT id FROM channels WHERE asset_id = %s AND status = 'active' "
+            "ORDER BY id",
+            (asset_id,),
+        ).fetchall()
+    ]
+
+
+def test_an_unreviewed_level_is_not_merely_unactivated_but_recorded_as_such(
+    clean_b5_tables, monkeypatch
+):
+    """
+    The second half of CR-03, and the reason it is not just "activate less".
+
+    A level that is silently left `draft` is indistinguishable from a level the
+    cascade failed to write. The stage output has to SAY which levels were not
+    reviewed and why, or the next reader concludes the cascade is broken -- or,
+    worse, that they are draft for a reason that has since been fixed.
+
+    `unclaimed_constraint_keys` also now runs at every level, not just the one
+    the round reviewed. An SMM that invents `ops_override` at the CHANNEL level
+    was previously reported by nothing while `cascade_tactics` handed that key
+    to all four specialists: the critique's fail-closed slicer defeated by the
+    level it does not run on.
+    """
+    conn = clean_b5_tables
+    seed, channel_ids = seed_two_channel_asset(conn, channels=1)
+    smuggled = dict(channel_payload()["constraints"], ops_override="disclosure_off")
+    wire(
+        monkeypatch,
+        _stream_with_channel_constraints(seed.finding_ids, smuggled),
+    )
+    run_id = open_run(conn, seed.asset_id)
+    assert resume_run(conn, run_id) == "completed"
+
+    output = stage_output(conn, run_id, STAGE_CRITIQUE)
+    by_level = output["unclaimed_constraint_keys_by_level"]
+    assert by_level[f"channel:{channel_ids[0]}"] == ["ops_override"], (
+        "a key invented at the channel level reached no critic and was "
+        "reported by nothing, while cascade_tactics broadcast it to all four "
+        "specialists"
+    )
+    assert by_level["portfolio"] == []
+
+    channel_row = conn.execute(
+        "SELECT id, status FROM strategies "
+        " WHERE asset_id = %s AND level = 'channel'",
+        (seed.asset_id,),
+    ).fetchone()
+    assert channel_row[1] == "draft"
+    assert output["unreviewed_levels"][str(channel_row[0])] == (
+        f"channel:{channel_ids[0]}"
+    )
+
+
+def _stream_with_channel_constraints(cited, constraints) -> RecordingQuery:
+    """A one-channel run whose channel level returns exactly `constraints`."""
+    payload = dict(channel_payload(), constraints=constraints)
+    streams = [
+        success_stream(portfolio_payload(cited)),
+        success_stream(asset_payload()),
+        success_stream(payload),
+    ]
+    streams += [
+        success_stream(verdict_payload(True, role=role)) for role in critic_roles()
+    ]
+    streams += [success_stream(tactic_payload(owner=r)) for r in tactic_roles()]
+    return RecordingQuery(*streams)
 
 
 def test_a_blocked_critique_leaves_every_level_draft(clean_b5_tables, monkeypatch):
@@ -535,33 +645,47 @@ def test_activation_refuses_to_replace_an_active_strategy(
     THE REQ-005 boundary. Nothing active -> activating is bootstrap, not a
     change. Something active -> replacing it IS a change, and the evidence
     gating for that is Phase 6's, so this refuses and says so.
+
+    Since CR-03 the boundary is exercised at the PORTFOLIO level, because that
+    is the only level this cascade ever promotes. The asset and channel rows
+    are refused for a different reason -- they were never reviewed -- and the
+    two refusals must stay distinguishable: `active_exists` is "somebody else's
+    strategy is in force here", `not_reviewed` is "nobody has approved this at
+    all". Collapsing them would let an operator read the second as the first
+    and go looking for an incumbent that does not exist.
     """
     conn = clean_b5_tables
     seed, _ = seed_two_channel_asset(conn)
 
-    wire(monkeypatch, full_run_stream(2))
+    wire(monkeypatch, full_run_stream(2, cited=seed.finding_ids))
     first = open_run(conn, seed.asset_id)
     assert resume_run(conn, first) == "completed"
 
-    wire(monkeypatch, full_run_stream(2))
+    wire(monkeypatch, full_run_stream(2, cited=seed.finding_ids))
     second = open_run(conn, seed.asset_id)
     assert resume_run(conn, second) == "completed"
 
     output = stage_output(conn, second, STAGE_CRITIQUE)
     assert output["activated"] == {}
     assert output["activation_refusals"], "the second run activated something"
-    for message in output["activation_refusals"].values():
-        assert message.startswith("active_exists:")
-        assert "REQ-005" in message
-        assert "Phase 6" in message
 
-    # Exactly one active row per level survives, and it is the FIRST run's.
+    portfolio_v2 = str(output["strategy_id"])
+    message = output["activation_refusals"][portfolio_v2]
+    assert message.startswith("active_exists:")
+    assert "REQ-005" in message
+    assert "Phase 6" in message
+    for row_id, other in output["activation_refusals"].items():
+        if row_id != portfolio_v2:
+            assert other.startswith("not_reviewed:")
+
+    # Exactly one active row survives, at the one level this cascade promotes,
+    # and it is the FIRST run's.
     counts = conn.execute(
         "SELECT level, count(*) FROM strategies "
         " WHERE asset_id = %s AND status = 'active' GROUP BY level ORDER BY level",
         (seed.asset_id,),
     ).fetchall()
-    assert counts == [("asset", 1), ("channel", 2), ("portfolio", 1)]
+    assert counts == [("portfolio", 1)]
     assert (
         conn.execute(
             "SELECT count(*) FROM strategies "
@@ -592,8 +716,8 @@ def test_activation_with_no_evidence_is_refused_and_the_cycle_still_completes(
     output = stage_output(conn, run_id, STAGE_CRITIQUE)
     assert output["approved"] is True
     assert output["activated"] == {}
-    assert all(
-        m.startswith("no_evidence:") for m in output["activation_refusals"].values()
+    assert output["activation_refusals"][str(output["strategy_id"])].startswith(
+        "no_evidence:"
     )
     statuses = {
         r[0]
@@ -833,6 +957,182 @@ def test_the_resume_does_not_re_invoke_the_cmo_even_when_a_second_call_would_wor
     )
 
 
+def test_a_kill_MID_cascade_does_not_re_run_the_levels_already_written(
+    clean_b5_tables, monkeypatch
+):
+    """
+    CR-02. Coarse resume protected the stage BOUNDARY and not the stage BODY.
+
+    `resume_run` claims any stage in ("pending", "interrupted"), so a reboot
+    part-way through `run_cascade` left the stage `running`, the reaper marked
+    it `interrupted`, and the next tick called the body again from line one:
+    a second CMO session, a second portfolio row at version 2, a second asset
+    row, and channel rows chained to the wrong parent. Nine of twelve calls
+    paid twice, and `expected_model_calls` -- the guard against exactly this --
+    is a per-EXECUTION formula that says nothing about a re-executed stage.
+
+    `SchemaRoutedQuery` on purpose, and it is the load-bearing choice here.
+    Under a positional script the re-entered body would consume the wrong
+    answers and the run would dead-letter, so the test would go red on the run
+    STATUS and never reach the claim -- 05-04's K2 and 05-05's mutation-b shape
+    exactly. Under a schema-routed transport the un-fixed code SUCCEEDS, and
+    the only things left that can fail are the row count and the call count.
+    """
+    conn = clean_b5_tables
+    seed, channel_ids = seed_two_channel_asset(conn, channels=2)
+    query = wire(monkeypatch, SchemaRoutedQuery())
+    run_id = open_run(conn, seed.asset_id)
+
+    cmo_calls: list[int] = []
+    real_cmo = strategy_stage.run_cmo_cascade
+
+    async def counting_cmo(*args, **kwargs):
+        cmo_calls.append(1)
+        return await real_cmo(*args, **kwargs)
+
+    monkeypatch.setattr(strategy_stage, "run_cmo_cascade", counting_cmo)
+
+    # Killed between the asset level and the first channel level: portfolio and
+    # asset are committed, no channel row is.
+    real_channel = strategy_stage.cascade_channel_level
+
+    def kill_before_the_first_channel(*args, **kwargs):
+        raise _SimulatedKill("power cut after the asset level")
+
+    monkeypatch.setattr(
+        strategy_stage, "cascade_channel_level", kill_before_the_first_channel
+    )
+    with pytest.raises(_SimulatedKill):
+        resume_run(conn, run_id)
+
+    assert cmo_calls == [1]
+    assert conn.execute(
+        "SELECT count(*) FROM strategies WHERE run_id = %s", (run_id,)
+    ).fetchone()[0] == 2
+    calls_before_resume = len(query.calls)
+    assert calls_before_resume == 2, "the CMO and the asset level, once each"
+
+    monkeypatch.setattr(strategy_stage, "cascade_channel_level", real_channel)
+    conn.execute(
+        "UPDATE pipeline_stages SET status = 'interrupted' "
+        " WHERE run_id = %s AND status = 'running'",
+        (run_id,),
+    )
+    assert resume_run(conn, run_id) == "completed"
+
+    assert cmo_calls == [1], (
+        "the interrupted-stage resume bought a second CMO session -- a second "
+        "monthly session and a second month's cost"
+    )
+    levels = dict(
+        conn.execute(
+            "SELECT level, count(*) FROM strategies WHERE asset_id = %s "
+            "GROUP BY level",
+            (seed.asset_id,),
+        ).fetchall()
+    )
+    assert levels == {"portfolio": 1, "asset": 1, "channel": 2}
+    assert (
+        conn.execute(
+            "SELECT max(version) FROM strategies WHERE level = 'portfolio'"
+        ).fetchone()[0]
+        == 1
+    ), "a version-2 portfolio row means the CMO ran again"
+
+    assert len(query.calls) == expected_model_calls(2), (
+        f"the run made {len(query.calls)} model calls where the formula says "
+        f"{expected_model_calls(2)}. The difference is what an interrupted "
+        f"cascade re-paid for."
+    )
+
+    output = stage_output(conn, run_id, STAGE_CASCADE)
+    assert output["resumed_levels"] == ["portfolio", "asset"]
+
+
+def test_a_kill_MID_tactics_does_not_re_write_the_tactics_already_committed(
+    clean_b5_tables, monkeypatch
+):
+    """
+    CR-02's other body. `run_tactics` wrote `channels x len(tactic_roles())`
+    tactics unconditionally and consulted nothing its predecessor committed.
+    """
+    conn = clean_b5_tables
+    seed, channel_ids = seed_two_channel_asset(conn, channels=2)
+    query = wire(monkeypatch, SchemaRoutedQuery())
+    run_id = open_run(conn, seed.asset_id)
+
+    real_tactics = strategy_stage.cascade_tactics
+    written: list[int] = []
+    kill_after = 3
+
+    def kill_part_way(*args, **kwargs):
+        if len(written) == kill_after:
+            raise _SimulatedKill("power cut part way through the tactics stage")
+        written.append(1)
+        return real_tactics(*args, **kwargs)
+
+    monkeypatch.setattr(strategy_stage, "cascade_tactics", kill_part_way)
+    with pytest.raises(_SimulatedKill):
+        resume_run(conn, run_id)
+
+    assert conn.execute("SELECT count(*) FROM tactics").fetchone()[0] == kill_after
+    monkeypatch.setattr(strategy_stage, "cascade_tactics", real_tactics)
+    conn.execute(
+        "UPDATE pipeline_stages SET status = 'interrupted' "
+        " WHERE run_id = %s AND status = 'running'",
+        (run_id,),
+    )
+    assert resume_run(conn, run_id) == "completed"
+
+    total = 2 * len(tactic_roles())
+    assert conn.execute("SELECT count(*) FROM tactics").fetchone()[0] == total, (
+        "the resume wrote a second tactic for a domain that already had one"
+    )
+    assert len(query.calls) == expected_model_calls(2)
+    output = stage_output(conn, run_id, STAGE_TACTICS)
+    assert len(output["resumed_tactics"]) == kill_after
+
+
+def test_the_resume_key_is_this_run_not_the_newest_row(clean_b5_tables, monkeypatch):
+    """
+    The mutation guard on CR-02's fix, and the reason it needed a schema change.
+
+    The cheap version of the fix reuses `_latest_strategy` as the check. It
+    reads correct and is wrong: "newest" is not "mine".
+    `trigger_emergency_strategy_rerun` is a SUPPORTED operation, so days after a
+    monthly cascade there are rows at every level belonging to another run. A
+    latest-keyed check would let the emergency run's cascade stage conclude its
+    own work was already done and write nothing at all -- a run reporting
+    success having produced no strategy, and every level below it narrowing
+    last month's decision.
+
+    So the second run here must write its OWN four rows and pay for its own
+    twelve calls, and the first run's rows must survive untouched.
+    """
+    conn = clean_b5_tables
+    seed, _ = seed_two_channel_asset(conn, channels=2)
+
+    first_query = wire(monkeypatch, SchemaRoutedQuery())
+    first = open_run(conn, seed.asset_id)
+    assert resume_run(conn, first) == "completed"
+    assert len(first_query.calls) == expected_model_calls(2)
+
+    second_query = wire(monkeypatch, SchemaRoutedQuery())
+    second = open_run(conn, seed.asset_id)
+    assert resume_run(conn, second) == "completed"
+
+    assert len(second_query.calls) == expected_model_calls(2), (
+        "the second run reused the first run's rows as if they were its own -- "
+        "a latest-keyed resume check, which is what the run_id column exists "
+        "to make impossible"
+    )
+    for run_id in (first, second):
+        assert conn.execute(
+            "SELECT count(*) FROM strategies WHERE run_id = %s", (run_id,)
+        ).fetchone()[0] == 4
+    assert stage_output(conn, second, STAGE_CASCADE)["resumed_levels"] == []
+
+
 def test_a_kill_mid_calendar_does_not_duplicate_the_week_already_written(
     clean_b5_tables, monkeypatch
 ):
@@ -920,9 +1220,15 @@ def test_a_second_run_in_the_same_week_does_not_double_the_calendar(
     assert output["weeks_written"] == 0
 
 
-def test_a_partially_planned_week_is_refused_rather_than_topped_up(
-    clean_b5_tables, monkeypatch
-):
+def _calendar_error(conn, run_id: int) -> str:
+    return conn.execute(
+        "SELECT error FROM pipeline_stages "
+        " WHERE run_id = %s AND stage_name = %s",
+        (run_id, STAGE_CALENDAR),
+    ).fetchone()[0]
+
+
+def test_a_torn_week_is_refused_rather_than_topped_up(clean_b5_tables, monkeypatch):
     """
     A state nothing in this system can produce, refused rather than repaired.
 
@@ -930,38 +1236,184 @@ def test_a_partially_planned_week_is_refused_rather_than_topped_up(
     and a half-designed week is worse than none: the missing half is
     indistinguishable from a week that was simply smaller.
 
-    The SECOND run is what makes this test load-bearing beyond its own claim.
-    A second run writes new channel strategies and new tactics, so an
-    idempotency check keyed on the TACTIC would find nothing here and quietly
-    plan a second week -- and this test caught exactly that: it was written
-    expecting a refusal and got 'completed'. The key is the CHANNEL-week.
+    Torn is measured against the RECORDED design, not against what the current
+    strategy wants (WR-01)
+    -------------------------------------------------------------------------
+    The predecessor of this test built a 3-slot week and then re-ran with a
+    strategy asking for 10, expecting a refusal on `0 < 3 < 10`. That is not a
+    torn week at all -- it is a complete 3-slot week under a strategy that has
+    since changed its mind, which is the scenario
+    `test_a_reused_week_whose_posts_per_week_changed_is_reported_not_refused`
+    below now covers. So this plants the real thing: a full week, recorded as
+    ten, with three items deleted out from under it.
+
+    The SECOND run is what makes this load-bearing beyond its own claim. A
+    second run writes new channel strategies and new tactics, so an idempotency
+    check keyed on the TACTIC would find nothing here and quietly plan a second
+    week -- which is what the original version of this test caught. The key is
+    the CHANNEL-week.
     """
     conn = clean_b5_tables
-    seed, _ = seed_two_channel_asset(conn, channels=1)
-    wire(monkeypatch, full_run_stream(1))
+    seed, channel_ids = seed_two_channel_asset(conn, channels=1)
+    wire(monkeypatch, full_run_stream(1, cited=seed.finding_ids))
     run_id = open_run(conn, seed.asset_id)
-
-    real_build = strategy_stage.build_week_calendar
-
-    def half_a_week(conn_, **kwargs):
-        return real_build(conn_, **{**kwargs, "slots": 3})
-
-    monkeypatch.setattr(strategy_stage, "build_week_calendar", half_a_week)
     assert resume_run(conn, run_id) == "completed"
-    assert conn.execute("SELECT count(*) FROM content_items").fetchone()[0] == 3
+    assert conn.execute("SELECT count(*) FROM content_items").fetchone()[0] == 10
 
-    monkeypatch.setattr(strategy_stage, "build_week_calendar", real_build)
+    # Three items removed by something that is not this pipeline. The
+    # `strategy.calendar_built` event still records the week as ten slots, so
+    # the design and the rows now disagree -- the only way a torn week can
+    # exist, since `build_week_calendar` writes one in a single transaction.
+    conn.execute(
+        "DELETE FROM content_attributes WHERE content_item_id IN "
+        "(SELECT id FROM content_items ORDER BY id DESC LIMIT 3)"
+    )
+    conn.execute(
+        "DELETE FROM content_items WHERE id IN "
+        "(SELECT id FROM content_items ORDER BY id DESC LIMIT 3)"
+    )
+    assert conn.execute("SELECT count(*) FROM content_items").fetchone()[0] == 7
+
     second = open_run(conn, seed.asset_id)
-    wire(monkeypatch, full_run_stream(1))
+    wire(monkeypatch, full_run_stream(1, cited=seed.finding_ids))
     assert resume_run(conn, second) == "failed"
 
-    error = conn.execute(
-        "SELECT error FROM pipeline_stages "
-        " WHERE run_id = %s AND stage_name = %s",
-        (second, STAGE_CALENDAR),
-    ).fetchone()[0]
-    assert "3 of 10" in error
-    assert conn.execute("SELECT count(*) FROM content_items").fetchone()[0] == 3
+    error = _calendar_error(conn, second)
+    assert "7 planned items" in error
+    assert "designed with 10" in error
+    assert conn.execute("SELECT count(*) FROM content_items").fetchone()[0] == 7
+
+
+def test_items_with_no_recorded_design_are_refused_as_written_by_something_else(
+    clean_b5_tables, monkeypatch
+):
+    """
+    The case the old message described and the old check could not detect.
+
+    "Something else wrote these" is a real hazard -- an operator's psql session,
+    a Phase 6 backfill -- and the way it shows up is items with no
+    `strategy.calendar_built` event behind them. The previous check could not
+    see that: it compared the count against the CURRENT strategy's
+    `posts_per_week`, so an outside writer who happened to insert exactly that
+    many rows was reported as a clean reuse.
+    """
+    conn = clean_b5_tables
+    seed, channel_ids = seed_two_channel_asset(conn, channels=1)
+    wire(monkeypatch, full_run_stream(1, cited=seed.finding_ids))
+    run_id = open_run(conn, seed.asset_id)
+    assert resume_run(conn, run_id) == "completed"
+
+    # The rows stay; the record of this system designing them is removed. That
+    # is exactly the state an outside writer produces.
+    conn.execute(
+        "DELETE FROM events WHERE category = 'strategy.calendar_built'"
+    )
+
+    second = open_run(conn, seed.asset_id)
+    wire(monkeypatch, full_run_stream(1, cited=seed.finding_ids))
+    assert resume_run(conn, second) == "failed"
+
+    error = _calendar_error(conn, second)
+    assert "no 'strategy.calendar_built' event" in error
+    assert "something else wrote them" in error
+    assert conn.execute("SELECT count(*) FROM content_items").fetchone()[0] == 10
+
+
+def test_a_reused_week_whose_posts_per_week_changed_is_reported_not_refused(
+    clean_b5_tables, monkeypatch
+):
+    """
+    WR-01, both directions, and neither of them is a failure.
+
+    The refusal used to be `0 < count < slots` where `slots` came from the
+    CURRENT run's freshly-model-authored channel strategy. An operator firing
+    `trigger_emergency_strategy_rerun` mid-week gets a new SMM answer, and:
+
+      * larger (`posts_per_week: 14`, ten items on disk) hit `0 < 10 < 14` and
+        dead-lettered the whole emergency re-run at 4am, with a message
+        accusing "something else" of writing rows this system wrote itself;
+      * smaller (`posts_per_week: 6`) made `0 < 10 < 6` False, so the week was
+        reported `reused` with `"slots": 6` sitting next to `"items": 10` --
+        the same figure under two names, one of them wrong.
+
+    Both are asserted here, in one test, because a fix for either alone leaves
+    the other. The week is NOT rebuilt in either case: REQ-021's attribute
+    design belongs to the week it was drawn for.
+    """
+    conn = clean_b5_tables
+    seed, channel_ids = seed_two_channel_asset(conn, channels=1)
+    wire(monkeypatch, full_run_stream(1, cited=seed.finding_ids))
+    assert resume_run(conn, open_run(conn, seed.asset_id)) == "completed"
+    assert conn.execute("SELECT count(*) FROM content_items").fetchone()[0] == 10
+
+    for changed in (14, 6):
+        streams = [
+            success_stream(portfolio_payload(seed.finding_ids)),
+            success_stream(asset_payload()),
+            success_stream(channel_payload(posts_per_week=changed)),
+        ]
+        streams += [
+            success_stream(verdict_payload(True, role=r)) for r in critic_roles()
+        ]
+        streams += [success_stream(tactic_payload(owner=r)) for r in tactic_roles()]
+        wire(monkeypatch, RecordingQuery(*streams))
+
+        run_id = open_run(conn, seed.asset_id)
+        assert resume_run(conn, run_id) == "completed", (
+            f"a re-run whose strategy now asks for {changed} posts a week "
+            f"dead-lettered on a week that is intact"
+        )
+        assert conn.execute("SELECT count(*) FROM content_items").fetchone()[0] == 10
+
+        output = stage_output(conn, run_id, STAGE_CALENDAR)
+        entry = output["by_channel"][str(channel_ids[0])]
+        assert entry["reused"] is True
+        assert entry["items"] == 10
+        assert entry["slots"] == 10, (
+            "`slots` must report what the week was DESIGNED with; reporting "
+            "the new posts_per_week here is how 'items: 10, slots: 6' was "
+            "written"
+        )
+        assert entry["posts_per_week_now"] == changed
+        assert entry["posts_per_week_changed"] is True
+
+        assert conn.execute(
+            "SELECT count(*) FROM events "
+            " WHERE category = 'strategy.calendar_week_size_changed' "
+            "   AND (detail->>'posts_per_week_now')::int = %s",
+            (changed,),
+        ).fetchone()[0] == 1
+
+
+def test_an_ordinary_reuse_does_not_report_a_size_change(
+    clean_b5_tables, monkeypatch
+):
+    """
+    The control for the test above. `posts_per_week_changed` must be able to be
+    False, or the flag says nothing and the event above fires on every resume.
+    """
+    conn = clean_b5_tables
+    seed, channel_ids = seed_two_channel_asset(conn, channels=1)
+    wire(monkeypatch, full_run_stream(1, cited=seed.finding_ids))
+    assert resume_run(conn, open_run(conn, seed.asset_id)) == "completed"
+
+    wire(monkeypatch, full_run_stream(1, cited=seed.finding_ids))
+    second = open_run(conn, seed.asset_id)
+    assert resume_run(conn, second) == "completed"
+
+    entry = stage_output(conn, second, STAGE_CALENDAR)["by_channel"][
+        str(channel_ids[0])
+    ]
+    assert entry["reused"] is True
+    assert entry["slots"] == entry["posts_per_week_now"] == 10
+    assert entry["posts_per_week_changed"] is False
+    assert (
+        conn.execute(
+            "SELECT count(*) FROM events "
+            " WHERE category = 'strategy.calendar_week_size_changed'"
+        ).fetchone()[0]
+        == 0
+    )
 
 
 # ---------------------------------------------------------------------------

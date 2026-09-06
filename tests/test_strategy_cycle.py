@@ -139,7 +139,9 @@ TEST_CORRELATION_CEILING = 0.3
 # ---------------------------------------------------------------------------
 
 
-def scripted_cycle(channels: int = 1, *, approving: bool = True) -> RecordingQuery:
+def scripted_cycle(
+    channels: int = 1, *, approving: bool = True, cited=()
+) -> RecordingQuery:
     """
     Every scripted answer one `channels`-wide cycle consumes, in call order.
 
@@ -147,8 +149,18 @@ def scripted_cycle(channels: int = 1, *, approving: bool = True) -> RecordingQue
     script cannot drift into answering one specialist's call with another's
     output -- which the schemas would refuse anyway, surfacing here as a red
     test rather than as a mis-attributed row.
+
+    `cited` is the `research_findings` ids the scripted CMO answer claims to
+    have used. It goes to `evidence_refs` verbatim (05-REVIEW WR-02), so a test
+    that needs an ACTIVATED portfolio has to pass the seed's finding ids: an
+    empty citation is an unevidenced strategy and `activate_strategy` refuses
+    to promote one. Defaulting it to the seed's ids would put the old defect
+    back in the double -- "everything shown" wearing the citation's name.
     """
-    streams = [success_stream(portfolio_payload()), success_stream(asset_payload())]
+    streams = [
+        success_stream(portfolio_payload(cited)),
+        success_stream(asset_payload()),
+    ]
     streams += [success_stream(channel_payload()) for _ in range(channels)]
     streams += [
         success_stream(verdict_payload(approving, role=role)) for role in critic_roles()
@@ -211,7 +223,10 @@ def run_seeded_cycle(conn, monkeypatch, *, approving: bool = True) -> RanCycle:
     unit tests green, 5 seam tests red, on a deleted call).
     """
     seed = seed_strategy_inputs(conn)
-    query = wire(monkeypatch, scripted_cycle(1, approving=approving))
+    query = wire(
+        monkeypatch,
+        scripted_cycle(1, approving=approving, cited=seed.finding_ids),
+    )
     run_id = create_run(conn, seed.asset_id, PIPELINE_TYPE, STAGE_NAMES)
     assert resume_run(conn, run_id) == "completed"
     return RanCycle(seed=seed, run_id=run_id, query=query)
@@ -272,7 +287,8 @@ def test_the_seeded_cycle_carries_constructed_findings_to_a_populated_calendar(
             assert model.evaluation_window_days >= 1
         assert constraints, f"the {level} level stored no constraints"
 
-    # The CMO's evidence is the findings it was actually handed.
+    # The CMO's evidence is what it CITED (WR-02), which this script's answer
+    # says is every finding it was handed.
     assert sorted(portfolio[7] or []) == sorted(seed.finding_ids)
 
     # -- five verdicts, recorded, and the round enforced ---------------------
@@ -281,8 +297,34 @@ def test_the_seeded_cycle_carries_constructed_findings_to_a_populated_calendar(
     assert [v["agent_role"] for v in critique["verdicts"]] == list(critic_roles())
     assert len(critique["verdicts"]) == len(critic_roles()) == 5
     assert critique["approved"] is True
-    assert set(critique["activated"].values()) == {"activated"}
-    assert critique["activation_refusals"] == {}
+
+    # -- and the consequence covers exactly what the round covered (CR-03) ---
+    #
+    # This assertion used to read `set(activated.values()) == {"activated"}`
+    # over four rows, which pinned the defect: the round reviews the PORTFOLIO
+    # draft and nothing else, while activation promoted the asset and channel
+    # rows too -- SMM-authored constraints, shown to no specialist, reaching
+    # `active` and then broadcast wholesale to all four tactic specialists.
+    assert critique["activated"] == {str(portfolio[1]): "activated"}
+    assert sorted(critique["unreviewed_levels"].values()) == [
+        "asset",
+        f"channel:{seed.channel_id}",
+    ]
+    for row_id in critique["unreviewed_levels"]:
+        assert critique["activation_refusals"][row_id].startswith("not_reviewed:")
+    assert dict(
+        conn.execute(
+            "SELECT level, status FROM strategies WHERE asset_id = %s",
+            (seed.asset_id,),
+        ).fetchall()
+    ) == {"portfolio": "active", "asset": "draft", "channel": "draft"}
+
+    # The unclaimed-key scan now runs at every level, not just the reviewed one.
+    assert set(critique["unclaimed_constraint_keys_by_level"]) == {
+        "portfolio",
+        "asset",
+        f"channel:{seed.channel_id}",
+    }
 
     # -- one tactic per specialist domain ------------------------------------
     tactics = conn.execute(
@@ -459,11 +501,21 @@ def test_the_critique_round_is_a_stage_the_pipeline_cannot_quietly_drop(
     assert len(critique["verdicts"]) == 5
 
     # Activation is downstream of the round, so its absence has the same shape.
-    statuses = conn.execute(
-        "SELECT DISTINCT status FROM strategies WHERE asset_id = %s",
-        (seed.asset_id,),
-    ).fetchall()
-    assert [r[0] for r in statuses] == ["active"]
+    # Asserted on the PORTFOLIO row specifically: since CR-03 the round's
+    # consequence reaches exactly the level the round reviewed, and the asset
+    # and channel rows stay `draft` on a passing run as well as a blocked one.
+    # A `DISTINCT status == {"active"}` assertion would now be asserting the
+    # bug rather than the fix.
+    by_level = dict(
+        conn.execute(
+            "SELECT level, status FROM strategies WHERE asset_id = %s",
+            (seed.asset_id,),
+        ).fetchall()
+    )
+    assert by_level["portfolio"] == "active", (
+        "the critique stage ran but its consequence did not: nothing promoted "
+        "the draft the five specialists reviewed"
+    )
 
 
 def test_the_calendar_stage_refuses_while_the_exploration_floor_is_null(
@@ -886,10 +938,18 @@ def test_live_degraded_cycle_runs_on_the_research_phase_4_can_produce_today(
     assert [r[0] for r in rows] == ["portfolio", "asset", "channel"]
     portfolio, asset_row, channel_row = rows
     assert asset_row[2] == portfolio[1] and channel_row[2] == asset_row[1]
-    assert list(portfolio[6] or []) == [finding_id], (
+    # `evidence_refs` is now the CITATION, not the transcript (WR-02): what the
+    # live CMO said it used, refused outright if it names anything it was not
+    # shown. A SUBSET assertion rather than equality, because whether a real
+    # model cites the one row it was handed is a fact about the model -- and
+    # the consequence of citing nothing is asserted below, where it belongs:
+    # an unevidenced strategy is not promotable.
+    cited_refs = [int(x) for x in (portfolio[6] or [])]
+    assert set(cited_refs) <= {finding_id}, (
         "the portfolio strategy cites evidence other than the one digest row "
         "this cycle was given"
     )
+    print(f"\nDEGRADED-LIVE PORTFOLIO evidence_refs (CITED): {cited_refs}")
 
     # -- REQ-011 survived a LIVE model at every level, on sparse input --------
     for level, _id, _parent, _agent, hypotheses, constraints, _ev, _status in rows:
@@ -925,27 +985,60 @@ def test_live_degraded_cycle_runs_on_the_research_phase_4_can_produce_today(
     # and is reported here rather than broadcast to all five.
     print(f"  unclaimed constraint keys: {critique['unclaimed_constraint_keys']}")
 
+    # The per-LEVEL unclaimed scan (CR-03). The line above reports the
+    # portfolio's, which is the document the round reviewed; the SMM invents
+    # domain keys of its own at the asset and channel levels too, and those
+    # reach all four tactic specialists wholesale while reaching no critic.
+    # Against a live model this is the interesting figure of the two.
+    print(
+        "  unclaimed constraint keys BY LEVEL: "
+        f"{critique['unclaimed_constraint_keys_by_level']}"
+    )
+
     # The CONSEQUENCE must follow the verdict, whichever way a live model went.
     #
     # Deliberately not pinned to `approved is True`. Whether five real critics
     # approve a strategy written off three trend rows is a fact about the models
     # and the input, and a test that demanded approval would be asserting the
     # models are agreeable rather than that the gate works. What must hold
-    # either way is that activation obeys the round: a passing round promotes
-    # every level, a blocked one leaves every level reviewable, and NEITHER
-    # stops the tactics or the calendar.
-    statuses = {
-        str(row[0])
-        for row in conn.execute(
-            "SELECT DISTINCT status FROM strategies WHERE asset_id = %s",
+    # either way is that activation obeys the round -- and since CR-03 that
+    # means it covers exactly the level the round covered: a passing round
+    # promotes the PORTFOLIO draft the five specialists were shown and records
+    # every other level as unreviewed, a blocked one leaves every level
+    # reviewable, and NEITHER stops the tactics or the calendar.
+    by_level = dict(
+        conn.execute(
+            "SELECT level, status FROM strategies WHERE asset_id = %s",
             (seed.asset_id,),
         ).fetchall()
-    }
-    if critique["approved"]:
-        assert statuses == {"active"}
-        assert set(critique["activated"].values()) == {"activated"}
+    )
+    if critique["approved"] and cited_refs:
+        assert by_level["portfolio"] == "active"
+        assert critique["activated"] == {str(portfolio[1]): "activated"}
+        assert critique["unreviewed_levels"], (
+            "a live cascade wrote an asset and a channel level; if neither is "
+            "recorded as unreviewed then activation has silently widened again"
+        )
+        for level, status in by_level.items():
+            if level != "portfolio":
+                assert status == "draft", (
+                    f"the {level} level reached {status!r} on a critique that "
+                    f"only ever saw the portfolio draft"
+                )
+        for row_id in critique["unreviewed_levels"]:
+            assert critique["activation_refusals"][row_id].startswith(
+                "not_reviewed:"
+            )
+    elif critique["approved"]:
+        # Approved, but the live CMO cited no research. An unevidenced strategy
+        # is not promotable, and `activate_strategy` says exactly that rather
+        # than letting the CHECK constraint surface as a Postgres error.
+        assert set(by_level.values()) == {"draft"}
+        assert critique["activation_refusals"][str(portfolio[1])].startswith(
+            "no_evidence:"
+        )
     else:
-        assert statuses == {"draft"}, (
+        assert set(by_level.values()) == {"draft"}, (
             "the round blocked but a level was promoted anyway -- the critique "
             "would then be a control that records rather than one that acts"
         )

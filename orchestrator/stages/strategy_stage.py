@@ -72,11 +72,12 @@ from strategy.cascade import (
     cascade_tactics,
     plan_from_constraints,
 )
-from strategy.critique import critique_draft
+from strategy.critique import critique_draft, unclaimed_constraint_keys
 from strategy.cmo import run_cmo_cascade
 
 __all__ = [
     "CALENDAR_TACTIC_ROLE",
+    "NOT_REVIEWED_REFUSAL",
     "PIPELINE_TYPE",
     "STAGE_CALENDAR",
     "STAGE_CASCADE",
@@ -194,10 +195,7 @@ def _latest_strategy(
         where += " AND channel_id IS NOT DISTINCT FROM %s"
         params.append(channel_id)
     row = conn.execute(
-        "SELECT id, asset_id, channel_id, level, version, status, "
-        "       constraints_json, hypotheses_json, created_by_agent, "
-        "       parent_version_id "
-        "  FROM strategies "
+        f"SELECT {_STRATEGY_COLUMNS} FROM strategies "
         f" WHERE {where} "
         " ORDER BY version DESC, id DESC LIMIT 1",
         tuple(params),
@@ -210,6 +208,18 @@ def _latest_strategy(
             "succeed, and driving past that would build on a level that does "
             "not exist."
         )
+    return _strategy_row(row)
+
+
+#: The columns every `strategies` read in this module selects, in one place, so
+#: `_strategy_row` below cannot be handed a differently-shaped tuple.
+_STRATEGY_COLUMNS = (
+    "id, asset_id, channel_id, level, version, status, constraints_json, "
+    "hypotheses_json, created_by_agent, parent_version_id, run_id"
+)
+
+
+def _strategy_row(row: Any) -> StrategyRow:
     return StrategyRow(
         id=int(row[0]),
         asset_id=int(row[1]),
@@ -221,7 +231,61 @@ def _latest_strategy(
         hypotheses=row[7] or [],
         created_by_agent=str(row[8]),
         parent_version_id=None if row[9] is None else int(row[9]),
+        run_id=None if row[10] is None else int(row[10]),
     )
+
+
+def _strategy_written_by_this_run(
+    conn: Any, run_id: int, *, level: str, channel_id: int | None = None
+) -> StrategyRow | None:
+    """
+    The row THIS RUN wrote at one level, or `None`. The CR-02 resume key.
+
+    Not `_latest_strategy`, and the distinction is the whole fix. "Newest" is
+    not "mine": `trigger_emergency_strategy_rerun` is a supported operation, so
+    days after a monthly cascade there are rows at every level that belong to
+    somebody else's run. A latest-keyed resume check would let the emergency
+    run's cascade stage conclude its work was already done and write nothing --
+    a run that reports success having produced no strategy. Keyed on `run_id`
+    (migration 010), the question asked is identity, and the answer to it is
+    the only one that makes re-entering an interrupted stage safe.
+
+    `IS NOT DISTINCT FROM` on `channel_id` so `None` matches the NULL that
+    portfolio and asset rows carry, rather than matching nothing -- the same
+    trap `next_version` documents.
+
+    Returns `None` rather than raising, because "this run has not written it
+    yet" is the NORMAL case: it is what every first pass through the stage
+    sees, at every level.
+    """
+    row = conn.execute(
+        f"SELECT {_STRATEGY_COLUMNS} FROM strategies "
+        " WHERE run_id = %s AND level = %s "
+        "   AND channel_id IS NOT DISTINCT FROM %s "
+        " ORDER BY id LIMIT 1",
+        (run_id, level, channel_id),
+    ).fetchone()
+    return None if row is None else _strategy_row(row)
+
+
+def _tactic_written_by_this_run(
+    conn: Any, run_id: int, *, strategy_id: int, owner_agent: str
+) -> int | None:
+    """
+    The id of the tactic THIS RUN already wrote for one (channel, domain).
+
+    Same key shape and same reason as `_strategy_written_by_this_run`. Keyed on
+    the owning domain as well as the strategy because `run_tactics` writes one
+    tactic PER SPECIALIST per channel, and a crash can land between two of
+    them.
+    """
+    row = conn.execute(
+        "SELECT id FROM tactics "
+        " WHERE run_id = %s AND strategy_id = %s AND owner_agent = %s "
+        " ORDER BY id LIMIT 1",
+        (run_id, strategy_id, owner_agent),
+    ).fetchone()
+    return None if row is None else int(row[0])
 
 
 # ---------------------------------------------------------------------------
@@ -237,32 +301,74 @@ def run_cascade(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
     asset has. Only the channel level fans out -- which is what "top-down
     constraint propagation" means: one portfolio decision, narrowed once per
     asset, narrowed again per channel.
+
+    RESUME-BEFORE-CREATE at every level (CR-02)
+    ---------------------------------------------
+    `resume_run` claims any stage in `CLAIMABLE_STATUSES = ("pending",
+    "interrupted")`, so a reboot mid-cascade leaves this stage `running`, the
+    reaper marks it `interrupted`, and the next tick calls this body again from
+    line one. Without a check, that resume buys a SECOND CMO session, a second
+    portfolio row at version 2, a second asset row, channel rows chained to the
+    wrong parent, and up to twelve re-paid model calls -- none of which
+    `expected_model_calls` can see, because it is a per-EXECUTION formula and
+    says nothing about a re-executed stage.
+
+    So every level asks `_strategy_written_by_this_run` first. Keyed on the RUN
+    rather than on "latest", for the reason that helper's docstring gives.
+    `run_calendar` has had this shape since 05-04; this is the same shape, not
+    a second one.
+
+    What it does NOT protect: a crash between the model answering and
+    `insert_strategy` committing. That is the FINE granularity the state
+    machine's own docstring separates out, and it needs a write-ahead marker,
+    not a read-back. The exposure is one call, not twelve, and it is recorded
+    here rather than implied.
     """
     asset_id = _require_asset_id(conn, run_id)
     channels = active_channels(conn, asset_id)
 
     context = {"run_id": run_id, "stage_id": stage_id}
+    resumed: list[str] = []
 
-    # `asyncio.run` rather than a shared loop, matching `run_agent_stage_sync`'s
-    # reasoning: one stage is one session is one loop, so there is no long-lived
-    # loop for a session to survive in (REQ-031).
-    portfolio = asyncio.run(
-        run_cmo_cascade(conn, run_id, stage_id, asset_id)
-    )
-    asset_row = cascade_asset_level(
-        conn, portfolio=portfolio, asset_id=asset_id, context=context
-    )
+    portfolio = _strategy_written_by_this_run(conn, run_id, level="portfolio")
+    if portfolio is None:
+        # `asyncio.run` rather than a shared loop, matching
+        # `run_agent_stage_sync`'s reasoning: one stage is one session is one
+        # loop, so there is no long-lived loop for a session to survive in
+        # (REQ-031).
+        portfolio = asyncio.run(run_cmo_cascade(conn, run_id, stage_id, asset_id))
+    else:
+        resumed.append("portfolio")
+
+    asset_row = _strategy_written_by_this_run(conn, run_id, level="asset")
+    if asset_row is None:
+        asset_row = cascade_asset_level(
+            conn,
+            portfolio=portfolio,
+            asset_id=asset_id,
+            run_id=run_id,
+            context=context,
+        )
+    else:
+        resumed.append("asset")
 
     channel_rows: dict[int, int] = {}
     for channel in channels:
-        row = cascade_channel_level(
-            conn,
-            asset_row=asset_row,
-            asset_id=asset_id,
-            channel_id=channel.id,
-            channel_platform=channel.platform,
-            context=context,
+        row = _strategy_written_by_this_run(
+            conn, run_id, level="channel", channel_id=channel.id
         )
+        if row is None:
+            row = cascade_channel_level(
+                conn,
+                asset_row=asset_row,
+                asset_id=asset_id,
+                channel_id=channel.id,
+                channel_platform=channel.platform,
+                run_id=run_id,
+                context=context,
+            )
+        else:
+            resumed.append(f"channel:{channel.id}")
         channel_rows[channel.id] = row.id
 
     log_event(
@@ -274,6 +380,7 @@ def run_cascade(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
         portfolio_id=portfolio.id,
         asset_strategy_id=asset_row.id,
         channels=len(channel_rows),
+        resumed_levels=resumed,
     )
     return {
         "asset_id": asset_id,
@@ -284,6 +391,9 @@ def run_cascade(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
         # `output_json`, and JSON object keys are strings, so writing ints here
         # would give a reader a different type than a reader of the stored row.
         "channel_strategy_ids": {str(k): v for k, v in channel_rows.items()},
+        # Empty on a clean first pass. Non-empty means this stage was re-entered
+        # and says exactly which levels it declined to pay for a second time.
+        "resumed_levels": resumed,
     }
 
 
@@ -297,10 +407,23 @@ def run_critique(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
     cycle outcome and file it as a bug.
 
     `enforced` is now TRUE, and it means one specific thing: a passing round
-    promotes the run's drafts to `active` where nothing is active yet, and a
-    blocked one leaves every level `draft`. It does NOT mean the critique can
-    change a strategy that is already in force -- see `activate_strategy` for
-    where REQ-005's boundary falls and why this cascade stops at it.
+    promotes the PORTFOLIO draft to `active` where nothing is active yet, and a
+    blocked one leaves it `draft`. It does NOT mean the critique can change a
+    strategy that is already in force -- see `activate_strategy` for where
+    REQ-005's boundary falls and why this cascade stops at it.
+
+    What this stage does NOT review, said out loud (CR-03)
+    -------------------------------------------------------
+    The round is per RUN, not per level: five critics, one document, the
+    portfolio draft. The asset and channel rows are NOT restatements of it --
+    `_SMM_CHARTER` embeds `_DOMAIN_KEYS_CHARTER`, so the SMM is explicitly
+    instructed to emit `copy`, `visual`, `video`, `kpi`, `measurement` and
+    `community` objects of its own at each level below. Those constraints reach
+    all four tactic specialists wholesale through `cascade_tactics`.
+
+    So activation is restricted to the row that was actually critiqued. See
+    `_activate_the_critiqued_draft` for why that direction was chosen over
+    running the round per level.
     """
     asset_id = _require_asset_id(conn, run_id)
     portfolio = _latest_strategy(conn, asset_id=asset_id, level="portfolio")
@@ -315,65 +438,203 @@ def run_critique(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
         "strategy_id": portfolio.id,
         "enforced": True,
         **outcome.as_output(),
-        **_activate_reviewed_drafts(
-            conn, asset_id=asset_id, portfolio=portfolio, approved=outcome.approved
+        **_report_unclaimed_keys_at_every_level(
+            conn, run_id=run_id, stage_id=stage_id, asset_id=asset_id
+        ),
+        **_activate_the_critiqued_draft(
+            conn,
+            run_id=run_id,
+            stage_id=stage_id,
+            asset_id=asset_id,
+            portfolio=portfolio,
+            approved=outcome.approved,
         ),
     }
 
 
-def _activate_reviewed_drafts(
-    conn: Any, *, asset_id: int, portfolio: StrategyRow, approved: bool
-) -> dict[str, Any]:
+#: What `activation_refusals` says about a level no critic ever saw.
+#:
+#: A machine-readable prefix like `activate_strategy`'s own `.reason` strings,
+#: so an operator (and Phase 6) can tell "the round objected" from "the round
+#: never covered this" without parsing prose.
+NOT_REVIEWED_REFUSAL = (
+    "not_reviewed: the critique round reviews the PORTFOLIO draft only. This "
+    "level's constraints were written by the SMM and shown to no specialist, "
+    "so nothing has approved them and this cascade does not promote them. The "
+    "draft stays draft and is reviewable. Making them promotable means running "
+    "the critique round per level -- channels x len(critic_roles()) additional "
+    "bounded calls, roughly $0.35-$0.75 per channel per run at the rates "
+    "measured in strategy/cascade.py -- which is an operator's spending "
+    "decision and is recorded in 05-REVIEW CR-03 as the open option."
+)
+
+
+def _levels_of_this_run(
+    conn: Any, *, asset_id: int, portfolio: StrategyRow
+) -> list[StrategyRow]:
     """
-    Promote this run's drafts, or record why each one was not promoted.
+    Portfolio, asset and every channel row, in cascade order. Missing ones skipped.
 
-    The EVIDENCE is the portfolio row's `evidence_refs` -- the
-    `research_findings` ids the CMO actually read, written by `run_cmo_cascade`
-    at insert time. It is propagated down to the asset and channel rows rather
-    than recomputed, because those levels read no findings of their own: what
-    they are evidenced BY is the portfolio decision they narrow, which is
-    evidenced by those findings. Re-deriving a different set per level would put
-    ids in a row that the agent writing it never saw.
-
-    A refusal at one level does not stop the others. They are separate rows with
-    separate incumbents -- a channel that already has an active strategy must
-    not prevent a channel that has none from getting its first.
+    A level the cascade never wrote is not a level to report on: the cascade
+    stage would have failed first, and raising here would turn that into a
+    second, more confusing failure inside the critique stage.
     """
-    if not approved:
-        return {
-            "activated": {},
-            "activation_refusals": {
-                "*": "critique blocked; every level stays draft and reviewable"
-            },
-        }
-
-    evidence_refs = _evidence_refs(conn, portfolio.id)
-    targets: list[StrategyRow] = [portfolio]
+    rows: list[StrategyRow] = [portfolio]
     for level, channel_id in [("asset", None)] + [
         ("channel", c.id) for c in active_channels(conn, asset_id)
     ]:
         try:
-            targets.append(
+            rows.append(
                 _latest_strategy(
                     conn, asset_id=asset_id, level=level, channel_id=channel_id
                 )
             )
         except StrategyStageInputMissing:
-            # A level the cascade never wrote is not a level to activate. The
-            # cascade stage would have failed first; this keeps the critique
-            # stage from turning that into a second, more confusing failure.
             continue
+    return rows
+
+
+def _level_key(row: StrategyRow) -> str:
+    """A stable, JSON-safe name for one level. `channel` needs its id."""
+    return row.level if row.channel_id is None else f"{row.level}:{row.channel_id}"
+
+
+def _report_unclaimed_keys_at_every_level(
+    conn: Any, *, run_id: int, stage_id: int, asset_id: int
+) -> dict[str, Any]:
+    """
+    Run `unclaimed_constraint_keys` over every level, not just the portfolio.
+
+    The second half of CR-03. `critique_draft` computes the unclaimed set on
+    the document it reviews, which is the portfolio -- so an SMM that invents
+    `ops_override` at the CHANNEL level was reported by nothing, while
+    `cascade_tactics` handed that same key to all four specialists. The
+    critique's fail-closed slicer was defeated by the level it does not run on.
+
+    This REPORTS; it does not gate. Gating a level's constraints on a scan that
+    no critic backs would be inventing a policy here, which is the mistake
+    `activate_strategy` refuses to make about `challenger`. What it removes is
+    the invisibility: an invented key at any level now appears in this stage's
+    `output_json` and in an event, next to the level that wrote it.
+    """
+    try:
+        portfolio = _latest_strategy(conn, asset_id=asset_id, level="portfolio")
+    except StrategyStageInputMissing:  # pragma: no cover -- caller read it first
+        return {"unclaimed_constraint_keys_by_level": {}}
+
+    by_level = {
+        _level_key(row): list(unclaimed_constraint_keys(row.constraints))
+        for row in _levels_of_this_run(conn, asset_id=asset_id, portfolio=portfolio)
+    }
+    offenders = {k: v for k, v in by_level.items() if v}
+    if offenders:
+        log_event(
+            conn,
+            "strategy.critique_unclaimed_constraints_by_level",
+            run_id=run_id,
+            stage_id=stage_id,
+            asset_id=asset_id,
+            by_level=offenders,
+        )
+    return {"unclaimed_constraint_keys_by_level": by_level}
+
+
+def _activate_the_critiqued_draft(
+    conn: Any,
+    *,
+    run_id: int,
+    stage_id: int,
+    asset_id: int,
+    portfolio: StrategyRow,
+    approved: bool,
+) -> dict[str, Any]:
+    """
+    Promote the ONE draft the round reviewed. Record every other level as unreviewed.
+
+    CR-03, and the direction of the fix is deliberate
+    ---------------------------------------------------
+    The predecessor was called `_activate_reviewed_drafts` and the name was the
+    finding: it promoted the portfolio row AND the asset row AND every channel
+    row on the strength of a review that only ever saw the portfolio. Three of
+    the four-plus rows it activated were never reviewed, and
+    `unclaimed_constraint_keys` never ran on them either -- so an SMM-invented
+    `ops_override` at the channel level became a binding `active` constraint,
+    broadcast to all four specialists, reported by nothing.
+
+    Two remedies close that gap and they are not equivalent:
+
+      (a) run the critique round PER LEVEL. The honest reading of "five
+          specialists review the draft", and it costs `channels x
+          len(critic_roles())` additional bounded calls -- roughly $0.35-$0.75
+          per channel per run at the rates measured in `strategy/cascade.py`,
+          on top of a cascade already measured at $1.30-$1.63. That is
+          recurring spend, so it is an operator's decision, not a fix pass's.
+          It also has to land in `expected_model_calls` on the same commit.
+
+      (b) restrict activation to what was reviewed. Costs nothing per run,
+          refuses rather than proceeding on the unverified, and is the same
+          fail-closed direction this codebase takes everywhere else --
+          `slice_constraints_for` hands over LESS rather than more,
+          `plan_from_constraints` refuses rather than inventing a vocabulary,
+          `activate_strategy` refuses rather than writing `challenger`.
+
+    (b) is what this does. (a) remains available and is recorded in
+    `NOT_REVIEWED_REFUSAL` with its measured cost, so choosing it later is a
+    decision somebody makes rather than a gap somebody finds.
+
+    Nothing downstream requires an asset or channel row to be `active`: the
+    tactics and calendar stages read the channel strategy by level and channel
+    with no status predicate, and no other module in the tree reads
+    `strategies.status = 'active'` at all. So the narrowing changes what the
+    row CLAIMS, not what the pipeline can do.
+
+    The EVIDENCE is the portfolio row's own `evidence_refs` -- the
+    `research_findings` ids the CMO cited, written by `run_cmo_cascade`. It is
+    no longer propagated anywhere, because nothing below is promoted.
+    """
+    others = [
+        row
+        for row in _levels_of_this_run(conn, asset_id=asset_id, portfolio=portfolio)
+        if row.id != portfolio.id
+    ]
+    unreviewed = {str(row.id): _level_key(row) for row in others}
+
+    if not approved:
+        refusals = {
+            "*": "critique blocked; every level stays draft and reviewable"
+        }
+        return {
+            "activated": {},
+            "activation_refusals": refusals,
+            "unreviewed_levels": unreviewed,
+        }
 
     activated: dict[str, str] = {}
-    refusals: dict[str, str] = {}
-    for row in targets:
-        try:
-            activated[str(row.id)] = activate_strategy(
-                conn, strategy_id=row.id, evidence_refs=evidence_refs
-            )
-        except ActivationRefused as exc:
-            refusals[str(row.id)] = f"{exc.reason}: {exc}"
-    return {"activated": activated, "activation_refusals": refusals}
+    refusals = {str(row.id): NOT_REVIEWED_REFUSAL for row in others}
+    try:
+        activated[str(portfolio.id)] = activate_strategy(
+            conn,
+            strategy_id=portfolio.id,
+            evidence_refs=_evidence_refs(conn, portfolio.id),
+        )
+    except ActivationRefused as exc:
+        refusals[str(portfolio.id)] = f"{exc.reason}: {exc}"
+
+    if others:
+        log_event(
+            conn,
+            "strategy.levels_not_promoted_unreviewed",
+            run_id=run_id,
+            stage_id=stage_id,
+            asset_id=asset_id,
+            levels=sorted(unreviewed.values()),
+            reviewed_level="portfolio",
+        )
+    return {
+        "activated": activated,
+        "activation_refusals": refusals,
+        "unreviewed_levels": unreviewed,
+    }
 
 
 def _evidence_refs(conn: Any, strategy_id: int) -> list[int]:
@@ -391,23 +652,38 @@ def run_tactics(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
     whose output schema is a `TacticOutput`. Growth & Analytics is absent
     because its schema is a `CritiqueVerdict` -- it grades work rather than
     proposing it, which is REQ-007's boundary showing up as a type.
+
+    Resumable per (channel, domain), the same shape `run_cascade` now has and
+    for the same reason (CR-02): re-entering this body after an interrupt used
+    to write `channels x len(tactic_roles())` tactics a second time and pay for
+    every one of them. The key is `(run_id, strategy_id, owner_agent)`, which
+    is exactly the tuple this loop iterates over.
     """
     asset_id = _require_asset_id(conn, run_id)
     channels = active_channels(conn, asset_id)
     context = {"run_id": run_id, "stage_id": stage_id}
 
     per_channel: dict[str, dict[str, int]] = {}
+    resumed: list[str] = []
     for channel in channels:
         channel_strategy = _latest_strategy(
             conn, asset_id=asset_id, level="channel", channel_id=channel.id
         )
         written: dict[str, int] = {}
         for role in tactic_roles():
+            existing = _tactic_written_by_this_run(
+                conn, run_id, strategy_id=channel_strategy.id, owner_agent=role
+            )
+            if existing is not None:
+                written[role] = existing
+                resumed.append(f"{channel.id}:{role}")
+                continue
             written[role] = cascade_tactics(
                 conn,
                 channel=channel_strategy,
                 asset_id=asset_id,
                 agent_role=role,
+                run_id=run_id,
                 context=context,
             )
         per_channel[str(channel.id)] = written
@@ -416,6 +692,7 @@ def run_tactics(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
         "asset_id": asset_id,
         "domains": list(tactic_roles()),
         "tactic_ids_by_channel": per_channel,
+        "resumed_tactics": resumed,
     }
 
 
@@ -470,6 +747,40 @@ def _calendar_tactic_id(conn: Any, channel_strategy_id: int) -> int:
     return int(row[0])
 
 
+#: The event `build_week_calendar` writes at the end of a week's transaction.
+#: It is the ONLY record of how many slots that week was DESIGNED for, which is
+#: what `_recorded_slot_count` reads and `_week_already_planned` compares
+#: against. Named here rather than spelled inline so the reader and the writer
+#: have one string between them.
+CALENDAR_BUILT_EVENT = "strategy.calendar_built"
+
+
+def _recorded_slot_count(
+    conn: Any, *, channel_id: int, week_start: dt.datetime
+) -> int | None:
+    """
+    How many slots this channel-week was DESIGNED for, or `None` if unrecorded.
+
+    Read from the `strategy.calendar_built` event `build_week_calendar` writes
+    inside the same transaction as the week's rows, so the figure and the rows
+    it describes are committed together or not at all. That co-commitment is
+    the whole reason this is a usable record rather than a log line: there is
+    no state in which the items exist and the count that sized them does not.
+
+    `None` means no such event, which is a real and DIFFERENT fact from "the
+    count disagrees" -- see `_week_already_planned`, which refuses on it.
+    """
+    row = conn.execute(
+        "SELECT (detail->>'slots')::int FROM events "
+        " WHERE category = %s "
+        "   AND (detail->>'channel_id')::bigint = %s "
+        "   AND detail->>'week_start' = %s "
+        " ORDER BY id DESC LIMIT 1",
+        (CALENDAR_BUILT_EVENT, channel_id, week_start.isoformat()),
+    ).fetchone()
+    return None if row is None or row[0] is None else int(row[0])
+
+
 def _week_already_planned(
     conn: Any, *, channel_id: int, week_start: dt.datetime, slots: int
 ) -> int:
@@ -492,29 +803,72 @@ def _week_already_planned(
     -- this stage's loop is not transactional across channels -- and that is
     exactly what this check makes safe to re-drive.
 
-    A PARTIAL count is therefore a state nothing in this system can produce, and
-    it is REFUSED rather than topped up. Adding the missing slots would paper
-    over whatever did produce it, and a half-designed week is worse than no week
-    for REQ-021's reason: the missing half is indistinguishable from a week that
-    was simply smaller.
+    A TORN week is refused rather than topped up. Adding the missing slots would
+    paper over whatever did produce it, and a half-designed week is worse than
+    no week for REQ-021's reason: the missing half is indistinguishable from a
+    week that was simply smaller.
+
+    What "torn" is measured against, and why it is not `slots` (WR-01)
+    -------------------------------------------------------------------
+    The first version of this refused on `0 < count < slots`, and that argument
+    holds `slots` constant. It is not: `slots` is `plan.posts_per_week`, read
+    off the strategy the CURRENT run's SMM call just produced. An operator
+    firing `trigger_emergency_strategy_rerun` mid-week gets a fresh SMM answer,
+    and if it says 14 where the monthly cascade said 10, `0 < 10 < 14` raised
+    `StrategyStageInputMissing` -- the whole emergency re-run dead-lettered at
+    4am with a message accusing "something else" of writing rows this system
+    wrote itself. The reverse was worse and silent: a new `posts_per_week` of 6
+    made `0 < 10 < 6` False, so a ten-item week was reported `reused` with
+    `"slots": 6` sitting next to `"items": 10`.
+
+    So the comparison is against what was PLANNED, not against what is now
+    wanted, and the three outcomes are kept apart:
+
+      * `planned is None` with items present -- nobody recorded designing this
+        week and yet it has rows. That is the "something else wrote these" case
+        the original message described, and it is now the only case that
+        message is used for.
+      * `planned != count` -- the design is on record and the rows do not match
+        it. A genuinely torn week. Refused.
+      * `planned == count` -- the week is intact. Reused, even when the current
+        strategy wants a different size; a changed `posts_per_week` is a
+        strategy decision for the NEXT week to act on, not a reason to fail
+        this one or to quietly re-label its size.
     """
-    count = conn.execute(
-        "SELECT count(*) FROM content_items ci "
-        "  JOIN tactics t ON t.id = ci.tactic_id "
-        "  JOIN strategies s ON s.id = t.strategy_id "
-        " WHERE s.channel_id = %s "
-        "   AND ci.planned_for >= %s AND ci.planned_for < %s",
-        (channel_id, week_start, week_start + dt.timedelta(days=7)),
-    ).fetchone()[0]
-    if 0 < int(count) < slots:
+    count = int(
+        conn.execute(
+            "SELECT count(*) FROM content_items ci "
+            "  JOIN tactics t ON t.id = ci.tactic_id "
+            "  JOIN strategies s ON s.id = t.strategy_id "
+            " WHERE s.channel_id = %s "
+            "   AND ci.planned_for >= %s AND ci.planned_for < %s",
+            (channel_id, week_start, week_start + dt.timedelta(days=7)),
+        ).fetchone()[0]
+    )
+    if count == 0:
+        return 0
+
+    planned = _recorded_slot_count(conn, channel_id=channel_id, week_start=week_start)
+    if planned is None:
         raise StrategyStageInputMissing(
-            f"channel {channel_id} already has {count} of {slots} planned items "
-            f"for the week of {week_start.date()}. `build_week_calendar` writes "
-            f"a week in one transaction, so a partial week cannot come from a "
-            f"crash -- something else wrote these. Refusing to top them up: the "
+            f"channel {channel_id} already has {count} planned items for the "
+            f"week of {week_start.date()}, and no "
+            f"{CALENDAR_BUILT_EVENT!r} event records this system designing "
+            f"that week. `build_week_calendar` writes the week and that event "
+            f"in one transaction, so items without it did not come from here "
+            f"-- something else wrote them. Refusing to build on top: the "
             f"result would be a week whose design nobody chose."
         )
-    return int(count)
+    if count != planned:
+        raise StrategyStageInputMissing(
+            f"channel {channel_id} has {count} planned items for the week of "
+            f"{week_start.date()}, but the week was designed with {planned}. "
+            f"`build_week_calendar` writes a week in one transaction, so a "
+            f"partial or padded week cannot come from a crash -- items have "
+            f"been added or removed since. Refusing to top them up: the result "
+            f"would be a week whose design nobody chose."
+        )
+    return count
 
 
 def run_calendar(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
@@ -553,6 +907,22 @@ def run_calendar(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
         )
         if existing:
             reused += 1
+            # `slots` is what the week was DESIGNED with; `posts_per_week` is
+            # what this run's strategy now asks for. They are the same number
+            # on an ordinary resume and different after an emergency re-run
+            # whose SMM answered differently, and reporting one figure under
+            # both names is how "items: 10, slots: 6" got written (WR-01).
+            designed = _recorded_slot_count(
+                conn, channel_id=channel.id, week_start=week_start
+            )
+            per_channel[str(channel.id)] = {
+                "tactic_id": tactic_id,
+                "slots": designed,
+                "items": existing,
+                "reused": True,
+                "posts_per_week_now": plan.posts_per_week,
+                "posts_per_week_changed": designed != plan.posts_per_week,
+            }
             log_event(
                 conn,
                 "strategy.calendar_week_already_planned",
@@ -562,14 +932,26 @@ def run_calendar(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
                 channel_id=channel.id,
                 tactic_id=tactic_id,
                 items=existing,
+                designed_slots=designed,
+                posts_per_week_now=plan.posts_per_week,
                 week_start=week_start.isoformat(),
             )
-            per_channel[str(channel.id)] = {
-                "tactic_id": tactic_id,
-                "slots": plan.posts_per_week,
-                "items": existing,
-                "reused": True,
-            }
+            if designed != plan.posts_per_week:
+                # Its own event, because it is its own operator-visible fact:
+                # the week on disk is intact and is NOT the size the strategy
+                # in force now describes. Nothing is rebuilt -- REQ-021's
+                # attribute design belongs to the week it was drawn for.
+                log_event(
+                    conn,
+                    "strategy.calendar_week_size_changed",
+                    run_id=run_id,
+                    stage_id=stage_id,
+                    asset_id=asset_id,
+                    channel_id=channel.id,
+                    designed_slots=designed,
+                    posts_per_week_now=plan.posts_per_week,
+                    week_start=week_start.isoformat(),
+                )
             continue
 
         calendar = build_week_calendar(
