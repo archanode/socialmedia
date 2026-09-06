@@ -36,6 +36,63 @@ The band is checked here anyway, because a floor outside 15-25% is not a
 configuration this system has -- REQ-012 states the range, so a value outside it
 is a bug wherever it came from.
 
+What REQ-012's 15-25% band bounds -- the ruling, not a tolerance
+------------------------------------------------------------------
+**The band bounds the FLOOR an operator may set. It does not bound the
+resulting share.** That is stated here rather than left implicit because the
+two readings differ across a third of this allocator's legal input space, and
+until 05-VERIFICATION measured it the difference was recorded nowhere.
+
+`allocate_exploration_slots` returns `ceil(slots * floor)`, so the share is
+
+    floor  <=  ceil(slots * floor) / slots  <  floor + 1/slots
+
+-- never below the floor, which is what a floor means, and above it by at most
+one slot's worth of rounding. Measured 2026-09-06 across the WHOLE legal input
+space (`slots` 1..21 per `strategy.cascade.MAX_POSTS_PER_WEEK`, floors 0.15 /
+0.20 / 0.25): **26 of the 63 combinations put the share above 0.25**, and at the
+mid-band floor of 0.20 six weekly volumes do -- 1, 2, 3, 6, 7 and 11. Six posts
+a week at floor 0.20 is 33.3%.
+
+Why binding the SHARE instead was rejected -- measured, not argued
+...................................................................
+An output-bound band needs an integer count `k` with `0.15 <= k/slots <= 0.25`.
+Two measurements taken over the same input space kill it:
+
+  * At `slots` = 1, 2, 3 and **7** no integer `k` satisfies that at all. Seven
+    posts a week is daily posting, the most ordinary cadence there is, so an
+    output-bound band would make a governance number veto a content cadence.
+  * At `floor = 0.25` -- the band's own top, and a legal operator value -- the
+    share lands at or under 0.25 only when `slots` is a multiple of 4. There is
+    no weekly volume beyond which it is guaranteed. An output-bound band would
+    make the operator's own maximum legal floor illegal at 15 of the 21 legal
+    volumes.
+
+And where an output band IS satisfiable at a small volume, it is satisfiable
+only by going under the floor: at 6 slots with `floor = 0.20` the sole count
+whose share lands inside [0.15, 0.25] is 1, i.e. 16.7% -- inside the band and
+BELOW the floor. That is the starvation REQ-012 exists to forbid, reached by a
+rounding rule instead of by a sampling algorithm, which makes it harder to see
+rather than better. Hence no clamp here, and none may be added.
+
+What is enforced, and what is merely recorded
+...............................................
+  * `EXPLORATION_FLOOR_BAND` validates the INPUT floor. Enforced, by refusal.
+  * `share >= floor` holds unconditionally. Enforced, by `ceil`.
+  * `share <= 0.25` holds once the week is long enough to express the floor as
+    a fraction. NOT enforced -- `minimum_slots_for_in_band_share` COMPUTES that
+    volume rather than asserting one, and no code refuses a shorter week.
+  * A week whose share left the band is RECORDED: `WeekCalendar.share_above_band`
+    and the `share` / `share_above_band` keys on `strategy.calendar_built`. This
+    is the half that was missing. The rounding rule was disclosed in a test
+    docstring; its consequence for a real week was visible nowhere.
+
+ROADMAP criterion 3's "within the 15-25% band" and REQUIREMENTS REQ-012's
+verification line both read as claims about the OUTPUT share. On the ruling
+above they are claims about the input floor, and their wording is wrong. That
+wording is an owner/operator amendment, not a code change, and it is NOT made
+here -- 05-VERIFICATION's human-verification list item 2 is where it sits.
+
 The attribute design, and the scope of what it guarantees (REQ-021)
 ---------------------------------------------------------------------
 05-01's assignment was a deterministic offset round-robin, correlated by
@@ -131,7 +188,9 @@ __all__ = [
     "build_week_calendar",
     "design_cycle_window",
     "design_week_index",
+    "exploration_share",
     "exploration_slot_indices",
+    "minimum_slots_for_in_band_share",
 ]
 
 #: REQ-012's band, verbatim: "15-25% of weekly posts".
@@ -193,14 +252,28 @@ class WeekCalendar:
     def exploration_share(self) -> float:
         return self.exploration_slots / self.slots if self.slots else 0.0
 
+    @property
+    def share_above_band(self) -> bool:
+        """
+        Did `ceil` rounding put this week's share above the band's top?
 
-def allocate_exploration_slots(total_weekly_posts: int, floor: float) -> int:
+        A FACT about the week, not a verdict on it. See the module docstring's
+        ruling: the band bounds the floor an operator may set, and a short week
+        cannot express a 10-point band, so this being True is arithmetic rather
+        than a violation. It exists so the arithmetic is visible per week --
+        `strategy.calendar_built` carries the same figure -- instead of being
+        rediscovered by whoever next divides two numbers in the events table.
+        """
+        return self.exploration_share > EXPLORATION_FLOOR_BAND[1]
+
+
+def _require_floor_in_band(floor: float) -> float:
     """
-    How many of the week's slots are exploration. Computed before any are filled.
+    The floor as a float, or `ExplorationFloorOutOfBand`.
 
-    Refuses a floor outside REQ-012's band, and refuses a non-positive slot
-    count -- a "week" with no posts is not a calendar and the quota question
-    does not arise.
+    Split out of `allocate_exploration_slots` so the share helpers below apply
+    the SAME admission rule rather than a second reading of it -- two validators
+    for one governance number is how the two readings drift apart.
     """
     low, high = EXPLORATION_FLOOR_BAND
     if not isinstance(floor, (int, float)) or isinstance(floor, bool):
@@ -215,11 +288,68 @@ def allocate_exploration_slots(total_weekly_posts: int, floor: float) -> int:
             f"requirement states is a bug wherever it came from, and clamping "
             f"it would produce a compliant calendar from a broken setting."
         )
+    return float(floor)
+
+
+def allocate_exploration_slots(total_weekly_posts: int, floor: float) -> int:
+    """
+    How many of the week's slots are exploration. Computed before any are filled.
+
+    Refuses a floor outside REQ-012's band, and refuses a non-positive slot
+    count -- a "week" with no posts is not a calendar and the quota question
+    does not arise.
+
+    `ceil`, so the RESULT is at least the floor. It may be above the band's top
+    at small weekly volumes; that is the module docstring's ruling and it is not
+    clamped here or anywhere.
+    """
+    checked = _require_floor_in_band(floor)
     if total_weekly_posts <= 0:
         raise ValueError(
             f"a week needs at least one slot, got {total_weekly_posts!r}"
         )
-    return math.ceil(total_weekly_posts * float(floor))
+    return math.ceil(total_weekly_posts * checked)
+
+
+def exploration_share(total_weekly_posts: int, floor: float) -> float:
+    """
+    The share this allocator actually produces for a week of this size.
+
+    Exists so callers and tests read the OUTPUT off one function instead of
+    re-deriving `count / slots` each time -- the derivation nobody had written
+    down is the reason the band's two readings went unnoticed for a phase.
+    """
+    return allocate_exploration_slots(total_weekly_posts, floor) / total_weekly_posts
+
+
+def minimum_slots_for_in_band_share(floor: float) -> int | None:
+    """
+    The smallest weekly volume at and above which the share is also <= 25%.
+
+    `None` when no such volume exists, which is the case at `floor = 0.25`
+    exactly: there the share clears the band's top for every `slots` that is not
+    a multiple of 4, forever, so there is no threshold to name.
+
+    COMPUTED, never asserted, and returned rather than enforced. A function that
+    refused a shorter week would make REQ-012's governance number veto a content
+    cadence -- see the module docstring, where the alternative is measured and
+    rejected. This is here so a caller who wants the band to hold on the OUTPUT
+    can size the week for it deliberately, and so the tests can pin the
+    threshold instead of quoting one.
+    """
+    _, high = EXPLORATION_FLOOR_BAND
+    checked = _require_floor_in_band(floor)
+    if checked >= high:
+        return None
+    # Above `guaranteed` the bound is analytic: ceil(s*f) < s*f + 1 <= s*h
+    # whenever s >= 1/(h - f), so every larger week is in band and the search
+    # below is complete rather than a sample.
+    guaranteed = math.ceil(1.0 / (high - checked))
+    smallest = 1
+    for slots in range(1, guaranteed + 1):
+        if math.ceil(slots * checked) / slots > high:
+            smallest = slots + 1
+    return smallest
 
 
 def exploration_slot_indices(slots: int, exploration_slots: int) -> frozenset[int]:
@@ -483,6 +613,7 @@ def build_week_calendar(
     # with a recording stub, because a reordering would still look correct.
     exploration_slots = allocate_exploration_slots(slots, floor)
     exploring = exploration_slot_indices(slots, exploration_slots)
+    share = exploration_slots / slots
 
     if week_index is None:
         week_index = design_week_index(week_start)
@@ -543,6 +674,14 @@ def build_week_calendar(
             slots=slots,
             exploration_slots=exploration_slots,
             floor=float(floor),
+            # The resulting SHARE, recorded next to the floor that produced it.
+            # `EXPLORATION_FLOOR_BAND` bounds the floor and nothing bounds this,
+            # so at small weekly volumes `ceil` puts it above the band's top --
+            # 6 slots at floor 0.20 is 33.3%. Written down per week rather than
+            # left to be rediscovered by dividing two numbers in this table,
+            # which is exactly how it went unrecorded for a phase.
+            share=share,
+            share_above_band=share > EXPLORATION_FLOOR_BAND[1],
             week_start=week_start.isoformat(),
             week_index=week_index,
         )

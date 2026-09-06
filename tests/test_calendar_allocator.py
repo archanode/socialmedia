@@ -37,12 +37,16 @@ from strategy.allocator import (
     DESIGN_CYCLE_WEEKS,
     DESIGN_EPOCH,
     EXPLORATION_FLOOR_BAND,
+    ExplorationFloorOutOfBand,
     allocate_exploration_slots,
     assign_attribute_combinations,
     build_week_calendar,
     design_week_index,
+    exploration_share,
     exploration_slot_indices,
+    minimum_slots_for_in_band_share,
 )
+from strategy.cascade import MAX_POSTS_PER_WEEK
 from tests.seeded_strategy import (
     VOCABULARY,
     channel_payload,
@@ -106,6 +110,165 @@ def test_the_share_is_only_above_the_band_by_rounding_never_by_design():
     assert allocate_exploration_slots(5, 0.25) == 2
     assert allocate_exploration_slots(4, 0.25) == 1
     assert allocate_exploration_slots(20, 0.15) == 3
+
+
+# ---------------------------------------------------------------------------
+# 1b. The RESULTING SHARE, pinned across the whole legal input space
+#
+# 05-VERIFICATION measured what nothing here asserted: `EXPLORATION_FLOOR_BAND`
+# bounds the INPUT floor and nothing bounds the output share, which leaves the
+# band at 26 of the 63 legal (slots x floor) combinations. The test above
+# parametrises `slots` from 4, so it never saw 1, 2 or 3 either. These four
+# tests pin the OUTPUT -- every combination, the exact set that leaves the band,
+# and the measured reason an output-bound band was rejected rather than adopted.
+# ---------------------------------------------------------------------------
+
+#: Every weekly volume `strategy.cascade` will admit. 1..21, not 4..21.
+LEGAL_SLOTS = tuple(range(1, MAX_POSTS_PER_WEEK + 1))
+
+#: The exact (slots, floor) combinations whose share exceeds the band's top.
+#:
+#: Measured 2026-09-06 by running the shipped `allocate_exploration_slots` over
+#: all 63 legal combinations; 05-VERIFICATION measured 26 independently and this
+#: is the same 26 enumerated. A LITERAL rather than a recomputation, deliberately
+#: -- a set derived from the function under test would agree with any rounding
+#: rule, including the `round` this project rejected and the clamp it forbids.
+SHARE_ABOVE_BAND: frozenset[tuple[int, float]] = frozenset(
+    {
+        (1, 0.15), (1, 0.20), (1, 0.25),
+        (2, 0.15), (2, 0.20), (2, 0.25),
+        (3, 0.15), (3, 0.20), (3, 0.25),
+        (5, 0.25),
+        (6, 0.20), (6, 0.25),
+        (7, 0.15), (7, 0.20), (7, 0.25),
+        (9, 0.25),
+        (10, 0.25),
+        (11, 0.20), (11, 0.25),
+        (13, 0.25),
+        (14, 0.25),
+        (15, 0.25),
+        (17, 0.25),
+        (18, 0.25),
+        (19, 0.25),
+        (21, 0.25),
+    }
+)
+
+
+def test_the_resulting_share_is_pinned_across_the_whole_legal_input_space():
+    """
+    The OUTPUT guarantee, on all 63 combinations rather than on the input floor.
+
+    Three claims, and the third is the one that was missing:
+
+      * `share >= floor` ALWAYS. This is REQ-012's substance -- the quota is
+        never starved, at any weekly volume, under any legal floor.
+      * `share < floor + 1/slots` ALWAYS. `ceil` can only round UP and only by
+        less than one slot, so the overshoot is bounded and is arithmetic.
+      * The share leaves the 25% ceiling at exactly these 26 combinations. A
+        `round` instead of `ceil` would shrink this set and break claim one; a
+        clamp would empty it and break claim one harder. Both turn this red.
+    """
+    low, high = EXPLORATION_FLOOR_BAND
+    left_band: set[tuple[int, float]] = set()
+
+    for slots in LEGAL_SLOTS:
+        for floor in TEST_FLOORS:
+            count = allocate_exploration_slots(slots, floor)
+            share = exploration_share(slots, floor)
+
+            assert share == count / slots
+            assert count == math.ceil(slots * floor)
+            assert count >= 1
+            assert share >= floor >= low, (
+                f"{count}/{slots} = {share} starves a floor of {floor}"
+            )
+            assert share < floor + 1 / slots, (
+                f"{count}/{slots} = {share} overshoots {floor} by a whole slot "
+                f"or more, which `ceil` cannot do"
+            )
+            if share > high:
+                left_band.add((slots, floor))
+
+    assert left_band == SHARE_ABOVE_BAND
+    assert len(left_band) == 26
+    assert len(LEGAL_SLOTS) * len(TEST_FLOORS) == 63
+    # The verifier's headline figure, re-derived here rather than quoted.
+    assert sorted(s for s, f in left_band if f == 0.20) == [1, 2, 3, 6, 7, 11]
+    assert exploration_share(6, 0.20) == pytest.approx(1 / 3)
+
+
+def test_an_output_bound_band_cannot_be_satisfied_and_this_is_why():
+    """
+    The measurement behind the ruling, so the ruling cannot be reversed blind.
+
+    The module docstring says the band bounds the FLOOR because binding the
+    SHARE is arithmetically impossible. That is a claim about integers, and this
+    is the claim checked rather than asserted in prose:
+
+      * At 1, 2, 3 and 7 slots NO integer count lands inside [0.15, 0.25] at
+        all. Seven posts a week is daily posting.
+      * At 6 slots with a 0.20 floor the only count inside the band is 1 -- a
+        16.7% week, inside the band and UNDER the operator's floor. Satisfying
+        an output band there means starving the quota, which REQ-012 forbids.
+
+    Nothing here touches production code. It exists so a future reader who
+    proposes "just clamp it to 25%" sees the two facts that rejected it.
+    """
+    low, high = EXPLORATION_FLOOR_BAND
+
+    impossible = [
+        slots
+        for slots in LEGAL_SLOTS
+        if not [k for k in range(slots + 1) if low <= k / slots <= high]
+    ]
+    assert impossible == [1, 2, 3, 7]
+
+    in_band_at_six = [k for k in range(7) if low <= k / 6 <= high]
+    assert in_band_at_six == [1]
+    assert 1 / 6 < 0.20, "the only in-band count at 6 slots is under the floor"
+
+    # At the band's own top, in-band output needs slots divisible by 4 -- so
+    # there is no threshold past which an output band would hold.
+    at_top = [slots for slots in LEGAL_SLOTS if exploration_share(slots, 0.25) <= high]
+    assert at_top == [4, 8, 12, 16, 20]
+    assert minimum_slots_for_in_band_share(0.25) is None
+
+
+@pytest.mark.parametrize("floor,threshold", [(0.15, 8), (0.20, 12)])
+def test_the_share_re_enters_the_band_at_the_volume_the_function_names(
+    floor, threshold
+):
+    """
+    `minimum_slots_for_in_band_share` is checked in BOTH directions.
+
+    Above the threshold the share is in band for every volume -- searched to
+    well past the analytic bound, not sampled. At the threshold minus one it is
+    NOT, which is what makes the number the smallest such volume rather than
+    merely a safe one. A function that returned 1, or 200, would pass one
+    direction and fail the other.
+    """
+    _, high = EXPLORATION_FLOOR_BAND
+    assert minimum_slots_for_in_band_share(floor) == threshold
+    assert all(
+        exploration_share(slots, floor) <= high for slots in range(threshold, 400)
+    )
+    assert exploration_share(threshold - 1, floor) > high
+
+
+def test_the_floor_admission_rule_is_the_same_one_for_both_helpers():
+    """
+    One validator, not two readings of one governance number.
+
+    `minimum_slots_for_in_band_share` refuses exactly what
+    `allocate_exploration_slots` refuses -- a second, laxer admission rule on
+    the same number is how an out-of-band floor gets in through the side door.
+    """
+    for bad in (0.14, 0.26, 0.0, 1.0, -0.2, float("nan"), float("inf"), True, "0.2"):
+        with pytest.raises(ExplorationFloorOutOfBand):
+            allocate_exploration_slots(10, bad)
+        with pytest.raises(ExplorationFloorOutOfBand):
+            minimum_slots_for_in_band_share(bad)
 
 
 # ---------------------------------------------------------------------------
@@ -692,6 +855,130 @@ def test_a_failure_writing_the_event_takes_the_whole_week_with_it(
         ).fetchone()[0]
         == 0
     )
+
+
+# ---------------------------------------------------------------------------
+# The share a week actually got, recorded rather than rediscovered
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "slots,expected_share,expected_above",
+    [
+        (6, 1 / 3, True),    # ceil(1.2) = 2 -> 33.3%, above the band's top
+        (10, 0.2, False),    # ceil(2.0) = 2 -> 20.0%, inside it
+        (11, 3 / 11, True),  # ceil(2.2) = 3 -> 27.3%
+        (21, 5 / 21, False), # ceil(4.2) = 5 -> 23.8%
+    ],
+)
+def test_the_calendar_records_the_share_it_produced_and_whether_it_left_the_band(
+    clean_b5_tables, slots, expected_share, expected_above
+):
+    """
+    A week above the band's top is VISIBLE, in the return value and in the event.
+
+    This is the half 05-VERIFICATION found missing. `ceil` on a short week puts
+    the share over 25% at a third of the legal input space; the rounding rule
+    was disclosed in a docstring, but nothing a running system wrote down said
+    which weeks it happened to. Now `strategy.calendar_built` carries the figure
+    beside the floor that produced it.
+
+    Asserted on the EVENT as well as the object, because the object is gone the
+    moment the stage returns and the event is what an operator can still read in
+    six months.
+    """
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn)
+
+    calendar = build_week_calendar(
+        conn,
+        asset_id=seed.asset_id,
+        channel_id=seed.channel_id,
+        tactic_id=_tactic_for(conn, seed),
+        week_start=WEEK_START,
+        slots=slots,
+        vocabulary=vocabulary(),
+        floor=TEST_EXPLORATION_FLOOR,
+    )
+
+    assert calendar.exploration_share == pytest.approx(expected_share)
+    assert calendar.share_above_band is expected_above
+    # The floor is never starved, whichever side of the band's top it lands on.
+    assert calendar.exploration_share >= TEST_EXPLORATION_FLOOR
+
+    detail = conn.execute(
+        "SELECT detail FROM events WHERE category = 'strategy.calendar_built' "
+        " AND (detail->>'channel_id')::bigint = %s ORDER BY id DESC LIMIT 1",
+        (seed.channel_id,),
+    ).fetchone()[0]
+
+    assert detail["share"] == pytest.approx(expected_share)
+    assert detail["share_above_band"] is expected_above
+    assert detail["floor"] == pytest.approx(TEST_EXPLORATION_FLOOR)
+    assert detail["slots"] == slots
+    assert detail["exploration_slots"] == calendar.exploration_slots
+
+
+def test_a_share_landing_exactly_on_the_bands_top_has_not_left_the_band(
+    clean_b5_tables,
+):
+    """
+    MUTATION SURVIVOR, recorded verbatim and closed by this test.
+
+        --- M2: `WeekCalendar.share_above_band`
+            `return self.exploration_share > EXPLORATION_FLOOR_BAND[1]`
+         -> `return self.exploration_share >= EXPLORATION_FLOOR_BAND[1]`
+            98 passed in 42.56s -- SURVIVED
+
+    Four slots at a 0.20 floor is `ceil(0.8) = 1`, i.e. exactly 25.0%. Every
+    case in the parametrised test above lands strictly inside or strictly
+    outside the band, so none of them could see the boundary, and flipping the
+    comparison to `>=` would have reported a perfectly compliant week as having
+    left the band -- an operator-visible false alarm on the one weekly volume
+    where the mid-band floor lands dead on the top.
+
+    The band's top is INCLUSIVE. REQ-012 says "15-25%", and 25% is 25%.
+
+    A new direct test rather than another parametrise case on the existing one:
+    the boundary is a different claim from "the figure is recorded", and folding
+    it in would have made the fix look like a widened assertion.
+    """
+    _, high = EXPLORATION_FLOOR_BAND
+    assert exploration_share(4, 0.20) == high
+    assert exploration_share(4, 0.20) == 0.25
+
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn)
+    calendar = build_week_calendar(
+        conn,
+        asset_id=seed.asset_id,
+        channel_id=seed.channel_id,
+        tactic_id=_tactic_for(conn, seed),
+        week_start=WEEK_START,
+        slots=4,
+        vocabulary=vocabulary(),
+        floor=TEST_EXPLORATION_FLOOR,
+    )
+
+    assert calendar.exploration_slots == 1
+    assert calendar.exploration_share == high
+    assert calendar.share_above_band is False, (
+        "a week sitting exactly on the band's top is inside it; REQ-012's "
+        "range is inclusive at both ends"
+    )
+
+    detail = conn.execute(
+        "SELECT detail FROM events WHERE category = 'strategy.calendar_built' "
+        " AND (detail->>'channel_id')::bigint = %s ORDER BY id DESC LIMIT 1",
+        (seed.channel_id,),
+    ).fetchone()[0]
+    assert detail["share"] == high
+    assert detail["share_above_band"] is False
+
+    # And the other end of the same boundary: the threshold volume is the one
+    # whose share is exactly the top, so `minimum_slots_for_in_band_share`
+    # depends on the same inclusive reading.
+    assert exploration_share(minimum_slots_for_in_band_share(0.20), 0.20) == high
 
 
 def _tactic_for(conn, seed) -> int:
