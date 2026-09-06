@@ -1133,6 +1133,144 @@ def test_the_resume_key_is_this_run_not_the_newest_row(clean_b5_tables, monkeypa
     assert stage_output(conn, second, STAGE_CASCADE)["resumed_levels"] == []
 
 
+def test_a_revived_run_resumes_onto_its_own_rows_not_the_newest_ones(
+    clean_b5_tables, monkeypatch
+):
+    """
+    UF-5: CR-02's resume key reached two call sites; the READS kept using
+    "newest".
+
+    `_strategy_written_by_this_run` was wired into `run_cascade` and
+    `run_tactics` as a resume CHECK. Every place that actually READ a strategy
+    -- `run_critique`, `run_tactics`, `run_calendar`, and `_levels_of_this_run`
+    whose NAME asserts run scoping -- went through `_latest_strategy`. "Newest
+    is not mine" was written down in one function's docstring and ignored by
+    the rest of the module.
+
+    HOW REACHABLE THIS IS, measured rather than assumed
+    -----------------------------------------------------
+    05-REVIEW describes it as an INTERRUPTED monthly run meeting an emergency
+    re-run's rows. That exact state is not reachable: an interrupted run is in
+    `ACTIVE_RUN_STATUSES`, so `create_or_resume_run` RESUMES it rather than
+    creating a rival, and `create_run` raises `ActiveRunExists` -- which is
+    what `trigger_emergency_strategy_rerun`'s docstring promises and what this
+    test hit on its first draft.
+
+    The reachable path is a FAILED run, and it is the one `fail_stage`
+    advertises in its own words: "the run remains resumable -- an operator who
+    fixes the underlying cause can re-drive it without redoing everything that
+    already succeeded." A failed run is deliberately NOT active, so a second
+    run can be created while it waits in the dead-letter queue. That gives the
+    ordering the defect needs: run A's rows, then run B's newer ones, then A
+    re-driven. Every step below is a supported operation and the test performs
+    them in order rather than constructing the state by hand.
+
+    The assertion is on IDENTITY, not on counts. A count is satisfied by a run
+    critiquing the right NUMBER of wrong documents -- and a count is exactly
+    what this module already asserted, which is how the defect survived CR-02.
+    """
+    conn = clean_b5_tables
+    seed, channel_ids = seed_two_channel_asset(conn, channels=2)
+
+    # -- 1. run A: cascade succeeds, critique dead-letters -------------------
+    wire(monkeypatch, SchemaRoutedQuery())
+    run_a = open_run(conn, seed.asset_id)
+
+    def explode(**kwargs):
+        raise RuntimeError("the critique stage hit a bug an operator later fixed")
+
+    monkeypatch.setitem(STAGE_REGISTRY, STAGE_CRITIQUE, explode)
+    assert resume_run(conn, run_a) == "failed"
+
+    a_rows = {
+        (str(level), None if cid is None else int(cid)): int(rid)
+        for rid, level, cid in conn.execute(
+            "SELECT id, level, channel_id FROM strategies WHERE run_id = %s",
+            (run_a,),
+        ).fetchall()
+    }
+    assert len(a_rows) == 4, "run A did not finish its cascade"
+
+    # -- 2. run B: created because a FAILED run is not active, and completes -
+    monkeypatch.setitem(STAGE_REGISTRY, STAGE_CRITIQUE, strategy_stage.run_critique)
+    wire(monkeypatch, SchemaRoutedQuery())
+    run_b = open_run(conn, seed.asset_id)
+    assert resume_run(conn, run_b) == "completed"
+
+    b_ids = {
+        int(r[0])
+        for r in conn.execute(
+            "SELECT id FROM strategies WHERE run_id = %s", (run_b,)
+        ).fetchall()
+    }
+    assert len(b_ids) == 4
+    newest_portfolio = int(
+        conn.execute(
+            "SELECT id FROM strategies WHERE level = 'portfolio' "
+            " ORDER BY version DESC, id DESC LIMIT 1"
+        ).fetchone()[0]
+    )
+    assert newest_portfolio in b_ids, (
+        "run B does not own the newest portfolio row, so this test would pass "
+        "without ever exercising the confusion it is about"
+    )
+
+    # -- 3. the operator fixes the cause and re-drives run A -----------------
+    wire(monkeypatch, SchemaRoutedQuery())
+    conn.execute(
+        "UPDATE pipeline_stages SET status = 'interrupted' "
+        " WHERE run_id = %s AND status = 'failed'",
+        (run_a,),
+    )
+    conn.execute(
+        "UPDATE pipeline_runs SET status = 'interrupted' WHERE id = %s", (run_a,)
+    )
+    assert resume_run(conn, run_a) == "completed"
+
+    # -- run A critiqued ITS OWN portfolio -----------------------------------
+    critique = stage_output(conn, run_a, STAGE_CRITIQUE)
+    assert critique["strategy_id"] == a_rows[("portfolio", None)], (
+        "run A critiqued a document it did not write. With `_latest_strategy` "
+        "this was run B's portfolio -- reviewed, activated, and recorded under "
+        "run A's own strategy_id"
+    )
+    assert critique["strategy_id"] not in b_ids
+
+    # -- and every strategy id it names in its output is one of its own ------
+    named = set(critique["unreviewed_levels"]) | set(critique["activated"])
+    named |= set(critique["activation_refusals"]) - {"*"}
+    assert named, "the critique stage named no levels, so this asserts nothing"
+    assert {int(x) for x in named} <= set(a_rows.values()), (
+        "the critique stage named another run's strategy rows in this run's "
+        "output -- `_levels_of_this_run` was built from `_latest_strategy`"
+    )
+
+    # -- the tactics run A wrote hang off run A's channel strategies ---------
+    a_channels = {a_rows[("channel", cid)] for cid in channel_ids}
+    owners = {
+        int(r[0])
+        for r in conn.execute(
+            "SELECT DISTINCT strategy_id FROM tactics WHERE run_id = %s", (run_a,)
+        ).fetchall()
+    }
+    assert owners, "run A wrote no tactics, so this asserts nothing"
+    assert owners <= a_channels, (
+        "run A wrote tactics against run B's channel strategies"
+    )
+
+    # -- and the calendar it built hangs off those same tactics --------------
+    calendar_owners = {
+        int(r[0])
+        for r in conn.execute(
+            "SELECT DISTINCT t.strategy_id FROM content_items ci "
+            "  JOIN tactics t ON t.id = ci.tactic_id "
+            " WHERE t.run_id = %s",
+            (run_a,),
+        ).fetchall()
+    }
+    assert calendar_owners <= a_channels
+
+
 def test_a_kill_mid_calendar_does_not_duplicate_the_week_already_written(
     clean_b5_tables, monkeypatch
 ):

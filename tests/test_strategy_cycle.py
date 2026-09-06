@@ -342,8 +342,8 @@ def test_the_seeded_cycle_carries_constructed_findings_to_a_populated_calendar(
         (seed.asset_id,),
     ).fetchall()
     plan = plan_from_constraints(
-        strategy_stage._latest_strategy(
-            conn, asset_id=seed.asset_id, level="channel", channel_id=seed.channel_id
+        strategy_stage._strategy_of_this_run(
+            conn, ran.run_id, level="channel", channel_id=seed.channel_id
         )
     )
     assert len(items) == plan.posts_per_week >= 1
@@ -596,8 +596,8 @@ def test_the_cycles_own_quarter_passes_a_supplied_ceiling_and_refuses_without_on
     slots = int(by_channel["slots"])
     tactic_id = int(by_channel["tactic_id"])
 
-    channel_strategy = strategy_stage._latest_strategy(
-        conn, asset_id=seed.asset_id, level="channel", channel_id=seed.channel_id
+    channel_strategy = strategy_stage._strategy_of_this_run(
+        conn, ran.run_id, level="channel", channel_id=seed.channel_id
     )
     vocabulary = plan_from_constraints(channel_strategy).vocabulary
 

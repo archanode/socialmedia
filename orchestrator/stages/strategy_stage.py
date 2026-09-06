@@ -176,39 +176,16 @@ def active_channels(conn: Any, asset_id: int) -> list[ChannelRef]:
     return [ChannelRef(id=int(r[0]), platform=str(r[1])) for r in rows]
 
 
-def _latest_strategy(
-    conn: Any, *, asset_id: int, level: str, channel_id: int | None = None
-) -> StrategyRow:
-    """
-    The newest strategy row at one level, optionally for one channel.
-
-    `channel_id` is a genuine three-way parameter and the SQL says so:
-    `IS NOT DISTINCT FROM` when a channel is named (so a NULL-channel row is
-    matched by passing None), and no channel predicate at all when it is not.
-    Once an asset has several channels, "the latest channel strategy" is not a
-    question with one answer, and a caller that forgot to say which channel
-    would silently get whichever was written last.
-    """
-    where = "asset_id = %s AND level = %s"
-    params: list[Any] = [asset_id, level]
-    if channel_id is not None:
-        where += " AND channel_id IS NOT DISTINCT FROM %s"
-        params.append(channel_id)
-    row = conn.execute(
-        f"SELECT {_STRATEGY_COLUMNS} FROM strategies "
-        f" WHERE {where} "
-        " ORDER BY version DESC, id DESC LIMIT 1",
-        tuple(params),
-    ).fetchone()
-    if row is None:
-        raise StrategyStageInputMissing(
-            f"asset {asset_id} has no {level!r} strategy row"
-            + (f" for channel {channel_id}" if channel_id is not None else "")
-            + ". The stage that writes it either did not run or did not "
-            "succeed, and driving past that would build on a level that does "
-            "not exist."
-        )
-    return _strategy_row(row)
+# There is deliberately NO "newest strategy row at this level" reader in this
+# module (UF-5). One existed -- `_latest_strategy` -- and every read site that
+# used it was reading somebody else's document after an emergency re-run.
+#
+# It is deleted rather than left private-and-unused, and the difference matters
+# here: a helper that answers "the newest row at this level" is exactly what a
+# future reader reaches for when they need a strategy and have a run_id in
+# hand, and its docstring would not stop them. `_strategy_of_this_run` below is
+# the only reader, so the question this module can ask is the only question it
+# should be asking.
 
 
 #: The columns every `strategies` read in this module selects, in one place, so
@@ -266,6 +243,55 @@ def _strategy_written_by_this_run(
         (run_id, level, channel_id),
     ).fetchone()
     return None if row is None else _strategy_row(row)
+
+
+def _strategy_of_this_run(
+    conn: Any, run_id: int, *, level: str, channel_id: int | None = None
+) -> StrategyRow:
+    """
+    The row THIS RUN wrote at one level. Raises when it did not write one.
+
+    The strict sibling of `_strategy_written_by_this_run`, for the READ side.
+    That function answers "have I written this yet?", where `None` is the
+    normal first-pass answer. This one answers "give me the row I wrote", where
+    `None` means the predecessor stage of this run did not produce it and
+    driving past it would work on somebody else's document.
+
+    Why the read sites need this and not `_latest_strategy` (UF-5)
+    ---------------------------------------------------------------
+    CR-02 gave `run_cascade` and `run_tactics` a run-keyed RESUME check, and
+    the reason it gave -- "newest is not mine" -- applies just as exactly to
+    every READ of a strategy in this module. Three of them kept reading the
+    newest row: `run_critique`, `run_tactics` and `run_calendar`, plus
+    `_levels_of_this_run`, whose NAME asserts a run scoping it did not have.
+
+    The scenario is supported, not hypothetical.
+    `trigger_emergency_strategy_rerun` is a documented operator action, so an
+    interrupted monthly run and a later emergency run can both exist for one
+    asset. A monthly run resuming at `strategy_critique` days later would read
+    the EMERGENCY run's portfolio -- newest, not its own -- critique it,
+    activate it, and stamp the outcome into its own stage output under its own
+    `strategy_id`. Every artefact would name the monthly run; the document
+    reviewed and promoted would belong to the other one.
+
+    Raising rather than falling back to newest: a fallback is how "newest is
+    not mine" gets reintroduced by somebody being helpful. A run whose cascade
+    stage did not write a level has a broken predecessor, and that is a
+    different and louder thing than a missing row.
+    """
+    row = _strategy_written_by_this_run(
+        conn, run_id, level=level, channel_id=channel_id
+    )
+    if row is None:
+        raise StrategyStageInputMissing(
+            f"run {run_id} wrote no {level!r} strategy row"
+            + (f" for channel {channel_id}" if channel_id is not None else "")
+            + ". Its cascade stage either did not run or did not succeed. "
+            "Reading the newest row instead would work on a document this run "
+            "did not produce -- days after a monthly cascade, that is whatever "
+            "the last emergency re-run left behind."
+        )
+    return row
 
 
 def _tactic_written_by_this_run(
@@ -426,7 +452,7 @@ def run_critique(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
     running the round per level.
     """
     asset_id = _require_asset_id(conn, run_id)
-    portfolio = _latest_strategy(conn, asset_id=asset_id, level="portfolio")
+    portfolio = _strategy_of_this_run(conn, run_id, level="portfolio")
     outcome = critique_draft(
         conn,
         strategy=portfolio,
@@ -474,7 +500,7 @@ NOT_REVIEWED_REFUSAL = (
 
 
 def _levels_of_this_run(
-    conn: Any, *, asset_id: int, portfolio: StrategyRow
+    conn: Any, *, run_id: int, asset_id: int, portfolio: StrategyRow
 ) -> list[StrategyRow]:
     """
     Portfolio, asset and every channel row, in cascade order. Missing ones skipped.
@@ -482,19 +508,28 @@ def _levels_of_this_run(
     A level the cascade never wrote is not a level to report on: the cascade
     stage would have failed first, and raising here would turn that into a
     second, more confusing failure inside the critique stage.
+
+    OF THIS RUN -- which the name has always asserted and the body did not do
+    (UF-5). It was built entirely from `_latest_strategy`, so after an
+    emergency re-run it returned the newest row at each level regardless of who
+    wrote it. Its two callers use that list to decide which levels are reported
+    as unreviewed and which get a `NOT_REVIEWED_REFUSAL` recorded against their
+    id, so naming another run's rows in this run's output is the quiet half of
+    the same defect.
+
+    `channel_id` still comes from `active_channels`, which is channel
+    CONFIGURATION rather than strategy: which channels to look for is a
+    property of the asset, and only the row found for each is run-scoped.
     """
     rows: list[StrategyRow] = [portfolio]
     for level, channel_id in [("asset", None)] + [
         ("channel", c.id) for c in active_channels(conn, asset_id)
     ]:
-        try:
-            rows.append(
-                _latest_strategy(
-                    conn, asset_id=asset_id, level=level, channel_id=channel_id
-                )
-            )
-        except StrategyStageInputMissing:
-            continue
+        row = _strategy_written_by_this_run(
+            conn, run_id, level=level, channel_id=channel_id
+        )
+        if row is not None:
+            rows.append(row)
     return rows
 
 
@@ -521,14 +556,15 @@ def _report_unclaimed_keys_at_every_level(
     the invisibility: an invented key at any level now appears in this stage's
     `output_json` and in an event, next to the level that wrote it.
     """
-    try:
-        portfolio = _latest_strategy(conn, asset_id=asset_id, level="portfolio")
-    except StrategyStageInputMissing:  # pragma: no cover -- caller read it first
+    portfolio = _strategy_written_by_this_run(conn, run_id, level="portfolio")
+    if portfolio is None:  # pragma: no cover -- caller read it first
         return {"unclaimed_constraint_keys_by_level": {}}
 
     by_level = {
         _level_key(row): list(unclaimed_constraint_keys(row.constraints))
-        for row in _levels_of_this_run(conn, asset_id=asset_id, portfolio=portfolio)
+        for row in _levels_of_this_run(
+            conn, run_id=run_id, asset_id=asset_id, portfolio=portfolio
+        )
     }
     offenders = {k: v for k, v in by_level.items() if v}
     if offenders:
@@ -602,7 +638,9 @@ def _activate_the_critiqued_draft(
     """
     others = [
         row
-        for row in _levels_of_this_run(conn, asset_id=asset_id, portfolio=portfolio)
+        for row in _levels_of_this_run(
+            conn, run_id=run_id, asset_id=asset_id, portfolio=portfolio
+        )
         if row.id != portfolio.id
     ]
     unreviewed = {str(row.id): _level_key(row) for row in others}
@@ -674,8 +712,8 @@ def run_tactics(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
     per_channel: dict[str, dict[str, int]] = {}
     resumed: list[str] = []
     for channel in channels:
-        channel_strategy = _latest_strategy(
-            conn, asset_id=asset_id, level="channel", channel_id=channel.id
+        channel_strategy = _strategy_of_this_run(
+            conn, run_id, level="channel", channel_id=channel.id
         )
         written: dict[str, int] = {}
         for role in tactic_roles():
@@ -901,8 +939,8 @@ def run_calendar(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
     reused = 0
 
     for channel in channels:
-        channel_strategy = _latest_strategy(
-            conn, asset_id=asset_id, level="channel", channel_id=channel.id
+        channel_strategy = _strategy_of_this_run(
+            conn, run_id, level="channel", channel_id=channel.id
         )
         plan = plan_from_constraints(channel_strategy)
         tactic_id = _calendar_tactic_id(conn, channel_strategy.id)
