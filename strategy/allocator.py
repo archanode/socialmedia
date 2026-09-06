@@ -517,18 +517,36 @@ def build_week_calendar(
             if is_exploration:
                 exploration_ids.append(content_item_id)
 
-    log_event(
-        conn,
-        "strategy.calendar_built",
-        asset_id=asset_id,
-        channel_id=channel_id,
-        tactic_id=tactic_id,
-        slots=slots,
-        exploration_slots=exploration_slots,
-        floor=float(floor),
-        week_start=week_start.isoformat(),
-        week_index=week_index,
-    )
+        # INSIDE the transaction, and this is load-bearing rather than tidy.
+        #
+        # `orchestrator/stages/strategy_stage.py::_recorded_slot_count` says
+        # this event is "written inside the same transaction as the week's
+        # rows, so the figure and the rows it describes are committed together
+        # or not at all". It was not: this call sat after the `with` block, on
+        # an autocommit connection, so a crash in the gap committed the week
+        # and lost the count.
+        #
+        # And since WR-01 that gap is not a missing log line, it is a wrong
+        # accusation. `_week_already_planned` treats "items exist, no
+        # calendar_built event" as its `planned is None` case and raises
+        # `StrategyStageInputMissing` saying something ELSE wrote these rows.
+        # A crash between the commit and this call would therefore dead-letter
+        # the next run at 4am with a diagnosis that is wrong about this
+        # system's own work -- the single most expensive kind of error message
+        # to be woken up by.
+        log_event(
+            conn,
+            "strategy.calendar_built",
+            asset_id=asset_id,
+            channel_id=channel_id,
+            tactic_id=tactic_id,
+            slots=slots,
+            exploration_slots=exploration_slots,
+            floor=float(floor),
+            week_start=week_start.isoformat(),
+            week_index=week_index,
+        )
+
     return WeekCalendar(
         content_item_ids=tuple(item_ids),
         exploration_item_ids=tuple(exploration_ids),

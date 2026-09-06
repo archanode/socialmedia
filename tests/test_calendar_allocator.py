@@ -579,6 +579,121 @@ def test_the_is_exploration_scanner_catches_the_pattern_it_exists_for():
 # ---------------------------------------------------------------------------
 
 
+# ---------------------------------------------------------------------------
+# UF-4: the calendar_built event and the week it describes commit together
+# ---------------------------------------------------------------------------
+
+
+def test_the_calendar_built_event_is_written_inside_the_weeks_transaction(
+    clean_b5_tables, monkeypatch
+):
+    """
+    The invariant `_recorded_slot_count` states, asserted where it is produced.
+
+    `orchestrator/stages/strategy_stage.py::_recorded_slot_count` says the
+    event is "written inside the same transaction as the week's rows, so the
+    figure and the rows it describes are committed together or not at all",
+    and calls that co-commitment "the whole reason this is a usable record
+    rather than a log line". It was not true: the `log_event` call sat after
+    the `with conn.transaction():` block, on an autocommit connection.
+
+    Observed on the CONNECTION rather than on a call counter. A recorder that
+    only noted "log_event happened" would be satisfied by either arrangement;
+    `transaction_status` is Postgres reporting whether a transaction was open
+    at the moment the row was written, which is the actual claim.
+    """
+    import psycopg
+
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn)
+    real = allocator_module.log_event
+    seen: dict[str, object] = {}
+
+    def watched(target, category, **detail):
+        seen[category] = target.info.transaction_status
+        return real(target, category, **detail)
+
+    monkeypatch.setattr(allocator_module, "log_event", watched)
+    build_week_calendar(
+        conn,
+        asset_id=seed.asset_id,
+        channel_id=seed.channel_id,
+        tactic_id=_tactic_for(conn, seed),
+        week_start=WEEK_START,
+        slots=6,
+        vocabulary=vocabulary(),
+        floor=TEST_EXPLORATION_FLOOR,
+    )
+
+    assert "strategy.calendar_built" in seen, (
+        "the event was never written, so this test proves nothing"
+    )
+    assert seen["strategy.calendar_built"] == (
+        psycopg.pq.TransactionStatus.INTRANS
+    ), (
+        "the calendar_built event was written with no transaction open, so a "
+        "crash in that gap commits the week and loses the count that sized it"
+    )
+
+
+def test_a_failure_writing_the_event_takes_the_whole_week_with_it(
+    clean_b5_tables, monkeypatch
+):
+    """
+    The co-commitment, exercised from the failing side. UF-4's actual cost.
+
+    This is the crash-at-the-gap modelled directly: the week's rows are
+    written, then recording how many there were fails. With the event outside
+    the transaction the items are already committed and only the count is lost
+    -- and since WR-01 that state is not a missing log line. It is the exact
+    input `_week_already_planned` reads as `planned is None` and refuses with
+    "something else wrote them", dead-lettering the next run with a diagnosis
+    that is wrong about this system's own work.
+
+    With the event inside, the failure takes the week with it and the next run
+    finds nothing, which is a state it can act on: it plans the week.
+
+    Asserted on `content_items`, not on the event: the absence of a row that
+    failed to be written proves nothing about anything.
+    """
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn)
+
+    def boom(target, category, **detail):
+        raise RuntimeError("the process died recording the week's size")
+
+    monkeypatch.setattr(allocator_module, "log_event", boom)
+    with pytest.raises(RuntimeError):
+        build_week_calendar(
+            conn,
+            asset_id=seed.asset_id,
+            channel_id=seed.channel_id,
+            tactic_id=_tactic_for(conn, seed),
+            week_start=WEEK_START,
+            slots=6,
+            vocabulary=vocabulary(),
+            floor=TEST_EXPLORATION_FLOOR,
+        )
+
+    assert (
+        conn.execute(
+            "SELECT count(*) FROM content_items WHERE asset_id = %s",
+            (seed.asset_id,),
+        ).fetchone()[0]
+        == 0
+    ), (
+        "the week was committed without the count that sized it -- the state "
+        "that makes _week_already_planned accuse this system of somebody "
+        "else's write"
+    )
+    assert (
+        conn.execute(
+            "SELECT count(*) FROM content_attributes"
+        ).fetchone()[0]
+        == 0
+    )
+
+
 def _tactic_for(conn, seed) -> int:
     """A tactic hung off a channel strategy, so the calendar has a parent."""
     from agents.hypotheses import StrategyOutput, TacticOutput
