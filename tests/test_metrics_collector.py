@@ -818,3 +818,534 @@ def test_an_unexpected_escape_still_flushes_rows_and_says_so(clean_b5_tables):
     collected = events(conn, "metrics.collected")
     assert len(collected) == 1
     assert collected[0]["aborted"] == "MemoryError"
+
+
+# ===========================================================================
+# Terminal vs transient (the 2026-09-06 defect)
+# ===========================================================================
+#
+# Verified live: the operator published two posts on 2026-08-31 and deleted them
+# from the accounts. `_raise_for_status` raised a generic `PlatformError` for the
+# 404s that followed, this module caught it, recorded `metrics.fetch_failed` and
+# left both publications in the retry set -- so D-42's cadence asked again daily
+# to window close and then weekly toward `RETENTION_DAYS = 90`. `metrics.paged`
+# fired five times and `metrics.terminal_loss` twice, about posts that were never
+# coming back.
+#
+# Both directions are dangerous and both are tested here. Treating a transient
+# failure as terminal would silently stop collecting a live post, and REQ-016
+# makes an un-taken reading permanent loss rather than a delayed one. So every
+# test in this block that proves the terminal path has a sibling proving the
+# transient path is untouched.
+
+
+def metrics_state(conn, publication_id: int):
+    return conn.execute(
+        "SELECT metrics_state, metrics_state_reason, metrics_state_at, status "
+        "FROM publications WHERE id = %s",
+        (publication_id,),
+    ).fetchone()
+
+
+class UnreadablePostZernio(FakeZernioPublisher):
+    """
+    Zernio answers 404 for this postId, cause UNVERIFIED.
+
+    Uses the fake's own knob rather than raising by hand, so the exception type,
+    the status and the invented-and-labelled payload are the ones every other
+    consumer of the fake would see. Counts its calls, because the whole claim is
+    about how many times the collector asks.
+    """
+
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("analytics_post_unreadable", True)
+        super().__init__(*args, **kwargs)
+        self.analytics_calls: list[str] = []
+
+    def get_analytics(self, post_id: str):
+        self.analytics_calls.append(post_id)
+        return super().get_analytics(post_id)
+
+
+class EndpointGoneZernio(FakeZernioPublisher):
+    """The analytics PATH is not routed `[V, observed 2026-08-31]`."""
+
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("analytics_endpoint_gone", True)
+        super().__init__(*args, **kwargs)
+        self.analytics_calls: list[str] = []
+
+    def get_analytics(self, post_id: str):
+        self.analytics_calls.append(post_id)
+        return super().get_analytics(post_id)
+
+
+class TransientlyBrokenZernio(FakeZernioPublisher):
+    """A bad gateway. The post is fine; the provider is having a minute."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.analytics_calls: list[str] = []
+
+    def get_analytics(self, post_id: str):
+        self.analytics_calls.append(post_id)
+        raise PlatformError("Zernio GET /v1/analytics returned 502", status=502)
+
+
+def test_a_post_the_platform_404s_is_never_asked_about_again(clean_b5_tables):
+    """
+    THE DEFECT, directly: ninety days of retries become one.
+
+    Two cycles a full cadence interval apart. The first gets the 404 and stops;
+    the second must not call the client at all. `analytics_calls` is asserted
+    rather than the row count, because the harm being fixed was API traffic and
+    pages, and a test on rows would pass for a collector that kept asking and
+    kept writing nothing -- which is exactly what it was doing.
+    """
+    conn = clean_b5_tables
+    pub = seed_publication(conn, platform="instagram", post_id="deleted-post")
+    client = UnreadablePostZernio(platform="instagram")
+
+    first = collector.collect_metrics(conn, lambda p: client, now=NOW)
+    assert first.stopped == 1
+    assert first.failed == 0, (
+        "an unreadable post is not a failure to retry; counting it as one is "
+        "how it stayed in the retry set"
+    )
+    assert client.analytics_calls == ["deleted-post"]
+
+    # A week later -- past the daily interval, past the taper interval, and well
+    # inside the 90-day retention window where the old code kept asking.
+    later = collector.collect_metrics(
+        conn, lambda p: client, now=NOW + dt.timedelta(days=7)
+    )
+    assert client.analytics_calls == ["deleted-post"], (
+        "the collector asked again about a post the platform says is not there"
+    )
+    assert later.stopped == 0
+    assert later.considered >= 1, "the publication must still be visible, just not due"
+
+
+def test_the_stop_is_recorded_on_the_row_with_the_cause_unverified(clean_b5_tables):
+    """
+    The reason has to survive the process that decided it, and stay honest.
+
+    `unreadable`, never `deleted`: Zernio's response to a read for a deleted post
+    has never been observed, so the row records what was seen. The word
+    UNVERIFIED is asserted because this is the exact seam where an `[M]` gets
+    laundered into a fact -- a row saying `deleted` would make every downstream
+    reader believe a cause nobody measured.
+    """
+    conn = clean_b5_tables
+    pub = seed_publication(conn, platform="instagram", post_id="deleted-post")
+
+    collector.collect_metrics(
+        conn, lambda p: UnreadablePostZernio(platform="instagram"), now=NOW
+    )
+
+    state, reason, at, status = metrics_state(conn, pub)
+    assert state == collector.METRICS_STATE_UNREADABLE
+    assert state != "deleted", "a cause nobody observed was written to the schema"
+    assert "UNVERIFIED" in reason
+    assert "deleted-post" in reason, "the reason must name the post it is about"
+    assert at == NOW, "the moment is bound explicitly, from the collector's one clock"
+
+    stopped = events(conn, "metrics.collection_stopped")
+    assert len(stopped) == 1
+    assert stopped[0]["publication_id"] == pub
+    assert stopped[0]["metrics_state"] == collector.METRICS_STATE_UNREADABLE
+
+
+def test_stopping_metrics_collection_never_touches_publication_status(
+    clean_b5_tables,
+):
+    """
+    REQ-001. Nothing about reading a number may create a path that writes a post.
+
+    `publications.status` is one half of the publish path's vocabulary and the
+    idempotency key is the other. Moving a row out of 'published' because its
+    METRICS became unreadable would invent a state the publish path has to
+    interpret, and the direction that fails in is a republish.
+
+    A direct test rather than a comment, because the cheapest way to implement
+    this fix badly is to reuse the status column that was already there.
+    """
+    conn = clean_b5_tables
+    pub = seed_publication(conn, platform="instagram", post_id="deleted-post")
+    before = conn.execute(
+        "SELECT status, platform_post_id, idempotency_key FROM publications "
+        "WHERE id = %s",
+        (pub,),
+    ).fetchone()
+
+    collector.collect_metrics(
+        conn, lambda p: UnreadablePostZernio(platform="instagram"), now=NOW
+    )
+
+    after = conn.execute(
+        "SELECT status, platform_post_id, idempotency_key FROM publications "
+        "WHERE id = %s",
+        (pub,),
+    ).fetchone()
+    assert after == before
+    assert after[0] == "published", (
+        "the post WAS published -- a fact about the past that a later 404 "
+        "cannot amend, and one REQ-001's idempotency check depends on"
+    )
+
+
+def test_a_transient_failure_is_still_retried_tomorrow(clean_b5_tables):
+    """
+    The other direction, and the one that is worse to get wrong.
+
+    A 502 is the provider having a minute. Stopping here would silently end
+    collection for a live post, and REQ-016 makes every reading not taken before
+    the retention edge permanent loss rather than a delayed read.
+
+    Without this test the whole fix could be implemented as "any platform error
+    is terminal" and every other test in this block would still pass.
+    """
+    conn = clean_b5_tables
+    pub = seed_publication(conn, platform="instagram", post_id="live-post")
+    client = TransientlyBrokenZernio(platform="instagram")
+
+    first = collector.collect_metrics(conn, lambda p: client, now=NOW)
+    assert first.failed == 1
+    assert first.stopped == 0
+
+    state, reason, at, _status = metrics_state(conn, pub)
+    assert state is None, "a transient failure ended collection for a live post"
+    assert reason is None and at is None
+
+    collector.collect_metrics(conn, lambda p: client, now=NOW + dt.timedelta(days=1))
+    assert client.analytics_calls == ["live-post", "live-post"], (
+        "a retryable failure must be retried on the next cadence tick"
+    )
+
+
+def test_a_424_all_platforms_failed_is_still_transient(clean_b5_tables):
+    """
+    The third state, kept separate from the other two.
+
+    HTTP 424 means every platform's SYNC failed for a post that EXISTS `[CITED]`.
+    It is not a 404 and it is not terminal; tomorrow's sync may well work. A fix
+    that swept 424 into the terminal path would stop collecting posts that are
+    alive and merely un-synced.
+    """
+    conn = clean_b5_tables
+    pub = seed_publication(conn, platform="instagram", post_id="unsynced-post")
+
+    result = collector.collect_metrics(
+        conn, lambda p: AllPlatformsFailedZernio(platform="instagram"), now=NOW
+    )
+
+    assert result.failed == 1
+    assert result.stopped == 0
+    assert metrics_state(conn, pub)[0] is None
+
+
+def test_a_stopped_publication_pages_once_not_once_a_day(clean_b5_tables):
+    """
+    The half the operator actually felt: `metrics.paged` five times.
+
+    Eight daily cycles over the window in which the live incident produced five
+    pages and two `metrics.terminal_loss` escalations. Exactly one page, from the
+    transition, naming the cause.
+
+    This is why the finding is raised AT the transition rather than derived from
+    the resulting state. A state-derived finding would be re-derived every cycle
+    and re-paged whenever the hour-long cooldown lapsed -- which is the daily
+    page, arriving through a different door.
+
+    KNOWN LIMIT OF THIS TEST, found by mutation and recorded rather than papered
+    over. `now` is injected but `_suppressed_keys` compares `events.ts` against
+    the DATABASE's `now()`, so all eight cycles land in the same real second and
+    the hour-long cooldown suppresses repeats that a genuinely day-apart
+    schedule would not. Removing the exclusion
+    (`check_metric_gaps` no longer skipping a stopped publication) makes this
+    assertion read 2 rather than 8 -- it still fails, so the test has teeth, but
+    the NUMBER understates the production harm. `metrics.finding` is asserted
+    below because it is logged unconditionally and is therefore the
+    cooldown-independent half of the claim, and
+    `test_a_stopped_publication_does_not_page_again_once_the_cooldown_lapses`
+    is the direct test of the count this one cannot make honestly.
+    """
+    conn = clean_b5_tables
+    pub = seed_publication(
+        conn, platform="instagram", post_id="deleted-post", published_days_ago=0.1
+    )
+    notifier = FakeNotificationPort()
+    client = UnreadablePostZernio(platform="instagram")
+
+    for day in range(8):
+        collector.metrics_job(
+            conn,
+            client_factory=lambda p: client,
+            notifier=notifier,
+            now=NOW + dt.timedelta(days=day),
+        )
+
+    paged = events(conn, "metrics.paged")
+    assert len(paged) == 1, (
+        f"paged {len(paged)} times over 8 cycles; the live incident paged 5 "
+        f"times for exactly this reason"
+    )
+    assert len(notifier.pages) == 1
+    assert client.analytics_calls == ["deleted-post"], (
+        "eight cycles, one call: the 90-day retry storm is what paged"
+    )
+
+    # The record is NOT what expires -- only the paging. `metrics.finding` fires
+    # once at the transition and the reason stays on the row forever.
+    assert len(events(conn, "metrics.finding")) == 1
+    assert metrics_state(conn, pub)[0] == collector.METRICS_STATE_UNREADABLE
+
+
+def test_a_stopped_publication_does_not_page_again_once_the_cooldown_lapses(
+    clean_b5_tables,
+):
+    """
+    The count the test above cannot make honestly, made directly.
+
+    Its weakness is a wall-clock one: `now` is injected but `_suppressed_keys`
+    compares `events.ts` against the DATABASE's `now()`, so eight cycles run in
+    one real second and the hour cooldown hides repeats a real daily schedule
+    would not. That confound is removed here by ageing every `metrics.paged`
+    row out of the cooldown window between cycles -- which is precisely what
+    twenty-four hours does in production.
+
+    With the confound gone the claim is unambiguous: a publication whose
+    collection has stopped produces NO further findings, so there is nothing
+    left for a lapsed cooldown to release. That is the difference between "page
+    once" and "page once an hour forever", and only the first one is a fix.
+    """
+    conn = clean_b5_tables
+    seed_publication(
+        conn, platform="instagram", post_id="deleted-post", published_days_ago=0.1
+    )
+    notifier = FakeNotificationPort()
+    client = UnreadablePostZernio(platform="instagram")
+
+    for day in range(8):
+        collector.metrics_job(
+            conn,
+            client_factory=lambda p: client,
+            notifier=notifier,
+            now=NOW + dt.timedelta(days=day),
+        )
+        # Age every page out of the cooldown window, as a day would.
+        conn.execute(
+            "UPDATE events SET ts = ts - make_interval(days => 1) "
+            "WHERE category = 'metrics.paged'"
+        )
+
+    assert len(notifier.pages) == 1, (
+        f"paged {len(notifier.pages)} times with the cooldown neutralised; "
+        f"the page is being re-derived from the state rather than raised once "
+        f"at the transition"
+    )
+    assert len(events(conn, "metrics.finding")) == 1, (
+        "a finding kept being produced for a publication nothing can fix"
+    )
+
+
+def test_the_one_page_names_the_ambiguity_and_how_to_resume(clean_b5_tables):
+    """
+    The page is the only place a wrong classification can be caught by a human.
+
+    Stopping on a single 404 is defensible ONLY because the operator is told, in
+    the same message, that the cause is unverified and exactly how to undo it. A
+    page that said "post deleted" would be asserting the thing this whole design
+    refuses to assert, and one that omitted the UPDATE would make the one
+    recoverable direction unrecoverable in practice.
+    """
+    conn = clean_b5_tables
+    pub = seed_publication(conn, platform="instagram", post_id="deleted-post")
+    notifier = FakeNotificationPort()
+
+    collector.metrics_job(
+        conn,
+        client_factory=lambda p: UnreadablePostZernio(platform="instagram"),
+        notifier=notifier,
+        now=NOW,
+    )
+
+    assert len(notifier.pages) == 1
+    body = notifier.pages[0]["body"]
+    assert "UNVERIFIED" in body
+    assert "metrics_state = NULL" in body, "the page must quote the way back"
+    assert f"WHERE id = {pub};" in body, "the resume command must name the row"
+
+
+def test_clearing_the_state_resumes_collection(clean_b5_tables):
+    """
+    The undo the page promises has to actually work.
+
+    Otherwise the mitigation for the one direction this design can be wrong in
+    is a sentence in an alert nobody can act on -- and a post that was merely
+    behind a provider blip loses its history to the retention edge.
+    """
+    conn = clean_b5_tables
+    pub = seed_publication(conn, platform="instagram", post_id="not-really-gone")
+
+    collector.collect_metrics(
+        conn, lambda p: UnreadablePostZernio(platform="instagram"), now=NOW
+    )
+    assert metrics_state(conn, pub)[0] == collector.METRICS_STATE_UNREADABLE
+
+    conn.execute(
+        "UPDATE publications SET metrics_state = NULL, metrics_state_reason = NULL, "
+        "metrics_state_at = NULL WHERE id = %s",
+        (pub,),
+    )
+
+    healthy = NumericZernio(platform="instagram")
+    result = collector.collect_metrics(
+        conn, lambda p: healthy, now=NOW + dt.timedelta(days=1)
+    )
+    assert result.collected == 1
+    assert metric_rows(conn, pub), "clearing the state did not resume collection"
+
+
+def test_the_gap_detector_stops_reporting_a_publication_it_cannot_fix(
+    clean_b5_tables,
+):
+    """
+    D-43's own reasoning: an unresolvable finding is the alert-fatigue failure.
+
+    A stopped publication has zero readings past its maturation window, which is
+    precisely the `metrics.terminal_loss` shape -- so without this the detector
+    would re-raise it every cycle for the rest of the 90-day window, about a
+    decision already taken and already recorded on the row.
+
+    The detector reads `publications`, never `events`. That is not incidental:
+    CR-01 makes "the detector consults no bookkeeping of its own" structural, and
+    it is why the terminal state is a COLUMN and not an event.
+    """
+    conn = clean_b5_tables
+    stopped_pub = seed_publication(
+        conn, platform="instagram", post_id="deleted-post", published_days_ago=5.0
+    )
+    live_pub = seed_publication(
+        conn, platform="instagram", post_id="live-post", published_days_ago=5.0
+    )
+
+    before = collector.check_metric_gaps(conn, now=NOW)
+    assert {f.subject for f in before} == {str(stopped_pub), str(live_pub)}, (
+        "both should flag while both are collectable -- otherwise this test "
+        "proves nothing about the exclusion"
+    )
+
+    conn.execute(
+        "UPDATE publications SET metrics_state = %s, metrics_state_reason = %s, "
+        "metrics_state_at = %s WHERE id = %s",
+        (collector.METRICS_STATE_UNREADABLE, "UNVERIFIED: 404", NOW, stopped_pub),
+    )
+
+    after = collector.check_metric_gaps(conn, now=NOW)
+    assert {f.subject for f in after} == {str(live_pub)}, (
+        "the detector kept reporting a publication nothing can fix, or stopped "
+        "reporting one it can"
+    )
+
+
+def test_the_gap_detector_still_reads_rows_for_a_publication_it_can_fix(
+    clean_b5_tables,
+):
+    """
+    The mutation control for the exclusion above.
+
+    An exclusion keyed too broadly -- on any non-null column, on the presence of
+    a reason string, on `status` -- would silence the detector for publications
+    that are perfectly collectable, and the module's single most important
+    property is that the watcher cannot be fooled into silence.
+    """
+    conn = clean_b5_tables
+    pub = seed_publication(
+        conn, platform="instagram", post_id="live-post", published_days_ago=5.0
+    )
+    # A reason and a timestamp WITHOUT the state: incoherent, and deliberately
+    # so. Only `metrics_state` may stop the detector.
+    conn.execute(
+        "UPDATE publications SET metrics_state_reason = %s, metrics_state_at = %s "
+        "WHERE id = %s",
+        ("a stray note", NOW, pub),
+    )
+
+    findings = collector.check_metric_gaps(conn, now=NOW)
+    assert [f.subject for f in findings] == [str(pub)]
+
+
+def test_a_dead_analytics_path_stops_the_cycle_and_blames_the_path(clean_b5_tables):
+    """
+    The SIBLING collapse, and the one that scales badly.
+
+    `[V]` Zernio answers an unrouted request with `error: "No such API endpoint:
+    <METHOD> <path>"` -- observed 2026-08-31, and how ANALYTICS_PATH was found
+    wrong after being tagged `[CITED]` from a docs page of that name (WINDOWS
+    #18). One wrong constant, every publication affected.
+
+    Under the old collapse that was N per-publication failures a day and then N
+    gap findings: an alert whose shape said "twenty posts lost their metrics"
+    when the truth was "one string is wrong". Three things are asserted -- the
+    cycle stops, the subject is the PATH, and no publication is marked -- and the
+    third is the one that matters most, because marking them would need a human
+    to clear every row by hand after a one-line code fix.
+    """
+    conn = clean_b5_tables
+    first = seed_publication(conn, platform="instagram", post_id="post-1")
+    second = seed_publication(conn, platform="instagram", post_id="post-2")
+    client = EndpointGoneZernio(platform="instagram")
+
+    result = collector.collect_metrics(conn, lambda p: client, now=NOW)
+
+    assert len(client.analytics_calls) == 1, (
+        "the cycle continued after the path answered 'no such endpoint'; every "
+        "remaining call gets the identical answer"
+    )
+    assert result.deferred is True
+    assert result.stopped == 0
+    assert metrics_state(conn, first)[0] is None
+    assert metrics_state(conn, second)[0] is None, (
+        "a transport bug was recorded as N post-level terminal states"
+    )
+
+    assert len(result.findings) == 1
+    finding = result.findings[0]
+    assert finding.subject == collector.ANALYTICS_PATH
+    assert finding.detail["reason"] == "analytics_endpoint_gone"
+    assert finding.detail["publications_not_read"] == 2
+
+
+def test_a_dead_path_pages_once_however_many_publications_are_waiting(
+    clean_b5_tables,
+):
+    """
+    The fleet-scale half: one finding, not one per publication.
+
+    Five publications, one broken constant. The `kind:subject` suppression key is
+    the path, so the alert channel gets one message that names the cause instead
+    of five that name symptoms -- and the rational response to five identical
+    pages is to mute the channel, which is how a working pager becomes a broken
+    one (D-43).
+    """
+    conn = clean_b5_tables
+    for index in range(5):
+        seed_publication(conn, platform="instagram", post_id=f"post-{index}")
+    notifier = FakeNotificationPort()
+
+    findings = collector.metrics_job(
+        conn,
+        client_factory=lambda p: EndpointGoneZernio(platform="instagram"),
+        notifier=notifier,
+        now=NOW,
+    )
+
+    endpoint_findings = [
+        f for f in findings if f.detail.get("reason") == "analytics_endpoint_gone"
+    ]
+    assert len(endpoint_findings) == 1
+    assert len(notifier.pages) == 1, (
+        f"paged {len(notifier.pages)} times for one wrong constant"
+    )
+    assert collector.ANALYTICS_PATH in notifier.pages[0]["title"]

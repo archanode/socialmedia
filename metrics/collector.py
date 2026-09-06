@@ -54,6 +54,46 @@ D-43 tiers by RECOVERABILITY, not by severity-in-the-abstract:
 Paging every miss was rejected: the rational response to 144 identical pages is
 to mute the channel, which disables the alert path for everything after it.
 
+Terminal-vs-transient, which the tiering above quietly assumed
+--------------------------------------------------------------
+D-43's tiers are about how BAD a miss is. They said nothing about whether asking
+again could ever help, and until 2026-09-06 nothing here could: every platform
+refusal arrived as a generic `PlatformError`, so a post that no longer exists
+and a bad gateway were the same event. Both were retried daily to window close
+and then weekly to `RETENTION_DAYS = 90`, and both paged. Live, on two posts the
+operator published and then deleted on 2026-08-31: `metrics.paged` five times,
+`metrics.terminal_loss` twice.
+
+`connectors/zernio_client.py::_raise_for_404` now types the three things an HTTP
+404 can be, and this module acts on each differently:
+
+  * `PostUnreadable`         Zernio's application layer answered 404 for ONE
+                             postId. Collection for that publication STOPS --
+                             `publications.metrics_state = 'unreadable'`
+                             (migration 012) -- and the operator is paged ONCE,
+                             at the transition. The state is called `unreadable`
+                             and not `deleted` because Zernio's response to a
+                             read for a deleted post has never been observed;
+                             the reason recorded on the row says UNVERIFIED and
+                             the page quotes the `UPDATE` that resumes.
+  * `AnalyticsEndpointGone`  the PATH is not routed `[V, observed 2026-08-31]`.
+                             The whole cycle stops and ONE finding is raised,
+                             subject'd on the path. No publication is marked --
+                             the posts are fine, a constant is wrong.
+  * anything else            unchanged. Recorded per publication, retried
+                             tomorrow. A 404 whose body was not JSON is
+                             deliberately in this bucket: an HTML page from an
+                             edge appliance is not Zernio answering, and typing
+                             it terminal would silently lose a live post's
+                             history.
+
+"Page once" is structural rather than time-based, and that distinction is the
+point. The finding is raised at the TRANSITION, which happens exactly once
+because `_is_due` is False forever after; a finding re-derived from the state
+would be re-derived every cycle and re-paged whenever the hour cooldown lapsed.
+`check_metric_gaps` therefore skips a publication whose collection has stopped
+-- reading `publications`, never `events`, so CR-01 stays structural.
+
 Raw names, raw values (D-44)
 ----------------------------
 `metric_name` is the provider's own field name, VERBATIM, platform-prefixed:
@@ -94,8 +134,18 @@ from typing import Any, Callable, Iterable
 
 import psycopg
 
-from connectors.ports import AnalyticsResult, PlatformError
-from connectors.zernio_client import RateLimited, ZernioNotConfigured, ZernioPublisher
+from connectors.ports import (
+    AnalyticsEndpointGone,
+    AnalyticsResult,
+    PlatformError,
+    PostUnreadable,
+)
+from connectors.zernio_client import (
+    ANALYTICS_PATH,
+    RateLimited,
+    ZernioNotConfigured,
+    ZernioPublisher,
+)
 from db.client import get_conn, log_event
 from notify import build_notifier
 from ops.health import COOLDOWN_MINUTES, Finding
@@ -107,6 +157,7 @@ __all__ = [
     "DAILY_MARGIN_DAYS",
     "LivePublication",
     "MATURATION_DAYS",
+    "METRICS_STATE_UNREADABLE",
     "RETENTION_DAYS",
     "TAPER_INTERVAL_DAYS",
     "check_metric_gaps",
@@ -179,6 +230,17 @@ RETENTION_EDGE_DAYS = RETENTION_DAYS - TAPER_INTERVAL_DAYS
 #: not the record.
 TERMINAL_REPORT_DAYS = 7
 
+#: The one value `publications.metrics_state` may take (migration 012).
+#:
+#: `unreadable`, never `deleted`. The collector asked about one post and Zernio's
+#: application layer answered 404; what that MEANS is unverified, because
+#: Zernio's response to a read for a deleted post has never been observed. The
+#: word here is what was seen, and `metrics_state_reason` carries the sentence
+#: that says so -- including the word UNVERIFIED -- so nothing downstream can
+#: read the row as a claim that a post was deleted.
+METRICS_STATE_UNREADABLE = "unreadable"
+
+
 #: Stop calling when the provider says this much budget is left. `remaining` is
 #: `None` when the header was absent, which means NOT OBSERVED and never zero --
 #: a fabricated default is a number the caller cannot tell from an observation.
@@ -220,6 +282,26 @@ class LivePublication:
     age_days: float
     last_collected: dt.datetime | None
     readings: int
+    #: `publications.metrics_state` (migration 012). None for every publication
+    #: still being collected; `METRICS_STATE_UNREADABLE` once the platform
+    #: answered 404 for this specific post and the collector stopped asking.
+    metrics_state: str | None = None
+    metrics_state_reason: str | None = None
+
+    @property
+    def collection_stopped(self) -> bool:
+        """
+        Has collection for this publication been ended by a typed platform answer?
+
+        Read by BOTH halves of this module, which is unusual here and is the
+        point. `_is_due` consults it to stop the D-42 cadence, and
+        `check_metric_gaps` consults it to stop reporting -- and because it is a
+        column on `publications`, the gap detector can read it without touching
+        `events`. That constraint is not incidental: D-43/CR-01 makes "the
+        detector never reads its own bookkeeping" structural, and a terminal
+        state stored as an event would have forced the detector to break it.
+        """
+        return self.metrics_state is not None
 
     @property
     def maturation_days(self) -> int:
@@ -253,6 +335,22 @@ class CollectionResult:
     failed: int
     deferred: bool = False
     retry_after: float | None = None
+    #: Publications whose collection ENDED this cycle -- the platform answered
+    #: 404 for the post itself and `metrics_state` was written. Counted apart
+    #: from `failed` because they are the opposite of a failure to be retried:
+    #: `failed` means "ask again tomorrow", this means "never ask again".
+    stopped: int = 0
+    #: Findings raised BY COLLECTION, as distinct from the gap detector's.
+    #:
+    #: They travel on the result rather than being paged here because paging
+    #: lives in `page_findings`, once, with the cooldown -- and because this is
+    #: what makes "page ONCE" structural instead of time-based. A publication
+    #: transitions to `unreadable` exactly once (afterwards `_is_due` is False,
+    #: so it is never called about again), so a finding raised at the transition
+    #: is raised exactly once in the life of that publication. A finding derived
+    #: from the STATE instead would be re-derived every cycle, which is the
+    #: daily-page half of the defect this fixes.
+    findings: tuple[Finding, ...] = ()
 
 
 # ---------------------------------------------------------------------------
@@ -317,7 +415,9 @@ SELECT DISTINCT ON (p.id)
        p.published_at,
        EXTRACT(EPOCH FROM (%(now)s::timestamptz - p.published_at)) / 86400.0,
        m.last_collected,
-       COALESCE(m.readings, 0)
+       COALESCE(m.readings, 0),
+       p.metrics_state,
+       p.metrics_state_reason
   FROM publications p
   JOIN channels c ON c.id = p.channel_id
   LEFT JOIN accounts acc
@@ -352,6 +452,8 @@ def _live_publications(
             age_days=float(row[6]),
             last_collected=row[7],
             readings=int(row[8]),
+            metrics_state=row[9],
+            metrics_state_reason=row[10],
         )
         for row in rows
     ]
@@ -381,6 +483,18 @@ def _now(now: dt.datetime | None) -> dt.datetime:
 
 def _is_due(publication: LivePublication, now: dt.datetime) -> bool:
     """D-42's cadence: daily through window close + margin, then weekly to day 90."""
+    if publication.collection_stopped:
+        # THE FIX. Previously nothing here could ever stop short of day 90, so a
+        # post the platform kept answering 404 for was asked about every day
+        # through window close and then every week to the retention edge -- 90
+        # days of calls that could not succeed, and a page on most of them.
+        #
+        # Checked BEFORE the retention test on purpose: the retention test is
+        # about how old the post is, and this is about what the platform said.
+        # Ordering them the other way would make the stop depend on age, which
+        # is exactly the accident that let a two-day-old deleted post keep
+        # generating traffic.
+        return False
     if publication.age_days > RETENTION_DAYS:
         # Past the retention edge there is nothing left to collect. Stopping is
         # correct; the absence of readings by now is the gap detector's problem,
@@ -446,6 +560,158 @@ def _rate_limit_exhausted(result: AnalyticsResult) -> bool:
     return remaining is not None and remaining <= RATE_LIMIT_RESERVE
 
 
+def _stop_collecting(
+    conn: psycopg.Connection,
+    publication: LivePublication,
+    exc: PostUnreadable,
+    moment: dt.datetime,
+) -> Finding:
+    """
+    End this publication's retry cadence, record why, and return ONE finding.
+
+    Called only from the `PostUnreadable` handler -- that is, only when Zernio's
+    own application layer answered 404 for this specific `postId`. Not for a
+    transient failure, not for a 424, not for a 404 whose body was not JSON;
+    `connectors/zernio_client.py::_raise_for_404` refuses to classify that last
+    one precisely so it keeps being retried.
+
+    What is written, and what is deliberately NOT
+    ---------------------------------------------
+    `metrics_state = 'unreadable'`, the reason, and the moment. NOT
+    `publications.status`, which stays 'published' forever: the post WAS
+    published, and REQ-001's idempotency vocabulary is not something a metrics
+    read may edit. Nothing here can create a path that writes a post.
+
+    Why the finding is built here rather than derived later
+    -------------------------------------------------------
+    Because "page once" has to be structural. The transition happens exactly
+    once -- after it, `_is_due` is False and this publication is never called
+    about again -- so a finding raised AT the transition is raised once. The
+    same finding derived from the resulting STATE would be re-derived on every
+    cycle and re-paged whenever the hour-long cooldown lapsed, which is the
+    daily-page half of the defect being fixed.
+
+    It uses `metrics.terminal_loss`, the kind D-43 already defines for a loss
+    that is permanent or decision-relevant, rather than a new kind. The
+    difference is in `detail['reason']`. A parallel kind would need its own
+    tier, its own suppression key and its own place in the operator's head, and
+    the tiering D-43 chose is by RECOVERABILITY -- which is the same answer for
+    both: not recoverable by another call.
+    """
+    reason = (
+        f"Zernio answered 404 for post {publication.platform_post_id!r} on "
+        f"{publication.platform}. CAUSE UNVERIFIED: the post may have been "
+        f"deleted from the account, platform_post_id may be wrong, or the "
+        f"provider may have faulted. Zernio's response to a read for a deleted "
+        f"post has never been observed, so this is not a claim that the post "
+        f"is gone. Collection stopped pending a human decision. "
+        f"[{type(exc).__name__}] {str(exc)[:200]}"
+    )
+    conn.execute(
+        "UPDATE publications SET metrics_state = %s, metrics_state_reason = %s, "
+        "metrics_state_at = %s WHERE id = %s",
+        (METRICS_STATE_UNREADABLE, reason, moment, publication.publication_id),
+    )
+    log_event(
+        conn,
+        "metrics.collection_stopped",
+        publication_id=publication.publication_id,
+        platform=publication.platform,
+        platform_post_id=publication.platform_post_id,
+        metrics_state=METRICS_STATE_UNREADABLE,
+        readings=publication.readings,
+        age_days=round(publication.age_days, 2),
+        reason=reason,
+    )
+    return Finding(
+        kind="metrics.terminal_loss",
+        subject=str(publication.publication_id),
+        title=(
+            f"Publication {publication.publication_id} is unreadable on "
+            f"{publication.platform}; collection stopped"
+        ),
+        body=(
+            f"Publication {publication.publication_id} ({publication.platform}, "
+            f"post {publication.platform_post_id}) is {publication.age_days:.1f} "
+            f"days old with {publication.readings} reading(s), and Zernio "
+            f"answers 404 for it.\n\n"
+            f"THE CAUSE IS UNVERIFIED. A deleted post, a wrong "
+            f"platform_post_id and a provider-side fault are indistinguishable "
+            f"in this response -- Zernio's answer for a deleted post has never "
+            f"been observed. Retrying cannot tell them apart; you can.\n\n"
+            f"Automatic collection has STOPPED for this publication so it does "
+            f"not page again. It was previously retried daily and then weekly "
+            f"to the {RETENTION_DAYS}-day retention edge, paging on the way.\n\n"
+            f"If the post is really gone, nothing further is needed -- "
+            f"publications.status stays 'published' and the reason is on the "
+            f"row. If it is still live, resume collection with:\n"
+            f"    UPDATE publications SET metrics_state = NULL, "
+            f"metrics_state_reason = NULL, metrics_state_at = NULL "
+            f"WHERE id = {publication.publication_id};\n\n"
+            f"Instagram drops Insights after {RETENTION_DAYS} days [V], so a "
+            f"post that IS live loses its history if this sits."
+        ),
+        detail={
+            "publication_id": publication.publication_id,
+            "platform": publication.platform,
+            "platform_post_id": publication.platform_post_id,
+            "age_days": round(publication.age_days, 2),
+            "readings": publication.readings,
+            "reason": "post_unreadable",
+            "cause": "UNVERIFIED",
+            "metrics_state": METRICS_STATE_UNREADABLE,
+        },
+    )
+
+
+def _endpoint_gone_finding(exc: AnalyticsEndpointGone, remaining: int) -> Finding:
+    """
+    The SIBLING failure: the analytics PATH is dead, which is not about a post.
+
+    `[V]` Zernio answers an unrouted request with `error: "No such API endpoint:
+    <METHOD> <path>"`, observed 2026-08-31 -- which is how `ANALYTICS_PATH` was
+    found wrong after being tagged `[CITED]` from a docs page of that name
+    (WINDOWS #18). It has happened here once already.
+
+    Subject is the PATH, not a publication, and that is the whole content of the
+    fix. Under the old collapse this arrived as a generic `PlatformError` per
+    publication, so one broken constant produced N `metrics.fetch_failed` rows a
+    day and then N gap findings -- an alert whose shape said "twenty posts lost
+    their metrics" when the truth was "one string is wrong". With the path as
+    the subject there is one finding however many publications are waiting, the
+    `kind:subject` cooldown collapses repeats, and the title names the cause.
+    """
+    return Finding(
+        kind="metrics.terminal_loss",
+        subject=ANALYTICS_PATH,
+        title=f"Zernio does not route {ANALYTICS_PATH}; metrics collection is dead",
+        body=(
+            f"Zernio answered a metrics read on {ANALYTICS_PATH} with its "
+            f"not-routed envelope [V, the shape observed 2026-08-31]:\n"
+            f"    {str(exc)[:300]}\n\n"
+            f"This is a fact about the TRANSPORT and says nothing about any "
+            f"post. Every publication on this path gets the same answer, so the "
+            f"cycle stopped rather than recording {remaining} identical "
+            f"per-publication failures. {remaining} publication(s) were not "
+            f"read this cycle.\n\n"
+            f"This has happened before: ANALYTICS_PATH was "
+            f"'/analytics/get-analytics', tagged [CITED] from a documentation "
+            f"page of that name, and the live API had no such route (WINDOWS "
+            f"#18). Check ANALYTICS_PATH in connectors/zernio_client.py against "
+            f"zernio.com/openapi.json before assuming an outage.\n\n"
+            f"Nothing is lost yet -- but Instagram drops Insights after "
+            f"{RETENTION_DAYS} days [V], and every day this stays broken is a "
+            f"day of readings that cannot be recovered from anyone."
+        ),
+        detail={
+            "path": ANALYTICS_PATH,
+            "reason": "analytics_endpoint_gone",
+            "publications_not_read": remaining,
+            "error": str(exc)[:500],
+        },
+    )
+
+
 def collect_metrics(
     conn: psycopg.Connection,
     client_factory: ClientFactory = production_client_factory,
@@ -468,7 +734,8 @@ def collect_metrics(
 
     clients: dict[tuple[str, str], Any] = {}
     rows: list[tuple[int, str, float, dt.datetime]] = []
-    collected = pending = failed = 0
+    collected = pending = failed = stopped = 0
+    findings: list[Finding] = []
     deferred = False
     retry_after: float | None = None
     skipped_fields: set[str] = set()
@@ -513,6 +780,48 @@ def collect_metrics(
                     remaining=len(due) - due.index(publication),
                 )
                 break
+            except AnalyticsEndpointGone as exc:
+                # The PATH is dead, not the post. Break rather than continue,
+                # for `RateLimited`'s reason inverted: a rate limit says "not
+                # now", this says "not on this URL, ever" -- and every remaining
+                # publication would get the identical answer. Continuing would
+                # write N copies of one fact and, worse, would spell that fact
+                # as N publications losing their metrics.
+                #
+                # Deliberately does NOT touch metrics_state. The publications are
+                # fine; the constant is wrong. Marking them unreadable here would
+                # need a human to clear every row after a one-line code fix, and
+                # would put a transport bug on the record as N post-level ones.
+                remaining_count = len(due) - due.index(publication)
+                deferred = True
+                findings.append(_endpoint_gone_finding(exc, remaining_count))
+                log_event(
+                    conn,
+                    "metrics.deferred",
+                    publication_id=publication.publication_id,
+                    platform=publication.platform,
+                    reason="analytics_endpoint_gone",
+                    path=ANALYTICS_PATH,
+                    remaining=remaining_count,
+                    error=str(exc)[:500],
+                )
+                break
+            except PostUnreadable as exc:
+                # THE FIX. Before the client typed this, it arrived as a generic
+                # PlatformError, was recorded as `metrics.fetch_failed`, and the
+                # publication stayed in the retry set -- asked about daily to
+                # window close and then weekly to day 90, paging on the way.
+                #
+                # Now collection ends here, once, with the reason on the row and
+                # ONE page. The page names the ambiguity and quotes the UPDATE
+                # that resumes collection, because the direction this can be
+                # wrong in -- a provider blip typed as terminal -- has to be
+                # recoverable by the person who was told about it.
+                #
+                # Before `except PlatformError` below, which it subclasses.
+                stopped += 1
+                findings.append(_stop_collecting(conn, publication, exc, moment))
+                continue
             except (
                 PlatformError,
                 MetricsAccountNotConfigured,
@@ -617,6 +926,7 @@ def collect_metrics(
             rows_written=len(rows),
             pending=pending,
             failed=failed,
+            stopped=stopped,
             deferred=deferred,
             skipped_non_numeric=sorted(skipped_fields),
             aborted=aborted,
@@ -630,6 +940,8 @@ def collect_metrics(
         failed=failed,
         deferred=deferred,
         retry_after=retry_after,
+        stopped=stopped,
+        findings=tuple(findings),
     )
 
 
@@ -661,6 +973,28 @@ def check_metric_gaps(
     findings: list[Finding] = []
 
     for pub in publications:
+        if pub.collection_stopped:
+            # Collection for this publication ended at a typed platform answer,
+            # and `collect_metrics` already raised its ONE finding at that
+            # transition. Re-deriving a finding from the resulting state would
+            # re-page it whenever the hour-long cooldown lapsed -- daily, for the
+            # rest of the 90-day window, about a decision already taken and
+            # already recorded. That is the alert-fatigue failure D-43 tiers to
+            # avoid, arriving through the back door of an unresolvable finding,
+            # which is the same reasoning TERMINAL_REPORT_DAYS is built on:
+            # what expires is the paging, not the record.
+            #
+            # This is NOT a way to silence a gap. The state is only ever written
+            # from `PostUnreadable` -- Zernio's own application layer answering
+            # 404 for one postId -- the reason is on the row in words including
+            # UNVERIFIED, the `metrics.collection_stopped` event is permanent,
+            # and clearing the column resumes both collection and this detector.
+            #
+            # Read from `publications`, never from `events`: CR-01 makes "the
+            # detector consults no bookkeeping of its own" structural, and that
+            # is exactly why migration 012 put the state on the row.
+            continue
+
         window = pub.maturation_days
         hours = pub.hours_since_last(moment)
         allowance = pub.expected_interval_hours + OVERDUE_GRACE_HOURS
@@ -890,14 +1224,19 @@ def _run_cycle(
     notifier: Any | None,
     now: dt.datetime | None,
 ) -> list[Finding]:
+    collection_findings: tuple[Finding, ...] = ()
     try:
-        collect_metrics(conn, client_factory, now)
+        collection_findings = collect_metrics(conn, client_factory, now).findings
     except Exception:  # noqa: BLE001
         # A collection that blew up is precisely when the gap check matters
         # most. Letting the exception escape here would skip it -- the failure
         # would be loud in the log and invisible in the alert channel.
         logger.exception("metrics collection cycle failed; checking gaps anyway")
-    findings = check_metric_gaps(conn, now)
+    # Collection's findings come FIRST so that if a publication somehow produced
+    # both (it should not -- the gap detector skips stopped publications), the
+    # one naming the actual cause is the one that gets paged and the duplicate
+    # is swallowed by the shared `kind:subject` cooldown rather than the reverse.
+    findings = [*collection_findings, *check_metric_gaps(conn, now)]
     page_findings(conn, findings, notifier)
     return findings
 

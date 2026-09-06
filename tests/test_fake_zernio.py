@@ -32,11 +32,13 @@ import httpx
 import pytest
 
 from connectors.fakes.fake_zernio import (
+    ANALYTICS_ENDPOINT_GONE_PAYLOAD,
     ANALYTICS_FIELDS,
     DISCLOSURE_FIELDS,
     FOREIGN_TRACK_FIELDS,
     INSTAGRAM_ANALYTICS_FIELDS,
     INSTAGRAM_FIELDS,
+    POST_UNREADABLE_PAYLOAD_PLACEHOLDER,
     PRIVACY_LEVELS,
     TIKTOK_FIELDS,
     TIKTOK_LEGAL_FIELDS,
@@ -44,8 +46,10 @@ from connectors.fakes.fake_zernio import (
 )
 from connectors.ports import (
     AccountStatusUnavailable,
+    AnalyticsEndpointGone,
     AnalyticsResult,
     PlatformError,
+    PostUnreadable,
     PublisherPort,
     RateLimit,
 )
@@ -1080,3 +1084,195 @@ def test_the_partial_write_envelope_is_also_the_real_shape():
     assert "post" in body
     assert body["post"]["_id"] is None, "partial_write must null the REAL id field"
     assert "data" not in body
+
+
+# ===========================================================================
+# HTTP 404 is three different things (the 2026-09-06 collector defect)
+# ===========================================================================
+#
+# `_raise_for_status` raised a generic `PlatformError` for every status >= 400
+# that was not 429/424/url-ownership, so `metrics/collector.py` -- which catches
+# `PlatformError` and keeps the publication in the retry set -- could not tell a
+# post that no longer exists from a bad gateway. It retried both to
+# `RETENTION_DAYS = 90` and paged on the way.
+#
+# These tests pin the CLASSIFICATION rule, and they are driven by response
+# bodies rather than by the fake, on purpose. The fake's post-404 body is
+# invented (`POST_UNREADABLE_PAYLOAD_PLACEHOLDER` says so in its own value), so
+# a test that asserted the rule against the fake would be asserting that a guess
+# maps to a branch. What is asserted here is what the rule does with the ONE
+# body that was actually observed, and what it refuses to do with the rest.
+
+
+def _analytics_404(body, *, platform="instagram"):
+    """Build a client whose analytics call answers 404 with `body`."""
+
+    def handler(request):
+        if isinstance(body, str):
+            return httpx.Response(404, text=body)
+        return httpx.Response(404, json=body)
+
+    return client(platform=platform, handler=handler)
+
+
+def test_the_observed_not_routed_envelope_is_typed_as_the_path_being_gone(secret):
+    """
+    `[V] OBSERVED 2026-08-31]` -- the body that proved ANALYTICS_PATH was wrong.
+
+    `/analytics/get-analytics` was tagged `[CITED]`, transcribed from a docs page
+    of that name, and the live API answered exactly this (WINDOWS #18). It is a
+    fact about the TRANSPORT: every publication on the path gets it, and the
+    remedy is a code change, not a decision about a post.
+
+    So it must not arrive as `PostUnreadable`. If it did, one wrong constant
+    would mark every publication in the fleet `metrics_state = 'unreadable'` and
+    a human would have to clear each row by hand after a one-line fix.
+    """
+    live = _analytics_404(
+        {
+            "error": "No such API endpoint: GET /analytics/get-analytics",
+            "details": {"openapi": "PLACEHOLDER"},
+        }
+    )
+    with pytest.raises(AnalyticsEndpointGone) as caught:
+        live.get_analytics("some-post-id")
+
+    assert caught.value.status == 404
+    assert not isinstance(caught.value, PostUnreadable)
+    # Still catchable by a caller that only knows the base class --
+    # `AccountStatusUnavailable`'s fail-safe reasoning, applied here.
+    assert isinstance(caught.value, PlatformError)
+
+
+def test_the_not_routed_match_survives_the_method_and_path_varying(secret):
+    """
+    The observed message ends with `<METHOD> <path>`, which differs per call.
+
+    Matched by prefix rather than by equality for that reason. An equality check
+    would classify the one written-down body correctly and every other instance
+    of the same failure as a post-level 404 -- reintroducing the defect for every
+    path except the one somebody happened to record.
+    """
+    live = _analytics_404({"error": "No such API endpoint: GET /v1/analytics"})
+    with pytest.raises(AnalyticsEndpointGone):
+        live.get_analytics("some-post-id")
+
+
+def test_a_404_whose_body_is_not_json_is_deliberately_left_transient(secret):
+    """
+    An HTML error page is not Zernio's application layer answering.
+
+    This is the "provider outage returning 404 at the edge" case. `_parse` puts
+    such a body under `_raw`, and its presence is the evidence that a CDN or an
+    edge appliance answered for the origin rather than the API.
+
+    It must stay a plain `PlatformError` and therefore stay RETRIED. The
+    asymmetry is the whole design: typing this terminal would stop collecting a
+    post that is still live, and REQ-016 makes an un-taken reading permanent loss
+    rather than a delayed one. Wrong in this direction is worse than the defect.
+    """
+    live = _analytics_404("<html><head><title>404 Not Found</title></head></html>")
+    with pytest.raises(PlatformError) as caught:
+        live.get_analytics("some-post-id")
+
+    assert type(caught.value) is PlatformError, (
+        "an edge 404 was classified as a terminal state; a live post's metrics "
+        "would stop being collected"
+    )
+
+
+def test_a_json_404_from_the_application_layer_is_typed_but_not_diagnosed(secret):
+    """
+    The residue: Zernio answered, in JSON, 404, about one postId.
+
+    `PostUnreadable`, and the name is the assertion. The cause is UNVERIFIED --
+    deleted, wrong id and a provider fault are indistinguishable in this
+    response, and Zernio's answer for a deleted post has never been observed --
+    so the type says what was seen and the message says what is not known.
+
+    A type called `PostDeleted` would be an `[M]` laundered into a fact at the
+    one seam this module is least entitled to make it, which is why the MESSAGE
+    is asserted here and not only the class.
+    """
+    live = _analytics_404({"error": {"code": "not_found"}})
+    with pytest.raises(PostUnreadable) as caught:
+        live.get_analytics("gone-post")
+
+    assert caught.value.status == 404
+    assert "UNVERIFIED" in str(caught.value), (
+        "the exception must carry the uncertainty, not just the class name -- "
+        "its text is what lands on publications.metrics_state_reason and in the "
+        "operator's page"
+    )
+
+
+def test_a_500_is_untouched_and_still_a_plain_retryable_error(secret):
+    """
+    The negative control. Only 404 was reclassified.
+
+    Without this, a change that typed every 4xx/5xx terminal would pass every
+    other test in this block while silently ending collection for a post whose
+    provider merely had a bad minute.
+    """
+
+    def handler(request):
+        return httpx.Response(500, json={"error": "internal"})
+
+    with pytest.raises(PlatformError) as caught:
+        client(handler=handler).get_analytics("p")
+
+    assert type(caught.value) is PlatformError
+    assert caught.value.status == 500
+
+
+def test_a_404_carrying_url_ownership_unverified_still_wins(secret):
+    """
+    Ordering: the specific diagnosis beats the general classification.
+
+    `url_ownership_unverified` is the empirical answer to 02-RESEARCH Open
+    Question 4, and Assumption A1 predicts it cannot happen via the bridge.
+    Typing it as an unreadable post would bury that answer in a payload dump on
+    the one occasion it ever arrives.
+    """
+    live = _analytics_404({"error": {"code": "url_ownership_unverified"}})
+    with pytest.raises(UrlOwnershipUnverified):
+        live.get_analytics("p")
+
+
+def test_the_fakes_two_404_knobs_raise_the_two_different_types():
+    """
+    The fake must keep the distinction the client just learned to make.
+
+    A single `analytics_404` knob would reproduce inside the fake the exact
+    collapse the client was fixed to stop making -- and every collector test
+    built on it would then prove the collector handles "a 404" rather than
+    proving it handles two different things differently.
+    """
+    with pytest.raises(PostUnreadable):
+        FakeZernioPublisher(analytics_post_unreadable=True).get_analytics("p")
+
+    with pytest.raises(AnalyticsEndpointGone):
+        FakeZernioPublisher(analytics_endpoint_gone=True).get_analytics("p")
+
+
+def test_the_fake_announces_which_404_body_is_invented_and_which_is_observed():
+    """
+    WINDOWS #4, applied to the two new shapes.
+
+    The routing envelope is a TRANSCRIPTION and carries no PLACEHOLDER marker in
+    the field that was transcribed; the post-404 body is INVENTED and says so in
+    its own value. Claiming PLACEHOLDER on a transcribed envelope is the inverse
+    lie, and the previous publish envelope proved what the forward one costs: an
+    invented `{"data": {"postId": ...}}` wrapper is why the 2026-08-31 defect
+    survived 838 green tests.
+    """
+    assert "PLACEHOLDER" in POST_UNREADABLE_PAYLOAD_PLACEHOLDER["error"], (
+        "the invented post-404 body must announce that it is invented"
+    )
+    assert "PLACEHOLDER" not in ANALYTICS_ENDPOINT_GONE_PAYLOAD["error"], (
+        "the routing envelope was OBSERVED live on 2026-08-31; marking the "
+        "transcribed field PLACEHOLDER would understate what is known"
+    )
+    # The `details` KEY was observed (WINDOWS #16 followed that link to the API
+    # index); its VALUE was never recorded, so the value must stay marked.
+    assert ANALYTICS_ENDPOINT_GONE_PAYLOAD["details"]["openapi"] == "PLACEHOLDER"
