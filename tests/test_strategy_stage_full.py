@@ -59,6 +59,7 @@ from strategy.cascade import ActivationRefused, activate_strategy, expected_mode
 from tests.agent_fakes import RecordingQuery, success_stream
 from tests.seeded_strategy import (
     CHANNEL,
+    SchemaRoutedQuery,
     asset_payload,
     channel_payload,
     portfolio_payload,
@@ -148,56 +149,6 @@ def full_run_stream(channels: int, *, approving: bool = True) -> RecordingQuery:
     for _ in range(channels):
         streams += [success_stream(tactic_payload(owner=r)) for r in tactic_roles()]
     return RecordingQuery(*streams)
-
-
-class SchemaRoutedQuery:
-    """
-    A transport double that answers by WHAT WAS ASKED, not by call position.
-
-    `full_run_stream` scripts answers positionally, which is right for asserting
-    a call ORDER and wrong for one specific question: whether a resumed run
-    re-executes a completed stage. A positional script runs out of the right
-    answers the moment a stage repeats, so the run dead-letters -- and the test
-    then goes red on the run's STATUS rather than on the count it exists to
-    check. That is a test noticing a mutation without naming it.
-
-    This routes on the JSON-schema title in the options and, for the two
-    per-role schemas, on which charter the options carry. A repeated stage
-    therefore gets correct answers and SUCCEEDS, leaving the invocation count as
-    the only thing that can notice.
-    """
-
-    def __init__(self) -> None:
-        self.calls: list[dict] = []
-
-    def __call__(self, *, prompt, options=None, **kwargs):
-        self.calls.append({"prompt": prompt, "options": options})
-        schema = (getattr(options, "output_format", None) or {}).get("schema", {})
-        title = schema.get("title")
-        charter = getattr(options, "system_prompt", "") or ""
-
-        if title == "StrategyOutput":
-            payload = (
-                channel_payload()
-                if "vocabulary" in prompt
-                else (asset_payload() if "one brand asset" in prompt else portfolio_payload())
-            )
-        elif title == "CritiqueVerdict":
-            role = next(r for r in critic_roles() if f"the string {r}." in charter)
-            payload = verdict_payload(role=role)
-        elif title == "TacticOutput":
-            role = next(r for r in tactic_roles() if f"string {r}" in charter)
-            payload = tactic_payload(owner=role)
-        else:  # pragma: no cover - a new schema must be taught to this double
-            raise AssertionError(f"unrouted schema {title!r}")
-
-        stream = success_stream(payload)
-
-        async def _iter():
-            for message in stream:
-                yield message
-
-        return _iter()
 
 
 def wire(monkeypatch, query) -> object:

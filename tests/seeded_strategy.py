@@ -330,3 +330,83 @@ def narrative_only_payload() -> dict[str, Any]:
             "with the community across every surface we touch."
         ),
     }
+
+
+# ---------------------------------------------------------------------------
+# The schema-routed transport double
+# ---------------------------------------------------------------------------
+#
+# It lives beside the payload builders rather than in a test module because two
+# files now need it, and a second copy would drift from the payloads it is made
+# of -- which are all in this file. 05-04 built it in
+# `tests/test_strategy_stage_full.py` for the resume question; 05-05 needed it
+# for a structurally identical one and moved it here rather than copying it.
+
+
+class SchemaRoutedQuery:
+    """
+    A transport double that answers by WHAT WAS ASKED, not by call position.
+
+    A positional script (`RecordingQuery` over a fixed list) is right for
+    asserting a call ORDER and wrong whenever the SHAPE of the run is what a
+    mutation changes. The moment a stage repeats or disappears, the positional
+    answers slide by one and the run dead-letters -- so the test goes red on the
+    run's STATUS rather than on the claim it exists to make. That is a test
+    noticing a mutation without NAMING it, and this project has now measured the
+    same failure twice:
+
+      * 05-04, resume. Disabling the completed-stage skip turned two tests red
+        on `StageClaimFailed` and on `'failed' != 'completed'`. The invocation
+        count -- the operative claim -- never ran.
+      * 05-05, the critique stage. Removing it from `STAGE_NAMES` turned seven
+        tests red, every one of them on the run status, because the five verdict
+        answers were then consumed by the four tactic calls. The
+        five-verdicts assertion never ran.
+
+    This routes on the JSON-schema title in the options and, for the two
+    per-role schemas, on which charter the options carry. A run whose shape
+    changed still gets correct answers and SUCCEEDS, leaving the assertion about
+    the shape as the only thing left that can notice.
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+    def __call__(self, *, prompt, options=None, **kwargs):
+        # Imported inside the call rather than at module scope: this file is a
+        # SEED module that `tests/conftest.py`-level collection imports early,
+        # and `tests.agent_fakes` pulls in the SDK message types.
+        from agents.roster import critic_roles, tactic_roles
+        from tests.agent_fakes import success_stream
+
+        self.calls.append({"prompt": prompt, "options": options})
+        schema = (getattr(options, "output_format", None) or {}).get("schema", {})
+        title = schema.get("title")
+        charter = getattr(options, "system_prompt", "") or ""
+
+        if title == "StrategyOutput":
+            payload = (
+                channel_payload()
+                if "vocabulary" in prompt
+                else (
+                    asset_payload()
+                    if "one brand asset" in prompt
+                    else portfolio_payload()
+                )
+            )
+        elif title == "CritiqueVerdict":
+            role = next(r for r in critic_roles() if f"the string {r}." in charter)
+            payload = verdict_payload(role=role)
+        elif title == "TacticOutput":
+            role = next(r for r in tactic_roles() if f"string {r}" in charter)
+            payload = tactic_payload(owner=role)
+        else:  # pragma: no cover - a new schema must be taught to this double
+            raise AssertionError(f"unrouted schema {title!r}")
+
+        stream = success_stream(payload)
+
+        async def _iter():
+            for message in stream:
+                yield message
+
+        return _iter()
