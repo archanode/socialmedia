@@ -42,18 +42,21 @@ from __future__ import annotations
 
 import pathlib
 
+import psycopg
 import pytest
 from PIL import Image
 
 from connectors.fakes.fake_zernio import FakeZernioPublisher
-from publish import orchestrator
+from publish import guard, orchestrator
 from publish.guard import (
     AttributesNotSet,
+    AttributesPartial,
     PublishRefused,
     enforce_attributes_present,
     idempotency_key_for,
 )
 from publish.orchestrator import ChannelTarget, publish_item
+from strategy.correlation import CATEGORICAL_COLUMNS
 
 from ops.submit import (
     AttributesIncomplete,
@@ -739,3 +742,256 @@ def test_a_repeated_attr_name_is_refused_rather_than_overwritten():
     with pytest.raises(AttributesIncomplete) as caught:
         parse_attr_flags(["hook_type=question", "hook_type=statement"])
     assert "twice" in str(caught.value)
+
+
+# ---------------------------------------------------------------------------
+# 5. Existence is not completeness (WR-05), at BOTH tiers
+#
+# 05-VERIFICATION: `enforce_attributes_present` was `SELECT 1`, and all six
+# categorical columns were NULLABLE in production, so an all-NULL row satisfied
+# REQ-021 completely -- and the schema check showed there was no second line of
+# defence behind the guard either. Migration 011 closes the schema tier; the
+# guard's own completeness check closes the enforcement tier. They are proven
+# separately and deliberately: either alone leaves the requirement resting on
+# something one diff can relax without anybody noticing, which is exactly the
+# state WR-05 described.
+# ---------------------------------------------------------------------------
+
+MIGRATION_011 = (
+    pathlib.Path(__file__).resolve().parents[1]
+    / "db"
+    / "migrations"
+    / "011_content_attributes_complete.sql"
+)
+
+
+class _RolledBack(Exception):
+    """Sentinel: unwind the transaction that relaxed the schema."""
+
+
+def _relax_and_probe(conn, *, column, value, channel_id, item_id):
+    """
+    Drop the schema tier for ONE column inside a transaction, then ask the guard.
+
+    The relaxation is real DDL against the real table, undone by letting this
+    sentinel unwind the transaction -- Postgres DDL is transactional, so the
+    table is back to its migrated shape by the time this returns. That is the
+    whole point of doing it this way: the guard is asked its question in exactly
+    the world a later migration would leave behind if it relaxed a column, which
+    is the scenario WR-05's history says to expect. A stub connection could not
+    make that claim, because a stub is not the schema.
+    """
+    captured: list[PublishRefused] = []
+    try:
+        with conn.transaction():
+            conn.execute(
+                f"ALTER TABLE content_attributes "
+                f"ALTER COLUMN {column} DROP NOT NULL"
+            )
+            conn.execute(
+                "ALTER TABLE content_attributes "
+                "DROP CONSTRAINT content_attributes_categoricals_not_blank"
+            )
+            columns = ", ".join(ATTRIBUTES)
+            placeholders = ", ".join(["%s"] * len(ATTRIBUTES))
+            row = dict(ATTRIBUTES) | {column: value}
+            conn.execute(
+                f"INSERT INTO content_attributes (content_item_id, {columns}) "
+                f"VALUES (%s, {placeholders})",
+                (item_id, *[row[name] for name in ATTRIBUTES]),
+            )
+            try:
+                enforce_attributes_present(
+                    conn,
+                    content_item_id=item_id,
+                    channel_id=channel_id,
+                    platform="instagram",
+                    idempotency_key=idempotency_key_for(item_id, channel_id),
+                )
+            except PublishRefused as exc:
+                captured.append(exc)
+            raise _RolledBack
+    except _RolledBack:
+        pass
+    return captured
+
+
+@pytest.mark.parametrize("value", [None, "", "   "])
+@pytest.mark.parametrize("column", sorted(ATTRIBUTES))
+def test_a_row_that_exists_but_says_nothing_is_refused_by_the_guard(
+    clean_b5_tables, local_image, column, value
+):
+    """
+    The all-NULL row 05-VERIFICATION found, one column at a time and blank too.
+
+    Eighteen combinations rather than one, because "the guard checks
+    completeness" is a claim about every column: a check that read five of six
+    would pass this file if the sixth were the one nobody parametrised. Blanks
+    are in because `''` is not NULL -- it survives a NOT NULL, and in the
+    correlation audit it tallies as a real level instead of raising, so it is
+    the quieter of the two holes.
+    """
+    conn = clean_b5_tables
+    asset_id = _seed_asset(conn)
+    item_id = _seed_item(
+        conn, asset_id, with_attributes=False, asset_path=str(local_image)
+    )
+    channel_id = _seed_channel(conn, asset_id)
+
+    captured = _relax_and_probe(
+        conn, column=column, value=value, channel_id=channel_id, item_id=item_id
+    )
+
+    assert captured, (
+        f"a content_attributes row with {column}={value!r} was accepted; the "
+        f"guard proved the row EXISTS, not that it says anything"
+    )
+    exc = captured[0]
+    assert isinstance(exc, AttributesPartial)
+    assert exc.reason == "attributes_partial"
+    assert exc.reason != AttributesNotSet.reason, (
+        "the two facts must stay countable apart in the events table"
+    )
+    assert column in str(exc)
+    assert "REQ-021" in str(exc)
+    # Every existing `except AttributesNotSet` / `except PublishRefused` in the
+    # tree is already correct for it, which is why this is a subclass.
+    assert isinstance(exc, AttributesNotSet)
+    assert isinstance(exc, PublishRefused)
+
+
+def test_a_complete_row_still_passes_when_the_schema_is_relaxed(
+    clean_b5_tables, local_image
+):
+    """
+    Non-vacuity for the probe above: it is the HOLE that is refused, not the DDL.
+
+    Without this, a `_relax_and_probe` that refused everything -- or a guard
+    that refused every row -- would look identical in the eighteen cases above.
+    """
+    conn = clean_b5_tables
+    asset_id = _seed_asset(conn)
+    item_id = _seed_item(
+        conn, asset_id, with_attributes=False, asset_path=str(local_image)
+    )
+    channel_id = _seed_channel(conn, asset_id)
+
+    captured = _relax_and_probe(
+        conn,
+        column="hook_type",
+        value=ATTRIBUTES["hook_type"],
+        channel_id=channel_id,
+        item_id=item_id,
+    )
+    assert captured == []
+
+
+def test_the_partial_refusal_names_the_columns_in_its_forensic_event(
+    clean_b5_tables, local_image, monkeypatch
+):
+    """
+    The event says WHICH columns, not merely that something was wrong.
+
+    `_refuse` writes before the exception unwinds so a refusal leaves a trail;
+    a trail reading "attributes_partial" and nothing else sends whoever finds it
+    back to the row to work out what this code already knew.
+    """
+    conn = clean_b5_tables
+    asset_id = _seed_asset(conn)
+    item_id = _seed_item(
+        conn, asset_id, with_attributes=False, asset_path=str(local_image)
+    )
+    channel_id = _seed_channel(conn, asset_id)
+
+    seen: list[dict] = []
+    real_log_event = guard.log_event
+
+    def capture(target, category, **detail):
+        seen.append({"category": category, **detail})
+        return real_log_event(target, category, **detail)
+
+    monkeypatch.setattr(guard, "log_event", capture)
+    captured = _relax_and_probe(
+        conn, column="cta_type", value=None, channel_id=channel_id, item_id=item_id
+    )
+
+    assert captured and isinstance(captured[0], AttributesPartial)
+    refusals = [e for e in seen if e["category"] == "publish.refused"]
+    assert len(refusals) == 1, seen
+    assert refusals[0]["reason"] == "attributes_partial"
+    assert refusals[0]["unset_columns"] == ["cta_type"]
+    assert refusals[0]["content_item_id"] == item_id
+
+
+@pytest.mark.parametrize("column", sorted(ATTRIBUTES))
+def test_the_schema_refuses_the_same_shape_the_guard_refuses(
+    clean_b5_tables, local_image, column
+):
+    """
+    Migration 011's tier, proven as behaviour rather than as a file on disk.
+
+    A NULL is a NotNullViolation and a blank is a CheckViolation -- two
+    constraints because they are two different holes, and the second is the one
+    NOT NULL on its own would have let straight through.
+    """
+    conn = clean_b5_tables
+    asset_id = _seed_asset(conn)
+    item_id = _seed_item(
+        conn, asset_id, with_attributes=False, asset_path=str(local_image)
+    )
+    columns = ", ".join(ATTRIBUTES)
+    placeholders = ", ".join(["%s"] * len(ATTRIBUTES))
+
+    for bad, expected in (
+        (None, psycopg.errors.NotNullViolation),
+        ("", psycopg.errors.CheckViolation),
+        ("  ", psycopg.errors.CheckViolation),
+    ):
+        row = dict(ATTRIBUTES) | {column: bad}
+        with pytest.raises(expected):
+            with conn.transaction():
+                conn.execute(
+                    f"INSERT INTO content_attributes "
+                    f"(content_item_id, {columns}) "
+                    f"VALUES (%s, {placeholders})",
+                    (item_id, *[row[name] for name in ATTRIBUTES]),
+                )
+
+
+def test_the_schema_tier_covers_exactly_the_columns_the_audit_reads():
+    """
+    The six are `strategy.correlation.CATEGORICAL_COLUMNS`, at every tier.
+
+    Derived from that constant rather than transcribed, so a seventh categorical
+    column added to the audit without a migration turns this red instead of
+    being quietly exempt from the requirement the audit exists to check.
+    """
+    assert set(ATTRIBUTES) == set(CATEGORICAL_COLUMNS)
+    migration = MIGRATION_011.read_text(encoding="utf-8")
+    for column in CATEGORICAL_COLUMNS:
+        assert f"ALTER COLUMN {column}" in migration, column
+        assert f"btrim({column})" in migration, column
+    # `uses_trend_audio` is already NOT NULL and `template_id` is an identifier,
+    # not a category -- neither belongs to the six, and neither is touched.
+    assert "template_id" not in migration.split("ALTER TABLE content_attributes", 1)[1]
+
+
+def test_the_guard_and_the_schema_are_independent_tiers_not_one_tier_twice():
+    """
+    The guard must not have been implemented by trusting the schema.
+
+    A completeness check written as "the schema guarantees it" is not a second
+    tier -- it is the first tier with a comment. So the guard's source is
+    checked for the two things that make it independent: it selects the six
+    columns by name, and it tests each returned value itself.
+    """
+    source = pathlib.Path(guard.__file__).read_text(encoding="utf-8")
+    body = source.split("def enforce_attributes_present", 1)[1].split("\ndef ", 1)[0]
+    assert "SELECT 1 FROM content_attributes" not in source, (
+        "the existence-only query is back; WR-05 is reopened"
+    )
+    assert "CATEGORICAL_COLUMNS" in body
+    assert "is None or not str(value).strip()" in body, (
+        "the guard no longer tests the values it read, so it is trusting "
+        "migration 011 rather than standing beside it"
+    )

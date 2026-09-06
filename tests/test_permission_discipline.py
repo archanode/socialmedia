@@ -1462,6 +1462,15 @@ CASCADE_SCAN_EXEMPT = {
         "chokepoint, covered by the transport scan above rather than by the "
         "cascade's string-data scan"
     ),
+    "publish/guard.py": (
+        "imports one constant (strategy.correlation.CATEGORICAL_COLUMNS) so "
+        "REQ-021's guard and REQ-021's audit agree about which six columns "
+        "constitute 'tagged' (WR-05 fix). Same shape and same reason as the "
+        "ops/submit.py exemption above. It is otherwise the D-41 publish "
+        "guard, whose job is to carry names like 'publish.refused' -- which "
+        "is the case the CASCADE_PACKAGES comment above already names as the "
+        "reason the narrow scan stays narrow rather than adding publish/"
+    ),
 }
 
 

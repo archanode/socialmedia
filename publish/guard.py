@@ -44,6 +44,13 @@ from typing import Any
 import psycopg
 
 from db.client import log_event
+# The SIX categorical columns, imported rather than re-listed. `ops/submit.py`
+# imports the same constant for the same reason and takes the same documented
+# exemption in the cascade scan scope: a second copy of this list is a second
+# reading of REQ-021's schema, and the copy that drifts is the one nobody
+# re-reads. This guard and the correlation audit must agree about which columns
+# constitute "tagged", because the audit is what later reads them.
+from strategy.correlation import CATEGORICAL_COLUMNS
 from tools.hooks.gates import register_gated_tool
 
 __all__ = [
@@ -53,6 +60,7 @@ __all__ = [
     "SELF_ONLY",
     "AlreadyPublished",
     "AttributesNotSet",
+    "AttributesPartial",
     "CapabilityNotProbed",
     "DisclosureNotProbed",
     "DisclosureNotSet",
@@ -299,6 +307,49 @@ class AttributesNotSet(PublishRefused):
     """
 
     reason = "attributes_not_set"
+
+
+class AttributesPartial(AttributesNotSet):
+    """
+    REQ-021: the `content_attributes` row exists and one or more columns say
+    nothing.
+
+    WR-05, and 05-VERIFICATION's schema check behind it: the guard used to be
+    `SELECT 1`, which proves a row EXISTS and not that it is populated, and all
+    six categorical columns were NULLABLE in production -- so an all-NULL row
+    satisfied REQ-021 completely. There was no second line of defence behind the
+    guard either. Migration 011 closes the schema half; this closes the guard
+    half, and the two are deliberately independent (see below).
+
+    A SUBCLASS of `AttributesNotSet` rather than a sibling, which is the
+    opposite of the choice `learning/scorecards.py` makes for
+    `SelfAssessmentRefused`, and for a reason that inverts cleanly. There, a
+    self-grade misread as a permissions problem would send somebody to fix the
+    wrong thing. Here the two facts have the SAME remedy and the same verdict:
+    REQ-021's tagging did not happen for this item, nothing may publish, and no
+    repair path exists for either. So every `except AttributesNotSet` written
+    against the missing-row case is already correct for this one, and `reason`
+    keeps them countable apart in `events` where the distinction is forensic.
+
+    NOT named `AttributesIncomplete`, deliberately: `ops.submit` already exports
+    a class by that name for the SAME rule at the other end (an operator's
+    `--attr` flags, refused before any row is written). Two identically-named
+    exception classes in one tree is a caught-nothing `except` waiting to
+    happen, and the two are not interchangeable -- that one is input validation
+    and raises before a `content_items` INSERT; this one is a `PublishRefused`.
+
+    Blank strings count as saying nothing
+    ---------------------------------------
+    `''` is not NULL and the schema's NOT NULL would admit it. For REQ-021's
+    purpose it is identical: an empty `hook_type` is not a hook type anybody
+    chose, and Brief §A5's attribute-level read cannot use it. `ops.submit`
+    refuses blanks on input for the same reason, so the two ends agree.
+    Migration 011 adds the matching CHECK, and this check still runs anyway --
+    a guard that trusted the schema would stop enforcing the moment a later
+    migration relaxed a column, which is the exact history WR-05 records.
+    """
+
+    reason = "attributes_partial"
 
 
 class AlreadyPublished(PublishRefused):
@@ -644,16 +695,64 @@ def enforce_attributes_present(
     is not true of most "was this recorded?" gates, and is worth stating because
     it is the reason no timestamp comparison is needed.
 
+    Existence is not completeness (WR-05)
+    -------------------------------------------------------------------------
+    This was `SELECT 1` until 05-VERIFICATION checked the production schema:
+    all six categorical columns were NULLABLE, so an all-NULL row -- a row that
+    exists and says nothing -- passed. Both writers happened to populate all
+    six, which meant REQ-021 was held by two call sites' discipline rather than
+    by anything that would refuse a third. It now reads the six columns and
+    refuses a row with a hole in it, so the guard is at least as strict as
+    `ops.submit`, which has always refused to CREATE one.
+
+    The six column names are imported from `strategy.correlation`, the module
+    that later READS them, so "tagged" means the same set of columns at both
+    ends of the requirement.
+
     Raises
     ------
     AttributesNotSet -- no `content_attributes` row for `content_item_id`.
+    AttributesPartial -- the row exists with a NULL or blank categorical column.
     """
+    selected = ", ".join(CATEGORICAL_COLUMNS)
     row = conn.execute(
-        "SELECT 1 FROM content_attributes WHERE content_item_id = %s",
+        f"SELECT {selected} FROM content_attributes WHERE content_item_id = %s",
         (content_item_id,),
     ).fetchone()
     if row is not None:
-        return
+        unset = [
+            column
+            for column, value in zip(CATEGORICAL_COLUMNS, row)
+            if value is None or not str(value).strip()
+        ]
+        if not unset:
+            return
+
+        partial = AttributesPartial(
+            f"content item {content_item_id} has a content_attributes row whose "
+            f"{unset} say nothing, so REQ-021 refuses to publish it. A row that "
+            f"exists is not a row that was filled in: the attribute-level read "
+            f"in Brief §A5 is valid only because each attribute was CHOSEN "
+            f"before the outcome was known, and a NULL or blank column records "
+            f"no choice at all. This guard does not write, default or infer the "
+            f"missing values, for the same reason it does not create the row -- "
+            f"a value picked now is indistinguishable in the table from one "
+            f"picked honestly. Supply them at creation: "
+            f"`strategy.allocator.build_week_calendar` writes all "
+            f"{len(CATEGORICAL_COLUMNS)} from the channel's declared "
+            f"vocabulary, and `ops.submit` requires all "
+            f"{len(CATEGORICAL_COLUMNS)} as `--attr NAME=VALUE`."
+        )
+        _refuse(
+            conn,
+            partial,
+            content_item_id=content_item_id,
+            channel_id=channel_id,
+            platform=platform,
+            idempotency_key=idempotency_key,
+            unset_columns=unset,
+        )
+        raise partial
 
     exc = AttributesNotSet(
         f"content item {content_item_id} has no content_attributes row, so "
