@@ -717,7 +717,182 @@ def test_a_narrative_only_cmo_answer_leaves_every_table_empty(
 
 
 # ---------------------------------------------------------------------------
-# 5. The criterion cross-check map
+# 5. The null-key refusal inventory
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class NullKeyRefusal:
+    """
+    One governance key that ships null, and the production path that refuses.
+
+    `phase` is which phase's work the null key gates -- recorded because two of
+    the four are Phase 4's and Phase 5 inherits their consequences rather than
+    owning them, and a reader deciding what to unblock first needs to know which
+    is which.
+    """
+
+    getter: str
+    #: What the GETTER raises. Two of the four keys have a named subclass; the
+    #: other two raise the base type, and recording that difference is the point
+    #: -- a caller that wants to tell "no correlation ceiling" from "no spend
+    #: cap" without matching message text can only do it where a subclass exists.
+    getter_raises: str
+    #: The production entry point that refuses because of this key: (module,
+    #: symbol). A function, not a paragraph about one.
+    refuses_in: tuple[str, str]
+    #: The exception an OPERATOR sees out of that entry point. Often not the
+    #: getter's type: the production path wraps it so a dead letter names the
+    #: subsystem that stopped rather than the config reader that raised.
+    surfaces_as: tuple[str, str]
+    consequence: str
+    phase: str
+
+
+#: Every key in `config/invariants.yaml` that is null today, and what refuses.
+#:
+#: This is the inventory `<success_criteria>` asks for and the 04-06 pattern
+#: applied again: a deferral that nobody can find later becomes a forgetting.
+#: The set below is checked AGAINST THE FILE ON DISK in both directions, so a
+#: fifth null key added by a later phase with no refusal recorded here turns
+#: this file red, and a key an operator finally SETS does too.
+NULL_KEY_REFUSALS: dict[str, NullKeyRefusal] = {
+    "higgsfield_credit_reserve_floor": NullKeyRefusal(
+        getter="get_credit_reserve_floor",
+        getter_raises="InvariantNotSet",
+        refuses_in=("db.spend_guard", "check_credit_floor"),
+        surfaces_as=("db.spend_guard", "CreditFloorNotConfigured"),
+        consequence=(
+            "No generation stage may launch. The credit floor is what stops a "
+            "run draining a purchased Higgsfield package."
+        ),
+        phase="Phase 3",
+    ),
+    "competitor_median_min_n": NullKeyRefusal(
+        getter="get_competitor_median_min_n",
+        getter_raises="InvariantNotSet",
+        refuses_in=("research.scoring", "compute_outlier_scores"),
+        surfaces_as=("research.scoring", "ScoringConfigNotSet"),
+        consequence=(
+            "Competitor outlier scoring refuses, so the research pipeline "
+            "cannot produce competitor findings. This is the reason the "
+            "degraded-live cycle below is degraded and not merely sparse."
+        ),
+        phase="Phase 4",
+    ),
+    "exploration_floor": NullKeyRefusal(
+        getter="get_exploration_floor",
+        getter_raises="InvariantNotSet",
+        refuses_in=("orchestrator.stages.strategy_stage", "resolve_exploration_floor"),
+        surfaces_as=("config.settings", "InvariantNotSet"),
+        consequence=(
+            "The calendar stage fails closed and no week is planned. REQ-012 is "
+            "BUILT and PROVEN under an explicitly supplied floor; it is not IN "
+            "FORCE. Operator action: a number in 0.15-0.25."
+        ),
+        phase="Phase 5",
+    ),
+    "pairwise_correlation_ceiling": NullKeyRefusal(
+        getter="get_pairwise_correlation_ceiling",
+        getter_raises="CorrelationCeilingNotConfigured",
+        refuses_in=("strategy.correlation", "audit_calendar_correlation"),
+        surfaces_as=("config.settings", "CorrelationCeilingNotConfigured"),
+        consequence=(
+            "The REQ-021 audit refuses rather than judging against a default. "
+            "Criterion 5's 'defined ceiling' is defined nowhere; 0.3 exists "
+            "only as [ASSUMED] prose. Operator action: choose a number, knowing "
+            "it is a statement about tolerated attribute drift."
+        ),
+        phase="Phase 5",
+    ),
+}
+
+
+def _null_invariant_keys() -> set[str]:
+    """Every key in the invariants file whose value is null, read off disk."""
+    found: set[str] = set()
+
+    def walk(mapping: dict, prefix: str = "") -> None:
+        for key, value in mapping.items():
+            if isinstance(value, dict):
+                walk(value, f"{prefix}{key}.")
+            elif value is None:
+                found.add(f"{prefix}{key}")
+
+    walk(settings.load_invariants())
+    return found
+
+
+def test_the_inventory_lists_exactly_the_keys_that_are_null_on_disk():
+    """
+    Derived from the file, not transcribed from it. Both directions matter.
+
+    A fifth null key added later with no refusal path recorded would otherwise
+    ship invisibly; and an operator who SETS one of these gets a red test
+    telling them the inventory, the SUMMARY's outstanding-actions list and the
+    criteria that cite the key all need re-reading.
+    """
+    assert _null_invariant_keys() == set(NULL_KEY_REFUSALS)
+
+
+@pytest.mark.parametrize("key", sorted(NULL_KEY_REFUSALS))
+def test_each_null_keys_getter_refuses_and_names_the_key(key):
+    """
+    The refusal message must name the exact invariants key.
+
+    An operator reading a dead letter needs to know WHICH number is missing.
+    `InvariantNotSet` alone does not say, and a message that says "an invariant
+    is unset" sends somebody to read all four.
+    """
+    entry = NULL_KEY_REFUSALS[key]
+    getter = getattr(settings, entry.getter)
+    with pytest.raises(InvariantNotSet) as refusal:
+        getter()
+    assert key in str(refusal.value)
+    assert type(refusal.value).__name__ == entry.getter_raises
+
+
+@pytest.mark.parametrize("key", sorted(NULL_KEY_REFUSALS))
+def test_each_null_keys_production_refusal_path_still_exists(key):
+    """
+    The named refusal site and the exception an operator sees are real symbols.
+
+    Both, because they are usually different: two of these four getters raise
+    the base `InvariantNotSet` and the production path wraps it, so an inventory
+    that recorded only one of the two would send somebody grepping for a name
+    that appears in neither the dead letter nor the code.
+    """
+    import importlib
+
+    entry = NULL_KEY_REFUSALS[key]
+    for module_name, symbol in (entry.refuses_in, entry.surfaces_as):
+        assert hasattr(importlib.import_module(module_name), symbol), (
+            f"{module_name}.{symbol} named for {key} does not exist"
+        )
+    surfaced = getattr(
+        importlib.import_module(entry.surfaces_as[0]), entry.surfaces_as[1]
+    )
+    assert isinstance(surfaced, type) and issubclass(surfaced, Exception)
+    assert entry.consequence.strip() and entry.phase.strip()
+
+
+def test_the_two_keys_phase_5_owns_are_the_two_its_criteria_cite():
+    """
+    The inventory and the criterion map agree about which keys gate this phase.
+
+    Two records of the same fact drift; this is the assertion that stops them.
+    """
+    owned = {k for k, v in NULL_KEY_REFUSALS.items() if v.phase == "Phase 5"}
+    cited = {
+        e.depends_on_null_key
+        for e in CRITERION_EVIDENCE.values()
+        if e.depends_on_null_key
+    }
+    assert owned == cited == {"exploration_floor", "pairwise_correlation_ceiling"}
+
+
+# ---------------------------------------------------------------------------
+# 6. The criterion cross-check map
 # ---------------------------------------------------------------------------
 
 
