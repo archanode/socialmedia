@@ -105,6 +105,7 @@ __all__ = [
     "Hypothesis",
     "KPI_MEASUREMENT_SITES",
     "KPI_VOCABULARY",
+    "MAX_CITED_FINDINGS",
     "StrategyOutput",
     "TacticOutput",
     "TargetKPI",
@@ -208,6 +209,16 @@ CASCADE_MECHANICAL_KEYS: tuple[str, ...] = (
 #: `composite_score` as a contract rather than as a measurement.
 THRESHOLD_RANGE = (0.0, 1.0)
 
+#: Upper bound on `StrategyOutput.cited_finding_ids`.
+#:
+#: A bound rather than a limit anyone should reach: `strategy/cmo.py` shows the
+#: CMO at most `FINDINGS_LIMIT` findings, so a citation list longer than this is
+#: a model padding a field, not a strategy resting on more evidence. It is
+#: stated here rather than imported from `strategy/cmo.py` because this module
+#: is the leaf both `agents/` and `strategy/` import and must not import back;
+#: `tests/test_hypotheses.py` asserts the two agree, so the pair cannot drift.
+MAX_CITED_FINDINGS = 20
+
 #: Free text that must be present and must not be whitespace. `strip_whitespace`
 #: before `min_length` is what makes `"   "` a refusal rather than a value.
 NonBlank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -296,6 +307,30 @@ class StrategyOutput(StageOutput):
     not persisted to any `strategies` column (there is none); it survives in
     `pipeline_stages.output_json`, which `run_agent_stage` writes from
     `model_dump()`.
+
+    `cited_finding_ids` and why it is OPTIONAL here and CHECKED there
+    ------------------------------------------------------------------
+    WR-02. `build_cmo_prompt` asked the CMO to "cite the ones you actually
+    used" and there was no field to answer in, so the answer was discarded and
+    `evidence_refs` was written as every id the model had been SHOWN. Since
+    `load_findings` has no recency window and no status filter, that meant a
+    quarter after research stalls, the same twenty stale rows were attached to
+    every strategy as its evidence, and `strategies_active_needs_evidence`
+    passed on all of them. An `evidence_refs` column that means "the twenty
+    newest rows in the table at prompt time" is a governance defect in a
+    project whose top stated failure mode is laundering weak evidence into
+    fact.
+
+    The field defaults to empty because this schema is ALSO the SMM's, at the
+    asset and channel levels, and those levels are shown no findings at all --
+    a required citation there would make every SMM call invent ids. The
+    obligation therefore lives at the one level that is shown findings:
+    `strategy/cmo.py::run_cmo_cascade` refuses an id that was not shown (a
+    fabricated citation is exactly the laundering event) and writes what
+    remains as `evidence_refs`. A CMO that cites nothing is not refused there
+    -- it produces an empty `evidence_refs`, which `activate_strategy` already
+    refuses to promote with `reason="no_evidence"`, so the strategy stays a
+    reviewable draft rather than dead-lettering a monthly session.
     """
 
     constraints: dict[str, Any] = Field(
@@ -315,6 +350,15 @@ class StrategyOutput(StageOutput):
         default=None,
         max_length=4000,
         description="Optional reasoning. Never binding, never a substitute.",
+    )
+    cited_finding_ids: tuple[int, ...] = Field(
+        default=(),
+        max_length=MAX_CITED_FINDINGS,
+        description=(
+            "The `research_findings` row ids this strategy actually rests on, "
+            "drawn only from the ids shown in the prompt. Cite what you used, "
+            "not everything you were shown."
+        ),
     )
 
 

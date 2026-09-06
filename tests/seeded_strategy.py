@@ -31,7 +31,8 @@ from __future__ import annotations
 import dataclasses
 import datetime as dt
 import json
-from typing import Any
+import re
+from typing import Any, Sequence
 
 #: The `now` the `days_ago` offsets are measured back from. Pinned so a test
 #: asserting a window boundary asserts the same thing on every machine.
@@ -250,13 +251,24 @@ def hypothesis(
     }
 
 
-def portfolio_payload() -> dict[str, Any]:
+#: Pulls the `[#id]` tokens `build_cmo_prompt` writes beside each finding.
+#:
+#: Used by `SchemaRoutedQuery` so the double CITES what it was shown, which is
+#: what a live model is asked to do. The default for the positional payloads
+#: below is EMPTY instead: a test that needs an activated strategy has to say
+#: which findings it is resting on, because `evidence_refs` is now the citation
+#: and not the transcript (05-REVIEW WR-02).
+_FINDING_ID_RE = re.compile(r"\[#(\d+)\]")
+
+
+def portfolio_payload(cited: Sequence[int] = ()) -> dict[str, Any]:
     return {
         "constraints": {
             "posts_per_week": 10,
             "primary_platform": "tiktok",
             "topic_priorities": ["howto", "behind_the_scenes"],
         },
+        "cited_finding_ids": list(cited),
         "hypotheses": [hypothesis()],
         "narrative": "Constructed portfolio strategy for the cascade tracer.",
     }
@@ -391,7 +403,13 @@ class SchemaRoutedQuery:
                 else (
                     asset_payload()
                     if "one brand asset" in prompt
-                    else portfolio_payload()
+                    # Cite the findings this prompt actually showed. A double
+                    # that cited nothing would leave every strategy it produced
+                    # unevidenced and therefore unpromotable, which is a
+                    # property of the double rather than of the code.
+                    else portfolio_payload(
+                        cited=[int(i) for i in _FINDING_ID_RE.findall(prompt)]
+                    )
                 )
             )
         elif title == "CritiqueVerdict":
