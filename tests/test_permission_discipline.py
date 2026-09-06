@@ -33,7 +33,9 @@ import sys
 import pytest
 
 from agents.options import (
+    DELEGATION_TOOLS,
     FORBIDDEN_ALLOWLIST_TOOLS,
+    AllowlistViolation,
     PERMISSION_MODE,
     READ_ONLY_TOOLS,
     build_agent_options,
@@ -1374,17 +1376,55 @@ def test_the_truncate_list_covers_every_table_in_the_schema(db_conn):
 # SDK's exact type name. A prohibition nothing checks is a comment.
 # ---------------------------------------------------------------------------
 
-#: Packages the Phase 5 call-site scan covers. Named rather than derived: this
-#: scan makes a claim about the cascade specifically, and silently widening it
-#: to the whole tree would make a failure elsewhere read as a cascade defect.
-PHASE_5_PACKAGES = ("strategy", "agents", "community")
+#: The subagent mechanism itself. Forbidden in EVERY production file.
+#:
+#: 05-REVIEW WR-07. This scan used to run over a hand-maintained
+#: `PHASE_5_PACKAGES = ("strategy", "agents", "community")` whose own comment
+#: said "Named rather than derived", and it was already stale: `learning/` was
+#: created in 05-03 and added to `PRODUCTION_PACKAGES` but not to it, and
+#: `orchestrator/stages/strategy_stage.py` -- where the cascade's stage bodies
+#: live -- was never in it at all. A planted `agents=` in either location was
+#: caught by nothing here; it was caught only incidentally, by
+#: `build_agent_options` having no `agents` parameter, which is a TypeError at
+#: runtime rather than a red test.
+#:
+#: The prohibition was never cascade-specific in the first place. There is one
+#: construction point for `ClaudeAgentOptions` in this tree and it takes no
+#: `agents` argument, so `agents=` anywhere in production is a violation. The
+#: scope is therefore `production_files()`, which is derived from
+#: `PRODUCTION_PACKAGES` and drift-checked against disk in both directions by
+#: `test_the_production_package_list_covers_every_package_on_disk`. The old
+#: comment's worry -- that widening the scan would make a failure elsewhere
+#: read as a cascade defect -- is answered by the failure MESSAGE naming the
+#: file, not by scanning less.
+SUBAGENT_SDK_NAMES = frozenset({"AgentDefinition"})
 
-#: SDK names that open model-decided control flow. `query` and `ClaudeSDKClient`
-#: are transports (`orchestrator/agent_stage.py` owns the only use of the
-#: first); `AgentDefinition` is the subagent mechanism itself.
-FORBIDDEN_SDK_NAMES = frozenset(
-    {"AgentDefinition", "ClaudeSDKClient", "query"}
-)
+#: SDK transports. Legal in exactly one module, named below.
+#:
+#: Narrower claim than the one above, and it keeps its own constant because it
+#: has a legitimate call site: `run_agent_stage`/`run_structured_call` are the
+#: two schema-validating seams every model call in this system goes through,
+#: and one of them has to actually reach the SDK.
+TRANSPORT_SDK_NAMES = frozenset({"ClaudeSDKClient", "query"})
+
+#: The one production module allowed to name a transport, with its reason.
+#:
+#: An exclusion NAMED with a reason, the `NOT_TRUNCATED` idiom from
+#: `tests/conftest.py`, rather than a package list that quietly omits things.
+#: `test_the_transport_exemption_is_not_stale` asserts the file still exists
+#: and still uses a transport, so an exemption that stops being needed goes red
+#: instead of silently widening the hole it was cut for.
+TRANSPORT_EXEMPT = {
+    "orchestrator/agent_stage.py": (
+        "the D-05-shaped chokepoint: the ONLY module that reaches "
+        "claude_agent_sdk.query, wrapped by the two seams "
+        "(run_agent_stage, run_structured_call) that call "
+        "schema.model_validate() on every answer"
+    ),
+}
+
+#: Kept for the negative-control test, which plants both halves at once.
+FORBIDDEN_SDK_NAMES = SUBAGENT_SDK_NAMES | TRANSPORT_SDK_NAMES
 
 #: The two seams a Phase 5 model call is allowed to go through. Both validate
 #: the answer against a Pydantic schema internally, which is what makes
@@ -1393,12 +1433,129 @@ FORBIDDEN_SDK_NAMES = frozenset(
 MODEL_ENTRYPOINTS = frozenset({"run_agent_stage", "run_structured_call"})
 
 
-def phase_5_files() -> list[pathlib.Path]:
+#: The cascade's own packages. Still named -- but no longer UNCHECKED.
+#:
+#: The narrow claim below ("no cascade module carries a gated tool name as
+#: string DATA") is genuinely cascade-specific and cannot be widened to the
+#: tree: `publish/`, `tools/hooks/gates.py` and `db/spend_guard.py` carry those
+#: names because carrying them is their job. So the scope stays narrow and the
+#: LIST gets a drift check instead, which is what WR-07 actually asked for --
+#: `PHASE_5_PACKAGES` was named AND unchecked, and had already stopped covering
+#: `learning/` (created in 05-03) and `orchestrator/stages/strategy_stage.py`
+#: (where the cascade's stage bodies live).
+CASCADE_PACKAGES = ("agents", "community", "learning", "strategy")
+
+#: Cascade modules that live inside a package with a wider job.
+CASCADE_EXTRA_MODULES = ("orchestrator/stages/strategy_stage.py",)
+
+#: Cascade participants deliberately OUT of the narrow scan, each with a reason.
+#: `test_the_cascade_scan_scope_covers_every_module_that_joins_the_cascade`
+#: proves each is still real, so an exemption cannot outlive its reason.
+CASCADE_SCAN_EXEMPT = {
+    "ops/submit.py": (
+        "imports one constant (strategy.correlation.CATEGORICAL_COLUMNS) and "
+        "is otherwise the operator submit path, which legitimately carries "
+        "'publish.refused' as an event category"
+    ),
+    "orchestrator/agent_stage.py": (
+        "imports agents.options to BUILD the options; it is the transport "
+        "chokepoint, covered by the transport scan above rather than by the "
+        "cascade's string-data scan"
+    ),
+}
+
+
+def cascade_files() -> list[pathlib.Path]:
     files: list[pathlib.Path] = []
-    for package in PHASE_5_PACKAGES:
+    for package in CASCADE_PACKAGES:
         files.extend(sorted((REPO_ROOT / package).rglob("*.py")))
-    assert files, "the Phase 5 scan found no files -- the scan itself is broken"
+    files.extend(REPO_ROOT / name for name in CASCADE_EXTRA_MODULES)
+    assert files, "the cascade scan found no files -- the scan itself is broken"
     return files
+
+
+def _imports_the_cascade(tree: ast.Module) -> bool:
+    """Does this module import from `agents/` or `strategy/`?"""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            root = node.module.split(".", 1)[0]
+            if root in ("agents", "strategy"):
+                return True
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.split(".", 1)[0] in ("agents", "strategy"):
+                    return True
+    return False
+
+
+def test_the_cascade_scan_scope_covers_every_module_that_joins_the_cascade():
+    """
+    WR-07's first half: the scope is checked against the disk, not remembered.
+
+    A module JOINS the cascade the moment it imports from `agents/` or
+    `strategy/` -- that is the import graph saying so, not a person. So the
+    scan's file list is checked against that graph in both directions. This is
+    the check that would have caught `learning/`, added to
+    `PRODUCTION_PACKAGES` in 05-03 and to the Phase 5 list never, and
+    `orchestrator/stages/strategy_stage.py`, which was in no list at all while
+    holding every stage body the cascade runs.
+    """
+    in_scope = {relative(p) for p in cascade_files()}
+
+    joined = {
+        relative(path)
+        for path in production_files()
+        if _imports_the_cascade(parse(path))
+    }
+    unlisted = joined - in_scope - set(CASCADE_SCAN_EXEMPT)
+    assert not unlisted, (
+        "module(s) import from agents/ or strategy/ and no cascade scan covers "
+        "them: " + ", ".join(sorted(unlisted)) + ". Add the package to "
+        "CASCADE_PACKAGES, or the file to CASCADE_EXTRA_MODULES, or -- if it is "
+        "genuinely outside the cascade's claims -- to CASCADE_SCAN_EXEMPT with "
+        "a reason. Silence is what the stale PHASE_5_PACKAGES was made of."
+    )
+
+    for name in CASCADE_EXTRA_MODULES:
+        assert (REPO_ROOT / name).exists(), (
+            f"CASCADE_EXTRA_MODULES names {name}, which is not on disk -- a "
+            f"scan pointing at nothing passes vacuously"
+        )
+    for package in CASCADE_PACKAGES:
+        assert (REPO_ROOT / package).is_dir(), package
+        assert package in PRODUCTION_PACKAGES, (
+            f"{package} is in the cascade scan but not in PRODUCTION_PACKAGES, "
+            f"so the REQ-010 and REQ-003 scans do not reach it"
+        )
+    for name, reason in CASCADE_SCAN_EXEMPT.items():
+        path = REPO_ROOT / name
+        assert path.exists(), f"CASCADE_SCAN_EXEMPT names {name}, not on disk"
+        assert reason.strip(), f"{name} is exempt for no recorded reason"
+        assert _imports_the_cascade(parse(path)), (
+            f"{name} is exempt from the cascade scan but no longer imports "
+            f"from agents/ or strategy/. Delete the exemption."
+        )
+
+
+def test_the_cascade_scope_drift_check_would_catch_an_unlisted_participant(
+    tmp_path,
+):
+    """
+    Negative control. Plants the exact 05-03 shape: a module in a package the
+    cascade scan does not name, importing the roster.
+    """
+    planted = tmp_path / "newcomer.py"
+    planted.write_text(
+        "from agents.roster import spec_for\n"
+        "def go():\n"
+        "    return spec_for('cmo')\n",
+        encoding="utf-8",
+    )
+    assert _imports_the_cascade(parse(planted))
+
+    innocent = tmp_path / "unrelated.py"
+    innocent.write_text("import json\nfrom db.client import log_event\n", "utf-8")
+    assert not _imports_the_cascade(parse(innocent))
 
 
 def _agents_keyword_offenders(tree: ast.Module) -> list[str]:
@@ -1412,46 +1569,98 @@ def _agents_keyword_offenders(tree: ast.Module) -> list[str]:
     return offenders
 
 
-def _forbidden_sdk_offenders(tree: ast.Module) -> list[str]:
+def _forbidden_sdk_offenders(
+    tree: ast.Module, names: frozenset[str] = FORBIDDEN_SDK_NAMES
+) -> list[str]:
     offenders: list[str] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module == "claude_agent_sdk":
             for alias in node.names:
-                if alias.name in FORBIDDEN_SDK_NAMES:
+                if alias.name in names:
                     offenders.append(f"from claude_agent_sdk import {alias.name}")
         if isinstance(node, ast.Call):
             name = call_name(node)
-            if name in FORBIDDEN_SDK_NAMES:
+            if name in names:
                 offenders.append(f"{name}(...)")
     return offenders
 
 
-def test_no_phase_5_call_site_passes_the_subagent_keyword():
+def test_no_production_call_site_passes_the_subagent_keyword():
     offenders = {
         relative(path): found
-        for path in phase_5_files()
+        for path in production_files()
         if (found := _agents_keyword_offenders(parse(path)))
     }
     assert not offenders, (
-        f"`agents=` is passed at these Phase 5 call sites: {offenders}. That is "
-        f"the SDK's subagent delegation mechanism: a parent agent decides, turn "
-        f"by turn, whether to invoke a named subagent through the Agent tool. "
-        f"CLAUDE.md's cost rule forbids exactly that for stages 3-5, where cost "
-        f"would then scale with post volume x 15. The roster is typed Python "
-        f"records invoked as bounded functions -- see agents/roster.py."
+        f"`agents=` is passed at these production call sites: {offenders}. That "
+        f"is the SDK's subagent delegation mechanism: a parent agent decides, "
+        f"turn by turn, whether to invoke a named subagent through the Agent "
+        f"tool. CLAUDE.md's cost rule forbids exactly that for stages 3-5, "
+        f"where cost would then scale with post volume x 15. The roster is "
+        f"typed Python records invoked as bounded functions -- see "
+        f"agents/roster.py. The offending FILE is named above so a hit outside "
+        f"the cascade reads as what it is."
     )
 
 
-def test_no_phase_5_module_reaches_for_the_subagent_or_transport_types():
+def test_no_production_module_reaches_for_the_subagent_type():
+    """
+    WR-07. Scoped to every production file, derived from `PRODUCTION_PACKAGES`.
+
+    The hand-maintained package list this replaced had already stopped covering
+    `learning/` and had never covered `orchestrator/stages/strategy_stage.py`,
+    which is where the cascade's stage bodies live.
+    """
     offenders = {
         relative(path): found
-        for path in phase_5_files()
-        if (found := _forbidden_sdk_offenders(parse(path)))
+        for path in production_files()
+        if (found := _forbidden_sdk_offenders(parse(path), SUBAGENT_SDK_NAMES))
     }
     assert not offenders, (
-        f"Phase 5 modules name SDK types that open model-decided control flow "
-        f"or bypass the two schema-validating seams: {offenders}"
+        f"production modules name the SDK's subagent type: {offenders}"
     )
+
+
+def test_only_the_named_chokepoint_reaches_an_sdk_transport():
+    """
+    The transport claim, with its ONE exemption named rather than scoped away.
+
+    A package list that happened to exclude `orchestrator/` made this true by
+    not looking. Looking everywhere and naming the one legal site makes the
+    same claim checkable, and makes a SECOND transport call site red wherever
+    somebody puts it.
+    """
+    offenders = {}
+    for path in production_files():
+        found = _forbidden_sdk_offenders(parse(path), TRANSPORT_SDK_NAMES)
+        if found and relative(path) not in TRANSPORT_EXEMPT:
+            offenders[relative(path)] = found
+    assert not offenders, (
+        f"production modules reach an SDK transport directly, bypassing the two "
+        f"schema-validating seams: {offenders}. Every model call goes through "
+        f"run_agent_stage or run_structured_call, which call "
+        f"schema.model_validate() and cannot hand back an unvalidated object. "
+        f"The only exempt module is {sorted(TRANSPORT_EXEMPT)}."
+    )
+
+
+def test_the_transport_exemption_is_not_stale():
+    """
+    An exemption that is no longer needed is a hole nobody is watching.
+
+    Both directions, like `PRODUCTION_PACKAGES`: the exempt file must exist,
+    and it must still actually name a transport. If the chokepoint moves, this
+    goes red and somebody re-reads the exemption instead of inheriting it.
+    """
+    for name, reason in TRANSPORT_EXEMPT.items():
+        path = REPO_ROOT / name
+        assert path.exists(), f"TRANSPORT_EXEMPT names {name}, which is not on disk"
+        assert reason.strip(), f"{name} is exempt for no recorded reason"
+        assert _forbidden_sdk_offenders(parse(path), TRANSPORT_SDK_NAMES), (
+            f"{name} is exempt from the transport scan but no longer uses a "
+            f"transport. Delete the exemption -- an unused one is an unguarded "
+            f"file that reads as a guarded one."
+        )
 
 
 def test_every_model_call_in_the_cascade_goes_through_a_schema_validating_seam():
@@ -1501,11 +1710,19 @@ def test_every_model_call_in_the_cascade_goes_through_a_schema_validating_seam()
 
 def test_no_gated_tool_name_is_written_into_the_cascade():
     """
-    No `strategy/` or `agents/` string constant IS a gated tool name.
+    No cascade string constant IS a gated tool name.
 
     Narrower than the allowlist scan above and complementary to it: that one
-    checks the allowlists this codebase builds, this one checks that a Phase 5
+    checks the allowlists this codebase builds, this one checks that a cascade
     module does not carry a gated name as data waiting to be passed to one.
+
+    This is the one scan here that CANNOT be widened to the whole tree, and the
+    reason is worth stating: `publish/`, `tools/hooks/gates.py` and
+    `db/spend_guard.py` carry those names as data because carrying them is
+    their job. `cascade_files()` keeps the scope narrow;
+    `test_the_cascade_scan_scope_covers_every_module_that_joins_the_cascade`
+    keeps the narrow scope from going stale, which is the half WR-07 found
+    missing.
 
     Only IDENTIFIER-SHAPED constants count, and the first draft of this test did
     not make that distinction -- it used `is_gated` directly, whose regex looks
@@ -1517,7 +1734,7 @@ def test_no_gated_tool_name_is_written_into_the_cascade():
     is. `_scanner_would_catch` below keeps the narrowing from gutting the check.
     """
     offenders: dict[str, list[str]] = {}
-    for path in phase_5_files():
+    for path in cascade_files():
         named = [
             value
             for value in string_constants(parse(path))
@@ -1526,7 +1743,7 @@ def test_no_gated_tool_name_is_written_into_the_cascade():
         if named:
             offenders[relative(path)] = named
     assert not offenders, (
-        f"Phase 5 modules carry gated tool names as string data: {offenders}"
+        f"cascade modules carry gated tool names as string data: {offenders}"
     )
 
 
@@ -1549,6 +1766,69 @@ def test_the_gated_name_scanner_still_catches_a_real_tool_name():
         "publish, spend and delete are hook-gated and absent from every allowlist"
     )
     assert not _is_gated_tool_identifier("republished")
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "Task",
+        "task",
+        "Agent",
+        "Subagent",
+        "Task(subagent_type:copywriter)",
+    ],
+)
+def test_the_delegation_tool_cannot_be_allowlisted_by_any_caller(entry):
+    """
+    WR-07's second half. The prohibition the roster docstring claimed and the
+    code did not have.
+
+    `FORBIDDEN_ALLOWLIST_TOOLS` held only write-capable names and `is_gated`
+    covers only publish/spend/delete, so `AgentSpec(extra_allowed=("Task",))`
+    passed `_validate_extra` and allowlisted the subagent-launch tool under
+    `permission_mode="dontAsk"` -- where an allowlisted tool is auto-approved
+    and never reaches the permission callback. Model-decided, multi-turn
+    control flow, silently permitted, in the phase whose entire shape is built
+    around not having any.
+
+    Both spellings, because the tool is `Task` in Claude Code and `Agent` in
+    the Agent SDK, and the argument form because `_TOOL_NAME_RE` reads the base
+    name off entries like `Read(config/*.py)`.
+    """
+    with pytest.raises(AllowlistViolation) as caught:
+        build_agent_options(extra_allowed=[entry])
+    message = str(caught.value)
+    assert "DELEGATION" in message, (
+        "the refusal must say WHICH rule was broken -- a caller told this is a "
+        "write-capable tool goes looking for the wrong bug"
+    )
+    assert "cost rule" in message
+
+
+def test_the_delegation_refusal_does_not_swallow_legitimate_read_tools():
+    """
+    The narrowing, controlled. A prohibition that also refuses `Read` would be
+    removed by the next person who needed one.
+    """
+    options = build_agent_options(extra_allowed=["Read(strategy/*.py)", "Glob"])
+    assert "Read(strategy/*.py)" in options.allowed_tools
+    for name in READ_ONLY_TOOLS:
+        assert name in options.allowed_tools
+
+
+def test_every_roster_spec_survives_the_widened_allowlist_refusal():
+    """
+    The roster's own `extra_allowed` entries still validate.
+
+    Widening `FORBIDDEN_ALLOWLIST_TOOLS` is exactly the change that could break
+    a legitimate spec silently at import time, and `all_extra_allowed()` is
+    empty today -- which is why this asserts the ROSTER rather than a literal:
+    a spec added later inherits the check instead of discovering it in
+    production.
+    """
+    from agents.roster import all_extra_allowed
+
+    build_agent_options(extra_allowed=list(all_extra_allowed()))
 
 
 def test_the_subagent_scanner_would_catch_a_planted_violation(tmp_path):

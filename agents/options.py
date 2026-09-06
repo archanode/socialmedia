@@ -61,10 +61,28 @@ PERMISSION_MODE = "dontAsk"
 # byte on disk, spend a dollar, or reach the network.
 READ_ONLY_TOOLS: tuple[str, ...] = ("Read", "Grep", "Glob")
 
-# Tools that can mutate the filesystem or execute arbitrary commands. Refused in
-# `extra_allowed` outright. `Bash` is here because `echo >> config/invariants.yaml`
-# is a write to the invariants file that no Write/Edit-shaped hook would ever see
-# -- the shell is a hole straight through the file guard.
+# Tools that must never appear in any allowlist, for either of two reasons.
+#
+# WRITE-CAPABLE. `Bash` is here because `echo >> config/invariants.yaml` is a
+# write to the invariants file that no Write/Edit-shaped hook would ever see --
+# the shell is a hole straight through the file guard.
+#
+# DELEGATION (`task`, `agent`, `subagent`). 05-REVIEW WR-07. These are the tools
+# by which a parent agent invokes a subagent, and `agents/roster.py`'s own
+# docstring says that mechanism is "the literal shape CLAUDE.md's cost rule
+# forbids": open-ended, model-decided, multi-turn control flow, and under
+# `permission_mode="dontAsk"` an allowlisted tool is AUTO-APPROVED and never
+# reaches the permission callback at all. That docstring also claimed the
+# refusal already existed -- "options.py already refuses any gated
+# (publish/spend/delete) or write-capable name in ANY allowlist for ANY caller"
+# -- and it did not: `is_gated` covers publish/spend/delete, this set covered
+# writes, and neither named the delegation tool. `AgentSpec(extra_allowed=
+# ("Task",))` passed `_validate_extra` cleanly. It no longer does.
+#
+# Named rather than derived because the SDK does not export the list, and it
+# carries BOTH spellings on purpose: Claude Code calls it `Task`, the Agent SDK
+# calls it `Agent`, and a set that knew only the one this codebase happens to
+# run under would stop covering the other after a transport change.
 FORBIDDEN_ALLOWLIST_TOOLS: frozenset[str] = frozenset(
     {
         "write",
@@ -76,8 +94,16 @@ FORBIDDEN_ALLOWLIST_TOOLS: frozenset[str] = frozenset(
         "killshell",
         "execute",
         "run",
+        "task",
+        "agent",
+        "subagent",
     }
 )
+
+#: The delegation subset of the set above, so the refusal can say WHICH rule was
+#: broken. A caller told "Task allowlists a write-capable tool" would go looking
+#: for the wrong bug, and the reason it is refused is the cost rule, not REQ-008.
+DELEGATION_TOOLS: frozenset[str] = frozenset({"task", "agent", "subagent"})
 
 # Matcher for the invariants hook. Broader than the Write|Edit pair the research
 # names, because MultiEdit and NotebookEdit reach the same file through the same
@@ -119,6 +145,17 @@ def _validate_extra(entry: Any) -> str:
         )
 
     base = match.group(1)
+    if base.lower() in DELEGATION_TOOLS:
+        raise AllowlistViolation(
+            f"{entry!r} allowlists the subagent DELEGATION tool. That is "
+            f"open-ended, model-decided, multi-turn control flow -- the shape "
+            f"CLAUDE.md's cost rule forbids, where cost scales with post volume "
+            f"x 15 rather than with post volume. Under permission_mode="
+            f"{PERMISSION_MODE!r} an allowlisted tool is auto-approved and never "
+            f"reaches the permission callback, so this would not even be a "
+            f"decision anybody saw. The roster is typed Python records invoked "
+            f"as bounded functions; see agents/roster.py."
+        )
     if base.lower() in FORBIDDEN_ALLOWLIST_TOOLS:
         raise AllowlistViolation(
             f"{entry!r} allowlists a write-capable tool. REQ-008 keeps the "
