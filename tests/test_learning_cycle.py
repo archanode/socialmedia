@@ -731,8 +731,12 @@ def test_scorecards_are_written_from_measured_post_kpis_by_deterministic_code(
     assert [row[0] for row in rows] == ["copywriter", "smm"]
     for _role, period, kpi_json, verdict in rows:
         assert period == "2026-08"
-        assert tuple(kpi_json) == KPI_FIELDS, (
-            f"kpi_json carries {sorted(kpi_json)}, not exactly {list(KPI_FIELDS)}"
+        # SET, not tuple: `kpi_json` is a JSONB column and Postgres does not
+        # preserve key order in jsonb. The ORDER is a property of the payload
+        # this module builds and is asserted on `as_kpi_json()` below, where it
+        # is still observable.
+        assert set(kpi_json) == set(KPI_FIELDS), (
+            f"kpi_json carries {sorted(kpi_json)}, not exactly {sorted(KPI_FIELDS)}"
         )
         assert kpi_json["posts_scored"] == len(cycle.publication_ids)
         assert 0.0 <= kpi_json["median_percentile_rank"] <= 1.0
@@ -751,6 +755,9 @@ def test_scorecards_are_written_from_measured_post_kpis_by_deterministic_code(
     assert [k.as_kpi_json() for k in again.kpis] == [
         k.as_kpi_json() for k in rollup.kpis
     ]
+    # And the payload built in memory carries the vocabulary IN ORDER, which is
+    # the half the JSONB round trip cannot show.
+    assert tuple(rollup.kpis[0].as_kpi_json()) == KPI_FIELDS
 
 
 def test_no_scorecard_field_anywhere_can_hold_a_self_assessment():
@@ -1454,11 +1461,15 @@ CRITERION_EVIDENCE: dict[int, CriterionEvidence] = {
         tests=(
             (
                 "tests/test_posteriors.py",
-                "test_a_thin_channel_lands_between_its_own_rate_and_the_pool",
+                "test_a_twelve_observation_channel_sits_strictly_between_its_rate_and_the_pool",
             ),
             (
                 "tests/test_posteriors.py",
-                "test_a_strong_channel_is_displaced_by_exactly_one_minus_the_weight",
+                "test_a_channel_with_strong_contrary_evidence_is_not_shrunk_to_the_pool",
+            ),
+            (
+                "tests/test_posteriors.py",
+                "test_the_thin_and_the_strong_channel_differ_in_the_direction_req_022_names",
             ),
         ),
         symbols=(

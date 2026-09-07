@@ -131,26 +131,40 @@ TEST_FREEZE_CYCLES = 2
 #: the challenger row exists.
 #: HOLDOUT matures AFTER, so it could not have motivated anything.
 #:
-#: THE SIZES ARE BOUNDED FROM BOTH SIDES AND BOTH BOUNDS WERE MEASURED.
+#: THE SIZES ARE BOUNDED FROM THREE SIDES AND EVERY BOUND WAS MEASURED.
 #:
-#: From below, by the evidence gate: a 12-post holdout that succeeds unanimously
-#: gives a 90% credible half-width of 0.1009 against the 0.15 target and a mean
-#: of 0.9286 against the 0.80 bar, so the signal leg clears BOTH halves; the same
-#: 12 posts split evenly give a half-width of 0.2130, so the noise leg is refused
-#: on sufficiency with a wide margin. At 8 the signal leg's own half-width is
-#: 0.1387 -- inside 0.15, but close enough that the pair would be measuring the
-#: target rather than the effect.
+#: (1) THE HOLDOUT MUST BE A MINORITY OF THE COMPARATOR POOL, and this one was
+#: found the hard way. REQ-020 ranks a post against its own channel's trailing
+#: window, `SUCCESS_PERCENTILE` is the channel's own MEDIAN, and every post in
+#: the cycle is a comparator for every other. So when the boosted block is more
+#: than half the channel, THE MEDIAN MOVES INSIDE IT: the bottom of the boosted
+#: group ranks below the pool's midpoint and stops counting as a success,
+#: however large the lift. Measured at (6, 3, 12) -- 12 boosted of 21 -- the
+#: signal leg produced 10 or 11 successes out of 12 depending on the seed, and
+#: raising the lift from 5x to 10x did not fix it, because the problem is
+#: ordinal and a monotone transform cannot change a rank. At (10, 4, 10) the
+#: base block is 14 against 10, the median sits in the base group, and all ten
+#: boosted posts succeed on ALL THREE seeds at BOTH lifts. That is the
+#: structural fix; inflating the effect would have been the cosmetic one.
 #:
-#: From above, by `learning.scoring._comparator_values`, which issues one
+#: (2) From below, by the evidence gate: a 10-post holdout that succeeds
+#: unanimously gives a 90% credible half-width of 0.1169 against the 0.15 target
+#: and a mean of 0.9167 against the 0.80 bar, so the signal leg clears BOTH
+#: halves; the same 10 posts split evenly give 0.2288, so the noise leg is
+#: refused on sufficiency with a wide margin. At 8 the signal leg's own
+#: half-width is 0.1387 -- inside 0.15, but close enough that the pair would be
+#: measuring the target rather than the effect.
+#:
+#: (3) From above, by `learning.scoring._comparator_values`, which issues one
 #: `_latest_reading` query PER COMPARATOR: scoring a channel of n posts costs
 #: O(n^2) round trips against a network Postgres (the cost Brief deviation 1
 #: warns about in as many words -- "batch reads, do not chatter per row"). A
-#: 78-post cycle was MEASURED at 517 seconds per test. 21 posts is ~500 queries
-#: and lands around 40, which is what keeps criterion 2's battery in the
+#: 78-post cycle was MEASURED at 517 seconds per test. 24 posts is ~580 queries
+#: and lands under a minute, which is what keeps criterion 2's battery in the
 #: default suite where T-06-20 needs it.
-HISTORY_POSTS = 6
-MOTIVATING_POSTS = 3
-HOLDOUT_POSTS = 12
+HISTORY_POSTS = 10
+MOTIVATING_POSTS = 4
+HOLDOUT_POSTS = 10
 
 #: The default block sizes as one tuple, for `build_cycle(blocks=...)`.
 FULL_BLOCKS = (HISTORY_POSTS, MOTIVATING_POSTS, HOLDOUT_POSTS)
@@ -181,12 +195,19 @@ LOG_SIGMA = 0.5
 
 #: The multiplicative lift applied to a holdout post in the POSITIVE cycle.
 #:
-#: MEASURED, not chosen for comfort. At 4.0 (a 5x lift) every holdout post
-#: outranks essentially the whole base distribution, all 30 clear the success
-#: bar, and the resulting Beta(31, 1) has a 90% half-width of 0.0452 against a
-#: 0.15 target and a mean of 0.9688 against a 0.80 bar. The numbers are recorded
-#: in the plan's SUMMARY beside the noise leg's, so the gap between the two is
-#: readable rather than asserted.
+#: MEASURED, not chosen for comfort, and deliberately NOT raised when the
+#: signal leg first came up short. At 4.0 every holdout post outranks the whole
+#: base block, all ten clear the success bar on all three seeds, and the
+#: resulting Beta(11, 1) has a 90% half-width of 0.1169 against a 0.15 target
+#: and a mean of 0.9167 against a 0.80 bar.
+#:
+#: Doubling it to 9.0 (a 10x lift) was tried and changes NOTHING -- 10 of 10 at
+#: both strengths, and 10 or 11 of 12 at both strengths under the old block
+#: sizes. That measurement is the reason `HISTORY_POSTS` carries the paragraph
+#: it does: the failure was ordinal, a bigger multiplier is a monotone
+#: transform, and a monotone transform cannot move a rank. Turning up the effect
+#: until a test passes is exactly the move that would have made the positive leg
+#: an artefact of its own tuning.
 EFFECT_STRENGTH = 4.0
 
 #: The seeds the noise battery runs. THREE, named, because "did not fire" on one
@@ -328,7 +349,10 @@ def _bulk(conn: Any, prefix: str, columns: int, rows: list[tuple], suffix: str =
     placeholder = "(" + ", ".join(["%s"] * columns) + ")"
     values = ", ".join([placeholder] * len(rows))
     flat: list[Any] = [item for row in rows for item in row]
-    return conn.execute(f"{prefix} VALUES {values} {suffix}", flat).fetchall()
+    cursor = conn.execute(f"{prefix} VALUES {values} {suffix}", flat)
+    # Only a RETURNING clause produces records; fetching without one raises
+    # `ProgrammingError: the last operation didn't produce records`.
+    return cursor.fetchall() if "RETURNING" in suffix.upper() else []
 
 
 #: The five `content_attributes` columns held CONSTANT across a whole cycle.
