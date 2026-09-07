@@ -1,0 +1,1747 @@
+"""
+The Phase 6 gate: the seeded cycle that fires, and the map of what it does not prove.
+
+THE ONE SENTENCE THIS FILE EXISTS TO STOP ANYBODY WRITING
+-----------------------------------------------------------
+"Phase 6's criterion 1 is met." It is not, and it cannot be from here. Criterion
+1's full sentence is *"A strategy change is triggered by MEASURED KPI data,
+validated on a held-out set disjoint from the posts that motivated it, and
+promoted."* Production holds zero `metrics_timeseries` rows, zero `post_scores`
+rows, zero `posteriors` rows, zero `playbook` rows and zero `strategies` rows
+(re-verified 2026-09-07), and the two publications this system has ever made
+were deleted from the platforms before any metric was collected. There is no
+measured KPI datum anywhere in this repository.
+
+What this file proves is the MECHANISM: that a signal of the right shape,
+injected into constructed metric values, reaches a promotion through the
+production state machine, validates on a temporally disjoint held-out set, and
+can then be rolled back with the incumbent restored. Every fixture here says
+`constructed` in its own name, `CRITERION_EVIDENCE` records the gap in the same
+structure it records the proof, and `test_the_partition_is_not_quietly_upgraded`
+fails if the caveat is deleted.
+
+The NEGATIVE half of the gate -- criterion 2, pure noise at the same volume
+through the same path -- lives in `tests/test_learning_noise_negative.py`, which
+is a STANDING REGRESSION rather than a one-time proof (this phase's Tampering
+mitigation, T-06-20). Both files build their cycle with the SAME function from
+`tests/seeded_learning.py`, differing in one argument.
+
+WHAT IS SUPPLIED HERE THAT PRODUCTION REFUSES
+-----------------------------------------------
+Four governance numbers, every one null on disk, every one supplied explicitly
+from `tests/seeded_learning.py` and never written anywhere. Section 6's
+inventory is EXECUTABLE: it re-runs each getter in this session and asserts the
+refusal, so "the production path refuses" is measured here rather than inherited
+from a comment, and it goes RED the day an operator sets one.
+"""
+
+from __future__ import annotations
+
+import ast
+import dataclasses
+import datetime as dt
+import importlib
+import pathlib
+import re
+from typing import Any
+
+import pytest
+
+from agents.roster import AGENT_ROLES, GROWTH_AGENT_ROLE
+from config import settings
+from config.settings import InvariantNotSet
+from learning.agent_kpis import (
+    KPI_FIELDS,
+    UNASSESSABLE_ROLES,
+    EmptyObservationWindow,
+    write_agent_scorecards_for_period,
+)
+from learning.scorecards import SelfAssessmentRefused, write_scorecard
+from learning.scoring import WINSORIZE_FRACTION, holdout_evidence
+from learning.step_change import active_freeze
+from orchestrator.stages import learning_stage
+from orchestrator.state_machine import create_run, load_stages, resume_run
+from strategy.promotion import (
+    EVENT_PROMOTED,
+    EVENT_ROLLED_BACK,
+    rollback_strategy,
+)
+from tests.seeded_learning import (
+    CHALLENGER_HOOK,
+    EFFECT_STRENGTH,
+    HOLDOUT_POSTS,
+    NOW,
+    TEST_FREEZE_CYCLES,
+    TEST_PRECISION,
+    TEST_STEP_CHANGE_SENSITIVITY,
+    TEST_SUPPORT_THRESHOLD,
+    build_cycle,
+    construct_break_series,
+)
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def supply_governance(monkeypatch) -> None:
+    """
+    Hand the four null numbers to the four production seams. THE ONLY WAY IN.
+
+    Patched at `learning_stage.resolve_*` rather than at `config.settings`,
+    because a settings patch would also silence every OTHER reader of those keys
+    in the same process and the tests that assert those refusals would go green
+    for the wrong reason. Each resolver is the single point at which this
+    pipeline consults one number, which is what makes four patches enough and
+    what makes them countable.
+    """
+    monkeypatch.setattr(
+        learning_stage,
+        "resolve_step_change_sensitivity",
+        lambda: TEST_STEP_CHANGE_SENSITIVITY,
+    )
+    monkeypatch.setattr(
+        learning_stage, "resolve_freeze_cycles", lambda: TEST_FREEZE_CYCLES
+    )
+    monkeypatch.setattr(
+        learning_stage, "resolve_evidence_precision", lambda kpi: TEST_PRECISION
+    )
+    monkeypatch.setattr(
+        learning_stage, "resolve_support_threshold", lambda: TEST_SUPPORT_THRESHOLD
+    )
+    monkeypatch.setattr(learning_stage, "_now", lambda: NOW)
+
+
+def stage_outputs(conn, run_id: int) -> dict[str, dict]:
+    """Each stage's recorded `output_json`, read from the ROW."""
+    return {
+        row[0]: dict(row[1] or {})
+        for row in conn.execute(
+            "SELECT stage_name, output_json FROM pipeline_stages "
+            " WHERE run_id = %s ORDER BY id",
+            (run_id,),
+        ).fetchall()
+    }
+
+
+def drive_learning_run(conn, asset_id: int) -> int:
+    """
+    `create_run` + `resume_run`, never a hand-rolled chain of body calls.
+
+    A direct chain would pass while the stage registration, the claim guard or
+    the `output_json` round-trip were broken -- the seam 05-03 measured at 21
+    unit tests green against 5 seam tests red on a deleted call.
+    """
+    run_id = create_run(conn, asset_id, "learning", learning_stage.STAGE_NAMES)
+    status = resume_run(conn, run_id)
+    assert status == "completed", (
+        f"the learning run did not complete: {stage_outputs(conn, run_id)}"
+    )
+    return run_id
+
+
+def strategy_status(conn, strategy_id: int) -> str:
+    return str(
+        conn.execute(
+            "SELECT status FROM strategies WHERE id = %s", (strategy_id,)
+        ).fetchone()[0]
+    )
+
+
+def event_count(conn, category: str) -> int:
+    return int(
+        conn.execute(
+            "SELECT count(*) FROM events WHERE category = %s", (category,)
+        ).fetchone()[0]
+    )
+
+
+# ---------------------------------------------------------------------------
+# 1. The seeded cycle that FIRES -- criteria 1 and 3, at mechanism level
+# ---------------------------------------------------------------------------
+
+
+def test_a_constructed_real_effect_promotes_on_held_out_data_and_rolls_back(
+    clean_b5_tables, monkeypatch
+):
+    """
+    CRITERIA 1 AND 3, MECHANISM ONLY, ON CONSTRUCTED ROWS.
+
+    A constructed channel where posts carrying one attribute genuinely earned
+    more views drives `create_run`/`resume_run` through all four learning
+    stages; the challenger clears REQ-005's sufficiency threshold and REQ-006's
+    support bar on a held-out set that is disjoint BY TIME from the posts that
+    could have motivated it; the incumbent is superseded; and
+    `rollback_strategy` then restores it.
+
+    THIS IS NOT CRITERION 1. Criterion 1 says "triggered by MEASURED KPI data"
+    and every view count here was invented by `tests/seeded_learning.py`. What
+    is proven is that the path from a metric value to a promoted strategy is
+    wired end to end and that each gate on it is consulted. Whether the system
+    can tell a real effect from a real absence of one is criterion 2's question
+    and is answered in `tests/test_learning_noise_negative.py`; whether any of
+    it describes the world is not answered anywhere and cannot be until posts
+    accumulate.
+
+    Read from the DATABASE at every step. A stage that returns a correct-looking
+    dict having written nothing is exactly the failure a pipeline test is for.
+    """
+    conn = clean_b5_tables
+    supply_governance(monkeypatch)
+    cycle = build_cycle(conn, seed=11, effect=EFFECT_STRENGTH)
+
+    run_id = drive_learning_run(conn, cycle.asset_id)
+    stages = load_stages(conn, run_id)
+    assert [s["stage_name"] for s in stages] == learning_stage.STAGE_NAMES
+    assert {s["status"] for s in stages} == {"completed"}
+
+    outputs = stage_outputs(conn, run_id)
+
+    # -- every constructed post was scored, through REQ-004's gate ------------
+    scored = {
+        int(row[0])
+        for row in conn.execute("SELECT publication_id FROM post_scores").fetchall()
+    }
+    assert set(cycle.publication_ids) <= scored
+    assert outputs["learning_scoring"]["scored"] == len(cycle.publication_ids)
+
+    # -- the fold moved a belief about the boosted attribute ------------------
+    updates = {
+        (u["attribute"], u["value"]): u
+        for u in outputs["learning_posteriors"]["updates"]
+    }
+    boosted = updates[("hook_type", CHALLENGER_HOOK)]
+    assert boosted["successes"] == HOLDOUT_POSTS, (
+        f"every boosted post should clear the channel's own median; got "
+        f"{boosted['successes']} of {HOLDOUT_POSTS}"
+    )
+    assert boosted["failures"] == 0
+
+    # -- the promotion stage found the challenger and promoted it ------------
+    promotion = outputs["learning_promotion"]
+    assert promotion["refusals"] == {}, (
+        f"a governance key refused inside a run that supplied all four: "
+        f"{promotion['refusals']}"
+    )
+    assert promotion["promoted"] == 1
+    assert promotion["refused"] == 0
+    record = promotion["challengers"][0]
+    assert record["strategy_id"] == cycle.challenger_id
+    assert record["outcome"] == "promoted"
+    assert record["superseded_id"] == cycle.incumbent_id
+    assert record["kpi"] == "composite_score"
+
+    # -- THE HELD-OUT SET IS THE ONE THE TIMELINE PRODUCES -------------------
+    #
+    # Asserted against the fixture's own blocks rather than against a number,
+    # because the claim is that the split came from `created_at` and not from a
+    # count that happens to match.
+    assert record["holdout_publications"] == len(cycle.holdout_ids)
+    assert record["motivating_publications"] == len(
+        cycle.history_ids + cycle.motivating_ids
+    )
+
+    # -- the two rows moved, and the chain is walkable -----------------------
+    assert strategy_status(conn, cycle.challenger_id) == "active"
+    assert strategy_status(conn, cycle.incumbent_id) == "superseded"
+    assert (
+        int(
+            conn.execute(
+                "SELECT parent_version_id FROM strategies WHERE id = %s",
+                (cycle.challenger_id,),
+            ).fetchone()[0]
+        )
+        == cycle.incumbent_id
+    )
+    assert event_count(conn, EVENT_PROMOTED) == 1
+
+    # -- CRITERION 3: rollback restores the prior version --------------------
+    restored = rollback_strategy(conn, strategy_id=cycle.challenger_id)
+    assert restored == cycle.incumbent_id
+    assert strategy_status(conn, cycle.incumbent_id) == "active"
+    assert strategy_status(conn, cycle.challenger_id) == "rolled_back"
+    assert event_count(conn, EVENT_ROLLED_BACK) == 1
+
+
+def test_the_held_out_set_could_not_have_motivated_the_proposal(
+    clean_b5_tables, monkeypatch
+):
+    """
+    REQ-023's disjointness is a fact about the TIMELINE, not a caller's care.
+
+    `_temporal_split` cuts at the challenger's own `created_at` against each
+    score's `matured_at`, so every held-out publication matured after the
+    challenger row existed and therefore could not have informed it. A random
+    70/30 split of one pool would satisfy the word "disjoint" while letting the
+    same month of posts sit on both sides, and nothing downstream could tell.
+
+    Asserted on the ROWS -- the two sets are read back out of `post_scores` and
+    compared against the challenger's timestamp -- rather than on the lists the
+    fixture happens to hold.
+    """
+    conn = clean_b5_tables
+    supply_governance(monkeypatch)
+    cycle = build_cycle(conn, seed=11, effect=EFFECT_STRENGTH)
+    drive_learning_run(conn, cycle.asset_id)
+
+    motivating, holdout = learning_stage._temporal_split(
+        conn,
+        asset_id=cycle.asset_id,
+        channel_id=cycle.channel_id,
+        created_at=cycle.challenger_created_at,
+    )
+    assert set(motivating) & set(holdout) == set()
+    assert set(holdout) == set(cycle.holdout_ids)
+    assert set(motivating) == set(cycle.history_ids + cycle.motivating_ids)
+
+    rows = dict(
+        conn.execute(
+            "SELECT publication_id, matured_at FROM post_scores"
+        ).fetchall()
+    )
+    for publication_id in holdout:
+        stamp = rows[publication_id]
+        assert stamp >= cycle.challenger_created_at, (
+            f"held-out publication {publication_id} matured at {stamp}, before "
+            f"the challenger existed at {cycle.challenger_created_at}"
+        )
+    for publication_id in motivating:
+        assert rows[publication_id] < cycle.challenger_created_at
+
+
+# ---------------------------------------------------------------------------
+# 2. The state-machine seam: stepcheck freezes, and THIS run's promotion sees it
+# ---------------------------------------------------------------------------
+
+
+def test_a_freeze_written_by_stepcheck_blocks_the_same_runs_promotion(
+    clean_b5_tables, monkeypatch
+):
+    """
+    REQ-024's whole purpose, asserted ACROSS TWO STAGES OF ONE RUN.
+
+    The stage order `scoring -> posteriors -> stepcheck -> promotion` exists so
+    that a platform step-change detected this cycle stops this cycle's strategy
+    change -- not next cycle's. Unit-testing `active_freeze` proves the reader;
+    unit-testing `promote_challenger` proves the consultation; neither proves
+    that the freeze the run WROTE is the freeze the run READ, and a module
+    tested in isolation looks identical to a wired one in a green suite.
+
+    So the break is injected into a constructed series, the run is driven
+    through the real state machine, and three things are read back from the
+    database afterwards: `learning_stepcheck` recorded a break and wrote a
+    freeze, `strategy_freezes` holds a live row for the channel, and
+    `learning_promotion` refused the challenger that would OTHERWISE have been
+    promoted -- otherwise, because the sibling test above promotes the same
+    challenger from the same fixture with the only difference being the absence
+    of a break.
+    """
+    conn = clean_b5_tables
+    supply_governance(monkeypatch)
+    cycle = build_cycle(conn, seed=11, effect=EFFECT_STRENGTH)
+
+    # A young, unmatured publication carrying the long break series. Unmatured
+    # so the scorer defers it (REQ-004) and it never joins the comparator set --
+    # the break must move the FREEZE and nothing else.
+    carrier = int(
+        conn.execute(
+            "INSERT INTO publications (content_item_id, channel_id, "
+            "idempotency_key, platform_post_id, ai_disclosed, status, "
+            "published_at) SELECT id, %s, %s, %s, true, 'published', %s "
+            "  FROM content_items WHERE asset_id = %s ORDER BY id LIMIT 1 "
+            "RETURNING id",
+            (
+                cycle.channel_id,
+                "constructed:break-carrier",
+                "post-break-carrier",
+                NOW - dt.timedelta(days=2),
+                cycle.asset_id,
+            ),
+        ).fetchone()[0]
+    )
+    construct_break_series(
+        conn, channel_id=cycle.channel_id, publication_id=carrier
+    )
+
+    run_id = drive_learning_run(conn, cycle.asset_id)
+    outputs = stage_outputs(conn, run_id)
+
+    stepcheck = outputs["learning_stepcheck"]
+    assert stepcheck["checked"] >= 1
+    assert stepcheck["refusals"] == {}
+    breaks = [b for b in stepcheck["breaks"] if b["channel_id"] == cycle.channel_id]
+    assert len(breaks) == 1, f"expected one break on the channel; got {breaks}"
+    assert breaks[0]["direction"] == "drop"
+    assert breaks[0]["classification"] == "channel"
+    assert breaks[0]["frozen"] == "recorded"
+    assert len(stepcheck["freezes_recorded"]) == 1
+
+    # The freeze is live, read through the production reader.
+    freeze = active_freeze(conn, channel_id=cycle.channel_id, now=NOW)
+    assert freeze is not None
+    assert freeze.freeze_cycles == TEST_FREEZE_CYCLES
+
+    # And THIS run's promotion refused, naming the freeze.
+    promotion = outputs["learning_promotion"]
+    assert promotion["promoted"] == 0
+    assert promotion["refused"] == 1
+    assert promotion["challengers"][0]["reason"] == "channel_frozen"
+    assert strategy_status(conn, cycle.challenger_id) == "challenger"
+    assert strategy_status(conn, cycle.incumbent_id) == "active"
+    assert event_count(conn, EVENT_PROMOTED) == 0
+
+
+def test_the_stepcheck_stage_precedes_promotion_in_the_rows_not_in_a_list(
+    clean_b5_tables, monkeypatch
+):
+    """
+    Order read from `pipeline_stages`, by id and by completion time.
+
+    Asserting `STAGE_NAMES == [...]` would prove only that a Python list has the
+    order the same file gave it.
+    """
+    conn = clean_b5_tables
+    supply_governance(monkeypatch)
+    cycle = build_cycle(conn, seed=11, effect=0.0)
+    run_id = drive_learning_run(conn, cycle.asset_id)
+
+    rows = conn.execute(
+        "SELECT stage_name, id, completed_at FROM pipeline_stages "
+        " WHERE run_id = %s ORDER BY id",
+        (run_id,),
+    ).fetchall()
+    names = [row[0] for row in rows]
+    assert names.index("learning_stepcheck") < names.index("learning_promotion")
+    completions = [row[2] for row in rows]
+    assert all(a <= b for a, b in zip(completions, completions[1:]))
+
+
+def test_a_second_cycle_over_the_same_posts_rescores_nothing_and_repromotes_nothing(
+    clean_b5_tables, monkeypatch
+):
+    """
+    Resume safety, at the level that matters: the SECOND RUN.
+
+    Two backstops are being asserted at once and they fail differently.
+    `write_post_score` raises `AlreadyScored`, so a candidate query that did not
+    exclude scored publications would make the second cycle FAIL rather than
+    duplicate -- loudly, but monthly and forever. And `promote_challenger`
+    refuses a row that is no longer a `challenger`, so a second promotion cannot
+    double-supersede; here the challenger has already become `active`, so the
+    second run finds no challenger at all and the incumbent's chain is
+    untouched.
+    """
+    conn = clean_b5_tables
+    supply_governance(monkeypatch)
+    cycle = build_cycle(conn, seed=11, effect=EFFECT_STRENGTH)
+
+    first = drive_learning_run(conn, cycle.asset_id)
+    assert stage_outputs(conn, first)["learning_promotion"]["promoted"] == 1
+
+    second = drive_learning_run(conn, cycle.asset_id)
+    outputs = stage_outputs(conn, second)
+    assert outputs["learning_scoring"]["scored"] == 0
+    assert outputs["learning_scoring"]["deferred"] == 0
+    assert outputs["learning_posteriors"]["publications_folded"] == 0
+    assert outputs["learning_promotion"]["challengers"] == []
+    assert outputs["learning_promotion"]["promoted"] == 0
+    assert event_count(conn, EVENT_PROMOTED) == 1
+
+    assert strategy_status(conn, cycle.challenger_id) == "active"
+    assert strategy_status(conn, cycle.incumbent_id) == "superseded"
+
+
+def test_a_stepcheck_rerun_does_not_write_a_second_freeze_for_one_break(
+    clean_b5_tables, monkeypatch
+):
+    """
+    The idempotency the stage has no natural key for, asserted rather than assumed.
+
+    `record_freeze` always INSERTs, and this stage's only defence against a
+    crash between the insert and the stage transition is that it skips a channel
+    that is already frozen. That defence has a named cost -- a second break
+    inside a live window does not extend it -- and the cost is recorded in the
+    plan's SUMMARY, so this test pins the behaviour that was chosen rather than
+    the one that was avoided.
+    """
+    conn = clean_b5_tables
+    supply_governance(monkeypatch)
+    cycle = build_cycle(conn, seed=11, effect=0.0)
+    carrier = int(
+        conn.execute(
+            "INSERT INTO publications (content_item_id, channel_id, "
+            "idempotency_key, platform_post_id, ai_disclosed, status, "
+            "published_at) SELECT id, %s, %s, %s, true, 'published', %s "
+            "  FROM content_items WHERE asset_id = %s ORDER BY id LIMIT 1 "
+            "RETURNING id",
+            (
+                cycle.channel_id,
+                "constructed:break-carrier",
+                "post-break-carrier",
+                NOW - dt.timedelta(days=2),
+                cycle.asset_id,
+            ),
+        ).fetchone()[0]
+    )
+    construct_break_series(
+        conn, channel_id=cycle.channel_id, publication_id=carrier
+    )
+
+    first = stage_outputs(conn, drive_learning_run(conn, cycle.asset_id))
+    assert len(first["learning_stepcheck"]["freezes_recorded"]) == 1
+
+    second = stage_outputs(conn, drive_learning_run(conn, cycle.asset_id))
+    stepcheck = second["learning_stepcheck"]
+    assert stepcheck["freezes_recorded"] == []
+    assert [b["frozen"] for b in stepcheck["breaks"]] == ["already_frozen"]
+    assert (
+        int(
+            conn.execute(
+                "SELECT count(*) FROM strategy_freezes WHERE channel_id = %s",
+                (cycle.channel_id,),
+            ).fetchone()[0]
+        )
+        == 1
+    )
+
+
+# ---------------------------------------------------------------------------
+# 3. The stage completes with every governance key REFUSING -- production today
+# ---------------------------------------------------------------------------
+
+
+def test_the_pipeline_completes_with_every_governance_key_null_and_names_each_refusal(
+    clean_b5_tables, monkeypatch
+):
+    """
+    THE STATE OF THIS PIPELINE IN PRODUCTION, run as a test rather than described.
+
+    No `supply_governance` here. The four resolvers read the real getters, all
+    four keys are null or empty on disk, and the run still COMPLETES -- with
+    every refusal named in `output_json` by exception type and by consequence.
+
+    That is the degraded-run discipline `research_stage` established and it is
+    the correct behaviour for an unset invariant at the STAGE tier: a dead
+    letter would page an operator, monthly, about a decision they already made
+    by leaving the key null. It is also the only honest description of today:
+    "completed, everything refused, every refusal named".
+    """
+    conn = clean_b5_tables
+    monkeypatch.setattr(learning_stage, "_now", lambda: NOW)
+    cycle = build_cycle(conn, seed=11, effect=EFFECT_STRENGTH)
+
+    run_id = drive_learning_run(conn, cycle.asset_id)
+    outputs = stage_outputs(conn, run_id)
+
+    # Scoring and the fold have no governance number and DO run. That asymmetry
+    # is the point: measuring is not deciding.
+    assert outputs["learning_scoring"]["scored"] == len(cycle.publication_ids)
+    assert outputs["learning_posteriors"]["posteriors_updated"] > 0
+
+    stepcheck = outputs["learning_stepcheck"]
+    assert stepcheck["checked"] == 0
+    assert "step_change_sensitivity" in stepcheck["refusals"]
+    assert (
+        stepcheck["refusals"]["step_change_sensitivity"]["exception"]
+        == "StepChangeSensitivityNotSet"
+    )
+
+    promotion = outputs["learning_promotion"]
+    assert promotion["promoted"] == 0
+    assert promotion["refused"] == 1
+    assert "playbook_rule_threshold" in promotion["refusals"]
+    assert (
+        promotion["refusals"]["playbook_rule_threshold"]["exception"]
+        == "PlaybookRuleThresholdNotSet"
+    )
+    assert promotion["challengers"][0]["reason"] == "evidence_precision_not_set"
+    assert "evidence_thresholds" in promotion["refusals"]
+
+    # And nothing moved.
+    assert strategy_status(conn, cycle.challenger_id) == "challenger"
+    assert strategy_status(conn, cycle.incumbent_id) == "active"
+    assert event_count(conn, EVENT_PROMOTED) == 0
+
+
+def test_an_unset_freeze_window_still_reports_the_break_it_cannot_freeze(
+    clean_b5_tables, monkeypatch
+):
+    """
+    The two step-change keys fail at DIFFERENT points, and the output says which.
+
+    Without a sensitivity nothing is detected at all. Without a WINDOW a break
+    is detected, classified and reported, and merely cannot be sized into a
+    freeze. Collapsing the two refusals into one would tell an operator with a
+    detected break that their detector was off.
+    """
+    conn = clean_b5_tables
+    supply_governance(monkeypatch)
+    monkeypatch.setattr(
+        learning_stage,
+        "resolve_freeze_cycles",
+        lambda: (_ for _ in ()).throw(
+            settings.FreezeWindowNotSet("step_change_freeze_cycles is null")
+        ),
+    )
+    cycle = build_cycle(conn, seed=11, effect=0.0)
+    carrier = int(
+        conn.execute(
+            "INSERT INTO publications (content_item_id, channel_id, "
+            "idempotency_key, platform_post_id, ai_disclosed, status, "
+            "published_at) SELECT id, %s, %s, %s, true, 'published', %s "
+            "  FROM content_items WHERE asset_id = %s ORDER BY id LIMIT 1 "
+            "RETURNING id",
+            (
+                cycle.channel_id,
+                "constructed:break-carrier",
+                "post-break-carrier",
+                NOW - dt.timedelta(days=2),
+                cycle.asset_id,
+            ),
+        ).fetchone()[0]
+    )
+    construct_break_series(
+        conn, channel_id=cycle.channel_id, publication_id=carrier
+    )
+
+    outputs = stage_outputs(conn, drive_learning_run(conn, cycle.asset_id))
+    stepcheck = outputs["learning_stepcheck"]
+    assert stepcheck["checked"] >= 1
+    assert len(stepcheck["breaks"]) == 1
+    assert stepcheck["breaks"][0]["frozen"] == "refused:step_change_freeze_cycles"
+    assert stepcheck["freezes_recorded"] == []
+    assert "step_change_freeze_cycles" in stepcheck["refusals"]
+    assert "step_change_sensitivity" not in stepcheck["refusals"]
+    assert active_freeze(conn, channel_id=cycle.channel_id, now=NOW) is None
+
+
+def test_a_channel_with_too_short_a_series_is_named_not_silently_unchecked(
+    clean_b5_tables, monkeypatch
+):
+    """
+    "We did not look" must never read the same as "we looked and saw nothing".
+
+    The cycle fixture's readings span 47 days against
+    `MINIMUM_SPAN_DAYS` = 60, so its channel cannot be judged at all. The stage
+    reports it by id, with the span it had and the span it needed. A detector
+    that omitted it would return a clean run indistinguishable from one that
+    looked at nothing -- which is the fail-open direction
+    `detect_step_changes`' own docstring refuses.
+    """
+    conn = clean_b5_tables
+    supply_governance(monkeypatch)
+    cycle = build_cycle(conn, seed=11, effect=EFFECT_STRENGTH)
+
+    outputs = stage_outputs(conn, drive_learning_run(conn, cycle.asset_id))
+    stepcheck = outputs["learning_stepcheck"]
+    assert stepcheck["checked"] == 0
+    skipped = [
+        s
+        for s in stepcheck["skipped_channels"]
+        if s.get("channel_id") == cycle.channel_id
+    ]
+    assert len(skipped) == 1
+    assert skipped[0]["reason"] == "series_too_short"
+    assert skipped[0]["observed_span_days"] < skipped[0]["required_span_days"]
+    assert stepcheck["breaks"] == []
+
+
+# ---------------------------------------------------------------------------
+# 4. Agent scorecards -- REQ-007, input KPIs only, by deterministic code
+# ---------------------------------------------------------------------------
+
+
+def attach_tactic(conn, cycle, *, owner_agent: str) -> int:
+    """Point every constructed content item at one tactic owned by `owner_agent`."""
+    tactic_id = int(
+        conn.execute(
+            "INSERT INTO tactics (strategy_id, owner_agent, description, "
+            " target_kpi, eval_window_days, status) "
+            "VALUES (%s, %s, 'constructed', 'composite_score', 30, 'active') "
+            "RETURNING id",
+            (cycle.incumbent_id, owner_agent),
+        ).fetchone()[0]
+    )
+    conn.execute(
+        "UPDATE content_items SET tactic_id = %s WHERE asset_id = %s",
+        (tactic_id, cycle.asset_id),
+    )
+    return tactic_id
+
+
+def test_scorecards_are_written_from_measured_post_kpis_by_deterministic_code(
+    clean_b5_tables, monkeypatch
+):
+    """
+    REQ-007's rollup: measured externals in, one row per attributable agent out.
+
+    Two agents are credited from one set of posts and they are credited by
+    DIFFERENT joins -- `tactics.owner_agent` for the specialist who wrote the
+    tactic, `strategies.created_by_agent` for the author of the strategy it
+    hangs off. Attribution through the rows, never through a name in a prompt.
+
+    The `kpi_json` key set is asserted against `KPI_FIELDS` EXACTLY. That is the
+    assertion that stops a `self_rating` or a `confidence` field arriving later
+    by looking harmless beside the others -- REQ-007's rule is not "mostly
+    external KPIs".
+    """
+    conn = clean_b5_tables
+    supply_governance(monkeypatch)
+    cycle = build_cycle(conn, seed=11, effect=EFFECT_STRENGTH)
+    attach_tactic(conn, cycle, owner_agent="copywriter")
+    drive_learning_run(conn, cycle.asset_id)
+
+    rollup = write_agent_scorecards_for_period(
+        conn,
+        period="2026-08",
+        since=NOW - dt.timedelta(days=120),
+        until=NOW,
+        asset_id=cycle.asset_id,
+    )
+
+    assert {role for role, _ in rollup.scorecards} == {"copywriter", "smm"}
+    assert rollup.unattributed_publications == ()
+    assert rollup.publications_considered == len(cycle.publication_ids)
+
+    rows = conn.execute(
+        "SELECT agent_role, period, kpi_json, verdict FROM agent_scorecards "
+        " ORDER BY agent_role"
+    ).fetchall()
+    assert [row[0] for row in rows] == ["copywriter", "smm"]
+    for _role, period, kpi_json, verdict in rows:
+        assert period == "2026-08"
+        assert tuple(kpi_json) == KPI_FIELDS, (
+            f"kpi_json carries {sorted(kpi_json)}, not exactly {list(KPI_FIELDS)}"
+        )
+        assert kpi_json["posts_scored"] == len(cycle.publication_ids)
+        assert 0.0 <= kpi_json["median_percentile_rank"] <= 1.0
+        assert 0.0 <= kpi_json["breakout_rate"] <= 1.0
+        # NO VERDICT. A verdict is a judgement and this module computes rollups.
+        assert verdict is None
+
+    # Determinism: the same window, the same numbers. No model call, no clock.
+    again = write_agent_scorecards_for_period(
+        conn,
+        period="2026-08-repeat",
+        since=NOW - dt.timedelta(days=120),
+        until=NOW,
+        asset_id=cycle.asset_id,
+    )
+    assert [k.as_kpi_json() for k in again.kpis] == [
+        k.as_kpi_json() for k in rollup.kpis
+    ]
+
+
+def test_no_scorecard_field_anywhere_can_hold_a_self_assessment():
+    """
+    The closed vocabulary, checked against the module rather than against itself.
+
+    `KPI_FIELDS` and `AgentPeriodKPIs`' own fields must be the same set, so a
+    field added to the dataclass without being added to the vocabulary (or the
+    reverse) is a red test rather than a key that silently starts or stops being
+    written. And the vocabulary is checked against a list of words that would
+    signal self-assessment.
+    """
+    from learning.agent_kpis import AgentPeriodKPIs
+
+    declared = {f.name for f in dataclasses.fields(AgentPeriodKPIs)}
+    assert declared == set(KPI_FIELDS) | {"agent_role"}
+
+    forbidden = ("self", "confidence", "rating", "reflection", "opinion", "verdict")
+    offenders = [
+        field for field in KPI_FIELDS if any(word in field for word in forbidden)
+    ]
+    assert offenders == [], (
+        f"{offenders} read as an agent's view of its own work. REQ-007: "
+        f"self-assessment never triggers a change; measured external KPIs do."
+    )
+
+
+def test_the_growth_row_is_absent_by_refusal_and_the_absence_is_returned(
+    clean_b5_tables, monkeypatch
+):
+    """
+    The Growth decision, held in place from BOTH sides.
+
+    First: the rollup does not write Growth's row and SAYS SO -- `unassessable`
+    names the role and states why, so a caller receives the gap rather than a
+    list that quietly has one fewer entry than the roster.
+
+    Second, and this is the half that matters: the refusal that would have fired
+    is still live. `write_scorecard` is called directly with Growth as the ROW's
+    subject and it still raises, so the module's exclusion is a decision made in
+    front of a working control rather than a workaround for a broken one. If
+    somebody later "fixes" the exclusion by widening the writer, this goes red.
+    """
+    conn = clean_b5_tables
+    supply_governance(monkeypatch)
+    cycle = build_cycle(conn, seed=11, effect=EFFECT_STRENGTH)
+    attach_tactic(conn, cycle, owner_agent=GROWTH_AGENT_ROLE)
+    drive_learning_run(conn, cycle.asset_id)
+
+    rollup = write_agent_scorecards_for_period(
+        conn,
+        period="2026-08",
+        since=NOW - dt.timedelta(days=120),
+        until=NOW,
+        asset_id=cycle.asset_id,
+    )
+    assert GROWTH_AGENT_ROLE in rollup.unassessable
+    assert "REQ-007" in rollup.unassessable[GROWTH_AGENT_ROLE]
+    assert GROWTH_AGENT_ROLE not in {role for role, _ in rollup.scorecards}
+    assert GROWTH_AGENT_ROLE in AGENT_ROLES, (
+        "the exclusion must be a refusal about a REGISTERED role, not a role "
+        "that happens not to exist"
+    )
+    assert (
+        int(
+            conn.execute(
+                "SELECT count(*) FROM agent_scorecards WHERE agent_role = %s",
+                (GROWTH_AGENT_ROLE,),
+            ).fetchone()[0]
+        )
+        == 0
+    )
+
+    with pytest.raises(SelfAssessmentRefused):
+        write_scorecard(
+            conn,
+            scored_by=GROWTH_AGENT_ROLE,
+            agent_role=GROWTH_AGENT_ROLE,
+            asset_id=cycle.asset_id,
+            period="2026-08",
+            kpi_json={"posts_scored": 1},
+        )
+
+
+def test_an_empty_observation_window_refuses_instead_of_writing_zeros(
+    clean_b5_tables, monkeypatch
+):
+    """
+    Threat T-06-23, and the state of every real call today.
+
+    A row saying an agent scored 0 posts at a median composite of 0.0 is a
+    MEASUREMENT to whoever reads it a month later, and nothing was measured.
+    Production holds zero `post_scores` rows, so this refusal is not an edge
+    case -- it is what this function does in production right now.
+    """
+    conn = clean_b5_tables
+    supply_governance(monkeypatch)
+    cycle = build_cycle(conn, seed=11, effect=EFFECT_STRENGTH)
+
+    with pytest.raises(EmptyObservationWindow) as refusal:
+        write_agent_scorecards_for_period(
+            conn,
+            period="2026-08",
+            since=NOW - dt.timedelta(days=120),
+            until=NOW,
+            asset_id=cycle.asset_id,
+        )
+    assert "nothing was measured" in str(refusal.value)
+    assert (
+        int(conn.execute("SELECT count(*) FROM agent_scorecards").fetchone()[0]) == 0
+    )
+
+
+def test_a_post_that_traces_to_no_agent_is_counted_not_dropped(
+    clean_b5_tables, monkeypatch
+):
+    """
+    An unattributed post is a fact about the CALENDAR, not about this function.
+
+    The cycle's items carry no `tactic_id` -- nothing planned them, they were
+    constructed -- so nobody can be credited with them. `_attributed_rows` LEFT
+    JOINs the whole way down so those rows still arrive, and they come back in
+    `unattributed_publications`. An inner join would make that field
+    structurally always empty, which is the same defect as not counting them.
+    """
+    conn = clean_b5_tables
+    supply_governance(monkeypatch)
+    cycle = build_cycle(conn, seed=11, effect=EFFECT_STRENGTH)
+    drive_learning_run(conn, cycle.asset_id)
+
+    rollup = write_agent_scorecards_for_period(
+        conn,
+        period="2026-08",
+        since=NOW - dt.timedelta(days=120),
+        until=NOW,
+        asset_id=cycle.asset_id,
+    )
+    assert rollup.scorecards == ()
+    assert set(rollup.unattributed_publications) == set(cycle.publication_ids)
+    assert rollup.publications_considered == len(cycle.publication_ids)
+
+
+# ---------------------------------------------------------------------------
+# 5. The dark trigger, and the absence of any model call
+# ---------------------------------------------------------------------------
+
+
+def test_the_learning_trigger_is_registered_only_when_the_flag_is_true():
+    """
+    T-06-21. The flag ships FALSE and the registration is gated on it.
+
+    Both directions, because only one of them is the interesting one: a job that
+    fails to register when asked is an inconvenience, and a job that registers
+    when NOT asked is an unattended process writing governance from platform
+    numbers nobody armed it to read.
+    """
+    from orchestrator.scheduler import build_scheduler
+
+    off = build_scheduler(
+        register_tracer=False, register_reaper=False, register_ops=False
+    )
+    assert "trigger:learning" not in {job.id for job in off.get_jobs()}
+
+    on = build_scheduler(
+        register_tracer=False,
+        register_reaper=False,
+        register_ops=False,
+        register_learning=True,
+    )
+    jobs = {job.id: job for job in on.get_jobs()}
+    assert "trigger:learning" in jobs
+
+    # No kwargs beyond the notifier: the registered callable's DEFAULTS are the
+    # production wiring, the rule `job:metrics` follows. A kwarg here would put
+    # the real path in the scheduler and leave the module's default untested.
+    assert set(jobs["trigger:learning"].kwargs) == {"notifier"}
+
+    assert settings.learning_trigger_enabled() is False, (
+        "learning_trigger_enabled has been SET. The phase ships dark; the "
+        "SUMMARY's operator-action list and this phase's threat register both "
+        "describe a system that is not armed, and both need re-reading."
+    )
+
+
+def test_the_learning_cadence_never_shares_a_window_with_the_strategy_cascade():
+    """
+    Two governance writers, two days. A collision here is silent and monthly.
+
+    Both pipelines write `strategies.status`. Firing in the same window would
+    have them race for the same incumbent, `_swap`'s compare-and-swap would
+    refuse one, and the dead letter would name a lost race with no hint that a
+    schedule caused it.
+    """
+    from orchestrator.stages.strategy_stage import (
+        STRATEGY_DAY_OF_MONTH,
+        STRATEGY_HOUR,
+    )
+
+    assert (
+        learning_stage.LEARNING_DAY_OF_MONTH != STRATEGY_DAY_OF_MONTH
+    ), "the two governance writers share a day of the month"
+    assert isinstance(learning_stage.LEARNING_DAY_OF_MONTH, str)
+    assert isinstance(STRATEGY_HOUR, int)
+
+
+#: Every module the learning pipeline can reach, and the names that would mean a
+#: model call. Restated here rather than imported from the packages under test,
+#: for `test_scorecard_writer.py`'s reason: a scan that takes its list of
+#: forbidden things FROM the thing it scans can be disarmed by editing the thing
+#: it scans.
+MODEL_CALL_MARKERS = (
+    "claude_agent_sdk",
+    "anthropic",
+    "agent_stage",
+    "ClaudeSDKClient",
+    "query",
+)
+
+LEARNING_PIPELINE_MODULES = (
+    "orchestrator/stages/learning_stage.py",
+    "learning/scoring.py",
+    "learning/posteriors.py",
+    "learning/playbook.py",
+    "learning/evidence.py",
+    "learning/step_change.py",
+    "learning/agent_kpis.py",
+    "learning/scorecards.py",
+    "strategy/promotion.py",
+)
+
+
+def _imported_names(path: str) -> set[str]:
+    """Every module name this file imports, at any level, via AST."""
+    tree = ast.parse((REPO_ROOT / path).read_text(encoding="utf-8"))
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            names.add(node.module)
+            names.update(f"{node.module}.{alias.name}" for alias in node.names)
+    return names
+
+
+@pytest.mark.parametrize("path", LEARNING_PIPELINE_MODULES)
+def test_no_module_in_the_learning_pipeline_can_make_a_model_call(path):
+    """
+    CLAUDE.md's cost rule, enforced structurally rather than by intention.
+
+    "Stages 3-5 ... must be deterministic workflows calling specialists as
+    bounded functions -- not open-ended agent deliberation per post", and stages
+    6-7 are further down the same argument: scoring, pooling, freezing and
+    promotion are arithmetic with one answer each. A model call anywhere in here
+    would make the learning loop's cost scale with post volume AND make its
+    verdicts unreproducible, which is the worse of the two.
+
+    Checked on the IMPORT GRAPH of every module the pipeline reaches, so a call
+    added later has nowhere to come from without a red test.
+    """
+    imported = _imported_names(path)
+    offenders = sorted(
+        name
+        for name in imported
+        for marker in MODEL_CALL_MARKERS
+        if marker in name.split(".")
+    )
+    assert offenders == [], (
+        f"{path} imports {offenders}; nothing in the learning pipeline may make "
+        f"a model call"
+    )
+
+
+def test_the_model_call_scan_would_catch_one():
+    """Non-vacuity. A scan that never fires is not a scan."""
+    tree = ast.parse("from orchestrator import agent_stage\n")
+    names = {
+        f"{node.module}.{alias.name}"
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module
+        for alias in node.names
+    }
+    assert any(
+        marker in name.split(".") for name in names for marker in MODEL_CALL_MARKERS
+    )
+
+
+# ---------------------------------------------------------------------------
+# 6. The refusal inventory -- EXECUTABLE, not a list
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class Refusal:
+    """One Phase 6 governance getter, and what it raises while its key is unset."""
+
+    key: str
+    raises: str
+    #: What an operator unblocks by setting it. Required, no default: a refusal
+    #: whose consequence nobody wrote down reads as a formality.
+    consequence: str
+    #: The production symbol that stops working because of it: (module, symbol).
+    blocks: tuple[str, str]
+
+
+#: EVERY governance getter Phase 6 added, in the state it ships in.
+#:
+#: `tests/test_strategy_cycle.py` already inventories every NULL KEY in
+#: `config/invariants.yaml` across all phases and asserts the set against the
+#: file on disk. This inventory answers a different question and deliberately
+#: does not duplicate that one: it is keyed by GETTER, it covers
+#: `evidence_thresholds` -- which ships `{}` rather than null and is therefore
+#: invisible to a null-value scan while still refusing every KPI that asks it --
+#: and it names the production symbol each refusal disables.
+PHASE_6_REFUSALS: tuple[Refusal, ...] = (
+    Refusal(
+        key="evidence_thresholds",
+        raises="EvidencePrecisionNotSet",
+        consequence=(
+            "REQ-005's precision target is undefined for every KPI, so 'enough "
+            "evidence' has no meaning and the sufficiency half of the promotion "
+            "gate cannot be evaluated. Ships as {} rather than null, which is "
+            "why a null-value scan cannot see it."
+        ),
+        blocks=("learning.evidence", "evidence_verdict"),
+    ),
+    Refusal(
+        key="playbook_rule_threshold",
+        raises="PlaybookRuleThresholdNotSet",
+        consequence=(
+            "REQ-006's ~80% bar is unset, so no belief is a rule in force, "
+            "`PlaybookEntry.is_a_rule_in_force` raises rather than answering, "
+            "and BOTH promotion and demotion refuse."
+        ),
+        blocks=("strategy.promotion", "promote_challenger"),
+    ),
+    Refusal(
+        key="step_change_sensitivity",
+        raises="StepChangeSensitivityNotSet",
+        consequence=(
+            "No drop can be classified as a platform step-change, so REQ-024's "
+            "detector never runs and no channel can be frozen."
+        ),
+        blocks=("learning.step_change", "detect_step_changes"),
+    ),
+    Refusal(
+        key="step_change_freeze_cycles",
+        raises="FreezeWindowNotSet",
+        consequence=(
+            "A freeze has no length, so a detected break cannot be recorded. "
+            "The roadmap's criterion 7 names 'the defined window' as though one "
+            "existed; it is defined nowhere."
+        ),
+        blocks=("learning.step_change", "record_freeze"),
+    ),
+    Refusal(
+        key="pooling_shrinkage_k",
+        raises="ShrinkageStrengthNotSet",
+        consequence=(
+            "REQ-022's hierarchical pooling refuses. An unset k is not k = 0, "
+            "and k = 0 is the claim that no channel tells us anything about any "
+            "other -- a strong statistical position arriving by default."
+        ),
+        blocks=("learning.posteriors", "shrunk_rate"),
+    ),
+    Refusal(
+        key="competitor_prior_weight",
+        raises="CompetitorPriorWeightNotSet",
+        consequence=(
+            "No competitor-seeded prior can be written at all -- the shortest "
+            "path from other people's audiences to a confident number about "
+            "ours, which CLAUDE.md names as this project's most likely cause of "
+            "death."
+        ),
+        blocks=("learning.posteriors", "seed_prior"),
+    ),
+    Refusal(
+        key="account_tier_boundaries",
+        raises="TierBoundariesNotSet",
+        consequence=(
+            "REQ-020's size-comparable comparison set cannot be built. Every "
+            "published nano/micro/macro follower table is unsourced marketing "
+            "prose differing by an order of magnitude between sources."
+        ),
+        blocks=("learning.scoring", "retier_channel"),
+    ),
+    Refusal(
+        key="competitor_median_min_n",
+        raises="InvariantNotSet",
+        consequence=(
+            "Inherited from Phase 4, and still the first blocker on the "
+            "competitor-prior adapter 06-03 declined to build: competitor "
+            "outlier scoring refuses, so no competitor pattern exists to seed a "
+            "prior FROM even if the weight were set."
+        ),
+        blocks=("research.scoring", "compute_outlier_scores"),
+    ),
+)
+
+
+def _invoke(key: str) -> Any:
+    """Call the getter for `key` the way production does."""
+    if key == "evidence_thresholds":
+        # NOT `get_evidence_thresholds`, which legitimately returns `{}`. What
+        # fails closed is asking for a specific KPI's precision, and that
+        # difference is the reason this entry exists at all.
+        return settings.get_evidence_precision("composite_score")
+    return getattr(settings, f"get_{key}")()
+
+
+@pytest.mark.parametrize("refusal", PHASE_6_REFUSALS, ids=lambda r: r.key)
+def test_every_phase_6_governance_getter_still_refuses(refusal):
+    """
+    THE INVENTORY, EXECUTED. Each row is re-measured in this session.
+
+    Not a list in a document and not a comment: the getter is CALLED, the
+    exception type is asserted by name, and the message is required to name the
+    key -- an operator reading a dead letter needs to know which number is
+    missing, and "an invariant is unset" sends them to read all eight.
+
+    Setting any one of these turns exactly ONE row of this test red and nothing
+    else changes silently. That is the property the inventory exists for.
+    """
+    with pytest.raises(InvariantNotSet) as raised:
+        _invoke(refusal.key)
+    assert type(raised.value).__name__ == refusal.raises
+    assert refusal.key in str(raised.value), (
+        f"the refusal for {refusal.key} does not name the key: {raised.value}"
+    )
+
+
+@pytest.mark.parametrize("refusal", PHASE_6_REFUSALS, ids=lambda r: r.key)
+def test_every_refusals_blocked_symbol_exists_and_its_consequence_is_stated(refusal):
+    """
+    The named production symbol is real, and the consequence is not blank.
+
+    A refusal recorded against a symbol nobody can find sends whoever unblocks
+    it grepping for a name that appears nowhere.
+    """
+    module = importlib.import_module(refusal.blocks[0])
+    assert hasattr(module, refusal.blocks[1]), (
+        f"{refusal.blocks[0]}.{refusal.blocks[1]}, named for {refusal.key}, "
+        f"does not exist"
+    )
+    assert refusal.consequence.strip()
+
+
+def test_both_governance_writing_triggers_ship_false():
+    """
+    The two flags whose flip makes this phase's threat register live (T-06-21).
+
+    `strategy_trigger_enabled` arms the cascade, which turns the operator's own
+    configuration into governance. `learning_trigger_enabled` arms this
+    pipeline, which turns PLATFORM NUMBERS into governance. The second is the
+    trust boundary Phase 6 is built around, and both are off.
+    """
+    assert settings.strategy_trigger_enabled() is False
+    assert settings.learning_trigger_enabled() is False
+
+
+def test_the_inventory_covers_every_phase_6_getter_the_settings_module_has():
+    """
+    Derived from the MODULE, not transcribed from it.
+
+    A ninth Phase 6 governance getter added later with no inventory row would
+    otherwise ship invisibly. The set is computed by intersecting the settings
+    module's public getters with the exception types Phase 6 introduced, so the
+    check comes from disk rather than from a list somebody maintains.
+    """
+    source = (REPO_ROOT / "config" / "settings.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    phase_6_exceptions = {
+        node.name
+        for node in tree.body
+        if isinstance(node, ast.ClassDef)
+        and any(
+            isinstance(base, ast.Name) and base.id == "InvariantNotSet"
+            for base in node.bases
+        )
+    }
+    # The Phase 5 subclass, which this inventory does not own.
+    phase_6_exceptions.discard("CorrelationCeilingNotConfigured")
+
+    named = {r.raises for r in PHASE_6_REFUSALS}
+    assert phase_6_exceptions <= named, (
+        f"config/settings.py declares {sorted(phase_6_exceptions - named)}, "
+        f"which no row of PHASE_6_REFUSALS accounts for"
+    )
+    assert len({r.key for r in PHASE_6_REFUSALS}) == len(PHASE_6_REFUSALS)
+
+
+# ---------------------------------------------------------------------------
+# 7. The criterion cross-check map
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class CriterionEvidence:
+    """
+    Where one ROADMAP criterion is proven, what that proof covers, and what it
+    does not.
+
+    `not_proven` is required with no default, for 05-05's reason: a criterion
+    whose limits nobody wrote down reads as fully met to the next person.
+    """
+
+    keywords: tuple[str, ...]
+    tests: tuple[tuple[str, str], ...]
+    symbols: tuple[tuple[str, str], ...]
+    proven: str
+    not_proven: str
+    #: `None` means "no live gap": the mechanism proof IS the whole claim.
+    live_gap: str | None
+
+
+#: THE SENTENCE NO SINGLE TEST DOCSTRING IN THIS PHASE CAN SAY.
+#:
+#: Every fixture in Phase 6 is individually honest and each one says
+#: "constructed" in its own words. None of them can say what is only true
+#: collectively, because none of them can see the others:
+#:
+#: NOT ONE NUMBER IN THIS PHASE WAS MEASURED FROM A PLATFORM.
+#:
+#: `post_scores` 0, `posteriors` 0, `playbook` 0, `metrics_timeseries` 0,
+#: `strategies` 0 in production (re-verified 2026-09-07). Both publications this
+#: system ever made were deleted from the platforms before any metric was
+#: collected, and both live runs of Phase 5's cascade were correctly blocked by
+#: the critique -- so no strategy has ever been promoted, no platform shift has
+#: ever been observed, and no agent has ever been graded.
+#:
+#: This is a disclosure, not an accusation. The mechanism is what a phase
+#: preceding real data CAN prove, and CLAUDE.md puts this phase last precisely
+#: because it "needs accumulated real data to be anything other than untested
+#: code". What was missing, before this constant existed, is that a green Phase
+#: 6 suite reads to anybody who has not counted the fixtures as though the loop
+#: had learned something.
+NO_NUMBER_IN_THIS_PHASE_WAS_MEASURED = (
+    "NOT ONE NUMBER IN THIS PHASE WAS MEASURED FROM A PLATFORM"
+)
+
+CRITERION_EVIDENCE: dict[int, CriterionEvidence] = {
+    1: CriterionEvidence(
+        keywords=("strategy change", "held-out set", "promoted"),
+        tests=(
+            (
+                "tests/test_learning_cycle.py",
+                "test_a_constructed_real_effect_promotes_on_held_out_data_and_rolls_back",
+            ),
+            (
+                "tests/test_learning_cycle.py",
+                "test_the_held_out_set_could_not_have_motivated_the_proposal",
+            ),
+            (
+                "tests/test_strategy_promotion.py",
+                "test_the_held_out_set_DECIDES_and_the_union_would_have_decided_otherwise",
+            ),
+        ),
+        symbols=(
+            ("orchestrator.stages.learning_stage", "run_promotion"),
+            ("strategy.promotion", "promote_challenger"),
+            ("learning.scoring", "holdout_evidence"),
+        ),
+        proven=(
+            "MECHANISM. A constructed effect injected into metric values reaches "
+            "a promotion through create_run/resume_run, validated on a set that "
+            "is disjoint BY TIME from the posts that could have motivated it, "
+            "with the incumbent superseded and the version chain walkable. The "
+            "held-out half is proven twice: once on the split the production "
+            "body computes, and once by 06-04's test showing the union would "
+            "have decided otherwise."
+        ),
+        not_proven=(
+            "THE FULL SENTENCE. 'Triggered by MEASURED KPI data' is not met and "
+            "cannot be from here: production holds zero post_scores rows and "
+            "zero metrics_timeseries rows, so no measured KPI datum exists "
+            "anywhere in this repository. Every view count in the proof was "
+            "invented by tests/seeded_learning.py. Operator action: publish, "
+            "let windows close, set evidence_thresholds and "
+            "playbook_rule_threshold, then run one cycle with no monkeypatch."
+        ),
+        live_gap="no measured KPI datum exists; every proof is constructed",
+    ),
+    2: CriterionEvidence(
+        keywords=("pure noise", "same volume", "negative result"),
+        tests=(
+            (
+                "tests/test_learning_noise_negative.py",
+                "test_pure_noise_at_the_same_volume_fires_no_strategy_change",
+            ),
+            (
+                "tests/test_learning_noise_negative.py",
+                "test_the_two_fixtures_differ_in_the_injected_effect_and_in_nothing_else",
+            ),
+            (
+                "tests/test_learning_noise_negative.py",
+                "test_one_noise_seed_is_driven_through_the_full_resumed_pipeline",
+            ),
+        ),
+        symbols=(
+            ("tests.seeded_learning", "cycle_plan"),
+            ("learning.evidence", "evidence_verdict"),
+            ("strategy.promotion", "promote_challenger"),
+        ),
+        proven=(
+            "FULLY, at mechanism level, and this is the criterion this phase "
+            "closes most completely. Noise at identical volume, on identical "
+            "days, with identical attributes, from the identical seeded "
+            "generator, through the identical governance values, fires zero "
+            "promotions across three named seeds -- and the refusal reasons "
+            "name the evidence gate rather than an argument shape. The positive "
+            "and negative legs share ONE builder and differ in ONE argument, "
+            "which is asserted field by field over the pure plan rather than "
+            "claimed."
+        ),
+        not_proven=(
+            "That the gate would refuse REAL noise. The constructed noise is "
+            "lognormal i.i.d.; real platform metrics are autocorrelated, "
+            "seasonal and occasionally adversarial. The battery is a standing "
+            "regression (T-06-20) rather than a one-time proof for that reason: "
+            "it is the shape of test that keeps working when real data arrives."
+        ),
+        live_gap=None,
+    ),
+    3: CriterionEvidence(
+        keywords=("rolling back", "data operation", "rollback frequency"),
+        tests=(
+            (
+                "tests/test_learning_cycle.py",
+                "test_a_constructed_real_effect_promotes_on_held_out_data_and_rolls_back",
+            ),
+            (
+                "tests/test_strategy_promotion.py",
+                "test_rollback_is_two_status_flips_and_an_event_and_nothing_else",
+            ),
+            (
+                "tests/test_strategy_promotion.py",
+                "test_rollback_computes_nothing_because_there_is_nothing_to_compute_with",
+            ),
+        ),
+        symbols=(
+            ("strategy.promotion", "rollback_strategy"),
+            ("strategy.promotion", "rollback_rate"),
+        ),
+        proven=(
+            "FULLY, at mechanism level. The rollback is proven to be a data "
+            "operation by asserting the ROUTE -- the statements executed, their "
+            "order, and that no belief table was touched -- not merely the "
+            "values, because a rollback that re-derived the right values leaves "
+            "a database indistinguishable from a correct one. Rollback "
+            "frequency is a health metric that refuses on a missing denominator "
+            "rather than reporting a confident 0.0."
+        ),
+        not_proven=(
+            "Nothing is outstanding in the mechanism. What has never happened "
+            "is a rollback of a REAL promotion, because no real promotion has "
+            "happened; rollback_rate has therefore never been computed over a "
+            "non-empty window outside a test."
+        ),
+        live_gap=None,
+    ),
+    4: CriterionEvidence(
+        keywords=("day-2 tiktok", "post_scores", "safety pull"),
+        tests=(
+            (
+                "tests/test_learning_maturation.py",
+                "test_a_day_two_tiktok_publication_cannot_reach_post_scores",
+            ),
+            (
+                "tests/test_learning_maturation.py",
+                "test_a_safety_pull_is_not_gated_on_maturation",
+            ),
+            (
+                "tests/test_learning_maturation.py",
+                "test_the_same_publication_scores_once_its_window_has_closed",
+            ),
+        ),
+        symbols=(
+            ("learning.scoring", "NotYetMatured"),
+            ("learning.scoring", "score_publication"),
+            ("learning.scoring", "maturation_window_days"),
+        ),
+        proven=(
+            "FULLY, at mechanism level. REQ-004's gate fires before any read and "
+            "before any write, the safety pull on the same row succeeds, and "
+            "the same publication scores once its window closes -- so the "
+            "refusal is a gate rather than a rejection."
+        ),
+        not_proven=(
+            "Nothing outstanding in the mechanism. No REAL day-2 post has been "
+            "offered to the scorer, because no post has been scored at all."
+        ),
+        live_gap=None,
+    ),
+    5: CriterionEvidence(
+        keywords=("thin channel", "pooled rate", "contrary evidence"),
+        tests=(
+            (
+                "tests/test_posteriors.py",
+                "test_a_thin_channel_lands_between_its_own_rate_and_the_pool",
+            ),
+            (
+                "tests/test_posteriors.py",
+                "test_a_strong_channel_is_displaced_by_exactly_one_minus_the_weight",
+            ),
+        ),
+        symbols=(
+            ("learning.posteriors", "shrunk_rate"),
+            ("learning.posteriors", "shrinkage_weight"),
+        ),
+        proven=(
+            "MECHANISM, at REQUIREMENTS.md's own n=12, with the strong channel "
+            "asserted on the EXACT displacement (1-w)*|raw-pool| rather than on "
+            "a tolerance -- a shrinkage that always pulled toward the pool would "
+            "satisfy clause one and destroy clause two."
+        ),
+        not_proven=(
+            "THE LIVE HALF, and it needs a SCHEMA CHANGE as well as data. "
+            "`posteriors` has a `scope` column and NO channel key (migration "
+            "002), so a channel-scoped belief has nowhere to record which "
+            "channel it is about; 06-03's 'thin' and 'strong' channels are two "
+            "attribute VALUES standing in for two channels. That is a faithful "
+            "test of the arithmetic and it is not a test of two real channels. "
+            "Plus pooling_shrinkage_k is null, so every pooled rate in this "
+            "repository was computed from an explicitly supplied k."
+        ),
+        live_gap="posteriors has no channel key; the two channels are two attribute values",
+    ),
+    6: CriterionEvidence(
+        keywords=("safety-gate failure", "reward pool", "negative-signal flag"),
+        tests=(
+            (
+                "tests/test_learning_scoring.py",
+                "test_a_safety_failed_publication_never_reaches_scoring",
+            ),
+            (
+                "tests/test_learning_scoring.py",
+                "test_a_flagged_post_contributes_zero_observations_to_the_posterior",
+            ),
+            (
+                "tests/test_learning_scoring.py",
+                "test_the_negative_signal_has_no_source_and_no_proxy_was_substituted",
+            ),
+        ),
+        symbols=(
+            ("learning.scoring", "SafetyExcluded"),
+            ("learning.scoring", "build_reward_pool"),
+            ("learning.scoring", "NEGATIVE_SIGNAL_FIELDS_ABSENT"),
+        ),
+        proven=(
+            "The safety half FULLY at mechanism level -- exclusion is total, "
+            "fires before REQ-004's gate, and a down-weighting would be visible "
+            "in the deltas. The negative-signal half's MECHANISM is total too: "
+            "a flagged post contributes zero observations and is removed before "
+            "winsorization, so it cannot even set the cap for everyone else."
+        ),
+        not_proven=(
+            "REQ-019's negative signal HAS NO SOURCE. The bridge provider's "
+            "documented analytics carry no unfollow, see-less, sentiment or "
+            "report field, so `negative_signal_unmeasurable` is true on every "
+            "row this system can write and the veto has never fired on real "
+            "data. It ships as a TYPED ABSENCE with a test that fails if the "
+            "absence ends. A second source -- reading negative feedback from "
+            "Meta's Graph API -- was proposed during this phase, checked "
+            "against primary documentation, found false and withdrawn; it must "
+            "not be resurrected from memory."
+        ),
+        live_gap="the negative signal has no source in any connector this system has",
+    ),
+    7: CriterionEvidence(
+        keywords=("step-change", "freezes strategy updates", "defined window"),
+        tests=(
+            (
+                "tests/test_learning_cycle.py",
+                "test_a_freeze_written_by_stepcheck_blocks_the_same_runs_promotion",
+            ),
+            (
+                "tests/test_step_change.py",
+                "test_an_injected_step_change_is_detected_and_an_unbroken_series_is_not",
+            ),
+            (
+                "tests/test_strategy_promotion.py",
+                "test_an_unexpired_freeze_blocks_a_promotion_that_would_otherwise_clear",
+            ),
+        ),
+        symbols=(
+            ("learning.step_change", "detect_step_changes"),
+            ("learning.step_change", "record_freeze"),
+            ("orchestrator.stages.learning_stage", "run_stepcheck"),
+        ),
+        proven=(
+            "MECHANISM, end to end and across the state-machine seam: an "
+            "injected break is detected, classified, frozen, and the SAME run's "
+            "promotion stage refuses the challenger it would otherwise have "
+            "promoted. The detector is wired to a scheduled caller for the "
+            "first time in this plan."
+        ),
+        not_proven=(
+            "'THE DEFINED WINDOW' IS DEFINED NOWHERE. step_change_freeze_cycles "
+            "is null and step_change_sensitivity is null, so in production no "
+            "drop can be classified and no freeze can be sized -- the criterion "
+            "names a window this project has never chosen. Both numbers in "
+            "every proof were supplied as test arguments. REQ-024's cross-asset "
+            "clause is proven against two CONSTRUCTED assets and needs a second "
+            "REAL asset, which 06-RESEARCH calls a business decision."
+        ),
+        live_gap="step_change_sensitivity and step_change_freeze_cycles are both null",
+    ),
+}
+
+
+def _roadmap_criteria() -> dict[int, str]:
+    """
+    Phase 6's numbered success criteria, PARSED off ROADMAP.md.
+
+    Parsed rather than transcribed: a transcribed copy of a requirement is a
+    second reading of it that drifts silently.
+    """
+    text = (REPO_ROOT / ".planning" / "ROADMAP.md").read_text(encoding="utf-8")
+    start = text.index("### Phase 6: Learning loop")
+    section = text[start : text.index("Scope detail", start)]
+    body = section[section.index("**Success Criteria**") :]
+
+    criteria: dict[int, str] = {}
+    current: int | None = None
+    buffer: list[str] = []
+    for line in body.splitlines()[1:]:
+        match = re.match(r"^\s{2,}(\d+)\.\s+(.*)$", line)
+        if match:
+            if current is not None:
+                criteria[current] = " ".join(buffer)
+            current = int(match.group(1))
+            buffer = [match.group(2).strip()]
+        elif current is not None and line.strip():
+            buffer.append(line.strip())
+    if current is not None:
+        criteria[current] = " ".join(buffer)
+    return criteria
+
+
+def _test_names(relative_path: str) -> set[str]:
+    tree = ast.parse((REPO_ROOT / relative_path).read_text(encoding="utf-8"))
+    return {
+        node.name
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+
+
+def _missing_evidence(evidence: CriterionEvidence) -> list[str]:
+    missing: list[str] = []
+    by_file: dict[str, set[str]] = {}
+    for path, name in evidence.tests:
+        if path not in by_file:
+            by_file[path] = _test_names(path)
+        if name not in by_file[path]:
+            missing.append(f"{path}::{name}")
+    for module_name, symbol in evidence.symbols:
+        if not hasattr(importlib.import_module(module_name), symbol):
+            missing.append(f"{module_name}.{symbol}")
+    return missing
+
+
+def test_the_map_covers_exactly_the_criteria_the_roadmap_states():
+    """
+    Seven criteria in the roadmap, seven in the map, same numbers.
+
+    A criterion added upstream with no entry here would be invisible at the
+    gate: the map would still pass and would still read as complete.
+    """
+    roadmap = _roadmap_criteria()
+    assert set(roadmap) == set(CRITERION_EVIDENCE) == {1, 2, 3, 4, 5, 6, 7}
+    assert all(text.strip() for text in roadmap.values())
+
+
+@pytest.mark.parametrize("number", sorted(CRITERION_EVIDENCE))
+def test_each_criterions_entry_still_describes_the_criterion_the_roadmap_states(
+    number,
+):
+    """Bound to the roadmap's own wording, not to a paraphrase of it."""
+    roadmap_text = _roadmap_criteria()[number].lower()
+    absent = [
+        keyword
+        for keyword in CRITERION_EVIDENCE[number].keywords
+        if keyword.lower() not in roadmap_text
+    ]
+    assert absent == [], (
+        f"criterion {number}'s entry keys off {absent}, which the roadmap no "
+        f"longer says: {roadmap_text!r}"
+    )
+
+
+@pytest.mark.parametrize("number", sorted(CRITERION_EVIDENCE))
+def test_every_criterions_named_evidence_exists(number):
+    """
+    A refactor that deletes a proof breaks the gate loudly rather than quietly.
+
+    This is what the map is FOR: `/gsd:verify-work` reads one file to find where
+    each criterion is proven, and that only stays true if the file cannot go
+    stale in silence.
+    """
+    evidence = CRITERION_EVIDENCE[number]
+    assert _missing_evidence(evidence) == []
+    assert evidence.tests and evidence.symbols
+    assert evidence.proven.strip() and evidence.not_proven.strip()
+
+
+def test_the_evidence_checker_reports_a_name_that_does_not_exist():
+    """Non-vacuity. A checker that never fails is not checking."""
+    fabricated = dataclasses.replace(
+        CRITERION_EVIDENCE[1],
+        tests=(("tests/test_learning_cycle.py", "test_no_such_proof_was_ever_written"),),
+        symbols=(("learning.scoring", "no_such_symbol"),),
+    )
+    assert sorted(_missing_evidence(fabricated)) == [
+        "learning.scoring.no_such_symbol",
+        "tests/test_learning_cycle.py::test_no_such_proof_was_ever_written",
+    ]
+
+
+def test_the_partition_is_not_quietly_upgraded():
+    """
+    THE COLLECTIVE FACT, made checkable instead of merely written down.
+
+    Every criterion whose proof is against constructed rows must say so in
+    `not_proven`, in words a reader cannot mistake for a caveat about polish.
+    And the emptiness of the belief tables -- the reason all seven are
+    mechanism proofs -- is asserted here rather than quoted from a summary.
+
+    This test goes RED the day production holds a `post_scores` row, which is
+    exactly the day every `not_proven` paragraph in this file has to be re-read
+    rather than inherited.
+    """
+    for number, evidence in CRITERION_EVIDENCE.items():
+        assert evidence.not_proven.strip(), f"criterion {number} states no limit"
+        if evidence.live_gap is not None:
+            assert len(evidence.not_proven) > 120, (
+                f"criterion {number} has a live gap recorded as "
+                f"{evidence.live_gap!r} but its `not_proven` text is too short "
+                f"to have explained it"
+            )
+
+    # The disclosure that no single fixture can make.
+    source = pathlib.Path(__file__).read_text(encoding="utf-8")
+    assert NO_NUMBER_IN_THIS_PHASE_WAS_MEASURED in source
+
+    # Criteria 1 and 5 are the two whose LIVE half is genuinely open. Pinned as
+    # a set so closing one without rewriting its entry is a red test.
+    assert {n for n, e in CRITERION_EVIDENCE.items() if e.live_gap} == {1, 5, 6, 7}
+
+
+def test_the_belief_tables_this_phase_governs_are_empty_in_the_suites_database(
+    clean_b5_tables,
+):
+    """
+    The emptiness is MEASURED here, in this session, not quoted from a summary.
+
+    Against the SUITE's database rather than production -- the suite truncates
+    these tables before every test, so what this asserts is that the fixtures
+    start from nothing and that a test which leaked rows into another is a red
+    test. The production counts are a separate, manual verification and are
+    recorded in the plan's SUMMARY with the date they were taken.
+    """
+    conn = clean_b5_tables
+    for table in ("post_scores", "posteriors", "playbook", "metrics_timeseries"):
+        count = int(
+            conn.execute(
+                f"SELECT count(*) FROM {table}"  # noqa: S608 - fixed literal set
+            ).fetchone()[0]
+        )
+        assert count == 0, f"{table} was not empty at the start of a test"
+
+
+def test_the_evidence_the_promotion_gate_reads_is_built_from_the_reward_pool(
+    clean_b5_tables, monkeypatch
+):
+    """
+    `holdout_evidence` is not a second reading of `post_scores`.
+
+    It goes through `build_reward_pool`, so REQ-019's veto and the winsorization
+    apply to a PROMOTION for the same reason they apply to a posterior. A
+    vetoed publication therefore contributes nothing to a strategy change, and
+    that is asserted by flagging one and watching `n_obs` fall by exactly one.
+    """
+    conn = clean_b5_tables
+    supply_governance(monkeypatch)
+    cycle = build_cycle(conn, seed=11, effect=EFFECT_STRENGTH)
+    drive_learning_run(conn, cycle.asset_id)
+
+    before = holdout_evidence(
+        conn,
+        cycle.holdout_ids,
+        attribute="strategy",
+        value="constructed",
+        winsorize_fraction=WINSORIZE_FRACTION,
+    )
+    assert before.n_obs == len(cycle.holdout_ids)
+
+    conn.execute(
+        "UPDATE post_scores SET negative_signal_flag = true "
+        " WHERE publication_id = %s",
+        (cycle.holdout_ids[0],),
+    )
+    after = holdout_evidence(
+        conn,
+        cycle.holdout_ids,
+        attribute="strategy",
+        value="constructed",
+        winsorize_fraction=WINSORIZE_FRACTION,
+    )
+    assert after.n_obs == before.n_obs - 1, (
+        "a vetoed publication still reached the promotion gate; REQ-019's veto "
+        "is total or it is a weighting"
+    )

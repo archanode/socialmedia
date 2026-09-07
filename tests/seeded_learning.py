@@ -469,10 +469,11 @@ def construct_break_series(
     channel_id: int,
     publication_id: int,
     now: dt.datetime = NOW,
-    days: int = 120,
+    days: int = 90,
     level: float = 1000.0,
     drop_to: float = 0.35,
     break_days: int = 25,
+    readings_per_day: int = 5,
     seed: int = 4242,
 ) -> None:
     """
@@ -487,24 +488,34 @@ def construct_break_series(
     Attached to ONE publication because `_channel_verdict` reads
     `metrics_timeseries` joined to `publications` on the channel and takes the
     daily median across whatever it finds; nothing in the detector cares how
-    many posts the readings belong to, and giving one post 120 readings is a
-    smaller, more obviously constructed lie than inventing 120 posts that never
-    existed.
+    many posts the readings belong to, and giving one post a dense series is a
+    smaller, more obviously constructed lie than inventing 90 days of posts that
+    never existed.
+
+    `readings_per_day` = 5 IS LOAD-BEARING AND WAS MEASURED, not chosen for
+    tidiness. The detector takes the MEDIAN of each day's values, and a cycle
+    fixture laid over the same channel contributes one to three readings on the
+    days it overlaps. At one reading per day the break series would be
+    outnumbered on exactly the recent days that decide the verdict, the daily
+    median would be the midpoint of a broken series and an unbroken one, and the
+    break would vanish -- silently, into a green test asserting no freeze. Five
+    is a majority of any day this fixture can produce.
     """
     rng = random.Random(seed)
+    metric_name = CENTRAL_METRIC_BY_PLATFORM[PLATFORM]
     for offset in range(days, 0, -1):
-        collected_at = now - dt.timedelta(days=offset)
         base = level if offset > break_days else level * drop_to
-        value = base * (1.0 + rng.gauss(0.0, 0.06))
-        conn.execute(
-            "INSERT INTO metrics_timeseries "
-            "(publication_id, metric_name, value, collected_at) "
-            "VALUES (%s, %s, %s, %s)",
-            (
-                publication_id,
-                CENTRAL_METRIC_BY_PLATFORM[PLATFORM],
-                value,
-                collected_at,
-            ),
-        )
+        for reading in range(readings_per_day):
+            collected_at = now - dt.timedelta(days=offset, hours=reading)
+            conn.execute(
+                "INSERT INTO metrics_timeseries "
+                "(publication_id, metric_name, value, collected_at) "
+                "VALUES (%s, %s, %s, %s)",
+                (
+                    publication_id,
+                    metric_name,
+                    base * (1.0 + rng.gauss(0.0, 0.06)),
+                    collected_at,
+                ),
+            )
     assert channel_id  # the caller's own bookkeeping; the join is by publication
