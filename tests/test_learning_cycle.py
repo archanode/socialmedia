@@ -688,6 +688,60 @@ def test_a_holdout_that_is_most_of_its_own_comparator_pool_refuses_by_name(
     assert strategy_status(conn, cycle.challenger_id) == "challenger"
 
 
+def test_the_rollback_health_metric_has_a_production_caller_and_reports_it(
+    clean_b5_tables, monkeypatch
+):
+    """
+    06-REVIEW WR-02. REQ-023's health metric had no production call site.
+
+    "Rollback frequency is logged as a health metric" was satisfied by a
+    function nothing ran, which is the standard `learning_stage.py`'s own
+    docstring states and fails: a mechanism with zero production call sites
+    exists in the tests only, and a green suite cannot tell the two apart.
+
+    Asserted from `output_json`, read back from the ROW, so a body that
+    computed the figure and dropped it would fail. Both branches are covered
+    because the refusal is the one that matters most: zero promotions in the
+    window is NOT a rate of zero, and REQ-023's own warning is that near-zero
+    reads as health when it can equally mean the bar is too high to ever learn.
+    """
+    conn = clean_b5_tables
+    supply_governance(monkeypatch)
+    cycle = build_cycle(conn, seed=11, effect=EFFECT_STRENGTH)
+
+    run_id = drive_learning_run(conn, cycle.asset_id)
+    promotion = stage_outputs(conn, run_id)["learning_promotion"]
+    assert promotion["promoted"] == 1
+
+    health = promotion["rollback_health"]
+    # This run promoted, and its window opens at its own `started_at` because
+    # there is no earlier learning run -- so the promotion it just made is
+    # inside the window and the rate is measurable.
+    #
+    # THIS ASSERTION IS ALSO THE CLOCK CHECK. `learning_stage._now` is patched
+    # to a fixed NOW in the past, while `log_event` stamps `events.ts` on the
+    # database clock. A window closed at the run's logical `now` would exclude
+    # the promotion this run had just written -- permanently, by one window --
+    # and `promotions` would come back 0 here.
+    assert health["measurable"] is True, (
+        f"the window excluded the promotion this run just made: {health}"
+    )
+    assert health["promotions"] == 1
+    assert health["rollbacks"] == 0
+    assert health["rate"] == 0.0
+    assert "PORTFOLIO-WIDE" in health["scope"], (
+        "a portfolio-wide figure reported inside a per-asset stage must say so"
+    )
+
+    # The refusal branch: no promotions in the window is the ABSENCE OF A
+    # DENOMINATOR, not a rate of zero. Reached by removing the promotion events
+    # and re-reading, so the same production function answers both.
+    conn.execute("DELETE FROM events WHERE category = %s", (EVENT_PROMOTED,))
+    empty = learning_stage._rollback_health(conn, run_id=run_id)
+    assert empty["measurable"] is False
+    assert "no denominator" in empty["detail"]
+
+
 def test_the_stepcheck_stage_precedes_promotion_in_the_rows_not_in_a_list(
     clean_b5_tables, monkeypatch
 ):

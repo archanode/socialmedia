@@ -50,6 +50,59 @@ here in the same phase for 05-VERIFICATION's reason: a mechanism with zero
 production call sites is a mechanism that exists in the tests only, and a green
 suite cannot tell the two apart.
 
+FIVE MECHANISMS FAILED THAT STANDARD, AND FOUR STILL DO
+---------------------------------------------------------
+06-REVIEW WR-01/WR-02 found five REQ-bearing symbols with zero production call
+sites. They are NOT equally close to being wired, and treating them as one list
+is how the easy one stays undone and the dangerous one gets done by mistake.
+
+  WIRED, in `_rollback_health` below:
+    `strategy.promotion.rollback_rate` (REQ-023's health metric). A pure read
+    over `events` that NOTHING BRANCHES ON, computed after every decision in
+    `run_promotion` is already made, written to `output_json` and nowhere else.
+    Wiring it cannot change an outcome, which is precisely why it needed no
+    design work. Its window is read from the previous run rather than chosen,
+    so no constant was invented to wire it.
+
+  NOT WIRED, and each for its own reason:
+
+    `strategy.promotion.demote_strategy` (REQ-023's symmetry). This is the one
+    that must NOT be wired yet, and the reason is arithmetic rather than
+    caution. `_cleared_verdict(adopting=False)` demotes when the posterior is
+    NOT supported. CR-02 leaves the holdout's posterior sitting near 0.5
+    against a ~0.80 bar wherever it is measurable at all, so a demotion pass
+    added today would withdraw essentially every active strategy the moment
+    sufficiency cleared. The asymmetry the requirement forbids is real and the
+    fix for it is CR-02(a)/(b) -- an attribute-scoped holdout -- not a second
+    call site. WHAT IT NEEDS: CR-02(a) closed first, then a pass over
+    `status='active'` rows using this body's own `_temporal_split` seam.
+
+    `learning.agent_kpis.write_agent_scorecards_for_period` (REQ-007, "Growth
+    scores every post AND EVERY AGENT"). The closest of the four to a wiring,
+    and still not one: it needs a PERIOD, and which period a monthly scorecard
+    covers is a decision nobody has made. It also wants its own stage name, and
+    `PIPELINES[...]` is written into `pipeline_stages` at `create_run`, so a
+    name added later leaves every in-flight run with a stage list that no longer
+    matches its pipeline. WHAT IT NEEDS: a period definition, plus a
+    `learning_scorecards` registration landed the way 05-04 landed its widening.
+
+    `learning.posteriors.shrunk_rate` (REQ-022, hierarchical pooling). Blocked
+    three deep. `pooling_shrinkage_k` is null and refuses; `posteriors` has a
+    `scope` column but NO channel or platform key, so a channel-scoped belief
+    has nowhere to say which channel it is about; and every writer in this
+    system therefore writes `scope='global'`, which is the parent. There is
+    nothing to shrink toward because there is nothing below it. WHAT IT NEEDS: a
+    schema change giving `posteriors` a scope key, then a governance number.
+
+    `learning.scoring.retier_channel` (REQ-020, "accounts are re-tiered as they
+    grow"). Blocked on DATA, not on design: no follower count exists anywhere in
+    this system -- not in the schema, not in any connector, not in any metrics
+    field -- so no caller can supply the argument, `channels.follower_tier` is
+    never written, and `tier_benchmark_channels` always takes its "no
+    follower_tier" degradation. REQUIREMENTS.md marks REQ-020 COMPLETE and its
+    third verification clause is unreachable in production; the row now says so.
+    WHAT IT NEEDS: a follower-count source, then `account_tier_boundaries`.
+
 NO MODEL CALL EXISTS ANYWHERE IN THIS PIPELINE
 ------------------------------------------------
 Not in these bodies, not in the four modules they call. CLAUDE.md's cost rule
@@ -109,7 +162,12 @@ from learning.step_change import (
     record_freeze,
 )
 from orchestrator.state_machine import PIPELINES, STAGE_REGISTRY
-from strategy.promotion import PromotionRefused, promote_challenger
+from strategy.promotion import (
+    PromotionRefused,
+    RollbackRateUnmeasurable,
+    promote_challenger,
+    rollback_rate,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -987,6 +1045,8 @@ def run_promotion(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
         record["superseded_id"] = int(superseded_id)
         output["promoted"] += 1
 
+    output["rollback_health"] = _rollback_health(conn, run_id)
+
     logger.info(
         "learning promotion: %d promoted, %d refused, over %d challenger(s)",
         output["promoted"],
@@ -994,6 +1054,102 @@ def run_promotion(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
         len(rows),
     )
     return output
+
+
+def _rollback_health(conn: Any, run_id: int) -> dict[str, Any]:
+    """
+    REQ-023's health metric, REPORTED. The one of 06-REVIEW WR-02's five that
+    was a wiring rather than a design.
+
+    `rollback_rate` had no production caller, so "rollback frequency is logged
+    as a health metric" was satisfied by a function nothing ran. It is wired
+    HERE and only here because this is the stage that promotes, and it is safe
+    to wire for a reason worth stating: **nothing branches on this number.** It
+    is computed after every decision in this body has already been made and it
+    goes into `output_json` and nowhere else, so wiring it cannot change an
+    outcome -- which is exactly why it did not need the design work the other
+    four do.
+
+    THE WINDOW IS READ, NOT CHOSEN. It opens at the previous learning run's
+    `started_at` -- or at this run's own, when there is no previous one -- so
+    the figure answers "since the last time this pipeline made governance
+    decisions". No new constant: a fixed 30 or 90 days here would be a number
+    nothing in this project sources, which is the move the evidence discipline
+    forbids.
+
+    IT CLOSES ON THE DATABASE'S CLOCK, NOT ON THIS RUN'S `_now()`, and that is
+    not a detail. `events.ts` is written by `log_event` on the DB clock, and
+    `pipeline_runs.started_at` is too, so both ends of this window have to come
+    from the same frame as the rows being counted. Closing it at the run's
+    logical `now` -- captured at the top of `run_promotion`, before
+    `promote_challenger` wrote anything -- would exclude the promotions THIS RUN
+    JUST MADE from the very metric reporting on them, permanently, by one
+    window. The fixed-clock test fixtures make that visible; production would
+    have hidden it behind a few milliseconds.
+
+    An empty window records `RollbackRateUnmeasurable` rather than a comforting
+    0.0: zero promotions is the absence of a denominator, and REQ-023's own
+    warning is that near-zero reads as health when it can equally mean the bar
+    is too high to ever learn.
+
+    PORTFOLIO-WIDE, and said so. `rollback_rate` reads `events` by category and
+    timestamp with no asset predicate, while this stage is per-asset (IN-02's
+    mismatch). Recording the scope is the difference between a figure a later
+    reader can use and one they will misattribute to this asset.
+    """
+    row = conn.execute(
+        "SELECT started_at FROM pipeline_runs "
+        " WHERE pipeline_type = %s AND id < %s "
+        " ORDER BY id DESC LIMIT 1",
+        (PIPELINE_TYPE, run_id),
+    ).fetchone()
+    if row is None or row[0] is None:
+        row = conn.execute(
+            "SELECT started_at FROM pipeline_runs WHERE id = %s", (run_id,)
+        ).fetchone()
+    since = row[0]
+    if since.tzinfo is None:
+        since = since.replace(tzinfo=dt.timezone.utc)
+
+    record: dict[str, Any] = {
+        "window_start": since.isoformat(),
+        "window_source": (
+            "opens at the previous learning run's started_at (this run's, if "
+            "there is no previous one) and closes on the database clock, the "
+            "same frame events.ts is written in"
+        ),
+        "scope": (
+            "PORTFOLIO-WIDE, not this asset. `rollback_rate` reads `events` by "
+            "category and timestamp with no asset predicate, and this stage is "
+            "per-asset."
+        ),
+        "nothing_branches_on_this": (
+            "reported only; no code path in this repository reads it back"
+        ),
+    }
+    try:
+        # `until` is left to `rollback_rate`'s own default -- the wall clock --
+        # for the reason in the docstring: it must sit in the same frame as
+        # `events.ts`.
+        health = rollback_rate(conn, since=since)
+    except RollbackRateUnmeasurable as refusal:
+        record["measurable"] = False
+        record["detail"] = str(refusal)
+        return record
+    record.update(
+        measurable=True,
+        window_end=health.window_end.isoformat(),
+        promotions=health.promotions,
+        rollbacks=health.rollbacks,
+        demotions=health.demotions,
+        rate=health.rate,
+        reading=(
+            "REQ-023 reads this in the direction that inverts the obvious "
+            "intuition: near-zero is not health, it can equally mean the bar is "
+            "too high to ever learn."
+        ),
+    )
+    return record
 
 
 PIPELINES[PIPELINE_TYPE] = list(STAGE_NAMES)
