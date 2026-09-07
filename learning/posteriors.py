@@ -820,7 +820,9 @@ class ConfidenceBandit:
         self._scope = scope
         self._cache: dict[tuple[str, str], int | None] = {}
         self._scores: set[float] = set()
+        #: Combinations scored since the last `start_week`.
         self.calls = 0
+        #: Constituent lookups since the last `start_week` that found a belief.
         self.posteriors_found = 0
 
     def _own_n_obs(self, attribute: str, value: str) -> int | None:
@@ -830,9 +832,13 @@ class ConfidenceBandit:
                 self._conn, scope=self._scope, attribute=attribute, value=value
             )
             self._cache[key] = None if record is None else record.n_obs
-            if record is not None:
-                self.posteriors_found += 1
-        return self._cache[key]
+        found = self._cache[key]
+        # Counted on every LOOKUP, cached or not, because the counter is
+        # per-week and the cache is per-run: counting only cache misses would
+        # report the second channel of a run as having consulted no beliefs.
+        if found is not None:
+            self.posteriors_found += 1
+        return found
 
     def __call__(self, combination: Mapping[str, str]) -> float:
         self.calls += 1
@@ -846,6 +852,21 @@ class ConfidenceBandit:
         score = float(min(counts)) if counts else 0.0
         self._scores.add(score)
         return score
+
+    def start_week(self) -> None:
+        """
+        Reset the per-WEEK record; keep the per-RUN read cache.
+
+        A run plans one week per channel and the caller reports the outcome per
+        channel, so a cumulative `calls` would say "the bandit answered 30
+        times" about a ten-slot week. The CACHE is deliberately not cleared:
+        every week in one run should be ranked against the same read of the
+        table, or two channels planned seconds apart could be ranked against
+        different beliefs for no reason anybody could reconstruct.
+        """
+        self._scores = set()
+        self.calls = 0
+        self.posteriors_found = 0
 
     @property
     def outcome(self) -> str:

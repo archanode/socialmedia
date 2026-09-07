@@ -61,6 +61,7 @@ from typing import Any
 from agents.roster import tactic_roles
 from config import settings
 from db.client import log_event
+from learning.posteriors import make_confidence_bandit
 from orchestrator.state_machine import PIPELINES, STAGE_REGISTRY
 from strategy import StrategyRow
 from strategy.allocator import build_week_calendar
@@ -800,6 +801,16 @@ def _calendar_tactic_id(conn: Any, channel_strategy_id: int) -> int:
 #: have one string between them.
 CALENDAR_BUILT_EVENT = "strategy.calendar_built"
 
+#: Written per channel when the confidence bandit could not RANK that week.
+#:
+#: "Could not rank" is deliberately about DISCRIMINATION, not about whether
+#: the callable answered: a week where every combination scored the same is
+#: design order, whatever the callable was called. Today every week declines,
+#: because `posteriors` is empty. The event exists so the day that changes is
+#: visible in `events` rather than inferred from a calendar that looked the
+#: same either way (T-06-13).
+CALENDAR_BANDIT_DECLINED_EVENT = "strategy.calendar_bandit_declined"
+
 
 def _recorded_slot_count(
     conn: Any, *, channel_id: int, week_start: dt.datetime
@@ -928,11 +939,26 @@ def run_calendar(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
     build channel A's week under one floor and channel B's under another.
 
     Resumable per channel: a week that already exists is reused, not rebuilt.
+
+    The bandit is Phase 6's confidence signal (`learning.posteriors`), built
+    ONCE per run for the same reason the floor is resolved once: two channels
+    planned seconds apart must be ranked against the same read of `posteriors`,
+    not against whatever the table said between them. It is built AFTER the
+    floor, and that order is load-bearing -- `resolve_exploration_floor()` stays
+    the first thing this function does so the stage cannot begin at all while
+    the invariant is null, and `tests/test_strategy_cycle.py` asserts it by AST.
+
+    What the bandit may do is bounded by `strategy/allocator.py`, not by
+    politeness: `build_week_calendar` fixes the exploration COUNT before
+    `assign_attribute_combinations` is called, and the callable is only ever
+    evaluated inside that function. It permutes WHICH combinations explore. It
+    cannot reach the floor, the count, or the slot indices (REQ-012).
     """
     asset_id = _require_asset_id(conn, run_id)
     channels = active_channels(conn, asset_id)
     floor = resolve_exploration_floor()
     week_start = _next_week_start()
+    bandit = make_confidence_bandit(conn)
 
     per_channel: dict[str, dict[str, Any]] = {}
     written = 0
@@ -1000,6 +1026,7 @@ def run_calendar(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
                 )
             continue
 
+        bandit.start_week()
         calendar = build_week_calendar(
             conn,
             asset_id=asset_id,
@@ -1009,8 +1036,16 @@ def run_calendar(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
             slots=plan.posts_per_week,
             vocabulary=plan.vocabulary,
             floor=floor,
+            bandit=bandit,
         )
         written += 1
+        # What the bandit ACTUALLY did, per channel. `strategy/allocator.py:341`
+        # degrades to design order in silence when a bandit declines (IN-05,
+        # Phase 5's recorded decision, and correct there -- a week is worth more
+        # than a ranking). The silence is the problem: a bandit that contributed
+        # nothing every week for a month looks exactly like one that worked.
+        # Compensated HERE, at the caller tier, without touching the seam.
+        bandit_record = bandit.as_output()
         per_channel[str(channel.id)] = {
             "tactic_id": tactic_id,
             "slots": calendar.slots,
@@ -1020,7 +1055,24 @@ def run_calendar(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
             "design_week_index": calendar.week_index,
             "content_item_ids": list(calendar.content_item_ids),
             "reused": False,
+            "bandit": bandit_record,
         }
+        if bandit_record["outcome"] != "ranked":
+            # Its own event, because it is its own operator-visible fact: this
+            # week's exploration placement is design order, and the learning
+            # loop had nothing to say about it. Today that is EVERY week --
+            # `posteriors` is empty -- and the event is how that stops being
+            # invisible the moment it should have stopped being true.
+            log_event(
+                conn,
+                CALENDAR_BANDIT_DECLINED_EVENT,
+                run_id=run_id,
+                stage_id=stage_id,
+                asset_id=asset_id,
+                channel_id=channel.id,
+                week_start=week_start.isoformat(),
+                **bandit_record,
+            )
 
     log_event(
         conn,

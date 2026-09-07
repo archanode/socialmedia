@@ -33,11 +33,13 @@ import functools
 import pytest
 
 from agents import roster as roster_module
+from agents.hypotheses import ChannelVocabulary
 from agents.roster import critic_roles, tactic_roles
 from config import settings
 from orchestrator import agent_stage, main as orchestrator_main
 from orchestrator.stages import strategy_stage
 from orchestrator.stages.strategy_stage import (
+    CALENDAR_BANDIT_DECLINED_EVENT,
     CALENDAR_TACTIC_ROLE,
     PIPELINE_TYPE,
     STAGE_CALENDAR,
@@ -55,10 +57,12 @@ from orchestrator.state_machine import (
     load_stages,
     resume_run,
 )
+from learning.posteriors import update_posterior
 from strategy.cascade import ActivationRefused, activate_strategy, expected_model_calls
 from tests.agent_fakes import RecordingQuery, success_stream
 from tests.seeded_strategy import (
     CHANNEL,
+    VOCABULARY,
     SchemaRoutedQuery,
     asset_payload,
     channel_payload,
@@ -315,6 +319,106 @@ def test_each_channel_gets_its_own_week_of_content(clean_b5_tables, monkeypatch)
     assert output["weeks_written"] == 2
     assert output["weeks_reused"] == 0
     assert sorted(int(k) for k in output["by_channel"]) == sorted(channel_ids)
+
+
+def test_the_calendar_stage_records_whether_the_bandit_ranked_or_declined(
+    clean_b5_tables, monkeypatch
+):
+    """
+    06-03's caller-tier compensation for IN-05, on the PRODUCTION path.
+
+    `strategy/allocator.py:341` degrades to design order in silence when a
+    bandit declines -- Phase 5's recorded decision, and correct there: a week is
+    worth more than a ranking. What was missing is any record that it happened.
+    A bandit contributing nothing every week for a month produced a calendar
+    indistinguishable from one where it worked (threat T-06-13).
+
+    `posteriors` IS EMPTY here, which is production's shape today and not a
+    contrivance -- so every channel's week declines, and the assertions below
+    are what an operator would actually see this month. `calls == slots` is the
+    load-bearing one: it proves the bandit SCORED every combination rather than
+    aborting at the first missing belief, which is the difference between "the
+    normal empty-table case" and "an outage".
+    """
+    conn = clean_b5_tables
+    seed, channel_ids = seed_two_channel_asset(conn)
+    wire(monkeypatch, full_run_stream(2))
+    run_id = open_run(conn, seed.asset_id)
+    assert resume_run(conn, run_id) == "completed"
+    assert conn.execute("SELECT count(*) FROM posteriors").fetchone()[0] == 0
+
+    output = stage_output(conn, run_id, STAGE_CALENDAR)
+    assert sorted(int(k) for k in output["by_channel"]) == sorted(channel_ids)
+    for key, per_channel in output["by_channel"].items():
+        record = per_channel["bandit"]
+        assert record["outcome"] == "declined", (
+            f"channel {key} reported {record!r} against an empty posteriors "
+            f"table -- nothing there can rank anything"
+        )
+        assert record["posteriors_found"] == 0
+        assert record["distinct_scores"] == 1
+        assert record["scope"] == "global"
+        assert record["calls"] == per_channel["slots"], (
+            "the bandit must score every combination in the week; a smaller "
+            "count means it stopped early, which for a missing belief is an "
+            "outage-shaped answer to the normal case"
+        )
+
+    declines = conn.execute(
+        "SELECT detail FROM events WHERE category = %s ORDER BY id",
+        (CALENDAR_BANDIT_DECLINED_EVENT,),
+    ).fetchall()
+    assert [int(row[0]["channel_id"]) for row in declines] == sorted(channel_ids), (
+        "one decline event per channel, or the record only exists inside a "
+        "stage output nobody queries across runs"
+    )
+    assert all(row[0]["run_id"] == run_id for row in declines)
+    assert all(row[0]["outcome"] == "declined" for row in declines)
+
+
+def test_a_bandit_that_can_rank_is_recorded_as_ranked(clean_b5_tables, monkeypatch):
+    """
+    The other half, so `declined` is a finding rather than a constant.
+
+    Without this, the test above would pass just as happily against a stage
+    that hard-coded `"declined"`. Every `posteriors` row here is CONSTRUCTED --
+    production has none, which is exactly why the ranked branch needs its own
+    proof rather than waiting for data that does not exist.
+    """
+    conn = clean_b5_tables
+    seed, channel_ids = seed_two_channel_asset(conn, channels=1)
+    step = 0
+    for attribute, values in ChannelVocabulary.model_validate(
+        VOCABULARY
+    ).columns().items():
+        for value in values:
+            step += 1
+            update_posterior(
+                conn,
+                scope="global",
+                attribute=attribute,
+                value=str(value),
+                successes=100 + step * 5,
+                failures=step,
+            )
+
+    wire(monkeypatch, full_run_stream(1))
+    run_id = open_run(conn, seed.asset_id)
+    assert resume_run(conn, run_id) == "completed"
+
+    output = stage_output(conn, run_id, STAGE_CALENDAR)
+    record = output["by_channel"][str(channel_ids[0])]["bandit"]
+    assert record["outcome"] == "ranked"
+    assert record["distinct_scores"] > 1
+    assert record["posteriors_found"] > 0
+
+    assert conn.execute(
+        "SELECT count(*) FROM events WHERE category = %s",
+        (CALENDAR_BANDIT_DECLINED_EVENT,),
+    ).fetchone()[0] == 0, (
+        "a bandit that ranked must write no decline event, or the event is a "
+        "constant and says nothing"
+    )
 
 
 def test_the_calendar_files_every_item_against_the_copywriter_tactic(

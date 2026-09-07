@@ -424,6 +424,177 @@ def test_a_confident_bandit_moves_which_combination_explores_not_how_many():
     )
 
 
+# ---------------------------------------------------------------------------
+# 2b. The same guarantee, against the REAL bandit rather than a stub (06-03)
+# ---------------------------------------------------------------------------
+#
+# Phase 5 proved REQ-012 against `maximally_confident_bandit`, a two-line
+# closure. That proof was about the ALLOCATOR, and it was the right proof to
+# have. It is not a proof about `learning.posteriors.make_confidence_bandit`,
+# which reads a table, caches, aggregates across constituents and can decline --
+# and the plan that WIRES that implementation into production is the plan that
+# has to re-run the guarantee against it. A stub cannot starve a quota by
+# accident; a real one that grew a data-dependent code path could.
+#
+# Every `posteriors` row below is CONSTRUCTED. Production has none.
+
+
+def _seed_maximum_confidence(conn, *, base=400):
+    """
+    A belief for EVERY attribute-value the test vocabulary can produce.
+
+    Confidence is maximal (hundreds of constructed observations each) AND
+    DIFFERENT per value, deliberately. Identical scores would leave
+    `_rank_by_confidence`'s stable sort in design order, and a test where the
+    bandit could not permute anything would prove REQ-012 held while proving
+    nothing about a bandit with influence.
+    """
+    from learning.posteriors import update_posterior
+
+    step = 0
+    for attribute, values in vocabulary().columns().items():
+        for value in values:
+            step += 1
+            update_posterior(
+                conn,
+                scope="global",
+                attribute=attribute,
+                value=str(value),
+                successes=base + step * 7,
+                failures=step,
+            )
+
+
+def _exploration_positions(calendar) -> frozenset[int]:
+    """Which SLOT INDICES of this week explore, from what was committed."""
+    order = {item_id: i for i, item_id in enumerate(calendar.content_item_ids)}
+    return frozenset(order[item_id] for item_id in calendar.exploration_item_ids)
+
+
+@pytest.mark.parametrize("slots", [4, 7, 10, 14, 21])
+def test_the_real_bandit_leaves_the_quota_byte_identical(clean_b5_tables, slots):
+    """
+    REQ-012 re-proven against the production implementation, not the stub.
+
+    Three figures must be identical between a week built with no bandit and the
+    same week built with a maximally confident REAL one: the slot COUNT, the
+    number of items committed as exploration, and WHICH slot indices those are.
+    The third is the one a stub-only proof leaves open -- a bandit that moved
+    the exploration slots to the end of the week would keep both counts and
+    still turn REQ-012's even spread into a Sunday phenomenon.
+
+    The week is also asserted to be a PERMUTATION of the unranked design, so
+    the bandit's influence is bounded to placement, and asserted to have
+    actually permuted something, so the equality above is not vacuous.
+    """
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn)
+    tactic_id = _tactic_for(conn, seed)
+    from learning.posteriors import make_confidence_bandit
+
+    plain = build_week_calendar(
+        conn,
+        asset_id=seed.asset_id,
+        channel_id=seed.channel_id,
+        tactic_id=tactic_id,
+        week_start=WEEK_START,
+        slots=slots,
+        vocabulary=vocabulary(),
+        floor=TEST_EXPLORATION_FLOOR,
+    )
+
+    _seed_maximum_confidence(conn)
+    bandit = make_confidence_bandit(conn)
+    ranked = build_week_calendar(
+        conn,
+        asset_id=seed.asset_id,
+        channel_id=seed.channel_id,
+        tactic_id=tactic_id,
+        week_start=WEEK_START + dt.timedelta(days=7),
+        slots=slots,
+        vocabulary=vocabulary(),
+        floor=TEST_EXPLORATION_FLOOR,
+        bandit=bandit,
+        week_index=plain.week_index,
+    )
+
+    assert bandit.outcome == "ranked", (
+        f"the real bandit could not discriminate between this week's "
+        f"combinations, so this test proves nothing about a bandit with "
+        f"influence: {bandit.as_output()}"
+    )
+    assert ranked.exploration_slots == plain.exploration_slots
+    assert len(ranked.exploration_item_ids) == len(plain.exploration_item_ids)
+    assert _exploration_positions(ranked) == _exploration_positions(plain)
+    assert ranked.exploration_share == plain.exploration_share
+
+    # Bounded to placement: same multiset of combinations, different order.
+    plain_design = assign_attribute_combinations(
+        vocabulary(), slots, plain.week_index
+    )
+    ranked_design = assign_attribute_combinations(
+        vocabulary(),
+        slots,
+        plain.week_index,
+        exploration_indices=exploration_slot_indices(
+            slots, plain.exploration_slots
+        ),
+        bandit=make_confidence_bandit(conn),
+    )
+    assert sorted(map(_freeze, ranked_design)) == sorted(map(_freeze, plain_design))
+    assert ranked_design != plain_design, (
+        "the real bandit reordered nothing, so the equality assertions above "
+        "are satisfied by a bandit that did not run"
+    )
+
+
+def test_an_all_zero_bandit_still_permutes_the_week_and_says_it_declined(
+    clean_b5_tables,
+):
+    """
+    TODAY's production shape, and a fact that is easy to assume wrong.
+
+    With zero `posteriors` rows every combination scores `0.0`, so
+    `_rank_by_confidence`'s index tie-break returns the IDENTITY ranking -- and
+    an identity ranking is still a ranking. `assign_attribute_combinations`
+    takes the first `len(exploration_indices)` design positions as "least
+    confident" and moves them into the exploration slots, so the week is NOT
+    the unranked design. It is a deterministic, design-order-derived
+    permutation of it.
+
+    That is the exact shape T-06-13 is about: the calendar changes, the change
+    is attributable to a bandit that knew nothing, and the only thing that can
+    say so is the outcome record. Hence both assertions -- the week moved, and
+    the bandit reported `declined` rather than `ranked`.
+
+    (The genuinely unranked week is what a REFUSING bandit produces, proven by
+    `test_a_bandit_that_refuses_to_rank_still_yields_a_full_calendar` below. A
+    declining-because-empty bandit and a refusing one are different things and
+    this file now holds both.)
+    """
+    conn = clean_b5_tables
+    from learning.posteriors import make_confidence_bandit
+
+    assert conn.execute("SELECT count(*) FROM posteriors").fetchone()[0] == 0
+    bandit = make_confidence_bandit(conn)
+    exploring = exploration_slot_indices(10, 2)
+
+    plain = assign_attribute_combinations(vocabulary(), 10, 3)
+    ranked = assign_attribute_combinations(
+        vocabulary(), 10, 3, exploration_indices=exploring, bandit=bandit
+    )
+    assert sorted(map(_freeze, ranked)) == sorted(map(_freeze, plain))
+    # Design positions 0 and 1 land in the two exploration slots, in order.
+    assert [ranked[i] for i in sorted(exploring)] == [plain[0], plain[1]]
+    assert bandit.calls == 10, (
+        "every combination must be scored -- a bandit that stopped at the "
+        "first missing belief would have declined the whole week for the "
+        "normal case"
+    )
+    assert bandit.outcome == "declined"
+    assert bandit.posteriors_found == 0
+
+
 def _confidence_by_position(design):
     """Confidence falling with design position: the last slot is least certain."""
     order = {_freeze(combo): i for i, combo in enumerate(design)}
