@@ -102,6 +102,13 @@ B5_TABLES = (
     "experiments",
     "playbook",
     "posteriors",
+    # Phase 6's REQ-024 freeze state (migration 014). Added in the same commit
+    # that creates the table -- the drift check in
+    # test_permission_discipline.py is why that is a rule here rather than a
+    # habit. It is FK-attached to `channels`, so CASCADE would reach it anyway;
+    # listing it explicitly is what makes "nobody truncates this" impossible to
+    # arrive at by deleting an unrelated FK later.
+    "strategy_freezes",
     "post_scores",
     "metrics_timeseries",
     "publications",

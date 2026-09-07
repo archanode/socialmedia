@@ -168,10 +168,197 @@ research_trigger_enabled: false
 # gates the recurring cadence, not the ability to run a cascade.
 strategy_trigger_enabled: false
 
-# --- Evidence thresholds (REQ-027 / the learning loop) ----------------------
-# Minimum evidence a hypothesis must accumulate before it may be promoted.
-# Empty until the learning phase defines the metrics it is thresholding.
+# --- Evidence thresholds (REQ-005 / REQ-027 / the learning loop) ------------
+#
+# REPURPOSED BY PHASE 6 -- READ THIS BEFORE USING THIS KEY.
+#
+# Until 06-01 this key was an inert placeholder described as "minimum evidence a
+# hypothesis must accumulate", which reads as a dict of RAW COUNTS. It is not
+# that, and must not become that: REQ-005 says the threshold is "computed from
+# that attribute's own observed variance, not a hardcoded constant", and its own
+# verification text asks for a test asserting the number is DERIVED rather than
+# read from a constant. A count stored here would be exactly the constant the
+# requirement forbids, sitting in the governance file where later work would
+# cite it as settled.
+#
+# What it holds instead: one PRECISION TARGET per KPI -- the width of credible
+# interval at which we stop calling a belief provisional. The stopping rule is
+# then "keep observing until the interval is this narrow", and how many
+# observations that takes falls out of the data's own variance rather than out of
+# this file.
+#
+#   evidence_thresholds:
+#     percentile_rank:
+#       credible_level: 0.9        # (0, 1) exclusive
+#       target_halfwidth: 0.1      # (0, 0.5] -- half the interval's width
+#
+# KPI names come from `agents.hypotheses.KPI_VOCABULARY`
+# (percentile_rank | composite_score | breakout_rate), the closed vocabulary
+# Phase 5 already derives from a Literal.
+#
+#   AN EMPTY DICT IS A LEGITIMATE STORED VALUE and is what ships today --
+#   `get_evidence_thresholds()` returning {} is an unchanged, correct contract.
+#   What FAILS CLOSED is `get_evidence_precision(kpi)`: consulting a precision
+#   target that is not here raises `EvidencePrecisionNotSet`. Absent is not
+#   "no precision required"; it is "nobody has said how precise is precise
+#   enough", and those must not be the same answer.
+#
+# DELIBERATELY LEFT EMPTY. 06-RESEARCH proposes 0.9/0.1 and labels it
+# [ASSUMED] in the same sentence -- a plausible pair of numbers sourced from no
+# requirement, no brief section and no measurement this project has taken.
 evidence_thresholds: {}
+
+# --- Hierarchical pooling strength (Phase 6, REQ-020 / 06-03) ---------------
+# The shrinkage weight `k` in a partial-pooling update: a channel-level belief
+# with `n` own observations is pulled toward its platform-level parent with
+# weight k/(k+n), so k is literally "how many observations of our own it takes
+# before we trust ourselves as much as the parent". k = 1 barely shrinks
+# anything; a large k means a channel effectively inherits the platform's belief
+# until it has accumulated real evidence of its own.
+#
+#   null is FAIL-CLOSED. `get_pooling_shrinkage_k` raises
+#   `ShrinkageStrengthNotSet` (an `InvariantNotSet` subclass) until an operator
+#   writes a number. An unset k is NOT k = 0: k = 0 means "never pool", which is
+#   a strong statistical claim -- that every channel is unrelated to every other
+#   channel on the same platform -- made by accident.
+#
+# DELIBERATELY LEFT NULL. Nothing in the brief, REQUIREMENTS.md or the roadmap
+# names a pooling strength, and this project has zero accumulated observations
+# to fit one from (verified 2026-09-06: posteriors 0 rows, post_scores 0 rows).
+# A number written here today would be a guess wearing a governance file's
+# authority.
+#
+# The trade the operator is making: small k trusts a thin channel's own numbers
+# and will chase noise; large k makes a genuinely different channel look like
+# the platform average for months.
+pooling_shrinkage_k: null
+
+# --- Platform step-change freeze window (Phase 6, REQ-024) ------------------
+# How many MONTHLY cycles a channel's strategy stays frozen after a detected
+# step-change, before normal promotion/demotion resumes.
+#
+# MONTHLY CYCLES, not days. The step-change check fires on the monthly cadence
+# (Brief §B2 Stage 7), and `strategy_freezes.freeze_cycles` stores the same unit
+# -- a days-here/cycles-there mismatch is the silent almost-equivalence D-45
+# already cost this project once.
+#
+#   null is FAIL-CLOSED. `get_step_change_freeze_cycles` raises
+#   `FreezeWindowNotSet` until an operator writes a number. An unset window is
+#   not a window of zero, and a freeze of zero cycles freezes nothing.
+#
+# DELIBERATELY LEFT NULL, and like pairwise_correlation_ceiling before it this
+# one has never had a defined value at all: the roadmap's criterion 7 says
+# strategy updates freeze "for the defined window" as though one existed.
+# 06-RESEARCH confirmed by direct search that `step_change`, `freeze` and
+# `rollback` appear nowhere in this file, in the brief, or in REQUIREMENTS.md.
+step_change_freeze_cycles: null
+
+# --- Step-change detection sensitivity (Phase 6, REQ-024) -------------------
+# How large a drop has to be, in standard deviations of the channel's own
+# trailing performance, before it is called a platform step-change rather than a
+# bad month. A multiplier: 2.0 means "more than two sigma below trailing mean".
+#
+#   null is FAIL-CLOSED. `get_step_change_sensitivity` raises
+#   `StepChangeSensitivityNotSet` until an operator writes a number.
+#
+# DELIBERATELY LEFT NULL, and it ships null for a reason worth stating: the
+# freeze WINDOW above is ungoverned by anything in this project, and the
+# DETECTION THRESHOLD is the same class of number. Hardcoding one while
+# null-ing the other would say the project had decided the harder half.
+#
+# The trade: too sensitive and every noisy month freezes a channel's learning
+# for `step_change_freeze_cycles` months; too insensitive and a genuine
+# algorithm change gets absorbed into the posteriors as if it were our own
+# content getting worse -- which is the confound REQ-024 exists to prevent.
+step_change_sensitivity: null
+
+# --- Competitor-prior weight (Phase 6, REQ-006 / 06-RESEARCH A3) ------------
+# How strongly a trust-floor-cleared competitor pattern may shift a posterior's
+# SEED parameters away from an uninformative Beta(1,1). In pseudo-observations:
+# a weight of 5 means a cleared competitor pattern seeds the prior as though we
+# had seen five posts of our own -- except that we have not, which is why
+# `posteriors.prior_source` records where the seed came from and why `n_obs`
+# stays at 0 regardless of this number.
+#
+#   null is FAIL-CLOSED. `get_competitor_prior_weight` raises
+#   `CompetitorPriorWeightNotSet` until an operator writes a number, so NO
+#   competitor-seeded prior can be written today at all.
+#
+# DELIBERATELY LEFT NULL, and this is the key with the sharpest failure mode in
+# this file. CLAUDE.md names laundering an [M] into a fact as this project's
+# most likely cause of death, and a competitor prior is that laundering's
+# shortest path: other people's posts, in other people's niches, under other
+# people's audiences, becoming a confident number about ours. The weight is the
+# size of that leap and it is not Claude's to pick.
+#
+# Related trust floors that already exist and are NOT this number:
+# `research.tagging.PATTERN_MIN_EXAMPLES = 5` and `PATTERN_MIN_CREATORS = 2`
+# decide whether a competitor pattern is real at all. This decides how much a
+# real one is allowed to say about US.
+competitor_prior_weight: null
+
+# --- Account follower-tier boundaries (Phase 6, REQ-020) --------------------
+# The follower counts separating nano / micro / mid / macro / mega. REQ-020
+# scores a post relative to accounts of comparable size, so these boundaries
+# decide which comparison set a channel lands in -- and therefore what "this
+# post did well" is measured against.
+#
+# Shape when set: four strictly-increasing positive integers, naming the five
+# tiers as an ordered mapping of tier name -> INCLUSIVE LOWER BOUND, e.g.
+#
+#   account_tier_boundaries:
+#     nano: 0
+#     micro: 1000
+#     mid: 50000
+#     macro: 500000
+#     mega: 1000000
+#
+#   null is FAIL-CLOSED. `get_account_tier_boundaries` raises
+#   `TierBoundariesNotSet` until an operator writes them, and refuses a mapping
+#   that is not five strictly increasing non-negative integers.
+#
+# DELIBERATELY LEFT NULL. Every "nano/micro/macro" follower table this project
+# has seen is marketing-agency prose with no primary source behind it -- exactly
+# the [F]/[M] material CLAUDE.md excludes -- and the numbers differ by an order
+# of magnitude between sources. `channels.follower_tier` already exists as a
+# column and is currently NULL everywhere, so nothing is being broken by
+# refusing.
+account_tier_boundaries: null
+
+# --- Playbook rule-in-force threshold (Phase 6, REQ-006) --------------------
+# The posterior probability at or above which a validated playbook entry counts
+# as a RULE IN FORCE rather than a hypothesis under test.
+#
+# REQ-006 says "below ~80% posterior it is a hypothesis under test, not a rule
+# in force". The tilde is the whole reason this key exists: "~80%" is a target,
+# not a constant, and writing 0.80 into code would turn an approximation into a
+# boundary that later work cites as exact.
+#
+#   null is FAIL-CLOSED. `get_playbook_rule_threshold` raises
+#   `PlaybookRuleThresholdNotSet`, so `PlaybookEntry.is_a_rule_in_force` REFUSES
+#   today rather than answering. A belief cannot be "in force" under a bar
+#   nobody has set -- and the refusal is the safe direction, because the failure
+#   it prevents is a hypothesis acting like a rule.
+#
+# NOT the whole promotion gate. REQ-005 additionally requires enough of OUR OWN
+# evidence (`n_obs`), and that is a separate check on a separate number. This
+# one answers "is the belief strong", never "is there enough evidence to act".
+playbook_rule_threshold: null
+
+# --- Learning pipeline trigger (Phase 6) ------------------------------------
+# Whether the scheduler registers a recurring `learning` trigger.
+#
+# Absent or null reads as FALSE, matching generation_trigger_enabled,
+# research_trigger_enabled and strategy_trigger_enabled -- the one reader family
+# where the missing value and the safe value coincide, so raising would buy
+# nothing except a scheduler that cannot start.
+#
+# False today, and not merely as a default: the learning loop has nothing to
+# learn from. Production holds zero rows in metrics_timeseries, post_scores,
+# posteriors and playbook (verified 2026-09-06), and six of the numbers this
+# file governs are null. A recurring trigger would run a pipeline that correctly
+# refuses, on a cadence, forever.
+learning_trigger_enabled: false
 
 # --- Exploration floor -------------------------------------------------------
 # Minimum share of output reserved for exploration, so the loop cannot collapse

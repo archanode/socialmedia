@@ -1242,6 +1242,91 @@ NULL_KEY_REFUSALS: dict[str, NullKeyRefusal] = {
         ),
         phase="Phase 5",
     ),
+    # --- Phase 6's learning loop (plan 06-01) -------------------------------
+    #
+    # Six keys in one edit, so no later plan in this phase touches config/ and
+    # no number in this phase is ever defaulted in code. Every one of them
+    # refuses TODAY. `evidence_thresholds` is deliberately absent from this
+    # inventory: it ships `{}` rather than null, an empty dict is a legitimate
+    # stored value for `get_evidence_thresholds`, and what fails closed there is
+    # `get_evidence_precision(kpi)` on a MISSING ENTRY -- a different shape that
+    # `_null_invariant_keys` cannot see and must not be made to.
+    "pooling_shrinkage_k": NullKeyRefusal(
+        getter="get_pooling_shrinkage_k",
+        getter_raises="ShrinkageStrengthNotSet",
+        refuses_in=("config.settings", "get_pooling_shrinkage_k"),
+        surfaces_as=("config.settings", "ShrinkageStrengthNotSet"),
+        consequence=(
+            "Hierarchical pooling (06-03) refuses. An unset k is not k = 0, "
+            "and k = 0 is the claim that no channel tells us anything about "
+            "any other -- a strong statistical position arriving by default."
+        ),
+        phase="Phase 6",
+    ),
+    "step_change_freeze_cycles": NullKeyRefusal(
+        getter="get_step_change_freeze_cycles",
+        getter_raises="FreezeWindowNotSet",
+        refuses_in=("config.settings", "get_step_change_freeze_cycles"),
+        surfaces_as=("config.settings", "FreezeWindowNotSet"),
+        consequence=(
+            "REQ-024's freeze cannot be sized, so no step-change freeze can be "
+            "written. The roadmap's criterion 7 names 'the defined window' as "
+            "though one existed; it is defined nowhere. Operator action: a "
+            "number of MONTHLY cycles."
+        ),
+        phase="Phase 6",
+    ),
+    "step_change_sensitivity": NullKeyRefusal(
+        getter="get_step_change_sensitivity",
+        getter_raises="StepChangeSensitivityNotSet",
+        refuses_in=("config.settings", "get_step_change_sensitivity"),
+        surfaces_as=("config.settings", "StepChangeSensitivityNotSet"),
+        consequence=(
+            "No drop can be classified as a platform step-change (06-05). "
+            "Ships null beside the freeze window because the detection "
+            "threshold is the same class of ungoverned number as the window."
+        ),
+        phase="Phase 6",
+    ),
+    "competitor_prior_weight": NullKeyRefusal(
+        getter="get_competitor_prior_weight",
+        getter_raises="CompetitorPriorWeightNotSet",
+        refuses_in=("learning.posteriors", "seed_prior"),
+        surfaces_as=("config.settings", "CompetitorPriorWeightNotSet"),
+        consequence=(
+            "No competitor-seeded prior can be written at all. This is the key "
+            "with the sharpest failure mode in the file: a competitor prior is "
+            "the shortest path from other people's audiences to a confident "
+            "number about ours, which CLAUDE.md names as this project's most "
+            "likely cause of death."
+        ),
+        phase="Phase 6",
+    ),
+    "account_tier_boundaries": NullKeyRefusal(
+        getter="get_account_tier_boundaries",
+        getter_raises="TierBoundariesNotSet",
+        refuses_in=("config.settings", "get_account_tier_boundaries"),
+        surfaces_as=("config.settings", "TierBoundariesNotSet"),
+        consequence=(
+            "REQ-020's size-comparable comparison set cannot be built. Every "
+            "published nano/micro/macro follower table is unsourced marketing "
+            "prose differing by an order of magnitude between sources."
+        ),
+        phase="Phase 6",
+    ),
+    "playbook_rule_threshold": NullKeyRefusal(
+        getter="get_playbook_rule_threshold",
+        getter_raises="PlaybookRuleThresholdNotSet",
+        refuses_in=("learning.playbook", "PlaybookEntry"),
+        surfaces_as=("config.settings", "PlaybookRuleThresholdNotSet"),
+        consequence=(
+            "`PlaybookEntry.is_a_rule_in_force` RAISES rather than answering, "
+            "so no belief can act as a rule. REQ-006 says '~80%' and the tilde "
+            "is why this is a key: 0.80 in code turns an approximation into a "
+            "boundary later work cites as exact."
+        ),
+        phase="Phase 6",
+    ),
 }
 
 

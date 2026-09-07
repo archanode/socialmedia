@@ -78,6 +78,48 @@ class CorrelationCeilingNotConfigured(InvariantNotSet):
     """
 
 
+# --- Phase 6's governance numbers, one named subclass each -------------------
+#
+# Every one of these subclasses `InvariantNotSet`, so `except InvariantNotSet`
+# handlers already written in the stage bodies and the spend guard keep catching
+# them without being told a new exception exists. The names are what let a
+# dead-letter READER tell "nobody has chosen a shrinkage strength" from "nobody
+# has chosen a spend cap" without matching on message text.
+#
+# Six of the seven guard a number this project has never defined anywhere. The
+# seventh (`EvidencePrecisionNotSet`) guards a per-KPI entry that may be absent
+# from a dict that is legitimately empty -- absent is not "no precision
+# required".
+
+
+class EvidencePrecisionNotSet(InvariantNotSet):
+    """No precision target for this KPI in `evidence_thresholds`."""
+
+
+class ShrinkageStrengthNotSet(InvariantNotSet):
+    """`pooling_shrinkage_k` is null, so partial pooling cannot be weighted."""
+
+
+class FreezeWindowNotSet(InvariantNotSet):
+    """`step_change_freeze_cycles` is null, so REQ-024 cannot freeze."""
+
+
+class StepChangeSensitivityNotSet(InvariantNotSet):
+    """`step_change_sensitivity` is null, so no drop can be called a step."""
+
+
+class CompetitorPriorWeightNotSet(InvariantNotSet):
+    """`competitor_prior_weight` is null, so no prior may be seeded."""
+
+
+class TierBoundariesNotSet(InvariantNotSet):
+    """`account_tier_boundaries` is null, so REQ-020 has no comparison set."""
+
+
+class PlaybookRuleThresholdNotSet(InvariantNotSet):
+    """`playbook_rule_threshold` is null, so no belief may be 'in force'."""
+
+
 _cache: dict[str, Any] | None = None
 
 
@@ -332,9 +374,319 @@ def strategy_trigger_enabled() -> bool:
     return bool(load_invariants().get("strategy_trigger_enabled") or False)
 
 
+def learning_trigger_enabled() -> bool:
+    """
+    Whether the scheduler registers a recurring `learning` trigger.
+
+    Absent or null reads as FALSE, matching `strategy_trigger_enabled` exactly
+    -- the fourth member of the one reader family in this file where the missing
+    value and the safe value coincide, so raising would buy nothing except a
+    scheduler that cannot start.
+
+    False today for a reason beyond caution: production holds zero rows in
+    `metrics_timeseries`, `post_scores`, `posteriors` and `playbook` (verified
+    2026-09-06), and six of the numbers below are null. A recurring trigger
+    would run a pipeline that correctly refuses, on a cadence, forever.
+    """
+    return bool(load_invariants().get("learning_trigger_enabled") or False)
+
+
 def get_evidence_thresholds() -> dict[str, Any]:
     """Evidence minimums for promotion. Empty dict is a legitimate value."""
     return dict(load_invariants().get("evidence_thresholds") or {})
+
+
+def get_evidence_precision(kpi: str) -> tuple[float, float]:
+    """
+    The (credible_level, target_halfwidth) precision target for one KPI.
+
+    A SEPARATE function from `get_evidence_thresholds`, deliberately. That
+    contract is unchanged and still correct: an empty dict is a legitimate
+    stored value, and a caller asking "what precision targets are configured"
+    should get an honest empty answer rather than an exception. This function
+    asks a different question -- "how precise must THIS KPI be before a belief
+    stops being provisional" -- and there is no honest empty answer to that.
+
+    Fail-closed on a MISSING ENTRY, which is the shape this key needs and
+    `get_pairwise_correlation_ceiling`'s null-value shape cannot express. Absent
+    is not "no precision required"; it is "nobody has said how precise is
+    precise enough", and collapsing those two into one answer is how a belief
+    gets promoted against a bar that was never set.
+
+    Why a precision target and not a count: REQ-005 requires the evidence
+    threshold be "computed from that attribute's own observed variance, not a
+    hardcoded constant", and its verification text asks for a test proving the
+    number is derived. A count stored in the governance file would be exactly
+    that constant. A target interval width is a stopping RULE; how many
+    observations it takes to reach falls out of the data.
+    """
+    targets = get_evidence_thresholds()
+    entry = targets.get(kpi)
+    if entry is None:
+        raise EvidencePrecisionNotSet(
+            f"evidence_thresholds has no precision target for {kpi!r} in "
+            f"config/invariants.yaml (configured KPIs: "
+            f"{sorted(targets) or 'none'}). Evidence sufficiency for this KPI "
+            f"is refused until an operator sets one. This is fail-closed on "
+            f"purpose: a missing precision target is not 'any precision will "
+            f"do' -- see the repurposing note on the key."
+        )
+    if not isinstance(entry, dict):
+        raise EvidencePrecisionNotSet(
+            f"evidence_thresholds[{kpi!r}] is {entry!r}, not a mapping. This "
+            f"key was REPURPOSED in Phase 6 to hold per-KPI precision targets "
+            f"({{credible_level, target_halfwidth}}) rather than raw counts -- "
+            f"a bare number here is REQ-005's hardcoded constant wearing the "
+            f"governance file's authority. See the comment on the key."
+        )
+
+    level = entry.get("credible_level")
+    halfwidth = entry.get("target_halfwidth")
+    if level is None or halfwidth is None:
+        raise EvidencePrecisionNotSet(
+            f"evidence_thresholds[{kpi!r}] is missing "
+            f"{'credible_level' if level is None else 'target_halfwidth'} in "
+            f"config/invariants.yaml. Both halves are required: an interval "
+            f"width means nothing without the confidence it is a width OF."
+        )
+
+    level = float(level)
+    halfwidth = float(halfwidth)
+    if not math.isfinite(level) or not (0.0 < level < 1.0):
+        raise EvidencePrecisionNotSet(
+            f"evidence_thresholds[{kpi!r}].credible_level is {level!r}. A "
+            f"credible level is a probability strictly inside (0, 1) -- 1.0 is "
+            f"an interval covering everything, which no amount of evidence can "
+            f"narrow."
+        )
+    if not math.isfinite(halfwidth) or not (0.0 < halfwidth <= 0.5):
+        raise EvidencePrecisionNotSet(
+            f"evidence_thresholds[{kpi!r}].target_halfwidth is {halfwidth!r}. "
+            f"Every KPI in this system is bounded [0, 1], so a half-width above "
+            f"0.5 is wider than the whole range and is a target nothing can "
+            f"fail; zero or below is a target nothing can meet."
+        )
+    return level, halfwidth
+
+
+def get_pooling_shrinkage_k() -> float:
+    """
+    Partial-pooling shrinkage strength `k` (REQ-020, consumed by 06-03).
+
+    A channel belief with `n` own observations is pulled toward its platform
+    parent with weight `k / (k + n)`, so `k` is "how many observations of our
+    own it takes before we trust ourselves as much as the parent".
+
+    Fail-closed, shape copied from `get_pairwise_correlation_ceiling`. An unset
+    `k` is emphatically NOT `k = 0`: zero means "never pool", which is the
+    strong statistical claim that every channel is unrelated to every other
+    channel on the same platform -- a claim nobody made, arriving by default.
+    """
+    value = load_invariants().get("pooling_shrinkage_k")
+    if value is None:
+        raise ShrinkageStrengthNotSet(
+            "pooling_shrinkage_k is null in config/invariants.yaml. "
+            "Hierarchical pooling is refused until an operator sets a number. "
+            "This is fail-closed on purpose: an unset k is not k = 0, and k = 0 "
+            "is the claim that no channel tells us anything about any other."
+        )
+    k = float(value)
+    if not math.isfinite(k) or k < 1.0:
+        raise ShrinkageStrengthNotSet(
+            f"pooling_shrinkage_k is {value!r}. Below 1 the parent carries less "
+            f"weight than a single observation of our own, which is shrinkage "
+            f"that does not shrink."
+        )
+    return k
+
+
+def get_step_change_freeze_cycles() -> int:
+    """
+    How many MONTHLY cycles a channel stays frozen after a step-change (REQ-024).
+
+    Fail-closed. Cycles, never days: the check fires monthly (Brief §B2 Stage 7)
+    and `strategy_freezes.freeze_cycles` stores the same unit, so a
+    days-here/cycles-there mismatch cannot arise -- the silent almost-equivalence
+    D-45 already cost this project once.
+
+    Like `pairwise_correlation_ceiling` before Phase 5, this number has never
+    been defined anywhere: the roadmap's criterion 7 names "the defined window"
+    as though one existed. It does not.
+    """
+    value = load_invariants().get("step_change_freeze_cycles")
+    if value is None:
+        raise FreezeWindowNotSet(
+            "step_change_freeze_cycles is null in config/invariants.yaml. "
+            "Step-change freezing is refused until an operator sets a number of "
+            "monthly cycles. This is fail-closed on purpose: an unset window is "
+            "not a window of zero, and REQ-024's 'defined window' has never "
+            "been defined anywhere in this project."
+        )
+    cycles = int(value)
+    if cycles < 1:
+        raise FreezeWindowNotSet(
+            f"step_change_freeze_cycles is {value!r}. A freeze shorter than one "
+            f"cycle freezes nothing, i.e. no freeze at all."
+        )
+    return cycles
+
+
+def get_step_change_sensitivity() -> float:
+    """
+    How many standard deviations below trailing mean counts as a step-change.
+
+    Fail-closed, and it ships null for a reason worth naming: 06-RESEARCH
+    records the freeze WINDOW as ungoverned by anything in this project, and the
+    detection threshold is the same class of number. Hardcoding one while
+    null-ing the other would claim the project had settled the harder half.
+    """
+    value = load_invariants().get("step_change_sensitivity")
+    if value is None:
+        raise StepChangeSensitivityNotSet(
+            "step_change_sensitivity is null in config/invariants.yaml. "
+            "Step-change detection is refused until an operator sets a "
+            "multiplier. This is fail-closed on purpose: an unset sensitivity "
+            "is not a sensitivity of zero, which would call every dip a "
+            "platform step-change and freeze the channel for it."
+        )
+    sigma = float(value)
+    if not math.isfinite(sigma) or sigma <= 0.0:
+        raise StepChangeSensitivityNotSet(
+            f"step_change_sensitivity is {value!r}. A non-positive multiplier "
+            f"fires on every observation at or below the mean -- half of them, "
+            f"by construction."
+        )
+    return sigma
+
+
+def get_competitor_prior_weight() -> float:
+    """
+    Pseudo-observations a cleared competitor pattern may contribute to a SEED.
+
+    Fail-closed, so no competitor-seeded prior can be written at all today.
+    That is the intended state: CLAUDE.md names laundering an `[M]` into a fact
+    as this project's most likely cause of death, and a competitor prior is that
+    laundering's shortest path -- other people's posts becoming a confident
+    number about ours. The weight is the size of that leap.
+
+    What this number does NOT do, and the distinction is load-bearing: it never
+    touches `n_obs`. `posteriors.n_obs` counts OUR OWN matured observations
+    exclusively (migration 014's comment states the rule at length), so a
+    competitor-seeded row starts at zero no matter how large this weight is.
+    REQ-005's threshold gates on that counter for exactly this reason.
+    """
+    value = load_invariants().get("competitor_prior_weight")
+    if value is None:
+        raise CompetitorPriorWeightNotSet(
+            "competitor_prior_weight is null in config/invariants.yaml. "
+            "Seeding a posterior from competitor evidence is refused until an "
+            "operator sets a weight. This is fail-closed on purpose: an unset "
+            "weight is not a weight of zero -- it is nobody having decided how "
+            "much somebody else's audience may say about ours."
+        )
+    weight = float(value)
+    if not math.isfinite(weight) or weight <= 0.0:
+        raise CompetitorPriorWeightNotSet(
+            f"competitor_prior_weight is {value!r}. A non-positive weight means "
+            f"a competitor prior that shifts nothing, which is a seeding path "
+            f"whose result is indistinguishable from not seeding -- express "
+            f"that by not seeding."
+        )
+    return weight
+
+
+#: The five tiers REQ-020 names, in order. Restated nowhere else.
+ACCOUNT_TIERS: tuple[str, ...] = ("nano", "micro", "mid", "macro", "mega")
+
+
+def get_account_tier_boundaries() -> dict[str, int]:
+    """
+    Follower-count lower bounds for nano/micro/mid/macro/mega (REQ-020).
+
+    Fail-closed. Returns an ordered mapping tier -> inclusive lower bound, and
+    refuses anything that is not exactly the five named tiers with strictly
+    increasing non-negative integer bounds -- a boundary set that is not
+    monotone does not partition anything, and a tier list that is not this one
+    is a different taxonomy wearing REQ-020's name.
+
+    Ships null because every nano/micro/macro follower table this project has
+    seen is agency prose with no primary source, differing by an order of
+    magnitude between sources. `channels.follower_tier` is NULL everywhere
+    today, so refusing breaks nothing that currently works.
+    """
+    value = load_invariants().get("account_tier_boundaries")
+    if value is None:
+        raise TierBoundariesNotSet(
+            "account_tier_boundaries is null in config/invariants.yaml. "
+            "Size-comparable scoring is refused until an operator sets the "
+            "boundaries. This is fail-closed on purpose: an unset boundary set "
+            "is not one tier containing everybody, and every published "
+            "nano/micro/macro table is unsourced marketing prose."
+        )
+    if not isinstance(value, dict):
+        raise TierBoundariesNotSet(
+            f"account_tier_boundaries is {value!r}, not a mapping of tier name "
+            f"to inclusive lower bound."
+        )
+    missing = [tier for tier in ACCOUNT_TIERS if tier not in value]
+    extra = [tier for tier in value if tier not in ACCOUNT_TIERS]
+    if missing or extra:
+        raise TierBoundariesNotSet(
+            f"account_tier_boundaries must name exactly {list(ACCOUNT_TIERS)}; "
+            f"missing {missing}, unexpected {extra}. A partial boundary set "
+            f"leaves accounts in no tier at all, and a scoring path with an "
+            f"unassignable channel has no comparison set to score against."
+        )
+    bounds = {tier: int(value[tier]) for tier in ACCOUNT_TIERS}
+    ordered = [bounds[tier] for tier in ACCOUNT_TIERS]
+    if ordered[0] < 0:
+        raise TierBoundariesNotSet(
+            f"account_tier_boundaries[{ACCOUNT_TIERS[0]!r}] is {ordered[0]}; a "
+            f"follower count below zero is not a follower count."
+        )
+    if any(b <= a for a, b in zip(ordered, ordered[1:])):
+        raise TierBoundariesNotSet(
+            f"account_tier_boundaries must be strictly increasing across "
+            f"{list(ACCOUNT_TIERS)}; got {ordered}. Equal or descending bounds "
+            f"do not partition the follower range -- an account would fall into "
+            f"two tiers or none."
+        )
+    return bounds
+
+
+def get_playbook_rule_threshold() -> float:
+    """
+    Posterior probability at or above which a validated entry is a RULE (REQ-006).
+
+    Fail-closed, and the null is the point rather than an oversight. REQ-006
+    says "below ~80% posterior it is a hypothesis under test, not a rule in
+    force". The tilde is why this key exists: 0.80 is a target, and writing it
+    into code turns an approximation into a boundary that later work cites as
+    exact -- the `[M]`-into-fact failure, arriving through a constant.
+
+    NOT the whole promotion gate. REQ-005 additionally requires enough of our
+    OWN evidence (`n_obs`), which is a separate check against a separate number.
+    This one answers "is the belief strong", never "is there enough evidence to
+    act on it" -- see `learning.playbook.PlaybookEntry.is_a_rule_in_force`.
+    """
+    value = load_invariants().get("playbook_rule_threshold")
+    if value is None:
+        raise PlaybookRuleThresholdNotSet(
+            "playbook_rule_threshold is null in config/invariants.yaml. "
+            "Calling any playbook entry a rule in force is refused until an "
+            "operator sets the bar. This is fail-closed on purpose: an unset "
+            "threshold "
+            "is not a threshold of zero, and REQ-006's '~80%' is a target "
+            "rather than a constant -- see the comment on the key."
+        )
+    threshold = float(value)
+    if not math.isfinite(threshold) or not (0.0 < threshold <= 1.0):
+        raise PlaybookRuleThresholdNotSet(
+            f"playbook_rule_threshold is {value!r}. A posterior probability is "
+            f"bounded [0, 1], so a threshold outside (0, 1] is either a bar "
+            f"nothing can fail or one nothing can pass."
+        )
+    return threshold
 
 
 def get_brand_voice() -> dict[str, Any]:
