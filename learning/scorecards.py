@@ -260,6 +260,7 @@ def write_post_score(
     composite_score: float | None = None,
     breakout: bool = False,
     negative_signal_flag: bool = False,
+    negative_signal_unmeasurable: bool = False,
 ) -> int:
     """
     Write one `post_scores` row. Returns the publication id it is keyed on.
@@ -276,6 +277,15 @@ def write_post_score(
     REQ-004 forbids scoring before the maturation window closes, and a score row
     whose maturity timestamp was filled in by the writer is a row that cannot be
     audited against that rule. Phase 6 supplies the observed value.
+
+    `negative_signal_unmeasurable` (migration 014) is the typed absence beside
+    `negative_signal_flag`. That flag is BOOLEAN NOT NULL DEFAULT false, so
+    "there was no negative signal" and "nothing in this system can measure one"
+    are the same stored value -- and today it is always the second: no negative
+    signal (hide rate, not-interested rate, unfollow) is retrievable through the
+    bridge provider at all. A row recording only `false` asserts a measurement
+    that was never taken. Same instrument as `metrics_state_reason`'s UNVERIFIED
+    and `research/youtube.py`'s NULL trend columns: an absence that says so.
 
     Raises
     ------
@@ -304,8 +314,8 @@ def write_post_score(
     row = conn.execute(
         "INSERT INTO post_scores "
         "(publication_id, matured_at, percentile_rank, composite_score, "
-        "breakout, negative_signal_flag) "
-        "VALUES (%s, %s, %s, %s, %s, %s) RETURNING publication_id",
+        "breakout, negative_signal_flag, negative_signal_unmeasurable) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING publication_id",
         (
             publication_id,
             matured_at,
@@ -313,6 +323,7 @@ def write_post_score(
             composite_score,
             breakout,
             negative_signal_flag,
+            negative_signal_unmeasurable,
         ),
     ).fetchone()
     return int(row[0])

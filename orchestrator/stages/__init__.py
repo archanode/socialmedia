@@ -11,3 +11,4 @@ from orchestrator.stages import tracer_stages  # noqa: F401  (import for side ef
 from orchestrator.stages import generation_stage  # noqa: F401  (import for side effect)
 from orchestrator.stages import research_stage  # noqa: F401  (import for side effect)
 from orchestrator.stages import strategy_stage  # noqa: F401  (import for side effect)
+from orchestrator.stages import learning_stage  # noqa: F401  (import for side effect)
