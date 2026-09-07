@@ -67,6 +67,69 @@ site that never writes a row, so Phase 05 must still carry its own proof.
 **Next:** wave 2 (`03-02`, `03-03`). `03-02` builds the Higgsfield fake against
 the verbatim envelopes now committed at `tests/fixtures/generation/`.
 
+## 2026-09-07 — 06-03 DONE: shrinkage that does not always shrink, and a bandit that says when it knew nothing
+
+**Criterion 5's mechanism half is closed. Its live half is not, and is recorded as a refusal.**
+
+REQ-022's two verification clauses hold at the requirement's own n=12, against CONSTRUCTED rows.
+The second clause is the one this plan was really about: **a shrinkage that always pulled toward
+the pool would satisfy clause one and destroy the requirement**, so the strong channel is asserted
+on the exact displacement `(1-w)*|raw-pool|` — an equality, not a tolerance somebody chose — and a
+third test runs both channels at the same raw rate against the same pool so `n` is the only thing
+that can differ between them.
+
+The formula is pinned at three points rather than described, and the midpoint alone was proven
+insufficient: mutation (a), the inverted weight `k/(n+k)`, is also 0.5 at `n = k` and left that one
+test green while killing nine others.
+
+**The bandit is deliberately not Thompson sampling.** The roadmap says those words; 06-RESEARCH A5
+measured them against the seam's actual contract and found the mismatch, and this plan followed the
+research. A single Thompson draw from a thin posterior can read as more confident than a mature
+arm's draw that week, which would shuffle exploration placement with no reason an operator reading
+`strategy.calendar_built` could reconstruct. The signal is the posterior's SHAPE: the minimum own
+`n_obs` across a combination's constituents. **That aggregation is Claude's discretion and is
+flagged for operator review** — A5 names one equally defensible alternative.
+
+Three properties make the provenance boundary mechanical: the signal reads `n_obs` and nothing else
+(a combination whose every attribute is competitor-seeded scores 0.0); the shrinkage weight reads
+`n_obs` and nothing else (a competitor seed moves where the pool STARTS and leaves a thin channel's
+weight bit-identical); and `seed_prior` remains the only construction route, pinned by a test over
+the module's entire public surface.
+
+**One mutation survivor, and it is the finding of the plan.** The first version of "REQ-012 against
+the real bandit" asserted the exploration slot count, the committed item count and the slot INDICES
+were identical with and without a maximally confident real bandit, at five slot counts, permutation
+asserted both ways. Mutation (d2) — consult the bandit before fixing the quota — killed Phase 5's
+recorder test and left all five of those green. Of course it did: **the numeric result of a
+reordering is the same numbers.** REQ-012 is an ORDER property; only the recorder can see it, and
+until this plan the recorder had only ever watched a two-line closure. Closed with a new direct test
+that WRAPS the production `ConfidenceBandit` rather than re-implementing it, after which (d2) turns
+it red at 4, 10 and 21 slots. `strategy/allocator.py` was not modified.
+
+**Second finding, easy to assume wrong:** an all-zero bandit does not leave the week alone. Every
+combination scores 0.0, the index tie-break returns the identity ranking, and an identity ranking is
+still a ranking — `assign_attribute_combinations` moves design positions 0..N-1 into the exploration
+slots. So today's empty `posteriors` table permutes every week it touches. Only the new
+ranked-vs-declined record can say the permutation meant nothing, which is exactly threat T-06-13's
+shape. "Declined" is therefore defined by DISCRIMINATION (distinct scores), not by whether the
+callable answered.
+
+**The full run caught what the plan's chunk could not, one plan after 06-02 said the same thing.**
+The single-ACCESSOR rule D armed the moment `strategy_stage.py` imported `make_confidence_bandit`
+and fired on a long-standing `_STRATEGY_COLUMNS` f-string that has nothing to do with governed
+tables. Fixed at the SQL, not at the scan: the constant had exactly one consumer, so the shape
+guarantee comes from there being one query, and the query is now a plain literal both W and R can
+read. No exclusion added, no rule narrowed.
+
+Five mutations run and reverted, outcomes recorded verbatim in `06-03-SUMMARY.md` including the
+survivor and the two mutations that correctly left specific tests green. Suite **3,052** non-slow,
+0 failing, from a 3,011 baseline re-established across all three chunks. **$0.00** — no model call
+exists in either new path and none may be added.
+
+**Not in force:** `pooling_shrinkage_k` is null. Every pooled rate in this repository was computed
+from an explicitly-supplied k, said out loud in `POOLING_PROVEN_ONLY_UNDER_AN_EXPLICIT_K`, with a
+test that goes red the day an operator writes the number so the caveat cannot go stale.
+
 ## 2026-09-07 — 06-01 DONE: the learning spine works, and it works on data that does not exist
 
 **Read this before believing any number this phase produces.** Production holds ZERO KPI
@@ -799,7 +862,7 @@ Progress: [██░░░░░░░░] 22%
 |-------|-------|-------|----------|
 | 2 | 7 | - | - |
 | 5 | 3 | ~10h | ~3.3h |
-| 6 | 1 | ~5h | ~5h |
+| 6 | 3 | ~13h | ~4.3h |
 
 | Plan | Duration | Tasks | Files | Live cost |
 |------|----------|-------|-------|-----------|
@@ -807,6 +870,8 @@ Progress: [██░░░░░░░░] 22%
 | 05-02 | ~4h | 2 | 8 | $0.00 |
 | 05-03 | ~3h | 2 | 14 | $0.00 |
 | 06-01 | ~5h | 3 | 16 | $0.00 |
+| 06-02 | ~4h | 3 | 8 | $0.00 |
+| 06-03 | ~4h | 3 | 5 | $0.00 |
 
 **Recent Trend:**
 
@@ -1077,11 +1142,17 @@ URI. Checklist at `.planning/spikes/002-tiktok-round-trip/CHECKLIST-human-steps.
 - **`learning.scoring.CENTRAL_METRIC_BY_PLATFORM` is `[UNVERIFIED]`** (06-01). The spellings (`tiktok.views`, `instagram.reach`, `facebook.reach`) are `metrics/collector.py`'s own docstring examples, and production holds zero `metrics_timeseries` rows, so no row has ever confirmed them. The first live collection settles it. A mismatch surfaces as a growing deferral count, loudly, not as a silent zero.
 - **Winsorization is a no-op at small n by construction** (06-01), documented and tested as intended: `int(n * fraction)` is zero until n is large enough for 1-5% to name one observation. It becomes live at roughly 20 comparable posts on a channel.
 - **`SUCCESS_PERCENTILE = 0.5` is Claude's discretion** (06-01) and needs operator review. Not a governance key on purpose -- the median is the one cut point that requires no invented number.
+- **`posteriors` still has no channel key, and 06-03 hit it** (06-01, confirmed 06-03). REQ-022's thin channel and its strong counterpart cannot both hold a `scope='channel'` belief about the SAME attribute-value, so the mechanism is proven on two different attribute VALUES with a parent each. That is a faithful test of the arithmetic and NOT a test of two real channels. Criterion 5's live half needs the key AND matured volume.
+- **The minimum-`n_obs` aggregation for the bandit is Claude's discretion** (06-03) and needs operator review. 06-RESEARCH A5 recommends it and names one alternative (inverse credible-interval width) that is equally defensible and behaves differently for a high-variance attribute with many observations. `[ASSUMED]`, not measured.
+- **`w = n/(n+k)` is `[ASSUMED]` standard empirical-Bayes shrinkage** (06-03). Neither REQUIREMENTS.md nor the brief specifies a formula -- both state the property -- and no source is cited for the arithmetic. 06-RESEARCH A2's recommendation to set `k` equal to REQ-005's own evidence-threshold figure lives in the invariants comment, never as a number in code.
+- **The competitor-pattern adapter is a recorded REFUSAL, not a gap** (06-03). Three named blockers: the residential proxy is unpurchased, `competitor_median_min_n` is null, and `competitor_prior_weight` is null -- so no competitor-seeded prior can be written at all today. The one-way door is built and proven; what is absent is the thing that would walk through it.
 
 ## Session
 
-**Last session:** 2026-09-07T11:17:23.623Z
-**Stopped at:** Completed 06-02-PLAN.md — REQ-005's evidence gate, REQ-019's two total exclusions, REQ-020's remaining breadth. THE DESIGN CHANGE THE OPERATOR DIRECTED MID-PLAN: the gate does not accept a PosteriorRecord at all. It takes OwnEvidence — a type carrying no blended alpha/beta in any form, constructible only by own_evidence() behind a construction token — so 'read the own-evidence interval, never the blended one' is a TypeError at the call rather than a rule a caller must remember. Four controls in this project have already failed the remembering way. The subtraction and its provenance audit live in the SAME function, so removing the subtraction breaks the audit: mutation (b1) produced EvidenceProvenanceBroken naming the 18.0 own-evidence mass against n_obs=0, not a plausible wrong number. THE THRESHOLD IS A STOPPING RULE, NOT A COUNT: the operator sets a per-KPI precision target and n* is whatever n the data needs. Measured on constructed series at (0.9, 0.15): a zero-variance series crosses at n=8, a coin-flip series at n=28 — which is the derived-from-variance property asserted as an inequality, and lands the brief's '~20-30' without 20, 25 or 30 existing in the module. An AST scan forbids every non-structural numeric literal in learning/evidence.py (0/1/2 whitelisted BY VALUE, module level included, which is why the audit uses math.isclose rather than a tolerance constant) with a teeth test and a planted-function test proving the scope comes from the parsed file. MUTATION (a) IS THE ARGUMENT FOR THE SCAN: replacing the rule with n_obs >= 8 left 28 of 30 tests GREEN and was caught by the scan alone. FIVE MUTATIONS, FIVE KILLED, ZERO SURVIVORS — each read for its failure message, not its colour. One deliberate omission worth carrying: threshold_met carries NO n_obs > 0 conjunct, because it would be redundant AND would MASK mutation (b) — the redundant safety check would have made the suite worse. REQ-019 SHIPS THE MECHANISM REAL AND THE SIGNAL ABSENT: safety-failed posts leave the pool before any metric is read (no post_scores row afterwards, not a smaller one), flagged posts contribute ZERO observations proven on posterior deltas (a 0.5 down-weight turns two tests red at alpha 4→5, n_obs 3→4), winsorization runs before the update with the ORDER recorded via injectable seams — 5 spikes at 0.99 in a body of 0.10 stop counting as successes and alpha stays at 1.0. But negative_signal_flag has NO SOURCE: Zernio carries no unfollow, see-less, sentiment or report field, so the typed absence ships with NO PROXY and a regression test that fails if a negative-signal field ever appears. REQ-020 IS NOW COMPLETE (all three clauses). THE FULL SUITE CAUGHT WHAT THE PLAN'S CHUNK COULD NOT: importing generation.qa_gates into learning/scoring.py turned test_a_phase_five_package_cannot_reach_a_renderer[learning] red — that import graph is the checkable ground for excluding learning/ from REQ-025's SCANNED_PACKAGES. Fixed by reading the gate names off the stored qa_json row, which is strictly better than the import. Suite 3,011 non-slow, 0 failing (baseline re-established at 2,951 first). $0.00 spent. FOR THE OPERATOR, THREE ITEMS, NONE MINE TO DECIDE: confirm RESEARCH A1's CI-half-width formulation ([ASSUMED], the brief gives the property and no method) and write the per-KPI precision targets; decide the negative-signal proxy or land a real source; and the winsorized-reward reading of REQ-019 is [ASSUMED] too.
+**Last session:** 2026-09-07T14:02:23Z
+**Stopped at:** Completed 06-03-PLAN.md — REQ-022's hierarchical shrinkage, the deterministic confidence bandit, and the seam finally wired to a production caller. **CRITERION 5's MECHANISM HALF IS CLOSED AGAINST CONSTRUCTED ROWS** at REQUIREMENTS.md's own n=12; the live half is deferred as a refusal. **CLAUSE TWO IS THE WHOLE TEST:** a shrinkage that always pulled toward the pool satisfies clause one and destroys the requirement, so the strong channel is asserted on the EXACT displacement `(1-w)*|raw-pool|` rather than a chosen tolerance, and a third test runs both channels at the SAME raw rate against the SAME pool so `n` is the only variable. The formula is pinned at three points, and the midpoint alone was proven insufficient: mutation (a), the inverted weight `k/(n+k)`, left that one test GREEN while killing nine others. **THE BANDIT IS NOT THOMPSON SAMPLING** (06-RESEARCH A5): the seam's contract is a stable RANKING and a draw from a thin posterior can read as more confident than a mature arm's that week. Minimum own-`n_obs` across constituents — Claude's discretion, FLAGGED FOR OPERATOR REVIEW — reading `n_obs` and never `alpha`/`beta`, so a combination whose every attribute is competitor-seeded scores 0.0. It never raises on a missing belief, because the empty table is the NORMAL case and an exception there is indistinguishable from an outage once `_rank_by_confidence` swallows it. **ONE MUTATION SURVIVOR, AND IT IS THE FINDING:** the count-identity proof of REQ-012 against the real bandit — exploration slots, item count and slot INDICES byte-identical at five slot counts, permutation asserted both ways — SURVIVED a mutation that consulted the bandit before fixing the quota. Of course it did: the numeric result of a reordering is the same numbers. REQ-012 is an ORDER property and only the recorder can see it, and until now the recorder had only ever watched a two-line closure. Closed with a NEW direct test wrapping the PRODUCTION `ConfidenceBandit` in Phase 5's recorder; re-running the mutation turns it red at 4, 10 and 21 slots. `strategy/allocator.py` was not modified. **SECOND FINDING:** an all-zero bandit does NOT leave the week alone — the identity ranking still moves design positions 0..N-1 into the exploration slots, so today's empty `posteriors` table permutes every week it touches, and only the new ranked-vs-declined record in `output_json` plus `strategy.calendar_bandit_declined` can say the permutation meant nothing (T-06-13). 'Declined' is defined by DISCRIMINATION, not by whether the callable answered. **THE FULL RUN CAUGHT WHAT THE CHUNK COULD NOT, AGAIN:** the single-ACCESSOR rule D armed the moment `strategy_stage.py` imported the bandit and fired on a long-standing `_STRATEGY_COLUMNS` f-string — fixed at the SQL, not at the scan; no exclusion added, no rule narrowed. Five mutations run and reverted, all killed, outcomes recorded verbatim including the survivor. Suite **3,052** non-slow, 0 failing (baseline 3,011 re-established across all three chunks). $0.00 spent — no model call exists in either new path. **NOT IN FORCE:** `pooling_shrinkage_k` is null; every pooled rate in this repo came from an explicitly-supplied k, said out loud in `POOLING_PROVEN_ONLY_UNDER_AN_EXPLICIT_K`, with a test that goes red the day an operator sets it. **FOR THE OPERATOR, THREE ITEMS:** write `k` (A2 recommends REQ-005's own threshold figure, `[ASSUMED]`); confirm or replace the minimum-`n_obs` aggregation; and note that criterion 5's live half needs a channel key on `posteriors` as well as volume.
+
+PRIOR SESSION — Completed 06-02-PLAN.md — REQ-005's evidence gate, REQ-019's two total exclusions, REQ-020's remaining breadth. THE DESIGN CHANGE THE OPERATOR DIRECTED MID-PLAN: the gate does not accept a PosteriorRecord at all. It takes OwnEvidence — a type carrying no blended alpha/beta in any form, constructible only by own_evidence() behind a construction token — so 'read the own-evidence interval, never the blended one' is a TypeError at the call rather than a rule a caller must remember. Four controls in this project have already failed the remembering way. The subtraction and its provenance audit live in the SAME function, so removing the subtraction breaks the audit: mutation (b1) produced EvidenceProvenanceBroken naming the 18.0 own-evidence mass against n_obs=0, not a plausible wrong number. THE THRESHOLD IS A STOPPING RULE, NOT A COUNT: the operator sets a per-KPI precision target and n* is whatever n the data needs. Measured on constructed series at (0.9, 0.15): a zero-variance series crosses at n=8, a coin-flip series at n=28 — which is the derived-from-variance property asserted as an inequality, and lands the brief's '~20-30' without 20, 25 or 30 existing in the module. An AST scan forbids every non-structural numeric literal in learning/evidence.py (0/1/2 whitelisted BY VALUE, module level included, which is why the audit uses math.isclose rather than a tolerance constant) with a teeth test and a planted-function test proving the scope comes from the parsed file. MUTATION (a) IS THE ARGUMENT FOR THE SCAN: replacing the rule with n_obs >= 8 left 28 of 30 tests GREEN and was caught by the scan alone. FIVE MUTATIONS, FIVE KILLED, ZERO SURVIVORS — each read for its failure message, not its colour. One deliberate omission worth carrying: threshold_met carries NO n_obs > 0 conjunct, because it would be redundant AND would MASK mutation (b) — the redundant safety check would have made the suite worse. REQ-019 SHIPS THE MECHANISM REAL AND THE SIGNAL ABSENT: safety-failed posts leave the pool before any metric is read (no post_scores row afterwards, not a smaller one), flagged posts contribute ZERO observations proven on posterior deltas (a 0.5 down-weight turns two tests red at alpha 4→5, n_obs 3→4), winsorization runs before the update with the ORDER recorded via injectable seams — 5 spikes at 0.99 in a body of 0.10 stop counting as successes and alpha stays at 1.0. But negative_signal_flag has NO SOURCE: Zernio carries no unfollow, see-less, sentiment or report field, so the typed absence ships with NO PROXY and a regression test that fails if a negative-signal field ever appears. REQ-020 IS NOW COMPLETE (all three clauses). THE FULL SUITE CAUGHT WHAT THE PLAN'S CHUNK COULD NOT: importing generation.qa_gates into learning/scoring.py turned test_a_phase_five_package_cannot_reach_a_renderer[learning] red — that import graph is the checkable ground for excluding learning/ from REQ-025's SCANNED_PACKAGES. Fixed by reading the gate names off the stored qa_json row, which is strictly better than the import. Suite 3,011 non-slow, 0 failing (baseline re-established at 2,951 first). $0.00 spent. FOR THE OPERATOR, THREE ITEMS, NONE MINE TO DECIDE: confirm RESEARCH A1's CI-half-width formulation ([ASSUMED], the brief gives the property and no method) and write the per-KPI precision targets; decide the negative-signal proxy or land a real source; and the winsorized-reward reading of REQ-019 is [ASSUMED] too.
 
 PRIOR SESSION — Completed 05-05-PLAN.md, the Phase 5 GATE; see the frontmatter's last_activity_desc chain and the dated sections above for its findings. What follows below is 05-03's record, kept because its mutation discipline is the precedent 06-01 extended.
 REQ-021's attributes-before-publish refusal. Suite **2,462** non-slow, 0 failing (baseline 2,397,
