@@ -465,6 +465,77 @@ def _seed_maximum_confidence(conn, *, base=400):
             )
 
 
+def recording_confidence_bandit(conn, recorder: CallOrderRecorder):
+    """
+    The REAL `ConfidenceBandit`, wrapped so its invocations land in the recorder.
+
+    A wrapper rather than a re-implementation: the object under test is
+    `learning.posteriors.make_confidence_bandit`'s own instance, and the closure
+    below adds one `recorder.record` and forwards. Anything else would be the
+    Phase 5 stub again under a longer name.
+    """
+    from learning.posteriors import make_confidence_bandit
+
+    real = make_confidence_bandit(conn)
+
+    def bandit(combination):
+        recorder.record("bandit")
+        return real(combination)
+
+    return bandit
+
+
+@pytest.mark.parametrize("slots", [4, 10, 21])
+def test_the_quota_is_fixed_before_the_REAL_bandit_is_ever_consulted(
+    clean_b5_tables, quota_watch, slots
+):
+    """
+    Phase 5's construction-ORDER proof, re-run against the production bandit.
+
+    THIS TEST EXISTS BECAUSE A MUTATION SURVIVED. 06-03's first attempt at
+    "REQ-012 against the real bandit" asserted that the slot COUNT, the item
+    count and the exploration slot INDICES were identical with and without the
+    bandit -- and every one of those assertions passed against a mutated
+    `build_week_calendar` that consulted the bandit BEFORE fixing the quota.
+    Of course it did: the numeric result of a reordering is the same numbers.
+    Only the recorder can see the order, and until this test the recorder had
+    only ever watched a two-line closure.
+
+    That distinction matters more with the real implementation than it did with
+    the stub, because the real one reads a table: a future "resolve the floor
+    from what the bandit found" is a plausible edit, it would look reasonable in
+    review, and its count would still land in band.
+    """
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn)
+    tactic_id = _tactic_for(conn, seed)
+    _seed_maximum_confidence(conn)
+    bandit = recording_confidence_bandit(conn, quota_watch)
+
+    calendar = build_week_calendar(
+        conn,
+        asset_id=seed.asset_id,
+        channel_id=seed.channel_id,
+        tactic_id=tactic_id,
+        week_start=WEEK_START,
+        slots=slots,
+        vocabulary=vocabulary(),
+        floor=TEST_EXPLORATION_FLOOR,
+        bandit=bandit,
+    )
+
+    assert quota_watch.events.count("quota") == 1
+    assert quota_watch.events[0] == "quota", (
+        f"the REAL bandit was consulted before the quota was fixed: "
+        f"{quota_watch.events[:3]}"
+    )
+    assert "bandit" in quota_watch.events, (
+        "this test proves nothing unless the real bandit was actually reached"
+    )
+    assert quota_watch.events.index("quota") < quota_watch.events.index("bandit")
+    assert calendar.exploration_slots == math.ceil(slots * TEST_EXPLORATION_FLOOR)
+
+
 def _exploration_positions(calendar) -> frozenset[int]:
     """Which SLOT INDICES of this week explore, from what was committed."""
     order = {item_id: i for i, item_id in enumerate(calendar.content_item_ids)}
