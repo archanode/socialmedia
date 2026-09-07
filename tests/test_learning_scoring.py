@@ -1181,11 +1181,25 @@ def test_a_safety_failure_is_an_exclusion_even_before_the_window_closes(
     assert young not in {pid for pid, _ in outcome.deferred}
 
 
-def test_a_failed_caption_compliance_verdict_excludes_the_same_way(clean_b5_tables):
+@pytest.mark.parametrize(
+    "gate", [*qa_gates.GATE_ORDER, qa_gates.COMPLIANCE_KEY]
+)
+def test_every_gate_the_pipeline_can_record_excludes_the_same_way(
+    clean_b5_tables, gate
+):
     """
-    `COMPLIANCE_KEY` is deliberately NOT a sixth member of `GATE_ORDER`, and the
-    reward pool has to know that. Both keys are IMPORTED, so a sixth gate added
-    upstream is covered here the day it exists.
+    EVERY verdict key `run_gates` can write, including `COMPLIANCE_KEY` -- which
+    is deliberately NOT a sixth member of `GATE_ORDER` and which the reward pool
+    still has to honour.
+
+    Parametrized over the IMPORTED list so a sixth gate added upstream is
+    covered here the day it exists. The import lives in the TEST and not in
+    `learning/scoring.py`: `tests/test_no_text_render_bypass.py` proves by
+    import graph that nothing under `learning/` can reach `generation`, and that
+    proof is the checkable ground for excluding this package from REQ-025's
+    renderer tripwire. Production therefore reads the gate names off the stored
+    row instead -- which covers an unknown sixth gate with nothing to keep in
+    step -- and this test is where the two are held against each other.
     """
     conn = clean_b5_tables
     channel = construct_channel(conn)
@@ -1194,12 +1208,86 @@ def test_a_failed_caption_compliance_verdict_excludes_the_same_way(clean_b5_tabl
     construct_reading(conn, publication_id, 250.0, platform=channel.platform)
 
     verdicts = passing_verdicts()
-    verdicts[qa_gates.COMPLIANCE_KEY] = {"passed": False, "status": "deny"}
+    verdicts[gate] = {"passed": False, "skipped": False, "reason": "constructed"}
     construct_selected_variant(conn, publication_id, qa_json=verdicts)
 
     outcome = score_newly_matured(conn, now=NOW, winsorize_fraction=WINSORIZE)
     assert (publication_id, scoring.SAFETY_GATE_FAILED) in outcome.excluded
-    assert scoring.QA_VERDICT_KEYS == (*qa_gates.GATE_ORDER, qa_gates.COMPLIANCE_KEY)
+    detail = conn.execute(
+        "SELECT detail FROM events "
+        " WHERE category = 'learning.scoring_excluded' ORDER BY id DESC LIMIT 1"
+    ).fetchone()[0]
+    assert detail["failed_gates"] == [gate], (
+        "the gate that actually fired is the one an operator needs named"
+    )
+
+
+def test_the_scoring_module_does_not_reach_the_generation_package(clean_b5_tables):
+    """
+    The architectural constraint that shaped `_failed_safety_gates`, asserted
+    where the temptation lives rather than only in the tripwire that found it.
+
+    Reading Phase 3's QA verdict is exactly the kind of job that invites
+    `from generation.qa_gates import GATE_ORDER`, and doing so silently
+    invalidates the exclusion in `test_the_scanned_package_list_has_not_drifted`
+    -- `learning/` would have to move into REQ-025's SCANNED_PACKAGES, on the
+    strength of an import that only wanted five strings. Measured: the import
+    turned `test_a_phase_five_package_cannot_reach_a_renderer[learning]` red.
+    """
+    import ast
+    import pathlib
+
+    root = pathlib.Path(__file__).resolve().parents[1] / "learning"
+    offenders = {}
+    for path in sorted(root.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        reached = [
+            node.module
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom)
+            and (node.module or "").split(".")[0] == "generation"
+        ]
+        reached += [
+            alias.name
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Import)
+            for alias in node.names
+            if alias.name.split(".")[0] == "generation"
+        ]
+        if reached:
+            offenders[path.name] = reached
+    assert offenders == {}, offenders
+
+
+def test_a_skipped_gate_is_not_reported_as_the_failure(clean_b5_tables):
+    """
+    `run_gates` short-circuits: after the first failure every remaining gate is
+    written as `{"passed": False, "skipped": True}`. Counting those would report
+    five failures for one and bury the one that fired.
+    """
+    conn = clean_b5_tables
+    channel = construct_channel(conn)
+    construct_comparison_set(conn, channel, [100.0, 200.0, 300.0], days_ago=40.0)
+    publication_id = construct_publication(conn, channel, days_ago=20.0)
+    construct_reading(conn, publication_id, 250.0, platform=channel.platform)
+
+    # The exact shape `run_gates` writes when `spec` fails first.
+    verdicts = {"spec": {"passed": False, "skipped": False, "reason": "constructed"}}
+    for name in qa_gates.GATE_ORDER[1:]:
+        verdicts[name] = {
+            "passed": False,
+            "skipped": True,
+            "reason": "not run: gate 'spec' already failed",
+        }
+    construct_selected_variant(conn, publication_id, qa_json=verdicts)
+
+    outcome = score_newly_matured(conn, now=NOW, winsorize_fraction=WINSORIZE)
+    assert (publication_id, scoring.SAFETY_GATE_FAILED) in outcome.excluded
+    detail = conn.execute(
+        "SELECT detail FROM events "
+        " WHERE category = 'learning.scoring_excluded' ORDER BY id DESC LIMIT 1"
+    ).fetchone()[0]
+    assert detail["failed_gates"] == ["spec"]
 
 
 def test_a_missing_qa_verdict_is_not_a_safety_failure(clean_b5_tables):

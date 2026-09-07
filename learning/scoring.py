@@ -72,7 +72,6 @@ import psycopg
 from agents.roster import GROWTH_AGENT_ROLE
 from config.settings import ACCOUNT_TIERS, get_account_tier_boundaries
 from db.client import log_event
-from generation.qa_gates import COMPLIANCE_KEY, GATE_ORDER
 from learning.posteriors import PosteriorRecord, update_posterior
 from learning.scorecards import write_post_score
 from metrics.collector import (
@@ -700,17 +699,6 @@ def _latest_reading(
     return None if row is None else float(row[0])
 
 
-#: Every key in `content_variants.qa_json` that carries a pass/fail verdict.
-#:
-#: IMPORTED from `generation.qa_gates`, both halves. `GATE_ORDER` is the five
-#: media gates and `COMPLIANCE_KEY` is the caption verdict that deliberately is
-#: not a sixth member of it. Restating either here would let a sixth gate be
-#: added upstream and stay invisible to the reward pool -- and the gate most
-#: likely to be added later is the one somebody added because something got
-#: through.
-QA_VERDICT_KEYS: tuple[str, ...] = (*GATE_ORDER, COMPLIANCE_KEY)
-
-
 def _failed_safety_gates(
     conn: psycopg.Connection, publication_id: int
 ) -> tuple[str, ...]:
@@ -721,6 +709,18 @@ def _failed_safety_gates(
     was actually published. A failing verdict on an unselected variant is a
     verdict about something nobody saw.
 
+    THE GATE NAMES ARE DERIVED FROM THE ROW, NOT FROM AN IMPORT, and that is not
+    laziness about coupling -- it is the only version of this that works.
+    `tests/test_no_text_render_bypass.py` proves by import graph that no module
+    under `learning/` can reach `generation`, which is the checkable ground for
+    excluding this package from REQ-025's renderer tripwire; importing
+    `qa_gates.GATE_ORDER` here to get the names would invalidate that exclusion
+    outright (measured: it turned
+    `test_a_phase_five_package_cannot_reach_a_renderer[learning]` red). Reading
+    the keys off the stored verdict is also STRICTLY BETTER than the import
+    would have been: a sixth gate added upstream is covered here the moment a
+    row carries it, with nothing to keep in step.
+
     ASYMMETRY WITH `qa_gates.all_passed`, ON PURPOSE. That function requires
     every gate to be present and passing, because it decides `is_selected` and
     "we never got around to checking" must not select a variant. This function
@@ -730,6 +730,11 @@ def _failed_safety_gates(
     would silently drain the reward pool of every publication made before Phase
     3's gates existed, which is a way of starving REQ-005 that no test would
     ever show as an error.
+
+    A `skipped` verdict is not counted as the failure either. `run_gates` marks
+    every gate after a failure as `{"passed": False, "skipped": True}`, so
+    counting those would report five failures for one, and the one that actually
+    fired is the one an operator needs named.
     """
     row = conn.execute(
         "SELECT v.qa_json FROM publications p "
@@ -742,9 +747,13 @@ def _failed_safety_gates(
         return ()
     verdicts = dict(row[0])
     return tuple(
-        key
-        for key in QA_VERDICT_KEYS
-        if isinstance(verdicts.get(key), dict) and verdicts[key].get("passed") is False
+        sorted(
+            key
+            for key, verdict in verdicts.items()
+            if isinstance(verdict, dict)
+            and verdict.get("passed") is False
+            and not verdict.get("skipped")
+        )
     )
 
 
