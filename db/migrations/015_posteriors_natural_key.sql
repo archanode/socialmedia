@@ -1,0 +1,79 @@
+-- 015: `posteriors` gets the unique constraint its own writer said it needed.
+--
+-- THE DEFECT THIS CLOSES (06-REVIEW CR-05)
+-- ---------------------------------------------------------------------------
+-- `learning.posteriors.update_posterior` shipped with this docstring:
+--
+--     "There is no `ON CONFLICT` clause because `posteriors` has no unique
+--      constraint on (scope, attribute, value) -- only a lookup index -- so the
+--      read-then-write runs inside one transaction rather than pretending a
+--      constraint exists."
+--
+-- The hazard is stated correctly and the mitigation does not close it. A
+-- transaction is not a lock. `SELECT ... FOR UPDATE` takes ROW locks, and when
+-- the row does not exist there is no row to lock -- so at READ COMMITTED two
+-- concurrent callers both see `existing is None` and both INSERT. The result is
+-- two rows for one belief, and then:
+--
+--   * `read_posterior` had no `ORDER BY` and no `LIMIT` and called `.fetchone()`,
+--     so every subsequent read picked an arbitrary one of the two. Half the
+--     system's evidence about that attribute disappears from every gate, every
+--     bandit score and every pooled rate -- SILENTLY, because
+--     `learning.evidence.own_evidence`'s provenance audit passes: whichever row
+--     is read is internally consistent.
+--
+--   * `seed_prior`'s `PriorAlreadySeeded` refusal is defeated by the same race.
+--     That is the one-way door built specifically to contain CLAUDE.md's named
+--     worst failure -- an `[M]` laundered into a fact -- and the same competitor
+--     evidence could be folded in twice with nothing on either row recording it.
+--
+-- The window is not theoretical even with `trigger_learning_pipeline` driving
+-- assets in sequence: `run_posteriors` runs on autocommit connections, an
+-- operator resuming a run by hand while the scheduled job is live reaches it,
+-- and so does a second run created deliberately. `learning_stage.py`'s own
+-- reasoning for the 8th-of-month cadence is that two governance writers must not
+-- share a window; the same reasoning applies here and was not applied.
+--
+-- The database is the only place this can be enforced. A unique index makes the
+-- second INSERT wait for the first and then fail (or, with `ON CONFLICT`, fold
+-- into it), which is exactly what the read-then-write was trying and failing to
+-- imitate in application code.
+--
+-- ZERO-RISK, MEASURED RATHER THAN ASSUMED
+-- ---------------------------------------------------------------------------
+-- Checked directly on 2026-09-07, read-only, against BOTH live databases:
+--
+--   production (`supabase_db_url`)   posteriors: 0 rows, 0 duplicate keys
+--   suite      (`supabase_db_url_test`) posteriors: 0 rows, 0 duplicate keys
+--
+-- So there is nothing to back-fill and no policy to invent for merging
+-- duplicates. If this file is ever applied to a database that DOES hold
+-- duplicates it fails loudly on the index build rather than silently choosing a
+-- winner -- the correct direction, and the same one migration 014 took for its
+-- `SET NOT NULL`s.
+--
+-- A CORRECTION TO THE REVIEW, worth recording because a later reader will
+-- otherwise mis-date the schema: 06-REVIEW says "production is at migration
+-- 014". It is not. Production's `schema_migrations` ledger stops at
+-- 013_publications_metrics_state_sync_stalled.sql and `strategy_freezes` does
+-- not exist there -- 014 was written during Phase 6 and has only ever been
+-- applied to the suite's database. 014 and 015 will apply together on the next
+-- `db.migrate` run against production.
+--
+-- WHY A UNIQUE INDEX AND NOT A UNIQUE CONSTRAINT
+-- ---------------------------------------------------------------------------
+-- `ON CONFLICT (scope, attribute, value)` -- the inference form the Python side
+-- now uses -- is satisfied by either. `CREATE UNIQUE INDEX IF NOT EXISTS` is
+-- idempotent in a way `ADD CONSTRAINT` is not (Postgres has no
+-- `ADD CONSTRAINT IF NOT EXISTS`), and this runner applies files exactly once
+-- but is re-run by hand often enough that idempotence is worth having.
+--
+-- The pre-existing `idx_posteriors_lookup` covers the same three columns and is
+-- now redundant: a unique index serves every lookup a plain one did. It is
+-- DROPPED rather than left, because two indexes on one column list is a write
+-- cost paid for nothing and a later reader has to work out which is load-bearing.
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_posteriors_scope_attribute_value
+    ON posteriors (scope, attribute, value);
+
+DROP INDEX IF EXISTS idx_posteriors_lookup;

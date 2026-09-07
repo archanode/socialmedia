@@ -370,11 +370,20 @@ def read_posterior(
     would have no way to tell "we have never looked at this" from "we looked and
     learned nothing". `strategy/correlation.py` refuses the same collapse for
     the same reason.
+
+    `ORDER BY id LIMIT 1` even though migration 015's unique index now makes a
+    second row impossible. 06-REVIEW CR-05: this query used to have neither and
+    called `.fetchone()`, so if two rows ever existed the answer depended on
+    physical row order -- a query about BELIEFS whose result changes with a
+    vacuum. The index is the fix; this is the belt, kept because it costs
+    nothing and because a query that is deterministic on its own terms does not
+    silently become order-dependent again if somebody drops the index.
     """
     row = conn.execute(
         "SELECT id, scope, attribute, value, alpha, beta, n_obs, "
         "prior_source, prior_alpha, prior_beta, updated_at FROM posteriors "
-        "WHERE scope = %s AND attribute = %s AND value = %s",
+        "WHERE scope = %s AND attribute = %s AND value = %s "
+        "ORDER BY id LIMIT 1",
         (scope, attribute, value),
     ).fetchone()
     return None if row is None else _row_to_record(row)
@@ -409,10 +418,26 @@ def update_posterior(
     call sites is a rule that holds in one of them.
 
     Creates the row if it does not exist, with the uninformative Beta(1,1) prior
-    migration 002 defaults to, `prior_source='uninformative'`. There is no
-    `ON CONFLICT` clause because `posteriors` has no unique constraint on
-    (scope, attribute, value) -- only a lookup index -- so the read-then-write
-    runs inside one transaction rather than pretending a constraint exists.
+    migration 002 defaults to, `prior_source='uninformative'`.
+
+    THE INSERT IS `ON CONFLICT ... DO UPDATE`, AND THE PREVIOUS VERSION'S
+    REASONING FOR NOT HAVING ONE WAS THE DEFECT (06-REVIEW CR-05). It said:
+    "there is no `ON CONFLICT` clause because `posteriors` has no unique
+    constraint on (scope, attribute, value) -- only a lookup index -- so the
+    read-then-write runs inside one transaction rather than pretending a
+    constraint exists." The hazard is named correctly and a transaction does not
+    close it: `SELECT ... FOR UPDATE` takes ROW locks, and there is no row to
+    lock on the insert path, so at READ COMMITTED two concurrent callers both
+    see `existing is None` and both INSERT. Two rows for one belief, after which
+    every read picks one of them and half the evidence about that attribute
+    disappears -- silently, because `own_evidence`'s audit passes on whichever
+    row is read.
+
+    Migration 015 adds the unique index, so the conflict target now exists and
+    the second writer folds into the first instead of duplicating it. The
+    `SELECT ... FOR UPDATE` is KEPT: it still serialises two updates of an
+    EXISTING row, which is the case row locks were always right for, and it is
+    what lets the returned record carry the pre-update state for the caller.
     """
     _require_scope(scope)
     if successes < 0 or failures < 0:
@@ -431,11 +456,28 @@ def update_posterior(
         ).fetchone()
 
         if existing is None:
+            # ON CONFLICT DO UPDATE, not DO NOTHING and not a bare INSERT. A
+            # concurrent caller that created this key between our SELECT and our
+            # INSERT has already committed its own observations, so the honest
+            # resolution is to ADD ours to theirs -- which is what a conjugate
+            # update means. DO NOTHING would silently drop this run's evidence,
+            # and a bare INSERT would raise a raw integrity error from inside a
+            # stage transaction with nothing naming the belief it was about.
+            #
+            # `posteriors.alpha + %s` reads the CURRENT row rather than
+            # `excluded.alpha`: `excluded` holds what we tried to insert
+            # (1 + successes), which would overwrite the other writer's mass
+            # with our own and discard the seeded prior if one existed.
             row = conn.execute(
                 "INSERT INTO posteriors "
                 "(scope, attribute, value, alpha, beta, n_obs, prior_source, "
                 "prior_alpha, prior_beta) "
                 "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                "ON CONFLICT (scope, attribute, value) DO UPDATE SET "
+                "alpha = posteriors.alpha + %s, "
+                "beta = posteriors.beta + %s, "
+                "n_obs = posteriors.n_obs + %s, "
+                "updated_at = now() "
                 "RETURNING id, scope, attribute, value, alpha, beta, n_obs, "
                 "prior_source, prior_alpha, prior_beta, updated_at",
                 (
@@ -448,6 +490,9 @@ def update_posterior(
                     PRIOR_SOURCE_UNINFORMATIVE,
                     1.0,
                     1.0,
+                    successes,
+                    failures,
+                    successes + failures,
                 ),
             ).fetchone()
             return _row_to_record(row)
@@ -526,26 +571,24 @@ def seed_prior(
             )
 
     with conn.transaction():
-        existing = conn.execute(
-            "SELECT id, prior_source, prior_alpha, prior_beta FROM posteriors "
-            "WHERE scope = %s AND attribute = %s AND value = %s FOR UPDATE",
-            (scope, attribute, value),
-        ).fetchone()
-        if existing is not None:
-            raise PriorAlreadySeeded(
-                f"a posterior already exists for ({scope}, {attribute}, "
-                f"{value!r}) with prior_source={existing[1]!r} and seed "
-                f"({existing[2]}, {existing[3]}). A prior is initialized once "
-                f"and never re-blended: a second seed folds the same "
-                f"third-party evidence in twice and leaves nothing on the row "
-                f"recording that it happened."
-            )
-
-        row = conn.execute(
+        # THE DOOR IS SHUT BY THE DATABASE, NOT BY THE READ ABOVE IT
+        # (06-REVIEW CR-05). This used to be a `SELECT ... FOR UPDATE` followed
+        # by a Python `if existing is not None: raise`. `FOR UPDATE` locks ROWS,
+        # and on the seed path there is no row to lock -- so two concurrent
+        # seeders both saw `None`, both inserted, and the same third-party
+        # evidence went in twice with nothing on either row recording it. That
+        # is CLAUDE.md's named worst failure, `[M]`-into-fact, arriving through
+        # the one mechanism built to contain it.
+        #
+        # `ON CONFLICT DO NOTHING` + a rowcount check makes the refusal the
+        # DATABASE's answer. The loser of the race inserts zero rows and raises,
+        # whichever order they arrive in.
+        cursor = conn.execute(
             "INSERT INTO posteriors "
             "(scope, attribute, value, alpha, beta, n_obs, prior_source, "
             "prior_alpha, prior_beta) "
             "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) "
+            "ON CONFLICT (scope, attribute, value) DO NOTHING "
             "RETURNING id, scope, attribute, value, alpha, beta, n_obs, "
             "prior_source, prior_alpha, prior_beta, updated_at",
             (
@@ -560,8 +603,28 @@ def seed_prior(
                 alpha0,
                 beta0,
             ),
+        )
+        row = cursor.fetchone()
+        if row is not None:
+            return _row_to_record(row)
+
+        # We lost. Re-read the winner so the refusal names what is actually on
+        # the row rather than what we were about to write -- an operator reading
+        # this needs to know whose prior is in force, not whose was refused.
+        existing = conn.execute(
+            "SELECT id, prior_source, prior_alpha, prior_beta FROM posteriors "
+            "WHERE scope = %s AND attribute = %s AND value = %s "
+            "ORDER BY id LIMIT 1",
+            (scope, attribute, value),
         ).fetchone()
-        return _row_to_record(row)
+        raise PriorAlreadySeeded(
+            f"a posterior already exists for ({scope}, {attribute}, "
+            f"{value!r}) with prior_source={existing[1]!r} and seed "
+            f"({existing[2]}, {existing[3]}). A prior is initialized once "
+            f"and never re-blended: a second seed folds the same "
+            f"third-party evidence in twice and leaves nothing on the row "
+            f"recording that it happened."
+        )
 
 
 # ---------------------------------------------------------------------------

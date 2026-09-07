@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import math
 
+import psycopg
 import pytest
 
 from config import settings
@@ -57,6 +58,7 @@ from learning import posteriors as posteriors_module
 from learning.posteriors import (
     PRIOR_SOURCE_COMPETITOR,
     PoolingUnmeasurable,
+    PriorAlreadySeeded,
     ShrunkRate,
     confidence_signal,
     make_confidence_bandit,
@@ -1098,3 +1100,168 @@ def test_the_bandit_reports_ranked_only_when_it_could_discriminate(
     assert bandit(other) == 10.0
     assert bandit.outcome == "ranked"
     assert bandit.posteriors_found > 0
+
+
+# ---------------------------------------------------------------------------
+# 8. The natural key: one row per belief, enforced by the DATABASE
+# ---------------------------------------------------------------------------
+#
+# 06-REVIEW CR-05. `update_posterior` justified having no `ON CONFLICT` clause
+# on the grounds that `posteriors` had no unique constraint, and closed the gap
+# with `SELECT ... FOR UPDATE` inside a transaction. `FOR UPDATE` takes ROW
+# locks, and on the insert path there is no row to lock -- so at READ COMMITTED
+# two callers both see nothing and both INSERT. Two rows for one belief, after
+# which every read picks one of them and half the system's evidence about that
+# attribute disappears SILENTLY, because `own_evidence`'s provenance audit
+# passes on whichever row it happens to get.
+#
+# EVERY TEST BELOW HAS TO DEFEAT THE OLD CODE, and driving the writers twice
+# does not: the second call finds the row and updates it, green under both
+# versions. So they attack the one moment that matters -- the row appearing
+# BETWEEN our SELECT and our INSERT -- either at the database directly or
+# through a connection whose belief SELECT reports nothing, which is exactly
+# what a concurrent caller observes at READ COMMITTED.
+
+
+POSTERIOR_KEY = dict(scope="global", attribute="hook_type", value="question")
+
+
+def posterior_row_count(conn, key: dict) -> int:
+    return int(
+        conn.execute(
+            "SELECT count(*) FROM posteriors "
+            " WHERE scope = %s AND attribute = %s AND value = %s",
+            (key["scope"], key["attribute"], key["value"]),
+        ).fetchone()[0]
+    )
+
+
+class _NoRow:
+    def fetchone(self):
+        return None
+
+
+class BlindToTheWinner:
+    """
+    A connection whose `FOR UPDATE` belief read returns nothing.
+
+    NOT a fake database -- every other statement goes to the real one. This
+    simulates the ONE observation a concurrent caller makes at READ COMMITTED:
+    the row was not there when I looked, and it is there by the time I write.
+    """
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def execute(self, sql, params=None):
+        if "FOR UPDATE" in sql and "FROM posteriors" in sql:
+            return _NoRow()
+        if params is None:
+            return self._inner.execute(sql)
+        return self._inner.execute(sql, params)
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+def test_the_belief_key_is_unique_in_the_database_not_only_in_the_writer(
+    clean_b5_tables,
+):
+    """
+    The duplicate is attempted AT THE DATABASE, because that is what has to fail.
+
+    Application code cannot prevent this and the previous version's docstring
+    said as much while claiming a transaction would do instead. Migration 015's
+    unique index is the only thing that makes a second row impossible.
+    """
+    conn = clean_b5_tables
+    update_posterior(conn, **POSTERIOR_KEY, successes=3, failures=1)
+    assert posterior_row_count(conn, POSTERIOR_KEY) == 1
+
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        conn.execute(
+            "INSERT INTO posteriors (scope, attribute, value, alpha, beta, n_obs) "
+            "VALUES (%s, %s, %s, 1, 1, 0)",
+            (
+                POSTERIOR_KEY["scope"],
+                POSTERIOR_KEY["attribute"],
+                POSTERIOR_KEY["value"],
+            ),
+        )
+
+
+def test_a_racing_insert_folds_its_evidence_in_rather_than_dropping_it(
+    clean_b5_tables,
+):
+    """
+    The loser of the insert race ADDS its observations. It does not overwrite.
+
+    `ON CONFLICT DO UPDATE SET alpha = posteriors.alpha + %s`, and NOT
+    `excluded.alpha`. The difference is the whole correctness of the branch:
+    `excluded` holds `1 + successes`, so using it would replace the winner's
+    accumulated mass with this caller's and discard any seeded prior underneath
+    it. `DO NOTHING` would discard OUR evidence instead. The seeded competitor
+    prior on the constructed row is there so a clobber is visible in
+    `prior_alpha` as well as in `alpha`.
+    """
+    conn = clean_b5_tables
+    conn.execute(
+        "INSERT INTO posteriors (scope, attribute, value, alpha, beta, n_obs, "
+        "prior_source, prior_alpha, prior_beta) "
+        "VALUES (%s, %s, %s, 8.0, 3.0, 5, 'competitor', 4.0, 2.0)",
+        (
+            POSTERIOR_KEY["scope"],
+            POSTERIOR_KEY["attribute"],
+            POSTERIOR_KEY["value"],
+        ),
+    )
+
+    record = update_posterior(
+        BlindToTheWinner(conn), **POSTERIOR_KEY, successes=2, failures=1
+    )
+
+    assert posterior_row_count(conn, POSTERIOR_KEY) == 1, "the race duplicated the row"
+    assert record.alpha == 10.0, "our 2 successes must be ADDED to their 8"
+    assert record.beta == 4.0
+    assert record.n_obs == 8
+    assert record.prior_source == PRIOR_SOURCE_COMPETITOR
+    assert (record.prior_alpha, record.prior_beta) == (4.0, 2.0), (
+        "the seeded prior was overwritten -- `excluded.*` was used where "
+        "`posteriors.*` was meant"
+    )
+
+
+def test_the_one_way_seed_door_is_shut_by_the_database(clean_b5_tables, monkeypatch):
+    """
+    `seed_prior`'s refusal survives a caller that cannot see the existing row.
+
+    The refusal used to be a Python `if` over a read that locks nothing when the
+    row is absent, so two concurrent seeders both saw `None` and both inserted:
+    the same competitor evidence folded in twice, with nothing on either row
+    recording it. CLAUDE.md's named worst failure, arriving through the one
+    mechanism built to contain it.
+    """
+    conn = clean_b5_tables
+    monkeypatch.setattr(settings, "get_competitor_prior_weight", lambda: 25.0)
+    monkeypatch.setattr(posteriors_module, "get_competitor_prior_weight", lambda: 25.0)
+
+    first = seed_prior(
+        conn, **POSTERIOR_KEY, alpha0=4.0, beta0=2.0, source=PRIOR_SOURCE_COMPETITOR
+    )
+    assert first.n_obs == 0
+
+    with pytest.raises(PriorAlreadySeeded) as caught:
+        seed_prior(
+            BlindToTheWinner(conn),
+            **POSTERIOR_KEY,
+            alpha0=4.0,
+            beta0=2.0,
+            source=PRIOR_SOURCE_COMPETITOR,
+        )
+    # The refusal names what is ON THE ROW, not what was refused.
+    assert "competitor" in str(caught.value)
+    assert posterior_row_count(conn, POSTERIOR_KEY) == 1
+    still = read_posterior(conn, **POSTERIOR_KEY)
+    assert (still.alpha, still.beta) == (4.0, 2.0), (
+        "the second seed blended third-party evidence in twice"
+    )
