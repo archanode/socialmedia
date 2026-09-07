@@ -1402,8 +1402,15 @@ def test_a_down_weighted_veto_would_be_visible_in_the_deltas(clean_b5_tables):
         conn, scope="global", attribute="hook_type", value="question"
     )
 
+    # THE SECOND FOLD MUST BE INDEPENDENT OF THE FIRST, and since 06-REVIEW
+    # CR-01 that takes three deletes rather than two: `posterior_folds` is the
+    # ledger that makes a re-fold a no-op, so leaving it would have the second
+    # call skip `clean_ids` and process only the vetoed post. The assertion
+    # below is unchanged -- this resets the same class of state the other two
+    # deletes already reset, and nothing about what is being compared moves.
     conn.execute("DELETE FROM playbook")
     conn.execute("DELETE FROM posteriors")
+    conn.execute("DELETE FROM posterior_folds")
 
     scoring.fold_scored_publications(
         conn, clean_ids + [flagged], winsorize_fraction=WINSORIZE

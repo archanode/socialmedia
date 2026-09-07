@@ -322,6 +322,18 @@ def run_posteriors(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
     nowhere to record WHICH channel it is about. 06-03's hierarchical pooling is
     where that gains a key; writing `scope='channel'` today would produce rows
     that claim a specificity the table cannot express.
+
+    RE-ENTRY IS SAFE, AND IT IS THE FOLD THAT MAKES IT SO (06-REVIEW CR-01).
+    This body used to be the one learning stage with no idempotency guard: a
+    crash partway through counted the same observations into the beliefs twice,
+    permanently, in the direction that promotes -- and nothing downstream could
+    detect it, because `own_evidence`'s audit doubles on both sides. The guard
+    is `posterior_folds` (migration 016), checked and written inside
+    `fold_scored_publications` rather than here, for 06-02's reason: a guardrail
+    implemented in an orchestration body is a guardrail the next caller does not
+    get. What this body adds is the RECORD -- `publications_already_folded` and
+    `reentered`, so a resumed run that correctly folds nothing does not read
+    like a month in which nothing matured.
     """
     scoring_output = _stage_output(conn, run_id, STAGE_SCORING)
     publication_ids = [int(pid) for pid in scoring_output.get("scored_publication_ids", [])]
@@ -332,7 +344,7 @@ def run_posteriors(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
     # by whichever stage body happens to call it. A guardrail implemented in an
     # orchestration body is a guardrail the next caller does not get.
     result = fold_scored_publications(
-        conn, publication_ids, winsorize_fraction=WINSORIZE_FRACTION
+        conn, publication_ids, winsorize_fraction=WINSORIZE_FRACTION, run_id=run_id
     )
 
     written_entries = 0
@@ -361,7 +373,15 @@ def run_posteriors(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
         written_entries += 1
 
     return {
-        "publications_folded": len(publication_ids),
+        "publications_folded": len(publication_ids) - len(result.already_folded),
+        "publications_offered": len(publication_ids),
+        # RE-ENTRY, NAMED (06-REVIEW CR-01). A resumed run that folds nothing
+        # because everything was already counted and a quiet month in which
+        # nothing matured both produce zero belief updates, and they mean
+        # opposite things. `posterior_folds` is what tells them apart, and this
+        # is where an operator reads the answer.
+        "publications_already_folded": list(result.already_folded),
+        "reentered": bool(result.already_folded),
         "publications_in_reward_pool": len(result.pool.observations),
         # TOTAL EXCLUSION, named. REQ-019 gives negative signals veto power over
         # reinforcing a post, and a vetoed publication contributes zero

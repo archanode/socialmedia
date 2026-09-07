@@ -1433,6 +1433,12 @@ class FoldResult:
     #: guessed at: an attribute inferred here is a belief about a choice nobody
     #: made.
     missing_attributes: tuple[int, ...]
+    #: Publications this call SKIPPED because `posterior_folds` already held
+    #: them (06-REVIEW CR-01). Non-empty means a re-entry after an interrupted
+    #: stage, and it must stay distinguishable from a month in which nothing
+    #: matured -- both produce zero belief updates and they mean opposite
+    #: things.
+    already_folded: tuple[int, ...] = ()
 
 
 def build_reward_pool(
@@ -1576,6 +1582,26 @@ def holdout_evidence(
     return own_evidence(record)
 
 
+def already_folded(
+    conn: psycopg.Connection, publication_ids: list[int] | tuple[int, ...]
+) -> frozenset[int]:
+    """
+    Which of these publications have already been folded into the beliefs.
+
+    Reads `posterior_folds` (migration 016). Public because "has this been
+    counted" is a question an operator and a test both have to be able to ask
+    without going through the fold.
+    """
+    if not publication_ids:
+        return frozenset()
+    rows = conn.execute(
+        "SELECT publication_id FROM posterior_folds "
+        " WHERE publication_id = ANY(%s)",
+        ([int(value) for value in publication_ids],),
+    ).fetchall()
+    return frozenset(int(row[0]) for row in rows)
+
+
 def fold_scored_publications(
     conn: psycopg.Connection,
     publication_ids: list[int],
@@ -1583,9 +1609,10 @@ def fold_scored_publications(
     winsorize_fraction: float,
     winsorize: Any = None,
     update: Any = None,
+    run_id: int | None = None,
 ) -> FoldResult:
     """
-    Fold a run's scored publications into per-attribute Beta posteriors.
+    Fold a run's scored publications into per-attribute Beta posteriors. ONCE.
 
     THE ONE ENTRY POINT where a score becomes a belief, and therefore the one
     place the two REQ-019 guardrails have to hold together: the pool is built
@@ -1596,12 +1623,58 @@ def fold_scored_publications(
     `update` defaults to `learning.posteriors.update_posterior`, which is the
     only writer of `posteriors`. Injecting a recorder does not create a second
     write path; it wraps the same one.
+
+    IDEMPOTENT BY LEDGER, AND THIS IS THE ONE STAGE THAT NEEDED IT BUILT
+    ---------------------------------------------------------------------
+    06-REVIEW CR-01. `state_machine.py`'s contract says a re-entered stage may
+    re-run a body that already had its effect, and that a naturally idempotent
+    body needs no more. The other three learning stages ARE naturally idempotent
+    -- `post_scores`' primary key, the already-frozen skip, `_swap`'s CAS -- and
+    this one was a pure accumulation with no natural key at all, re-deriving its
+    whole tally from `scored_publication_ids` on every entry. A crash partway
+    through counted those attributes twice, permanently, in the direction that
+    PROMOTES.
+
+    And nothing downstream could see it: `own_evidence`'s provenance audit
+    compares `n_obs` against the own-evidence mass, and a double fold doubles
+    both, so the audit stays consistent. That is the audit's blind spot, stated
+    plainly here because the audit's own docstring does not state it -- it proves
+    a row's internal arithmetic, never how many times the world was counted into
+    it.
+
+    So: publications already in `posterior_folds` are SKIPPED before the pool is
+    built, and the ledger rows are written INSIDE the same transaction as the
+    belief updates. Those two together are what make it safe. The skip alone
+    would leave a window between the last `update_posterior` and the ledger
+    write; the transaction alone would leave a second run free to fold again.
+
+    THE WHOLE FOLD IS ONE TRANSACTION. These are autocommit connections, so each
+    `update_posterior` used to commit independently and a crash could leave the
+    beliefs half-moved -- a state no reader could identify and no operator could
+    undo. `conn.transaction()` nests via savepoints, so wrapping the loop does
+    not disturb `update_posterior`'s own transaction, and N is the number of
+    categorical attributes (six), not the number of publications.
+
+    `run_id` is FORENSIC and optional: it records which run folded a publication.
+    The guarantee does not depend on it, which is deliberate -- a protection a
+    caller has to remember to opt into is a protection the next caller does not
+    get.
     """
     update_fn = update_posterior if update is None else update
 
+    requested = [int(value) for value in publication_ids]
+    seen = already_folded(conn, requested)
+    # Order preserved, duplicates within one call dropped: an id listed twice in
+    # `scored_publication_ids` would otherwise be counted twice inside a single
+    # fold, which the ledger cannot catch because it is checked once up front.
+    pending: list[int] = []
+    for publication_id in requested:
+        if publication_id not in seen and publication_id not in pending:
+            pending.append(publication_id)
+
     pool = build_reward_pool(
         conn,
-        publication_ids,
+        pending,
         winsorize_fraction=winsorize_fraction,
         winsorize=winsorize,
     )
@@ -1631,25 +1704,47 @@ def fold_scored_publications(
             counts[0 if observation.is_success else 1] += 1
 
     updates: list[BeliefUpdate] = []
-    for (attribute, value), (successes, failures) in sorted(tally.items()):
-        record = update_fn(
-            conn,
-            scope="global",
-            attribute=attribute,
-            value=value,
-            successes=successes,
-            failures=failures,
-        )
-        updates.append(
-            BeliefUpdate(
+    # ONE TRANSACTION over every belief moved AND the ledger rows that say they
+    # were moved. If this commits, the beliefs and the record of them agree; if
+    # it does not, neither happened and the re-entry folds cleanly. A ledger
+    # written after a separate commit would leave exactly the window CR-01 is
+    # about, one statement narrower.
+    with conn.transaction():
+        for (attribute, value), (successes, failures) in sorted(tally.items()):
+            record = update_fn(
+                conn,
+                scope="global",
                 attribute=attribute,
                 value=value,
                 successes=successes,
                 failures=failures,
-                record=record,
             )
-        )
+            updates.append(
+                BeliefUpdate(
+                    attribute=attribute,
+                    value=value,
+                    successes=successes,
+                    failures=failures,
+                    record=record,
+                )
+            )
+
+        # EVERY pending id, not only the ones that moved a belief. A vetoed
+        # publication and one with no `content_attributes` row both contributed
+        # nothing, and both were PROCESSED -- leaving them out of the ledger
+        # would make every later run re-read them forever and would make
+        # "already folded" mean "already changed something", which is a
+        # different and much weaker claim.
+        for publication_id in pending:
+            conn.execute(
+                "INSERT INTO posterior_folds (publication_id, run_id) "
+                "VALUES (%s, %s) ON CONFLICT (publication_id) DO NOTHING",
+                (publication_id, run_id),
+            )
 
     return FoldResult(
-        pool=pool, updates=tuple(updates), missing_attributes=tuple(missing)
+        pool=pool,
+        updates=tuple(updates),
+        missing_attributes=tuple(missing),
+        already_folded=tuple(sorted(seen)),
     )

@@ -56,6 +56,7 @@ from learning.agent_kpis import (
     EmptyObservationWindow,
     write_agent_scorecards_for_period,
 )
+from learning.posteriors import read_posterior
 from learning.scorecards import SelfAssessmentRefused, write_scorecard
 from learning.scoring import (
     CENTRAL_METRIC_BY_PLATFORM,
@@ -520,6 +521,113 @@ def test_two_assets_breaking_together_are_classified_platform_wide_by_the_stage(
         second.asset_id,
     }
     assert len(stepcheck["freezes_recorded"]) == 2
+
+
+def belief_snapshot(conn) -> dict[tuple[str, str], tuple[float, float, int]]:
+    """
+    Every belief this run moved, read through the single accessor.
+
+    `read_posterior` rather than a raw SELECT: REQ-006's rule is that the
+    statistical columns leave `learning.posteriors` only inside a
+    `PosteriorRecord`, and a test that reached around it would be modelling the
+    exact read the rule forbids.
+    """
+    keys = conn.execute(
+        "SELECT scope, attribute, value FROM posteriors ORDER BY id"
+    ).fetchall()
+    out = {}
+    for scope, attribute, value in keys:
+        record = read_posterior(
+            conn, scope=str(scope), attribute=str(attribute), value=str(value)
+        )
+        out[(str(attribute), str(value))] = (
+            record.alpha,
+            record.beta,
+            record.n_obs,
+        )
+    return out
+
+
+def test_an_interrupted_posteriors_stage_re_enters_without_double_counting(
+    clean_b5_tables, monkeypatch
+):
+    """
+    06-REVIEW CR-01, driven THROUGH THE REAPER'S SCENARIO rather than around it.
+
+    `run_posteriors` was the one learning stage with no idempotency guard. Its
+    body is a pure accumulation -- `alpha += successes` on autocommit
+    connections -- driven by a fold that re-derives its whole tally from the
+    scoring stage's `scored_publication_ids` on every entry. A crash partway
+    through leaves the reaper marking the stage `interrupted`, `resume_run`
+    re-claims it, and every observation is counted twice. Permanently: there is
+    no way to un-fold.
+
+    NOTHING DOWNSTREAM COULD DETECT IT, and that is why this test has to exist
+    rather than an assertion on `own_evidence`. The provenance audit compares
+    `n_obs` against the own-evidence mass and a double fold doubles BOTH, so the
+    audit stays green on corrupted rows. The corruption is in the direction that
+    PROMOTES -- the credible interval narrows as if twice the evidence existed,
+    so REQ-005's sufficiency threshold clears on half the observations it was
+    meant to require.
+
+    A SECOND RUN WOULD NOT REPRODUCE THIS and a test built that way would pass
+    under the old code: scoring is idempotent, so a second run's scoring output
+    is empty and its fold has nothing to double. The defect needs the SAME run's
+    stage re-entered against the SAME scoring output, which is exactly what the
+    reaper plus `resume_run` produce. So the stage row is put back to
+    `interrupted` -- the status the reaper writes -- and the run is resumed.
+    """
+    conn = clean_b5_tables
+    supply_governance(monkeypatch)
+    cycle = build_cycle(conn, seed=11, effect=EFFECT_STRENGTH, blocks=SMALL_BLOCKS)
+
+    run_id = drive_learning_run(conn, cycle.asset_id)
+    before = belief_snapshot(conn)
+    assert before, "the first fold moved no belief, so there is nothing to double"
+    playbook_before = int(
+        conn.execute("SELECT count(*) FROM playbook").fetchone()[0]
+    )
+    folded = {
+        int(row[0])
+        for row in conn.execute(
+            "SELECT publication_id FROM posterior_folds"
+        ).fetchall()
+    }
+    assert folded == set(cycle.publication_ids), (
+        f"the ledger must record every publication the fold processed; got "
+        f"{sorted(folded)} against {sorted(cycle.publication_ids)}"
+    )
+
+    # The reaper's scenario, written the way the reaper writes it.
+    conn.execute(
+        "UPDATE pipeline_stages SET status = 'interrupted', completed_at = NULL "
+        " WHERE run_id = %s AND stage_name = %s",
+        (run_id, learning_stage.STAGE_POSTERIORS),
+    )
+    conn.execute(
+        "UPDATE pipeline_runs SET status = 'interrupted' WHERE id = %s", (run_id,)
+    )
+    assert resume_run(conn, run_id) == "completed"
+
+    assert belief_snapshot(conn) == before, (
+        "the re-entered fold moved a belief a second time -- every observation "
+        "in this run has now been counted twice, and no audit in the system can "
+        "see it"
+    )
+    assert (
+        int(conn.execute("SELECT count(*) FROM playbook").fetchone()[0])
+        == playbook_before
+    ), "the re-entry duplicated every playbook row"
+
+    # And the stage SAYS it re-entered, so a resumed run that correctly folds
+    # nothing is distinguishable from a month in which nothing matured.
+    posteriors_output = stage_outputs(conn, run_id)["learning_posteriors"]
+    assert posteriors_output["reentered"] is True
+    assert set(posteriors_output["publications_already_folded"]) == set(
+        cycle.publication_ids
+    )
+    assert posteriors_output["publications_folded"] == 0
+    assert posteriors_output["posteriors_updated"] == 0
 
 
 def test_the_stepcheck_stage_precedes_promotion_in_the_rows_not_in_a_list(

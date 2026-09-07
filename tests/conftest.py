@@ -109,6 +109,13 @@ B5_TABLES = (
     # listing it explicitly is what makes "nobody truncates this" impossible to
     # arrive at by deleting an unrelated FK later.
     "strategy_freezes",
+    # Phase 6's REQ-005 fold ledger (migration 016, 06-REVIEW CR-01). Listed for
+    # the same reason `strategy_freezes` is: it is FK-attached to `publications`
+    # so CASCADE reaches it anyway, and naming it is what stops "nobody
+    # truncates this" from arriving silently if that FK is ever changed. A
+    # leftover row here makes the NEXT test's fold a no-op, which shows up as a
+    # belief that did not move rather than as an error.
+    "posterior_folds",
     "post_scores",
     "metrics_timeseries",
     "publications",
