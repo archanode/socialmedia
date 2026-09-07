@@ -1,18 +1,18 @@
 ---
 gsd_state_version: 1.0
-current_phase: 5
-current_phase_name: Agent team and strategy cascade
+current_phase: 6
+current_phase_name: Learning loop
 status: executing
-stopped_at: "Completed 05-05-PLAN.md — the Phase 5 GATE. Two cycles kept structurally apart: a seeded mechanism cycle (constructed findings, scripted answers) and a DEGRADED-LIVE cycle whose research is built by the production path (snapshot_trends over the Creative Center bodies captured live 2026-09-04, then deliver_digest with three SkippedSources declared) so the empty competitor/pattern/own-performance sections are named by the code that would name them in production. The live cascade ran TWICE against real Sonnet and Haiku: 12 calls, $1.6285 and $1.3047, zero calls the SDK did not price — the first measurement of a full-breadth run and the first Haiku-through-this-SDK figures outside 04-06. REQ-011 cleared the live gate first try both times. THE FINDING: the five-critic round BLOCKED on both live runs and never on a scripted one, and it was right — Growth caught a composite_score compared across two different formula bases (the data gap itself) and a maturation_window_days.facebook value inferred rather than sourced, which is the [M]-into-fact failure caught by a live critic before it reached a row; art_director caught a fixed min_exploration_variant_posts_per_week contradicting REQ-012's percentage floor; growth_analytics caught a 30-day window that cannot accumulate enough matured observations to clear the draft's own evidence threshold. A live cascade has therefore NEVER produced an activatable strategy — the mechanism is proven, the outcome is not. Mutation b (STAGE_CRITIQUE removed from STAGE_NAMES) turned SEVEN tests red and not one on the verdicts assertion — all seven on run status, because the positional script's verdict answers slid into the tactic calls; closed with a new SchemaRoutedQuery-driven test under which the mutated pipeline COMPLETES and the missing stage is the only thing that can fail. Suite 2,593 non-slow, 0 failing (baseline 2,559, +34). REQUIREMENTS.md deliberately UNCHANGED: REQ-012 and REQ-021 stay Partial because exploration_floor and pairwise_correlation_ceiling are still null."
-last_updated: "2026-09-06T10:39:35.730Z"
-last_activity: 2026-09-06
-last_activity_desc: "Phase 5 plan 03 executed: REQ-007's two clauses are enforced by two different mechanisms and mutated against each other in BOTH directions -- disabling the row-keyed self-grading refusal turned 3 tests red and left the single-writer AST scan green, planting a second writer turned 1 test red and left all 36 refusal tests green. Database grants were ruled out by BYPASSRLS, not by preference. REQ-021 now refuses a publish with no content_attributes row at the ONE pre-platform seam both ops/submit.py paths reach, and the WIRING itself is mutation-proven: deleting the call left all 21 unit tests green and turned 5 seam tests red. BREAKING: `python -m ops.submit` requires --attr NAME=VALUE for all six categorical columns, because run_submit creates the item it publishes and the guard may not infer attributes. Suite 2,462 non-slow, 0 failing, $0.00. PRIOR: Phase 5 plan 02 executed: criteria 3 and 5 became mechanical properties. The exploration quota is fixed BEFORE any confidence is consulted and the order is what is asserted — a pure-reorder mutation with byte-identical output still goes red. The calendar's attribute assignment is now a pairwise-balanced greedy design measuring 0.027-0.072 Cramer's V over an aligned quarter, and the module asserts BOTH that the quarter is decorrelated and that one week is not, so the scope caveat cannot rot. pairwise_correlation_ceiling ships null and refuses, because criterion 5's 'defined ceiling' is defined nowhere in this project and 0.3 is an [ASSUMED] textbook convention that lives only in the invariants comment and in explicit test arguments, policed by an AST scan. Two findings worth carrying: a straddled 13-week window at four posts/week reaches 0.244 (a rolling-window fix was measured at 0.66 and rejected), and the plan's mis-keyed-tally mutation SURVIVED both tests it was predicted to kill because Cramer's V is invariant under every injective re-indexing — closed with three new counts-matrix tests. Suite 2,397 non-slow, zero spend. PRIOR: Phase 5 plan 01 (the tracer) executed: the cascade spine runs end to end against LIVE Sonnet on SEEDED findings, and every artefact says the findings are seeded — Phase 4 cannot produce real ones today, so this is evidence about the cascade and not about research. REQ-011's gate is proven where it matters: an AST scan establishes that run_agent_stage and run_structured_call are the ONLY two doors into a model from strategy/, both validate internally, and a narrative-only answer therefore dead-letters the stage rather than becoming a row. Two mutation SURVIVORS were caught and closed with new direct tests rather than reshaped assertions. Cost is the phase's live finding: $0.8387 for a five-call cascade, single calls measured $0.10-$0.29 with nearly 3x run-to-run variance, and a ceiling I had guessed at $0.30 refused a normal call — which incidentally exercised the unmeasured-cost absence path live and unplanned. current_phase advanced to 5; Phases 3 and 4 remain built-but-unsealed with their operator tails open."
+stopped_at: "Completed 06-01-PLAN.md — the Phase 6 TRACER. One constructed matured publication travelled the whole learning spine on day one: REQ-004 maturation gate -> log-then-percentile composite bounded [0,1] -> a post_scores row through the REQ-007 single writer -> a Beta posterior with structural provenance -> a playbook row read back as a typed PlaybookEntry, driven through the production state machine on a new learning pipeline registered DARK. EVERY PROOF RAN AGAINST CONSTRUCTED ROWS — production has zero KPI observations (metrics_timeseries 0, post_scores 0, posteriors 0, playbook 0), and every fixture, helper and stage output says so in its own words. THE DECISION THAT GOES BEYOND THE PRECEDENT: learning/playbook.py and learning/posteriors.py are single ACCESSORS, not single writers — an AST Rule R forbids a STATISTICAL READ of either table outside them. REQ-007 restricts WHO WRITES so open reads cost nothing; REQ-006 restricts HOW A BELIEF MAY BE READ, and a later SELECT posterior_prob + `if row.posterior_prob:` would misread a legitimate 0.0 — a real, strongly-held belief that an attribute does NOT work — as no belief at all. Rule R's LIMIT is pinned by its own test (SELECT count(*) and SELECT id do not fire), and the argument lives in the scan docstring so the next reader meets it before simplifying. THREE PLAN-CHECK FINDINGS ARE NOW MECHANICAL: sync_stalled appears in NO exclusion set (the scorer imports COLLECTION_ENDING_STATES and a test asserts IDENTITY); an unreadable row that already holds a matured series IS scored, because _mark_unreadable fires on a 404 regardless of prior readings; and `metrics_state IS NOT NULL` is banned as a predicate — that is terminal_reported, true for every state. Migration 014 proves its own FILE by three-way agreement (file text / live CHECK / module constants), because apply_pending never re-runs an applied file, and applies after pending 012/013 in ONE call against a scratch schema built to 011. Seven mutations, seven caught, ZERO survivors. Suite 2,951 non-slow, 0 failing (baseline 2,799). $0.00 spent — no model call is reachable from any module in this phase. SIX NEW NULL KEYS refuse today; competitor_prior_weight most sharply, so no competitor-seeded prior can be written at all. FOR THE OPERATOR: SUCCESS_PERCENTILE = 0.5 (above the channel own trailing median) is Claude's discretion, flagged for review."
+last_updated: "2026-09-07T18:05:00.000Z"
+last_activity: 2026-09-07
+last_activity_desc: "Phase 6 plan 01 (the TRACER) executed: the learning spine runs end to end on CONSTRUCTED rows through the production state machine, and every artefact says the rows are constructed -- production has zero KPI observations, so this phase is evidence about MECHANISM and about nothing else. Criterion 4 closed at the mechanism level: a day-2 TikTok post cannot reach post_scores and its safety pull succeeds on the same row. REQ-006 is enforced on READS as well as writes (Rule R), deliberately beyond REQ-007's write-only precedent, with the limit pinned so counts and ids stay legal. sync_stalled is DEFERRED and never excluded; the set is imported by identity from metrics.collector. Migration 014 proves its own file against the live schema, and applies after pending 012/013 in one call. Seven mutations, seven caught, zero survivors. Suite 2,951 non-slow, $0.00. PRIOR: Phase 5 plan 03 executed: REQ-007's two clauses are enforced by two different mechanisms and mutated against each other in BOTH directions -- disabling the row-keyed self-grading refusal turned 3 tests red and left the single-writer AST scan green, planting a second writer turned 1 test red and left all 36 refusal tests green. Database grants were ruled out by BYPASSRLS, not by preference. REQ-021 now refuses a publish with no content_attributes row at the ONE pre-platform seam both ops/submit.py paths reach, and the WIRING itself is mutation-proven: deleting the call left all 21 unit tests green and turned 5 seam tests red. BREAKING: `python -m ops.submit` requires --attr NAME=VALUE for all six categorical columns, because run_submit creates the item it publishes and the guard may not infer attributes. Suite 2,462 non-slow, 0 failing, $0.00. PRIOR: Phase 5 plan 02 executed: criteria 3 and 5 became mechanical properties. The exploration quota is fixed BEFORE any confidence is consulted and the order is what is asserted — a pure-reorder mutation with byte-identical output still goes red. The calendar's attribute assignment is now a pairwise-balanced greedy design measuring 0.027-0.072 Cramer's V over an aligned quarter, and the module asserts BOTH that the quarter is decorrelated and that one week is not, so the scope caveat cannot rot. pairwise_correlation_ceiling ships null and refuses, because criterion 5's 'defined ceiling' is defined nowhere in this project and 0.3 is an [ASSUMED] textbook convention that lives only in the invariants comment and in explicit test arguments, policed by an AST scan. Two findings worth carrying: a straddled 13-week window at four posts/week reaches 0.244 (a rolling-window fix was measured at 0.66 and rejected), and the plan's mis-keyed-tally mutation SURVIVED both tests it was predicted to kill because Cramer's V is invariant under every injective re-indexing — closed with three new counts-matrix tests. Suite 2,397 non-slow, zero spend. PRIOR: Phase 5 plan 01 (the tracer) executed: the cascade spine runs end to end against LIVE Sonnet on SEEDED findings, and every artefact says the findings are seeded — Phase 4 cannot produce real ones today, so this is evidence about the cascade and not about research. REQ-011's gate is proven where it matters: an AST scan establishes that run_agent_stage and run_structured_call are the ONLY two doors into a model from strategy/, both validate internally, and a narrative-only answer therefore dead-letters the stage rather than becoming a row. Two mutation SURVIVORS were caught and closed with new direct tests rather than reshaped assertions. Cost is the phase's live finding: $0.8387 for a five-call cascade, single calls measured $0.10-$0.29 with nearly 3x run-to-run variance, and a ceiling I had guessed at $0.30 refused a normal call — which incidentally exercised the unmeasured-cost absence path live and unplanned. current_phase advanced to 5; Phases 3 and 4 remain built-but-unsealed with their operator tails open."
 state_head: 3412103ab18be4db3eb513da2616445d5b5eb290
 progress:
   total_phases: 8
   completed_phases: 2
-  total_plans: 31
-  completed_plans: 29
+  total_plans: 35
+  completed_plans: 30
   percent: 25
 ---
 
@@ -66,6 +66,94 @@ site that never writes a row, so Phase 05 must still carry its own proof.
 
 **Next:** wave 2 (`03-02`, `03-03`). `03-02` builds the Higgsfield fake against
 the verbatim envelopes now committed at `tests/fixtures/generation/`.
+
+## 2026-09-07 — 06-01 DONE: the learning spine works, and it works on data that does not exist
+
+**Read this before believing any number this phase produces.** Production holds ZERO KPI
+observations — `metrics_timeseries` 0, `post_scores` 0, `posteriors` 0, `playbook` 0,
+`experiments` 0 (verified 2026-09-06) — and the two publications this system ever made were deleted
+from the platforms before any metric was collected. Every proof in 06-01 ran against **constructed
+rows**, and every fixture, helper, module docstring and stage `output_json` says so in its own
+words. This is evidence about MECHANISM: that the gate refuses, that the arithmetic stays in range,
+that the provenance is structural, that the pipeline runs. It is not evidence about content, about
+attributes, or about what works. CLAUDE.md puts this phase last for exactly that reason.
+
+**Criterion 4 is closed at the mechanism level.** A day-2 TikTok publication provably cannot reach
+`post_scores` — the refusal fires before any read of the comparison set and before any write — and
+the safety pull on that same row succeeds, with `publications.status` untouched at `'published'`
+(REQ-001: a metrics decision may not edit the publish path's idempotency vocabulary).
+
+**The decision that goes beyond the precedent, and the reason it had to.** `learning/playbook.py`
+and `learning/posteriors.py` are single **ACCESSORS**, not single writers: an AST rule (Rule R)
+forbids a STATISTICAL READ of either table outside them. `learning/scorecards.py` says, correctly
+for REQ-007, that "reading either table is legal everywhere... a rule that forbade reading is a rule
+that gets routed around" — and that sentence must not be carried over. REQ-007 restricts WHO WRITES,
+so open reads cost it nothing. **REQ-006 restricts HOW A BELIEF MAY BE READ**, and the unguarded
+path is concrete rather than hypothetical: a later agent-context builder runs its own
+`SELECT posterior_prob, status FROM playbook`, gets a bare float, writes `if row.posterior_prob:` —
+and a posterior of exactly `0.0`, a real and strongly held belief that the attribute does NOT work,
+is falsy in Python and reads as "no belief at all". The belief inverts silently while every test of
+the accessor stays green, because the accessor was never involved.
+
+**Rule R's LIMIT is pinned by its own test**, and that is half the design: `SELECT count(*)` and
+`SELECT id` do not fire, because a cardinality cannot misread a belief and 06-04's rollback proof
+counts both tables. A rule that flags everything is a rule people turn off. The scan's constants are
+also asserted BY AST to be built from literals only — a scan that took its forbidden list from the
+module it scans is disarmed by editing that module — and non-vacuity is asserted for both W and R,
+so moving the statistical reads out of an accessor turns the suite red instead of leaving the
+exclusion shielding a module that is no longer one.
+
+**Three plan-check findings are now mechanical rather than remembered.**
+
+1. `sync_stalled` appears in NO exclusion set. `learning/scoring.py` names no metrics state at all —
+   it imports `COLLECTION_ENDING_STATES` and tests membership, so the correct rule falls out of the
+   import. A test asserts **identity** (`is`), not equality, so a copy fails and extending the
+   frozenset upstream extends the scorer for free.
+2. `unreadable` does NOT mean "never produced readings". `_mark_unreadable` fires on a 404 regardless
+   of prior readings, so a post deleted *after* its window closed carries `unreadable` alongside a
+   complete matured series — and is scored. The predicate is `matured AND no usable series AND
+   collection_stopped`, all three conjuncts load-bearing.
+3. `metrics_state IS NOT NULL` is banned as a predicate and a test asserts it appears in no SQL
+   literal. That is `terminal_reported`, which is true for **every** state.
+
+**Migration 014 proves its own FILE, not the residue of an old run.** `apply_pending` applies only
+unapplied files and the suite's database persists between sessions, so once a migration has run its
+text and the database have no remaining connection — a wrong or reverted migration ships green. 014
+asserts a three-way agreement between the vocabulary the file declares, the vocabulary the live
+CHECK enforces, and the module constants, for both of its new CHECKs (which are therefore named
+rather than left to Postgres's auto-naming). And the production scenario is proven directly: a
+scratch schema built to 011, then driven forward by ONE `apply_pending` call that runs 012, 013 and
+014 in order.
+
+**Seven mutations, seven caught, zero survivors.** The one that matters most: adding
+`METRICS_STATE_SYNC_STALLED` to the scorer's exclusion set turned the two deferral tests and the
+identity test red while **both `unreadable` tests stayed green** — so the suite provably
+distinguishes the two states. That is the exact error caught in an earlier draft of the plan, and
+constructed data would otherwise have ratified it in silence.
+
+**Eight governance keys, none defaulted.** Six ship null and refuse, one (`evidence_thresholds`)
+ships `{}` and refuses per missing KPI entry, one (`learning_trigger_enabled`) ships `false`.
+`evidence_thresholds` was **REPURPOSED** to hold per-KPI precision targets rather than raw counts: a
+count there would be exactly the hardcoded constant REQ-005 forbids, sitting in the governance file
+where later work would cite it as settled. `competitor_prior_weight` is the sharpest of the six —
+today no competitor-seeded prior can be written at all, which is the intended state, because a
+competitor prior is the shortest path from other people's audiences to a confident number about
+ours.
+
+**Suite 2,951 non-slow, 0 failing (baseline 2,799). $0.00 spent** — no model call is reachable from
+any module in this phase; the spine is arithmetic and SQL.
+
+**Three scope-drift checks earned their keep in one session**, all three catching a real gap rather
+than a hypothetical one: `B5_TABLES` did not know about `strategy_freezes`, `NULL_KEY_REFUSALS` did
+not know about six null keys, and the cascade scan's import-graph check found
+`orchestrator/stages/learning_stage.py` importing `strategy.correlation` with no scan covering it.
+`test_schema_port.py` also caught migration 014's three new columns — its contract is an exact
+column set, and the discharge for a deliberate extension is writing it down, not relaxing the check.
+
+**FOR THE OPERATOR — one definitional choice made by Claude:** a scored post counts as a SUCCESS for
+the Beta update at `percentile_rank >= 0.5`, above the channel's own trailing median. Deliberately
+not a governance key: the median is the one cut point that requires no number to be invented, and
+any other bar would be a constant nothing in this project sources.
 
 ## 2026-09-05 — 04-05 DONE: the official SDK leaked the key on the happy path
 
@@ -699,7 +787,7 @@ Progress: [███░░░░░░░] 25%
 
 **Velocity:**
 
-- Total plans completed: 7
+- Total plans completed: 8
 - Average duration: —
 - Total execution time: —
 
@@ -709,12 +797,14 @@ Progress: [███░░░░░░░] 25%
 |-------|-------|-------|----------|
 | 2 | 7 | - | - |
 | 5 | 3 | ~10h | ~3.3h |
+| 6 | 1 | ~5h | ~5h |
 
 | Plan | Duration | Tasks | Files | Live cost |
 |------|----------|-------|-------|-----------|
 | 05-01 | ~3h | 3 | 15 | $0.8387 |
 | 05-02 | ~4h | 2 | 8 | $0.00 |
 | 05-03 | ~3h | 2 | 14 | $0.00 |
+| 06-01 | ~5h | 3 | 16 | $0.00 |
 
 **Recent Trend:**
 
@@ -971,14 +1061,23 @@ URI. Checklist at `.planning/spikes/002-tiktok-round-trip/CHECKLIST-human-steps.
 - strategy_trigger_enabled ships FALSE and the monthly cascade is DARK. Third application of T-03-22, with its own reason: this is the one recurring job that WRITES GOVERNANCE (constraints every level is bound by, promoted to active when the critique passes), and nothing downstream consumes a calendar yet since generation_trigger_enabled is also false. Operator item: flipping it is a config edit made once, next to the spend cap.
 - Phase 5 gate: exploration_floor and pairwise_correlation_ceiling both ship null and refuse. REQ-012 is proven under a supplied floor but NOT IN FORCE; criterion 5's 'defined ceiling' is defined nowhere (0.3 is [ASSUMED] prose, and a design-cycle-straddling window measures 0.244). Operator must write both numbers before an unattended calendar or a production-path audit is possible. Both are inventoried in tests/test_strategy_cycle.py::NULL_KEY_REFUSALS, which goes RED when either is set.
 
+- Phase 6 gate, six new null keys (06-01): `pooling_shrinkage_k`, `step_change_freeze_cycles`, `step_change_sensitivity`, `competitor_prior_weight`, `account_tier_boundaries`, `playbook_rule_threshold` all ship null and refuse with named `InvariantNotSet` subclasses. `competitor_prior_weight` is the sharpest — no competitor-seeded prior can be written AT ALL until an operator decides how much somebody else's audience may say about ours. `playbook_rule_threshold` makes `PlaybookEntry.is_a_rule_in_force` RAISE rather than answer, so no belief can act as a rule. All six are inventoried in tests/test_strategy_cycle.py::NULL_KEY_REFUSALS, which goes RED when any is set.
+- `evidence_thresholds` was REPURPOSED in 06-01 and still ships `{}`: it holds per-KPI PRECISION TARGETS (`credible_level`, `target_halfwidth`), not raw counts. A count there would be exactly the hardcoded constant REQ-005 forbids. `get_evidence_thresholds()` returning `{}` is unchanged and legitimate; `get_evidence_precision(kpi)` is what fails closed, on a missing ENTRY.
+- `learning_trigger_enabled` ships FALSE and the learning pipeline is DARK. Fourth application of T-03-22, and this one has a reason beyond caution: the loop has nothing to learn from. Zero rows in `metrics_timeseries`, `post_scores`, `posteriors` and `playbook`, and six of its governing numbers null — a recurring trigger would run a pipeline that correctly refuses, on a cadence, forever.
+
 ## Deferred Items
 
-None yet.
+- **`posteriors` has no channel or platform key** (06-01). The tracer writes `scope='global'` because a channel-scoped belief has nowhere to record WHICH channel it is about -- the table has `scope` but no FK. 06-03's hierarchical pooling needs that key; writing `scope='channel'` today would claim a specificity the table cannot express.
+- **`learning.scoring.CENTRAL_METRIC_BY_PLATFORM` is `[UNVERIFIED]`** (06-01). The spellings (`tiktok.views`, `instagram.reach`, `facebook.reach`) are `metrics/collector.py`'s own docstring examples, and production holds zero `metrics_timeseries` rows, so no row has ever confirmed them. The first live collection settles it. A mismatch surfaces as a growing deferral count, loudly, not as a silent zero.
+- **Winsorization is a no-op at small n by construction** (06-01), documented and tested as intended: `int(n * fraction)` is zero until n is large enough for 1-5% to name one observation. It becomes live at roughly 20 comparable posts on a channel.
+- **`SUCCESS_PERCENTILE = 0.5` is Claude's discretion** (06-01) and needs operator review. Not a governance key on purpose -- the median is the one cut point that requires no invented number.
 
 ## Session
 
-**Last session:** 2026-09-06T10:39:35.374Z
-**Stopped at:** Completed 05-05-PLAN.md — the Phase 5 GATE. Two cycles kept structurally apart: a seeded mechanism cycle (constructed findings, scripted answers) and a DEGRADED-LIVE cycle whose research is built by the production path (snapshot_trends over the Creative Center bodies captured live 2026-09-04, then deliver_digest with three SkippedSources declared) so the empty competitor/pattern/own-performance sections are named by the code that would name them in production. The live cascade ran TWICE against real Sonnet and Haiku: 12 calls, $1.6285 and $1.3047, zero calls the SDK did not price — the first measurement of a full-breadth run and the first Haiku-through-this-SDK figures outside 04-06. REQ-011 cleared the live gate first try both times. THE FINDING: the five-critic round BLOCKED on both live runs and never on a scripted one, and it was right — Growth caught a composite_score compared across two different formula bases (the data gap itself) and a maturation_window_days.facebook value inferred rather than sourced, which is the [M]-into-fact failure caught by a live critic before it reached a row; art_director caught a fixed min_exploration_variant_posts_per_week contradicting REQ-012's percentage floor; growth_analytics caught a 30-day window that cannot accumulate enough matured observations to clear the draft's own evidence threshold. A live cascade has therefore NEVER produced an activatable strategy — the mechanism is proven, the outcome is not. Mutation b (STAGE_CRITIQUE removed from STAGE_NAMES) turned SEVEN tests red and not one on the verdicts assertion — all seven on run status, because the positional script's verdict answers slid into the tactic calls; closed with a new SchemaRoutedQuery-driven test under which the mutated pipeline COMPLETES and the missing stage is the only thing that can fail. Suite 2,593 non-slow, 0 failing (baseline 2,559, +34). REQUIREMENTS.md deliberately UNCHANGED: REQ-012 and REQ-021 stay Partial because exploration_floor and pairwise_correlation_ceiling are still null.
+**Last session:** 2026-09-07T18:05:00.000Z
+**Stopped at:** Completed 06-01-PLAN.md — the Phase 6 TRACER. The learning spine runs end to end on CONSTRUCTED rows through the production state machine; production has zero KPI observations and every artefact says the rows are constructed. Criterion 4 closed at the mechanism level. REQ-006 enforced on statistical READS as well as writes (Rule R), with its limit pinned so counts and ids stay legal. `sync_stalled` is DEFERRED and never excluded; the set is imported by identity. Migration 014 proves its own file against the live schema and applies after pending 012/013 in one call. Seven mutations, seven caught, zero survivors. Suite 2,951 non-slow, 0 failing (baseline 2,799), $0.00. Six new null keys refuse today. **Resume at:** 06-02-PLAN.md (wave 2).
+
+PRIOR SESSION — Completed 05-05-PLAN.md, the Phase 5 GATE; see the frontmatter's last_activity_desc chain and the dated sections above for its findings. What follows below is 05-03's record, kept because its mutation discipline is the precedent 06-01 extended.
 REQ-021's attributes-before-publish refusal. Suite **2,462** non-slow, 0 failing (baseline 2,397,
 +65 tests), **$0.00** spent — no model call exists in either new path and none may be added. Two
 commits: 39aedd9 (learning/scorecards.py + the two-rule AST scan + the row-keyed self-grading
