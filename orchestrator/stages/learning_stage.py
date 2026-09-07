@@ -534,9 +534,18 @@ def run_stepcheck(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
 
     Runs the detector over every channel with enough series, on every platform
     this system has a central metric for, and writes a `strategy_freezes` row
-    for each break. The stage that follows it in the SAME run consults those
-    freezes -- that ordering is the requirement, and it is asserted at the
+    for each FREEZABLE break. The stage that follows it in the SAME run consults
+    those freezes -- that ordering is the requirement, and it is asserted at the
     state-machine seam rather than here.
+
+    A BREAK IS NOT AUTOMATICALLY A FREEZE (06-REVIEW CR-03). Every break is
+    reported in `output["breaks"]`; only `verdict.is_freezable` ones -- a drop,
+    or a `platform_wide` classification -- write a row. A channel-side RISE is
+    detected, classified, counted in `reported_not_frozen` and left alone,
+    because freezing a channel for improving refuses the promotion of the
+    strategy that caused the improvement. `learning.step_change`'s
+    `FREEZE_DIRECTIONS` owns that rule and `record_freeze` enforces it
+    independently of this body.
 
     DEGRADED-RUN DISCIPLINE, `research_stage`'s. Neither governance number
     exists: `step_change_sensitivity` and `step_change_freeze_cycles` are both
@@ -564,6 +573,11 @@ def run_stepcheck(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
         "checked": 0,
         "breaks": [],
         "freezes_recorded": [],
+        #: Breaks DETECTED and deliberately not frozen -- a channel-side rise
+        #: (06-REVIEW CR-03). Counted separately from `freezes_recorded` so an
+        #: operator reading `output_json` can tell "the detector saw nothing"
+        #: from "the detector saw an improvement and correctly left it alone".
+        "reported_not_frozen": 0,
         "skipped_channels": [],
         "refusals": {},
         "constructed_data": (
@@ -645,6 +659,18 @@ def run_stepcheck(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
                 ),
             }
             output["breaks"].append(record)
+            # DIRECTION DECIDES THE FREEZE (06-REVIEW CR-03), and the break is
+            # reported EITHER WAY. A channel-side rise is worth an operator's
+            # attention and is not a platform shift to be insulated from -- it
+            # is a content result, and freezing it refuses the promotion of the
+            # strategy that produced it. Recorded before the freeze-window
+            # refusal below so `not_freezable` cannot be mistaken for a
+            # governance gap.
+            record["freezable"] = bool(verdict.is_freezable)
+            if not verdict.is_freezable:
+                record["frozen"] = f"not_frozen:{verdict.direction}_is_not_a_freeze"
+                output["reported_not_frozen"] += 1
+                continue
             if freeze_cycles is None:
                 record["frozen"] = "refused:step_change_freeze_cycles"
                 continue

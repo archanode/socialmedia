@@ -72,6 +72,34 @@ confirm it is the rule they want.
   5. SUSTAINED: the break is dated at the EARLIEST recent day from which every
      subsequent day also clears the bar. A single day over the line is not a
      step-change, and this is where that is enforced.
+  6. DIRECTION DECIDES THE FREEZE, not the detection. Steps 1-5 are direction-
+     blind on purpose -- `|recent - baseline|` is what the statistic measures --
+     but a break only writes a `strategy_freezes` row when it is freezable:
+     a DROP, or a break classified `platform_wide`. See `FREEZE_DIRECTIONS`,
+     `FREEZE_PLATFORM_WIDE_REGARDLESS_OF_DIRECTION` and
+     `StepChangeVerdict.is_freezable`. A channel-side RISE is detected,
+     classified and REPORTED, and freezes nothing.
+
+DIRECTION WAS A LABEL AND IT SHOULD HAVE BEEN A RULE
+------------------------------------------------------
+The first version set `is_break` from the absolute departure and recorded
+`direction` afterwards as a field nothing read, so **a channel that started
+performing markedly better was frozen, and the promotion of the strategy that
+produced the improvement was refused with `channel_frozen`.** That is the
+learning loop stopping itself at the exact moment it exists for.
+
+It was not hypothetical and it was known. `tests/seeded_learning.py` said so
+verbatim -- "the detector would call the improvement a platform step-change and
+freeze the promotion, which is a REAL interaction" -- and the cycle fixture was
+sized under `MINIMUM_SPAN_DAYS` so the stage could never run over it. The
+end-to-end proof of the roadmap's criterion 1 therefore held because a component
+was structurally unable to fire, and that fact appeared in a fixture comment and
+in no SUMMARY. The fixture now spans long enough to be judged (06-REVIEW CR-03).
+
+`config.settings.get_step_change_sensitivity` -- the docstring an operator sets
+the number from -- described the multiplier as governing drops the whole time.
+The code and its own operator-facing contract disagreed; this is the side of
+that disagreement both the requirement and the operator were on.
 
 THE SPREAD IS MEASURED ON DAILY VALUES, AND THE FIRST VERSION WAS WRONG
 ------------------------------------------------------------------------
@@ -201,6 +229,10 @@ __all__ = [
     "ActiveFreeze",
     "CLASSIFICATION_CHANNEL",
     "CLASSIFICATION_PLATFORM_WIDE",
+    "DIRECTION_DROP",
+    "DIRECTION_RISE",
+    "FREEZE_DIRECTIONS",
+    "FREEZE_PLATFORM_WIDE_REGARDLESS_OF_DIRECTION",
     "FreezeWindowNotSet",
     "MINIMUM_SPAN_DAYS",
     "NotAStepChange",
@@ -236,6 +268,52 @@ CLASSIFICATIONS = (CLASSIFICATION_CHANNEL, CLASSIFICATION_PLATFORM_WIDE)
 
 DIRECTION_DROP = "drop"
 DIRECTION_RISE = "rise"
+
+#: The directions a CHANNEL-side break may freeze on. `[ASSUMED]`, 06-REVIEW CR-03.
+#:
+#: THE DEFECT THIS CLOSES. `is_break` is computed from the ABSOLUTE departure and
+#: `direction` was recorded afterwards as a label nothing read. So a channel that
+#: started performing markedly BETTER was frozen, and the promotion of the very
+#: strategy that produced the improvement was refused with `channel_frozen` --
+#: the learning loop stopping itself at the exact moment it exists for. The
+#: interaction was known: `tests/seeded_learning.py` said so verbatim, and the
+#: cycle fixture was sized under `MINIMUM_SPAN_DAYS` so the detector could never
+#: see it.
+#:
+#: WHY DROPS. REQ-024 is written about drops in both of its clauses ("a
+#: simultaneous DROP across unrelated assets"), and the operator-facing contract
+#: agrees -- `config.settings.get_step_change_sensitivity` is the docstring an
+#: operator sets the number from. Code and documentation disagreed; this is the
+#: side of that disagreement the requirement and the operator are both on.
+#:
+#: A RISE IS STILL DETECTED, still classified, and still reported in
+#: `run_stepcheck`'s `output["breaks"]`. It is worth an operator's attention. It
+#: does not write a `strategy_freezes` row.
+FREEZE_DIRECTIONS = (DIRECTION_DROP,)
+
+#: Whether a PLATFORM-WIDE break freezes regardless of direction. `[ASSUMED]`.
+#:
+#: This one goes BEYOND REQ-024's literal text and the reason is its own
+#: rationale, so it is a constant an operator can flip rather than a rule buried
+#: in a condition. REQ-024's purpose is stated as "rather than attributing a
+#: platform shift to a content decision", and a platform-wide RISE is that
+#: misattribution pointed the other way: the platform hands every asset more
+#: reach, and the loop credits our content for it. That is not symmetric
+#: hand-waving -- the reward signal is a percentile rank against the channel's
+#: own trailing window, so a lift that arrives PART-WAY THROUGH the window moves
+#: recent posts' ranks against older comparators and can promote a challenger on
+#: the platform's gift. `[M]`-into-fact, arriving through a step-change nobody
+#: froze.
+#:
+#: The channel-side case is deliberately NOT covered by this: `_classify` says a
+#: single asset moving alone is a CONTENT result, and freezing a content result
+#: that went UP is exactly CR-03's defect.
+#:
+#: LIVE REACH TODAY: NONE. `platform_wide` needs two or more DISTINCT assets in
+#: one detection run and production has one, so this constant cannot change any
+#: outcome until the roster grows. Flagged for operator review rather than
+#: presented as settled.
+FREEZE_PLATFORM_WIDE_REGARDLESS_OF_DIRECTION = True
 
 
 class StepChangeUnmeasurable(Exception):
@@ -304,6 +382,37 @@ class StepChangeVerdict:
     break_at: dt.date | None
     observed_days: int
     classification: str | None = None
+
+    @property
+    def is_freezable(self) -> bool:
+        """
+        Does this break write a `strategy_freezes` row? 06-REVIEW CR-03.
+
+        `is_break` says the departure cleared the bar, in either direction --
+        that is what the arithmetic measures and renaming it would be a lie
+        about the statistic. THIS says whether REQ-024's freeze applies, which
+        is a policy question the module answers in two named constants
+        (`FREEZE_DIRECTIONS`, `FREEZE_PLATFORM_WIDE_REGARDLESS_OF_DIRECTION`)
+        rather than in a condition somebody has to go and find.
+
+        A property rather than a field, so it cannot be set to disagree with the
+        three values it is derived from -- the same reason `strategy_freezes`
+        has no status column beside `released_at`.
+
+        `False` for an UNCLASSIFIED verdict whose direction is not freezable:
+        whether a break is platform-wide is a fact about the OTHER channels in
+        the run, so a verdict `_classify` has not seen yet cannot claim the
+        platform-wide exemption. `record_freeze` refuses an unclassified verdict
+        outright, so this is belt and braces rather than the only guard.
+        """
+        if not self.is_break:
+            return False
+        if self.direction in FREEZE_DIRECTIONS:
+            return True
+        return (
+            FREEZE_PLATFORM_WIDE_REGARDLESS_OF_DIRECTION
+            and self.classification == CLASSIFICATION_PLATFORM_WIDE
+        )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -668,6 +777,23 @@ def record_freeze(
             f"{CLASSIFICATIONS}. A verdict is classified across the whole "
             f"detection run; one that was never classified has not been "
             f"compared against the other channels yet."
+        )
+    if not verdict.is_freezable:
+        # 06-REVIEW CR-03. Enforced HERE and not only at the stage, because
+        # `record_freeze` is documented as the one writer of `strategy_freezes`
+        # and a rule that lives in the caller is a rule the next caller does not
+        # get. The stage skips these before it arrives; this is what stops a
+        # second caller from freezing a channel for improving.
+        raise NotAStepChange(
+            f"channel {verdict.channel_id}'s recent median sits "
+            f"{verdict.departure_mads:.3f} MADs {verdict.direction} from its "
+            f"baseline and the break is classified "
+            f"{verdict.classification!r}. REQ-024 freezes a channel so a "
+            f"PLATFORM shift is not attributed to a content decision; a "
+            f"channel-side {DIRECTION_RISE} is a content result, and freezing "
+            f"it would refuse the promotion of the strategy that produced the "
+            f"improvement -- the learning loop stopping itself at the moment it "
+            f"exists for. Freezable directions are {list(FREEZE_DIRECTIONS)}."
         )
 
     if freeze_cycles is None:

@@ -73,6 +73,8 @@ __all__ = [
     "NOISE_SEEDS",
     "NOW",
     "PLATFORM",
+    "SHORT_OF_MINIMUM_SPAN_DAYS",
+    "SPAN_DAYS",
     "PlannedPost",
     "SeededCycle",
     "TEST_FREEZE_CYCLES",
@@ -218,22 +220,47 @@ NOISE_SEEDS = (11, 2027, 90210)
 #: Publications are laid out over this many days ending `SPAN_END_DAYS_AGO`
 #: before `NOW`.
 #:
-#: The window is bounded at BOTH ends and both bounds are production rules
-#: rather than aesthetics. Nothing may be younger than TikTok's 10-day
-#: maturation window (REQ-004) or it is deferred rather than scored, and nothing
-#: may be older than the 90-day comparison window or it stops being a
-#: comparator. 47 days of publications sits inside both with room to spare.
+#: THE WINDOW IS BOUNDED FROM THREE SIDES NOW, AND THE THIRD ONE IS NEW.
 #:
-#: It is ALSO shorter than `learning.step_change.MINIMUM_SPAN_DAYS` (60), which
-#: is deliberate and is the honest way to keep the two mechanisms apart: a
-#: channel whose readings span less than two rolling windows has no baseline to
-#: break away from, so `run_stepcheck` reports it as `series_too_short` and
-#: freezes nothing. The alternative -- a long series carrying a 5x lift -- would
-#: have the detector call the improvement a platform step-change and freeze the
-#: promotion, which is a REAL interaction and is tested on its own purpose-built
-#: series rather than tangled into the signal-versus-noise comparison.
-SPAN_DAYS = 47.0
+#: (1) From below by REQ-004: nothing may be younger than TikTok's 10-day
+#: maturation window or it is deferred rather than scored. Hence
+#: `SPAN_END_DAYS_AGO = 11`.
+#:
+#: (2) From above by the 90-day comparison window
+#: (`learning.scoring.COMPARISON_WINDOW_DAYS`): a post published earlier than
+#: that stops being a comparator for the rest of the cycle, which would change
+#: what the ranks mean. The oldest post here sits at `SPAN_DAYS +
+#: SPAN_END_DAYS_AGO` = 79 days, inside 90 with room.
+#:
+#: (3) FROM BELOW BY `learning.step_change.MINIMUM_SPAN_DAYS` (60), AND THIS
+#: BOUND REVERSED (06-REVIEW CR-03). It used to be an upper bound: the span was
+#: 47 days SPECIFICALLY so the detector could never run, because a long series
+#: carrying the lift "would have the detector call the improvement a platform
+#: step-change and freeze the promotion". That was true, it was a real defect in
+#: the detector, and sizing the fixture under the threshold meant **the
+#: roadmap's criterion 1 was proven end to end with one of its four stages
+#: structurally unable to fire.** A proof that holds because a component could
+#: not run is not a proof of the pipeline; it is a proof of the pipeline minus
+#: that component, and the exclusion lived in this comment and in no SUMMARY.
+#:
+#: The detector was fixed instead: a channel-side RISE is now detected,
+#: classified and reported and does NOT write a freeze
+#: (`learning.step_change.FREEZE_DIRECTIONS`). So the span is now long enough
+#: that `run_stepcheck` genuinely judges this channel, and
+#: `test_a_constructed_real_effect_promotes_on_held_out_data_and_rolls_back`
+#: asserts it did. 68 days gives 69 days of collected span against a 60-day
+#: floor -- clear of the boundary, and still 79 days at the oldest post against
+#: the 90-day ceiling.
+SPAN_DAYS = 68.0
 SPAN_END_DAYS_AGO = 11.0
+
+#: A span deliberately SHORTER than `MINIMUM_SPAN_DAYS`, for the one test whose
+#: subject is the too-short refusal itself.
+#:
+#: Passed explicitly by that test rather than left as the default, which is the
+#: whole point: "the detector did not run" is now something a test has to ASK
+#: for, not something every fixture in the suite silently inherits.
+SHORT_OF_MINIMUM_SPAN_DAYS = 47.0
 
 #: Readings are collected the moment the maturation window closes.
 COLLECTION_LAG_DAYS = 10.0
@@ -287,6 +314,7 @@ def cycle_plan(
     effect: float,
     now: dt.datetime = NOW,
     blocks: tuple[int, int, int] = FULL_BLOCKS,
+    span_days: float = SPAN_DAYS,
 ) -> tuple[PlannedPost, ...]:
     """
     The whole cycle as data. PURE: same arguments, same tuple, no side effects.
@@ -301,7 +329,7 @@ def cycle_plan(
     rng = random.Random(seed)
     history, motivating, holdout = blocks
     total = history + motivating + holdout
-    step = SPAN_DAYS / (total - 1)
+    step = span_days / (total - 1)
 
     layout = (
         ("history", history, INCUMBENT_HOOK, False),
@@ -313,7 +341,7 @@ def cycle_plan(
     ordinal = 0
     for block, count, hook, boosted in layout:
         for index in range(count):
-            days_ago = SPAN_END_DAYS_AGO + SPAN_DAYS - ordinal * step
+            days_ago = SPAN_END_DAYS_AGO + span_days - ordinal * step
             published_at = now - dt.timedelta(days=days_ago)
             matured_at = published_at + dt.timedelta(days=COLLECTION_LAG_DAYS)
             draw = BASE_VALUE * math.exp(rng.gauss(0.0, LOG_SIGMA))
@@ -433,6 +461,7 @@ def build_cycle(
     now: dt.datetime = NOW,
     slug: str = "constructed-cycle",
     blocks: tuple[int, int, int] = FULL_BLOCKS,
+    span_days: float = SPAN_DAYS,
 ) -> SeededCycle:
     """
     Write one whole constructed cycle: asset, channel, posts, readings, strategies.
@@ -448,7 +477,9 @@ def build_cycle(
     call: a fixture that passed the id lists directly would prove the gate reads
     the arguments it is given and nothing about how a production run finds them.
     """
-    plan = cycle_plan(seed=seed, effect=effect, now=now, blocks=blocks)
+    plan = cycle_plan(
+        seed=seed, effect=effect, now=now, blocks=blocks, span_days=span_days
+    )
 
     asset_id = int(
         conn.execute(
@@ -541,7 +572,7 @@ def build_cycle(
         channel_id=channel_id,
         version=1,
         status="active",
-        created_at=now - dt.timedelta(days=SPAN_DAYS + SPAN_END_DAYS_AGO + 1),
+        created_at=now - dt.timedelta(days=span_days + SPAN_END_DAYS_AGO + 1),
     )
     challenger_id = _insert_strategy(
         conn,

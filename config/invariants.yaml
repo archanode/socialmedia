@@ -254,9 +254,23 @@ pooling_shrinkage_k: null
 step_change_freeze_cycles: null
 
 # --- Step-change detection sensitivity (Phase 6, REQ-024) -------------------
-# How large a drop has to be, in standard deviations of the channel's own
-# trailing performance, before it is called a platform step-change rather than a
-# bad month. A multiplier: 2.0 means "more than two sigma below trailing mean".
+# How large a departure has to be before it is called a platform step-change
+# rather than a bad month. A multiplier on MEDIAN ABSOLUTE DEVIATIONS, measured
+# from the channel's own baseline MEDIAN:
+#
+#     |recent 30-day rolling median - baseline median| / MAD(baseline daily values)
+#
+# MADs, NOT SIGMA, and this comment used to say sigma. For Gaussian data the two
+# differ by roughly 1.48x, so "3.0" here is about 1.5x TIGHTER than a familiar
+# "three sigma" intuition would suggest (06-REVIEW WR-10). Read
+# `learning/step_change.py`'s "THE DETECTION RULE, STATED IN FULL" before
+# choosing a number; the rule is `[ASSUMED]`, not measured.
+#
+# Detection is direction-blind (the numerator is an absolute value). The FREEZE
+# is not: only a DROP, or a break classified `platform_wide` across two or more
+# distinct assets, freezes a channel. A channel-side RISE is detected and
+# reported and freezes nothing -- freezing a channel for improving would refuse
+# the promotion of the strategy that improved it (06-REVIEW CR-03).
 #
 #   null is FAIL-CLOSED. `get_step_change_sensitivity` raises
 #   `StepChangeSensitivityNotSet` until an operator writes a number.

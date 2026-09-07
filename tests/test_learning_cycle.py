@@ -72,6 +72,7 @@ from strategy.promotion import (
 )
 from tests.seeded_learning import (
     CHALLENGER_HOOK,
+    SHORT_OF_MINIMUM_SPAN_DAYS,
     SMALL_BLOCKS,
     EFFECT_STRENGTH,
     HOLDOUT_POSTS,
@@ -230,6 +231,46 @@ def test_a_constructed_real_effect_promotes_on_held_out_data_and_rolls_back(
         f"{boosted['successes']} of {HOLDOUT_POSTS}"
     )
     assert boosted["failures"] == 0
+
+    # -- THE STEPCHECK STAGE ACTUALLY RAN --------------------------------------
+    #
+    # 06-REVIEW CR-03, and this block is the whole reason it is a Critical. The
+    # fixture used to span 47 days against `MINIMUM_SPAN_DAYS` = 60, so this
+    # stage reported `series_too_short` and judged nothing -- criterion 1's
+    # end-to-end claim held BECAUSE one of the four stages was structurally
+    # unable to fire, a fact that lived in a fixture comment and in no SUMMARY.
+    # Asserted positively here, so a future fixture that shortens the span again
+    # fails this test rather than quietly narrowing what "end to end" means.
+    stepcheck = outputs["learning_stepcheck"]
+    assert stepcheck["refusals"] == {}
+    assert stepcheck["checked"] >= 1, (
+        f"the stepcheck stage judged nothing, so this is not an end-to-end "
+        f"proof of four stages: {stepcheck}"
+    )
+    assert not [
+        s
+        for s in stepcheck["skipped_channels"]
+        if s.get("channel_id") == cycle.channel_id
+    ], f"the cycle's own channel was skipped by stepcheck: {stepcheck}"
+
+    # A 4x lift over the holdout block IS a step-change in the recent window, and
+    # the detector says so -- in the RISE direction, which is exactly the case
+    # that used to freeze this channel and refuse the promotion below with
+    # `channel_frozen`. It is reported and it is not frozen.
+    rises = [
+        b
+        for b in stepcheck["breaks"]
+        if b["channel_id"] == cycle.channel_id and b["direction"] == "rise"
+    ]
+    assert len(rises) == 1, (
+        f"expected the injected lift to register as a rise break; got "
+        f"{stepcheck['breaks']}"
+    )
+    assert rises[0]["freezable"] is False
+    assert rises[0]["frozen"] == "not_frozen:rise_is_not_a_freeze"
+    assert stepcheck["freezes_recorded"] == []
+    assert stepcheck["reported_not_frozen"] == 1
+    assert active_freeze(conn, channel_id=cycle.channel_id, now=NOW) is None
 
     # -- the promotion stage found the challenger and promoted it ------------
     promotion = outputs["learning_promotion"]
@@ -692,18 +733,27 @@ def test_a_channel_with_too_short_a_series_is_named_not_silently_unchecked(
     """
     "We did not look" must never read the same as "we looked and saw nothing".
 
-    The cycle fixture's readings span 47 days against
-    `MINIMUM_SPAN_DAYS` = 60, so its channel cannot be judged at all. The stage
-    reports it by id, with the span it had and the span it needed. A detector
-    that omitted it would return a clean run indistinguishable from one that
-    looked at nothing -- which is the fail-open direction
-    `detect_step_changes`' own docstring refuses. SMALL_BLOCKS: the span is a
+    A channel whose readings span less than `MINIMUM_SPAN_DAYS` = 60 cannot be
+    judged at all. The stage reports it by id, with the span it had and the span
+    it needed. A detector that omitted it would return a clean run
+    indistinguishable from one that looked at nothing -- the fail-open direction
+    `detect_step_changes`' own docstring refuses.
+
+    THE SHORT SPAN IS NOW ASKED FOR EXPLICITLY (06-REVIEW CR-03). It used to be
+    the fixture default, which meant every OTHER test in this file -- including
+    criterion 1's end-to-end proof -- silently ran with the stepcheck stage
+    unable to fire. A test whose subject is the refusal states the refusal's
+    precondition itself; nothing else inherits it. SMALL_BLOCKS: the span is a
     property of the fixture's calendar, not of its size.
     """
     conn = clean_b5_tables
     supply_governance(monkeypatch)
     cycle = build_cycle(
-        conn, seed=11, effect=EFFECT_STRENGTH, blocks=SMALL_BLOCKS
+        conn,
+        seed=11,
+        effect=EFFECT_STRENGTH,
+        blocks=SMALL_BLOCKS,
+        span_days=SHORT_OF_MINIMUM_SPAN_DAYS,
     )
 
     outputs = stage_outputs(conn, drive_learning_run(conn, cycle.asset_id))

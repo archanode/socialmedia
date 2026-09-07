@@ -533,7 +533,29 @@ def get_step_change_freeze_cycles() -> int:
 
 def get_step_change_sensitivity() -> float:
     """
-    How many standard deviations below trailing mean counts as a step-change.
+    How many MADs from the baseline MEDIAN counts as a step-change (REQ-024).
+
+    THE STATISTIC, EXACTLY, because this docstring is where an operator sets the
+    number from and the previous wording described a different one. The quantity
+    compared against this multiplier is
+
+        |recent 30-day rolling median - baseline median| / MAD(baseline daily values)
+
+    -- MEDIAN ABSOLUTE DEVIATIONS from a MEDIAN, not standard deviations from a
+    mean. For Gaussian data MAD and sigma differ by roughly 1.48x, so an
+    operator translating a familiar "3 sigma" intuition into this key would set
+    a bar about 1.5x TIGHTER than they intended (06-REVIEW WR-10). The full rule
+    is in `learning/step_change.py` under "THE DETECTION RULE, STATED IN FULL",
+    and it is `[ASSUMED]`: REQ-024 names the property and specifies no method.
+
+    DIRECTION. Detection is direction-blind -- the numerator is an absolute
+    value, so a RISE of the same size registers the same departure. The FREEZE
+    is not: only a drop, or a break classified `platform_wide` across two or
+    more distinct assets, writes a `strategy_freezes` row. A channel-side rise
+    is detected and reported and freezes nothing, because freezing a channel for
+    improving would refuse the promotion of the strategy that improved it
+    (06-REVIEW CR-03). `learning.step_change.FREEZE_DIRECTIONS` is the one place
+    that rule lives.
 
     Fail-closed, and it ships null for a reason worth naming: 06-RESEARCH
     records the freeze WINDOW as ungoverned by anything in this project, and the
@@ -553,8 +575,8 @@ def get_step_change_sensitivity() -> float:
     if not math.isfinite(sigma) or sigma <= 0.0:
         raise StepChangeSensitivityNotSet(
             f"step_change_sensitivity is {value!r}. A non-positive multiplier "
-            f"fires on every observation at or below the mean -- half of them, "
-            f"by construction."
+            f"is cleared by every departure there is, including a departure of "
+            f"zero -- it calls every channel a step-change, on every run."
         )
     return sigma
 

@@ -542,6 +542,142 @@ def test_a_drop_and_a_rise_are_not_one_event(clean_b5_tables):
     assert verdict_for(verdicts, rising).classification == CLASSIFICATION_CHANNEL
 
 
+def rising_channel(
+    conn: Any, *, slug: str, platform: str = "tiktok"
+) -> tuple[int, int]:
+    """A channel whose level STEPS UP -- the same break, pointed the other way."""
+    asset_id, channel_id = construct_channel(
+        conn, asset_slug=slug, platform=platform, handle=f"@{slug}"
+    )
+    write_series(
+        conn,
+        asset_id=asset_id,
+        channel_id=channel_id,
+        values=constructed_series(
+            level=400.0,
+            break_day=BREAK_DAY,
+            broken_level=1000.0,
+            seed=stable_seed(slug),
+        ),
+    )
+    return asset_id, channel_id
+
+
+def test_a_channel_side_rise_is_detected_classified_and_not_freezable(
+    clean_b5_tables,
+):
+    """
+    06-REVIEW CR-03. The loop must not freeze itself on its own successes.
+
+    `is_break` stays direction-blind, because `|recent - baseline|` is what the
+    statistic measures and pretending otherwise would be a lie about the
+    arithmetic. What changed is that `direction` stopped being a label nothing
+    read: a channel-side RISE is detected, classified and reported, and
+    `is_freezable` is False, so no `strategy_freezes` row is written and the
+    promotion of the strategy that produced the improvement is not refused with
+    `channel_frozen`.
+
+    THE PAIRED DROP IS ASSERTED IN THE SAME TEST. Without it this would pass
+    against a detector that had simply stopped finding breaks, which is a much
+    worse defect wearing this fix's face.
+    """
+    conn = clean_b5_tables
+    _, rising = rising_channel(conn, slug="constructed-rise-only")
+    _, falling = broken_channel(conn, slug="constructed-drop-only")
+
+    verdicts = detect_step_changes(
+        conn, metric_name=METRIC, sensitivity=TEST_SENSITIVITY, now=SERIES_NOW
+    )
+    rise = verdict_for(verdicts, rising)
+    drop = verdict_for(verdicts, falling)
+
+    assert rise.is_break is True, "the rise must still be DETECTED"
+    assert rise.direction == "rise"
+    assert rise.classification == CLASSIFICATION_CHANNEL
+    assert rise.is_freezable is False
+
+    assert drop.is_break is True
+    assert drop.direction == "drop"
+    assert drop.is_freezable is True
+
+
+def test_record_freeze_refuses_a_channel_side_rise_by_type(clean_b5_tables):
+    """
+    The rule lives in the ONE WRITER, not only in the stage that calls it.
+
+    `run_stepcheck` skips a non-freezable break before it gets here, so this
+    refusal is unreachable through the production path today -- which is exactly
+    why it matters. A second caller that reproduced the stage's loop and forgot
+    the direction check would otherwise freeze a channel for improving, and
+    nothing would say so. Same reason `record_freeze` already refuses a
+    non-break and an unclassified verdict.
+    """
+    conn = clean_b5_tables
+    _, rising = rising_channel(conn, slug="constructed-rise-refused")
+    verdict = verdict_for(
+        detect_step_changes(
+            conn, metric_name=METRIC, sensitivity=TEST_SENSITIVITY, now=SERIES_NOW
+        ),
+        rising,
+    )
+    assert verdict.is_break is True
+
+    with pytest.raises(NotAStepChange) as caught:
+        record_freeze(
+            conn, verdict=verdict, freeze_cycles=TEST_FREEZE_CYCLES, now=SERIES_NOW
+        )
+    assert "rise" in str(caught.value)
+    assert (
+        conn.execute("SELECT count(*) FROM strategy_freezes").fetchone()[0] == 0
+    )
+
+
+def test_a_platform_wide_rise_across_two_assets_is_still_freezable(
+    clean_b5_tables,
+):
+    """
+    REQ-024's second clause, applied by its own rationale rather than its noun.
+
+    The requirement's text says "a simultaneous DROP across unrelated assets",
+    and its stated PURPOSE is "rather than attributing a platform shift to a
+    content decision". A platform-wide RISE is that misattribution pointed the
+    other way: the platform hands every asset more reach and the loop credits
+    our content for it. It is not symmetric hand-waving -- the reward signal is
+    a percentile rank against the channel's own trailing window, so a lift
+    arriving PART-WAY THROUGH the window moves recent posts' ranks against older
+    comparators and can promote a challenger on the platform's gift.
+
+    `[ASSUMED]`, flagged for operator review, and reachable ONLY with two or
+    more distinct assets -- production has one, so this changes no live outcome
+    today. `FREEZE_PLATFORM_WIDE_REGARDLESS_OF_DIRECTION` is the one line that
+    reverses it.
+    """
+    conn = clean_b5_tables
+    _, first = rising_channel(conn, slug="constructed-rise-asset-a")
+    _, second = rising_channel(conn, slug="constructed-rise-asset-b")
+
+    verdicts = detect_step_changes(
+        conn, metric_name=METRIC, sensitivity=TEST_SENSITIVITY, now=SERIES_NOW
+    )
+    for channel_id in (first, second):
+        verdict = verdict_for(verdicts, channel_id)
+        assert verdict.direction == "rise"
+        assert verdict.classification == CLASSIFICATION_PLATFORM_WIDE
+        assert verdict.is_freezable is True
+
+    # And the writer accepts it, so the constant is load-bearing rather than a
+    # property nothing consults.
+    assert (
+        record_freeze(
+            conn,
+            verdict=verdict_for(verdicts, first),
+            freeze_cycles=TEST_FREEZE_CYCLES,
+            now=SERIES_NOW,
+        )
+        > 0
+    )
+
+
 # ---------------------------------------------------------------------------
 # 3. The freeze: written once, read from the row, expiring on calendar months
 # ---------------------------------------------------------------------------
