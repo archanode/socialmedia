@@ -350,25 +350,7 @@ def test_a_freeze_written_by_stepcheck_blocks_the_same_runs_promotion(
     supply_governance(monkeypatch)
     cycle = build_cycle(conn, seed=11, effect=EFFECT_STRENGTH)
 
-    # A young, unmatured publication carrying the long break series. Unmatured
-    # so the scorer defers it (REQ-004) and it never joins the comparator set --
-    # the break must move the FREEZE and nothing else.
-    carrier = int(
-        conn.execute(
-            "INSERT INTO publications (content_item_id, channel_id, "
-            "idempotency_key, platform_post_id, ai_disclosed, status, "
-            "published_at) SELECT id, %s, %s, %s, true, 'published', %s "
-            "  FROM content_items WHERE asset_id = %s ORDER BY id LIMIT 1 "
-            "RETURNING id",
-            (
-                cycle.channel_id,
-                "constructed:break-carrier",
-                "post-break-carrier",
-                NOW - dt.timedelta(days=2),
-                cycle.asset_id,
-            ),
-        ).fetchone()[0]
-    )
+    carrier = break_carrier(conn, cycle)
     construct_break_series(
         conn, channel_id=cycle.channel_id, publication_id=carrier
     )
@@ -399,6 +381,94 @@ def test_a_freeze_written_by_stepcheck_blocks_the_same_runs_promotion(
     assert strategy_status(conn, cycle.challenger_id) == "challenger"
     assert strategy_status(conn, cycle.incumbent_id) == "active"
     assert event_count(conn, EVENT_PROMOTED) == 0
+
+
+def break_carrier(conn, cycle, *, suffix: str = "") -> int:
+    """
+    A young, UNMATURED publication to hang a long break series on.
+
+    Unmatured so the scorer defers it (REQ-004) and it never joins the
+    comparator set: the break must move the FREEZE and nothing else.
+    """
+    return int(
+        conn.execute(
+            "INSERT INTO publications (content_item_id, channel_id, "
+            "idempotency_key, platform_post_id, ai_disclosed, status, "
+            "published_at) SELECT id, %s, %s, %s, true, 'published', %s "
+            "  FROM content_items WHERE asset_id = %s ORDER BY id LIMIT 1 "
+            "RETURNING id",
+            (
+                cycle.channel_id,
+                f"constructed:break-carrier{suffix}",
+                f"post-break-carrier{suffix}",
+                NOW - dt.timedelta(days=2),
+                cycle.asset_id,
+            ),
+        ).fetchone()[0]
+    )
+
+
+def test_two_assets_breaking_together_are_classified_platform_wide_by_the_stage(
+    clean_b5_tables, monkeypatch
+):
+    """
+    REQ-024's cross-asset clause, ACROSS THE STAGE and not only across `_classify`.
+
+    ADDED BECAUSE A PREDICTED MUTATION SURVIVED EVERY OTHER TEST IN THIS FILE.
+    `run_stepcheck` calls `detect_step_changes` once per PLATFORM rather than
+    once per channel, and that batching is the entire reason the cross-asset
+    clause can fire at all: `_classify` compares whatever ONE detection run was
+    handed, so a body that asked channel by channel would classify every break
+    `channel`-side by construction. The clause would be dead code, in
+    production, permanently -- and 06-04's unit tests of `_classify` would still
+    be green, because they hand it a list directly.
+
+    Nothing in this file could see that. `test_a_freeze_written_by_stepcheck_
+    blocks_the_same_runs_promotion` asserts `classification == "channel"` on a
+    single-asset break, which is what the mutated body would also produce. This
+    is 06-04's lesson pointed one level up: a COUNT cannot see a ROUTE, and a
+    verdict that is correct for one asset cannot see how many assets were
+    compared to reach it.
+
+    Two constructed assets, two channels on the same platform, both broken in
+    the same direction, one run.
+    """
+    conn = clean_b5_tables
+    supply_governance(monkeypatch)
+    first = build_cycle(
+        conn, seed=11, effect=0.0, slug="asset-a", blocks=SMALL_BLOCKS
+    )
+    second = build_cycle(
+        conn, seed=2027, effect=0.0, slug="asset-b", blocks=SMALL_BLOCKS
+    )
+    construct_break_series(
+        conn,
+        channel_id=first.channel_id,
+        publication_id=break_carrier(conn, first, suffix="-a"),
+    )
+    construct_break_series(
+        conn,
+        channel_id=second.channel_id,
+        publication_id=break_carrier(conn, second, suffix="-b"),
+    )
+
+    # ONE run, scoped to the FIRST asset. The stage still looks at every
+    # channel on the platform, because a run scoped to one asset cannot see a
+    # platform-wide event and seeing it is the whole point.
+    outputs = stage_outputs(conn, drive_learning_run(conn, first.asset_id))
+    stepcheck = outputs["learning_stepcheck"]
+
+    breaks = {b["channel_id"]: b for b in stepcheck["breaks"]}
+    assert set(breaks) == {first.channel_id, second.channel_id}, (
+        f"the stage judged {sorted(breaks)}; a detection run that saw only the "
+        f"run's own asset cannot classify anything platform-wide"
+    )
+    assert {b["classification"] for b in breaks.values()} == {"platform_wide"}
+    assert {b["asset_id"] for b in breaks.values()} == {
+        first.asset_id,
+        second.asset_id,
+    }
+    assert len(stepcheck["freezes_recorded"]) == 2
 
 
 def test_the_stepcheck_stage_precedes_promotion_in_the_rows_not_in_a_list(
@@ -478,22 +548,7 @@ def test_a_stepcheck_rerun_does_not_write_a_second_freeze_for_one_break(
     conn = clean_b5_tables
     supply_governance(monkeypatch)
     cycle = build_cycle(conn, seed=11, effect=0.0, blocks=SMALL_BLOCKS)
-    carrier = int(
-        conn.execute(
-            "INSERT INTO publications (content_item_id, channel_id, "
-            "idempotency_key, platform_post_id, ai_disclosed, status, "
-            "published_at) SELECT id, %s, %s, %s, true, 'published', %s "
-            "  FROM content_items WHERE asset_id = %s ORDER BY id LIMIT 1 "
-            "RETURNING id",
-            (
-                cycle.channel_id,
-                "constructed:break-carrier",
-                "post-break-carrier",
-                NOW - dt.timedelta(days=2),
-                cycle.asset_id,
-            ),
-        ).fetchone()[0]
-    )
+    carrier = break_carrier(conn, cycle)
     construct_break_series(
         conn, channel_id=cycle.channel_id, publication_id=carrier
     )
@@ -600,22 +655,7 @@ def test_an_unset_freeze_window_still_reports_the_break_it_cannot_freeze(
         ),
     )
     cycle = build_cycle(conn, seed=11, effect=0.0, blocks=SMALL_BLOCKS)
-    carrier = int(
-        conn.execute(
-            "INSERT INTO publications (content_item_id, channel_id, "
-            "idempotency_key, platform_post_id, ai_disclosed, status, "
-            "published_at) SELECT id, %s, %s, %s, true, 'published', %s "
-            "  FROM content_items WHERE asset_id = %s ORDER BY id LIMIT 1 "
-            "RETURNING id",
-            (
-                cycle.channel_id,
-                "constructed:break-carrier",
-                "post-break-carrier",
-                NOW - dt.timedelta(days=2),
-                cycle.asset_id,
-            ),
-        ).fetchone()[0]
-    )
+    carrier = break_carrier(conn, cycle)
     construct_break_series(
         conn, channel_id=cycle.channel_id, publication_id=carrier
     )
@@ -1541,6 +1581,10 @@ CRITERION_EVIDENCE: dict[int, CriterionEvidence] = {
             (
                 "tests/test_learning_cycle.py",
                 "test_a_freeze_written_by_stepcheck_blocks_the_same_runs_promotion",
+            ),
+            (
+                "tests/test_learning_cycle.py",
+                "test_two_assets_breaking_together_are_classified_platform_wide_by_the_stage",
             ),
             (
                 "tests/test_step_change.py",
