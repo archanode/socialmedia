@@ -122,10 +122,9 @@ __all__ = [
     "STAGE_PROMOTION",
     "STAGE_SCORING",
     "STAGE_STEPCHECK",
-    "resolve_evidence_precision",
     "resolve_freeze_cycles",
+    "resolve_promotion_governance",
     "resolve_step_change_sensitivity",
-    "resolve_support_threshold",
     "run_posteriors",
     "run_promotion",
     "run_scoring",
@@ -201,7 +200,13 @@ def _now() -> dt.datetime:
 # reaching inside the body -- and the production path must keep reading the
 # getter, so a green suite never means "the invariant was consulted".
 #
-# ALL FOUR RAISE TODAY. `step_change_sensitivity`, `step_change_freeze_cycles`
+# THREE SEAMS, FOUR NUMBERS. The two step-change numbers are read here, because
+# nothing downstream of `detect_step_changes`/`record_freeze` would read them
+# otherwise. The two PROMOTION numbers are deliberately not read here at all --
+# see `resolve_promotion_governance` for the control that made that the design
+# rather than a preference.
+#
+# ALL FOUR REFUSE TODAY. `step_change_sensitivity`, `step_change_freeze_cycles`
 # and `playbook_rule_threshold` are null in config/invariants.yaml and
 # `evidence_thresholds` is `{}` so every KPI's precision target is missing. The
 # stage bodies catch each refusal by type and RECORD it; nothing here defaults a
@@ -218,14 +223,33 @@ def resolve_freeze_cycles() -> int:
     return settings.get_step_change_freeze_cycles()
 
 
-def resolve_evidence_precision(kpi: str) -> tuple[float, float]:
-    """REQ-005's precision target for one KPI. Raises `EvidencePrecisionNotSet`."""
-    return settings.get_evidence_precision(kpi)
+def resolve_promotion_governance(
+    kpi: str,
+) -> tuple[tuple[float, float] | None, float | None]:
+    """
+    The two numbers `promote_challenger` needs -- and in production, NEITHER.
 
+    RETURNS `(None, None)`, AND THAT IS THE WHOLE DESIGN. `promote_challenger`
+    resolves an absent `precision` through `learning.evidence.evidence_verdict`
+    and an absent `support_threshold` through its own `_cleared_verdict`, which
+    are the single consultation points for those two getters. This function must
+    NOT read either one.
 
-def resolve_support_threshold() -> float:
-    """REQ-006's ~80% bar. Raises `PlaybookRuleThresholdNotSet` today."""
-    return settings.get_playbook_rule_threshold()
+    THE FIRST DRAFT DID, and `tests/test_learning_evidence.py::
+    test_the_precision_getter_has_exactly_one_caller_in_production` caught it on
+    the full-suite run. That test's docstring names the exact shape the draft
+    had: "a second caller would be a second place the precision target can be
+    defaulted, mistyped, or wrapped in a `try/except` that falls back". The
+    draft wrapped it in a `try/except`. It did not fall back to a constant --
+    but the control is aimed at the SHAPE rather than at one instance of it, and
+    the correct response to a control firing on the code is to change the code.
+
+    So the seam is still ONE function a test can patch, and what it hands over
+    in production is the absence itself. The refusal an operator sees is raised
+    at the canonical site and names the canonical key; `run_promotion` catches
+    `InvariantNotSet` around the whole call and records it.
+    """
+    return None, None
 
 
 def _run_asset_id(conn: Any, run_id: int) -> int | None:
@@ -712,20 +736,6 @@ def run_promotion(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
         )
         return output
 
-    try:
-        support_threshold = resolve_support_threshold()
-    except InvariantNotSet as refusal:
-        support_threshold = None
-        output["refusals"]["playbook_rule_threshold"] = {
-            "exception": type(refusal).__name__,
-            "message": str(refusal),
-            "consequence": (
-                "REQ-006's support bar is unset, so no belief is a rule in "
-                "force and no challenger can be adopted or withdrawn. An unset "
-                "bar is not a bar of zero."
-            ),
-        }
-
     rows = conn.execute(
         "SELECT id, level, channel_id, version, created_at, hypotheses_json "
         "  FROM strategies "
@@ -767,32 +777,7 @@ def run_promotion(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
         record["holdout_publications"] = len(holdout)
         record["split_at"] = birth.isoformat()
 
-        try:
-            precision = resolve_evidence_precision(kpi)
-        except InvariantNotSet as refusal:
-            record["outcome"] = "refused"
-            record["reason"] = "evidence_precision_not_set"
-            record["detail"] = str(refusal)
-            output["refused"] += 1
-            output["refusals"].setdefault(
-                "evidence_thresholds",
-                {
-                    "exception": type(refusal).__name__,
-                    "message": str(refusal),
-                    "consequence": (
-                        "REQ-005's precision target is missing for this KPI, so "
-                        "'enough evidence' has no definition and the "
-                        "sufficiency half of the gate cannot be evaluated."
-                    ),
-                },
-            )
-            continue
-
-        if support_threshold is None:
-            record["outcome"] = "refused"
-            record["reason"] = "playbook_rule_threshold_not_set"
-            output["refused"] += 1
-            continue
+        precision, support_threshold = resolve_promotion_governance(kpi)
 
         def evidence_for(
             publication_ids: tuple[int, ...], _strategy_id: int = strategy_id
@@ -822,6 +807,31 @@ def run_promotion(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
             record["reason"] = refusal.reason
             record["detail"] = str(refusal)
             output["refused"] += 1
+            continue
+        except InvariantNotSet as refusal:
+            # A governance number the CANONICAL site asked for and did not get.
+            # Keyed by EXCEPTION TYPE rather than by invariants key: restating
+            # the key here would be a second record of which number each
+            # exception is about, and the getter's own message already names it
+            # -- which is why the message is carried verbatim rather than
+            # summarised.
+            record["outcome"] = "refused"
+            record["reason"] = "invariant_not_set"
+            record["invariant"] = type(refusal).__name__
+            record["detail"] = str(refusal)
+            output["refused"] += 1
+            output["refusals"].setdefault(
+                type(refusal).__name__,
+                {
+                    "message": str(refusal),
+                    "consequence": (
+                        "a governance number REQ-005 or REQ-006 reserves to the "
+                        "operator is unset, so the evidence gate cannot be "
+                        "evaluated and no challenger can be adopted or "
+                        "withdrawn. An unset number is not a number of zero."
+                    ),
+                },
+            )
             continue
 
         record["outcome"] = "promoted"

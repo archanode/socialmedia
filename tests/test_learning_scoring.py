@@ -966,12 +966,25 @@ def test_the_tracer_turns_constructed_matured_posts_into_a_typed_belief(
     assert 0.0 <= entry.ci_low <= entry.posterior_prob <= entry.ci_high <= 1.0
     assert entry.n_obs == record.n_obs
 
-    # --- the two thin stages recorded what they did NOT do ----------------
+    # --- the two governance stages recorded what they did NOT do ----------
+    #
+    # UPDATED BY 06-05, which widened both bodies. They no longer report "this
+    # arrives in a later plan"; they report the REFUSAL that stops them today,
+    # which is a stronger statement and a different one. `stepcheck` refuses
+    # because `step_change_sensitivity` is null, so it judged nothing; the
+    # promotion stage completes with no challenger to consider, because this
+    # tracer constructs none.
     by_name = _stage_outputs(conn, run_id)
-    assert by_name["learning_stepcheck"]["checked"] == 0
-    assert "06-05" in by_name["learning_stepcheck"]["not_yet_in_force"]
-    assert by_name["learning_promotion"]["promoted"] == 0
-    assert "06-04" in by_name["learning_promotion"]["not_yet_in_force"]
+    stepcheck = by_name["learning_stepcheck"]
+    assert stepcheck["checked"] == 0
+    assert "step_change_sensitivity" in stepcheck["refusals"]
+    assert (
+        stepcheck["refusals"]["step_change_sensitivity"]["exception"]
+        == "StepChangeSensitivityNotSet"
+    )
+    promotion = by_name["learning_promotion"]
+    assert promotion["promoted"] == 0
+    assert promotion["challengers"] == []
 
 
 def test_the_stage_order_is_asserted_at_the_state_machine_seam(

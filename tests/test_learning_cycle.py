@@ -95,9 +95,16 @@ def supply_governance(monkeypatch) -> None:
     Patched at `learning_stage.resolve_*` rather than at `config.settings`,
     because a settings patch would also silence every OTHER reader of those keys
     in the same process and the tests that assert those refusals would go green
-    for the wrong reason. Each resolver is the single point at which this
-    pipeline consults one number, which is what makes four patches enough and
-    what makes them countable.
+    for the wrong reason.
+
+    THREE PATCHES FOR FOUR NUMBERS, and the asymmetry is the interesting part.
+    The two step-change numbers are read by the stage, so each has its own
+    resolver. The two PROMOTION numbers are not read by the stage at all --
+    `resolve_promotion_governance` returns `(None, None)` in production and
+    `promote_challenger` resolves both at their own single consultation points.
+    Patching it here supplies them as ARGUMENTS, which is the only way into
+    that path and is why `get_evidence_precision` still has exactly one caller
+    in production.
     """
     monkeypatch.setattr(
         learning_stage,
@@ -108,10 +115,9 @@ def supply_governance(monkeypatch) -> None:
         learning_stage, "resolve_freeze_cycles", lambda: TEST_FREEZE_CYCLES
     )
     monkeypatch.setattr(
-        learning_stage, "resolve_evidence_precision", lambda kpi: TEST_PRECISION
-    )
-    monkeypatch.setattr(
-        learning_stage, "resolve_support_threshold", lambda: TEST_SUPPORT_THRESHOLD
+        learning_stage,
+        "resolve_promotion_governance",
+        lambda kpi: (TEST_PRECISION, TEST_SUPPORT_THRESHOLD),
     )
     monkeypatch.setattr(learning_stage, "_now", lambda: NOW)
 
@@ -620,13 +626,18 @@ def test_the_pipeline_completes_with_every_governance_key_null_and_names_each_re
     promotion = outputs["learning_promotion"]
     assert promotion["promoted"] == 0
     assert promotion["refused"] == 1
-    assert "playbook_rule_threshold" in promotion["refusals"]
-    assert (
-        promotion["refusals"]["playbook_rule_threshold"]["exception"]
-        == "PlaybookRuleThresholdNotSet"
+    # EvidencePrecisionNotSet and NOT PlaybookRuleThresholdNotSet, and the
+    # difference is a fact about gate ORDER rather than about which keys are
+    # unset. `_cleared_verdict` asks for the sufficiency target first, so the
+    # first missing number is the one an operator is told about; the support bar
+    # is never reached. Both are covered directly by the inventory in section 6.
+    assert "EvidencePrecisionNotSet" in promotion["refusals"], promotion["refusals"]
+    record = promotion["challengers"][0]
+    assert record["reason"] == "invariant_not_set"
+    assert record["invariant"] == "EvidencePrecisionNotSet"
+    assert "evidence_thresholds" in record["detail"], (
+        "the refusal must name the invariants key an operator has to set"
     )
-    assert promotion["challengers"][0]["reason"] == "evidence_precision_not_set"
-    assert "evidence_thresholds" in promotion["refusals"]
 
     # And nothing moved.
     assert strategy_status(conn, cycle.challenger_id) == "challenger"
