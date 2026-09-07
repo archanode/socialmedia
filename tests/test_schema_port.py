@@ -153,17 +153,49 @@ B5_SCHEMA: dict[str, frozenset[str]] = {
     "metrics_timeseries": frozenset(
         "id publication_id metric_name value collected_at".split()
     ),
+    # `negative_signal_unmeasurable` is the fourth documented extension, added
+    # by migration 014 on 2026-09-07. Recorded by NAME for the reason stated
+    # above `content_variants`: the discharge for a deliberate extension is
+    # writing it down, not relaxing the equality check.
+    #
+    # `negative_signal_flag` is BOOLEAN NOT NULL DEFAULT false, so "there was no
+    # negative signal" and "nothing in this system can measure one" are the same
+    # stored value -- and today it is always the second. No REQ-019 negative
+    # signal (hide rate, not-interested rate, unfollow) is retrievable through
+    # the bridge provider at all, so a row recording only `false` would assert a
+    # measurement nobody took. Same instrument as `metrics_state_reason`'s
+    # UNVERIFIED above. Rationale lives in
+    # db/migrations/014_learning_provenance.sql.
     "post_scores": frozenset(
         "publication_id matured_at percentile_rank composite_score breakout "
-        "negative_signal_flag".split()
+        "negative_signal_flag negative_signal_unmeasurable".split()
     ),
     # --- learning ---
+    # `prior_source`, `prior_alpha` and `prior_beta` are the fifth documented
+    # extension (migration 014, 2026-09-07), and `playbook.evidence_source` the
+    # sixth. Both make PROVENANCE structural rather than conventional.
+    #
+    # The load-bearing rule they exist to serve, restated here beside the
+    # columns because a schema comment outlives a docstring: **`n_obs` counts
+    # OUR OWN matured, scored observations and nothing else.** A
+    # competitor-seeded prior moves `prior_alpha`/`prior_beta` and therefore
+    # `alpha`/`beta`, and leaves `n_obs` at zero however much competitor
+    # evidence shaped it. REQ-005's threshold gates on that counter
+    # specifically, which is what stops a confident-looking prior with no own
+    # evidence behind it from firing a strategy change -- CLAUDE.md's named
+    # worst failure, an `[M]` laundered into a fact, reached through arithmetic.
+    #
+    # `prior_source` is not a fourth value of `scope`, for the same shape of
+    # reason `metrics_state` is not a value of `status`: `scope` answers "which
+    # level of the hierarchy is this belief about", and a provenance answer
+    # there would make the pooling code special-case a level that is not one.
     "posteriors": frozenset(
-        "id scope attribute value alpha beta n_obs updated_at".split()
+        "id scope attribute value alpha beta n_obs updated_at "
+        "prior_source prior_alpha prior_beta".split()
     ),
     "playbook": frozenset(
         "id asset_id scope hypothesis posterior_prob ci_low ci_high n_obs "
-        "status first_validated_at last_reaffirmed_at".split()
+        "status first_validated_at last_reaffirmed_at evidence_source".split()
     ),
     "experiments": frozenset(
         "id asset_id hypothesis design_json status started_at concluded_at "
@@ -564,9 +596,21 @@ def test_playbook_has_a_working_full_text_index(db_conn, clean_b5_tables):
     assert "gin" in indexdef[0].lower()
     assert "to_tsvector" in indexdef[0]
 
+    # `posterior_prob`, `ci_low` and `ci_high` became NOT NULL in migration 014
+    # (REQ-006: a playbook entry always carries a posterior, an interval and an
+    # n), so this row supplies them. CONSTRUCTED values -- this test is about
+    # the text index, and nothing may read a number off it.
     db_conn.execute(
-        "INSERT INTO playbook (scope, hypothesis, status) VALUES (%s, %s, %s)",
-        ("global", "Hooks phrased as a question outperform statements", "hypothesis"),
+        "INSERT INTO playbook (scope, hypothesis, status, posterior_prob, "
+        "ci_low, ci_high) VALUES (%s, %s, %s, %s, %s, %s)",
+        (
+            "global",
+            "Hooks phrased as a question outperform statements",
+            "hypothesis",
+            0.5,
+            0.2,
+            0.8,
+        ),
     )
     hits = db_conn.execute(
         "SELECT count(*) FROM playbook "
