@@ -440,7 +440,7 @@ last_updated: 2026-09-07T00:00:00.000Z
   },
   {
     "id": 33,
-    "kind": "structural-gap",
+    "kind": "unmet-truth",
     "phase": "04",
     "file": "db/migrate.py",
     "line": null,
