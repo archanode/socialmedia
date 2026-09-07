@@ -106,6 +106,7 @@ __all__ = [
     "ENGAGEMENT_NUMERATOR_FIELDS",
     "EngagementRate",
     "FoldResult",
+    "HoldoutNotAMinority",
     "MIN_COMPARATORS",
     "MIN_TIER_MATES",
     "NEGATIVE_SIGNAL_FIELDS_ABSENT",
@@ -119,6 +120,7 @@ __all__ = [
     "ScoringUnmeasurable",
     "WINSORIZE_FRACTION",
     "WINSORIZE_FRACTION_RANGE",
+    "already_folded",
     "build_reward_pool",
     "channel_scoreboard",
     "engagement_rate",
@@ -365,6 +367,47 @@ class CompositeOutOfRange(Exception):
     lose a check is the boundary where a number becomes a row that a later phase
     range-validates. 06-RESEARCH's Pitfall 2 in mechanical form.
     """
+
+
+class HoldoutNotAMinority(Exception):
+    """
+    The held-out set is more than half of the population it is RANKED AGAINST.
+
+    06-REVIEW CR-02. This is arithmetic, not a tuning knob, and the whole
+    argument fits in two sentences:
+
+      * `is_success` is `capped_composite >= SUCCESS_PERCENTILE`, and the
+        composite is a weighted average of two PERCENTILE RANKS of a post
+        against its own channel's other posts. Over any population, the ranks
+        average 0.5 by construction.
+      * The median of a population lies inside any subset comprising more than
+        half of it. So once the holdout is a majority of its own comparator
+        population, its success rate is pinned near 0.5 BY CONSTRUCTION,
+        `posterior_prob = (1+s)/(2+n)` converges on 0.5, and REQ-006's ~0.80
+        support bar becomes unclearable however good the strategy actually is.
+
+    The 0.5 in `len(holdout) * 2 > pool` is therefore NOT an invented constant
+    of the kind CLAUDE.md's evidence discipline forbids -- it is the point at
+    which a subset must contain the median of its superset. Nothing here was
+    chosen for comfort.
+
+    The steady state without this refusal is the dangerous part: the comparison
+    window is `COMPARISON_WINDOW_DAYS` and the holdout only ever grows, so
+    ninety days after a challenger is created EVERY post in the window is a
+    holdout post and the gate returns `reason="unsupported"` forever, for every
+    challenger, with a clean audit trail saying the evidence was sufficient and
+    against it. A wrong answer that looks like a careful one. Refusing by name
+    is the only honest thing available until the comparator population and the
+    holdout are made disjoint -- see `holdout_evidence` for why that is a design
+    change and not a fix.
+    """
+
+    def __init__(
+        self, message: str, *, holdout_size: int, pool_size: int
+    ) -> None:
+        super().__init__(message)
+        self.holdout_size = holdout_size
+        self.pool_size = pool_size
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1517,6 +1560,57 @@ def build_reward_pool(
     )
 
 
+def _require_holdout_is_a_minority(
+    conn: psycopg.Connection, holdout: list[int]
+) -> None:
+    """
+    Refuse a holdout that is a majority of the population its ranks came from.
+
+    THE POOL IS THE SCORED POSTS ON THE HOLDOUT'S OWN CHANNELS, and it is an
+    APPROXIMATION of the per-post comparator set rather than that set exactly.
+    `_comparator_values` builds a comparator list PER POST, filtered by `kind`
+    and by whether each candidate had matured at the moment that post was
+    scored, so no single count reproduces all of them. What the approximation
+    gets exactly right is the property being tested -- whether the holdout is
+    most of its own channel's scored history -- and it errs in the SAFE
+    direction: the true per-post pools are subsets of this one, so a holdout
+    that is a minority here may still be a majority of some individual post's
+    comparators, and a holdout that is a majority here is a majority of every
+    one of them.
+
+    An EMPTY holdout is not refused: zero observations give Beta(1,1) and
+    `evidence_verdict` refuses that on sufficiency, naming the evidence
+    threshold, which is the refusal an operator can act on.
+    """
+    if not holdout:
+        return
+    row = conn.execute(
+        "SELECT count(*) "
+        "  FROM post_scores s "
+        "  JOIN publications p ON p.id = s.publication_id "
+        " WHERE p.channel_id IN ("
+        "         SELECT DISTINCT p2.channel_id FROM publications p2 "
+        "          WHERE p2.id = ANY(%s))"
+        "   AND s.composite_score IS NOT NULL",
+        ([int(value) for value in holdout],),
+    ).fetchone()
+    pool_size = int(row[0])
+    if len(holdout) * 2 <= pool_size:
+        return
+    raise HoldoutNotAMinority(
+        f"the held-out set is {len(holdout)} of the {pool_size} scored "
+        f"publication(s) on its own channel(s). Success is a percentile RANK "
+        f"against that same population, so a holdout holding more than half of "
+        f"it contains the population's own median: its success rate is pinned "
+        f"near {SUCCESS_PERCENTILE} by construction and REQ-006's support bar "
+        f"cannot be cleared however good the strategy is. This is refused "
+        f"rather than answered, because the number that would come back reads "
+        f"exactly like a strategy the evidence is against.",
+        holdout_size=len(holdout),
+        pool_size=pool_size,
+    )
+
+
 def holdout_evidence(
     conn: psycopg.Connection,
     publication_ids: list[int] | tuple[int, ...],
@@ -1559,10 +1653,63 @@ def holdout_evidence(
     it as insufficient and the refusal an operator reads names the evidence
     threshold rather than an argument shape. A second refusal here would say the
     same thing in a different vocabulary one gate earlier.
+
+    A MAJORITY HOLDOUT *IS* REFUSED HERE, BY NAME (06-REVIEW CR-02)
+    ----------------------------------------------------------------
+    `is_success` compares a WINSORIZED COMPOSITE against `SUCCESS_PERCENTILE`,
+    and the composite is a weighted average of two percentile ranks of a post
+    against its own channel's other posts. Ranks average 0.5 over their own
+    population, and the median of a population lies inside any subset
+    comprising more than half of it -- so once the holdout is a majority of the
+    posts it is ranked against, its success rate is pinned near 0.5 BY
+    CONSTRUCTION and REQ-006's ~0.80 bar is unclearable however good the
+    strategy is. The comparison window is fixed and the holdout only grows, so
+    that is not an edge case; it is the STEADY STATE, reached about
+    `COMPARISON_WINDOW_DAYS` after any challenger is created, and it returns
+    `reason="unsupported"` with an audit trail claiming the evidence was
+    sufficient and against the challenger.
+
+    So this refuses, loudly and by name, rather than returning a number whose
+    meaning has quietly inverted. `HoldoutNotAMinority` carries both counts.
+
+    WHAT THIS DOES *NOT* FIX, AND WHY IT IS NOT A FIX-PASS JOB
+    -----------------------------------------------------------
+    06-REVIEW CR-02 has three parts and this closes only the third.
+
+      (a) THE HOLDOUT IS NOT FILTERED TO THE CHALLENGER'S ATTRIBUTES.
+          `learning_stage._temporal_split` selects every scored post under the
+          asset or channel and `evidence_for` stamps it
+          `attribute="strategy", value=f"id:{id}"` -- a LABEL, not a filter.
+          REQ-005 requires "~20-30 observations OF THE RELEVANT ATTRIBUTE" and
+          the gate is handed observations of the channel.
+
+          IT CANNOT BE FILTERED TODAY. `agents.hypotheses.Hypothesis` carries
+          `claim` (prose), `target_kpi`, `predicted_direction`, `threshold`,
+          `evaluation_window_days` and `baseline_ref` (prose). NOTHING on a
+          hypothesis names a `content_attributes` column or value, and
+          `constraints` is an unschema'd `dict[str, Any]`. There is no
+          structured attribute predicate on a challenger to filter by, so
+          implementing (a) means extending REQ-011's schema, having the CMO/SMM
+          cascade populate it, validating it, and deciding what happens to every
+          existing challenger that has none. That is a design change across
+          Phase 5's agent contracts, not a fix.
+
+      (b) THE HOLDOUT POSTS WERE MADE UNDER THE INCUMBENT. A challenger is by
+          definition not active, so nothing was ever published under it. The
+          only coherent reading is REQ-012's exploration quota -- posts carrying
+          the challenger's attributes, made in exploration slots under the
+          incumbent -- and identifying those needs exactly the structured
+          attribute (a) does not have. (a) and (b) are one piece of work.
+
+    Both are recorded rather than papered over, and the refusal below means the
+    gate now fails LOUDLY in the regime where its answer had become meaningless,
+    instead of quietly returning the wrong reason forever.
     """
+    holdout = list(publication_ids)
+    _require_holdout_is_a_minority(conn, holdout)
     pool = build_reward_pool(
         conn,
-        list(publication_ids),
+        holdout,
         winsorize_fraction=winsorize_fraction,
     )
     successes = sum(1 for observation in pool.observations if observation.is_success)

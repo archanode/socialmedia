@@ -630,6 +630,64 @@ def test_an_interrupted_posteriors_stage_re_enters_without_double_counting(
     assert posteriors_output["posteriors_updated"] == 0
 
 
+def test_a_holdout_that_is_most_of_its_own_comparator_pool_refuses_by_name(
+    clean_b5_tables, monkeypatch
+):
+    """
+    06-REVIEW CR-02(c). The regime where the gate's answer had quietly inverted.
+
+    Success is `winsorized composite >= SUCCESS_PERCENTILE`, and the composite
+    is a weighted average of two percentile RANKS of a post against its own
+    channel's other posts. The median of a population lies inside any subset
+    holding more than half of it -- so once the holdout is a majority of its own
+    comparator pool, its success rate is pinned near 0.5 by construction,
+    `posterior_prob` converges on 0.5, and REQ-006's ~0.80 bar is unclearable
+    however good the strategy is.
+
+    THIS IS THE STEADY STATE, NOT AN EDGE CASE. The comparison window is fixed
+    and the holdout only grows, so roughly `COMPARISON_WINDOW_DAYS` after any
+    challenger is created every post in the window is a holdout post. Before
+    this refusal the gate returned `reason="unsupported"` -- forever, for every
+    challenger, with an audit trail saying the evidence was sufficient and
+    against it. A wrong answer wearing a careful one's clothes.
+
+    THE FIXTURE'S OWN SIZING IS THE FINDING. `HISTORY_POSTS = 10` carries a
+    paragraph explaining that the holdout was measured into a minority of its
+    pool for exactly this reason. That made the gate clearable and left the
+    property enforced by a comment. Here the challenger is moved EARLIER in the
+    timeline so almost every post falls on the holdout side, which is what the
+    passage of time does on its own.
+    """
+    conn = clean_b5_tables
+    supply_governance(monkeypatch)
+    cycle = build_cycle(conn, seed=11, effect=EFFECT_STRENGTH)
+
+    # Time passing, simulated exactly: the challenger gets older, so more and
+    # more of the channel's history matured after it. Nothing about the posts,
+    # the scores or the effect changes.
+    conn.execute(
+        "UPDATE strategies SET created_at = %s WHERE id = %s",
+        (
+            min(p.matured_at for p in cycle.plan) - dt.timedelta(days=1),
+            cycle.challenger_id,
+        ),
+    )
+
+    outputs = stage_outputs(conn, drive_learning_run(conn, cycle.asset_id))
+    promotion = outputs["learning_promotion"]
+
+    assert promotion["promoted"] == 0
+    record = promotion["challengers"][0]
+    assert record["reason"] == "holdout_not_a_minority", (
+        f"the degenerate regime was answered rather than refused: {record}"
+    )
+    assert record["holdout_size"] * 2 > record["comparator_pool_size"]
+    assert record["holdout_publications"] == len(cycle.publication_ids)
+    # The incumbent is untouched, and nothing was promoted on a 0.5 posterior.
+    assert strategy_status(conn, cycle.incumbent_id) == "active"
+    assert strategy_status(conn, cycle.challenger_id) == "challenger"
+
+
 def test_the_stepcheck_stage_precedes_promotion_in_the_rows_not_in_a_list(
     clean_b5_tables, monkeypatch
 ):

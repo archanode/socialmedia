@@ -96,6 +96,7 @@ from learning.posteriors import (
 from learning.scoring import (
     CENTRAL_METRIC_BY_PLATFORM,
     WINSORIZE_FRACTION,
+    HoldoutNotAMinority,
     fold_scored_publications,
     holdout_evidence,
     score_newly_matured,
@@ -750,6 +751,30 @@ def _temporal_split(
     evidence is every channel of the asset -- the same widening
     `promotion._frozen_channels` applies to the freeze check, pointed at the
     evidence instead.
+
+    DISJOINT IN TIME, NOT IN ATTRIBUTE, AND THAT IS A REAL GAP (06-REVIEW CR-02)
+    -----------------------------------------------------------------------------
+    This split is disjoint in exactly the sense REQ-023's "disjoint from the
+    posts that motivated it" states, and in no other sense. Two things it is
+    NOT, both worth stating here rather than being inferred from the SQL:
+
+      * IT IS NOT RESTRICTED TO THE CHALLENGER'S ATTRIBUTES. Every scored post
+        under the scope is selected, and `run_promotion`'s `evidence_for` then
+        stamps the verdict `attribute="strategy", value=f"id:{id}"` -- a LABEL
+        describing which strategy the verdict is about, NOT a filter that
+        selected the rows. REQ-005 asks for "~20-30 observations of the RELEVANT
+        ATTRIBUTE"; this hands the gate observations of the channel.
+      * THE POSTS WERE MADE UNDER THE INCUMBENT. A challenger is not active, so
+        nothing was ever published under it; every post that matured after its
+        `created_at` was produced by the strategy it wants to replace.
+
+    Neither is fixable from here. `agents.hypotheses.Hypothesis` carries no
+    field naming a `content_attributes` column or value -- `claim` and
+    `baseline_ref` are prose, `constraints` is an unschema'd dict -- so there is
+    no structured attribute on a challenger to filter by. Closing it means
+    extending REQ-011's schema and the cascade that populates it.
+    `learning.scoring.holdout_evidence` carries the full statement of what is
+    and is not closed.
     """
     rows = conn.execute(
         "SELECT s.publication_id, s.matured_at "
@@ -917,6 +942,19 @@ def run_promotion(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
             record["outcome"] = "refused"
             record["reason"] = refusal.reason
             record["detail"] = str(refusal)
+            output["refused"] += 1
+            continue
+        except HoldoutNotAMinority as refusal:
+            # 06-REVIEW CR-02. The gate's arithmetic has become meaningless in
+            # this regime, not merely negative, so it is recorded as its own
+            # reason rather than collapsed into `unsupported` -- which is what
+            # it used to return, forever, with a clean audit trail claiming the
+            # evidence was sufficient and against the challenger.
+            record["outcome"] = "refused"
+            record["reason"] = "holdout_not_a_minority"
+            record["detail"] = str(refusal)
+            record["holdout_size"] = refusal.holdout_size
+            record["comparator_pool_size"] = refusal.pool_size
             output["refused"] += 1
             continue
         except InvariantNotSet as refusal:
