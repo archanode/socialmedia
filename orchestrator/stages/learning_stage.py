@@ -451,6 +451,83 @@ def _eligible_channels(
     return eligible, short
 
 
+def _detect_dropping_refusals(
+    conn: Any,
+    *,
+    metric_name: str,
+    platform: str,
+    eligible: list[int],
+    sensitivity: float,
+    now: dt.datetime,
+    skipped: list[dict[str, Any]],
+) -> tuple[Any, ...] | None:
+    """
+    One detection call per platform, retried without whichever channel refused.
+
+    06-REVIEW WR-07, and it is the same root cause as CR-04. `detect_step_changes`
+    builds its verdicts in a list comprehension, so the FIRST channel that raises
+    `StepChangeUnmeasurable` aborts the whole call -- and the previous handler
+    recorded every eligible channel on the platform as unchecked and moved on. One
+    borderline channel therefore blinded detection for every healthy channel
+    beside it, fail-OPEN on the requirement: promotion proceeded unfrozen and the
+    run completed clean. CR-04's zero-MAD refusal adds a second, entirely ordinary
+    way to reach that branch, which is what makes fixing it now rather than later
+    the right call.
+
+    THE BATCH IS NOT SPLIT. Asking channel by channel would be the obvious repair
+    and it would destroy REQ-024's cross-asset clause -- `_classify` computes
+    `platform_wide` across whatever ONE run was handed, so a per-channel loop
+    makes every break `channel`-side by construction (06-05 found that mutation
+    survives 13 of 14 tests). So the batch stays whole and only SHRINKS: the
+    detector's own docstring says the caller must choose which channels to ask
+    about, and this is that choice being re-made with information the first
+    attempt produced.
+
+    Bounded by `len(eligible)` -- each pass removes exactly one channel or
+    returns -- so a detector that refused unconditionally terminates rather than
+    looping. A refusal that names no channel (`channel_id is None`) cannot be
+    narrowed and is recorded against the whole platform, exactly as before.
+
+    Returns `None` when nothing is left to judge.
+    """
+    remaining = list(eligible)
+    for _ in range(len(eligible) + 1):
+        if not remaining:
+            return None
+        try:
+            return detect_step_changes(
+                conn,
+                metric_name=metric_name,
+                channel_ids=remaining,
+                sensitivity=sensitivity,
+                now=now,
+            )
+        except StepChangeUnmeasurable as refusal:
+            # The pre-filter and the detector disagreed about what "measurable"
+            # means -- a span computed in the session timezone against one
+            # bucketed in UTC, a gappy series with no baseline day, or CR-04's
+            # zero-spread baseline. Recorded rather than raised: worth an
+            # operator's attention, not worth stopping a monthly governance run
+            # over, and the channel is named so the gap cannot be read as a
+            # clean result.
+            channel_id = getattr(refusal, "channel_id", None)
+            skipped.append(
+                {
+                    "platform": platform,
+                    "channel_id": None if channel_id is None else int(channel_id),
+                    "channel_ids": (
+                        list(remaining) if channel_id is None else [int(channel_id)]
+                    ),
+                    "reason": "detector_refused_after_prefilter",
+                    "message": str(refusal),
+                }
+            )
+            if channel_id is None:
+                return None
+            remaining = [cid for cid in remaining if cid != int(channel_id)]
+    return None
+
+
 def run_stepcheck(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
     """
     REQ-024's step-change check: detect, classify, freeze. Before promotion.
@@ -537,28 +614,16 @@ def run_stepcheck(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
         output["skipped_channels"].extend(short)
         if not eligible:
             continue
-        try:
-            verdicts = detect_step_changes(
-                conn,
-                metric_name=metric_name,
-                channel_ids=eligible,
-                sensitivity=sensitivity,
-                now=now,
-            )
-        except StepChangeUnmeasurable as refusal:
-            # The pre-filter and the detector disagreed about what "long
-            # enough" means. Recorded rather than raised: the disagreement is
-            # worth an operator's attention and is not worth stopping a monthly
-            # governance run over, and the platform's channels are reported as
-            # unchecked so the gap is not read as a clean result.
-            output["skipped_channels"].append(
-                {
-                    "platform": platform,
-                    "channel_ids": eligible,
-                    "reason": "detector_refused_after_prefilter",
-                    "message": str(refusal),
-                }
-            )
+        verdicts = _detect_dropping_refusals(
+            conn,
+            metric_name=metric_name,
+            platform=platform,
+            eligible=eligible,
+            sensitivity=sensitivity,
+            now=now,
+            skipped=output["skipped_channels"],
+        )
+        if verdicts is None:
             continue
 
         output["checked"] += len(verdicts)

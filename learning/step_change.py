@@ -103,14 +103,36 @@ day-to-day variability. "This channel's current level sits N robust daily
 deviations away from where it used to sit" is the claim, and it is the claim
 the arithmetic actually supports.
 
-A degenerate case, named rather than hidden: if the baseline's MAD is exactly
-zero -- a series with literally no variation -- then any non-zero departure is
-infinitely many MADs and the sensitivity multiplier stops discriminating. That
-is arithmetically correct (a perfectly flat history makes any change a
-structural one) and it is a WEAK test bed, so no test in this repository
-constructs a flat baseline. They all carry noise, and one of them runs the SAME
-series at two sensitivities to prove the multiplier is load-bearing rather than
-decorative.
+A ZERO-MAD BASELINE REFUSES, AND THE FIRST VERSION FIRED
+---------------------------------------------------------
+If the baseline's MAD is exactly zero -- a series with literally no variation --
+then any non-zero departure is infinitely many MADs. The first version let that
+number reach the comparison and called it a break, on the argument that it was
+arithmetically correct: a perfectly flat history does make any change a
+structural one.
+
+**That argument is wrong at the place it matters.** `inf > sensitivity` is true
+for EVERY finite multiplier an operator can set, so the operator's number stops
+being a bar at all and the channel is frozen at any sensitivity. And the shape
+that produces a zero MAD is ordinary, not pathological: a day's value is the
+MEDIAN OF THAT DAY'S POSTS, so a low-traffic channel posting once a day on an
+integer metric that has not moved -- very plausibly `tiktok.views` sitting at
+the same small number, or at 0 -- produces MAD = 0 by arithmetic. Those are
+exactly the channels this system starts with, and the blast radius was total:
+nothing releases a freeze, expiry is the only exit, and the next monthly cycle
+re-reads the same flat baseline and re-freezes. A channel locked out of the
+learning loop forever, looking from the outside like a governed system working.
+
+So `_channel_verdict` raises `StepChangeUnmeasurable` when the baseline MAD is
+zero. "Every movement is infinitely many MADs" is not a detection -- it is the
+absence of a scale to detect against, which is what that exception means
+everywhere else in this file. `run_stepcheck` records the channel by id, so
+"we did not judge this channel" stays distinguishable from "we judged it and
+saw nothing" (06-REVIEW CR-04).
+
+Every OTHER series in this repository's tests carries noise, and one of them
+runs the SAME series at two sensitivities to prove the multiplier is
+load-bearing rather than decorative.
 
 CROSS-ASSET CLASSIFICATION, AND ITS LIMIT
 -------------------------------------------
@@ -224,7 +246,20 @@ class StepChangeUnmeasurable(Exception):
     that answered on 20 days of data would be answering about the warm-up period
     of its own rolling window, and the answer would look exactly like a real
     one.
+
+    CARRIES THE CHANNEL IT IS ABOUT, and that is not decoration. `detect_step_changes`
+    judges a whole platform's channels in ONE call because REQ-024's cross-asset
+    clause is computed across whatever a single run was handed, so one refusal
+    aborts the batch. A caller that cannot tell WHICH channel refused has only
+    two moves -- give up on the platform, or ask channel by channel and destroy
+    the clause. With the id on the exception it has a third: drop that channel,
+    record it by name, and re-ask for the rest. `channel_id` is `None` only for a
+    refusal that is not about one channel.
     """
+
+    def __init__(self, message: str, *, channel_id: int | None = None) -> None:
+        super().__init__(message)
+        self.channel_id = channel_id
 
 
 class NotAStepChange(Exception):
@@ -337,10 +372,17 @@ def _departure(value: float, centre: float, spread: float) -> float:
     """
     How many MADs `value` sits from `centre`.
 
-    The zero-spread case is `inf` rather than a crash or a zero, and the module
-    docstring says why: a history with literally no variation makes any change a
-    structural one. It is arithmetically right and it is a weak test bed, which
-    is why nothing in this repository constructs a flat baseline.
+    The zero-spread case is still `inf` HERE, and that is the arithmetic being
+    honest: a gap divided by no spread is unbounded. What changed (06-REVIEW
+    CR-04) is that `_channel_verdict` no longer lets that number reach a
+    comparison. `inf > sensitivity` is true for EVERY finite multiplier an
+    operator can set, so a flat baseline made the multiplier decorative and
+    froze the channel at any sensitivity -- and the production shape that
+    reaches it is ordinary rather than exotic: a low-traffic channel posting
+    once a day on an integer metric that has not moved has `MAD = 0` by
+    arithmetic. The refusal lives at the verdict, where there is a channel id to
+    name and a `StepChangeUnmeasurable` path already built for a degenerate
+    reference distribution.
     """
     gap = abs(value - centre)
     if spread > 0:
@@ -379,7 +421,8 @@ def _channel_verdict(
             f"median needs at least {MINIMUM_SPAN_DAYS} days of span before it "
             f"has a baseline distribution to break AWAY from. Refusing rather "
             f"than detecting on a fragment: an answer computed over the warm-up "
-            f"period of the window looks exactly like a real one."
+            f"period of the window looks exactly like a real one.",
+            channel_id=channel_id,
         )
 
     medians = _rolling_medians(daily)
@@ -399,10 +442,43 @@ def _channel_verdict(
             f"channel {channel_id} has no observation older than "
             f"{ROLLING_WINDOW_DAYS} days, so every day it has is inside the "
             f"most recent window. There is nothing for the recent median to be "
-            f"compared against that is not partly itself."
+            f"compared against that is not partly itself.",
+            channel_id=channel_id,
         )
     baseline_median = statistics.median(baseline_values)
     baseline_mad = _median_absolute_deviation(baseline_values, baseline_median)
+
+    # A DEGENERATE REFERENCE DISTRIBUTION REFUSES. It does not fire.
+    #
+    # 06-REVIEW CR-04. The module docstring used to name this case and dismiss
+    # it as "arithmetically correct and a weak test bed", which conceded a
+    # reachable production branch was untested and then left it reachable.
+    # `_departure` returns `inf` for any non-zero movement off a zero-spread
+    # baseline, `inf > sensitivity` holds for every finite multiplier, so the
+    # operator's number stops discriminating entirely and the channel is frozen
+    # at ANY sensitivity. The shape that produces it is a small channel: the
+    # daily value is the MEDIAN OF A DAY'S POSTS, so one post a day on an
+    # integer metric that has not moved gives MAD = 0 directly -- exactly the
+    # channels this system starts with.
+    #
+    # "Every movement is infinitely many MADs" is not a detection; it is the
+    # absence of a scale to detect against, which is what
+    # `StepChangeUnmeasurable` already means everywhere else in this file. And
+    # the fail-open direction is not available either: refusing means the
+    # channel is NOT frozen, which is the same state as a channel nothing has
+    # judged, and `run_stepcheck` records it by id.
+    if baseline_mad <= 0.0:
+        raise StepChangeUnmeasurable(
+            f"channel {channel_id}'s baseline daily values of {metric_name!r} "
+            f"have zero spread (median {baseline_median}, over "
+            f"{len(baseline_values)} day(s)). A MAD of 0 makes every movement "
+            f"infinitely many MADs, so the sensitivity multiplier stops "
+            f"discriminating and this series cannot tell a break from noise. "
+            f"Refusing rather than freezing: a flat history is a reference "
+            f"distribution that does not exist, not evidence that everything "
+            f"is a structural break.",
+            channel_id=channel_id,
+        )
 
     departure_mads = _departure(recent_median, baseline_median, baseline_mad)
     is_break = departure_mads > sensitivity

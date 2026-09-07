@@ -782,6 +782,160 @@ def test_a_series_too_short_refuses_rather_than_detecting_on_a_fragment(
             now=SERIES_NOW,
         )
     assert str(channel_id) in str(caught.value)
+    assert caught.value.channel_id == channel_id
+
+
+def flat_baseline_channel(
+    conn: Any,
+    *,
+    slug: str,
+    recent_level: float | None,
+    platform: str = "tiktok",
+    metric_name: str = METRIC,
+) -> tuple[int, int]:
+    """
+    A channel whose BASELINE daily values are all the same number. MAD = 0.
+
+    `wobble=0.0`, so every baseline day is exactly `level` and the median
+    absolute deviation of the baseline period is exactly zero. This is the ONE
+    construction the module docstring used to say no test in this repository
+    builds -- which was true, and was the reason a reachable production branch
+    went untested for a whole phase.
+
+    NOT AN EXOTIC SHAPE. A day's value is the MEDIAN OF THAT DAY'S POSTS, so a
+    low-traffic channel posting once a day on an integer metric that has not
+    moved produces this directly. `recent_level=None` leaves the series flat all
+    the way through.
+    """
+    asset_id, channel_id = construct_channel(
+        conn, asset_slug=slug, platform=platform, handle=f"@{slug}"
+    )
+    write_series(
+        conn,
+        asset_id=asset_id,
+        channel_id=channel_id,
+        metric_name=metric_name,
+        values=constructed_series(
+            level=1000.0,
+            break_day=None if recent_level is None else BREAK_DAY,
+            broken_level=recent_level,
+            wobble=0.0,
+        ),
+    )
+    return asset_id, channel_id
+
+
+@pytest.mark.parametrize("sensitivity", [TEST_SENSITIVITY, 1e9])
+def test_a_zero_mad_baseline_refuses_instead_of_breaking_at_every_sensitivity(
+    clean_b5_tables, sensitivity
+):
+    """
+    06-REVIEW CR-04. `inf > sensitivity` is true for every multiplier there is.
+
+    A channel whose baseline daily values are constant has `MAD = 0`, and
+    `_departure` then reports `inf` for any non-zero movement. Under the old
+    code that cleared EVERY finite bar, so the operator's sensitivity stopped
+    discriminating and the channel was frozen whatever they set -- permanently,
+    because nothing releases a freeze and the next cycle re-reads the same flat
+    baseline.
+
+    THE SECOND PARAMETER IS THE POINT. At `1e9` no real departure could clear
+    the bar, so a test that only ran at 3.0 could pass because the channel
+    happened not to break. Asserting the REFUSAL at a bar nothing can clear
+    proves the code took the degenerate-reference path rather than the ordinary
+    no-break one, and it is the assertion that goes red if `baseline_mad <= 0`
+    is ever softened back into a comparison.
+    """
+    conn = clean_b5_tables
+    _, channel_id = flat_baseline_channel(
+        conn, slug="constructed-flat-rise", recent_level=1400.0
+    )
+
+    with pytest.raises(StepChangeUnmeasurable) as caught:
+        detect_step_changes(
+            conn,
+            metric_name=METRIC,
+            channel_ids=[channel_id],
+            sensitivity=sensitivity,
+            now=SERIES_NOW,
+        )
+    assert caught.value.channel_id == channel_id
+    assert "zero spread" in str(caught.value)
+
+
+def test_a_series_that_never_moves_at_all_also_refuses_rather_than_passing(
+    clean_b5_tables,
+):
+    """
+    The flat series with NO movement refused for the RIGHT reason, not by luck.
+
+    Old behaviour returned "no break" here, and it was right by accident: `gap`
+    was zero so `_departure` returned `0.0` rather than `inf`. The verdict was
+    correct and the reasoning underneath it was not -- there is no scale on this
+    series to judge ANY movement against, so a later day that moved by one view
+    would have flipped straight to `inf`. Refusing says the true thing: this
+    series cannot discriminate a break from noise in either case.
+    """
+    conn = clean_b5_tables
+    _, channel_id = flat_baseline_channel(
+        conn, slug="constructed-flat-still", recent_level=None
+    )
+
+    with pytest.raises(StepChangeUnmeasurable) as caught:
+        detect_step_changes(
+            conn,
+            metric_name=METRIC,
+            channel_ids=[channel_id],
+            sensitivity=TEST_SENSITIVITY,
+            now=SERIES_NOW,
+        )
+    assert caught.value.channel_id == channel_id
+
+
+def test_a_flat_channel_does_not_stop_a_healthy_sibling_being_judged(
+    clean_b5_tables,
+):
+    """
+    06-REVIEW WR-07, reached through CR-04's new refusal path.
+
+    `detect_step_changes` builds its verdicts in a list comprehension, so ONE
+    unmeasurable channel aborts the batch for every channel beside it. The
+    detector is right to refuse -- that is its fail-closed contract, and its
+    docstring says the CALLER must choose which channels to ask about. This
+    asserts the exception carries enough for a caller to make that choice
+    again: the id of the channel that refused, so the batch can shrink by one
+    rather than collapse to nothing.
+
+    Asserted at the DETECTOR here and across the stage in
+    `tests/test_learning_cycle.py`, because the caller's retry and the
+    exception's payload are two different defects if either is missing.
+    """
+    conn = clean_b5_tables
+    _, flat_id = flat_baseline_channel(
+        conn, slug="constructed-flat-sibling", recent_level=1400.0
+    )
+    _, broken_id = broken_channel(conn, slug="constructed-healthy-sibling")
+
+    with pytest.raises(StepChangeUnmeasurable) as caught:
+        detect_step_changes(
+            conn,
+            metric_name=METRIC,
+            channel_ids=[flat_id, broken_id],
+            sensitivity=TEST_SENSITIVITY,
+            now=SERIES_NOW,
+        )
+    assert caught.value.channel_id == flat_id
+
+    # The caller narrows its request by exactly the channel that refused, which
+    # is what `run_stepcheck` now does, and the healthy sibling is judged.
+    verdicts = detect_step_changes(
+        conn,
+        metric_name=METRIC,
+        channel_ids=[broken_id],
+        sensitivity=TEST_SENSITIVITY,
+        now=SERIES_NOW,
+    )
+    assert verdict_for(verdicts, broken_id).is_break is True
 
 
 # ---------------------------------------------------------------------------

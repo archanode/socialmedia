@@ -57,7 +57,11 @@ from learning.agent_kpis import (
     write_agent_scorecards_for_period,
 )
 from learning.scorecards import SelfAssessmentRefused, write_scorecard
-from learning.scoring import WINSORIZE_FRACTION, holdout_evidence
+from learning.scoring import (
+    CENTRAL_METRIC_BY_PLATFORM,
+    WINSORIZE_FRACTION,
+    holdout_evidence,
+)
 from learning.step_change import active_freeze
 from orchestrator.stages import learning_stage
 from orchestrator.state_machine import create_run, load_stages, resume_run
@@ -714,6 +718,118 @@ def test_a_channel_with_too_short_a_series_is_named_not_silently_unchecked(
     assert skipped[0]["reason"] == "series_too_short"
     assert skipped[0]["observed_span_days"] < skipped[0]["required_span_days"]
     assert stepcheck["breaks"] == []
+
+
+def write_flat_channel(conn, cycle, *, handle: str, days: int = 70) -> int:
+    """
+    A second channel on the same asset whose daily values NEVER change. MAD = 0.
+
+    CR-04's production shape: one reading a day on an integer metric that has
+    not moved. Long enough to clear `_eligible_channels`' span pre-filter, so it
+    reaches the detector and is refused there rather than being pre-filtered out
+    -- which is the only arrangement that exercises WR-07's batch abort.
+    """
+    channel_id = int(
+        conn.execute(
+            "INSERT INTO channels (asset_id, platform, handle, status) "
+            "VALUES (%s, %s, %s, 'active') RETURNING id",
+            (cycle.asset_id, cycle.platform, handle),
+        ).fetchone()[0]
+    )
+    item_id = int(
+        conn.execute(
+            "INSERT INTO content_items (asset_id, kind, status) "
+            "VALUES (%s, 'video', 'published') RETURNING id",
+            (cycle.asset_id,),
+        ).fetchone()[0]
+    )
+    publication_id = int(
+        conn.execute(
+            "INSERT INTO publications (content_item_id, channel_id, "
+            "idempotency_key, platform_post_id, ai_disclosed, status, "
+            "published_at) VALUES (%s, %s, %s, %s, true, 'published', %s) "
+            "RETURNING id",
+            (
+                item_id,
+                channel_id,
+                f"constructed:flat:{handle}",
+                f"post-flat-{item_id}",
+                NOW - dt.timedelta(days=2),
+            ),
+        ).fetchone()[0]
+    )
+    metric_name = CENTRAL_METRIC_BY_PLATFORM[cycle.platform]
+    conn.cursor().executemany(
+        "INSERT INTO metrics_timeseries "
+        "(publication_id, metric_name, value, collected_at) "
+        "VALUES (%s, %s, %s, %s)",
+        [
+            (publication_id, metric_name, 7.0, NOW - dt.timedelta(days=offset))
+            for offset in range(days, 0, -1)
+        ],
+    )
+    return channel_id
+
+
+def test_one_unmeasurable_channel_does_not_blind_the_whole_platform(
+    clean_b5_tables, monkeypatch
+):
+    """
+    06-REVIEW WR-07, reached through CR-04's new refusal. ACROSS THE STAGE.
+
+    `detect_step_changes` judges a whole platform in one call, because REQ-024's
+    cross-asset clause is computed across whatever a single run was handed --
+    06-05 measured that a per-channel loop survives 13 of 14 tests while making
+    the clause unfirable. So the batch must stay whole. What it must NOT do is
+    collapse: before this fix, the first channel to raise
+    `StepChangeUnmeasurable` aborted the call and `run_stepcheck` recorded EVERY
+    eligible channel on the platform as unchecked. That is fail-OPEN on the
+    requirement -- promotion proceeds unfrozen and the run completes clean --
+    and CR-04's zero-MAD refusal makes it reachable by an ordinary small
+    channel rather than an exotic one.
+
+    Two channels, one platform, one run: a flat channel that cannot be judged
+    and a broken channel that must be. Asserted from `output_json` and from
+    `strategy_freezes`, so a stage that returned a plausible dict having frozen
+    nothing fails.
+    """
+    conn = clean_b5_tables
+    supply_governance(monkeypatch)
+    cycle = build_cycle(conn, seed=11, effect=EFFECT_STRENGTH, blocks=SMALL_BLOCKS)
+
+    # POSITION DOES NOT MATTER and that is worth saying, because it is what
+    # makes the defect serious. `detect_step_changes` builds its verdicts in a
+    # LIST COMPREHENSION, so a refusal anywhere in the batch discards every
+    # verdict already computed -- the flat channel sorts after the cycle's own
+    # channel here, the cycle channel's verdict is computed first, and it was
+    # still thrown away.
+    flat_id = write_flat_channel(conn, cycle, handle="@constructed-flat")
+    carrier = break_carrier(conn, cycle)
+    construct_break_series(conn, channel_id=cycle.channel_id, publication_id=carrier)
+
+    outputs = stage_outputs(conn, drive_learning_run(conn, cycle.asset_id))
+    stepcheck = outputs["learning_stepcheck"]
+
+    refused = [
+        s
+        for s in stepcheck["skipped_channels"]
+        if s.get("reason") == "detector_refused_after_prefilter"
+    ]
+    assert len(refused) == 1, f"expected one named refusal; got {refused}"
+    assert refused[0]["channel_id"] == flat_id
+    assert refused[0]["channel_ids"] == [flat_id], (
+        "the whole platform was recorded as unchecked for one channel's refusal"
+    )
+    assert "zero spread" in refused[0]["message"]
+
+    # The healthy sibling was still judged, and its break still froze it.
+    assert stepcheck["checked"] >= 1
+    breaks = [b for b in stepcheck["breaks"] if b["channel_id"] == cycle.channel_id]
+    assert len(breaks) == 1, f"the healthy channel was not judged: {stepcheck}"
+    assert breaks[0]["frozen"] == "recorded"
+    assert active_freeze(conn, channel_id=cycle.channel_id, now=NOW) is not None
+    # And the channel that could not be judged was NOT frozen.
+    assert active_freeze(conn, channel_id=flat_id, now=NOW) is None
 
 
 # ---------------------------------------------------------------------------
