@@ -33,13 +33,25 @@ other people's audiences the moment that prior implied a confident mean, which
 is CLAUDE.md's named worst failure -- an `[M]` laundered into a fact -- reached
 through arithmetic rather than through prose.
 
-Thin on purpose
------------------
-Plan 06-01 is a tracer. There is no hierarchical shrinkage here, no confidence
-signal for `strategy.allocator`'s bandit seam, and no evidence-threshold check:
-06-03 widens THIS module with pooling, 06-02 owns sufficiency. That is a
-functionality gap, not an architectural one -- the seams those plans need
-(provenance columns, a typed record, one writer) exist from day one.
+Widened by 06-03, and what that added
+---------------------------------------
+Plan 06-01 was a tracer with no pooling and no confidence signal. 06-03 adds
+both, HERE rather than in `strategy/`, for the reason the single-ACCESSOR rule
+above states: both read `posteriors`' statistical columns, so both belong to the
+one module allowed to. What crosses the package boundary to
+`strategy.allocator` is a CALLABLE (`make_confidence_bandit`), which is the
+narrow thing the seam was designed for -- `strategy/` still imports nothing from
+`learning/`.
+
+`shrunk_rate` is REQ-022's mechanism: `w = n/(n+k)` empirical-Bayes shrinkage
+toward the nearest populated parent scope. `k` is `pooling_shrinkage_k`, which
+is NULL today, so the production path refuses. 06-RESEARCH's A2 recommends
+setting `k` equal to REQ-005's own evidence-threshold figure (~20-30) so the two
+rules tell one story about the same data -- that is an [ASSUMED] operator
+recommendation and it lives in `config/invariants.yaml`'s comment, never as a
+number in this file.
+
+06-02 owns sufficiency; 06-04 owns promotion.
 
 Every proof of this module runs against CONSTRUCTED rows. Production holds zero
 `posteriors` rows and zero `post_scores` rows (verified 2026-09-06). Nothing
@@ -51,23 +63,31 @@ from __future__ import annotations
 import dataclasses
 import datetime as dt
 import math
+from collections.abc import Mapping
 from typing import Any
 
 import psycopg
 
-from config.settings import get_competitor_prior_weight
+from config.settings import get_competitor_prior_weight, get_pooling_shrinkage_k
 
 __all__ = [
     "PosteriorRecord",
+    "PoolingUnmeasurable",
     "PriorAlreadySeeded",
     "PriorTooStrong",
+    "ShrunkRate",
     "PRIOR_SOURCES",
     "PRIOR_SOURCE_COMPETITOR",
     "PRIOR_SOURCE_UNINFORMATIVE",
     "POSTERIOR_SCOPES",
+    "SCOPE_CHAIN",
+    "confidence_signal",
     "credible_interval",
+    "make_confidence_bandit",
     "read_posterior",
     "seed_prior",
+    "shrinkage_weight",
+    "shrunk_rate",
     "update_posterior",
 ]
 
@@ -90,6 +110,24 @@ PRIOR_SOURCES: tuple[str, ...] = (
 #: `posteriors.scope`, migration 002's closed vocabulary.
 POSTERIOR_SCOPES: tuple[str, ...] = ("global", "platform", "channel")
 
+#: The same three scopes as a HIERARCHY, narrowest first.
+#:
+#: `POSTERIOR_SCOPES` is a vocabulary and says nothing about which contains
+#: which; pooling needs the containment order and it is written down once, here,
+#: rather than re-derived at each site that walks upward. A test asserts the two
+#: hold the same members, so adding a scope to the CHECK without placing it in
+#: the hierarchy is a red test rather than a level nothing pools toward.
+SCOPE_CHAIN: tuple[str, ...] = ("channel", "platform", "global")
+
+#: Where `confidence_signal` looks for a combination's attribute beliefs.
+#:
+#: `posteriors` has `scope` but NO channel or platform key (06-01-SUMMARY
+#: records this as a deferred item), so a channel-scoped belief has nowhere to
+#: record WHICH channel it is about and every writer in this system today writes
+#: `scope='global'`. Defaulting the signal to anything else would read a level
+#: that structurally cannot be populated per channel yet.
+CONFIDENCE_SCOPE = "global"
+
 
 class PriorAlreadySeeded(Exception):
     """
@@ -107,6 +145,24 @@ class PriorAlreadySeeded(Exception):
 class PriorTooStrong(Exception):
     """
     A seed asks for more pseudo-observations than `competitor_prior_weight` allows.
+    """
+
+
+class PoolingUnmeasurable(Exception):
+    """
+    There is nothing to shrink toward, so no shrunk rate is computed.
+
+    `strategy/correlation.py`'s `AssociationUnmeasurable` precedent, for the
+    same reason it gives: a degenerate input answered with a plausible-looking
+    number (`0.5`, or the child's own rate, or the pool's) is indistinguishable
+    downstream from a real one. Three cases raise this:
+
+      * the child belief does not exist -- there is no rate to shrink;
+      * no parent scope holds a belief -- there is no pool;
+      * neither side holds a single OWN observation -- both sides are pure
+        prior, so "borrowing strength" would be one invented belief pulled
+        toward another, which is CLAUDE.md's named worst failure reached
+        through arithmetic instead of through prose.
     """
 
 
@@ -506,3 +562,345 @@ def seed_prior(
             ),
         ).fetchone()
         return _row_to_record(row)
+
+
+# ---------------------------------------------------------------------------
+# REQ-022: hierarchical shrinkage
+# ---------------------------------------------------------------------------
+#
+# The model, written out so it is checkable by hand rather than trusted because
+# it looks standard:
+#
+#     shrunk = w * raw_rate(child) + (1 - w) * pooled_rate(parent)
+#     w      = n / (n + k)
+#
+# `n` is the CHILD's own observation count and nothing else. Not `alpha + beta`
+# -- that carries any seeded prior's pseudo-observations, and a competitor seed
+# would then buy a channel confidence in itself for posts somebody else made.
+# This is the single arithmetic expression where threat T-06-11 either holds or
+# does not, and it is one line for exactly that reason.
+#
+# `raw_rate` is the child's Beta MEAN, which at `n = 0` is precisely its prior
+# and at any `n` is the Laplace-smoothed rate. That is the quantity this module
+# has; an unsmoothed `successes/n` is not recoverable from a row that also holds
+# a prior. It does not matter at `n = 0` because `w = 0` discards it there.
+#
+# This is [ASSUMED] standard empirical-Bayes shrinkage. Neither REQUIREMENTS.md
+# nor the brief specifies a formula -- both state the PROPERTY -- and no source
+# in this project is being cited for `n/(n+k)`. It is not a measured fact and
+# must never be written up as one.
+
+
+@dataclasses.dataclass(frozen=True)
+class ShrunkRate:
+    """
+    One pooled rate with every input that produced it still attached.
+
+    `PairCorrelation`'s and `PosteriorRecord`'s pattern: a number a caller
+    cannot honestly separate from what it was computed from. `weight` and
+    `raw_n_obs` ride along so "how much of this is the channel's own view" is
+    answerable without recomputing anything, which is what makes REQ-022's
+    second clause auditable after the fact rather than only at the call site.
+
+    No `__bool__` and no `__len__`, for `PlaybookEntry`'s reason: a shrunk rate
+    of `0.0` is a strongly held belief that something does NOT work, and it must
+    never collapse to "no belief".
+    """
+
+    scope: str
+    parent_scope: str
+    attribute: str
+    value: str
+    raw_rate: float
+    raw_n_obs: int
+    pooled_rate: float
+    pooled_n_obs: int
+    weight: float
+    shrunk: float
+    k: float
+    parent_prior_source: str
+
+    @property
+    def parent_is_competitor_seeded(self) -> bool:
+        """
+        Did the pool this belief borrowed from START from somebody else's data?
+
+        A fact carried forward deliberately. The seed moves WHERE the pool
+        starts (06-RESEARCH A3) and never how much a thin channel trusts
+        itself -- but a reader of the shrunk number is entitled to know that the
+        thing it was pulled toward was initialized from third-party evidence.
+        """
+        return self.parent_prior_source == PRIOR_SOURCE_COMPETITOR
+
+
+def shrinkage_weight(n_obs: float, k: float) -> float:
+    """
+    `w = n / (n + k)`. How much a belief is allowed to trust its own evidence.
+
+    Pure arithmetic and public on purpose: this is the citable formula, and a
+    formula nobody can evaluate without a database is a formula nobody checks.
+
+    `k` is validated to the same rule `get_pooling_shrinkage_k` enforces, so an
+    explicitly-passed `k` cannot be laxer than the governed one. Below 1 the
+    parent would carry less weight than a single observation of our own, which
+    is shrinkage that does not shrink.
+    """
+    if not math.isfinite(k) or k < 1.0:
+        raise ValueError(
+            f"pooling_shrinkage_k must be finite and at least 1; got {k!r}. "
+            f"Below 1 the parent carries less weight than one observation of "
+            f"our own."
+        )
+    n = float(n_obs)
+    if not math.isfinite(n) or n < 0.0:
+        raise ValueError(
+            f"n_obs is a count of observations and must be non-negative and "
+            f"finite; got {n_obs!r}."
+        )
+    return n / (n + k)
+
+
+def _resolve_k(k: float | None) -> float:
+    """
+    ONE resolution point, mirroring how the allocator resolves the exploration
+    floor: an explicit value or the fail-closed getter, never a literal.
+    """
+    if k is None:
+        return get_pooling_shrinkage_k()
+    return float(k)
+
+
+def _parent_candidates(scope: str, parent_scope: str | None) -> tuple[str, ...]:
+    position = SCOPE_CHAIN.index(scope)
+    above = SCOPE_CHAIN[position + 1 :]
+    if parent_scope is None:
+        return above
+    _require_scope(parent_scope)
+    if parent_scope not in above:
+        raise ValueError(
+            f"parent_scope {parent_scope!r} is not above {scope!r} in the "
+            f"hierarchy {list(SCOPE_CHAIN)}. Pooling borrows strength from a "
+            f"level that CONTAINS this one; pooling downward, or sideways, "
+            f"would let a narrower belief masquerade as a wider one."
+        )
+    return (parent_scope,)
+
+
+def shrunk_rate(
+    conn: psycopg.Connection,
+    *,
+    attribute: str,
+    value: str,
+    scope: str = "channel",
+    parent_scope: str | None = None,
+    k: float | None = None,
+) -> ShrunkRate:
+    """
+    REQ-022's partial pooling: a thin belief borrows strength from its parent.
+
+    Walks `SCOPE_CHAIN` upward from `scope` to the first level that actually
+    holds a belief, unless `parent_scope` names one. The walk matters because
+    `posteriors` has no platform-scoped writer today: requiring the middle level
+    would make pooling refuse on the shape production actually has, and
+    hard-coding `global` would silently ignore a platform belief the moment one
+    is written.
+
+    Refuses (`PoolingUnmeasurable`) rather than returning a plausible number --
+    see that exception for the three cases and the precedent.
+    """
+    _require_scope(scope)
+    candidates = _parent_candidates(scope, parent_scope)
+    resolved_k = _resolve_k(k)
+
+    child = read_posterior(conn, scope=scope, attribute=attribute, value=value)
+    if child is None:
+        raise PoolingUnmeasurable(
+            f"no belief exists at scope {scope!r} for {attribute}={value!r}, "
+            f"so there is no rate to shrink. A missing row is not a rate of "
+            f"zero and not the pool: it is the absence of a belief."
+        )
+
+    parent: PosteriorRecord | None = None
+    for candidate in candidates:
+        parent = read_posterior(
+            conn, scope=candidate, attribute=attribute, value=value
+        )
+        if parent is not None:
+            break
+    if parent is None:
+        raise PoolingUnmeasurable(
+            f"{attribute}={value!r} has a belief at scope {scope!r} but none at "
+            f"any parent scope (looked at {list(candidates)} of "
+            f"{list(SCOPE_CHAIN)}), so there is nothing to shrink toward. "
+            f"Returning the child's own rate would silently turn partial "
+            f"pooling off; returning a midpoint would invent a pool."
+        )
+
+    if child.n_obs == 0 and parent.n_obs == 0:
+        raise PoolingUnmeasurable(
+            f"{attribute}={value!r} has n_obs = 0 at scope {scope!r} AND n_obs "
+            f"= 0 at scope {parent.scope!r}. Neither side holds one of OUR OWN "
+            f"matured observations, so a pooled rate here would be one invented "
+            f"belief pulled toward another and would be indistinguishable "
+            f"afterwards from a measured one."
+        )
+
+    weight = shrinkage_weight(child.n_obs, resolved_k)
+    return ShrunkRate(
+        scope=child.scope,
+        parent_scope=parent.scope,
+        attribute=attribute,
+        value=value,
+        raw_rate=child.mean,
+        raw_n_obs=child.n_obs,
+        pooled_rate=parent.mean,
+        pooled_n_obs=parent.n_obs,
+        weight=weight,
+        shrunk=weight * child.mean + (1.0 - weight) * parent.mean,
+        k=resolved_k,
+        parent_prior_source=parent.prior_source,
+    )
+
+
+# ---------------------------------------------------------------------------
+# The confidence signal, and the bandit callable Phase 5's seam takes
+# ---------------------------------------------------------------------------
+#
+# `strategy/allocator.py:458` accepts `bandit: Callable[[Mapping[str, str]],
+# Any]`, calls it once per already-designed combination, and sorts the week
+# LEAST-CONFIDENT FIRST into slots whose COUNT was fixed before the callable was
+# ever built. That count is REQ-012's substance and this module must not be able
+# to touch it -- which is why what crosses the boundary is a callable returning a
+# scalar, and not a function that plans a week.
+#
+# Why this is NOT Thompson sampling, though the roadmap says those words:
+# 06-RESEARCH A5 measured the mismatch against the seam's actual contract. A
+# classical Thompson draw is a stochastic mechanism for CHOOSING an arm, not a
+# stable confidence scalar; a single draw from a thin posterior can land
+# anywhere in its wide interval and read as more confident than a mature arm's
+# draw that week. Feeding that here would shuffle which combinations explore
+# from week to week with no auditable reason, and an operator reading
+# `strategy.calendar_built` could never reconstruct why. The seam wants a
+# RANKING. So this returns the posterior's SHAPE.
+#
+# The aggregation rule -- MINIMUM own-`n_obs` across the combination's
+# constituent attribute-value beliefs -- is CLAUDE'S DISCRETION per
+# 06-RESEARCH A5's recommendation, and is flagged in 06-03-SUMMARY for operator
+# review. The argument for the minimum: a combination is only as evidenced as
+# its least-evidenced attribute, and REQ-005 frames evidence per attribute. A
+# mean would let one heavily-evidenced attribute carry two nobody has data on.
+
+
+class ConfidenceBandit:
+    """
+    The callable Phase 5's seam takes, plus a record of what it actually did.
+
+    Callable rather than a closure so the caller can ask, afterwards, whether
+    the ranking MEANT anything -- `strategy/allocator.py:341` degrades silently
+    when a bandit declines (IN-05, Phase 5's recorded decision), and that
+    silence is threat T-06-13: a bandit that answered the same number for every
+    combination every week is design order wearing a bandit's name, and nothing
+    in the calendar output would say so. This class is that record; the caller
+    tier surfaces it.
+
+    NEVER RAISES on a missing belief. Today `posteriors` is empty, so every
+    lookup misses, and an exception would be caught by `_rank_by_confidence` and
+    reported as a decline -- indistinguishable from a real outage. A missing
+    belief answers `0.0`: least confident, explores first, which is the correct
+    treatment of an unlearned combination rather than a fallback.
+
+    The per-instance cache is deliberate and scoped to one run: a week's ranking
+    should be computed against one consistent read of the table, not against
+    rows that might move between the third combination and the ninth.
+    """
+
+    def __init__(self, conn: psycopg.Connection, *, scope: str = CONFIDENCE_SCOPE):
+        _require_scope(scope)
+        self._conn = conn
+        self._scope = scope
+        self._cache: dict[tuple[str, str], int | None] = {}
+        self._scores: set[float] = set()
+        self.calls = 0
+        self.posteriors_found = 0
+
+    def _own_n_obs(self, attribute: str, value: str) -> int | None:
+        key = (attribute, value)
+        if key not in self._cache:
+            record = read_posterior(
+                self._conn, scope=self._scope, attribute=attribute, value=value
+            )
+            self._cache[key] = None if record is None else record.n_obs
+            if record is not None:
+                self.posteriors_found += 1
+        return self._cache[key]
+
+    def __call__(self, combination: Mapping[str, str]) -> float:
+        self.calls += 1
+        counts: list[int] = []
+        for attribute, value in combination.items():
+            found = self._own_n_obs(str(attribute), str(value))
+            if found is None:
+                counts = [0]
+                break
+            counts.append(found)
+        score = float(min(counts)) if counts else 0.0
+        self._scores.add(score)
+        return score
+
+    @property
+    def outcome(self) -> str:
+        """
+        `not_consulted` | `declined` | `ranked` -- what the week actually got.
+
+        `declined` covers BOTH the empty-database case and a week where every
+        combination scored the same: in either case the sort is stable, the
+        result is design order, and calling that "ranked" would overstate what
+        the learning loop contributed. The distinction is deliberately about
+        DISCRIMINATION rather than about whether the callable answered.
+        """
+        if self.calls == 0:
+            return "not_consulted"
+        if len(self._scores) <= 1:
+            return "declined"
+        return "ranked"
+
+    def as_output(self) -> dict[str, Any]:
+        """The record, shaped for a stage's `output_json`."""
+        return {
+            "outcome": self.outcome,
+            "calls": self.calls,
+            "posteriors_found": self.posteriors_found,
+            "distinct_scores": len(self._scores),
+            "scope": self._scope,
+        }
+
+
+def confidence_signal(
+    conn: psycopg.Connection,
+    combination: Mapping[str, str],
+    *,
+    scope: str = CONFIDENCE_SCOPE,
+) -> float:
+    """
+    The MINIMUM own-`n_obs` across a combination's attribute beliefs.
+
+    `0.0` when any constituent has no belief at all, and `0.0` for an empty
+    combination -- least confident in both cases, which is what an unlearned
+    combination is.
+
+    Reads `n_obs` and NOTHING ELSE. Not `alpha`, not `beta`, not
+    `prior_alpha`/`prior_beta`: a competitor-seeded belief carries real mass in
+    the Beta parameters and zero own observations, and if this function read
+    that mass a confident third-party prior would make a combination read as
+    evidenced. That is threat T-06-11 on the confidence path.
+    """
+    return ConfidenceBandit(conn, scope=scope)(combination)
+
+
+def make_confidence_bandit(
+    conn: psycopg.Connection, *, scope: str = CONFIDENCE_SCOPE
+) -> ConfidenceBandit:
+    """
+    Build the callable for one run. See `ConfidenceBandit` for the contract.
+    """
+    return ConfidenceBandit(conn, scope=scope)
