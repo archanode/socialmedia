@@ -68,6 +68,7 @@ from strategy.promotion import (
 )
 from tests.seeded_learning import (
     CHALLENGER_HOOK,
+    SMALL_BLOCKS,
     EFFECT_STRENGTH,
     HOLDOUT_POSTS,
     NOW,
@@ -281,10 +282,16 @@ def test_the_held_out_set_could_not_have_motivated_the_proposal(
     Asserted on the ROWS -- the two sets are read back out of `post_scores` and
     compared against the challenger's timestamp -- rather than on the lists the
     fixture happens to hold.
+
+    SMALL_BLOCKS: disjointness is a property of the TIMELINE and does not depend
+    on how many posts there are, so this pays the minimum O(n^2) scoring cost
+    the property needs rather than the evidence gate's.
     """
     conn = clean_b5_tables
     supply_governance(monkeypatch)
-    cycle = build_cycle(conn, seed=11, effect=EFFECT_STRENGTH)
+    cycle = build_cycle(
+        conn, seed=11, effect=EFFECT_STRENGTH, blocks=SMALL_BLOCKS
+    )
     drive_learning_run(conn, cycle.asset_id)
 
     motivating, holdout = learning_stage._temporal_split(
@@ -401,11 +408,11 @@ def test_the_stepcheck_stage_precedes_promotion_in_the_rows_not_in_a_list(
     Order read from `pipeline_stages`, by id and by completion time.
 
     Asserting `STAGE_NAMES == [...]` would prove only that a Python list has the
-    order the same file gave it.
+    order the same file gave it. SMALL_BLOCKS: order does not depend on volume.
     """
     conn = clean_b5_tables
     supply_governance(monkeypatch)
-    cycle = build_cycle(conn, seed=11, effect=0.0)
+    cycle = build_cycle(conn, seed=11, effect=0.0, blocks=SMALL_BLOCKS)
     run_id = drive_learning_run(conn, cycle.asset_id)
 
     rows = conn.execute(
@@ -465,11 +472,12 @@ def test_a_stepcheck_rerun_does_not_write_a_second_freeze_for_one_break(
     that is already frozen. That defence has a named cost -- a second break
     inside a live window does not extend it -- and the cost is recorded in the
     plan's SUMMARY, so this test pins the behaviour that was chosen rather than
-    the one that was avoided.
+    the one that was avoided. SMALL_BLOCKS: idempotency does not depend on
+    volume, and the freeze comes from the break series rather than the cycle.
     """
     conn = clean_b5_tables
     supply_governance(monkeypatch)
-    cycle = build_cycle(conn, seed=11, effect=0.0)
+    cycle = build_cycle(conn, seed=11, effect=0.0, blocks=SMALL_BLOCKS)
     carrier = int(
         conn.execute(
             "INSERT INTO publications (content_item_id, channel_id, "
@@ -528,10 +536,15 @@ def test_the_pipeline_completes_with_every_governance_key_null_and_names_each_re
     letter would page an operator, monthly, about a decision they already made
     by leaving the key null. It is also the only honest description of today:
     "completed, everything refused, every refusal named".
+
+    SMALL_BLOCKS: nothing here reaches the evidence gate -- every path refuses
+    one step before it -- so the volume that gate needs would buy nothing.
     """
     conn = clean_b5_tables
     monkeypatch.setattr(learning_stage, "_now", lambda: NOW)
-    cycle = build_cycle(conn, seed=11, effect=EFFECT_STRENGTH)
+    cycle = build_cycle(
+        conn, seed=11, effect=EFFECT_STRENGTH, blocks=SMALL_BLOCKS
+    )
 
     run_id = drive_learning_run(conn, cycle.asset_id)
     outputs = stage_outputs(conn, run_id)
@@ -586,7 +599,7 @@ def test_an_unset_freeze_window_still_reports_the_break_it_cannot_freeze(
             settings.FreezeWindowNotSet("step_change_freeze_cycles is null")
         ),
     )
-    cycle = build_cycle(conn, seed=11, effect=0.0)
+    cycle = build_cycle(conn, seed=11, effect=0.0, blocks=SMALL_BLOCKS)
     carrier = int(
         conn.execute(
             "INSERT INTO publications (content_item_id, channel_id, "
@@ -629,11 +642,14 @@ def test_a_channel_with_too_short_a_series_is_named_not_silently_unchecked(
     reports it by id, with the span it had and the span it needed. A detector
     that omitted it would return a clean run indistinguishable from one that
     looked at nothing -- which is the fail-open direction
-    `detect_step_changes`' own docstring refuses.
+    `detect_step_changes`' own docstring refuses. SMALL_BLOCKS: the span is a
+    property of the fixture's calendar, not of its size.
     """
     conn = clean_b5_tables
     supply_governance(monkeypatch)
-    cycle = build_cycle(conn, seed=11, effect=EFFECT_STRENGTH)
+    cycle = build_cycle(
+        conn, seed=11, effect=EFFECT_STRENGTH, blocks=SMALL_BLOCKS
+    )
 
     outputs = stage_outputs(conn, drive_learning_run(conn, cycle.asset_id))
     stepcheck = outputs["learning_stepcheck"]
@@ -690,7 +706,9 @@ def test_scorecards_are_written_from_measured_post_kpis_by_deterministic_code(
     """
     conn = clean_b5_tables
     supply_governance(monkeypatch)
-    cycle = build_cycle(conn, seed=11, effect=EFFECT_STRENGTH)
+    cycle = build_cycle(
+        conn, seed=11, effect=EFFECT_STRENGTH, blocks=SMALL_BLOCKS
+    )
     attach_tactic(conn, cycle, owner_agent="copywriter")
     drive_learning_run(conn, cycle.asset_id)
 
@@ -778,7 +796,9 @@ def test_the_growth_row_is_absent_by_refusal_and_the_absence_is_returned(
     """
     conn = clean_b5_tables
     supply_governance(monkeypatch)
-    cycle = build_cycle(conn, seed=11, effect=EFFECT_STRENGTH)
+    cycle = build_cycle(
+        conn, seed=11, effect=EFFECT_STRENGTH, blocks=SMALL_BLOCKS
+    )
     attach_tactic(conn, cycle, owner_agent=GROWTH_AGENT_ROLE)
     drive_learning_run(conn, cycle.asset_id)
 
@@ -830,7 +850,9 @@ def test_an_empty_observation_window_refuses_instead_of_writing_zeros(
     """
     conn = clean_b5_tables
     supply_governance(monkeypatch)
-    cycle = build_cycle(conn, seed=11, effect=EFFECT_STRENGTH)
+    cycle = build_cycle(
+        conn, seed=11, effect=EFFECT_STRENGTH, blocks=SMALL_BLOCKS
+    )
 
     with pytest.raises(EmptyObservationWindow) as refusal:
         write_agent_scorecards_for_period(
@@ -860,7 +882,9 @@ def test_a_post_that_traces_to_no_agent_is_counted_not_dropped(
     """
     conn = clean_b5_tables
     supply_governance(monkeypatch)
-    cycle = build_cycle(conn, seed=11, effect=EFFECT_STRENGTH)
+    cycle = build_cycle(
+        conn, seed=11, effect=EFFECT_STRENGTH, blocks=SMALL_BLOCKS
+    )
     drive_learning_run(conn, cycle.asset_id)
 
     rollup = write_agent_scorecards_for_period(
@@ -1327,7 +1351,7 @@ CRITERION_EVIDENCE: dict[int, CriterionEvidence] = {
             ),
             (
                 "tests/test_learning_noise_negative.py",
-                "test_one_noise_seed_is_driven_through_the_full_resumed_pipeline",
+                "test_the_signal_and_noise_legs_diverge_on_the_same_day_in_one_run",
             ),
         ),
         symbols=(
@@ -1717,7 +1741,9 @@ def test_the_evidence_the_promotion_gate_reads_is_built_from_the_reward_pool(
     """
     conn = clean_b5_tables
     supply_governance(monkeypatch)
-    cycle = build_cycle(conn, seed=11, effect=EFFECT_STRENGTH)
+    cycle = build_cycle(
+        conn, seed=11, effect=EFFECT_STRENGTH, blocks=SMALL_BLOCKS
+    )
     drive_learning_run(conn, cycle.asset_id)
 
     before = holdout_evidence(

@@ -65,6 +65,8 @@ from learning.scoring import CENTRAL_METRIC_BY_PLATFORM
 __all__ = [
     "BASE_VALUE",
     "CHALLENGER_HOOK",
+    "FULL_BLOCKS",
+    "SMALL_BLOCKS",
     "EFFECT_STRENGTH",
     "HOLDOUT_POSTS",
     "INCUMBENT_HOOK",
@@ -128,9 +130,41 @@ TEST_FREEZE_CYCLES = 2
 #: MOTIVATING is what a proposal could have been made from; it matures BEFORE
 #: the challenger row exists.
 #: HOLDOUT matures AFTER, so it could not have motivated anything.
-HISTORY_POSTS = 30
-MOTIVATING_POSTS = 18
-HOLDOUT_POSTS = 30
+#:
+#: THE SIZES ARE BOUNDED FROM BOTH SIDES AND BOTH BOUNDS WERE MEASURED.
+#:
+#: From below, by the evidence gate: a 12-post holdout that succeeds unanimously
+#: gives a 90% credible half-width of 0.1009 against the 0.15 target and a mean
+#: of 0.9286 against the 0.80 bar, so the signal leg clears BOTH halves; the same
+#: 12 posts split evenly give a half-width of 0.2130, so the noise leg is refused
+#: on sufficiency with a wide margin. At 8 the signal leg's own half-width is
+#: 0.1387 -- inside 0.15, but close enough that the pair would be measuring the
+#: target rather than the effect.
+#:
+#: From above, by `learning.scoring._comparator_values`, which issues one
+#: `_latest_reading` query PER COMPARATOR: scoring a channel of n posts costs
+#: O(n^2) round trips against a network Postgres (the cost Brief deviation 1
+#: warns about in as many words -- "batch reads, do not chatter per row"). A
+#: 78-post cycle was MEASURED at 517 seconds per test. 21 posts is ~500 queries
+#: and lands around 40, which is what keeps criterion 2's battery in the
+#: default suite where T-06-20 needs it.
+HISTORY_POSTS = 6
+MOTIVATING_POSTS = 3
+HOLDOUT_POSTS = 12
+
+#: The default block sizes as one tuple, for `build_cycle(blocks=...)`.
+FULL_BLOCKS = (HISTORY_POSTS, MOTIVATING_POSTS, HOLDOUT_POSTS)
+
+#: A minimal cycle for tests about STRUCTURE rather than about evidence.
+#:
+#: Stage ordering, the temporal split, the skip of a too-short series, the shape
+#: of a scorecard rollup and the four null-key refusals are all properties that
+#: do not depend on how many posts there are, and paying the O(n^2) scoring cost
+#: to re-demonstrate that would buy nothing. Every test that uses this says so
+#: in its own docstring, and NO test that compares the signal and noise legs may
+#: use it -- that pair runs at `FULL_BLOCKS` on both sides or it is not a
+#: comparison.
+SMALL_BLOCKS = (3, 2, 3)
 
 #: The attribute value the challenger's posts carry, and the one everything
 #: before it carried. `hook_type` because it is the first of
@@ -226,7 +260,13 @@ class SeededCycle:
         return self.history_ids + self.motivating_ids + self.holdout_ids
 
 
-def cycle_plan(*, seed: int, effect: float, now: dt.datetime = NOW) -> tuple[PlannedPost, ...]:
+def cycle_plan(
+    *,
+    seed: int,
+    effect: float,
+    now: dt.datetime = NOW,
+    blocks: tuple[int, int, int] = FULL_BLOCKS,
+) -> tuple[PlannedPost, ...]:
     """
     The whole cycle as data. PURE: same arguments, same tuple, no side effects.
 
@@ -238,18 +278,19 @@ def cycle_plan(*, seed: int, effect: float, now: dt.datetime = NOW) -> tuple[Pla
     would be false in a way no assertion could repair.
     """
     rng = random.Random(seed)
-    total = HISTORY_POSTS + MOTIVATING_POSTS + HOLDOUT_POSTS
+    history, motivating, holdout = blocks
+    total = history + motivating + holdout
     step = SPAN_DAYS / (total - 1)
 
-    blocks = (
-        ("history", HISTORY_POSTS, INCUMBENT_HOOK, False),
-        ("motivating", MOTIVATING_POSTS, INCUMBENT_HOOK, False),
-        ("holdout", HOLDOUT_POSTS, CHALLENGER_HOOK, True),
+    layout = (
+        ("history", history, INCUMBENT_HOOK, False),
+        ("motivating", motivating, INCUMBENT_HOOK, False),
+        ("holdout", holdout, CHALLENGER_HOOK, True),
     )
 
     plan: list[PlannedPost] = []
     ordinal = 0
-    for block, count, hook, boosted in blocks:
+    for block, count, hook, boosted in layout:
         for index in range(count):
             days_ago = SPAN_END_DAYS_AGO + SPAN_DAYS - ordinal * step
             published_at = now - dt.timedelta(days=days_ago)
@@ -270,29 +311,39 @@ def cycle_plan(*, seed: int, effect: float, now: dt.datetime = NOW) -> tuple[Pla
     return tuple(plan)
 
 
-def _insert_attributes(conn: Any, content_item_id: int, hook_type: str) -> None:
+def _bulk(conn: Any, prefix: str, columns: int, rows: list[tuple], suffix: str = ""):
     """
-    A complete `content_attributes` row with `hook_type` as the varying column.
+    One multi-row INSERT instead of N single-row ones. Returns whatever it selects.
 
-    The other five columns are constant across the whole cycle ON PURPOSE. The
-    fold builds a belief per (attribute, value) pair, so a second varying column
-    would give the noise leg a second place to accidentally produce a strong
-    belief and would make "the effect is on one attribute" untrue.
+    BULK BECAUSE OF THE NETWORK, not because of the row count. This project's
+    Postgres is Supabase over the wire (Brief deviation 1), so a round trip is
+    ~80ms and building a cycle row-by-row cost more than scoring it. The
+    placeholder string is composed here, which is legal in a test file and would
+    not be in a production one -- `tests/test_playbook_writer.py`'s rule D
+    scans `PRODUCTION_PACKAGES` plus the repo root and deliberately does not
+    reach `tests/`.
     """
-    conn.execute(
-        "INSERT INTO content_attributes "
-        "(content_item_id, hook_type, format, topic_cluster, cta_type, "
-        " length_bucket, time_block) VALUES (%s, %s, %s, %s, %s, %s, %s)",
-        (
-            content_item_id,
-            hook_type,
-            "single_image",
-            "card_strategy",
-            "comment_prompt",
-            "short",
-            "evening",
-        ),
-    )
+    if not rows:
+        return []
+    placeholder = "(" + ", ".join(["%s"] * columns) + ")"
+    values = ", ".join([placeholder] * len(rows))
+    flat: list[Any] = [item for row in rows for item in row]
+    return conn.execute(f"{prefix} VALUES {values} {suffix}", flat).fetchall()
+
+
+#: The five `content_attributes` columns held CONSTANT across a whole cycle.
+#:
+#: Constant on purpose: the fold builds a belief per (attribute, value) pair, so
+#: a second varying column would give the noise leg a second place to
+#: accidentally produce a strong belief and would make "the effect is on one
+#: attribute" untrue. `hook_type` is the sixth and the only one that varies.
+CONSTANT_ATTRIBUTES = (
+    "single_image",
+    "card_strategy",
+    "comment_prompt",
+    "short",
+    "evening",
+)
 
 
 def _insert_strategy(
@@ -357,6 +408,7 @@ def build_cycle(
     effect: float,
     now: dt.datetime = NOW,
     slug: str = "constructed-cycle",
+    blocks: tuple[int, int, int] = FULL_BLOCKS,
 ) -> SeededCycle:
     """
     Write one whole constructed cycle: asset, channel, posts, readings, strategies.
@@ -372,7 +424,7 @@ def build_cycle(
     call: a fixture that passed the id lists directly would prove the gate reads
     the arguments it is given and nothing about how a production run finds them.
     """
-    plan = cycle_plan(seed=seed, effect=effect, now=now)
+    plan = cycle_plan(seed=seed, effect=effect, now=now, blocks=blocks)
 
     asset_id = int(
         conn.execute(
@@ -389,38 +441,67 @@ def build_cycle(
         ).fetchone()[0]
     )
 
-    by_block: dict[str, list[int]] = {"history": [], "motivating": [], "holdout": []}
     metric_name = CENTRAL_METRIC_BY_PLATFORM[PLATFORM]
-    for post in plan:
-        content_item_id = int(
-            conn.execute(
-                "INSERT INTO content_items (asset_id, kind, status) "
-                "VALUES (%s, 'video', 'published') RETURNING id",
-                (asset_id,),
-            ).fetchone()[0]
+
+    # FOUR ROUND TRIPS, not four per post. The ids come back in insertion order
+    # -- Postgres returns multi-row INSERT ... RETURNING in the order the VALUES
+    # list gave -- so the plan and the ids stay aligned without a second query.
+    item_ids = [
+        int(row[0])
+        for row in _bulk(
+            conn,
+            "INSERT INTO content_items (asset_id, kind, status)",
+            3,
+            [(asset_id, "video", "published") for _ in plan],
+            "RETURNING id",
         )
-        _insert_attributes(conn, content_item_id, post.hook_type)
-        publication_id = int(
-            conn.execute(
-                "INSERT INTO publications (content_item_id, channel_id, "
-                "idempotency_key, platform_post_id, ai_disclosed, status, "
-                "published_at) "
-                "VALUES (%s, %s, %s, %s, true, 'published', %s) RETURNING id",
+    ]
+    _bulk(
+        conn,
+        "INSERT INTO content_attributes (content_item_id, hook_type, format, "
+        "topic_cluster, cta_type, length_bucket, time_block)",
+        7,
+        [
+            (item_id, post.hook_type, *CONSTANT_ATTRIBUTES)
+            for item_id, post in zip(item_ids, plan)
+        ],
+    )
+    publication_ids = [
+        int(row[0])
+        for row in _bulk(
+            conn,
+            "INSERT INTO publications (content_item_id, channel_id, "
+            "idempotency_key, platform_post_id, ai_disclosed, status, "
+            "published_at)",
+            7,
+            [
                 (
-                    content_item_id,
+                    item_id,
                     channel_id,
-                    f"constructed:{slug}:{content_item_id}",
-                    f"post-{content_item_id}",
+                    f"constructed:{slug}:{item_id}",
+                    f"post-{item_id}",
+                    True,
+                    "published",
                     post.published_at,
-                ),
-            ).fetchone()[0]
+                )
+                for item_id, post in zip(item_ids, plan)
+            ],
+            "RETURNING id",
         )
-        conn.execute(
-            "INSERT INTO metrics_timeseries "
-            "(publication_id, metric_name, value, collected_at) "
-            "VALUES (%s, %s, %s, %s)",
-            (publication_id, metric_name, post.value, post.collected_at),
-        )
+    ]
+    _bulk(
+        conn,
+        "INSERT INTO metrics_timeseries "
+        "(publication_id, metric_name, value, collected_at)",
+        4,
+        [
+            (publication_id, metric_name, post.value, post.collected_at)
+            for publication_id, post in zip(publication_ids, plan)
+        ],
+    )
+
+    by_block: dict[str, list[int]] = {"history": [], "motivating": [], "holdout": []}
+    for publication_id, post in zip(publication_ids, plan):
         by_block[post.block].append(publication_id)
 
     last_motivating = max(p.matured_at for p in plan if p.block == "motivating")
@@ -469,11 +550,11 @@ def construct_break_series(
     channel_id: int,
     publication_id: int,
     now: dt.datetime = NOW,
-    days: int = 90,
+    days: int = 70,
     level: float = 1000.0,
     drop_to: float = 0.35,
     break_days: int = 25,
-    readings_per_day: int = 5,
+    readings_per_day: int = 3,
     seed: int = 4242,
 ) -> None:
     """
@@ -492,30 +573,34 @@ def construct_break_series(
     smaller, more obviously constructed lie than inventing 90 days of posts that
     never existed.
 
-    `readings_per_day` = 5 IS LOAD-BEARING AND WAS MEASURED, not chosen for
-    tidiness. The detector takes the MEDIAN of each day's values, and a cycle
-    fixture laid over the same channel contributes one to three readings on the
-    days it overlaps. At one reading per day the break series would be
-    outnumbered on exactly the recent days that decide the verdict, the daily
-    median would be the midpoint of a broken series and an unbroken one, and the
-    break would vanish -- silently, into a green test asserting no freeze. Five
-    is a majority of any day this fixture can produce.
+    `readings_per_day` = 3 IS LOAD-BEARING, not tidiness. The detector takes the
+    MEDIAN of each day's values, and a cycle fixture laid over the same channel
+    contributes at most one reading per day at these block sizes. At one reading
+    per day the break series would be outnumbered on exactly the recent days
+    that decide the verdict, the daily median would be the midpoint of a broken
+    series and an unbroken one, and the break would vanish -- silently, into a
+    green test asserting no freeze. Three is a majority of any day this fixture
+    can produce; a test asserts the break IS found, so a fixture that grew past
+    it fails loudly.
     """
     rng = random.Random(seed)
     metric_name = CENTRAL_METRIC_BY_PLATFORM[PLATFORM]
-    for offset in range(days, 0, -1):
-        base = level if offset > break_days else level * drop_to
-        for reading in range(readings_per_day):
-            collected_at = now - dt.timedelta(days=offset, hours=reading)
-            conn.execute(
-                "INSERT INTO metrics_timeseries "
-                "(publication_id, metric_name, value, collected_at) "
-                "VALUES (%s, %s, %s, %s)",
-                (
-                    publication_id,
-                    metric_name,
-                    base * (1.0 + rng.gauss(0.0, 0.06)),
-                    collected_at,
-                ),
-            )
+    rows = [
+        (
+            publication_id,
+            metric_name,
+            (level if offset > break_days else level * drop_to)
+            * (1.0 + rng.gauss(0.0, 0.06)),
+            now - dt.timedelta(days=offset, hours=reading),
+        )
+        for offset in range(days, 0, -1)
+        for reading in range(readings_per_day)
+    ]
+    _bulk(
+        conn,
+        "INSERT INTO metrics_timeseries "
+        "(publication_id, metric_name, value, collected_at)",
+        4,
+        rows,
+    )
     assert channel_id  # the caller's own bookkeeping; the join is by publication

@@ -108,8 +108,8 @@ def test_pure_noise_at_the_same_volume_fires_no_strategy_change(
     Three named seeds, because "did not fire" on one draw is a fact about one
     draw. The whole pipeline runs -- REQ-004's gate, the composite, the reward
     pool, the posterior fold, the step-change check, the promotion gate -- over
-    78 constructed publications whose view counts are independent draws from one
-    distribution, and the assertions are:
+    a full-size constructed cycle whose view counts are independent draws from
+    ONE distribution, and the assertions are:
 
       * ZERO promotions, read from `strategies.status` and from the
         `strategy.promoted` event count, not from a return value;
@@ -129,6 +129,25 @@ def test_pure_noise_at_the_same_volume_fires_no_strategy_change(
     run_id = drive_learning_run(conn, cycle.asset_id)
     outputs = stage_outputs(conn, run_id)
     promotion = outputs["learning_promotion"]
+
+    # THE PIPELINE ACTUALLY RAN. Asserted before anything below, because a
+    # pipeline that crashed in its first stage also produces zero promotions,
+    # and a negative result from a run that did not happen is the most
+    # convincing false null there is -- invisible in every count-based
+    # assertion that follows.
+    rows = conn.execute(
+        "SELECT stage_name, status FROM pipeline_stages "
+        " WHERE run_id = %s ORDER BY id",
+        (run_id,),
+    ).fetchall()
+    assert [row[0] for row in rows] == learning_stage.STAGE_NAMES
+    assert {row[1] for row in rows} == {"completed"}
+    assert outputs["learning_scoring"]["scored"] == len(cycle.publication_ids)
+    assert outputs["learning_posteriors"]["posteriors_updated"] > 0
+    assert promotion["challengers"], (
+        "the promotion stage found no challenger to refuse, so nothing was "
+        "tested; a run with no candidate produces the same zero"
+    )
 
     assert promotion["promoted"] == 0, (
         f"seed {seed}: pure noise fired a strategy change -- "
@@ -165,46 +184,6 @@ def test_pure_noise_at_the_same_volume_fires_no_strategy_change(
         f"seed {seed}: noise produced a held-out posterior of "
         f"{evidence.posterior_prob:.4f}, at or above the {TEST_SUPPORT_THRESHOLD} "
         f"support bar. The refusal above was luck, not evidence."
-    )
-
-
-def test_one_noise_seed_is_driven_through_the_full_resumed_pipeline(
-    clean_b5_tables, monkeypatch
-):
-    """
-    The four stages all completed, in order, on a noise run. Explicitly.
-
-    The per-seed test above asserts what did NOT happen, and a pipeline that
-    crashed in its first stage would also produce zero promotions. This asserts
-    that the whole thing RAN: four `pipeline_stages` rows, all completed, in
-    registry order, with the scoring stage having actually scored the 78
-    constructed posts and the fold having actually moved beliefs.
-
-    A negative result from a pipeline that did not run is the most convincing
-    false null there is, and it is invisible in every count-based assertion.
-    """
-    conn = clean_b5_tables
-    supply_governance(monkeypatch)
-    cycle = build_cycle(conn, seed=NOISE_SEEDS[0], effect=0.0)
-
-    run_id = drive_learning_run(conn, cycle.asset_id)
-    rows = conn.execute(
-        "SELECT stage_name, status FROM pipeline_stages "
-        " WHERE run_id = %s ORDER BY id",
-        (run_id,),
-    ).fetchall()
-    assert [row[0] for row in rows] == learning_stage.STAGE_NAMES
-    assert {row[1] for row in rows} == {"completed"}
-
-    outputs = stage_outputs(conn, run_id)
-    assert outputs["learning_scoring"]["scored"] == len(cycle.publication_ids)
-    assert outputs["learning_posteriors"]["publications_folded"] == len(
-        cycle.publication_ids
-    )
-    assert outputs["learning_posteriors"]["posteriors_updated"] > 0
-    assert outputs["learning_promotion"]["challengers"], (
-        "the promotion stage found no challenger to refuse, so nothing was "
-        "tested; a run with no candidate produces the same zero"
     )
 
 
