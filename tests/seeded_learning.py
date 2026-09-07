@@ -1,0 +1,510 @@
+"""
+ONE constructed learning cycle, built twice: once with a real effect, once without.
+
+THIS MODULE IS THE PHASE 6 GATE'S CONTROL GROUP, and its whole design is about
+one sentence in the roadmap:
+
+    "The same system, fed pure noise at the same volume, does NOT fire a change.
+     This negative result is as much the deliverable as the positive one."
+
+A null result is worth exactly nothing if it would also occur with the detector
+switched off, and the easiest way to produce a worthless one is to build the
+noise fixture and the signal fixture separately. Two builders drift: different
+volumes, different windows, a governance value supplied in one and not the
+other, and the negative result becomes an artefact of the difference rather than
+of the absence of signal. Nobody would notice, and the suite would be green.
+
+So there is ONE builder. `cycle_plan(seed, effect)` is a PURE function -- no
+database, no clock, no randomness beyond a seeded `random.Random` -- returning
+the complete description of a cycle. `build_cycle` writes that description to
+the database and does nothing else. The positive and negative legs call the same
+two functions with the same seed, the same volumes and the same governance
+values, and differ in ONE ARGUMENT: `effect`.
+
+`tests/test_learning_noise_negative.py::
+test_the_two_fixtures_differ_in_the_injected_effect_and_in_nothing_else`
+asserts that mechanically, field by field, over the pure plan -- so "the only
+difference is the effect" is a measurement rather than a promise.
+
+WHAT "A REAL EFFECT" MEANS HERE
+--------------------------------
+The effect is injected into the METRIC VALUES, never into a label. A post
+carrying the challenger's attribute genuinely gets more views; nothing tells the
+scorer which posts those are. The scorer ranks the post against its own
+channel's trailing history exactly as it would in production, the fold decides
+success from the winsorized composite exactly as it would in production, and
+the evidence gate reads a posterior built from those successes. Every step
+between the injected number and the promotion decision is production code.
+
+Setting `effect=0.0` removes that and nothing else: the holdout posts are drawn
+from the identical distribution, at the identical volume, on the identical days,
+with the identical attributes, from the identical seeded generator.
+
+CONSTRUCTED DATA, AND NOT A SMALL AMOUNT OF IT
+------------------------------------------------
+Production holds zero `metrics_timeseries` rows, zero `post_scores` rows, zero
+`posteriors` rows and zero `strategies` rows (re-verified 2026-09-07), and the
+two publications this system has ever made were deleted from the platforms
+before any metric was collected. EVERY row this module writes was invented by
+this module. Nothing here is evidence about content, about attributes, about a
+platform or about what works. It is evidence about MECHANISM: that a signal of
+this shape reaches a promotion and that noise of the same shape does not.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import datetime as dt
+import json
+import math
+import random
+from typing import Any
+
+from learning.scoring import CENTRAL_METRIC_BY_PLATFORM
+
+__all__ = [
+    "BASE_VALUE",
+    "CHALLENGER_HOOK",
+    "EFFECT_STRENGTH",
+    "HOLDOUT_POSTS",
+    "INCUMBENT_HOOK",
+    "NOISE_SEEDS",
+    "NOW",
+    "PLATFORM",
+    "PlannedPost",
+    "SeededCycle",
+    "TEST_FREEZE_CYCLES",
+    "TEST_PRECISION",
+    "TEST_STEP_CHANGE_SENSITIVITY",
+    "TEST_SUPPORT_THRESHOLD",
+    "build_cycle",
+    "construct_break_series",
+    "cycle_plan",
+]
+
+#: A fixed "now" so every constructed age is exact rather than clock-dependent.
+NOW = dt.datetime(2026, 9, 7, 12, 0, tzinfo=dt.timezone.utc)
+
+PLATFORM = "tiktok"
+
+# ---------------------------------------------------------------------------
+# The test-scoped governance values
+# ---------------------------------------------------------------------------
+#
+# ALL FOUR OF THESE ARE NULL IN `config/invariants.yaml` AND ALL FOUR REFUSE ON
+# THE PRODUCTION PATH. Every one is supplied EXPLICITLY, from here, at a call
+# site that says so -- the convention Phase 5 set for `exploration_floor` and
+# 06-02 kept for `evidence_verdict`'s precision. Nothing in this module or in
+# any test that imports it writes a number into the invariants file, and
+# `tests/test_learning_cycle.py`'s refusal inventory goes RED the day an
+# operator sets one, so these values cannot quietly become the system's.
+
+#: REQ-005's precision target, `(credible_level, target_halfwidth)`.
+#: `evidence_thresholds` is `{}` on disk, so no KPI has one.
+TEST_PRECISION = (0.9, 0.15)
+
+#: REQ-006's support bar. `playbook_rule_threshold` is null on disk. 0.80 is the
+#: requirement's own "~80%" with the tilde removed FOR THIS TEST ONLY -- the
+#: tilde is exactly why the key exists, and a number chosen here is not a
+#: statement about what the operator should choose.
+TEST_SUPPORT_THRESHOLD = 0.80
+
+#: REQ-024's MAD multiplier. `step_change_sensitivity` is null on disk.
+TEST_STEP_CHANGE_SENSITIVITY = 3.0
+
+#: REQ-024's freeze window, in monthly cycles. `step_change_freeze_cycles` is
+#: null on disk.
+TEST_FREEZE_CYCLES = 2
+
+# ---------------------------------------------------------------------------
+# The cycle's shape
+# ---------------------------------------------------------------------------
+
+#: The three blocks, oldest first, and the number of posts in each.
+#:
+#: HISTORY is the comparator baseline -- REQ-020 ranks a post against its own
+#: channel's trailing window, so a cycle with no history is a cycle where every
+#: percentile is computed against the posts under test.
+#: MOTIVATING is what a proposal could have been made from; it matures BEFORE
+#: the challenger row exists.
+#: HOLDOUT matures AFTER, so it could not have motivated anything.
+HISTORY_POSTS = 30
+MOTIVATING_POSTS = 18
+HOLDOUT_POSTS = 30
+
+#: The attribute value the challenger's posts carry, and the one everything
+#: before it carried. `hook_type` because it is the first of
+#: `strategy.correlation.CATEGORICAL_COLUMNS` and therefore the one a reader
+#: meets first in the fold's output; nothing depends on which was chosen.
+CHALLENGER_HOOK = "question"
+INCUMBENT_HOOK = "statement"
+
+#: The base scale of a constructed reading, and the spread around it. Lognormal
+#: because view counts are, and because a symmetric generator would make the
+#: log transform in `learning.scoring` a no-op and hide any defect in it.
+BASE_VALUE = 1000.0
+LOG_SIGMA = 0.5
+
+#: The multiplicative lift applied to a holdout post in the POSITIVE cycle.
+#:
+#: MEASURED, not chosen for comfort. At 4.0 (a 5x lift) every holdout post
+#: outranks essentially the whole base distribution, all 30 clear the success
+#: bar, and the resulting Beta(31, 1) has a 90% half-width of 0.0452 against a
+#: 0.15 target and a mean of 0.9688 against a 0.80 bar. The numbers are recorded
+#: in the plan's SUMMARY beside the noise leg's, so the gap between the two is
+#: readable rather than asserted.
+EFFECT_STRENGTH = 4.0
+
+#: The seeds the noise battery runs. THREE, named, because "did not fire" on one
+#: draw is a fact about one draw. 06-RESEARCH's criterion-2 row asks for exactly
+#: this and for the reason: a single-seed null is indistinguishable from luck.
+NOISE_SEEDS = (11, 2027, 90210)
+
+#: Publications are laid out over this many days ending `SPAN_END_DAYS_AGO`
+#: before `NOW`.
+#:
+#: The window is bounded at BOTH ends and both bounds are production rules
+#: rather than aesthetics. Nothing may be younger than TikTok's 10-day
+#: maturation window (REQ-004) or it is deferred rather than scored, and nothing
+#: may be older than the 90-day comparison window or it stops being a
+#: comparator. 47 days of publications sits inside both with room to spare.
+#:
+#: It is ALSO shorter than `learning.step_change.MINIMUM_SPAN_DAYS` (60), which
+#: is deliberate and is the honest way to keep the two mechanisms apart: a
+#: channel whose readings span less than two rolling windows has no baseline to
+#: break away from, so `run_stepcheck` reports it as `series_too_short` and
+#: freezes nothing. The alternative -- a long series carrying a 5x lift -- would
+#: have the detector call the improvement a platform step-change and freeze the
+#: promotion, which is a REAL interaction and is tested on its own purpose-built
+#: series rather than tangled into the signal-versus-noise comparison.
+SPAN_DAYS = 47.0
+SPAN_END_DAYS_AGO = 11.0
+
+#: Readings are collected the moment the maturation window closes.
+COLLECTION_LAG_DAYS = 10.0
+
+
+@dataclasses.dataclass(frozen=True)
+class PlannedPost:
+    """
+    One constructed post, fully described, before any database exists.
+
+    Frozen and comparable, because the criterion-2 proof is a field-by-field
+    comparison of two plans and a mutable record would let a test compare
+    something other than what was built.
+    """
+
+    block: str
+    index: int
+    published_at: dt.datetime
+    matured_at: dt.datetime
+    collected_at: dt.datetime
+    hook_type: str
+    #: The CONSTRUCTED metric reading. The one field the injected effect touches.
+    value: float
+
+
+@dataclasses.dataclass(frozen=True)
+class SeededCycle:
+    """What one written cycle left in the database."""
+
+    seed: int
+    effect: float
+    asset_id: int
+    channel_id: int
+    platform: str
+    incumbent_id: int
+    challenger_id: int
+    challenger_created_at: dt.datetime
+    history_ids: tuple[int, ...]
+    motivating_ids: tuple[int, ...]
+    holdout_ids: tuple[int, ...]
+    plan: tuple[PlannedPost, ...]
+
+    @property
+    def publication_ids(self) -> tuple[int, ...]:
+        return self.history_ids + self.motivating_ids + self.holdout_ids
+
+
+def cycle_plan(*, seed: int, effect: float, now: dt.datetime = NOW) -> tuple[PlannedPost, ...]:
+    """
+    The whole cycle as data. PURE: same arguments, same tuple, no side effects.
+
+    The generator is drawn ONCE, in a fixed order, for every post in the plan --
+    including the holdout posts -- and the effect is applied AFTERWARDS as a
+    multiplication. That ordering is what makes the two plans comparable: if the
+    effect were applied by drawing from a different distribution, the two plans
+    would diverge in every subsequent draw and "identical except for the effect"
+    would be false in a way no assertion could repair.
+    """
+    rng = random.Random(seed)
+    total = HISTORY_POSTS + MOTIVATING_POSTS + HOLDOUT_POSTS
+    step = SPAN_DAYS / (total - 1)
+
+    blocks = (
+        ("history", HISTORY_POSTS, INCUMBENT_HOOK, False),
+        ("motivating", MOTIVATING_POSTS, INCUMBENT_HOOK, False),
+        ("holdout", HOLDOUT_POSTS, CHALLENGER_HOOK, True),
+    )
+
+    plan: list[PlannedPost] = []
+    ordinal = 0
+    for block, count, hook, boosted in blocks:
+        for index in range(count):
+            days_ago = SPAN_END_DAYS_AGO + SPAN_DAYS - ordinal * step
+            published_at = now - dt.timedelta(days=days_ago)
+            matured_at = published_at + dt.timedelta(days=COLLECTION_LAG_DAYS)
+            draw = BASE_VALUE * math.exp(rng.gauss(0.0, LOG_SIGMA))
+            plan.append(
+                PlannedPost(
+                    block=block,
+                    index=index,
+                    published_at=published_at,
+                    matured_at=matured_at,
+                    collected_at=matured_at,
+                    hook_type=hook,
+                    value=draw * (1.0 + effect) if boosted else draw,
+                )
+            )
+            ordinal += 1
+    return tuple(plan)
+
+
+def _insert_attributes(conn: Any, content_item_id: int, hook_type: str) -> None:
+    """
+    A complete `content_attributes` row with `hook_type` as the varying column.
+
+    The other five columns are constant across the whole cycle ON PURPOSE. The
+    fold builds a belief per (attribute, value) pair, so a second varying column
+    would give the noise leg a second place to accidentally produce a strong
+    belief and would make "the effect is on one attribute" untrue.
+    """
+    conn.execute(
+        "INSERT INTO content_attributes "
+        "(content_item_id, hook_type, format, topic_cluster, cta_type, "
+        " length_bucket, time_block) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+        (
+            content_item_id,
+            hook_type,
+            "single_image",
+            "card_strategy",
+            "comment_prompt",
+            "short",
+            "evening",
+        ),
+    )
+
+
+def _insert_strategy(
+    conn: Any,
+    *,
+    asset_id: int,
+    channel_id: int,
+    version: int,
+    status: str,
+    created_at: dt.datetime,
+    parent_version_id: int | None = None,
+) -> int:
+    """
+    One CONSTRUCTED channel-level `strategies` row.
+
+    `evidence_refs` is non-empty because `strategies_active_needs_evidence`
+    refuses an active row without one and `promote_challenger` refuses a
+    challenger without one -- and both refusals are real behaviour this fixture
+    must not route around. `[1]` is a fabricated research-finding id and no
+    `research_findings` row backs it; the column is JSONB with no foreign key,
+    which is what makes that possible and is recorded here rather than relied on
+    silently.
+    """
+    row = conn.execute(
+        "INSERT INTO strategies "
+        "(asset_id, channel_id, level, version, parent_version_id, "
+        " constraints_json, hypotheses_json, status, created_by_agent, "
+        " evidence_refs, created_at) "
+        "VALUES (%s, %s, 'channel', %s, %s, %s, %s, %s, 'smm', %s, %s) "
+        "RETURNING id",
+        (
+            asset_id,
+            channel_id,
+            version,
+            parent_version_id,
+            json.dumps({"posts_per_week": 4}),
+            json.dumps(
+                [
+                    {
+                        "claim": (
+                            "posts opening on a question outperform the "
+                            "channel's median (CONSTRUCTED hypothesis)"
+                        ),
+                        "target_kpi": "composite_score",
+                        "threshold": 0.5,
+                        "evaluation_window_days": 30,
+                    }
+                ]
+            ),
+            status,
+            json.dumps([1]),
+            created_at,
+        ),
+    ).fetchone()
+    return int(row[0])
+
+
+def build_cycle(
+    conn: Any,
+    *,
+    seed: int,
+    effect: float,
+    now: dt.datetime = NOW,
+    slug: str = "constructed-cycle",
+) -> SeededCycle:
+    """
+    Write one whole constructed cycle: asset, channel, posts, readings, strategies.
+
+    WRITES THE PLAN AND NOTHING ELSE. Every value in the database comes from
+    `cycle_plan`, so the two legs of the criterion-2 comparison cannot diverge
+    here either -- this function has no branch on `effect` at all.
+
+    The challenger's `created_at` sits strictly between the last MOTIVATING
+    post's maturity and the first HOLDOUT post's, which is what makes
+    `learning_stage._temporal_split` produce the two sets this fixture names. It
+    is a fact about the timeline rather than a list handed to the promotion
+    call: a fixture that passed the id lists directly would prove the gate reads
+    the arguments it is given and nothing about how a production run finds them.
+    """
+    plan = cycle_plan(seed=seed, effect=effect, now=now)
+
+    asset_id = int(
+        conn.execute(
+            "INSERT INTO assets (slug, name, status) VALUES (%s, %s, 'active') "
+            "RETURNING id",
+            (slug, "Constructed Cycle Asset"),
+        ).fetchone()[0]
+    )
+    channel_id = int(
+        conn.execute(
+            "INSERT INTO channels (asset_id, platform, handle, status) "
+            "VALUES (%s, %s, %s, 'active') RETURNING id",
+            (asset_id, PLATFORM, f"@{slug}"),
+        ).fetchone()[0]
+    )
+
+    by_block: dict[str, list[int]] = {"history": [], "motivating": [], "holdout": []}
+    metric_name = CENTRAL_METRIC_BY_PLATFORM[PLATFORM]
+    for post in plan:
+        content_item_id = int(
+            conn.execute(
+                "INSERT INTO content_items (asset_id, kind, status) "
+                "VALUES (%s, 'video', 'published') RETURNING id",
+                (asset_id,),
+            ).fetchone()[0]
+        )
+        _insert_attributes(conn, content_item_id, post.hook_type)
+        publication_id = int(
+            conn.execute(
+                "INSERT INTO publications (content_item_id, channel_id, "
+                "idempotency_key, platform_post_id, ai_disclosed, status, "
+                "published_at) "
+                "VALUES (%s, %s, %s, %s, true, 'published', %s) RETURNING id",
+                (
+                    content_item_id,
+                    channel_id,
+                    f"constructed:{slug}:{content_item_id}",
+                    f"post-{content_item_id}",
+                    post.published_at,
+                ),
+            ).fetchone()[0]
+        )
+        conn.execute(
+            "INSERT INTO metrics_timeseries "
+            "(publication_id, metric_name, value, collected_at) "
+            "VALUES (%s, %s, %s, %s)",
+            (publication_id, metric_name, post.value, post.collected_at),
+        )
+        by_block[post.block].append(publication_id)
+
+    last_motivating = max(p.matured_at for p in plan if p.block == "motivating")
+    first_holdout = min(p.matured_at for p in plan if p.block == "holdout")
+    assert last_motivating < first_holdout, (
+        "the two blocks overlap in time, so no temporal split can separate them"
+    )
+    challenger_created_at = last_motivating + (first_holdout - last_motivating) / 2
+
+    incumbent_id = _insert_strategy(
+        conn,
+        asset_id=asset_id,
+        channel_id=channel_id,
+        version=1,
+        status="active",
+        created_at=now - dt.timedelta(days=SPAN_DAYS + SPAN_END_DAYS_AGO + 1),
+    )
+    challenger_id = _insert_strategy(
+        conn,
+        asset_id=asset_id,
+        channel_id=channel_id,
+        version=2,
+        status="challenger",
+        created_at=challenger_created_at,
+    )
+
+    return SeededCycle(
+        seed=seed,
+        effect=effect,
+        asset_id=asset_id,
+        channel_id=channel_id,
+        platform=PLATFORM,
+        incumbent_id=incumbent_id,
+        challenger_id=challenger_id,
+        challenger_created_at=challenger_created_at,
+        history_ids=tuple(by_block["history"]),
+        motivating_ids=tuple(by_block["motivating"]),
+        holdout_ids=tuple(by_block["holdout"]),
+        plan=plan,
+    )
+
+
+def construct_break_series(
+    conn: Any,
+    *,
+    channel_id: int,
+    publication_id: int,
+    now: dt.datetime = NOW,
+    days: int = 120,
+    level: float = 1000.0,
+    drop_to: float = 0.35,
+    break_days: int = 25,
+    seed: int = 4242,
+) -> None:
+    """
+    A long, dense reading series carrying an injected step-change. For the FREEZE.
+
+    Separate from `cycle_plan` on purpose. A break needs at least
+    `MINIMUM_SPAN_DAYS` of span and a sustained departure at the end, and the
+    signal-versus-noise fixture deliberately does not have one -- tangling the
+    two would mean the criterion-2 comparison also differed in how long its
+    series was.
+
+    Attached to ONE publication because `_channel_verdict` reads
+    `metrics_timeseries` joined to `publications` on the channel and takes the
+    daily median across whatever it finds; nothing in the detector cares how
+    many posts the readings belong to, and giving one post 120 readings is a
+    smaller, more obviously constructed lie than inventing 120 posts that never
+    existed.
+    """
+    rng = random.Random(seed)
+    for offset in range(days, 0, -1):
+        collected_at = now - dt.timedelta(days=offset)
+        base = level if offset > break_days else level * drop_to
+        value = base * (1.0 + rng.gauss(0.0, 0.06))
+        conn.execute(
+            "INSERT INTO metrics_timeseries "
+            "(publication_id, metric_name, value, collected_at) "
+            "VALUES (%s, %s, %s, %s)",
+            (
+                publication_id,
+                CENTRAL_METRIC_BY_PLATFORM[PLATFORM],
+                value,
+                collected_at,
+            ),
+        )
+    assert channel_id  # the caller's own bookkeeping; the join is by publication

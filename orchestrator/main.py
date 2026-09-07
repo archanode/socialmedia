@@ -237,6 +237,54 @@ def trigger_strategy_pipeline(notifier=None) -> dict[str, str]:
     return statuses
 
 
+LEARNING_PIPELINE_TYPE = "learning"
+
+
+def trigger_learning_pipeline(notifier=None) -> dict[str, str]:
+    """
+    Create-or-resume one learning run per ACTIVE asset and drive each.
+
+    Registered by the scheduler ONLY when `learning_trigger_enabled` is true in
+    config/invariants.yaml, which ships false. See `orchestrator/scheduler.py`
+    for why (T-06-21): this is the SECOND recurring job that writes governance,
+    and it is the one whose input comes from outside -- a cascade run turns the
+    operator's own configuration into strategy, while this one turns PLATFORM
+    NUMBERS into a strategy change. Flipping the flag is what makes the whole of
+    this phase's threat register live.
+
+    Resume before create, per asset, for `trigger_strategy_pipeline`'s reason
+    with the cadence one tier sharper. A monthly run that was interrupted after
+    its scoring stage has already written `post_scores` rows, and
+    `write_post_score` refuses a second score for the same publication
+    (`AlreadyScored`). A trigger that created a fresh run rather than resuming
+    would therefore not merely duplicate work -- it would fail, monthly, on rows
+    the previous run had correctly written.
+
+    Assets are driven in sequence and one asset's failure does not stop the
+    next (D-40).
+    """
+    notifier = notifier if notifier is not None else build_notifier()
+    statuses: dict[str, str] = {}
+    with get_conn() as conn:
+        assets = conn.execute(
+            "SELECT id, slug FROM assets WHERE status = 'active' ORDER BY id"
+        ).fetchall()
+        for asset_id, slug in assets:
+            run_id = create_or_resume_run(
+                conn,
+                asset_id,
+                LEARNING_PIPELINE_TYPE,
+                PIPELINES[LEARNING_PIPELINE_TYPE],
+            )
+            try:
+                statuses[slug] = resume_run(conn, run_id, notifier=notifier)
+            except Exception as exc:
+                logger.exception("learning run %s failed for %s", run_id, slug)
+                statuses[slug] = f"error: {type(exc).__name__}: {exc}"
+    logger.info("learning tick: %s", statuses)
+    return statuses
+
+
 def trigger_emergency_strategy_rerun(asset_id: int, notifier=None) -> str:
     """
     Run the cascade for ONE asset now, regardless of the cadence flag.

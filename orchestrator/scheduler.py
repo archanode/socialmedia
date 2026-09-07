@@ -76,6 +76,7 @@ def build_scheduler(
     register_generation: bool | None = None,
     register_research: bool | None = None,
     register_strategy: bool | None = None,
+    register_learning: bool | None = None,
     notifier=None,
 ) -> BlockingScheduler:
     """
@@ -87,7 +88,10 @@ def build_scheduler(
     `register_generation=None` reads `generation_trigger_enabled` from
     invariants.yaml, which ships FALSE. `register_research=None` reads
     `research_trigger_enabled`, which also ships FALSE. `register_strategy=None`
-    reads `strategy_trigger_enabled`, which ships FALSE too. An explicit
+    reads `strategy_trigger_enabled`, which ships FALSE too. `register_learning
+    =None` reads `learning_trigger_enabled`, FALSE as well -- four cadence flags
+    now, every one of them off, and the four readers are deliberately the same
+    shape so a fifth is written by pattern rather than by invention. An explicit
     True/False is for tests -- the operator's switch is the config file, not an argument,
     because a cadence that can be turned on from a keyword nobody greps for is
     a cadence that gets turned on by accident.
@@ -236,6 +240,63 @@ def build_scheduler(
             hour=STRATEGY_HOUR,
             minute=STRATEGY_MINUTE,
             id="trigger:strategy",
+            replace_existing=True,
+            kwargs={"notifier": notifier},
+        )
+
+    if register_learning is None:
+        from config import settings
+
+        register_learning = settings.learning_trigger_enabled()
+
+    if register_learning:
+        from orchestrator.main import trigger_learning_pipeline
+        from orchestrator.stages.learning_stage import (
+            LEARNING_DAY_OF_MONTH,
+            LEARNING_HOUR,
+            LEARNING_MINUTE,
+        )
+
+        # DISABLED BY DEFAULT, T-06-21. The fourth application of T-03-22's
+        # precedent, and the reason it is not a copy of the third is the
+        # DIRECTION the governance write comes from.
+        #
+        # `trigger:strategy` writes governance out of the operator's own
+        # configuration: a cascade turns invariants, brand voice and research
+        # into constraints. This job writes governance out of PLATFORM NUMBERS.
+        # Flipping this flag is the moment external, unauthenticated, gameable
+        # data acquires the ability to change what the system is allowed to do
+        # -- the trust boundary this phase's register is built around, and the
+        # reason `tests/test_learning_noise_negative.py` exists as a standing
+        # regression rather than as a one-time proof.
+        #
+        # It also freezes: `learning_stepcheck` writes `strategy_freezes` rows
+        # that block promotions for months, so a tick on a bad detection setting
+        # can stop the learning loop in a way that looks, from outside, exactly
+        # like a system with nothing to promote.
+        #
+        # There is no spend argument here and that is worth saying plainly,
+        # because it is the argument the other three lead with: this pipeline
+        # makes NO model call and costs nothing to run. The case for shipping it
+        # dark rests entirely on what it is allowed to write.
+        #
+        # Cron, not interval, for `job:backup`'s reason: an interval counts from
+        # process start, so a service restarting every few hours during a bad
+        # patch would never reach a 30-day interval and would silently never
+        # run. The day and hour live in `learning_stage.py` next to the stages
+        # they belong to and are imported rather than restated. The DAY differs
+        # from `STRATEGY_DAY_OF_MONTH` on purpose -- see that constant's comment
+        # for why two governance writers must not share a window.
+        #
+        # No `kwargs` beyond the notifier: the registered callable's defaults ARE
+        # the production wiring, the same rule `job:metrics` follows.
+        scheduler.add_job(
+            trigger_learning_pipeline,
+            trigger="cron",
+            day=LEARNING_DAY_OF_MONTH,
+            hour=LEARNING_HOUR,
+            minute=LEARNING_MINUTE,
+            id="trigger:learning",
             replace_existing=True,
             kwargs={"notifier": notifier},
         )

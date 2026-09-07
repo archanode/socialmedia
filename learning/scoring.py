@@ -72,7 +72,12 @@ import psycopg
 from agents.roster import GROWTH_AGENT_ROLE
 from config.settings import ACCOUNT_TIERS, get_account_tier_boundaries
 from db.client import log_event
-from learning.posteriors import PosteriorRecord, update_posterior
+from learning.evidence import UNINFORMATIVE_BASE, OwnEvidence, own_evidence
+from learning.posteriors import (
+    PRIOR_SOURCE_UNINFORMATIVE,
+    PosteriorRecord,
+    update_posterior,
+)
 from learning.scorecards import write_post_score
 from metrics.collector import (
     COLLECTION_ENDING_STATES,
@@ -118,6 +123,7 @@ __all__ = [
     "channel_scoreboard",
     "engagement_rate",
     "fold_scored_publications",
+    "holdout_evidence",
     "resolve_tier",
     "retier_channel",
     "score_newly_matured",
@@ -1503,6 +1509,71 @@ def build_reward_pool(
         winsorize_fraction=winsorize_fraction,
         unmeasurable=unmeasurable,
     )
+
+
+def holdout_evidence(
+    conn: psycopg.Connection,
+    publication_ids: list[int] | tuple[int, ...],
+    *,
+    attribute: str,
+    value: str,
+    winsorize_fraction: float,
+) -> OwnEvidence:
+    """
+    The OWN-EVIDENCE a set of scored publications carries. REQ-023's seam, filled.
+
+    `strategy/promotion.py` takes an `EvidenceFor` callable -- ids in,
+    `OwnEvidence` out -- and 06-04 deliberately shipped without a production
+    implementation of it, because the only honest one has to answer "what does a
+    set of publications say" and that question belongs to whichever module owns
+    what a scored publication CONTRIBUTES. That is this one.
+
+    THIS LIVES HERE AND NOT IN THE STAGE BODY, for 06-02's reason verbatim: the
+    two REQ-019 guardrails have to hold at the boundary where a score becomes a
+    belief, and a guardrail implemented in an orchestration body is a guardrail
+    the next caller does not get. So the evidence is built from
+    `build_reward_pool` -- the same veto, the same winsorization, the same
+    success rule the posterior fold uses -- rather than from a second reading of
+    `post_scores` that could drift from it. A vetoed publication contributes
+    nothing to a promotion for exactly the reason it contributes nothing to a
+    posterior.
+
+    The record it constructs is NEVER WRITTEN and never read back; `id=0` is not
+    a row id and is there because `PosteriorRecord` is the shape `own_evidence`
+    audits. Routing through `own_evidence` rather than building an `OwnEvidence`
+    directly is the point: that function is the one place the prior comes off,
+    it is the one place the subtraction is audited against `n_obs`, and its
+    construction token means there is no second way to make the gate's input.
+    Here the prior IS uninformative -- these observations are ours, they are the
+    only thing in the record, and `prior_alpha`/`prior_beta` are the Beta(1,1)
+    base -- so the subtraction is a no-op and the audit still runs.
+
+    AN EMPTY SET IS NOT REFUSED HERE, and that is deliberate. Zero observations
+    give Beta(1, 1): the widest interval there is, so `evidence_verdict` refuses
+    it as insufficient and the refusal an operator reads names the evidence
+    threshold rather than an argument shape. A second refusal here would say the
+    same thing in a different vocabulary one gate earlier.
+    """
+    pool = build_reward_pool(
+        conn,
+        list(publication_ids),
+        winsorize_fraction=winsorize_fraction,
+    )
+    successes = sum(1 for observation in pool.observations if observation.is_success)
+    failures = len(pool.observations) - successes
+    record = PosteriorRecord(
+        id=0,
+        scope="global",
+        attribute=attribute,
+        value=value,
+        alpha=UNINFORMATIVE_BASE + successes,
+        beta=UNINFORMATIVE_BASE + failures,
+        n_obs=successes + failures,
+        prior_source=PRIOR_SOURCE_UNINFORMATIVE,
+        prior_alpha=UNINFORMATIVE_BASE,
+        prior_beta=UNINFORMATIVE_BASE,
+    )
+    return own_evidence(record)
 
 
 def fold_scored_publications(

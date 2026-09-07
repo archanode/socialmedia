@@ -32,17 +32,43 @@ order is asserted at the STATE-MACHINE SEAM, by reading `pipeline_stages` rows
 back, rather than by unit-testing the bodies -- a module tested in isolation
 looks identical to a wired one in a green suite.
 
-WHY THE BODIES ARE THIN AND WHAT THAT DOES NOT MEAN
+WHAT THE BODIES DO AND WHAT THEY DELIBERATELY DO NOT
 -----------------------------------------------------
 Nothing in this file computes anything. Every body calls into a module that owns
 its own refusals and its own tests -- the same division `research_stage.py`
 established. What this file adds is SEQUENCE, DURABILITY and HONESTY ABOUT WHAT
 DID NOT RUN.
 
-`stepcheck` and `promotion` record what they did NOT do, in `output_json`, in
-words, naming the plan that owns the missing half. A stage that completed
-silently would be indistinguishable from one that had nothing to do -- and after
-06-04 lands, indistinguishable from one whose body was never wired in.
+    scoring     -> learning.scoring.score_newly_matured
+    posteriors  -> learning.scoring.fold_scored_publications, then the playbook
+    stepcheck   -> learning.step_change.detect_step_changes / record_freeze
+    promotion   -> strategy.promotion.promote_challenger
+
+The promotion body is the ONLY production caller of `promote_challenger`. 06-04
+built that door and shipped it with no caller on purpose, and the caller lands
+here in the same phase for 05-VERIFICATION's reason: a mechanism with zero
+production call sites is a mechanism that exists in the tests only, and a green
+suite cannot tell the two apart.
+
+NO MODEL CALL EXISTS ANYWHERE IN THIS PIPELINE
+------------------------------------------------
+Not in these bodies, not in the four modules they call. CLAUDE.md's cost rule
+puts stages 6-7 in the deterministic-workflow class rather than the agent-
+deliberation class, and every question this pipeline asks -- did the window
+close, is this above the channel's median, how wide is the interval, did the
+median break, is the posterior over the bar -- is arithmetic with one answer.
+`tests/test_learning_cycle.py` asserts the absence by scanning the import graph
+rather than by anybody remembering.
+
+EVERY GOVERNANCE NUMBER IS RESOLVED IN ONE PLACE AND ALL OF THEM REFUSE
+------------------------------------------------------------------------
+`resolve_step_change_sensitivity`, `resolve_freeze_cycles`,
+`resolve_evidence_precision` and `resolve_support_threshold` are the four seams,
+each the single point at which this file reads a number an operator owns. All
+four raise today. The bodies catch each refusal BY TYPE, record it BY NAME in
+`output_json`, and COMPLETE -- an unset invariant is the not-in-force state, not
+a stage failure, and dead-lettering it every month would page an operator about
+a decision they already made by leaving the key null.
 
 CONSTRUCTED DATA
 ------------------
@@ -57,6 +83,8 @@ import datetime as dt
 import logging
 from typing import Any
 
+from config import settings
+from config.settings import InvariantNotSet
 from learning.playbook import (
     EVIDENCE_SOURCE_OWN,
     write_playbook_entry,
@@ -66,21 +94,38 @@ from learning.posteriors import (
     credible_interval,
 )
 from learning.scoring import (
+    CENTRAL_METRIC_BY_PLATFORM,
     WINSORIZE_FRACTION,
     fold_scored_publications,
+    holdout_evidence,
     score_newly_matured,
 )
+from learning.step_change import (
+    MINIMUM_SPAN_DAYS,
+    StepChangeUnmeasurable,
+    active_freeze,
+    detect_step_changes,
+    record_freeze,
+)
 from orchestrator.state_machine import PIPELINES, STAGE_REGISTRY
+from strategy.promotion import PromotionRefused, promote_challenger
 
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "LEARNING_DAY_OF_MONTH",
+    "LEARNING_HOUR",
+    "LEARNING_MINUTE",
     "PIPELINE_TYPE",
     "STAGE_NAMES",
     "STAGE_POSTERIORS",
     "STAGE_PROMOTION",
     "STAGE_SCORING",
     "STAGE_STEPCHECK",
+    "resolve_evidence_precision",
+    "resolve_freeze_cycles",
+    "resolve_step_change_sensitivity",
+    "resolve_support_threshold",
     "run_posteriors",
     "run_promotion",
     "run_scoring",
@@ -119,9 +164,78 @@ STAGE_NAMES = [STAGE_SCORING, STAGE_POSTERIORS, STAGE_STEPCHECK, STAGE_PROMOTION
 #: is no promotion path.
 TRACER_CREDIBLE_LEVEL = 0.9
 
+#: The MONTHLY cadence, per the Brief §B2 Stage 7 pyramid: 24-72h safety triage
+#: only, weekly tactic changes, MONTHLY channel-level challenger promotion and
+#: demotion, quarterly prompt rewriting with human sign-off. This pipeline is
+#: the monthly tier and nothing else -- it promotes and demotes channel-level
+#: strategies, and it never touches an agent's instructions.
+#:
+#: The DAY is deliberately not `strategy_stage.STRATEGY_DAY_OF_MONTH` ("1").
+#: Both pipelines write governance: the cascade activates a new portfolio
+#: strategy and this one promotes a challenger over an incumbent, and both write
+#: `strategies.status`. Two governance writers firing in the same window would
+#: race for the same incumbent -- `_swap`'s CAS would refuse one of them, which
+#: is correct and also completely opaque to whoever reads the dead letter.
+#: Running on the 8th puts a week between them, so a cascade's output has
+#: settled before this reads it.
+#:
+#: A STRING, matching `STRATEGY_DAY_OF_MONTH`: APScheduler's `day=` takes cron
+#: field syntax and the string form is what the existing registration passes.
+LEARNING_DAY_OF_MONTH = "8"
+LEARNING_HOUR = 5
+LEARNING_MINUTE = 15
+
 
 def _now() -> dt.datetime:
     return dt.datetime.now(dt.timezone.utc)
+
+
+# ---------------------------------------------------------------------------
+# The governance seams
+# ---------------------------------------------------------------------------
+#
+# One resolver per governance number this pipeline consults, each the ONE place
+# the stage reads it. `strategy_stage.resolve_exploration_floor` is the
+# precedent and the reason is the same: a test that needs the mechanism to run
+# must supply the number EXPLICITLY, in a place that can be counted, rather than
+# reaching inside the body -- and the production path must keep reading the
+# getter, so a green suite never means "the invariant was consulted".
+#
+# ALL FOUR RAISE TODAY. `step_change_sensitivity`, `step_change_freeze_cycles`
+# and `playbook_rule_threshold` are null in config/invariants.yaml and
+# `evidence_thresholds` is `{}` so every KPI's precision target is missing. The
+# stage bodies catch each refusal by type and RECORD it; nothing here defaults a
+# number, and no code path in this file can proceed past a missing one.
+
+
+def resolve_step_change_sensitivity() -> float:
+    """REQ-024's MAD multiplier. Raises `StepChangeSensitivityNotSet` today."""
+    return settings.get_step_change_sensitivity()
+
+
+def resolve_freeze_cycles() -> int:
+    """REQ-024's freeze window, in monthly cycles. Raises `FreezeWindowNotSet`."""
+    return settings.get_step_change_freeze_cycles()
+
+
+def resolve_evidence_precision(kpi: str) -> tuple[float, float]:
+    """REQ-005's precision target for one KPI. Raises `EvidencePrecisionNotSet`."""
+    return settings.get_evidence_precision(kpi)
+
+
+def resolve_support_threshold() -> float:
+    """REQ-006's ~80% bar. Raises `PlaybookRuleThresholdNotSet` today."""
+    return settings.get_playbook_rule_threshold()
+
+
+def _run_asset_id(conn: Any, run_id: int) -> int | None:
+    """This run's asset, from `pipeline_runs`. NULL is a legitimate answer."""
+    row = conn.execute(
+        "SELECT asset_id FROM pipeline_runs WHERE id = %s", (run_id,)
+    ).fetchone()
+    if row is None or row[0] is None:
+        return None
+    return int(row[0])
 
 
 def _stage_output(conn: Any, run_id: int, stage_name: str) -> dict[str, Any]:
@@ -261,56 +375,466 @@ def run_posteriors(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
     }
 
 
+def _eligible_channels(
+    conn: Any, metric_name: str, platform: str, now: dt.datetime
+) -> tuple[list[int], list[dict[str, Any]]]:
+    """
+    Channels on `platform` whose series is long enough, and those that are not.
+
+    A PRE-FILTER, not a swallowed exception, and the distinction is REQ-024's.
+    `detect_step_changes` raises `StepChangeUnmeasurable` for any REQUESTED
+    channel that is too short -- which is the fail-closed direction, and its
+    docstring says the eventual caller must therefore choose which channels to
+    ask about. This is that choice, made in SQL against the same span rule the
+    detector applies, and the channels left OUT come back in `output_json` by id
+    rather than vanishing: "we did not look at this channel" and "we looked and
+    saw nothing" must never read the same in a stage record.
+
+    One call per PLATFORM, not per channel, and that is load-bearing. REQ-024's
+    cross-asset clause classifies a break as `platform_wide` only when two or
+    more DISTINCT ASSETS break together, and `_classify` computes that over
+    whatever one detection run was handed. Asking channel by channel would make
+    every break `channel`-side by construction -- the clause could never fire.
+    So the query spans EVERY asset, not just this run's: a run scoped to one
+    asset cannot see a platform-wide event, and seeing it is the whole point.
+    """
+    rows = conn.execute(
+        "SELECT c.id, "
+        "       max(m.collected_at)::date - min(m.collected_at)::date + 1 "
+        "  FROM channels c "
+        "  JOIN publications p ON p.channel_id = c.id "
+        "  JOIN metrics_timeseries m ON m.publication_id = p.id "
+        " WHERE c.platform = %s AND m.metric_name = %s AND m.collected_at <= %s "
+        " GROUP BY c.id ORDER BY c.id",
+        (platform, metric_name, now),
+    ).fetchall()
+
+    eligible: list[int] = []
+    short: list[dict[str, Any]] = []
+    for channel_id, span in rows:
+        if int(span) >= MINIMUM_SPAN_DAYS:
+            eligible.append(int(channel_id))
+        else:
+            short.append(
+                {
+                    "channel_id": int(channel_id),
+                    "platform": platform,
+                    "observed_span_days": int(span),
+                    "required_span_days": MINIMUM_SPAN_DAYS,
+                    "reason": "series_too_short",
+                }
+            )
+    return eligible, short
+
+
 def run_stepcheck(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
     """
-    REQ-024's step-change check. THIN: it reports that it did not check.
+    REQ-024's step-change check: detect, classify, freeze. Before promotion.
 
-    A count of open freezes is a real read of real state, and it is the whole
-    body today. `step_change_sensitivity` and `step_change_freeze_cycles` are
-    both null, so a detector written now would refuse on its first call anyway
-    -- and this stage exists at all so that 06-05 widens a body rather than a
-    registry.
+    Runs the detector over every channel with enough series, on every platform
+    this system has a central metric for, and writes a `strategy_freezes` row
+    for each break. The stage that follows it in the SAME run consults those
+    freezes -- that ordering is the requirement, and it is asserted at the
+    state-machine seam rather than here.
+
+    DEGRADED-RUN DISCIPLINE, `research_stage`'s. Neither governance number
+    exists: `step_change_sensitivity` and `step_change_freeze_cycles` are both
+    null. So the two refusals are caught by TYPE, RECORDED BY NAME in
+    `output_json`, and the stage COMPLETES. An unset invariant is not a stage
+    failure -- it is the not-in-force state, and dead-lettering it monthly would
+    page an operator about a decision they already made by leaving the key null.
+    The two are caught SEPARATELY because they fail at different points: without
+    a sensitivity nothing is detected at all, while without a window a break IS
+    detected and reported and merely cannot be frozen.
+
+    A CHANNEL THAT IS ALREADY FROZEN IS NOT FROZEN AGAIN. That is idempotency
+    for a resumed run -- this stage has no natural key to write against, so a
+    crash between `record_freeze` and the stage transition would otherwise leave
+    two rows for one break on the retry. The cost is named rather than hidden:
+    `active_freeze`'s "a second break during a freeze extends it" cannot happen
+    through this caller, because the second break is skipped. A channel that is
+    still broken when its window expires is re-frozen by the next cycle, which
+    is the behaviour an operator would expect from a monthly check; a channel
+    that breaks WORSE mid-freeze is not re-windowed, and that is a real gap
+    recorded in the plan's SUMMARY rather than a decision buried here.
     """
-    open_freezes = conn.execute(
-        "SELECT count(*) FROM strategy_freezes WHERE released_at IS NULL"
-    ).fetchone()[0]
-    return {
+    now = _now()
+    output: dict[str, Any] = {
         "checked": 0,
-        "open_freezes": int(open_freezes),
-        "not_yet_in_force": (
-            "step-change detection arrives in 06-05. step_change_sensitivity "
-            "and step_change_freeze_cycles are both null in "
-            "config/invariants.yaml, so no drop can be classified and no freeze "
-            "can be sized."
+        "breaks": [],
+        "freezes_recorded": [],
+        "skipped_channels": [],
+        "refusals": {},
+        "constructed_data": (
+            "production holds zero metrics_timeseries rows (verified "
+            "2026-09-07), so every series this stage can read today is one a "
+            "caller built"
         ),
     }
+
+    try:
+        sensitivity = resolve_step_change_sensitivity()
+    except InvariantNotSet as refusal:
+        output["refusals"]["step_change_sensitivity"] = {
+            "exception": type(refusal).__name__,
+            "message": str(refusal),
+            "consequence": (
+                "no drop can be classified as a platform step-change, so no "
+                "channel can be frozen and REQ-024 is NOT IN FORCE. An unset "
+                "sensitivity is not a sensitivity of zero, which would call "
+                "every dip a step-change."
+            ),
+        }
+        output["open_freezes"] = _open_freeze_count(conn)
+        return output
+
+    output["sensitivity"] = float(sensitivity)
+
+    freeze_cycles: int | None
+    try:
+        freeze_cycles = resolve_freeze_cycles()
+    except InvariantNotSet as refusal:
+        freeze_cycles = None
+        output["refusals"]["step_change_freeze_cycles"] = {
+            "exception": type(refusal).__name__,
+            "message": str(refusal),
+            "consequence": (
+                "breaks are DETECTED and reported below, and none of them can "
+                "be frozen: a freeze has no length. REQ-024's criterion 7 names "
+                "'the defined window' as though one existed; it is defined "
+                "nowhere."
+            ),
+        }
+    else:
+        output["freeze_cycles"] = int(freeze_cycles)
+
+    for platform, metric_name in sorted(CENTRAL_METRIC_BY_PLATFORM.items()):
+        eligible, short = _eligible_channels(conn, metric_name, platform, now)
+        output["skipped_channels"].extend(short)
+        if not eligible:
+            continue
+        try:
+            verdicts = detect_step_changes(
+                conn,
+                metric_name=metric_name,
+                channel_ids=eligible,
+                sensitivity=sensitivity,
+                now=now,
+            )
+        except StepChangeUnmeasurable as refusal:
+            # The pre-filter and the detector disagreed about what "long
+            # enough" means. Recorded rather than raised: the disagreement is
+            # worth an operator's attention and is not worth stopping a monthly
+            # governance run over, and the platform's channels are reported as
+            # unchecked so the gap is not read as a clean result.
+            output["skipped_channels"].append(
+                {
+                    "platform": platform,
+                    "channel_ids": eligible,
+                    "reason": "detector_refused_after_prefilter",
+                    "message": str(refusal),
+                }
+            )
+            continue
+
+        output["checked"] += len(verdicts)
+        for verdict in verdicts:
+            if not verdict.is_break:
+                continue
+            record = {
+                "channel_id": verdict.channel_id,
+                "asset_id": verdict.asset_id,
+                "platform": verdict.platform,
+                "metric_name": verdict.metric_name,
+                "direction": verdict.direction,
+                "classification": verdict.classification,
+                "departure_mads": verdict.departure_mads,
+                "recent_median": verdict.recent_median,
+                "baseline_median": verdict.baseline_median,
+                "break_at": (
+                    None if verdict.break_at is None else verdict.break_at.isoformat()
+                ),
+            }
+            output["breaks"].append(record)
+            if freeze_cycles is None:
+                record["frozen"] = "refused:step_change_freeze_cycles"
+                continue
+            if active_freeze(conn, channel_id=verdict.channel_id, now=now) is not None:
+                record["frozen"] = "already_frozen"
+                continue
+            freeze_id = record_freeze(
+                conn, verdict=verdict, freeze_cycles=freeze_cycles, now=now
+            )
+            record["frozen"] = "recorded"
+            output["freezes_recorded"].append(
+                {"freeze_id": freeze_id, "channel_id": verdict.channel_id}
+            )
+
+    output["open_freezes"] = _open_freeze_count(conn)
+    logger.info(
+        "learning stepcheck: %d channel(s) judged, %d break(s), %d freeze(s)",
+        output["checked"],
+        len(output["breaks"]),
+        len(output["freezes_recorded"]),
+    )
+    return output
+
+
+def _open_freeze_count(conn: Any) -> int:
+    return int(
+        conn.execute(
+            "SELECT count(*) FROM strategy_freezes WHERE released_at IS NULL"
+        ).fetchone()[0]
+    )
+
+
+def _temporal_split(
+    conn: Any,
+    *,
+    asset_id: int,
+    channel_id: int | None,
+    created_at: dt.datetime,
+) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """
+    The scored publications under a challenger's scope, split at its birth.
+
+    REQ-023 requires validation on a held-out set "disjoint from the posts that
+    motivated it", and this is the one split that is disjoint BY CONSTRUCTION
+    rather than by a caller partitioning a list correctly: everything that
+    matured BEFORE the challenger row existed is the evidence that could have
+    motivated it, and everything that matured after could not have, because it
+    had not happened yet. A random 70/30 split of one pool would satisfy the
+    word "disjoint" while letting the same month of posts sit on both sides of
+    it -- and no assertion downstream could tell the difference.
+
+    `matured_at`, not `published_at`. REQ-004: a post's numbers are not evidence
+    about anything until its window closes, so the moment it could have informed
+    a decision is the moment it matured.
+
+    A `channel_id IS NULL` strategy governs every channel beneath it, so its
+    evidence is every channel of the asset -- the same widening
+    `promotion._frozen_channels` applies to the freeze check, pointed at the
+    evidence instead.
+    """
+    rows = conn.execute(
+        "SELECT s.publication_id, s.matured_at "
+        "  FROM post_scores s "
+        "  JOIN publications p ON p.id = s.publication_id "
+        "  JOIN channels c ON c.id = p.channel_id "
+        " WHERE c.asset_id = %s "
+        "   AND (%s::bigint IS NULL OR p.channel_id = %s::bigint) "
+        "   AND s.matured_at IS NOT NULL "
+        " ORDER BY s.publication_id",
+        (asset_id, channel_id, channel_id),
+    ).fetchall()
+
+    motivating: list[int] = []
+    holdout: list[int] = []
+    for publication_id, matured_at in rows:
+        stamp = matured_at
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=dt.timezone.utc)
+        (holdout if stamp >= created_at else motivating).append(int(publication_id))
+    return tuple(motivating), tuple(holdout)
+
+
+def _challenger_kpi(hypotheses: Any) -> str:
+    """
+    The KPI a challenger's evidence is judged against, off its own hypotheses.
+
+    REQ-011 makes a hypothesis-free strategy unstorable, so a challenger always
+    has at least one and its `target_kpi` is in `agents.hypotheses.
+    KPI_VOCABULARY`. The FIRST is used and that choice is arbitrary in exactly
+    one respect -- which KPI's precision target applies -- so it is recorded in
+    `output_json` beside the outcome rather than left to be inferred.
+    """
+    if not isinstance(hypotheses, list) or not hypotheses:
+        raise ValueError("challenger carries no hypotheses")
+    first = hypotheses[0]
+    if not isinstance(first, dict) or not first.get("target_kpi"):
+        raise ValueError("challenger's first hypothesis names no target_kpi")
+    return str(first["target_kpi"])
 
 
 def run_promotion(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
     """
-    REQ-023's promotion. THIN: it reports that it promoted nothing.
+    REQ-023's promotion gate, run over every challenger this asset holds.
 
-    Counts only. `SELECT count(*) FROM playbook` is deliberately outside the
-    single-ACCESSOR rule that `tests/test_playbook_writer.py` enforces on
-    statistical columns -- a cardinality cannot misread a belief -- and reading
-    `posterior_prob` here to decide anything would be exactly the second
-    unguarded read path that rule exists to prevent. When promotion becomes
-    real, it goes through `learning.playbook.read_playbook_entries`.
+    THE ONLY PRODUCTION CALLER of `strategy.promotion.promote_challenger`. 06-04
+    built the door and shipped it with no caller by design; the 05-VERIFICATION
+    lesson -- a mechanism with zero production call sites is a mechanism that
+    exists in the tests only -- is why the caller lands in the same phase.
+
+    Per challenger, in order: read its scope and its KPI, split its scored
+    publications at its own creation time, hand the HELD-OUT half to the
+    evidence seam, and call the door. Everything else -- the challenger status
+    check, the disjointness check, the freeze consultation, the evidence refs,
+    the incumbent, both halves of the evidence gate, and the compare-and-swapped
+    transaction -- lives inside `promote_challenger` and is not re-implemented
+    here. This body decides WHICH challengers are offered and WITH WHAT
+    EVIDENCE, and nothing else.
+
+    EVERY REFUSAL IS AN OUTCOME, NOT A FAILURE. A `PromotionRefused` carries a
+    machine-readable `reason` and is recorded against the challenger; an
+    `InvariantNotSet` is recorded against the KEY. The stage COMPLETES either
+    way. That is the degraded-run discipline and it is also the only honest
+    description of production today: with `evidence_thresholds` empty and
+    `playbook_rule_threshold` null, the normal state of this stage is
+    "completed, every challenger refused, every refusal named".
+
+    A ROLLBACK IS NOT DRIVEN FROM HERE. `rollback_strategy` is deliberately
+    ungated by both the evidence bar and the freeze (06-04), which means it is
+    an operator's decision and not a monthly one -- an unattended job that
+    withdrew strategies on its own judgement would be the elevation of privilege
+    this phase's register names, wearing a safety feature's face.
     """
+    now = _now()
+    asset_id = _run_asset_id(conn, run_id)
     entries = conn.execute("SELECT count(*) FROM playbook").fetchone()[0]
-    validated = conn.execute(
-        "SELECT count(*) FROM playbook WHERE status = 'validated'"
-    ).fetchone()[0]
-    return {
+    output: dict[str, Any] = {
         "promoted": 0,
+        "refused": 0,
+        "challengers": [],
+        "refusals": {},
         "playbook_entries": int(entries),
-        "validated_entries": int(validated),
-        "not_yet_in_force": (
-            "promotion and demotion arrive in 06-04. playbook_rule_threshold is "
-            "null in config/invariants.yaml, so no entry can be a rule in "
-            "force, and REQ-023's held-out validation does not exist yet."
+        "asset_id": asset_id,
+        "constructed_data": (
+            "no strategy has ever been promoted by this system; production "
+            "holds zero post_scores rows, so any outcome below was decided by "
+            "rows a caller built"
         ),
     }
+    if asset_id is None:
+        output["not_attempted"] = (
+            "this run carries no asset_id, so there is no challenger scope to "
+            "read. Promotion is per-asset and a run without one is the tracer "
+            "shape, not a governance run."
+        )
+        return output
+
+    try:
+        support_threshold = resolve_support_threshold()
+    except InvariantNotSet as refusal:
+        support_threshold = None
+        output["refusals"]["playbook_rule_threshold"] = {
+            "exception": type(refusal).__name__,
+            "message": str(refusal),
+            "consequence": (
+                "REQ-006's support bar is unset, so no belief is a rule in "
+                "force and no challenger can be adopted or withdrawn. An unset "
+                "bar is not a bar of zero."
+            ),
+        }
+
+    rows = conn.execute(
+        "SELECT id, level, channel_id, version, created_at, hypotheses_json "
+        "  FROM strategies "
+        " WHERE asset_id = %s AND status = 'challenger' "
+        " ORDER BY id",
+        (asset_id,),
+    ).fetchall()
+
+    for strategy_id, level, channel_id, version, created_at, hypotheses in rows:
+        strategy_id = int(strategy_id)
+        record: dict[str, Any] = {
+            "strategy_id": strategy_id,
+            "level": str(level),
+            "channel_id": None if channel_id is None else int(channel_id),
+            "version": int(version),
+        }
+        output["challengers"].append(record)
+
+        try:
+            kpi = _challenger_kpi(hypotheses)
+        except ValueError as exc:
+            record["outcome"] = "refused"
+            record["reason"] = "no_target_kpi"
+            record["detail"] = str(exc)
+            output["refused"] += 1
+            continue
+        record["kpi"] = kpi
+
+        birth = created_at
+        if birth.tzinfo is None:
+            birth = birth.replace(tzinfo=dt.timezone.utc)
+        motivating, holdout = _temporal_split(
+            conn,
+            asset_id=asset_id,
+            channel_id=None if channel_id is None else int(channel_id),
+            created_at=birth,
+        )
+        record["motivating_publications"] = len(motivating)
+        record["holdout_publications"] = len(holdout)
+        record["split_at"] = birth.isoformat()
+
+        try:
+            precision = resolve_evidence_precision(kpi)
+        except InvariantNotSet as refusal:
+            record["outcome"] = "refused"
+            record["reason"] = "evidence_precision_not_set"
+            record["detail"] = str(refusal)
+            output["refused"] += 1
+            output["refusals"].setdefault(
+                "evidence_thresholds",
+                {
+                    "exception": type(refusal).__name__,
+                    "message": str(refusal),
+                    "consequence": (
+                        "REQ-005's precision target is missing for this KPI, so "
+                        "'enough evidence' has no definition and the "
+                        "sufficiency half of the gate cannot be evaluated."
+                    ),
+                },
+            )
+            continue
+
+        if support_threshold is None:
+            record["outcome"] = "refused"
+            record["reason"] = "playbook_rule_threshold_not_set"
+            output["refused"] += 1
+            continue
+
+        def evidence_for(
+            publication_ids: tuple[int, ...], _strategy_id: int = strategy_id
+        ):
+            return holdout_evidence(
+                conn,
+                publication_ids,
+                attribute="strategy",
+                value=f"id:{_strategy_id}",
+                winsorize_fraction=WINSORIZE_FRACTION,
+            )
+
+        try:
+            superseded_id = promote_challenger(
+                conn,
+                challenger_id=strategy_id,
+                motivating_publication_ids=motivating,
+                holdout_publication_ids=holdout,
+                evidence_for=evidence_for,
+                kpi=kpi,
+                precision=precision,
+                support_threshold=support_threshold,
+                now=now,
+            )
+        except PromotionRefused as refusal:
+            record["outcome"] = "refused"
+            record["reason"] = refusal.reason
+            record["detail"] = str(refusal)
+            output["refused"] += 1
+            continue
+
+        record["outcome"] = "promoted"
+        record["superseded_id"] = int(superseded_id)
+        output["promoted"] += 1
+
+    logger.info(
+        "learning promotion: %d promoted, %d refused, over %d challenger(s)",
+        output["promoted"],
+        output["refused"],
+        len(rows),
+    )
+    return output
 
 
 PIPELINES[PIPELINE_TYPE] = list(STAGE_NAMES)
