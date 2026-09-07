@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import json
 import math
 
 import pytest
@@ -58,6 +59,7 @@ from learning.posteriors import (
     update_posterior,
 )
 from learning.scorecards import write_post_score
+from orchestrator.state_machine import complete_stage, create_run, load_stages
 from learning.scoring import (
     CompositeOutOfRange,
     ScoringUnmeasurable,
@@ -1605,13 +1607,65 @@ def test_a_breakout_rate_over_no_posts_says_so_rather_than_reporting_zero(
     """
     A rate of 0.0 with no count beside it reads as "this channel never breaks
     out". `posts == 0` is what tells the two apart, and the central metric is
-    NaN rather than a plausible number.
+    an explicit absence rather than a plausible number.
+
+    `None` AND NOT NaN (06-REVIEW WR-05). NaN was the honest arithmetic for
+    "median of nothing" and the wrong VALUE for a field that ends up inside
+    `pipeline_stages.output_json`: `json.dumps` defaults to `allow_nan=True` and
+    emits the bare token `NaN`, which is not valid JSON, so Postgres rejects the
+    JSONB and the whole scoring stage dead-letters on a syntax error naming a
+    byte offset. The absence still has to be an absence -- hence `is None`
+    rather than a swap for `0.0`, which would be the plausible number this test
+    exists to forbid.
     """
     conn = clean_b5_tables
     channel = construct_channel(conn)
     board = scoring.channel_scoreboard(conn, channel.channel_id, now=NOW)
     assert board.posts == 0
-    assert math.isnan(board.central_metric)
+    assert board.central_metric is None
+    assert not isinstance(board.central_metric, float), (
+        "an empty window must not carry a float at all -- 0.0 would read as a "
+        "measured median of zero and NaN cannot be serialised"
+    )
+    # It survives the exact serialisation the state machine performs, with the
+    # guard that would have named the culprit last time.
+    assert json.dumps(
+        {"central_metric": board.central_metric}, default=str, allow_nan=False
+    )
+
+
+def test_a_non_finite_stage_output_is_refused_at_the_serialiser_not_by_postgres(
+    clean_b5_tables,
+):
+    """
+    06-REVIEW WR-05's SEAM half, which is worth having independently of the value.
+
+    `complete_stage` serialises a stage's output with `json.dumps`, whose
+    default `allow_nan=True` emits `NaN` / `Infinity` -- neither of which is
+    JSON. `output_json` is JSONB, so Postgres rejected the string and the stage
+    dead-lettered with a parse error naming a BYTE OFFSET, with nothing
+    anywhere saying which field of which stage held the number.
+
+    With `allow_nan=False` the same value raises a Python `ValueError` at the
+    point of serialisation, inside the stage that produced it. A guard whose
+    failure names the culprit is a different tool from one whose failure names
+    an offset, which is why this is asserted on the EXCEPTION TYPE rather than
+    on "it fails somehow" -- it failed somehow before, too.
+    """
+    conn = clean_b5_tables
+    run_id = create_run(conn, None, "learning", ["learning_scoring"])
+    stage_id = int(load_stages(conn, run_id)[0]["id"])
+
+    with pytest.raises(ValueError):
+        complete_stage(conn, stage_id, {"channel_metrics": [float("nan")]})
+
+    # And a finite output still round-trips, so the guard is not simply refusing
+    # everything.
+    complete_stage(conn, stage_id, {"channel_metrics": [0.5]})
+    stored = conn.execute(
+        "SELECT output_json FROM pipeline_stages WHERE id = %s", (stage_id,)
+    ).fetchone()[0]
+    assert stored["channel_metrics"] == [0.5]
 
 
 def test_a_scoring_pass_reports_both_channel_numbers_without_blending_them(

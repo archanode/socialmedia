@@ -61,6 +61,7 @@ from learning.scorecards import SelfAssessmentRefused, write_scorecard
 from learning.scoring import (
     CENTRAL_METRIC_BY_PLATFORM,
     WINSORIZE_FRACTION,
+    HoldoutUnaccounted,
     holdout_evidence,
 )
 from learning.step_change import active_freeze
@@ -2223,3 +2224,67 @@ def test_the_evidence_the_promotion_gate_reads_is_built_from_the_reward_pool(
         "a vetoed publication still reached the promotion gate; REQ-019's veto "
         "is total or it is a weighting"
     )
+
+
+def test_a_holdout_id_the_gate_cannot_read_back_is_a_refusal_not_a_smaller_n(
+    clean_b5_tables, monkeypatch
+):
+    """
+    06-REVIEW WR-11. The promotion gate's provenance audit was vacuous, HERE.
+
+    `own_evidence`'s audit -- `implied == n_obs` -- is a real guarantee for rows
+    read out of `posteriors`, and it is the mechanism that made 06-04's mutation
+    (b) fail loudly. On the promotion path it cannot fail at all:
+    `holdout_evidence` CONSTRUCTS the `PosteriorRecord` it audits, with
+    `alpha = 1 + successes` and `n_obs = successes + failures` computed from the
+    same two locals one line apart. Both sides of the identity come from the
+    same arithmetic. The construction token still guarantees the SHAPE, which is
+    worth having; what it does not guarantee is the audit's own claim, that the
+    gate refuses "evidence whose origin it cannot account for".
+
+    The origin of promotion evidence is `build_reward_pool`, whose query filters
+    `composite_score IS NOT NULL` -- while `_temporal_split` selects on
+    `matured_at IS NOT NULL` and does not. So a holdout id with an unwritten
+    composite vanished, `n` came back smaller than the caller handed over, and
+    that flows straight into REQ-005's sufficiency test and the interval's
+    width. "Twelve posts said this" and "twelve were offered and eleven were
+    readable" are different claims.
+
+    THE ASSERTION IS ON THE COUNT AS WELL AS THE REFUSAL, because a version that
+    refused everything would also pass a bare `pytest.raises`.
+    """
+    conn = clean_b5_tables
+    supply_governance(monkeypatch)
+    cycle = build_cycle(conn, seed=11, effect=EFFECT_STRENGTH, blocks=SMALL_BLOCKS)
+    drive_learning_run(conn, cycle.asset_id)
+
+    lost = cycle.holdout_ids[0]
+    conn.execute(
+        "UPDATE post_scores SET composite_score = NULL WHERE publication_id = %s",
+        (lost,),
+    )
+
+    with pytest.raises(HoldoutUnaccounted) as caught:
+        holdout_evidence(
+            conn,
+            cycle.holdout_ids,
+            attribute="strategy",
+            value="constructed",
+            winsorize_fraction=WINSORIZE_FRACTION,
+        )
+    assert caught.value.unaccounted == (lost,), (
+        "the refusal must name WHICH publication went missing; an operator "
+        "reading it needs to look at a row, not at the calendar"
+    )
+
+    # The readable remainder still answers, so this refuses the unaccountable
+    # case and not the ordinary one.
+    rest = tuple(pid for pid in cycle.holdout_ids if pid != lost)
+    evidence = holdout_evidence(
+        conn,
+        rest,
+        attribute="strategy",
+        value="constructed",
+        winsorize_fraction=WINSORIZE_FRACTION,
+    )
+    assert evidence.n_obs == len(rest)

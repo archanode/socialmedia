@@ -294,7 +294,24 @@ def heartbeat(
 def complete_stage(
     conn: psycopg.Connection, stage_id: int, output: dict[str, Any] | None = None
 ) -> None:
-    """Mark a stage completed and persist its output."""
+    """
+    Mark a stage completed and persist its output.
+
+    `allow_nan=False` ON THE SERIALISER (06-REVIEW WR-05). Python's `json.dumps`
+    defaults to `allow_nan=True` and emits the bare tokens `NaN`, `Infinity` and
+    `-Infinity`, none of which is valid JSON. `output_json` is JSONB, so
+    Postgres rejects the string and the stage dead-letters on a syntax error
+    naming a BYTE OFFSET -- with nothing anywhere saying which field of which
+    stage's output held the number. That is what the scoring stage did when
+    `channel_scoreboard` returned a NaN central metric for an empty window.
+
+    The value fix is in `learning.scoring`; this is the SEAM fix, and it is
+    worth having on its own: with `allow_nan=False` the next non-finite number
+    to reach this boundary raises a Python `ValueError` at the point of
+    serialisation, inside the stage that produced it, rather than as a Postgres
+    parse error two layers down. A guard whose failure names the culprit is a
+    different tool from one whose failure names an offset.
+    """
     with conn.transaction():
         row = conn.execute(
             """
@@ -307,7 +324,7 @@ def complete_stage(
              WHERE id = %s
             RETURNING run_id, stage_name
             """,
-            (json.dumps(output or {}, default=str), stage_id),
+            (json.dumps(output or {}, default=str, allow_nan=False), stage_id),
         ).fetchone()
         if row is None:
             raise LookupError(f"no pipeline_stages row with id {stage_id}")

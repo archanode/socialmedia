@@ -69,9 +69,25 @@ confirm it is the rule they want.
   4. The departure is `|recent - baseline| / MAD`, in MADs, compared against the
      operator's multiplier. Strictly greater than: a multiplier is a bar to
      clear, and "equal to the bar" is not over it.
-  5. SUSTAINED: the break is dated at the EARLIEST recent day from which every
-     subsequent day also clears the bar. A single day over the line is not a
-     step-change, and this is where that is enforced.
+  5. DATED, NOT GATED. The break is dated at the EARLIEST recent day from which
+     every subsequent day also clears the bar. **This rule used to claim "a
+     single day over the line is not a step-change, and this is where that is
+     enforced". It is not enforced and it never was** (06-REVIEW WR-06):
+     `is_break` is decided from the LATEST day alone, and the backward walk runs
+     only `if is_break` and assigns `break_at`. A single excursion therefore
+     leaves `break_at` at the latest day and the verdict is still a break.
+     What actually damps a one-day spike is step 2 -- the recent level is a
+     30-DAY ROLLING MEDIAN, so one day moves it by at most one rank -- and
+     `tests/test_step_change.py::test_one_extreme_day_is_not_a_step_change`
+     passes because of that, not because of this rule. The mitigation is real;
+     the sentence describing where it lived was not, and an operator reading it
+     would have relied on a control that does not exist.
+     NOT REPAIRED HERE, deliberately: requiring a minimum sustained RUN means
+     choosing a run length, and "the whole recent window" is the only
+     non-invented candidate -- a rolling median takes ~30 days to travel, so it
+     would refuse most real breaks for the first month of their existence. That
+     is a detection-behaviour change that needs its own measurement against
+     constructed series, not a fix-pass edit. Stated rather than half-done.
   6. DIRECTION DECIDES THE FREEZE, not the detection. Steps 1-5 are direction-
      blind on purpose -- `|recent - baseline|` is what the statistic measures --
      but a break only writes a `strategy_freezes` row when it is freezable:
@@ -595,11 +611,17 @@ def _channel_verdict(
 
     break_at: dt.date | None = None
     if is_break:
-        # SUSTAINED, and this loop is where that word is enforced. Walk BACKWARDS
-        # from the latest day for as long as every day also clears the bar; the
-        # first day that does not ends the run. A single day over the line
-        # leaves `break_at` at the latest day, which is honest -- it says the
-        # departure is one day old.
+        # THIS LOOP DATES THE BREAK. IT DOES NOT GATE IT, and the comment here
+        # used to say it enforced the word SUSTAINED (06-REVIEW WR-06). It does
+        # not: `is_break` was already decided above, from the LATEST day alone,
+        # and this runs only `if is_break`. Walk BACKWARDS from the latest day
+        # for as long as every day also clears the bar; the first day that does
+        # not ends the run. A single day over the line leaves `break_at` at the
+        # latest day -- honest about the DATE, and the verdict is still a break.
+        # What actually stops one spike freezing a channel is that the recent
+        # level is a 30-day rolling median. See rule 5 in the module docstring
+        # for why a real sustained-run gate is a measured change rather than an
+        # edit.
         recent_days = [d for d in median_days if d > boundary]
         break_at = latest
         for day in reversed(recent_days):

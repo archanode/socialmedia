@@ -150,6 +150,7 @@ from learning.scoring import (
     CENTRAL_METRIC_BY_PLATFORM,
     WINSORIZE_FRACTION,
     HoldoutNotAMinority,
+    HoldoutUnaccounted,
     fold_scored_publications,
     holdout_evidence,
     score_newly_matured,
@@ -1013,6 +1014,19 @@ def run_promotion(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
             record["detail"] = str(refusal)
             record["holdout_size"] = refusal.holdout_size
             record["comparator_pool_size"] = refusal.pool_size
+            output["refused"] += 1
+            continue
+        except HoldoutUnaccounted as refusal:
+            # 06-REVIEW WR-11. The gate was handed ids it could not read back,
+            # so the `n` it would have judged on is smaller than the evidence it
+            # was offered. Named rather than folded into `insufficient_evidence`
+            # -- that reason means "not enough posts", and this means "some of
+            # the posts we counted on are unreadable", which points an operator
+            # at `post_scores` rather than at the calendar.
+            record["outcome"] = "refused"
+            record["reason"] = "holdout_unaccounted"
+            record["detail"] = str(refusal)
+            record["unaccounted_publications"] = list(refusal.unaccounted)
             output["refused"] += 1
             continue
         except InvariantNotSet as refusal:

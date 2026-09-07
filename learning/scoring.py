@@ -107,6 +107,7 @@ __all__ = [
     "EngagementRate",
     "FoldResult",
     "HoldoutNotAMinority",
+    "HoldoutUnaccounted",
     "MIN_COMPARATORS",
     "MIN_TIER_MATES",
     "NEGATIVE_SIGNAL_FIELDS_ABSENT",
@@ -410,6 +411,28 @@ class HoldoutNotAMinority(Exception):
         self.pool_size = pool_size
 
 
+class HoldoutUnaccounted(Exception):
+    """
+    A held-out publication reached neither the reward pool nor the veto list.
+
+    06-REVIEW WR-11. `own_evidence`'s provenance audit is airtight for rows read
+    out of `posteriors` and VACUOUS on the promotion path, because
+    `holdout_evidence` builds the record it audits from two locals one line
+    apart -- `implied == n_obs` cannot fail there by construction. The origin of
+    promotion evidence is `build_reward_pool`, and that is what this checks.
+
+    A smaller `n` than the caller handed over is the direction that matters: it
+    flows straight into REQ-005's sufficiency threshold and the credible
+    interval's width. "Twelve posts said this" and "twelve posts were offered
+    and nine were readable" are different claims, and without this the gate
+    could not tell them apart.
+    """
+
+    def __init__(self, message: str, *, unaccounted: tuple[int, ...]) -> None:
+        super().__init__(message)
+        self.unaccounted = unaccounted
+
+
 @dataclasses.dataclass(frozen=True)
 class Benchmark:
     """
@@ -470,7 +493,15 @@ class ChannelScoreboard:
     channel_id: int
     posts: int
     #: The robust central figure: the MEDIAN composite over the window.
-    central_metric: float
+    #:
+    #: `None` -- NOT NaN -- when the window holds no scored post (06-REVIEW
+    #: WR-05). NaN was the honest arithmetic and the wrong VALUE to leave in a
+    #: dataclass that ends up inside `pipeline_stages.output_json`:
+    #: `json.dumps` defaults to `allow_nan=True` and emits the bare literal
+    #: `NaN`, which is not valid JSON, so Postgres rejects the JSONB and the
+    #: whole scoring stage dead-letters. `posts == 0` already distinguishes
+    #: "nothing to measure" from "measured and zero", and `None` serialises.
+    central_metric: float | None
     breakouts: int
     #: Share of the window's scored posts that were breakouts. Its own number.
     breakout_rate: float
@@ -1372,14 +1403,32 @@ def channel_scoreboard(
         (channel_id, now - dt.timedelta(days=window_days)),
     ).fetchall()
     if not rows:
-        # NaN for the central figure and 0.0 for the rate, with `posts` at zero
-        # telling them apart from "measured and zero". A rate over nothing that
-        # reported 0.0 with no count beside it would read as a channel that
+        # `None` for the central figure and 0.0 for the rate, with `posts` at
+        # zero telling them apart from "measured and zero". A rate over nothing
+        # that reported 0.0 with no count beside it would read as a channel that
         # never breaks out.
+        #
+        # NOT NaN, AND THE REASON IS THE SEAM RATHER THAN THE STATISTIC
+        # (06-REVIEW WR-05). NaN is the honest arithmetic for "median of
+        # nothing", and this value travels into `ScoringPass.as_output()` and
+        # then through `json.dumps(output, default=str)` in
+        # `state_machine.complete_stage`. `json.dumps` defaults to
+        # `allow_nan=True` and emits the bare token `NaN`, which is not valid
+        # JSON; `output_json` is JSONB, so Postgres rejects it and the whole
+        # scoring stage dead-letters on a syntax error naming a byte offset.
+        #
+        # It is REACHABLE, not theoretical: `touched` is the channels of
+        # publications scored THIS pass, while this window counts publications
+        # PUBLISHED in the trailing `window_days`. Nothing bounds a candidate's
+        # own age -- `score_publication` checks only that the maturation window
+        # has closed, never that the post is inside the comparison window -- so
+        # a long-deferred publication that finally finds two matured comparators
+        # is scored, puts its channel in `touched`, and is itself outside this
+        # query. With no other scored post in the window, `rows` is empty.
         return ChannelScoreboard(
             channel_id=channel_id,
             posts=0,
-            central_metric=float("nan"),
+            central_metric=None,
             breakouts=0,
             breakout_rate=0.0,
         )
@@ -1611,6 +1660,55 @@ def _require_holdout_is_a_minority(
     )
 
 
+def _require_pool_accounts_for_every_id(
+    holdout: list[int], pool: RewardPool
+) -> None:
+    """
+    Every id handed to the gate is either an observation or a veto. Or it refuses.
+
+    06-REVIEW WR-11. `own_evidence`'s provenance audit is a real guarantee for
+    rows read out of `posteriors`, and it is VACUOUS here: `holdout_evidence`
+    builds the `PosteriorRecord` it audits, with `alpha = 1 + successes` and
+    `n_obs = successes + failures` computed from the same two locals one line
+    apart, so `implied == n_obs` cannot fail by construction. The construction
+    token still guarantees the SHAPE -- nothing can hand the gate a blended
+    record -- but not what the audit's docstring claims, that the gate refuses
+    "evidence whose origin it cannot account for".
+
+    The origin of promotion evidence is `build_reward_pool`, so the real check
+    belongs here. Its query filters `composite_score IS NOT NULL`, while
+    `_temporal_split` selects on `matured_at IS NOT NULL` and does not, so a
+    holdout id with no `post_scores` row or a NULL composite is DROPPED
+    SILENTLY -- and a smaller `n` is exactly the direction that matters, because
+    it flows straight into REQ-005's sufficiency test and its credible interval.
+    "Twelve posts said this" and "twelve posts were offered and nine were
+    readable" are different statements and the gate could not tell them apart.
+
+    Note that the OBVIOUS assertion is the vacuous one: `successes + failures ==
+    len(pool.observations)` holds by arithmetic, since `failures` is defined as
+    the difference. The check that can fail is against the ids the CALLER
+    passed, which is information the pool does not otherwise carry.
+    """
+    offered = set(holdout)
+    accounted = {o.publication_id for o in pool.observations} | set(pool.vetoed)
+    unaccounted = sorted(offered - accounted)
+    if not unaccounted:
+        return
+    raise HoldoutUnaccounted(
+        f"{len(unaccounted)} of {len(offered)} held-out publication(s) reached "
+        f"neither the reward pool nor the veto list: {unaccounted}. "
+        f"`build_reward_pool` reads `post_scores` where `composite_score IS NOT "
+        f"NULL`, so an id with no score row or an unwritten composite "
+        f"disappears without a trace and the gate sees a smaller n than it was "
+        f"handed -- which is the direction REQ-005's sufficiency threshold and "
+        f"its credible interval both move on. Refusing: 'these posts said this' "
+        f"and 'these posts were offered and some were unreadable' are different "
+        f"claims and a promotion must not be decided on the second while "
+        f"reporting the first.",
+        unaccounted=tuple(unaccounted),
+    )
+
+
 def holdout_evidence(
     conn: psycopg.Connection,
     publication_ids: list[int] | tuple[int, ...],
@@ -1712,6 +1810,7 @@ def holdout_evidence(
         holdout,
         winsorize_fraction=winsorize_fraction,
     )
+    _require_pool_accounts_for_every_id(holdout, pool)
     successes = sum(1 for observation in pool.observations if observation.is_success)
     failures = len(pool.observations) - successes
     record = PosteriorRecord(
