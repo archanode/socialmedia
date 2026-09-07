@@ -189,12 +189,20 @@ def active_channels(conn: Any, asset_id: int) -> list[ChannelRef]:
 # should be asking.
 
 
-#: The columns every `strategies` read in this module selects, in one place, so
-#: `_strategy_row` below cannot be handed a differently-shaped tuple.
-_STRATEGY_COLUMNS = (
-    "id, asset_id, channel_id, level, version, status, constraints_json, "
-    "hypotheses_json, created_by_agent, parent_version_id, run_id"
-)
+# The columns every `strategies` read in this module selects. There is exactly
+# ONE such read (`_strategy_written_by_this_run` below), so the shape guarantee
+# `_strategy_row` needs comes from that fact rather than from a shared constant
+# -- and the query is spelled as a PLAIN STRING LITERAL rather than composed
+# from one.
+#
+# That is not a style preference. `tests/test_playbook_writer.py`'s rule D
+# refuses to let a module that touches the governed learning tier contain SQL
+# the scan cannot read, on the fail-closed argument that "unscannable" has to
+# land in the same branch as "violating". This module reaches `learning` for the
+# confidence bandit, so it is in that territory now, and an f-string here would
+# make one query permanently invisible to the scan that has to certify the rest.
+# A second `strategies` read added later belongs in one function with this one,
+# not in a second query sharing an interpolated constant.
 
 
 def _strategy_row(row: Any) -> StrategyRow:
@@ -237,7 +245,10 @@ def _strategy_written_by_this_run(
     sees, at every level.
     """
     row = conn.execute(
-        f"SELECT {_STRATEGY_COLUMNS} FROM strategies "
+        "SELECT id, asset_id, channel_id, level, version, status, "
+        "       constraints_json, hypotheses_json, created_by_agent, "
+        "       parent_version_id, run_id "
+        "  FROM strategies "
         " WHERE run_id = %s AND level = %s "
         "   AND channel_id IS NOT DISTINCT FROM %s "
         " ORDER BY id LIMIT 1",
