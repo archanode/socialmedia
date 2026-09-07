@@ -899,28 +899,51 @@ def test_activation_refuses_a_row_that_is_not_a_draft(clean_b5_tables):
     assert caught.value.reason == "not_a_draft"
 
 
-def test_activation_is_the_only_path_to_active_in_the_strategy_package():
+def test_activation_is_still_the_only_BOOTSTRAP_path_to_active():
     """
-    One function, so REQ-005's boundary lives in one place.
+    REPLACED, 06-04. The old version of this test was EVADABLE and stayed green.
 
-    AST would over-reach here (the tracer's INSERT takes a `status` parameter
-    that legitimately defaults to 'draft'), so this asserts the narrower, exact
-    claim: no module under `strategy/` contains a literal that sets status to
-    active except `activate_strategy`'s own UPDATE.
+    It used to read: "no module under `strategy/` contains a literal that sets
+    status to active except `activate_strategy`'s own UPDATE", implemented as a
+    regex for `status = 'active'` on a line containing SET, asserting exactly one
+    hit. It was correct about the shape it could see, and blind to every other
+    shape.
+
+    `strategy/promotion.py` (REQ-023) moves the status through a PLACEHOLDER --
+    `SET status = %s` -- so the old regex matched nothing there. **It was
+    re-run against the finished module and passed**, while three new routes into
+    `active` had just been added: promotion, demotion's reinstatement and
+    rollback's. A control that reports one door while three more exist is worse
+    than no control, because it is quoted.
+
+    Fixed at the SCAN. The replacement is
+    `tests/test_strategy_promotion.py::test_exactly_two_named_functions_can_write_strategies_status`,
+    which matches on `UPDATE strategies SET status` regardless of how the VALUE
+    arrives and asserts the enclosing FUNCTIONS are exactly the allowed set. It
+    is called from here so this file's promise -- that somebody reading the
+    cascade's tests learns the boundary is guarded -- survives the move, and so
+    that deleting the new test breaks two files rather than one.
+
+    What remains true and specific to THIS file: `activate_strategy` is still
+    the only BOOTSTRAP door, it still refuses an incumbent, and promotion does
+    not call it. Asserted directly below.
     """
-    import pathlib
-    import re
+    from tests.test_strategy_promotion import (
+        test_exactly_two_named_functions_can_write_strategies_status,
+        test_promotion_never_reaches_the_bootstrap_door,
+    )
 
-    offenders = []
-    pattern = re.compile(r"status\s*=\s*'active'", re.IGNORECASE)
-    for path in sorted((settings.REPO_ROOT / "strategy").rglob("*.py")):
-        for number, line in enumerate(
-            path.read_text(encoding="utf-8").splitlines(), start=1
-        ):
-            if pattern.search(line) and "SET" in line.upper():
-                offenders.append(f"{path.name}:{number}")
-    assert offenders == ["cascade.py:" + offenders[0].split(":")[1]], offenders
-    assert len(offenders) == 1
+    test_exactly_two_named_functions_can_write_strategies_status()
+    test_promotion_never_reaches_the_bootstrap_door()
+
+    source = (
+        settings.REPO_ROOT / "strategy" / "cascade.py"
+    ).read_text(encoding="utf-8")
+    assert 'reason="active_exists"' in source, (
+        "activate_strategy's incumbent refusal is gone. REQ-023's promotion "
+        "path is the SEPARATE door with the evidence lock; it never replaces "
+        "this one"
+    )
 
 
 # ---------------------------------------------------------------------------
