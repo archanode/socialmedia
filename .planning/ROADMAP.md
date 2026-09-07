@@ -457,11 +457,15 @@ quarterly strategic changes with prompt rewriting and human sign-off. The mechan
 deliberately — only quarterly, well-validated changes touch an agent's actual instructions, because
 prompt rewriting carries the highest drift risk.
 
-**Plans**: TBD
+**Plans**: 5 plans (4 waves; every proof against constructed rows — production has zero KPI observations, and all new governance numbers ship as null fail-closed keys)
 
 Plans:
 
-- [ ] 06-01: TBD at `/gsd:plan-phase 6`
+- [ ] 06-01-PLAN.md — Tracer: migration 014 (REQ-006 NOT NULL + provenance + strategy_freezes), eight fail-closed governance keys, maturation gate + percentile/log/winsorize scoring spine, typed PlaybookEntry, learning pipeline registered dark
+- [ ] 06-02-PLAN.md — REQ-005 variance-derived evidence threshold (CI-half-width, no constant to launder) + REQ-019 total-exclusion guardrails + REQ-020 breakout/tiers/reach-based ER
+- [ ] 06-03-PLAN.md — REQ-022 hierarchical shrinkage at the requirement's own n=12 + provenance-honest competitor-prior seeding + the deterministic confidence bandit wired into run_calendar
+- [ ] 06-04-PLAN.md — REQ-023 promote/demote/rollback (one threshold symbol, held-out decides, rollback as pure data op) + REQ-024 step-change detection and freeze
+- [ ] 06-05-PLAN.md — Phase gate: seeded signal promotes-and-rolls-back, pure noise stays silent across seeds, agent scorecards on input KPIs, dark scheduler trigger, executable refusal inventory
 
 ---
 
