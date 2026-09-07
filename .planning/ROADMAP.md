@@ -457,12 +457,12 @@ quarterly strategic changes with prompt rewriting and human sign-off. The mechan
 deliberately — only quarterly, well-validated changes touch an agent's actual instructions, because
 prompt rewriting carries the highest drift risk.
 
-**Plans**: 5 plans (4 waves; every proof against constructed rows — production has zero KPI observations, and all new governance numbers ship as null fail-closed keys)
+**Plans**: 2/5 plans executed (4 waves; every proof against constructed rows — production has zero KPI observations, and all new governance numbers ship as null fail-closed keys)
 
 Plans:
 
 - [x] 06-01-PLAN.md — Tracer: migration 014 (REQ-006 NOT NULL + provenance + strategy_freezes), eight fail-closed governance keys, maturation gate + percentile/log/winsorize scoring spine, typed PlaybookEntry, learning pipeline registered dark — **DONE 2026-09-07.** Criterion 4 is closed at the mechanism level: a day-2 TikTok post provably cannot reach `post_scores` (the refusal fires before any read or write) and its safety pull succeeds on the same row. **EVERY PROOF RAN AGAINST CONSTRUCTED ROWS — production has zero KPI observations** (`metrics_timeseries` 0, `post_scores` 0, `posteriors` 0, `playbook` 0), and every fixture, helper and stage output says so in its own words. **The REQ-006 decision that goes beyond the precedent:** `learning/playbook.py` and `learning/posteriors.py` are single ACCESSORS, not single writers — an AST Rule R forbids a STATISTICAL READ of either table outside them, because REQ-007's "reading is legal everywhere" restricts only WHO WRITES while REQ-006 restricts HOW A BELIEF MAY BE READ, and a later `SELECT posterior_prob` + `if row.posterior_prob:` would misread a legitimate `0.0` — a real, strongly-held belief that an attribute does NOT work — as "no belief at all". Rule R's LIMIT is pinned by its own test (`SELECT count(*)` and `SELECT id` do not fire), and the whole argument lives in the scan's docstring so the next reader meets it before "simplifying". **Three plan-check findings are now mechanical:** `sync_stalled` appears in NO exclusion set — the scorer imports `COLLECTION_ENDING_STATES` and a test asserts IDENTITY, not equality; an `unreadable` row that already holds a matured series IS scored, because `_mark_unreadable` fires on a 404 regardless of prior readings; and `metrics_state IS NOT NULL` is banned as a predicate (that is `terminal_reported`, true for every state). **Migration 014 proves its own FILE** by three-way agreement between the file's declared vocabulary, the live CHECK and the module constants — `apply_pending` never re-runs an applied file — and is proven to apply after pending 012/013 in ONE call against a scratch schema built to 011. **Seven mutations, seven caught, zero survivors**, including `sync_stalled` added to the exclusion set (deferral tests red, both `unreadable` tests green — the two states are provably distinguishable) and a planted `SELECT posterior_prob` named by file and line. Suite 2,939 non-slow from a 2,799 baseline, **$0.00** spent. **NOT IN FORCE:** six new null keys refuse today, `competitor_prior_weight` most sharply — no competitor-seeded prior can be written at all. **FOR THE OPERATOR:** `SUCCESS_PERCENTILE = 0.5` (above the channel's own trailing median) is Claude's discretion, flagged for review
-- [ ] 06-02-PLAN.md — REQ-005 variance-derived evidence threshold (CI-half-width, no constant to launder) + REQ-019 total-exclusion guardrails + REQ-020 breakout/tiers/reach-based ER
+- [x] 06-02-PLAN.md — REQ-005 variance-derived evidence threshold (CI-half-width, no constant to launder) + REQ-019 total-exclusion guardrails + REQ-020 breakout/tiers/reach-based ER
 - [ ] 06-03-PLAN.md — REQ-022 hierarchical shrinkage at the requirement's own n=12 + provenance-honest competitor-prior seeding + the deterministic confidence bandit wired into run_calendar
 - [ ] 06-04-PLAN.md — REQ-023 promote/demote/rollback (one threshold symbol, held-out decides, rollback as pure data op) + REQ-024 step-change detection and freeze
 - [ ] 06-05-PLAN.md — Phase gate: seeded signal promotes-and-rolls-back, pure noise stays silent across seeds, agent scorecards on input KPIs, dark scheduler trigger, executable refusal inventory
@@ -518,6 +518,7 @@ because unlike the learning loop it needs no accumulated real KPI data to be use
    generates, about content the system generated, judged by an audience the system invented, is
    self-assessment however it is dressed. The specific failure it prevents is a system that learns to
    please its own simulation — a target that is measurable, improvable, and entirely fictional.
+
 2. **Public aggregate personas only.** Demographics, stated interests and engagement patterns
    observable in aggregate on public competitor channels. **No identifiable individuals** are scraped,
    stored or modelled. This is a GDPR decision for Medialogix Ltd (Malta), taken deliberately: profile
@@ -536,12 +537,15 @@ because unlike the learning loop it needs no accumulated real KPI data to be use
    self-grading failure one level up — which is why intent cannot be the control.
 
    Three consequences follow, and they are what make it structural rather than aspirational:
+
    - **A persona change is legitimate only if it reduces prediction error against real outcomes.** A
      change that raises sandbox scores while leaving calibration flat or worse must be REJECTED, and
      the rejection recorded — a tuning run that improved nothing is itself a finding about the sandbox.
+
    - **Until real KPIs exist, personas cannot be tuned at all.** Fail-closed, like every other
      governance value here. There is no calibration signal, so there is no legitimate basis for a
      change, so the system refuses to make one.
+
    - **Every persona version records the calibration set it was fit against**, so a later reader can
      ask what evidence moved it. A persona generation with no calibration provenance is not a tuned
      persona; it is an untested guess wearing a version number.
@@ -632,7 +636,7 @@ verified, and what to change in the roadmap.
 | 3. Generation pipeline | 5/6 | In Progress|  |
 | 4. Research engine | 5/6 | In Progress | Criterion 2 is **MET** (04-04) — a deliberately broken selector heals to a replacement proven working by re-running it, and a malformed-but-non-empty extraction (including the HTTP-200-with-refusal-body shape) heals rather than being ingested; three controls each mutation-verified. REQ-017 itself stays **PARTIAL**: no selector has seen a live page, no frontier model has generated one, and the weekly canary is 04-06's. Criterion 3 is **PARTIAL, 2 of 3 clauses** (04-03) — the egress clause needs a residential proxy purchase and refuses fail-closed until then; it is not counted as met. 04-05 adds a SECOND fail-closed egress refusal (Google Trends) rather than a second proof, and its YouTube live path is **UNVERIFIED** pending an operator-created `youtube_api_key`; both skip with asserted reasons |
 | 5. Agent team and strategy cascade | 5/5 | In Progress|  |
-| 6. Learning loop | 0/TBD | Not started | - |
+| 6. Learning loop | 2/5 | In Progress|  |
 | 7. Dashboard, graduation and hardening | 0/TBD | Not started | - |
 
 ---
