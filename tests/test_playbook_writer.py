@@ -35,6 +35,7 @@ from __future__ import annotations
 import pathlib
 import re
 
+import psycopg
 import pytest
 
 from config import settings
@@ -320,20 +321,35 @@ def test_strategy_freezes_records_a_freeze_as_durable_state(db_conn):
     )
 
 
-def test_migration_014_applies_cleanly_after_pending_012_and_013(db_conn):
+def test_the_pending_migrations_apply_cleanly_in_one_run_from_011(db_conn):
     """
-    THE PRODUCTION SCENARIO: three pending migrations applied in one run.
+    THE PRODUCTION SCENARIO: every pending migration applied in one run.
 
     Proven against a scratch schema built to 011 and then driven forward by ONE
-    `apply_pending` call, because that is the only way to observe 012, 013 and
-    014 interacting -- on the suite's own database they were applied in
+    `apply_pending` call, because that is the only way to observe the pending
+    files interacting -- on the suite's own database they were applied in
     different sessions, and an already-applied file is never re-run.
 
     013's DO block drops every CHECK on `publications` mentioning
     `metrics_state` before adding its own, so it is correct whether it runs one
-    second or one year after 012. 014 must not depend on any side effect of
-    either beyond the columns their files create, and this is what shows it
+    second or one year after 012. Nothing after it may depend on a side effect
+    of either beyond the columns their files create, and this is what shows it
     does not.
+
+    THE EXPECTED LIST IS DERIVED FROM DISK, NOT WRITTEN OUT (06-REVIEW fix
+    pass). It used to be the literal `["012", "013", "014"]`, which went red the
+    moment 015 and 016 were added -- for no defect, and in a way that invites
+    the next person to just append two strings. Deriving it asserts something
+    STRONGER than the literal did: that `apply_pending` runs EVERY unapplied
+    file, in lexical order, with none skipped and none re-ordered. The count
+    below still pins the 011 boundary, so this cannot pass vacuously against an
+    empty pending set.
+
+    PRODUCTION IS AT 013 (checked read-only 2026-09-07): its
+    `schema_migrations` ledger stops at
+    `013_publications_metrics_state_sync_stalled.sql` and `strategy_freezes`
+    does not exist there. 014, 015 and 016 have only ever been applied to the
+    suite's database, so this test IS the production scenario for all three.
     """
     schema = "learning014_scratch"
     original = db_conn.execute("SHOW search_path").fetchone()[0]
@@ -356,10 +372,16 @@ def test_migration_014_applies_cleanly_after_pending_012_and_013(db_conn):
                 (path.name,),
             )
 
+        pending = [p.name for p in files if p.name >= "012"]
+        assert len(pending) >= 3, (
+            f"the 011 boundary moved; this test's premise is that 012 onward "
+            f"are unapplied in production, and it found {pending}"
+        )
+
         ran = migrate.apply_pending(db_conn)
-        assert [p.split("_")[0] for p in ran] == ["012", "013", "014"], (
-            f"one apply_pending call must run all three pending files in "
-            f"order; it ran {ran}"
+        assert ran == pending, (
+            f"one apply_pending call must run EVERY pending file, in lexical "
+            f"order, with none skipped; it ran {ran} against {pending}"
         )
 
         recorded = {
@@ -370,11 +392,30 @@ def test_migration_014_applies_cleanly_after_pending_012_and_013(db_conn):
         }
         assert {p for p in ran} <= recorded
 
-        # And 014's own effects are present in the freshly-built schema, so this
-        # is a proof about the FILE and not about the suite database's residue.
+        # And each file's own effects are present in the freshly-built schema,
+        # so this is a proof about the FILES and not about the suite database's
+        # residue.
+        #
+        # 014:
         assert _column(db_conn, "playbook", "posterior_prob")["is_nullable"] == "NO"
         assert _column(db_conn, "posteriors", "prior_source") is not None
         assert _column(db_conn, "strategy_freezes", "released_at") is not None
+        # 015 (06-REVIEW CR-05): the belief key is unique, and the redundant
+        # lookup index it supersedes is gone. Asserted on BEHAVIOUR rather than
+        # on `pg_indexes` -- an index can exist and not be unique, and it is
+        # uniqueness the fix is about.
+        db_conn.execute(
+            "INSERT INTO posteriors (scope, attribute, value) "
+            "VALUES ('global', 'hook_type', 'question')"
+        )
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            db_conn.execute(
+                "INSERT INTO posteriors (scope, attribute, value) "
+                "VALUES ('global', 'hook_type', 'question')"
+            )
+        # 016 (06-REVIEW CR-01): the fold ledger, keyed on publication_id alone.
+        assert _column(db_conn, "posterior_folds", "publication_id") is not None
+        assert _column(db_conn, "posterior_folds", "run_id") is not None
     finally:
         db_conn.execute(f'SET search_path TO {original}')
         db_conn.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
