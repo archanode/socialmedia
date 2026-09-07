@@ -33,8 +33,11 @@ import datetime as dt
 import math
 
 import pytest
+from psycopg.types.json import Jsonb
 
+from agents.roster import GROWTH_AGENT_ROLE
 from config import settings
+from generation import qa_gates
 from learning import playbook as playbook_module
 from learning import posteriors as posteriors_module
 from learning import scoring
@@ -54,6 +57,7 @@ from learning.posteriors import (
     seed_prior,
     update_posterior,
 )
+from learning.scorecards import write_post_score
 from learning.scoring import (
     CompositeOutOfRange,
     ScoringUnmeasurable,
@@ -1028,3 +1032,674 @@ def test_a_second_run_over_the_same_posts_scores_nothing_new(
     assert second.scored == ()
     assert second.deferred == ()
     assert second.excluded == ()
+
+
+# ---------------------------------------------------------------------------
+# 4. REQ-019's two total exclusions, and REQ-020's remaining breadth (06-02)
+#
+# Every row below is CONSTRUCTED. The QA verdicts are the shape
+# `generation.qa_gates.run_gates` writes, copied from that module's own
+# `GateResult.to_json`, not invented -- but no gate ever ran on any of them, and
+# no post any of this describes exists.
+# ---------------------------------------------------------------------------
+
+
+#: A test-scoped tier boundary set. `[ASSUMED]` and then some: every published
+#: nano/micro/macro follower table is unsourced agency prose differing by an
+#: order of magnitude between sources, which is exactly why
+#: `account_tier_boundaries` ships NULL. These five numbers exist to exercise
+#: the mechanism and nothing writes them to `config/invariants.yaml`.
+TEST_TIER_BOUNDARIES = {
+    "nano": 0,
+    "micro": 1_000,
+    "mid": 50_000,
+    "macro": 500_000,
+    "mega": 1_000_000,
+}
+
+
+def construct_selected_variant(conn, publication_id: int, *, qa_json: dict) -> int:
+    """
+    One CONSTRUCTED selected `content_variants` row carrying a QA verdict.
+
+    The verdict SHAPE is `generation.qa_gates.GateResult.to_json`'s --
+    `{"passed": bool, "skipped": bool, ...}` keyed by gate name -- read off that
+    module rather than guessed, because a scorer tested against a shape
+    production does not write is a scorer tested against nothing.
+    """
+    content_item_id = conn.execute(
+        "SELECT content_item_id FROM publications WHERE id = %s", (publication_id,)
+    ).fetchone()[0]
+    return int(
+        conn.execute(
+            "INSERT INTO content_variants (content_item_id, label, qa_json, "
+            "is_selected) VALUES (%s, %s, %s, true) RETURNING id",
+            (content_item_id, "constructed", Jsonb(qa_json)),
+        ).fetchone()[0]
+    )
+
+
+def passing_verdicts() -> dict:
+    return {name: {"passed": True, "skipped": False} for name in qa_gates.GATE_ORDER}
+
+
+def safety_failed_verdicts() -> dict:
+    verdicts = passing_verdicts()
+    verdicts["safety"] = {
+        "passed": False,
+        "skipped": False,
+        "reason": "constructed brand-safety failure",
+    }
+    return verdicts
+
+
+def construct_score(
+    conn,
+    publication_id: int,
+    *,
+    composite: float,
+    percentile: float | None = None,
+    breakout: bool = False,
+    negative_signal_flag: bool = False,
+) -> None:
+    """
+    One CONSTRUCTED `post_scores` row, written through the REAL writer.
+
+    `learning.scorecards.write_post_score` is REQ-007's single writer, and a
+    test that INSERTed directly would be proving the fold against a row shape
+    the production writer might not produce.
+    """
+    write_post_score(
+        conn,
+        scored_by=GROWTH_AGENT_ROLE,
+        publication_id=publication_id,
+        matured_at=NOW,
+        percentile_rank=composite if percentile is None else percentile,
+        composite_score=composite,
+        breakout=breakout,
+        negative_signal_flag=negative_signal_flag,
+        negative_signal_unmeasurable=True,
+    )
+
+
+# --- REQ-019: the brand-safety floor ---------------------------------------
+
+
+def test_a_safety_failed_publication_never_reaches_scoring(clean_b5_tables):
+    """
+    REQ-019's first verification clause: "a safety-gate failure removes a post
+    from the reward pool entirely".
+
+    ENTIRELY means no `post_scores` row exists for it afterwards -- not a row
+    with a lower number on it. The check runs before any metric is read, so
+    there is nothing to down-weight even if somebody later wanted to.
+    """
+    conn = clean_b5_tables
+    channel = construct_channel(conn)
+    construct_comparison_set(conn, channel, [100.0, 200.0, 300.0], days_ago=40.0)
+
+    failed = construct_publication(conn, channel, days_ago=20.0)
+    construct_reading(conn, failed, 5_000.0, platform=channel.platform)
+    construct_selected_variant(conn, failed, qa_json=safety_failed_verdicts())
+
+    outcome = score_newly_matured(conn, now=NOW, winsorize_fraction=WINSORIZE)
+
+    assert failed not in {s.publication_id for s in outcome.scored}
+    assert (failed, scoring.SAFETY_GATE_FAILED) in outcome.excluded
+    assert (
+        conn.execute(
+            "SELECT count(*) FROM post_scores WHERE publication_id = %s", (failed,)
+        ).fetchone()[0]
+        == 0
+    ), "an excluded post must have NO score row, not a small one"
+
+    # And the exclusion is evented with the gate that failed, so an operator can
+    # tell it from the 'we can never measure this' exclusion.
+    event = conn.execute(
+        "SELECT detail FROM events "
+        " WHERE category = 'learning.scoring_excluded' "
+        " ORDER BY id DESC LIMIT 1"
+    ).fetchone()[0]
+    assert event["reason"] == scoring.SAFETY_GATE_FAILED
+    assert event["failed_gates"] == ["safety"]
+
+
+def test_a_safety_failure_is_an_exclusion_even_before_the_window_closes(
+    clean_b5_tables,
+):
+    """
+    Excluded, not deferred. Waiting ten days changes nothing about a failed
+    gate, and a deferral is a row that comes back next cycle.
+    """
+    conn = clean_b5_tables
+    channel = construct_channel(conn)
+    young = construct_publication(conn, channel, days_ago=1.0)
+    construct_selected_variant(conn, young, qa_json=safety_failed_verdicts())
+
+    outcome = score_newly_matured(conn, now=NOW, winsorize_fraction=WINSORIZE)
+    assert (young, scoring.SAFETY_GATE_FAILED) in outcome.excluded
+    assert young not in {pid for pid, _ in outcome.deferred}
+
+
+def test_a_failed_caption_compliance_verdict_excludes_the_same_way(clean_b5_tables):
+    """
+    `COMPLIANCE_KEY` is deliberately NOT a sixth member of `GATE_ORDER`, and the
+    reward pool has to know that. Both keys are IMPORTED, so a sixth gate added
+    upstream is covered here the day it exists.
+    """
+    conn = clean_b5_tables
+    channel = construct_channel(conn)
+    construct_comparison_set(conn, channel, [100.0, 200.0, 300.0], days_ago=40.0)
+    publication_id = construct_publication(conn, channel, days_ago=20.0)
+    construct_reading(conn, publication_id, 250.0, platform=channel.platform)
+
+    verdicts = passing_verdicts()
+    verdicts[qa_gates.COMPLIANCE_KEY] = {"passed": False, "status": "deny"}
+    construct_selected_variant(conn, publication_id, qa_json=verdicts)
+
+    outcome = score_newly_matured(conn, now=NOW, winsorize_fraction=WINSORIZE)
+    assert (publication_id, scoring.SAFETY_GATE_FAILED) in outcome.excluded
+    assert scoring.QA_VERDICT_KEYS == (*qa_gates.GATE_ORDER, qa_gates.COMPLIANCE_KEY)
+
+
+def test_a_missing_qa_verdict_is_not_a_safety_failure(clean_b5_tables):
+    """
+    The asymmetry with `qa_gates.all_passed`, asserted rather than assumed.
+
+    `all_passed` treats a missing gate as a failure because it decides
+    `is_selected` and "we never checked" must not select. This gate asks whether
+    a RECORDED FAILURE exists, and a missing verdict is not one -- a publication
+    that reached `published` already cleared `publish/guard.py`, and treating
+    absence as failure here would silently drain the reward pool of every
+    publication made before Phase 3's gates existed. Silent draining is the
+    failure mode no test would ever show as an error.
+    """
+    conn = clean_b5_tables
+    channel = construct_channel(conn)
+    construct_comparison_set(conn, channel, [100.0, 200.0, 300.0], days_ago=40.0)
+    publication_id = construct_publication(conn, channel, days_ago=20.0)
+    construct_reading(conn, publication_id, 250.0, platform=channel.platform)
+    # A selected variant with an EMPTY verdict dict -- the pre-Phase-3 shape.
+    construct_selected_variant(conn, publication_id, qa_json={})
+
+    outcome = score_newly_matured(conn, now=NOW, winsorize_fraction=WINSORIZE)
+    assert publication_id in {s.publication_id for s in outcome.scored}
+    assert qa_gates.all_passed({}) is False, (
+        "all_passed and the reward-pool gate disagree about an empty verdict, "
+        "on purpose -- this pins that the disagreement is the designed one"
+    )
+
+
+# --- REQ-019: the negative-signal veto -------------------------------------
+
+
+def test_a_flagged_post_contributes_zero_observations_to_the_posterior(
+    clean_b5_tables,
+):
+    """
+    REQ-019's second verification clause: "a high-engagement post with a
+    negative-signal flag does not reinforce its attributes".
+
+    Asserted on the POSTERIOR DELTAS -- alpha, beta and n_obs before and after,
+    with and without the flagged row -- rather than on a count of pool members.
+    A 0.5 down-weight would leave the count assertion passing and move alpha by
+    half an observation, which is the same defect with a smaller coefficient and
+    is exactly what this comparison catches.
+    """
+    conn = clean_b5_tables
+    channel = construct_channel(conn)
+
+    clean_ids = [construct_publication(conn, channel, days_ago=20.0 + i) for i in range(3)]
+    for publication_id in clean_ids:
+        construct_score(conn, publication_id, composite=0.9)
+
+    flagged = construct_publication(conn, channel, days_ago=30.0)
+    # TOP-PERCENTILE raw engagement, and vetoed anyway. That combination is the
+    # requirement: veto power over an OTHERWISE HIGH-ENGAGEMENT post.
+    construct_score(conn, flagged, composite=1.0, breakout=True, negative_signal_flag=True)
+
+    pool = scoring.build_reward_pool(
+        conn, clean_ids + [flagged], winsorize_fraction=WINSORIZE
+    )
+    assert pool.vetoed == (flagged,)
+    assert flagged not in {o.publication_id for o in pool.observations}
+
+    with_flagged = scoring.fold_scored_publications(
+        conn, clean_ids + [flagged], winsorize_fraction=WINSORIZE
+    )
+    record_with = read_posterior(
+        conn, scope="global", attribute="hook_type", value="question"
+    )
+    assert record_with is not None
+    assert record_with.n_obs == len(clean_ids), (
+        f"the flagged publication moved n_obs to {record_with.n_obs}; a vetoed "
+        f"post must contribute ZERO observations, not a fractional one"
+    )
+    assert record_with.alpha == pytest.approx(1.0 + len(clean_ids))
+    assert record_with.beta == pytest.approx(1.0)
+    assert with_flagged.pool.vetoed == (flagged,)
+
+
+def test_a_down_weighted_veto_would_be_visible_in_the_deltas(clean_b5_tables):
+    """
+    The same property from the other side: folding the clean posts ALONE
+    produces byte-identical posterior parameters to folding them together with
+    the vetoed one. If the veto were a weight rather than a removal, these two
+    runs would differ -- which is what makes the assertion above a real check
+    rather than a restatement of the implementation.
+    """
+    conn = clean_b5_tables
+    channel = construct_channel(conn)
+    clean_ids = [construct_publication(conn, channel, days_ago=20.0 + i) for i in range(3)]
+    for publication_id in clean_ids:
+        construct_score(conn, publication_id, composite=0.9)
+    flagged = construct_publication(conn, channel, days_ago=30.0)
+    construct_score(conn, flagged, composite=1.0, negative_signal_flag=True)
+
+    scoring.fold_scored_publications(conn, clean_ids, winsorize_fraction=WINSORIZE)
+    clean_only = read_posterior(
+        conn, scope="global", attribute="hook_type", value="question"
+    )
+
+    conn.execute("DELETE FROM playbook")
+    conn.execute("DELETE FROM posteriors")
+
+    scoring.fold_scored_publications(
+        conn, clean_ids + [flagged], winsorize_fraction=WINSORIZE
+    )
+    with_vetoed = read_posterior(
+        conn, scope="global", attribute="hook_type", value="question"
+    )
+
+    assert clean_only is not None and with_vetoed is not None
+    assert (clean_only.alpha, clean_only.beta, clean_only.n_obs) == (
+        with_vetoed.alpha,
+        with_vetoed.beta,
+        with_vetoed.n_obs,
+    )
+
+
+def test_the_negative_signal_has_no_source_and_no_proxy_was_substituted(
+    clean_b5_tables,
+):
+    """
+    THE TYPED ABSENCE, and the thing this test is really guarding.
+
+    REQ-019 names four negative signals. Zernio's documented analytics contain
+    NONE of them -- checked against `connectors.fakes.fake_zernio`'s captured
+    field list, which is the contract-grounded shape the live client passes
+    through verbatim (D-44). So the veto mechanism ships REAL and the signal
+    source ships ABSENT, and every scored row says so.
+
+    06-RESEARCH A6 raises a comment-sentiment proxy. That is an OPERATOR
+    DECISION. A proxy adopted here would encode an unvalidated `[M]`
+    correlation directly into the reward function that decides what the whole
+    system optimizes toward.
+    """
+    from connectors.fakes import fake_zernio
+
+    available = set(fake_zernio.ANALYTICS_FIELDS) | set(
+        fake_zernio.INSTAGRAM_ANALYTICS_FIELDS
+    )
+    for absent in scoring.NEGATIVE_SIGNAL_FIELDS_ABSENT:
+        assert absent not in available
+    for suspicious in ("unfollow", "unfollows", "see_less", "reports", "sentiment"):
+        assert not any(suspicious in field.lower() for field in available), (
+            f"{suspicious!r} appeared in the provider's field list -- if a real "
+            f"negative signal has arrived, REQ-019's veto has a source and the "
+            f"typed absence must be revisited deliberately, not silently"
+        )
+
+    conn = clean_b5_tables
+    channel = construct_channel(conn)
+    construct_comparison_set(conn, channel, [100.0, 200.0, 300.0], days_ago=40.0)
+    outcome = score_newly_matured(conn, now=NOW, winsorize_fraction=WINSORIZE)
+    assert outcome.scored
+    rows = conn.execute(
+        "SELECT negative_signal_flag, negative_signal_unmeasurable FROM post_scores"
+    ).fetchall()
+    assert all(row[0] is False and row[1] is True for row in rows), (
+        "flag false AND unmeasurable true -- 'there was no negative signal' and "
+        "'nothing here can measure one' are different claims"
+    )
+    assert outcome.as_output()["negative_signal_unmeasurable"] is True
+    assert outcome.as_output()["negative_signal_absent_fields"] == list(
+        scoring.NEGATIVE_SIGNAL_FIELDS_ABSENT
+    )
+
+
+# --- REQ-019: winsorize BEFORE the update ----------------------------------
+
+
+def test_winsorization_runs_before_the_posterior_update(clean_b5_tables):
+    """
+    ORDER, not presence. `tests/test_generation_cost_ledger.py`'s technique: the
+    seams record what they were asked to do and WHEN, so an assertion about
+    sequence is about sequence. A presence assertion passes with the two steps
+    swapped, and swapped is precisely the defect -- an update that read the raw
+    series would already have reinforced the spike before anything was capped.
+    """
+    conn = clean_b5_tables
+    channel = construct_channel(conn)
+    ids = [construct_publication(conn, channel, days_ago=20.0 + i) for i in range(4)]
+    for publication_id in ids:
+        construct_score(conn, publication_id, composite=0.9)
+
+    calls: list[str] = []
+
+    def recording_winsorize(values, fraction):
+        calls.append("winsorize")
+        return scoring._winsorize(values, fraction)
+
+    def recording_update(conn_, **kwargs):
+        calls.append("update")
+        return update_posterior(conn_, **kwargs)
+
+    scoring.fold_scored_publications(
+        conn,
+        ids,
+        winsorize_fraction=WINSORIZE,
+        winsorize=recording_winsorize,
+        update=recording_update,
+    )
+
+    assert "winsorize" in calls and "update" in calls
+    assert calls.index("winsorize") < calls.index("update"), calls
+    assert calls.count("winsorize") == 1, (
+        f"the reward series is capped ONCE, for the whole pool: {calls}"
+    )
+
+
+def test_the_winsorized_reward_decides_success_not_the_raw_one(clean_b5_tables):
+    """
+    What winsorize-before-update BUYS, in posterior parameters.
+
+    Ninety-five constructed posts in the body and five spikes at the top. The
+    brief's 5% band `[E]` names exactly those five, caps them into the body, and
+    they stop counting as successes -- so the Beta update sees a hundred
+    failures rather than ninety-five failures and five successes. That is
+    REQ-019's "one clickbait-adjacent spike cannot drag strategy toward it",
+    made arithmetic.
+
+    All 100 rows are CONSTRUCTED and the composite values were chosen to
+    straddle `SUCCESS_PERCENTILE`; they describe no post.
+    """
+    conn = clean_b5_tables
+    channel = construct_channel(conn)
+    body = [construct_publication(conn, channel, days_ago=20.0 + i) for i in range(95)]
+    spikes = [construct_publication(conn, channel, days_ago=10.0 + i) for i in range(5)]
+    for publication_id in body:
+        construct_score(conn, publication_id, composite=0.10)
+    for publication_id in spikes:
+        construct_score(conn, publication_id, composite=0.99, breakout=True)
+
+    pool = scoring.build_reward_pool(
+        conn, body + spikes, winsorize_fraction=WINSORIZE
+    )
+    assert len(pool.observations) == 100
+    assert max(o.raw_reward for o in pool.observations) == pytest.approx(0.99)
+    assert max(o.reward for o in pool.observations) == pytest.approx(0.10), (
+        "the top 5% must be pulled down to the body before success is decided"
+    )
+    assert not any(o.is_success for o in pool.observations)
+
+    scoring.fold_scored_publications(conn, body + spikes, winsorize_fraction=WINSORIZE)
+    record = read_posterior(conn, scope="global", attribute="hook_type", value="question")
+    assert record is not None
+    assert record.n_obs == 100
+    assert record.alpha == pytest.approx(1.0), (
+        f"alpha moved to {record.alpha}: the spikes were folded in as successes, "
+        f"which means the winsorization did not reach the update"
+    )
+    assert record.beta == pytest.approx(101.0)
+
+
+# --- REQ-020: breakout rate beside the central metric ----------------------
+
+
+def test_the_breakout_rate_is_its_own_number_beside_the_central_metric(
+    clean_b5_tables,
+):
+    """
+    REQ-020's "breakout rate is tracked separately from the central metric".
+
+    Proven by CONSTRUCTING two channels with the SAME median composite and
+    DIFFERENT breakout counts. If the two figures were blended into one, the
+    channels would be indistinguishable; they are not, and the central metric is
+    identical while the rate differs. That is the conflict the requirement says
+    these two numbers exist to keep visible.
+    """
+    conn = clean_b5_tables
+    steady = construct_channel(conn, platform="tiktok")
+    spiky = construct_channel(conn, platform="instagram")
+
+    for index, composite in enumerate([0.5, 0.5, 0.5, 0.5]):
+        publication_id = construct_publication(conn, steady, days_ago=20.0 + index)
+        construct_score(conn, publication_id, composite=composite, breakout=False)
+    for index, (composite, breakout) in enumerate(
+        [(0.1, False), (0.1, False), (0.9, True), (0.9, True)]
+    ):
+        publication_id = construct_publication(conn, spiky, days_ago=20.0 + index)
+        construct_score(conn, publication_id, composite=composite, breakout=breakout)
+
+    steady_board = scoring.channel_scoreboard(conn, steady.channel_id, now=NOW)
+    spiky_board = scoring.channel_scoreboard(conn, spiky.channel_id, now=NOW)
+
+    assert steady_board.central_metric == pytest.approx(spiky_board.central_metric)
+    assert steady_board.breakout_rate == 0.0
+    assert spiky_board.breakout_rate == pytest.approx(0.5)
+    assert (steady_board.posts, spiky_board.posts) == (4, 4)
+
+
+def test_a_breakout_rate_over_no_posts_says_so_rather_than_reporting_zero(
+    clean_b5_tables,
+):
+    """
+    A rate of 0.0 with no count beside it reads as "this channel never breaks
+    out". `posts == 0` is what tells the two apart, and the central metric is
+    NaN rather than a plausible number.
+    """
+    conn = clean_b5_tables
+    channel = construct_channel(conn)
+    board = scoring.channel_scoreboard(conn, channel.channel_id, now=NOW)
+    assert board.posts == 0
+    assert math.isnan(board.central_metric)
+
+
+def test_a_scoring_pass_reports_both_channel_numbers_without_blending_them(
+    clean_b5_tables,
+):
+    conn = clean_b5_tables
+    channel = construct_channel(conn)
+    construct_comparison_set(conn, channel, [100.0, 200.0, 300.0], days_ago=40.0)
+    outcome = score_newly_matured(conn, now=NOW, winsorize_fraction=WINSORIZE)
+    metrics = outcome.as_output()["channel_metrics"]
+    assert metrics and metrics[0]["channel_id"] == channel.channel_id
+    assert {"central_metric", "breakout_rate", "posts", "breakouts"} <= set(metrics[0])
+
+
+# --- REQ-020: reach-based engagement rate ----------------------------------
+
+
+def test_engagement_rate_is_reach_based_when_reach_is_present(clean_b5_tables):
+    """
+    REQ-020: "Engagement rate is reach-based, not follower-based, wherever the
+    API exposes reach." Zernio exposes `reach` on every platform.
+    """
+    conn = clean_b5_tables
+    channel = construct_channel(conn)
+    publication_id = construct_publication(conn, channel, days_ago=20.0)
+    for field, value in (
+        ("likes", 30.0),
+        ("comments", 10.0),
+        ("shares", 5.0),
+        ("saves", 5.0),
+        ("reach", 1_000.0),
+        ("impressions", 4_000.0),
+    ):
+        conn.execute(
+            "INSERT INTO metrics_timeseries (publication_id, metric_name, value, "
+            "collected_at) VALUES (%s, %s, %s, %s)",
+            (publication_id, f"{channel.platform}.{field}", value, NOW),
+        )
+
+    rate = scoring.engagement_rate(
+        conn, publication_id, platform=channel.platform
+    )
+    assert rate.basis == scoring.ENGAGEMENT_BASIS_REACH
+    assert rate.denominator == 1_000.0, (
+        "impressions was present and larger; reach must still win, or the rate "
+        "silently becomes a different statistic"
+    )
+    assert rate.value == pytest.approx(50.0 / 1_000.0)
+
+
+def test_engagement_rate_falls_back_to_impressions_with_the_basis_labelled(
+    clean_b5_tables,
+):
+    """
+    The fallback is LABELLED on the output, not silent. Reach-based and
+    impressions-based rates are different statistics over the same numerator,
+    and a series that switches between them without saying so has a step change
+    in it that nobody can attribute -- which is the artefact REQ-024's detector
+    would later go looking for a platform cause of.
+    """
+    conn = clean_b5_tables
+    channel = construct_channel(conn)
+    publication_id = construct_publication(conn, channel, days_ago=20.0)
+    for field, value in (("likes", 20.0), ("impressions", 400.0)):
+        conn.execute(
+            "INSERT INTO metrics_timeseries (publication_id, metric_name, value, "
+            "collected_at) VALUES (%s, %s, %s, %s)",
+            (publication_id, f"{channel.platform}.{field}", value, NOW),
+        )
+
+    rate = scoring.engagement_rate(conn, publication_id, platform=channel.platform)
+    assert rate.basis == scoring.ENGAGEMENT_BASIS_IMPRESSIONS
+    assert rate.value == pytest.approx(20.0 / 400.0)
+
+    bare = construct_publication(conn, channel, days_ago=21.0)
+    with pytest.raises(ScoringUnmeasurable) as refusal:
+        scoring.engagement_rate(conn, bare, platform=channel.platform)
+    assert refusal.value.reason == ScoringUnmeasurable.NO_ENGAGEMENT_DENOMINATOR
+
+
+def test_the_numerator_fields_are_the_providers_own_spellings():
+    """
+    IMPORTED shape, not invented. The collector stores provider field names
+    verbatim and platform-prefixed (D-44), so the numerator has to be spelled
+    the provider's way or it reads nothing at all -- silently, as a rate of
+    zero.
+    """
+    from connectors.fakes import fake_zernio
+
+    for field in scoring.ENGAGEMENT_NUMERATOR_FIELDS:
+        assert field in fake_zernio.ANALYTICS_FIELDS
+    assert scoring.ENGAGEMENT_BASIS_REACH in fake_zernio.ANALYTICS_FIELDS
+    assert scoring.ENGAGEMENT_BASIS_IMPRESSIONS in fake_zernio.ANALYTICS_FIELDS
+
+
+# --- REQ-020: tiers and the benchmark they select --------------------------
+
+
+def test_the_tier_path_refuses_while_the_boundaries_are_unset(clean_b5_tables):
+    """
+    FAIL-CLOSED, on the production path. `account_tier_boundaries` is null on
+    disk, and an unset boundary set is not one tier containing everybody.
+    """
+    conn = clean_b5_tables
+    settings.load_invariants(refresh=True)
+    channel = construct_channel(conn)
+    with pytest.raises(settings.TierBoundariesNotSet):
+        scoring.retier_channel(conn, channel.channel_id, follower_count=25_000)
+
+    # And with no tier assigned, the benchmark degrades WITH A REASON rather
+    # than silently comparing across every channel in the system.
+    channels, tier, reason = scoring.tier_benchmark_channels(conn, channel.channel_id)
+    assert channels == (channel.channel_id,)
+    assert tier is None
+    assert "follower_tier" in reason
+
+
+def test_a_tier_reclassification_changes_the_benchmark_set(clean_b5_tables):
+    """
+    REQ-020's third verification clause: "a channel's tier reclassification
+    changes its benchmark".
+
+    The boundaries are supplied EXPLICITLY -- test-scoped, `[ASSUMED]`, and
+    never written to `config/invariants.yaml`. What is proven is the MECHANISM:
+    growing across a boundary moves a channel into a different comparison set,
+    and the set it lands in is the one its new tier-mates are in.
+    """
+    conn = clean_b5_tables
+    subject = construct_channel(conn, platform="tiktok")
+    micro_mates = [construct_channel(conn, platform="instagram") for _ in range(2)]
+    mid_mates = [construct_channel(conn, platform="facebook") for _ in range(2)]
+    for mate in micro_mates:
+        scoring.retier_channel(
+            conn, mate.channel_id, follower_count=5_000, boundaries=TEST_TIER_BOUNDARIES
+        )
+    for mate in mid_mates:
+        scoring.retier_channel(
+            conn, mate.channel_id, follower_count=80_000, boundaries=TEST_TIER_BOUNDARIES
+        )
+
+    previous, tier = scoring.retier_channel(
+        conn, subject.channel_id, follower_count=5_000, boundaries=TEST_TIER_BOUNDARIES
+    )
+    assert (previous, tier) == (None, "micro")
+    as_micro, micro_tier, reason = scoring.tier_benchmark_channels(
+        conn, subject.channel_id
+    )
+    assert reason is None and micro_tier == "micro"
+    assert set(as_micro) == {subject.channel_id, *(m.channel_id for m in micro_mates)}
+
+    # It grows. Same channel, same call, different comparison set.
+    previous, tier = scoring.retier_channel(
+        conn, subject.channel_id, follower_count=80_000, boundaries=TEST_TIER_BOUNDARIES
+    )
+    assert (previous, tier) == ("micro", "mid")
+    as_mid, mid_tier, reason = scoring.tier_benchmark_channels(conn, subject.channel_id)
+    assert reason is None and mid_tier == "mid"
+    assert set(as_mid) == {subject.channel_id, *(m.channel_id for m in mid_mates)}
+    assert set(as_mid) != set(as_micro), (
+        "a re-tiering that does not change the benchmark is bookkeeping"
+    )
+
+
+@pytest.mark.parametrize(
+    "followers,expected",
+    [(0, "nano"), (999, "nano"), (1_000, "micro"), (50_000, "mid"), (5_000_000, "mega")],
+)
+def test_a_boundary_is_an_inclusive_lower_bound(followers, expected):
+    assert (
+        scoring.resolve_tier(followers, boundaries=TEST_TIER_BOUNDARIES) == expected
+    )
+    with pytest.raises(ValueError):
+        scoring.resolve_tier(-1, boundaries=TEST_TIER_BOUNDARIES)
+
+
+def test_too_few_tier_mates_degrades_to_the_own_channel_percentile_with_a_label(
+    clean_b5_tables,
+):
+    """
+    Never a silent cross-tier comparison. A channel with one tier-mate has no
+    tier-relative benchmark, and the degradation is recorded ON THE SCORE with
+    its reason rather than inferred from the absence of a tier.
+    """
+    conn = clean_b5_tables
+    channel = construct_channel(conn)
+    scoring.retier_channel(
+        conn, channel.channel_id, follower_count=5_000, boundaries=TEST_TIER_BOUNDARIES
+    )
+    construct_comparison_set(conn, channel, [100.0, 200.0, 300.0], days_ago=40.0)
+
+    outcome = score_newly_matured(conn, now=NOW, winsorize_fraction=WINSORIZE)
+    assert outcome.scored
+    benchmark = outcome.scored[0].benchmark
+    assert benchmark is not None
+    assert benchmark.basis == scoring.Benchmark.BASIS_OWN_CHANNEL
+    assert benchmark.degraded is True
+    assert benchmark.tier == "micro"
+    assert "floor" in benchmark.reason
+    assert outcome.as_output()["benchmarks"][0]["degraded"] is True

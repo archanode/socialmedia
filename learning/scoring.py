@@ -70,7 +70,10 @@ from typing import Any
 import psycopg
 
 from agents.roster import GROWTH_AGENT_ROLE
+from config.settings import ACCOUNT_TIERS, get_account_tier_boundaries
 from db.client import log_event
+from generation.qa_gates import COMPLIANCE_KEY, GATE_ORDER
+from learning.posteriors import PosteriorRecord, update_posterior
 from learning.scorecards import write_post_score
 from metrics.collector import (
     COLLECTION_ENDING_STATES,
@@ -79,21 +82,48 @@ from metrics.collector import (
     RETENTION_DAYS,
 )
 
+#: The six categorical columns of `content_attributes` -- what a belief in this
+#: system is ABOUT. IMPORTED, never restated: `strategy.correlation` owns this
+#: list and the calendar designs against it, so a second copy is how a seventh
+#: attribute becomes invisible to the learning loop.
+from strategy.correlation import CATEGORICAL_COLUMNS
+
 __all__ = [
     "BREAKOUT_PERCENTILE",
+    "Benchmark",
+    "BeliefUpdate",
+    "SAFETY_GATE_FAILED",
     "CENTRAL_METRIC_BY_PLATFORM",
     "COMPOSITE_WEIGHTS",
+    "ChannelScoreboard",
     "CompositeOutOfRange",
+    "ENGAGEMENT_BASIS_IMPRESSIONS",
+    "ENGAGEMENT_BASIS_REACH",
+    "ENGAGEMENT_NUMERATOR_FIELDS",
+    "EngagementRate",
+    "FoldResult",
     "MIN_COMPARATORS",
+    "MIN_TIER_MATES",
+    "NEGATIVE_SIGNAL_FIELDS_ABSENT",
     "NotYetMatured",
     "PublicationScore",
+    "RewardObservation",
+    "RewardPool",
     "SUCCESS_PERCENTILE",
+    "SafetyExcluded",
     "ScoringPass",
     "ScoringUnmeasurable",
     "WINSORIZE_FRACTION",
     "WINSORIZE_FRACTION_RANGE",
+    "build_reward_pool",
+    "channel_scoreboard",
+    "engagement_rate",
+    "fold_scored_publications",
+    "resolve_tier",
+    "retier_channel",
     "score_newly_matured",
     "score_publication",
+    "tier_benchmark_channels",
 ]
 
 
@@ -160,6 +190,77 @@ BREAKOUT_PERCENTILE = 0.9
 #: decision to make explicitly, in `config/invariants.yaml`, with reasons.
 SUCCESS_PERCENTILE = 0.5
 
+#: `ScoringPass.excluded` reason for REQ-019's brand-safety floor.
+#:
+#: A distinct reason string from the `no_series` exclusion the tracer already
+#: had, because the two are permanent for completely different causes and an
+#: operator reading the events must be able to tell "we can never measure this"
+#: from "we must never learn from this".
+SAFETY_GATE_FAILED = "safety_gate_failed"
+
+#: The smallest number of OTHER channels in a tier before a tier-relative
+#: benchmark means anything. A MODULE CONSTANT for `MIN_COMPARATORS`' reason,
+#: not the operator's: a "tier benchmark" against one other account is that
+#: account, named differently.
+MIN_TIER_MATES = 2
+
+#: The Zernio analytics fields that make up an engagement numerator.
+#:
+#: `[CITED]` docs.zernio.com/analytics/get-analytics, the same field list
+#: `connectors/fakes/fake_zernio.py` captured. Stored platform-prefixed and
+#: VERBATIM by the collector (D-44), so the metric names read here are
+#: `f"{platform}.{field}"` -- the same construction `CENTRAL_METRIC_BY_PLATFORM`
+#: spells out, and `[UNVERIFIED]` against live payloads for the same reason:
+#: production holds zero `metrics_timeseries` rows.
+ENGAGEMENT_NUMERATOR_FIELDS: tuple[str, ...] = (
+    "likes",
+    "comments",
+    "shares",
+    "saves",
+)
+
+#: REQ-020: "Engagement rate is reach-based, not follower-based, wherever the
+#: API exposes reach." Zernio exposes `reach` on every platform, so reach is the
+#: denominator whenever a reading exists; `impressions` is the fallback and the
+#: basis is CARRIED ON THE OUTPUT rather than assumed by the reader. Two
+#: denominators producing one unlabelled number is how a series silently
+#: changes meaning halfway through.
+#:
+#: Follower-based is not merely disfavoured here, it is unavailable: nothing in
+#: this system stores an account follower count (checked across the schema and
+#: every connector). See `retier_channel` for the same absence, stated once.
+ENGAGEMENT_BASIS_REACH = "reach"
+ENGAGEMENT_BASIS_IMPRESSIONS = "impressions"
+
+#: WHY `negative_signal_flag` IS ALWAYS FALSE AND ALWAYS UNMEASURABLE.
+#:
+#: REQ-019 names four negative signals -- unfollows, "see less often",
+#: negative-sentiment ratio, reports -- and gives them VETO POWER over
+#: reinforcing an otherwise high-engagement post. The veto mechanism is real,
+#: tested, and total (see `build_reward_pool`). The SIGNAL SOURCE does not
+#: exist: Zernio's documented analytics are `impressions, reach, likes,
+#: comments, shares, saves, clicks, views, engagementRate, lastUpdated` plus
+#: Instagram's `follows, reposts, reels_skip_rate, ig_reels_avg_watch_time,
+#: ig_reels_video_view_total_time`, and NOT ONE of them is an unfollow count, a
+#: "see less" signal, a sentiment ratio or a report count.
+#:
+#: So this module ships the TYPED ABSENCE, matching REQ-015's
+#: `AccountStatusUnavailable` precedent and D-45's recorded gap:
+#: `negative_signal_unmeasurable=true` on every scored row, and NO PROXY.
+#:
+#: 06-RESEARCH A6 raises a substitute -- a Haiku-classified negative-sentiment
+#: ratio over the post's own comment thread, or a low-saves heuristic. That is
+#: an OPERATOR DECISION and this plan does not make it. A proxy adopted here
+#: would encode an unvalidated `[M]` correlation directly into the reward
+#: function that decides what the whole system optimizes toward, which is
+#: CLAUDE.md's named worst failure aimed at the one place it does most damage.
+NEGATIVE_SIGNAL_FIELDS_ABSENT = (
+    "unfollows",
+    "see_less_often",
+    "negative_sentiment_ratio",
+    "reports",
+)
+
 #: The brief's winsorization band `[E]` (MEDIA_SYSTEM_BRIEF.md:419): trim the
 #: top 1-5% for trend inputs. A RANGE, enforced, rather than a single number,
 #: because the brief gives a range.
@@ -222,10 +323,33 @@ class ScoringUnmeasurable(Exception):
     TOO_FEW_COMPARATORS = "too_few_comparators"
     #: No central metric is defined for this platform.
     NO_CENTRAL_METRIC = "no_central_metric"
+    #: Neither reach nor impressions has ever been read for this publication.
+    NO_ENGAGEMENT_DENOMINATOR = "no_engagement_denominator"
 
     def __init__(self, message: str, *, reason: str) -> None:
         super().__init__(message)
         self.reason = reason
+
+
+class SafetyExcluded(Exception):
+    """
+    REQ-019's brand-safety floor: this publication is out of the reward pool.
+
+    A SEPARATE exception from `ScoringUnmeasurable`, because it answers a
+    different question. `ScoringUnmeasurable` means "the evidence will not carry
+    a number"; this means "there is evidence and it must not be used". Folding
+    the two would let a safety exclusion be retried next cycle as though it were
+    a deferral -- and a retried exclusion is not an exclusion.
+
+    EXCLUDED ENTIRELY, never down-weighted. REQ-019 says "excluded from the
+    reward pool entirely, not down-weighted", and a weighting scheme is the same
+    defect with a smaller coefficient: content that failed a brand-safety gate
+    would still be teaching the system what to make more of.
+    """
+
+    def __init__(self, message: str, *, failed_gates: tuple[str, ...]) -> None:
+        super().__init__(message)
+        self.failed_gates = failed_gates
 
 
 class CompositeOutOfRange(Exception):
@@ -239,6 +363,72 @@ class CompositeOutOfRange(Exception):
 
 
 @dataclasses.dataclass(frozen=True)
+class Benchmark:
+    """
+    WHICH population a post was measured against, and whether that was the
+    population REQ-020 asked for.
+
+    REQ-020 wants benchmarks tier-relative, and a channel with too few tier-mates
+    has no such benchmark available. The answer is to DEGRADE VISIBLY -- own
+    channel, labelled, with the reason on the record -- rather than to widen the
+    comparison set silently across tiers, which would compare a 500-follower
+    account against a 500,000-follower one and call the result a percentile.
+    """
+
+    #: `tier` or `own_channel`. Read it; do not infer it from `tier`.
+    basis: str
+    tier: str | None
+    #: How many channels the comparison set spans.
+    channels: int
+    degraded: bool
+    #: Why it degraded, in words, or None when it did not.
+    reason: str | None
+
+    BASIS_TIER = "tier"
+    BASIS_OWN_CHANNEL = "own_channel"
+
+
+@dataclasses.dataclass(frozen=True)
+class EngagementRate:
+    """
+    REQ-020's engagement rate, with the DENOMINATOR IT USED written on it.
+
+    `basis` is not decoration. Reach-based and impressions-based rates are
+    different statistics over the same numerator, and a series that switches
+    between them without saying so has a step change in it that nobody can
+    attribute -- which is exactly the artefact REQ-024's step-change detector
+    would later go looking for a platform cause of.
+    """
+
+    publication_id: int
+    value: float
+    basis: str
+    numerator: float
+    denominator: float
+
+
+@dataclasses.dataclass(frozen=True)
+class ChannelScoreboard:
+    """
+    REQ-020's TWO metrics for one channel, kept as two numbers.
+
+    "Two metrics are tracked because they sometimes conflict... optimizing the
+    median alone systematically suppresses the risk-taking that produces
+    breakouts." A blended single figure would re-introduce exactly the tradeoff
+    the requirement splits apart, so `central_metric` and `breakout_rate` are
+    reported side by side and nothing in this module combines them.
+    """
+
+    channel_id: int
+    posts: int
+    #: The robust central figure: the MEDIAN composite over the window.
+    central_metric: float
+    breakouts: int
+    #: Share of the window's scored posts that were breakouts. Its own number.
+    breakout_rate: float
+
+
+@dataclasses.dataclass(frozen=True)
 class PublicationScore:
     """One scored publication, with the inputs that produced it."""
 
@@ -248,8 +438,17 @@ class PublicationScore:
     composite_score: float
     breakout: bool
     comparators: int
-    #: `percentile_rank >= SUCCESS_PERCENTILE`. What the Beta update folds in.
+    #: `percentile_rank >= SUCCESS_PERCENTILE`. The per-post view.
+    #:
+    #: NOT what the posterior folds in. The reward pool winsorizes BEFORE
+    #: deciding success (`build_reward_pool`), so a top-tail spike is capped
+    #: first; this field is the uncapped per-post reading and the two are
+    #: allowed to disagree for exactly that reason.
     is_success: bool
+    #: Which population REQ-020's benchmark used, and whether it degraded.
+    benchmark: Benchmark | None = None
+    #: Reach-based where reach exists, impressions-based and labelled where not.
+    engagement: EngagementRate | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -266,6 +465,8 @@ class ScoringPass:
     scored: tuple[PublicationScore, ...]
     deferred: tuple[tuple[int, str], ...]
     excluded: tuple[tuple[int, str], ...]
+    #: REQ-020's second metric, per channel, beside the central one.
+    scoreboards: tuple[ChannelScoreboard, ...] = ()
 
     def as_output(self) -> dict[str, Any]:
         return {
@@ -281,6 +482,43 @@ class ScoringPass:
                 {"publication_id": pid, "reason": reason}
                 for pid, reason in self.excluded
             ],
+            # TWO NUMBERS PER CHANNEL, never one. See `ChannelScoreboard`.
+            "channel_metrics": [
+                {
+                    "channel_id": board.channel_id,
+                    "posts": board.posts,
+                    "central_metric": board.central_metric,
+                    "breakouts": board.breakouts,
+                    "breakout_rate": board.breakout_rate,
+                }
+                for board in self.scoreboards
+            ],
+            "benchmarks": [
+                {
+                    "publication_id": s.publication_id,
+                    "basis": None if s.benchmark is None else s.benchmark.basis,
+                    "tier": None if s.benchmark is None else s.benchmark.tier,
+                    "degraded": None if s.benchmark is None else s.benchmark.degraded,
+                    "reason": None if s.benchmark is None else s.benchmark.reason,
+                }
+                for s in self.scored
+            ],
+            "engagement_rates": [
+                {
+                    "publication_id": s.publication_id,
+                    "value": s.engagement.value,
+                    # LABELLED. A rate whose denominator is not on the record is
+                    # a number two different statistics can produce.
+                    "basis": s.engagement.basis,
+                }
+                for s in self.scored
+                if s.engagement is not None
+            ],
+            # REQ-019's negative signals have no source. Stated in the stage
+            # output, not only in a docstring: an operator reading a learning
+            # run must see that the veto has never had anything to veto WITH.
+            "negative_signal_unmeasurable": True,
+            "negative_signal_absent_fields": list(NEGATIVE_SIGNAL_FIELDS_ABSENT),
         }
 
 
@@ -462,11 +700,60 @@ def _latest_reading(
     return None if row is None else float(row[0])
 
 
+#: Every key in `content_variants.qa_json` that carries a pass/fail verdict.
+#:
+#: IMPORTED from `generation.qa_gates`, both halves. `GATE_ORDER` is the five
+#: media gates and `COMPLIANCE_KEY` is the caption verdict that deliberately is
+#: not a sixth member of it. Restating either here would let a sixth gate be
+#: added upstream and stay invisible to the reward pool -- and the gate most
+#: likely to be added later is the one somebody added because something got
+#: through.
+QA_VERDICT_KEYS: tuple[str, ...] = (*GATE_ORDER, COMPLIANCE_KEY)
+
+
+def _failed_safety_gates(
+    conn: psycopg.Connection, publication_id: int
+) -> tuple[str, ...]:
+    """
+    Phase 3's QA verdict, READ. Never re-derived, never re-run.
+
+    The verdict lives on the SELECTED `content_variants` row -- the variant that
+    was actually published. A failing verdict on an unselected variant is a
+    verdict about something nobody saw.
+
+    ASYMMETRY WITH `qa_gates.all_passed`, ON PURPOSE. That function requires
+    every gate to be present and passing, because it decides `is_selected` and
+    "we never got around to checking" must not select a variant. This function
+    asks the opposite-direction question -- does a RECORDED FAILURE exist -- and
+    a missing verdict is not one. A publication that reached `published` already
+    cleared `publish/guard.py`; treating an absent `qa_json` as a failure here
+    would silently drain the reward pool of every publication made before Phase
+    3's gates existed, which is a way of starving REQ-005 that no test would
+    ever show as an error.
+    """
+    row = conn.execute(
+        "SELECT v.qa_json FROM publications p "
+        "  JOIN content_variants v ON v.content_item_id = p.content_item_id "
+        " WHERE p.id = %s AND v.is_selected "
+        " ORDER BY v.id LIMIT 1",
+        (publication_id,),
+    ).fetchone()
+    if row is None or not row[0]:
+        return ()
+    verdicts = dict(row[0])
+    return tuple(
+        key
+        for key in QA_VERDICT_KEYS
+        if isinstance(verdicts.get(key), dict) and verdicts[key].get("passed") is False
+    )
+
+
 def _comparator_values(
     conn: psycopg.Connection,
     candidate: _Candidate,
     metric_name: str,
     now: dt.datetime,
+    channel_ids: tuple[int, ...] | None = None,
 ) -> list[float]:
     """
     The trailing-window comparison set: same channel, same kind, matured, read.
@@ -476,19 +763,22 @@ def _comparator_values(
     system can build from its own data. Same `kind` because a still image and a
     30-second video do not share a distribution of the same metric.
     """
+    channels = (
+        (candidate.channel_id,) if channel_ids is None else tuple(channel_ids)
+    )
     rows = conn.execute(
         "SELECT p.id, p.published_at, c.platform "
         "  FROM publications p "
         "  JOIN channels c ON c.id = p.channel_id "
         "  JOIN content_items i ON i.id = p.content_item_id "
-        " WHERE p.channel_id = %s "
+        " WHERE p.channel_id = ANY(%s) "
         "   AND i.kind = %s "
         "   AND p.status = 'published' "
         "   AND p.published_at IS NOT NULL "
         "   AND p.published_at >= %s "
         "   AND p.id <> %s",
         (
-            candidate.channel_id,
+            list(channels),
             candidate.kind,
             now - dt.timedelta(days=COMPARISON_WINDOW_DAYS),
             candidate.publication_id,
@@ -539,8 +829,29 @@ def score_publication(
     `negative_signal_unmeasurable=True` on every row this function writes.
     Nothing upstream can measure REQ-019's negative signals through the bridge
     provider today, so `negative_signal_flag=False` would assert a measurement
-    nobody took. 06-02 owns the veto depth; this records the typed absence.
+    nobody took. `NEGATIVE_SIGNAL_FIELDS_ABSENT` records what is missing and
+    why; `build_reward_pool` holds the veto the absent signal would drive.
+
+    `SafetyExcluded` is raised FIRST, before REQ-004's gate and before any
+    reading is touched. The order is the requirement: "failing content is
+    excluded from the reward pool entirely", and a safety-failed publication
+    that is merely NOT YET MATURED is still excluded rather than deferred --
+    waiting ten days changes nothing about a failed gate, and a deferral is a
+    row that comes back.
     """
+    failed_gates = _failed_safety_gates(conn, publication_id)
+    if failed_gates:
+        raise SafetyExcluded(
+            f"publication {publication_id} was published from a variant whose "
+            f"QA verdict FAILED on {list(failed_gates)} "
+            f"(content_variants.qa_json, written by generation.qa_gates). "
+            f"REQ-019's brand-safety floor removes it from the reward pool "
+            f"ENTIRELY -- not down-weighted, which would be the same defect "
+            f"with a smaller coefficient. No post_scores row is written and no "
+            f"metric is read.",
+            failed_gates=failed_gates,
+        )
+
     candidate = _load_candidate(conn, publication_id)
 
     window = maturation_window_days(candidate.platform)
@@ -589,6 +900,9 @@ def score_publication(
     composite = _composite(percentile_rank, trend_rank)
     breakout = percentile_rank >= BREAKOUT_PERCENTILE
 
+    benchmark = _benchmark_for(conn, candidate, metric_name, now, own_value)
+    engagement = _engagement_or_none(conn, candidate)
+
     write_post_score(
         conn,
         scored_by=GROWTH_AGENT_ROLE,
@@ -609,6 +923,8 @@ def score_publication(
         breakout=breakout,
         comparators=len(comparators),
         is_success=percentile_rank >= SUCCESS_PERCENTILE,
+        benchmark=benchmark,
+        engagement=engagement,
     )
 
 
@@ -668,6 +984,24 @@ def score_newly_matured(
                 )
             )
             continue
+        except SafetyExcluded as refusal:
+            # REQ-019's floor. EXCLUDED, evented, and never a candidate again --
+            # `_unscored_candidates` returns it every run, and every run it
+            # leaves here before a single metric is read.
+            excluded.append((publication_id, SAFETY_GATE_FAILED))
+            log_event(
+                conn,
+                "learning.scoring_excluded",
+                publication_id=publication_id,
+                reason=SAFETY_GATE_FAILED,
+                failed_gates=list(refusal.failed_gates),
+                detail=(
+                    "the published variant's QA verdict failed; REQ-019 "
+                    "removes it from the reward pool entirely rather than "
+                    "down-weighting it"
+                ),
+            )
+            continue
         except NotYetMatured:
             deferred.append((publication_id, "not_yet_matured"))
             continue
@@ -693,8 +1027,549 @@ def score_newly_matured(
         else:
             deferred.append((publication_id, reason))
 
+    # REQ-020's second metric, computed for every channel this pass touched.
+    # Beside the central figure, never folded into it.
+    touched = sorted(_channels_of(conn, [s.publication_id for s in scored]))
+    boards = tuple(channel_scoreboard(conn, channel_id, now=now) for channel_id in touched)
+
     return ScoringPass(
         scored=tuple(scored),
         deferred=tuple(deferred),
         excluded=tuple(excluded),
+        scoreboards=boards,
+    )
+
+
+# ---------------------------------------------------------------------------
+# REQ-020: tiers, benchmarks, engagement rate, breakout rate
+# ---------------------------------------------------------------------------
+#
+# NO FOLLOWER COUNT EXISTS ANYWHERE IN THIS SYSTEM. Checked across the schema
+# (`channels` has `follower_tier` and no count), every connector and every
+# metrics field: Zernio's analytics are per-POST, and Instagram's `follows` is
+# per-post follow attribution rather than an account total. So `retier_channel`
+# takes the follower count from its CALLER and this module refuses to invent a
+# source. Same typed absence the negative signal has, recorded the same honest
+# way rather than papered over with a plausible-looking query.
+
+
+def resolve_tier(follower_count: int, *, boundaries: dict[str, int]) -> str:
+    """
+    The tier a follower count falls in. Boundaries are INCLUSIVE lower bounds.
+
+    `boundaries` is required and is never resolved from settings here -- callers
+    wanting the operator's numbers go through `retier_channel`, the single place
+    `get_account_tier_boundaries` is consulted. A defaulted boundary set inside
+    a pure function is a governance number with nobody's name on it.
+    """
+    if follower_count < 0:
+        raise ValueError(
+            f"follower_count {follower_count!r} is negative; that is not a "
+            f"follower count."
+        )
+    resolved = None
+    for tier in ACCOUNT_TIERS:
+        if follower_count >= boundaries[tier]:
+            resolved = tier
+    if resolved is None:
+        raise ValueError(
+            f"follower_count {follower_count} falls below every boundary in "
+            f"{boundaries}. `get_account_tier_boundaries` refuses a set whose "
+            f"lowest bound is above zero, so this is unreachable through the "
+            f"operator's path and means a hand-built boundary set."
+        )
+    return resolved
+
+
+def retier_channel(
+    conn: psycopg.Connection,
+    channel_id: int,
+    *,
+    follower_count: int,
+    boundaries: dict[str, int] | None = None,
+) -> tuple[str | None, str]:
+    """
+    Re-derive `channels.follower_tier` from a follower count. Returns (old, new).
+
+    REQ-020: "accounts are re-tiered as they grow", and a re-tiering has to
+    CHANGE THE BENCHMARK or it is bookkeeping. `tier_benchmark_channels` reads
+    this column, so the comparison set moves the moment this function does.
+
+    `boundaries=None` resolves them from `config.settings`, which is where the
+    fail-closed refusal lives: `account_tier_boundaries` is null on disk, so the
+    production path raises `TierBoundariesNotSet`. Every test supplies its own
+    explicitly and says so -- the numbers are the operator's, and every
+    published nano/micro/macro table is unsourced marketing prose.
+    """
+    resolved = get_account_tier_boundaries() if boundaries is None else boundaries
+    tier = resolve_tier(follower_count, boundaries=resolved)
+    previous = conn.execute(
+        "SELECT follower_tier FROM channels WHERE id = %s", (channel_id,)
+    ).fetchone()
+    if previous is None:
+        raise LookupError(f"no channels row with id {channel_id}")
+    conn.execute(
+        "UPDATE channels SET follower_tier = %s WHERE id = %s", (tier, channel_id)
+    )
+    return (None if previous[0] is None else str(previous[0])), tier
+
+
+def tier_benchmark_channels(
+    conn: psycopg.Connection, channel_id: int, *, min_tier_mates: int = MIN_TIER_MATES
+) -> tuple[tuple[int, ...], str | None, str | None]:
+    """
+    The channels a post is benchmarked against: `(channel_ids, tier, reason)`.
+
+    Returns the channel's own id alone, WITH A REASON, whenever a tier-relative
+    set is unavailable -- no tier assigned, or too few tier-mates. Never a
+    silent widening: comparing across tiers is measuring a small account against
+    a large one and calling the difference performance.
+    """
+    row = conn.execute(
+        "SELECT follower_tier FROM channels WHERE id = %s", (channel_id,)
+    ).fetchone()
+    if row is None:
+        raise LookupError(f"no channels row with id {channel_id}")
+    tier = row[0]
+    if tier is None:
+        return (
+            (channel_id,),
+            None,
+            "channel has no follower_tier; account_tier_boundaries is null so "
+            "nothing has been tiered",
+        )
+
+    mates = [
+        int(other[0])
+        for other in conn.execute(
+            "SELECT id FROM channels WHERE follower_tier = %s AND id <> %s "
+            "ORDER BY id",
+            (tier, channel_id),
+        ).fetchall()
+    ]
+    if len(mates) < min_tier_mates:
+        return (
+            (channel_id,),
+            str(tier),
+            f"tier {tier!r} has {len(mates)} other channel(s); "
+            f"{min_tier_mates} is the floor for a tier-relative comparison",
+        )
+    return tuple(sorted([channel_id, *mates])), str(tier), None
+
+
+def _benchmark_for(
+    conn: psycopg.Connection,
+    candidate: _Candidate,
+    metric_name: str,
+    now: dt.datetime,
+    own_value: float,
+) -> Benchmark:
+    """
+    REQ-020's tier-relative benchmark, or a LABELLED degradation to own-channel.
+
+    Separate from `percentile_rank`, which stays same-channel/same-kind per
+    REQ-020's own verification text. The two answer different questions -- "how
+    did this do for us" and "how did this do for accounts our size" -- and
+    collapsing them would lose the first the moment the second became
+    available.
+    """
+    channels, tier, reason = tier_benchmark_channels(conn, candidate.channel_id)
+    degraded = reason is not None
+    if not degraded:
+        values = _comparator_values(
+            conn, candidate, metric_name, now, channel_ids=channels
+        )
+        if len(values) < MIN_COMPARATORS:
+            degraded = True
+            reason = (
+                f"tier {tier!r} spans {len(channels)} channels but only "
+                f"{len(values)} matured, read comparator(s); "
+                f"{MIN_COMPARATORS} is the floor"
+            )
+            channels = (candidate.channel_id,)
+    return Benchmark(
+        basis=Benchmark.BASIS_OWN_CHANNEL if degraded else Benchmark.BASIS_TIER,
+        tier=tier,
+        channels=len(channels),
+        degraded=degraded,
+        reason=reason,
+    )
+
+
+def engagement_rate(
+    conn: psycopg.Connection, publication_id: int, *, platform: str
+) -> EngagementRate:
+    """
+    REQ-020's engagement rate: REACH-BASED where reach exists, labelled always.
+
+    The numerator is `likes + comments + shares + saves` in the provider's own
+    field spellings, platform-prefixed the way the collector stores them (D-44).
+    A missing numerator field contributes nothing rather than refusing -- a post
+    with no shares has no `shares` row -- but a missing DENOMINATOR refuses,
+    because a rate over an unknown base is not a smaller rate, it is not a rate.
+    """
+
+    def latest(field: str) -> float | None:
+        return _latest_reading(conn, publication_id, f"{platform}.{field}")
+
+    numerator = sum(
+        value
+        for value in (latest(field) for field in ENGAGEMENT_NUMERATOR_FIELDS)
+        if value is not None
+    )
+    denominator = latest(ENGAGEMENT_BASIS_REACH)
+    basis = ENGAGEMENT_BASIS_REACH
+    if denominator is None:
+        denominator = latest(ENGAGEMENT_BASIS_IMPRESSIONS)
+        basis = ENGAGEMENT_BASIS_IMPRESSIONS
+    if denominator is None or denominator <= 0:
+        raise ScoringUnmeasurable(
+            f"publication {publication_id} has neither a "
+            f"{platform}.{ENGAGEMENT_BASIS_REACH} nor a "
+            f"{platform}.{ENGAGEMENT_BASIS_IMPRESSIONS} reading, so its "
+            f"engagement rate has no denominator. REQ-020 asks for a "
+            f"reach-based rate; a rate over an unknown base is not a rate.",
+            reason=ScoringUnmeasurable.NO_ENGAGEMENT_DENOMINATOR,
+        )
+    return EngagementRate(
+        publication_id=publication_id,
+        value=numerator / denominator,
+        basis=basis,
+        numerator=float(numerator),
+        denominator=float(denominator),
+    )
+
+
+def _engagement_or_none(
+    conn: psycopg.Connection, candidate: _Candidate
+) -> EngagementRate | None:
+    """
+    The rate when it can be computed, `None` when there is no denominator.
+
+    A missing engagement rate does NOT stop a post being scored: the composite
+    is built from the central metric, and refusing a whole score because a
+    secondary figure is unavailable would shrink the reward pool for a reason
+    REQ-020 never asked for. `None` shows up in `as_output` as absence from
+    `engagement_rates`, which is the honest shape.
+    """
+    try:
+        return engagement_rate(
+            conn, candidate.publication_id, platform=candidate.platform
+        )
+    except ScoringUnmeasurable as refusal:
+        if refusal.reason != ScoringUnmeasurable.NO_ENGAGEMENT_DENOMINATOR:
+            raise
+        return None
+
+
+def _median(values: list[float]) -> float:
+    ordered = sorted(values)
+    n = len(ordered)
+    middle = n // 2
+    if n % 2:
+        return ordered[middle]
+    return (ordered[middle - 1] + ordered[middle]) / 2.0
+
+
+def _channels_of(conn: psycopg.Connection, publication_ids: list[int]) -> set[int]:
+    if not publication_ids:
+        return set()
+    return {
+        int(row[0])
+        for row in conn.execute(
+            "SELECT DISTINCT channel_id FROM publications WHERE id = ANY(%s)",
+            (list(publication_ids),),
+        ).fetchall()
+    }
+
+
+def channel_scoreboard(
+    conn: psycopg.Connection,
+    channel_id: int,
+    *,
+    now: dt.datetime,
+    window_days: int = COMPARISON_WINDOW_DAYS,
+) -> ChannelScoreboard:
+    """
+    REQ-020's TWO metrics for one channel: a central figure AND a breakout rate.
+
+    Two numbers, computed separately, returned separately, and never combined
+    anywhere in this module. The requirement's own argument is that they
+    sometimes conflict and that optimizing the central one alone suppresses the
+    risk-taking that produces breakouts -- a blend would silently restore that
+    failure while appearing to satisfy the clause.
+
+    The central figure is the MEDIAN composite, not the mean: this is the
+    "robust central metric" REQ-020 names, and a mean over a window containing
+    one breakout is dragged by exactly the observation the second metric exists
+    to count separately.
+    """
+    rows = conn.execute(
+        "SELECT s.composite_score, s.breakout "
+        "  FROM post_scores s "
+        "  JOIN publications p ON p.id = s.publication_id "
+        " WHERE p.channel_id = %s "
+        "   AND p.published_at >= %s "
+        "   AND s.composite_score IS NOT NULL",
+        (channel_id, now - dt.timedelta(days=window_days)),
+    ).fetchall()
+    if not rows:
+        # NaN for the central figure and 0.0 for the rate, with `posts` at zero
+        # telling them apart from "measured and zero". A rate over nothing that
+        # reported 0.0 with no count beside it would read as a channel that
+        # never breaks out.
+        return ChannelScoreboard(
+            channel_id=channel_id,
+            posts=0,
+            central_metric=float("nan"),
+            breakouts=0,
+            breakout_rate=0.0,
+        )
+    composites = [float(row[0]) for row in rows]
+    breakouts = sum(1 for row in rows if bool(row[1]))
+    return ChannelScoreboard(
+        channel_id=channel_id,
+        posts=len(rows),
+        central_metric=_median(composites),
+        breakouts=breakouts,
+        breakout_rate=breakouts / len(rows),
+    )
+
+
+# ---------------------------------------------------------------------------
+# REQ-019: the reward pool, and the two total exclusions that guard it
+# ---------------------------------------------------------------------------
+#
+# The safety floor removed content BEFORE it was scored (`SafetyExcluded`,
+# above). This is the second gate: the negative-signal veto, applied at the
+# boundary where scores become BELIEF. Both are total.
+#
+# ORDER IS PART OF THE REQUIREMENT. REQ-019 asks for "the same winsorization
+# applied to the reward signal, so one clickbait-adjacent spike cannot drag
+# strategy toward it" -- which is only true if the capping happens BEFORE the
+# update reads the series. `fold_scored_publications` therefore takes both
+# `winsorize` and `update` as injectable seams, so a test can record the ORDER
+# they were called in rather than inferring it. `tests/test_generation_cost_
+# ledger.py` established that technique for the outbox write, with the same
+# argument: after-the-fact recording is not recording, and a presence assertion
+# passes with the steps swapped.
+
+
+@dataclasses.dataclass(frozen=True)
+class RewardObservation:
+    """One post's contribution to the reward pool, capped before it counts."""
+
+    publication_id: int
+    #: The composite as scored. Kept so the capping is auditable afterwards.
+    raw_reward: float
+    #: The winsorized reward. THIS is what decides success.
+    reward: float
+    is_success: bool
+
+
+@dataclasses.dataclass(frozen=True)
+class RewardPool:
+    """
+    What the posterior update is allowed to see, and what was removed from it.
+
+    `vetoed` is a tuple of ids rather than a count for `ScoringPass.deferred`'s
+    reason: a growing veto list is a fact about the content being made, and a
+    number would say only that the fact exists.
+    """
+
+    observations: tuple[RewardObservation, ...]
+    #: Removed ENTIRELY by `negative_signal_flag`. Not down-weighted.
+    vetoed: tuple[int, ...]
+    winsorize_fraction: float
+    #: Rows whose negative signal could not be measured -- every row today.
+    unmeasurable: int
+
+    @property
+    def rewards(self) -> tuple[float, ...]:
+        return tuple(o.reward for o in self.observations)
+
+
+@dataclasses.dataclass(frozen=True)
+class BeliefUpdate:
+    """
+    One (attribute, value) belief moved by this fold.
+
+    Carries the whole `PosteriorRecord` rather than copies of its numbers. The
+    record is REQ-006's typed accessor object, and pulling `alpha`/`beta` out
+    into loose floats here would create the second unguarded read path that
+    `tests/test_playbook_writer.py`'s Rule R exists to prevent -- one level
+    further from the SQL, which is exactly where it would stop looking like one.
+    """
+
+    attribute: str
+    value: str
+    successes: int
+    failures: int
+    record: PosteriorRecord
+
+
+@dataclasses.dataclass(frozen=True)
+class FoldResult:
+    """The pool that was folded, the beliefs it moved, and what it skipped."""
+
+    pool: RewardPool
+    updates: tuple[BeliefUpdate, ...]
+    #: Scored publications with no `content_attributes` row. Counted, never
+    #: guessed at: an attribute inferred here is a belief about a choice nobody
+    #: made.
+    missing_attributes: tuple[int, ...]
+
+
+def build_reward_pool(
+    conn: psycopg.Connection,
+    publication_ids: list[int],
+    *,
+    winsorize_fraction: float,
+    winsorize: Any = None,
+) -> RewardPool:
+    """
+    The reward pool: vetoed rows REMOVED, then the survivors winsorized.
+
+    Two steps, in this order, and both matter.
+
+    THE VETO IS TOTAL. REQ-019 gives negative signals "veto power over
+    reinforcing an otherwise high-engagement post", and a vetoed row contributes
+    ZERO observations -- it is not in `observations`, so it moves neither
+    `alpha` nor `beta` nor `n_obs`. A 0.5 weight would be the same defect with a
+    smaller coefficient, and would be invisible in every count-based assertion.
+    A vetoed row is also removed BEFORE winsorization, so it cannot set the cap
+    for everyone else either.
+
+    WINSORIZATION DECIDES SUCCESS. The success flag is computed from the
+    WINSORIZED reward, not the raw one, which is what makes the capping do
+    anything at all: a run whose top tail is a handful of clickbait-adjacent
+    spikes has those spikes pulled down into the body and they stop counting as
+    successes. `PublicationScore.is_success` is the uncapped per-post view and
+    the two are allowed to disagree -- that disagreement IS the guardrail.
+
+    `[ASSUMED]`: that the composite is the right reward signal to winsorize,
+    and that capping the top band should be able to change a success flag. The
+    brief gives the 1-5% band `[E]` for "trend inputs" and does not say what a
+    reward signal is; this is the planner's and executor's reading of REQ-019's
+    "the same winsorization applied to the reward signal", flagged for operator
+    confirmation rather than presented as settled.
+    """
+    winsorize_fn = _winsorize if winsorize is None else winsorize
+    if not publication_ids:
+        return RewardPool(
+            observations=(),
+            vetoed=(),
+            winsorize_fraction=winsorize_fraction,
+            unmeasurable=0,
+        )
+
+    rows = conn.execute(
+        "SELECT publication_id, composite_score, negative_signal_flag, "
+        "       negative_signal_unmeasurable "
+        "  FROM post_scores "
+        " WHERE publication_id = ANY(%s) AND composite_score IS NOT NULL "
+        " ORDER BY publication_id",
+        (list(publication_ids),),
+    ).fetchall()
+
+    vetoed = tuple(int(row[0]) for row in rows if bool(row[2]))
+    unmeasurable = sum(1 for row in rows if bool(row[3]))
+    kept = [row for row in rows if not bool(row[2])]
+
+    raw = [float(row[1]) for row in kept]
+    capped = list(winsorize_fn(raw, winsorize_fraction))
+
+    observations = tuple(
+        RewardObservation(
+            publication_id=int(row[0]),
+            raw_reward=raw_value,
+            reward=capped_value,
+            is_success=capped_value >= SUCCESS_PERCENTILE,
+        )
+        for row, raw_value, capped_value in zip(kept, raw, capped)
+    )
+    return RewardPool(
+        observations=observations,
+        vetoed=vetoed,
+        winsorize_fraction=winsorize_fraction,
+        unmeasurable=unmeasurable,
+    )
+
+
+def fold_scored_publications(
+    conn: psycopg.Connection,
+    publication_ids: list[int],
+    *,
+    winsorize_fraction: float,
+    winsorize: Any = None,
+    update: Any = None,
+) -> FoldResult:
+    """
+    Fold a run's scored publications into per-attribute Beta posteriors.
+
+    THE ONE ENTRY POINT where a score becomes a belief, and therefore the one
+    place the two REQ-019 guardrails have to hold together: the pool is built
+    (veto applied, then winsorization) and only then is `update` called. Both
+    steps are injectable so the ORDER is observable from outside -- see the
+    section comment above for why presence assertions are not enough.
+
+    `update` defaults to `learning.posteriors.update_posterior`, which is the
+    only writer of `posteriors`. Injecting a recorder does not create a second
+    write path; it wraps the same one.
+    """
+    update_fn = update_posterior if update is None else update
+
+    pool = build_reward_pool(
+        conn,
+        publication_ids,
+        winsorize_fraction=winsorize_fraction,
+        winsorize=winsorize,
+    )
+
+    tally: dict[tuple[str, str], list[int]] = {}
+    missing: list[int] = []
+    for observation in pool.observations:
+        row = conn.execute(
+            "SELECT a.hook_type, a.format, a.topic_cluster, a.cta_type, "
+            "       a.length_bucket, a.time_block "
+            "  FROM publications p "
+            "  JOIN content_attributes a ON a.content_item_id = p.content_item_id "
+            " WHERE p.id = %s",
+            (observation.publication_id,),
+        ).fetchone()
+        if row is None:
+            missing.append(observation.publication_id)
+            log_event(
+                conn,
+                "learning.attributes_missing",
+                publication_id=observation.publication_id,
+                detail="scored publication has no content_attributes row",
+            )
+            continue
+        for column, value in zip(CATEGORICAL_COLUMNS, row):
+            counts = tally.setdefault((column, str(value)), [0, 0])
+            counts[0 if observation.is_success else 1] += 1
+
+    updates: list[BeliefUpdate] = []
+    for (attribute, value), (successes, failures) in sorted(tally.items()):
+        record = update_fn(
+            conn,
+            scope="global",
+            attribute=attribute,
+            value=value,
+            successes=successes,
+            failures=failures,
+        )
+        updates.append(
+            BeliefUpdate(
+                attribute=attribute,
+                value=value,
+                successes=successes,
+                failures=failures,
+                record=record,
+            )
+        )
+
+    return FoldResult(
+        pool=pool, updates=tuple(updates), missing_attributes=tuple(missing)
     )

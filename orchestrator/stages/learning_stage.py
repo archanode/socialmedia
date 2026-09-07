@@ -57,7 +57,6 @@ import datetime as dt
 import logging
 from typing import Any
 
-from db.client import log_event
 from learning.playbook import (
     EVIDENCE_SOURCE_OWN,
     write_playbook_entry,
@@ -65,16 +64,13 @@ from learning.playbook import (
 from learning.posteriors import (
     PRIOR_SOURCE_UNINFORMATIVE,
     credible_interval,
-    update_posterior,
 )
-from learning.scoring import SUCCESS_PERCENTILE, score_newly_matured
+from learning.scoring import (
+    WINSORIZE_FRACTION,
+    fold_scored_publications,
+    score_newly_matured,
+)
 from orchestrator.state_machine import PIPELINES, STAGE_REGISTRY
-
-#: The six categorical columns of `content_attributes`, which is what a belief
-#: in this system is ABOUT. Imported rather than restated: `strategy.correlation`
-#: already owns this list, the calendar designs against it, and a second copy is
-#: how a seventh attribute becomes invisible to the learning loop.
-from strategy.correlation import CATEGORICAL_COLUMNS
 
 logger = logging.getLogger(__name__)
 
@@ -192,59 +188,28 @@ def run_posteriors(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
     scoring_output = _stage_output(conn, run_id, STAGE_SCORING)
     publication_ids = [int(pid) for pid in scoring_output.get("scored_publication_ids", [])]
 
-    updated: list[dict[str, Any]] = []
+    # THE FOLD LIVES IN `learning.scoring`, not here. 06-02 moved it there so
+    # REQ-019's two guardrails -- the negative-signal veto and
+    # winsorize-before-update -- are enforced at the boundary itself rather than
+    # by whichever stage body happens to call it. A guardrail implemented in an
+    # orchestration body is a guardrail the next caller does not get.
+    result = fold_scored_publications(
+        conn, publication_ids, winsorize_fraction=WINSORIZE_FRACTION
+    )
+
     written_entries = 0
-
-    #: (attribute, value) -> [successes, failures], accumulated across this
-    #: run's posts so one UPDATE lands per belief rather than one per post.
-    tally: dict[tuple[str, str], list[int]] = {}
-
-    for publication_id in publication_ids:
-        row = conn.execute(
-            "SELECT a.hook_type, a.format, a.topic_cluster, a.cta_type, "
-            "       a.length_bucket, a.time_block, s.percentile_rank "
-            "  FROM publications p "
-            "  JOIN content_attributes a ON a.content_item_id = p.content_item_id "
-            "  JOIN post_scores s ON s.publication_id = p.id "
-            " WHERE p.id = %s",
-            (publication_id,),
-        ).fetchone()
-        if row is None:
-            # No attributes row. REQ-021's guard refuses to PUBLISH without one,
-            # so this is only reachable for rows written before that guard
-            # existed. Skipped and counted, never guessed at: an attribute
-            # inferred here would be a belief about a choice nobody made.
-            log_event(
-                conn,
-                "learning.attributes_missing",
-                publication_id=publication_id,
-                run_id=run_id,
-                detail="scored publication has no content_attributes row",
-            )
-            continue
-
-        success = float(row[6]) >= SUCCESS_PERCENTILE
-        for column, value in zip(CATEGORICAL_COLUMNS, row[:6]):
-            key = (column, str(value))
-            counts = tally.setdefault(key, [0, 0])
-            counts[0 if success else 1] += 1
-
-    for (attribute, value), (successes, failures) in sorted(tally.items()):
-        record = update_posterior(
-            conn,
-            scope="global",
-            attribute=attribute,
-            value=value,
-            successes=successes,
-            failures=failures,
-        )
+    for belief in result.updates:
+        record = belief.record
         low, high = credible_interval(
             record.alpha, record.beta, level=TRACER_CREDIBLE_LEVEL
         )
         write_playbook_entry(
             conn,
             scope="global",
-            hypothesis=f"{attribute}={value} outperforms its channel's median",
+            hypothesis=(
+                f"{belief.attribute}={belief.value} outperforms its channel's "
+                f"median"
+            ),
             posterior_prob=record.mean,
             ci_low=low,
             ci_high=high,
@@ -256,27 +221,39 @@ def run_posteriors(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
             status="hypothesis",
         )
         written_entries += 1
-        updated.append(
-            {
-                "attribute": attribute,
-                "value": value,
-                "successes": successes,
-                "failures": failures,
-                "n_obs": record.n_obs,
-                "prior_source": record.prior_source,
-            }
-        )
 
     return {
         "publications_folded": len(publication_ids),
-        "posteriors_updated": len(updated),
+        "publications_in_reward_pool": len(result.pool.observations),
+        # TOTAL EXCLUSION, named. REQ-019 gives negative signals veto power over
+        # reinforcing a post, and a vetoed publication contributes zero
+        # observations rather than a reduced weight.
+        "vetoed_publications": list(result.pool.vetoed),
+        "excluded_observations": len(result.pool.vetoed),
+        "negative_signal_unmeasurable_rows": result.pool.unmeasurable,
+        "missing_attributes": list(result.missing_attributes),
+        "posteriors_updated": len(result.updates),
         "playbook_entries_written": written_entries,
-        "updates": updated,
+        "updates": [
+            {
+                "attribute": belief.attribute,
+                "value": belief.value,
+                "successes": belief.successes,
+                "failures": belief.failures,
+                "n_obs": belief.record.n_obs,
+                "prior_source": belief.record.prior_source,
+            }
+            for belief in result.updates
+        ],
         "success_definition": (
-            "percentile_rank >= 0.5 (above the channel's own trailing median) "
-            "-- Claude's discretion pending operator review, not a measured "
-            "threshold"
+            "WINSORIZED composite_score >= 0.5 (above the channel's own "
+            "trailing median, after the brief's top-band trim) -- Claude's "
+            "discretion pending operator review, not a measured threshold. The "
+            "winsorization runs BEFORE this comparison, which is REQ-019's "
+            "clickbait guardrail: a top-tail spike is capped into the body and "
+            "stops counting as a success."
         ),
+        "winsorize_fraction": result.pool.winsorize_fraction,
         "prior_source": PRIOR_SOURCE_UNINFORMATIVE,
         "constructed_data": (
             "every posterior above was folded from constructed post_scores rows"
