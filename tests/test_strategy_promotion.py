@@ -1126,6 +1126,99 @@ def test_rollback_computes_nothing_because_there_is_nothing_to_compute_with():
     }, called
 
 
+class LosesTheRace:
+    """
+    A connection that lets somebody else change the row between read and write.
+
+    The window is real and it is not narrow. These connections are AUTOCOMMIT,
+    the SELECT that read the status does not hold the row, and a concurrent
+    stage, an operator's psql session or a re-driven resume can flip it in
+    between. Rather than reason about that, this proxy CAUSES it: the first time
+    it sees a status write it runs a competing one first, so the compare-and-swap
+    predicate no longer matches and the real statement affects zero rows.
+
+    That is the only way to reach the branch. Two pytest runs against one
+    Postgres deadlock on the fixture TRUNCATE, so a genuinely concurrent test is
+    not available here -- and the thing being proven is what the code does with
+    a rowcount of zero, which this produces exactly.
+    """
+
+    def __init__(self, conn: Any) -> None:
+        self._conn = conn
+        self.sabotaged = False
+
+    def execute(self, sql: str, params: Any = None):
+        if not self.sabotaged and sql.upper().startswith("UPDATE STRATEGIES SET STATUS"):
+            self.sabotaged = True
+            self._conn.execute(
+                "UPDATE strategies SET status = 'draft' "
+                " WHERE status IN ('active', 'challenger', 'superseded')"
+            )
+        if params is None:
+            return self._conn.execute(sql)
+        return self._conn.execute(sql, params)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._conn, name)
+
+
+def test_a_LOST_RACE_is_refused_and_leaves_no_event_behind(clean_b5_tables):
+    """
+    THE SURVIVOR THIS FILE MISSED. Threat T-06-19, and it was unproven.
+
+    Mutation (g) -- discard `_swap`'s rowcount, which is UF-2 verbatim in a new
+    writer -- left ALL 59 tests in this plan GREEN. The route test asserts the
+    CAS PREDICATE is present in the SQL (`AND status = %s`), which it still was;
+    nothing asserted the ROWCOUNT was consulted. A predicate whose result is
+    discarded is decoration, and the two are indistinguishable by reading the
+    statement.
+
+    Recorded rather than reshaped: this is a NEW test, and the existing route
+    assertion was left exactly as it was. Reworking that one to also cover the
+    rowcount would have hidden the fact that it could not.
+
+    The second assertion is the half UF-2 was actually about. A refused
+    transition that had already written its event leaves the forensic trail
+    asserting a promotion the database never made, into `pipeline_stages.
+    output_json`, where it reads as success forever. So: no event, ever.
+    """
+    conn = clean_b5_tables
+    lineage = constructed_lineage(conn)
+
+    with pytest.raises(PromotionRefused) as caught:
+        promote(LosesTheRace(conn), lineage)
+
+    assert caught.value.reason == "lost_race", caught.value.reason
+    assert event_count(conn, EVENT_PROMOTED) == 0, (
+        "a promotion that affected zero rows still wrote its event; the "
+        "forensic record now asserts a change the database never made"
+    )
+    assert status_of(conn, lineage.incumbent_id) == "active"
+    assert status_of(conn, lineage.challenger_id) == "challenger"
+
+
+def test_a_LOST_RACE_during_a_rollback_is_refused_the_same_way(clean_b5_tables):
+    """
+    The same branch, reached from the other direction.
+
+    `rollback_strategy` shares `_swap`, so one test would technically cover the
+    code -- but rollback is the path REQ-023 calls a pure data operation, and a
+    rollback that reported success while restoring nothing would leave an
+    operator believing a bad strategy had been withdrawn when it is still live.
+    That is worth its own assertion rather than an inference.
+    """
+    conn = clean_b5_tables
+    lineage = constructed_lineage(conn)
+    promote(conn, lineage)
+
+    with pytest.raises(PromotionRefused) as caught:
+        rollback_strategy(LosesTheRace(conn), strategy_id=lineage.challenger_id)
+
+    assert caught.value.reason == "lost_race", caught.value.reason
+    assert event_count(conn, EVENT_ROLLED_BACK) == 0
+    assert status_of(conn, lineage.challenger_id) == "active"
+
+
 def test_rollback_refuses_a_row_with_no_walkable_parent(clean_b5_tables):
     """A restore with nothing to restore to is not a restore."""
     conn = clean_b5_tables
