@@ -778,11 +778,11 @@ def guarded_table_access(tree, source: str) -> list[tuple[str, str]]:
             continue
         text = _normalize(node.value)
         if _WRITE_RE.search(text):
-            found.append(("W", text[:120]))
+            found.append(("W", f"line {node.lineno}: {text[:120]}"))
         if _FROM_RE.search(text) and (
             _COLUMN_RE.search(text) or _STAR_RE.search(text)
         ):
-            found.append(("R", text[:120]))
+            found.append(("R", f"line {node.lineno}: {text[:120]}"))
 
     if any(table in source for table in GOVERNED_TABLES):
         for node in ast.walk(tree):

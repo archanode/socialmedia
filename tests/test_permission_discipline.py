@@ -1446,7 +1446,19 @@ MODEL_ENTRYPOINTS = frozenset({"run_agent_stage", "run_structured_call"})
 CASCADE_PACKAGES = ("agents", "community", "learning", "strategy")
 
 #: Cascade modules that live inside a package with a wider job.
-CASCADE_EXTRA_MODULES = ("orchestrator/stages/strategy_stage.py",)
+#:
+#: `learning_stage.py` joins for the same reason `strategy_stage.py` does and is
+#: added in the same commit that creates it (plan 06-01): it holds every stage
+#: body the learning pipeline runs, and it reads
+#: `strategy.correlation.CATEGORICAL_COLUMNS` so the attributes a belief is
+#: ABOUT are the same six the calendar designs against. Listing it here rather
+#: than exempting it is the stronger of the two available answers -- the
+#: exemptions below are for modules that borrow one constant and are otherwise
+#: something else, and a stage-body module is not something else.
+CASCADE_EXTRA_MODULES = (
+    "orchestrator/stages/strategy_stage.py",
+    "orchestrator/stages/learning_stage.py",
+)
 
 #: Cascade participants deliberately OUT of the narrow scan, each with a reason.
 #: `test_the_cascade_scan_scope_covers_every_module_that_joins_the_cascade`
