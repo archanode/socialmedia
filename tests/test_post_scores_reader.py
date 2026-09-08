@@ -58,17 +58,28 @@ Every row here is CONSTRUCTED. Production holds zero `post_scores` rows
 
 from __future__ import annotations
 
+import ast
+import dataclasses
 import datetime as dt
 import inspect
+import pathlib
+import textwrap
 
 import pytest
 
 from agents.roster import GROWTH_AGENT_ROLE
 from learning.scorecards import (
     MaturedPostScore,
+    PublicationAssetAmbiguous,
     read_matured_post_scores,
     write_post_score,
 )
+from tests.test_scorecard_writer import (
+    CHOKEPOINT,
+    GUARDED_TABLES,
+    guarded_table_writes,
+)
+from tests.test_permission_discipline import REPO_ROOT
 
 #: A fixed instant, not `now()`. A maturation timestamp a test generated from
 #: the clock is a test whose meaning changes with when it runs.
@@ -310,3 +321,288 @@ def test_the_reader_has_no_escape_hatch_parameter():
             "force",
         }
     ), sorted(signature.parameters)
+
+
+def test_an_unscoped_read_is_refused_rather_than_returning_everything(
+    clean_b5_tables, seeded_asset
+):
+    """
+    `None` is not a spelling of "every asset".
+
+    A reader that answered a `None` scope with the whole table would be the
+    escape hatch this design exists to close, and it would arrive by accident:
+    `read_matured_post_scores(conn, asset_id=some_lookup.get("id"))` is one
+    missing key away from dumping every brand's measured KPIs into one
+    comparison. `True` is checked too -- `isinstance(True, int)` is True in
+    Python, so a bare int check would accept it and scope the read to asset 1.
+    """
+    conn = clean_b5_tables
+    for bad in (None, "1", 1.0, True):
+        with pytest.raises(TypeError):
+            read_matured_post_scores(conn, asset_id=bad)  # type: ignore[arg-type]
+
+
+def test_another_assets_matured_scores_do_not_come_back(clean_b5_tables, seeded_asset):
+    """
+    REQ-013's identity isolation at the read boundary.
+
+    The second asset's row is MATURED and scored, so it clears every other
+    filter this reader applies -- the only thing keeping it out is the scope.
+    A test whose foreign row was unmatured would pass against a reader with no
+    scoping at all.
+    """
+    conn = clean_b5_tables
+    other_asset = conn.execute(
+        "INSERT INTO assets (slug, name, vertical, status) "
+        "VALUES ('reader-other', 'Other Brand', 'mobile gaming', 'active') "
+        "RETURNING id"
+    ).fetchone()[0]
+    mine = _seed_publication(conn, seeded_asset, "mine")
+    theirs = _seed_publication(conn, other_asset, "theirs")
+    _score(conn, mine, matured_at=MATURED_AT, composite_score=0.61)
+    _score(conn, theirs, matured_at=MATURED_AT, composite_score=0.42)
+
+    assert [r.publication_id for r in read_matured_post_scores(conn, asset_id=seeded_asset)] == [mine]
+    assert [
+        r.publication_id for r in read_matured_post_scores(conn, asset_id=other_asset)
+    ] == [theirs]
+
+
+def test_an_asset_with_no_matured_scores_reads_as_empty(clean_b5_tables, seeded_asset):
+    """
+    `()`, not a raise and not a fabricated row. This is what every real call
+    returns today: production holds zero `post_scores` rows.
+    """
+    assert read_matured_post_scores(clean_b5_tables, asset_id=seeded_asset) == ()
+
+
+def test_a_row_whose_two_asset_columns_disagree_is_raised_not_dropped(
+    clean_b5_tables, seeded_asset
+):
+    """
+    Two columns in this schema can answer "which asset is this score for", and
+    this reader must not pick one quietly.
+
+    `learning/agent_kpis.py` scopes matured scores by `channels.asset_id`; this
+    reader scopes by `content_items.asset_id` (plan 08-02). They agree on every
+    row the system can currently produce. A row where they disagree belongs to
+    no asset in particular, and the two failure modes are not equal: dropping it
+    hides a cross-brand misattribution from BOTH assets, while raising puts it
+    in front of somebody. Constructed by hand here precisely because no
+    production path builds it.
+    """
+    conn = clean_b5_tables
+    other_asset = conn.execute(
+        "INSERT INTO assets (slug, name, vertical, status) "
+        "VALUES ('reader-crossed', 'Crossed Brand', 'mobile gaming', 'active') "
+        "RETURNING id"
+    ).fetchone()[0]
+    foreign_channel = conn.execute(
+        "INSERT INTO channels (asset_id, platform, handle, status) "
+        "VALUES (%s, 'instagram', '@reader_probe_crossed', 'active') RETURNING id",
+        (other_asset,),
+    ).fetchone()[0]
+    my_item = conn.execute(
+        "INSERT INTO content_items (asset_id, kind, status) "
+        "VALUES (%s, 'image', 'published') RETURNING id",
+        (seeded_asset,),
+    ).fetchone()[0]
+    crossed = conn.execute(
+        "INSERT INTO publications "
+        "(content_item_id, channel_id, idempotency_key, status, ai_disclosed) "
+        "VALUES (%s, %s, %s, 'published', true) RETURNING id",
+        (my_item, foreign_channel, f"{my_item}:{foreign_channel}"),
+    ).fetchone()[0]
+    _score(conn, crossed, matured_at=MATURED_AT, composite_score=0.61)
+
+    with pytest.raises(PublicationAssetAmbiguous) as caught:
+        read_matured_post_scores(conn, asset_id=seeded_asset)
+    assert str(crossed) in str(caught.value)
+
+
+# ---------------------------------------------------------------------------
+# The shape of the query itself -- what prose cannot promise
+# ---------------------------------------------------------------------------
+
+
+def _reader_sql() -> str:
+    """
+    The SQL the REAL function passes to `execute`, and the assertion that there
+    is exactly one such call.
+
+    Asserted structurally rather than read out of a constant: the batch-read
+    rule (CLAUDE.md -- Supabase is over the network, do not chatter per row) is
+    a claim about how many round trips happen, and a docstring promising one
+    stays true-looking after somebody adds a per-row lookup in a loop.
+    """
+    tree = ast.parse(textwrap.dedent(inspect.getsource(read_matured_post_scores)))
+    calls = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in ("execute", "executemany")
+    ]
+    assert len(calls) == 1, (
+        f"the reader makes {len(calls)} execute call(s); it must make exactly "
+        f"one. Supabase is over the network and a second statement -- or one "
+        f"inside a loop over the rows -- is the per-row chatter CLAUDE.md names."
+    )
+    argument = calls[0].args[0]
+    assert isinstance(argument, ast.Constant) and isinstance(argument.value, str), (
+        "the reader's SQL is not a single plain string literal. That is a Rule D "
+        "violation in tests/test_scorecard_writer.py, and the rule holds here "
+        "even though this module is excluded from that scan: SQL a scanner "
+        "cannot read has to land in the same branch as SQL that violates."
+    )
+    return argument.value
+
+
+def test_the_reader_makes_one_batched_round_trip():
+    sql = _reader_sql()
+    assert "post_scores" in sql, (
+        "the reader's single statement does not name post_scores; this test "
+        "would be examining something other than the read it exists to check"
+    )
+
+
+def test_the_maturation_filter_is_in_the_query_and_takes_no_parameter():
+    """
+    REQ-004 stated in the SQL, not in Python around it.
+
+    A filter applied after the fetch would still pass the behavioural tests
+    above while pulling every unmatured row across the network first, and the
+    next optimisation pass would find the post-filter easy to "simplify" out.
+    """
+    sql = _reader_sql()
+    assert "s.matured_at IS NOT NULL" in sql
+    assert "matured_at = %s" not in sql
+    assert "matured_at >" not in sql
+
+
+def test_the_query_carries_no_predicate_that_would_drop_a_measured_zero():
+    """
+    The 0.0-preservation property, asserted a second way -- against the SQL.
+
+    `test_a_composite_score_of_zero_survives_the_round_trip` proves today's
+    behaviour. This names the specific future edit that would break it: a
+    `composite_score IS NOT NULL` or `composite_score > 0` predicate added to
+    "skip the empty rows", which is exactly what `learning/agent_kpis.py`'s
+    rollup query does for its own (different, legitimate) reason. Copying that
+    predicate here would silently delete both the measured zero and the honest
+    NULL, and the behavioural test would still pass because there would be no
+    row left to disagree with it.
+    """
+    sql = _reader_sql().lower()
+    assert "composite_score is not null" not in sql
+    assert "composite_score >" not in sql
+    assert "percentile_rank is not null" not in sql
+
+
+def test_the_reader_reaches_no_synthetic_source():
+    """
+    REQ-033: this reader supplies the MEASURED half of the calibration
+    comparison and nothing else.
+
+    Two independent checks, because either alone is evadable. The SQL may not
+    name a sandbox table or join to one -- so a verdict cannot be blended into a
+    measured number in the database. And the record type has no field a verdict
+    could occupy -- so it cannot be attached in Python afterwards and travel
+    onward looking like part of the measurement. The field set is asserted
+    EXACTLY rather than by forbidden-substring: a `predicted_rank` that somebody
+    named `expected_rank` passes a blocklist, and this project has already
+    learned twice what blocklists miss.
+    """
+    sql = _reader_sql().lower()
+    for forbidden in ("sandbox", "verdict", "persona", "synthetic", "predict"):
+        assert forbidden not in sql, f"the reader's SQL mentions {forbidden!r}"
+
+    assert {f.name for f in dataclasses.fields(MaturedPostScore)} == {
+        "publication_id",
+        "matured_at",
+        "percentile_rank",
+        "composite_score",
+        "breakout",
+        "negative_signal_flag",
+        "negative_signal_unmeasurable",
+    }
+
+
+def test_the_negative_signal_flag_never_travels_without_its_absence_marker():
+    """
+    The pair, asserted as a pair.
+
+    `negative_signal_flag` is `BOOLEAN NOT NULL DEFAULT false`, so on every row
+    this system can currently write it reads `false` while meaning "nothing here
+    can measure one" (REQ-019, migration 014). A record carrying the flag alone
+    hands its caller a fabricated measurement, and the fabrication is the
+    CLAUDE.md failure mode exactly: an absence laundered into a fact.
+    """
+    names = {f.name for f in dataclasses.fields(MaturedPostScore)}
+    assert ("negative_signal_flag" in names) == (
+        "negative_signal_unmeasurable" in names
+    )
+    assert "negative_signal_flag" in names
+
+
+# ---------------------------------------------------------------------------
+# The floor: adding a reader to the chokepoint must not soften the writer scan
+# ---------------------------------------------------------------------------
+
+
+def test_the_req_007_scan_floor_survives_the_widened_module():
+    """
+    The one check this plan owes the guard it widened.
+
+    `learning/scorecards.py` is EXCLUDED by name from
+    `test_only_one_production_module_writes_the_guarded_tables`, so everything
+    added to it is, by construction, outside that scan. Two ways this addition
+    could have quietly cost something, both checked here against the REAL scan
+    function rather than a re-implementation:
+
+      1. The chokepoint could stop tripping Rule W for both guarded tables --
+         `test_the_chokepoint_itself_would_be_flagged_if_it_were_scanned` owns
+         that claim, and it is restated here so a reader of THIS file can see
+         that widening the module was checked against it rather than assumed
+         harmless.
+
+      2. The reader could have introduced composed SQL. Rule D would report it
+         if this module were scanned -- and because it is not, a Rule D
+         construct here is the one shape that could sit in the exempt module
+         permanently unread. So the assertion is that the chokepoint trips Rule
+         W and NOTHING else.
+    """
+    path = REPO_ROOT / CHOKEPOINT
+    source = path.read_text(encoding="utf-8")
+    hits = guarded_table_writes(ast.parse(source, filename=str(path)), source)
+
+    assert {rule for rule, _ in hits} == {"W"}, (
+        f"the chokepoint now trips a rule other than W: {hits}. A Rule D hit "
+        f"here is composed SQL inside the one module no scan reads."
+    )
+    tables_written = {
+        table
+        for table in GUARDED_TABLES
+        for rule, evidence in hits
+        if rule == "W" and table in evidence
+    }
+    assert tables_written == set(GUARDED_TABLES), (
+        f"the chokepoint writes only {sorted(tables_written)} after this plan "
+        f"widened it; the exclusion has to keep shielding a real writer of both"
+    )
+
+
+def test_the_reader_is_the_only_typed_accessor_this_plan_added():
+    """
+    One reader, in one module, and no second privileged home.
+
+    The `[DEFAULTED]` decision this plan implements is that the accessor lives
+    in the existing chokepoint rather than in a new module, because every AST
+    scan here derives its scope by excluding named chokepoints and a second
+    exclusion is a second hole to keep honest. If a later session moves this
+    function into `sandbox/` or into a new `learning/post_scores.py`, that
+    decision should be made deliberately -- this fails first.
+    """
+    assert pathlib.Path(inspect.getsourcefile(read_matured_post_scores)).as_posix().endswith(
+        CHOKEPOINT
+    )
