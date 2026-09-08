@@ -35,8 +35,10 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse
 
+from dashboard.asset_scope import resolve_selected_asset, scope_by_asset
 from dashboard.auth import csrf_token, require_csrf
 from db.client import get_conn, log_event
+from ops.reporting import list_assets
 from ops.submit import (
     ApprovalAlreadyDecided,
     PayloadChanged,
@@ -100,7 +102,7 @@ def _with_sandbox(conn, rows: list[dict]) -> list[dict]:
     return [{**row, "sandbox": verdicts.get(row.get("variant_id"))} for row in rows]
 
 
-def queue_context(conn) -> dict:
+def queue_context(conn, *, asset_id: int | None = None) -> dict:
     """
     Everything awaiting a human, in ONE query, on a caller-supplied connection.
 
@@ -113,8 +115,21 @@ def queue_context(conn) -> dict:
     Takes a connection rather than opening one so `routes/home.py` can render
     all five sections on a single checkout. A function that opened its own would
     make the composed page cost five.
+
+    `asset_id`, keyword-only, defaults to `None` -- the whole-portfolio render
+    `routes/home.py`'s existing unscoped `queue_context(conn)` call keeps
+    getting with zero edits to that module. `pending_approval_rows` already
+    carries `asset_id` per row (D-66's leakage audit: "UNSCOPED, filterable in
+    Python", no SQL change needed), so `dashboard.asset_scope.scope_by_asset`
+    filters it BEFORE `_with_sandbox` wraps it -- cheaper (the sandbox-verdict
+    lookup only runs against the scoped subset) and correct either way, since
+    `_with_sandbox` keys off `variant_id`, never `asset_id`.
     """
-    return {"queue_rows": _with_sandbox(conn, pending_approval_rows(conn))}
+    return {
+        "queue_rows": _with_sandbox(
+            conn, scope_by_asset(pending_approval_rows(conn), asset_id)
+        )
+    }
 
 
 @router.get("/approvals", response_class=HTMLResponse)
@@ -131,10 +146,29 @@ def queue(request: Request) -> HTMLResponse:
     has published one real post; for most of this phase's life the honest render
     IS the empty one, and a bare table with no rows would be indistinguishable
     from a page that failed to load.
+
+    `asset_id` is resolved from `?asset_id=` via `dashboard.asset_scope`, on
+    `routes/performance.py::performance_view`'s exact pattern -- any stale,
+    non-numeric or unknown value degrades to `None`, the whole-portfolio render
+    this page has always produced. `assets` and `selected_asset` are passed
+    alongside the queue's own context so `base.html`'s nav can render the
+    selector and `approvals_queue.html`'s heading can name what is currently
+    scoped.
     """
     with get_conn() as conn:
-        context = queue_context(conn)
-    return _render(request, "approvals_queue.html", nav="approvals", **context)
+        assets = list_assets(conn)
+        selected_asset = resolve_selected_asset(request, assets)
+        context = queue_context(
+            conn, asset_id=selected_asset["asset_id"] if selected_asset else None
+        )
+    return _render(
+        request,
+        "approvals_queue.html",
+        nav="approvals",
+        assets=assets,
+        selected_asset=selected_asset,
+        **context,
+    )
 
 
 @router.post(

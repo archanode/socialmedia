@@ -295,6 +295,90 @@ def test_an_unattended_channels_item_is_not_shown_as_awaiting_a_human(
 
 
 # ---------------------------------------------------------------------------
+# D-66: the project selector scopes to ONE asset -- proven with TWO assets
+# ---------------------------------------------------------------------------
+
+
+def test_queue_context_scopes_rows_by_asset_id(
+    clean_b5_tables, clean_capability_probes
+):
+    """
+    The unit-level companion, direct on `queue_context` -- no HTTP, no
+    template, so a template-layer coincidence cannot produce a false pass here.
+    Also the regression proof for the unscoped default: omitting `asset_id`
+    must still return every pending row, unchanged from before this plan.
+    """
+    from dashboard.routes.approvals import queue_context
+
+    conn = clean_b5_tables
+    asset_a = _seed_asset(conn, slug="rows-alpha")
+    asset_b = _seed_asset(conn, slug="rows-beta")
+    _seed_channel(conn, asset_a, handle="@rows_alpha_ig")
+    _seed_channel(conn, asset_b, handle="@rows_beta_ig")
+    item_a, _ = seed_generated_item(conn, asset_a, asset_path=ASSET_PATH)
+    item_b, _ = seed_generated_item(conn, asset_b, asset_path=ASSET_PATH)
+    seed_pending_approval(conn, item_a)
+    seed_pending_approval(conn, item_b)
+
+    scoped = queue_context(conn, asset_id=asset_a)["queue_rows"]
+    assert len(scoped) == 1, scoped
+    assert scoped[0]["asset_id"] == asset_a
+
+    both = queue_context(conn)["queue_rows"]
+    assert len(both) == 2, both
+    assert {r["asset_id"] for r in both} == {asset_a, asset_b}
+
+
+def test_the_queue_scopes_to_asset_id_with_two_asset_containment(
+    clean_b5_tables, clean_capability_probes
+):
+    """
+    T-09-08's control, on `test_dashboard_performance.py`'s exact discipline.
+
+    Production has exactly one asset (D-63.3), so a one-asset test structurally
+    cannot detect cross-asset leakage -- it would pass against completely
+    broken scoping just as readily as against correct scoping. Two seeded,
+    distinguishable assets, each with its own pending approval, are the only
+    fixture that can tell "correctly scoped" from "coincidentally correct".
+    """
+    conn = clean_b5_tables
+    asset_a = _seed_asset(conn, slug="approvals-alpha")
+    asset_b = _seed_asset(conn, slug="approvals-beta")
+    _seed_channel(conn, asset_a, handle="@alpha_ig")
+    _seed_channel(conn, asset_b, handle="@beta_ig")
+
+    caption_a = "A quiet table for asset alpha. AI-generated."
+    caption_b = "A quiet table for asset beta. AI-generated."
+    item_a, _ = seed_generated_item(
+        conn, asset_a, asset_path=ASSET_PATH, caption=caption_a
+    )
+    item_b, _ = seed_generated_item(
+        conn, asset_b, asset_path=ASSET_PATH, caption=caption_b
+    )
+    seed_pending_approval(conn, item_a)
+    seed_pending_approval(conn, item_b)
+
+    # NON-VACUITY FLOOR. Two DIFFERENT assets with two DIFFERENT captions, or
+    # every containment assertion below could hold vacuously.
+    assert asset_a != asset_b
+    assert caption_a != caption_b
+
+    with TestClient(app) as client:
+        scoped_to_a = client.get(f"/approvals?asset_id={asset_a}").text
+        scoped_to_b = client.get(f"/approvals?asset_id={asset_b}").text
+
+    assert caption_a in scoped_to_a, "asset A's own pending post did not render"
+    assert caption_b not in scoped_to_a, (
+        "asset B's caption leaked into a response scoped to asset A"
+    )
+
+    assert caption_b in scoped_to_b, "asset B's own pending post did not render"
+    assert caption_a not in scoped_to_b, (
+        "asset A's caption leaked into a response scoped to asset B"
+    )
+
+
+# ---------------------------------------------------------------------------
 # The tracer proper: click -> chokepoint -> a real publication
 # ---------------------------------------------------------------------------
 

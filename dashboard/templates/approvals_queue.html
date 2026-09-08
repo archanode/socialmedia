@@ -9,6 +9,9 @@
 {% block title %}Approvals — Media System{% endblock %}
 
 {% block content %}
-<h1>Approvals</h1>
+<h1>
+  Approvals —
+  {{ selected_asset.name if selected_asset else "Whole portfolio" }}
+</h1>
 {% include "approvals_section.html" %}
 {% endblock %}
