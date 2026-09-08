@@ -876,11 +876,17 @@ does REQ-033 cover it? REQ-033 separates *synthetic* from *measured*. An operato
 neither — it is **human-directed**, a third class. Decide explicitly and record it; do not let a
 human decision get stored in a column whose vocabulary was designed for a different distinction.
 
-**Plans**: TBD
+**Plans**: 7 plans
 
 Plans:
 
-- [ ] 09-01: TBD at `/gsd:plan-phase 9`
+- [ ] 09-01-PLAN.md — TRACER: project-selector seam (`dashboard/asset_scope.py`), `list_assets`, `/performance` scoped end to end, two-asset containment test
+- [ ] 09-02-PLAN.md — Migration 019 (`frequency_overrides` table, D-64), `strategy/frequency.py` provenance constants + three-way agreement test, REQ-033 amended to three provenance classes (D-65)
+- [ ] 09-03-PLAN.md — Remaining leakage-audit reads scoped: `channel_autonomy_rows` (SQL fix + `/graduation`), `pending_approval_rows` (`/approvals`); Health/Backups labelled portfolio-wide (D-66)
+- [ ] 09-04-PLAN.md — Team view: `learning/team_view.py` (seven-role reader), `dashboard/routes/team.py` (read-only), F-1 asymmetry framing, Growth's `unassessable` shown
+- [ ] 09-05-PLAN.md — Frequency override business logic: `strategy/frequency.py` (`set_frequency_override`, `resolve_effective_frequency`), Criterion 6 refusal at `{1,2,3,7}` posts/week
+- [ ] 09-06-PLAN.md — Frequency dashboard route (CSRF-protected) + `run_calendar` override seam (Criterion 5) + age surfaced
+- [ ] 09-07-PLAN.md — Containment scan (Criterion 3): name-based AST scan over `dashboard/` copying `tests/test_sandbox_writer.py`'s fixed pattern (D-67), both non-vacuity floors
 
 ---
 *Roadmap created: 2026-08-24. Phase structure taken verbatim from `GSD_KICKOFF.md` §4, with Phases
