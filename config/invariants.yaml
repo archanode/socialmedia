@@ -83,7 +83,14 @@ higgsfield_credit_usd_rate: 0.033
 #     what the vendor actually meters, since the pool is not divided by asset.
 # The second matches how Higgsfield bills; the first matches how this system
 # attributes. They are not the same control and picking one is governance.
-higgsfield_credit_reserve_floor: null
+# SET 2026-09-08 by the operator, on a recommendation tagged `[ASSUMED]` -- see
+# `.planning/GOVERNANCE-KEYS.md`. Framed as a PORTFOLIO reserve against the Ultra
+# tier's 3,000 credits/month (SPIKE-001 verified a PLUS-tier floor this project is
+# NOT on; the asset record observed 1,163 remaining on 2026-09-01). Generation
+# refuses when remaining credits fall below this, so the error direction is a
+# visible refusal the operator can relax -- not silent overspend.
+# NOT a measurement. Revisit against a real burn rate once generation has run.
+higgsfield_credit_reserve_floor: 300
 
 # --- Generation trigger cadence (REQ-009, T-03-22) --------------------------
 # Whether the scheduler registers a recurring `generation` trigger at all.
@@ -440,7 +447,20 @@ learning_trigger_enabled: false
 # --- Exploration floor -------------------------------------------------------
 # Minimum share of output reserved for exploration, so the loop cannot collapse
 # onto whatever is currently winning. null = not yet set by the operator.
-exploration_floor: null
+# SET 2026-09-08 by the operator. `[V]` -- 0.15 is the bottom of REQ-012's own
+# 15-25% band, taken from the requirement rather than invented. The conservative
+# end deliberately: fewer exploration slots means less spend on attribute
+# combinations nothing has evidence for, and it can be raised once there is any.
+#
+# ⚠ A CODE DEFECT INTERACTS WITH THIS, AND TUNING THIS VALUE WILL NOT FIX IT.
+# `strategy/allocator.py` uses `math.ceil`, which bounds the FLOOR but not the
+# resulting SHARE. Phase 5's verification measured the share exceeding
+# criterion 3's 25% ceiling at 6 of 21 legal weekly volumes at floor 0.20, and at
+# 26 of 63 legal (slots x floor) combinations. `.planning/GOVERNANCE-KEYS.md`
+# adds the sharper case: **no legal floor value works for exactly 7 posts/week**
+# -- every option yields `share_above_band=True`. So if the calendar ever runs
+# daily, that is a rounding fix in the allocator, NOT a number to chase here.
+exploration_floor: 0.15
 
 # --- Pairwise attribute-correlation ceiling (Phase 5, REQ-021) --------------
 # The highest pairwise association the calendar's attribute design may show
