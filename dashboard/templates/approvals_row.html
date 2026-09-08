@@ -13,6 +13,36 @@
 <tr id="approval-{{ row.approval_id }}" {% if error %}aria-invalid="true"{% endif %}>
   <td>
     <div class="caption">{{ row.caption_text }}</div>
+    {#
+      The synthetic-audience panel's advisory verdict (D-61).
+
+      READ-ONLY, AND IT MUST STAY THAT WAY. It is rendered here, inside the
+      caption cell, deliberately: it is context for the operator's own reading
+      of the post, not a column the queue can be sorted or triaged by. Nothing
+      in this block touches the approve form below, and nothing in this file may
+      make that form conditional on `row.sandbox.verdict`. The sandbox never
+      stops a post -- the operator decides.
+
+      The copy states what the number IS rather than what it means, because
+      what it means is UNKNOWN (ROADMAP criterion 5): these are simulated
+      respondents, predictive validity has never been measured, and the honest
+      label is "simulated". `n_reject / n_personas` is shown rather than the
+      bare verdict so a 8-7 split does not read like a consensus, and the SPREAD
+      is shown because low-variance simulated panels can collapse a mean rank
+      toward a constant -- an operator who can see spread 0.00 can discount the
+      score themselves instead of trusting it.
+    #}
+    {% if row.sandbox %}
+    <p class="label sandbox-verdict">
+      Simulated panel ({{ row.sandbox.provenance }}, {{ row.sandbox.persona_version }}):
+      {{ row.sandbox.verdict }} — {{ row.sandbox.n_reject }}/{{ row.sandbox.n_personas }}
+      personas would scroll past; mean rank
+      {{ "%.2f" | format(row.sandbox.rank_score) }},
+      spread {{ "%.2f" | format(row.sandbox.rank_spread) }}.
+      Advisory only — predictive validity is UNKNOWN and this does not gate the
+      decision below.
+    </p>
+    {% endif %}
     {% if error %}
     {# Critical-styled, inline, with the next step -- never a raw exception. #}
     <p class="error-line" role="alert">{{ error }}</p>

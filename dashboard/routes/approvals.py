@@ -44,6 +44,7 @@ from ops.submit import (
     pending_approval_rows,
     resolve_pending_approval,
 )
+from sandbox.gates import read_aggregate_verdicts
 
 __all__ = ["router"]
 
@@ -70,19 +71,50 @@ def _render(request: Request, name: str, **context) -> HTMLResponse:
     )
 
 
+def _with_sandbox(conn, rows: list[dict]) -> list[dict]:
+    """
+    Attach each row's advisory panel verdict, for the whole queue in ONE query.
+
+    ADVISORY, AND THE ROUTE IS WHERE THAT COULD BE BROKEN (D-61). The sandbox
+    scores, ranks and surfaces a concern; it NEVER stops a post. So this
+    function adds a key to a row and does nothing else -- it does not filter the
+    queue, does not reorder it, and nothing downstream of it may disable,
+    withdraw or reword the approve action on the strength of a `reject`. The
+    ROADMAP is explicit that LLM-simulated audience response is `[M]` at best as
+    a predictor and that predictive validity stays UNKNOWN until real KPIs
+    exist; a signal nobody has validated must not get a veto over content,
+    because you would never see the posts it killed and the error would be
+    invisible.
+
+    Read through `sandbox.gates`' typed accessor rather than a `SELECT` composed
+    here. The dashboard is a second CALLER of that module, never a second
+    implementation -- the same rule this file already follows for the publish
+    chokepoint, applied to the phase's new table.
+
+    Attached AFTER `pending_approval_rows` has fingerprinted each row, so the
+    verdict is deliberately not part of the payload identity: a re-judged
+    variant must not read to the operator as "this post changed".
+    """
+    variant_ids = [r["variant_id"] for r in rows if r.get("variant_id") is not None]
+    verdicts = read_aggregate_verdicts(conn, variant_ids)
+    return [{**row, "sandbox": verdicts.get(row.get("variant_id"))} for row in rows]
+
+
 def queue_context(conn) -> dict:
     """
     Everything awaiting a human, in ONE query, on a caller-supplied connection.
 
     `pending_approval_rows` is one statement for the whole queue, never a query
     per row: Supabase is across the network and per-row chatter is the cost
-    model this project was told to design around.
+    model this project was told to design around. The sandbox verdicts are a
+    SECOND single statement for the whole queue, for the same reason -- two
+    round trips for any queue length, not two per row.
 
     Takes a connection rather than opening one so `routes/home.py` can render
     all five sections on a single checkout. A function that opened its own would
     make the composed page cost five.
     """
-    return {"queue_rows": pending_approval_rows(conn)}
+    return {"queue_rows": _with_sandbox(conn, pending_approval_rows(conn))}
 
 
 @router.get("/approvals", response_class=HTMLResponse)
@@ -268,8 +300,15 @@ def approve(
 
 
 def _row_for(conn, approval_id: int):
-    """The current queue row for one approval, or None if it is no longer queued."""
-    for row in pending_approval_rows(conn):
+    """
+    The current queue row for one approval, or None if it is no longer queued.
+
+    Routed through `_with_sandbox` as well, so the row an operator sees after a
+    refused approve carries the same advisory verdict the first paint did. A
+    re-render that silently dropped it would look like the panel had changed its
+    mind on the one screen where the operator is deciding.
+    """
+    for row in _with_sandbox(conn, pending_approval_rows(conn)):
         if int(row["approval_id"]) == int(approval_id):
             return row
     return None
