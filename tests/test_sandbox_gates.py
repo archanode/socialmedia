@@ -98,10 +98,16 @@ class ScriptedJudge:
         self.calls = 0
         self.prompts: list[str] = []
 
-    def __call__(self, rendered_path, *, prompt, schema):
+    def __call__(self, rendered_path, *, prompt, schema, on_cost=None):
         verdict, rank = self.script[self.calls % len(self.script)]
         self.calls += 1
         self.prompts.append(prompt)
+        if on_cost is not None:
+            # A stub reports NO measurement, deliberately. It cost nothing, and
+            # `None` is how this module spells "nothing measured it" -- feeding
+            # it a plausible number here would make every test in this file
+            # agree with a ledger that had never seen a real call.
+            on_cost(None)
         return schema(
             verdict=verdict,
             rank_score=rank,

@@ -75,7 +75,7 @@ class StubJudge:
         self.verdict = verdict
         self.observer = observer
 
-    def __call__(self, rendered_path, *, prompt, schema):
+    def __call__(self, rendered_path, *, prompt, schema, on_cost=None):
         self.calls += 1
         self.prompts.append(prompt)
         if self.observer is not None:
@@ -90,7 +90,7 @@ class StubJudge:
 class RaisingJudge:
     """A call that spends tokens and returns nothing -- WR-05's whole scenario."""
 
-    def __call__(self, rendered_path, *, prompt, schema):
+    def __call__(self, rendered_path, *, prompt, schema, on_cost=None):
         raise RuntimeError("the model never answered")
 
 

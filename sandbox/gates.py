@@ -200,10 +200,38 @@ class SandboxRun:
     aggregating differently.
 
     `aggregate` is `None` for an empty panel, and only for an empty panel.
+
+    `reservations` carries one ledger reservation per call made, so a caller can
+    read what the panel ACTUALLY cost rather than what it was estimated at.
+    `measured_usd` is deliberately `None` -- not zero, not the estimate -- for
+    any call the SDK reported no cost for, and `unmeasured_calls` counts them.
+    D-62 instructs that the real per-post figure be measured on the first run
+    and the estimate not carried forward as though it were measured; these two
+    properties are what make that instruction executable instead of aspirational.
     """
 
     per_persona: tuple[SandboxVerdict, ...]
     aggregate: AggregateVerdict | None
+    reservations: tuple[LedgerReservation, ...] = ()
+
+    @property
+    def measured_usd(self) -> Decimal | None:
+        """
+        The panel's real cost, or `None` if NOTHING was measured.
+
+        Sums only the calls that reported. A partially-measured panel returns
+        the partial sum and `unmeasured_calls` says how partial -- reporting a
+        sum without that count is how "we measured $0.004" comes to mean
+        "one of fifteen calls measured $0.004".
+        """
+        measured = [
+            r.measured_usd for r in self.reservations if r.measured_usd is not None
+        ]
+        return sum(measured, Decimal("0")) if measured else None
+
+    @property
+    def unmeasured_calls(self) -> int:
+        return sum(1 for r in self.reservations if r.measured_usd is None)
 
 
 def default_panel() -> tuple[PersonaRecord, ...]:
@@ -328,10 +356,24 @@ def persona_prompt(persona: PersonaRecord) -> str:
 
 
 def _default_judge(
-    rendered_path: pathlib.Path, *, prompt: str, schema: type[BaseModel]
+    rendered_path: pathlib.Path,
+    *,
+    prompt: str,
+    schema: type[BaseModel],
+    on_cost: Callable[[Any], None] | None = None,
 ) -> BaseModel:
     """
     One bounded, schema-constrained Haiku 4.5 call. NOT an agent loop.
+
+    `on_cost` receives `ResultMessage.total_cost_usd` -- the ONLY measurement of
+    a call's real price that exists anywhere in this system. Passing it is not
+    optional bookkeeping: 04-VERIFICATION measured `research/tagging.py`
+    ledgering $0.0050 for a call the SDK refused at $0.10, which left REQ-009's
+    rolling-sum breaker reading a number 20x too small and authorising 20x too
+    much spend before tripping. Without this callback the sandbox would repeat
+    that defect at fifteen calls per post, and "measure the real figure on the
+    first run" (D-62) would be impossible to carry out -- a measurement run
+    would simply report `SANDBOX_LLM_COST_USD` back to itself.
 
     Goes through `orchestrator.agent_stage.run_structured_call`, never the SDK's
     `query`, for the reason `generation/qa_gates._default_classifier` gives at
@@ -352,26 +394,83 @@ def _default_judge(
         system_prompt=prompt,
         model=SANDBOX_MODEL,
         max_budget_usd=SANDBOX_MAX_BUDGET_USD,
+        on_cost=on_cost,
     )
 
 
-def _record_llm_cost(conn: Any, asset_id: int | None, ref: str) -> None:
-    """Write the REQ-009 ledger row for one persona's model call."""
+@dataclasses.dataclass
+class LedgerReservation:
+    """
+    One ledger row written BEFORE a call, waiting to learn what it really cost.
+
+    Mutable on purpose, and the only mutable type in this module: it is a record
+    of a thing still in progress. `strategy/__init__.py`'s `LedgerReservation`
+    is the precedent and the shape is deliberately identical, because the defect
+    it exists to prevent is identical.
+    """
+
+    ledger_id: int | None
+    ref_id: str
+    reserved_usd: Decimal
+    reported: bool = False
+    measured_usd: Decimal | None = None
+
+
+def _record_llm_cost(
+    conn: Any, asset_id: int | None, ref: str
+) -> LedgerReservation:
+    """
+    Write the REQ-009 ledger row for one persona's model call, at its CEILING.
+
+    Written before the call (WR-05) and therefore necessarily before the price
+    is known, so the row goes in at the assumed constant and is reconciled by
+    `_cost_sink` the moment the SDK reports a real number. Reserving at an
+    estimate is safe in the direction that matters -- a crashed call leaves the
+    estimate standing rather than leaving no row at all -- and it is the reason
+    the row can be written first without the ledger becoming fiction.
+    """
+    reserved = Decimal(SANDBOX_LLM_COST_USD)
     if conn is None or asset_id is None:
-        return
-    conn.execute(
+        return LedgerReservation(ledger_id=None, ref_id=ref, reserved_usd=reserved)
+    row = conn.execute(
         "INSERT INTO cost_ledger "
         "(asset_id, agent_role, provider, category, amount_usd, ref_id) "
-        "VALUES (%s, %s, %s, %s, %s, %s)",
-        (
-            asset_id,
-            SANDBOX_AGENT_ROLE,
-            "anthropic",
-            "llm",
-            Decimal(SANDBOX_LLM_COST_USD),
-            ref,
-        ),
+        "VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
+        (asset_id, SANDBOX_AGENT_ROLE, "anthropic", "llm", reserved, ref),
+    ).fetchone()
+    return LedgerReservation(
+        ledger_id=int(row[0]) if row else None,
+        ref_id=ref,
+        reserved_usd=reserved,
     )
+
+
+def _cost_sink(conn: Any, reservation: LedgerReservation) -> Callable[[Any], None]:
+    """
+    Replace the reserved estimate with the SDK's own measurement, in place.
+
+    Fires from INSIDE the call, while the driver is still on the stack, so a
+    call that reports a cost and THEN fails -- which is exactly what a budget
+    refusal does -- still leaves its measurement on the row. That is the outcome
+    a fixed estimate under-records worst.
+
+    A reported `None` updates NOTHING and the reservation stands at its ceiling.
+    "No measurement was available" and "the call cost nothing" are different
+    facts and only one of them is safe to sum.
+    """
+
+    def sink(amount_usd: Any) -> None:
+        reservation.reported = True
+        if amount_usd is None or reservation.ledger_id is None:
+            return
+        measured = Decimal(str(amount_usd))
+        reservation.measured_usd = measured
+        conn.execute(
+            "UPDATE cost_ledger SET amount_usd = %s WHERE id = %s",
+            (measured, reservation.ledger_id),
+        )
+
+    return sink
 
 
 def _store_verdict(
@@ -424,7 +523,26 @@ class StoredAggregateVerdict:
     rank_spread: float | None
     persona_version: str
     provenance: str
-    predicted_at: Any
+
+    # THE PREDICTION TIMESTAMP IS DELIBERATELY ABSENT, and this is not an
+    # oversight to be helpfully filled in later.
+    #
+    # Plan 08-03 made criterion 3's ordering claim structural by asserting that
+    # the timestamp column's NAME appears NOWHERE in this module
+    # (`tests/test_sandbox_provenance.py::test_the_only_writer_of_this_table_
+    # cannot_supply_a_prediction_time`). If the one module allowed to write the
+    # table cannot name the column, no code path here can supply a value for it,
+    # so the stamp is always the database's own clock at the instant of the
+    # INSERT and a prediction cannot be backdated to before something it did not
+    # actually precede.
+    #
+    # That guard is coarse on purpose -- it does not distinguish a read from a
+    # write -- and reading the column here would have turned it red. Narrowing
+    # it to "not in an INSERT" would have been the tempting fix and the wrong
+    # one: the guard's whole strength is that it needs no judgement about which
+    # statement is which. Nothing displays the timestamp today, so the coarse
+    # guard costs nothing and keeps its strength. If a reader ever genuinely
+    # needs it, read it in THAT module, not in the writer.
 
 
 def read_aggregate_verdicts(
@@ -455,17 +573,21 @@ def read_aggregate_verdicts(
     ids = [int(i) for i in content_variant_ids]
     if not ids:
         return {}
+    # Ordered by `id` rather than by the prediction timestamp, because this
+    # module may not name that column at all -- see `StoredAggregateVerdict`.
+    # The identity column is monotonic per table, so newest-first is the same
+    # ordering by a name this writer is allowed to hold.
     rows = conn.execute(
         "SELECT content_variant_id, verdict, rank_score, persona_version, "
-        "provenance, predicted_at, detail_json FROM sandbox_verdicts "
+        "provenance, detail_json FROM sandbox_verdicts "
         "WHERE persona_ordinal IS NULL AND content_variant_id = ANY(%s) "
-        "ORDER BY predicted_at DESC, id DESC",
+        "ORDER BY id DESC",
         (ids,),
     ).fetchall()
 
     found: dict[int, StoredAggregateVerdict] = {}
-    for variant_id, verdict, rank_score, version, provenance, at, detail in rows:
-        # ORDER BY ... DESC plus first-wins keeps the LATEST summary for a
+    for variant_id, verdict, rank_score, version, provenance, detail in rows:
+        # ORDER BY id DESC plus first-wins keeps the LATEST summary for a
         # variant that was re-judged, rather than an arbitrary one. A variant
         # judged twice is not the normal case, but "arbitrary row" is not an
         # answer a dashboard should ever show.
@@ -481,7 +603,6 @@ def read_aggregate_verdicts(
             rank_spread=detail.get("rank_spread"),
             persona_version=version,
             provenance=provenance,
-            predicted_at=at,
         )
     return found
 
@@ -531,18 +652,26 @@ def run_sandbox(
     """
     judge = classifier or _default_judge
     produced: list[SandboxVerdict] = []
+    reservations: list[LedgerReservation] = []
 
     for ordinal, persona in enumerate(personas):
         # BEFORE the call, not after (WR-05). A call which crashed still
         # consumed tokens, and a ledger written afterwards misses precisely
         # those -- at fifteen to twenty calls per post, that is the largest
         # unrecorded spend surface in the system.
-        _record_llm_cost(conn, asset_id, f"sandbox:{content_variant_id}:{ordinal}")
+        reservation = _record_llm_cost(
+            conn, asset_id, f"sandbox:{content_variant_id}:{ordinal}"
+        )
+        reservations.append(reservation)
 
         answer = judge(
             rendered_path,
             prompt=f"{_SYSTEM_PROMPT}\n\n{persona_prompt(persona)}",
             schema=PersonaJudgment,
+            # Reconciles the row written a line ago with what the call really
+            # cost. See `_cost_sink`, and 04-VERIFICATION for the 20x
+            # under-recording this exists to prevent.
+            on_cost=_cost_sink(conn, reservation),
         )
 
         verdict = SandboxVerdict(
@@ -559,7 +688,7 @@ def run_sandbox(
         produced.append(verdict)
 
     if not produced:
-        return SandboxRun(per_persona=(), aggregate=None)
+        return SandboxRun(per_persona=(), aggregate=None, reservations=())
 
     aggregate = aggregate_panel(produced)
     _store_verdict(
@@ -581,4 +710,8 @@ def run_sandbox(
             },
         ),
     )
-    return SandboxRun(per_persona=tuple(produced), aggregate=aggregate)
+    return SandboxRun(
+        per_persona=tuple(produced),
+        aggregate=aggregate,
+        reservations=tuple(reservations),
+    )
