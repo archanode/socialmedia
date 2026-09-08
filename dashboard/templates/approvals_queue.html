@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Approvals — Media System{% endblock %}
+
+{% block content %}
+<h1>Approvals</h1>
+
+{#
+  D-54: the empty state is the DEFAULT, not an edge case.
+
+  This system has published one real post. For most of this phase's life the
+  honest render IS this one, and a bare table with zero rows would be
+  indistinguishable from a page that failed to load. The copy is fixed by
+  07-UI-SPEC's Copywriting Contract and asserted verbatim in
+  tests/test_dashboard_approvals.py, so a later refactor cannot quietly drop it
+  back to silence.
+
+  Note the table is not rendered at all when empty -- an empty <table> with
+  headers reads as "a list that happens to have nothing in it today", which is
+  a different and less honest statement than "nothing is waiting for you".
+#}
+{% if not rows %}
+<div class="empty-state">
+  <h2>Nothing to review</h2>
+  <p>
+    The pipeline hasn't queued a post for approval yet. Check back after the
+    next scheduled run.
+  </p>
+</div>
+{% else %}
+<table>
+  <thead>
+    <tr>
+      <th scope="col">Post</th>
+      <th scope="col">Channels</th>
+      <th scope="col">Queued</th>
+      <th scope="col">Action</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for row in rows %}
+      {% include "approvals_row.html" %}
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endblock %}

@@ -288,6 +288,12 @@ def test_the_app_never_disables_jinja_autoescaping():
     Asserted structurally because autoescaping is ON BY DEFAULT in
     `Jinja2Templates` -- there is no positive runtime signal to check, only the
     absence of someone turning it off.
+
+    TWO SURFACES, and the second is the one that matters. The first version of
+    this test scanned `app.py` for `|safe`, which was the wrong file: `|safe` is
+    a TEMPLATE filter, so app.py could never contain a real one -- only prose
+    about it, which is exactly what tripped it. A per-field escape bypass would
+    live in the templates, so that is where it is looked for.
     """
     source = (REPO_ROOT / "dashboard" / "app.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
@@ -296,4 +302,14 @@ def test_the_app_never_disables_jinja_autoescaping():
             assert not (
                 isinstance(node.value, ast.Constant) and node.value.value is False
             ), "autoescaping is explicitly disabled in dashboard/app.py"
-    assert "|safe" not in source
+
+    offenders = []
+    for template in sorted((REPO_ROOT / "dashboard" / "templates").rglob("*.html")):
+        body = template.read_text(encoding="utf-8")
+        for bypass in ("|safe", "| safe", "autoescape false", "{% autoescape off"):
+            if bypass in body:
+                offenders.append(f"{template.name}: {bypass}")
+    assert not offenders, (
+        f"a template bypasses autoescaping: {offenders}. Captions rendered here "
+        f"are model-written text (T-07-04)."
+    )

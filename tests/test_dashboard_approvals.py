@@ -162,6 +162,19 @@ def _approval(conn, approval_id):
     ).fetchone()
 
 
+def _text(html: str) -> str:
+    """
+    Rendered copy with runs of whitespace collapsed to single spaces.
+
+    The Copywriting Contract fixes what the OPERATOR READS, and HTML collapses
+    whitespace before they read it -- so a template that wraps a sentence across
+    two lines renders the contract exactly. Comparing raw source instead would
+    make every reflow a test failure while catching no real copy change, and the
+    obvious way to "fix" that is to stop asserting the copy at all.
+    """
+    return " ".join(html.split())
+
+
 def _fingerprint_from(html: str) -> str:
     match = re.search(r'name="fingerprint"\s+value="([^"]+)"', html)
     assert match, "the rendered row carries no payload fingerprint"
@@ -194,11 +207,15 @@ def test_the_empty_queue_renders_the_designed_empty_state(empty_queue):
     with TestClient(app) as client:
         response = client.get("/")
     assert response.status_code == 200
-    assert "Nothing to review" in response.text
+    body = _text(response.text)
+    assert "Nothing to review" in body
     assert (
         "The pipeline hasn't queued a post for approval yet. "
-        "Check back after the next scheduled run." in response.text
+        "Check back after the next scheduled run." in body
     )
+    # Not an empty <table> with headers: that reads as "a list that happens to
+    # have nothing in it today", which is a different and less honest statement
+    # than "nothing is waiting for you".
     assert "<table" not in response.text
 
 

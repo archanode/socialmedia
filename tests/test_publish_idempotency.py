@@ -658,16 +658,32 @@ def test_the_approval_decision_and_every_intent_share_one_transaction():
     in two that both happened to commit" -- the end state is identical. Only the
     source can say which, so the source is what is asserted: the approvals
     decision write and `begin_intent` must both be inside ONE
-    `with conn.transaction():` block in `approve_and_begin`.
+    `with conn.transaction():` block.
+
+    RETARGETED IN PHASE 7 (plan 07-01), and the reason matters more than the
+    change. This test used to read `approve_and_begin`, because that is where
+    the transaction was written. 07-01 extracted that block verbatim into
+    `_finalize_decision` so the dashboard could reach the SAME transaction
+    instead of copying it -- at which point this test failed, not because the
+    guarantee weakened but because its premise (the transaction is lexically
+    inside `approve_and_begin`) stopped being how the guarantee is expressed.
+
+    It was retargeted rather than relaxed. Every original assertion is intact,
+    now aimed at the function that owns the block; and because a transaction in
+    a helper nothing calls would satisfy those assertions vacuously, the test
+    additionally pins BOTH entry points to it. That makes this strictly stronger
+    than the version it replaces: it now covers two approval origins where it
+    used to cover one.
     """
     tree = ast.parse(
         (REPO_ROOT / "publish" / "orchestrator.py").read_text(encoding="utf-8")
     )
-    func = next(
-        node
+    functions = {
+        node.name: node
         for node in ast.walk(tree)
-        if isinstance(node, ast.FunctionDef) and node.name == "approve_and_begin"
-    )
+        if isinstance(node, ast.FunctionDef)
+    }
+    func = functions["_finalize_decision"]
     with_blocks = [node for node in ast.walk(func) if isinstance(node, ast.With)]
     transaction_blocks = [
         block
@@ -680,7 +696,7 @@ def test_the_approval_decision_and_every_intent_share_one_transaction():
         )
     ]
     assert len(transaction_blocks) == 1, (
-        "approve_and_begin must open exactly one conn.transaction() block"
+        "_finalize_decision must open exactly one conn.transaction() block"
     )
 
     inner = list(ast.walk(transaction_blocks[0]))
@@ -700,6 +716,40 @@ def test_the_approval_decision_and_every_intent_share_one_transaction():
     assert any(
         "UPDATE approvals SET decision" in literal for literal in sql_literals
     ), "the approvals DECISION write is not inside the transaction"
+
+    # The block above is only a guarantee if the paths that publish actually
+    # reach it. Without this, `_finalize_decision` could be an orphan holding a
+    # textbook-perfect transaction while both callers wrote their own.
+    for entry_point in ("approve_and_begin", "approve_and_begin_now"):
+        reached = {
+            node.func.id
+            for node in ast.walk(functions[entry_point])
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        }
+        assert "_finalize_decision" in reached, (
+            f"{entry_point} does not reach _finalize_decision -- it has either "
+            f"grown its own transaction or stopped writing the decision at all. "
+            f"Both approval origins must share ONE finalization path (REQ-001)."
+        )
+
+    # And nothing else in the module may open a second one. A transaction
+    # anywhere else in this file is, by construction, a second implementation of
+    # the block above -- which is the exact thing plan 07-01 refactored to avoid.
+    module_transactions = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.With)
+        and any(
+            isinstance(item.context_expr, ast.Call)
+            and isinstance(item.context_expr.func, ast.Attribute)
+            and item.context_expr.func.attr == "transaction"
+            for item in node.items
+        )
+    ]
+    assert len(module_transactions) == 1, (
+        f"publish/orchestrator.py opens {len(module_transactions)} transaction "
+        f"blocks; REQ-001's approval transaction must be the only one"
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -1,0 +1,29 @@
+{#
+  The page shell, and the ONE place the CSRF token is attached.
+
+  `hx-headers` sits on <body> rather than on each button, per 07-UI-SPEC's
+  Interaction Contract. That is a security property, not a tidiness one: one
+  source of truth means a button added by a later plan cannot forget the token,
+  because it inherits it. A per-button scheme is a scheme each new button can
+  omit.
+
+  htmx is loaded from /static, never a CDN (locked stack: no CDN, no webfont, no
+  icon library). 07-06 vendors the real minified file; until it does, the queue
+  degrades to plain form posts, which still work -- the approve form below is a
+  real <form> with a real action, so the page is functional without JavaScript
+  at all.
+#}
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{% block title %}Media System{% endblock %}</title>
+    <link rel="stylesheet" href="/static/tokens.css" />
+  </head>
+  <body hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'>
+    <main>
+      {% block content %}{% endblock %}
+    </main>
+  </body>
+</html>

@@ -1,0 +1,193 @@
+/*
+ * Design tokens -- the slice the approval queue actually uses.
+ *
+ * 07-06 completes the full 07-UI-SPEC token sheet (the icon sprite, the vendored
+ * htmx file, the remaining semantic roles). Only what this one view renders is
+ * defined here, deliberately: a token sheet full of unused roles is a sheet
+ * nobody can tell is wrong.
+ *
+ * NO CDN, NO WEBFONT, NO ICON LIBRARY (locked stack). The font stack is the
+ * operating system's own, which is also why it needs no loading state.
+ *
+ * Contrast, computed rather than asserted: Ink #1f2937 on Dominant #ffffff is
+ * 14.7:1, and on Secondary #f4f5f7 is 13.4:1. Both clear the >=7:1 AAA bar the
+ * UI-SPEC sets, because "poor light, at speed" is the condition the operator
+ * actually reads this in.
+ */
+
+:root {
+  /* 60 / 30 / 10 */
+  --dominant: #ffffff;
+  --secondary: #f4f5f7;
+  --ink: #1f2937;
+  --ink-soft: #4a515c;
+  --accent: #1f4ed8;
+
+  /* Semantic status. Structurally separate from --accent, used nowhere else. */
+  --critical-fg: #b91c1c;
+  --critical-bg: #fff1f1;
+  --success-fg: #15803d;
+  --success-bg: #eafaf0;
+
+  /* Spacing scale */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  --radius: 6px;
+  --border: #dfe3e8;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--dominant);
+  color: var(--ink);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+main {
+  max-width: 900px;
+  margin: 0 auto;
+  padding: var(--space-6) var(--space-4);
+}
+
+h1 {
+  font-size: 24px;
+  line-height: 1.25;
+  margin: 0 0 var(--space-6);
+}
+
+/* Label role */
+.label {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--ink-soft);
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th,
+td {
+  text-align: left;
+  padding: var(--space-3);
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+
+tbody tr:nth-child(even) {
+  background: var(--secondary);
+}
+
+/*
+ * 44x44 minimum touch target, universally. The operator confirms this phase on
+ * a PHONE (07-OPERATOR-ACTIONS item 4), and a control that is comfortable with
+ * a mouse and not with a thumb fails there and only there.
+ */
+button {
+  min-height: 44px;
+  min-width: 44px;
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius);
+  border: 1px solid transparent;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+button.primary {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+button.secondary {
+  background: var(--dominant);
+  color: var(--ink);
+  border-color: var(--border);
+}
+
+button[disabled] {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/*
+ * Focus visibility. Never `outline: none` without an equally visible
+ * replacement -- this operator uses a phone at speed and a keyboard at a desk
+ * in the same week, and losing focus on either is a real failure here.
+ */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.empty-state {
+  padding: var(--space-8) var(--space-4);
+  text-align: center;
+  background: var(--secondary);
+  border-radius: var(--radius);
+}
+
+.empty-state h2 {
+  margin: 0 0 var(--space-2);
+  font-size: 20px;
+}
+
+.empty-state p {
+  margin: 0;
+  color: var(--ink-soft);
+}
+
+/*
+ * Severity is never colour alone (UI-SPEC accessibility requirement): every
+ * status below prints its own word as well as carrying its colour.
+ */
+.status-published {
+  color: var(--success-fg);
+  background: var(--success-bg);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius);
+  font-weight: 600;
+}
+
+.error-line {
+  color: var(--critical-fg);
+  background: var(--critical-bg);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius);
+  margin-top: var(--space-2);
+}
+
+.caption {
+  white-space: pre-wrap;
+}
+
+/*
+ * Mid-request state. htmx sets `.htmx-request` on the indicator target for the
+ * duration of the request; the row also gets aria-busy so a screen reader
+ * announces the change rather than going silent.
+ */
+.htmx-indicator {
+  display: none;
+}
+
+.htmx-request .htmx-indicator {
+  display: inline;
+}
+
+.htmx-request .idle-label {
+  display: none;
+}
