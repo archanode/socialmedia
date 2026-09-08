@@ -22,7 +22,9 @@ is that test.
 
 from __future__ import annotations
 
+import ast
 import json
+import pathlib
 
 import pytest
 
@@ -30,6 +32,8 @@ from connectors.fakes.fake_notification import FakeNotificationPort
 from ops import health
 from orchestrator.reaper import DEFAULT_STALE_AFTER_MINUTES
 from orchestrator.state_machine import create_run
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 def kinds(findings) -> list[str]:
@@ -46,6 +50,83 @@ def age_run(conn, run_id: int, minutes: int) -> None:
 
 def age_events(conn, hours: int) -> None:
     conn.execute("UPDATE events SET ts = now() - make_interval(hours => %s)", (hours,))
+
+
+# ---------------------------------------------------------------------------
+# Module-level isolation for the two tables the new checks read
+# ---------------------------------------------------------------------------
+#
+# `clean_ops_tables` truncates the five ops tables and deliberately not
+# `accounts` -- which was fine while no check read it. `_stale_credentials`
+# now does, and conftest's clean-BEFORE-not-after policy means a row seeded by
+# `tests/test_outbox.py` or `tests/test_tiktok_oauth.py` (both insert an
+# `active` account with a past `token_expires_at`) is still sitting there when
+# this module runs afterwards in the same suite. Without this fixture the
+# "healthy system produces no findings" test would pass alone and fail in a
+# full run -- the worst failure mode a suite can have, because the order that
+# reproduces it is the one nobody runs while debugging.
+#
+# Scoped to this module rather than added to conftest's OPS_TABLES: widening a
+# shared fixture to CASCADE-truncate `accounts` would silently change table
+# state for every other module that uses it.
+
+
+@pytest.fixture(autouse=True)
+def isolate_credential_sources(request, monkeypatch, tmp_path):
+    """
+    Truncate `accounts`, and point the Higgsfield read at a healthy fake file.
+
+    The second half matters as much as the first: the REAL credential file on
+    the operator's machine holds a 24-hour access token, so its `expires_at` is
+    lapsed most of the time. Every test in this module that asserts an exact
+    `kinds(findings)` list would otherwise be measuring the operator's login
+    history rather than the code under test.
+
+    A test that wants a DIFFERENT credential state calls
+    `write_higgsfield_credential` itself; monkeypatch applies in call order, so
+    the later setattr wins.
+    """
+    write_higgsfield_credential(monkeypatch, tmp_path)
+
+    wanted = {"clean_ops_tables", "clean_b5_tables", "db_conn"}
+    if not wanted & set(request.fixturenames):
+        return
+    conn = request.getfixturevalue("db_conn")
+    conn.execute("TRUNCATE accounts CASCADE")
+
+
+def write_higgsfield_credential(
+    monkeypatch,
+    tmp_path,
+    *,
+    access_token: str = "a0",
+    refresh_token: str | None = "r0",
+    expires_at: int | None = 1_788_000_000,
+    raw: str | None = None,
+) -> pathlib.Path:
+    """
+    Write a FAKE credential file and point the module at it.
+
+    Token values here are literals invented by this test file. Nothing reads
+    the operator's real `credentials.json` in this module, and nothing may:
+    the check needs the expiry and whether a refresh token exists, never a
+    token value.
+    """
+    path = tmp_path / "credentials.json"
+    if raw is not None:
+        path.write_text(raw, encoding="utf-8")
+    else:
+        payload: dict[str, object] = {"access_token": access_token}
+        if refresh_token is not None:
+            payload["refresh_token"] = refresh_token
+        if expires_at is not None:
+            payload["expires_at"] = expires_at
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+    from generation import higgsfield_cli
+
+    monkeypatch.setattr(higgsfield_cli, "CRED_PATH", path)
+    return path
 
 
 # ---------------------------------------------------------------------------
@@ -302,6 +383,286 @@ def test_an_intent_that_is_merely_in_flight_does_not_page(clean_ops_tables):
     )
     findings = health.check_health(conn, FakeNotificationPort())
     assert "intent.stale" not in kinds(findings)
+
+
+# ---------------------------------------------------------------------------
+# 6. A stale credential -- ROADMAP criterion 5's "stale token", both sources
+# ---------------------------------------------------------------------------
+#
+# Every test here carries `stale_token` in its name so `-k stale_token` selects
+# the set. The plan's verification command is that filter, and a `-k` that
+# matches nothing exits 0 and looks exactly like a pass.
+
+
+def seed_account(conn, *, expires_at_sql: str, status: str = "active") -> int:
+    """One asset -> channel -> account chain, with a controlled token expiry."""
+    asset_id = conn.execute(
+        "INSERT INTO assets (slug, name, status) VALUES (%s, %s, %s) RETURNING id",
+        ("health-stale-token", "Health Stale Token Asset", "active"),
+    ).fetchone()[0]
+    channel_id = conn.execute(
+        "INSERT INTO channels (asset_id, platform, handle, status) "
+        "VALUES (%s, %s, %s, %s) RETURNING id",
+        (asset_id, "tiktok", "@health_stale_token", "active"),
+    ).fetchone()[0]
+    return conn.execute(
+        "INSERT INTO accounts (channel_id, credential_ref, token_expires_at, status) "
+        f"VALUES (%s, %s, {expires_at_sql}, %s) RETURNING id",  # noqa: S608
+        (channel_id, "health-test-credential", status),
+    ).fetchone()[0]
+
+
+@pytest.mark.slow
+def test_stale_token_an_absent_higgsfield_credential_is_a_finding(
+    clean_ops_tables, monkeypatch, tmp_path
+):
+    """
+    No credential file at all means generation cannot run and no code path can
+    fix it -- only a human at a browser can.
+    """
+    from generation import higgsfield_cli
+
+    monkeypatch.setattr(higgsfield_cli, "CRED_PATH", tmp_path / "gone.json")
+
+    findings = health.check_health(clean_ops_tables, FakeNotificationPort())
+
+    assert "credential.stale" in kinds(findings)
+    stale = [f for f in findings if f.kind == "credential.stale"][0]
+    assert stale.subject == health.HIGGSFIELD_SUBJECT
+
+
+@pytest.mark.slow
+def test_stale_token_a_torn_higgsfield_credential_is_a_finding(
+    clean_ops_tables, monkeypatch, tmp_path
+):
+    """
+    T-03-01's signature: the CLI rewrites this file IN PLACE with no
+    transactional guarantee, so an unparseable read is a crash inside the
+    rotation window, not a formatting quirk.
+    """
+    write_higgsfield_credential(monkeypatch, tmp_path, raw="{not json")
+
+    findings = health.check_health(clean_ops_tables, FakeNotificationPort())
+
+    assert "credential.stale" in kinds(findings)
+
+
+@pytest.mark.slow
+def test_stale_token_a_higgsfield_credential_with_no_refresh_token_is_a_finding(
+    clean_ops_tables, monkeypatch, tmp_path
+):
+    """
+    An access token with nothing behind it is the state CLAUDE.md deviation 5
+    calls out: a crash mid-rotation that loses the refresh token costs the
+    account until somebody re-authenticates in a browser.
+    """
+    write_higgsfield_credential(monkeypatch, tmp_path, refresh_token=None)
+
+    findings = health.check_health(clean_ops_tables, FakeNotificationPort())
+
+    assert "credential.stale" in kinds(findings)
+
+
+@pytest.mark.slow
+def test_stale_token_a_lapsed_but_renewable_higgsfield_access_token_is_not_a_finding(
+    clean_ops_tables, monkeypatch, tmp_path
+):
+    """
+    THE negative control, and the reason this check is not the plan's literal
+    "expires_at in the past" predicate.
+
+    The Higgsfield access token lives 24 HOURS and the CLI renews it on use
+    (03-RESEARCH measured a read-only `workspace list` rotating it silently).
+    A finding on every lapsed access token would fire every single day on a
+    perfectly healthy machine -- the "alert that fires on healthy behaviour
+    gets muted" failure this module's own docstring is built around. What is
+    reported is the state no code path can recover from: absent, torn, or with
+    no refresh token behind it.
+    """
+    write_higgsfield_credential(
+        monkeypatch, tmp_path, expires_at=1, refresh_token="still-here"
+    )
+
+    findings = health.check_health(clean_ops_tables, FakeNotificationPort())
+
+    assert "credential.stale" not in kinds(findings)
+
+
+@pytest.mark.slow
+def test_stale_token_an_account_token_lapsed_past_the_grace_is_a_finding(
+    clean_b5_tables,
+):
+    """
+    The SECOND source. `accounts.token_expires_at` is written by
+    `connectors/tiktok_oauth.py`'s refresh, so an expiry this far in the past
+    means no refresh has run in a full publishing cadence.
+    """
+    conn = clean_b5_tables
+    account_id = seed_account(
+        conn,
+        expires_at_sql=(
+            f"now() - make_interval(hours => "
+            f"{health.ACCOUNT_TOKEN_LAPSED_GRACE_HOURS + 1})"
+        ),
+    )
+
+    findings = health.check_health(conn, FakeNotificationPort())
+
+    assert "credential.stale" in kinds(findings)
+    stale = [f for f in findings if f.kind == "credential.stale"][0]
+    assert stale.subject == f"account:{account_id}"
+
+
+@pytest.mark.slow
+def test_stale_token_the_two_sources_do_not_collide_on_the_suppression_key(
+    clean_b5_tables, monkeypatch, tmp_path
+):
+    """
+    Same `kind`, disjoint `subject` -- so a dead Higgsfield credential and a
+    dead TikTok account page independently instead of one silently suppressing
+    the other for an hour.
+    """
+    conn = clean_b5_tables
+    monkeypatch.setattr(
+        __import__("generation.higgsfield_cli", fromlist=["x"]),
+        "CRED_PATH",
+        tmp_path / "gone.json",
+    )
+    account_id = seed_account(
+        conn,
+        expires_at_sql=(
+            f"now() - make_interval(hours => "
+            f"{health.ACCOUNT_TOKEN_LAPSED_GRACE_HOURS + 1})"
+        ),
+    )
+
+    findings = health.check_health(conn, FakeNotificationPort())
+    subjects = sorted(f.subject for f in findings if f.kind == "credential.stale")
+
+    assert subjects == sorted([health.HIGGSFIELD_SUBJECT, f"account:{account_id}"])
+    assert len({f.key for f in findings if f.kind == "credential.stale"}) == 2
+
+
+@pytest.mark.slow
+def test_stale_token_an_account_merely_between_posts_is_not_a_finding(
+    clean_b5_tables,
+):
+    """
+    Negative control for the check above. TikTok access tokens live 24h and
+    `TokenLifecycle.preflight` renews them LAZILY, at publish time -- so
+    between two posts a healthy account's token is lapsed by design. Paging on
+    that would page on the ordinary resting state of a working system.
+    """
+    conn = clean_b5_tables
+    seed_account(conn, expires_at_sql="now() - make_interval(hours => 2)")
+
+    findings = health.check_health(conn, FakeNotificationPort())
+
+    assert "credential.stale" not in kinds(findings)
+
+
+@pytest.mark.slow
+def test_stale_token_an_account_that_was_never_authorised_is_not_paged_about(
+    clean_b5_tables,
+):
+    """
+    A `pending` account has never completed OAuth. It is a setup step nobody
+    has done, not a credential that went stale, and it would page forever.
+    """
+    conn = clean_b5_tables
+    seed_account(
+        conn,
+        expires_at_sql=(
+            f"now() - make_interval(hours => "
+            f"{health.ACCOUNT_TOKEN_LAPSED_GRACE_HOURS + 1})"
+        ),
+        status="pending",
+    )
+
+    assert "credential.stale" not in kinds(
+        health.check_health(conn, FakeNotificationPort())
+    )
+
+
+def test_stale_token_the_check_uses_the_public_wrapper_never_the_private_snapshot():
+    """
+    Static, not behavioural. `_snapshot` is private to
+    `generation/higgsfield_cli.py`; reaching into it from `ops/health.py` would
+    work perfectly and be exactly the convention `connectors/ports.py`'s
+    `extract_post_id` collapse (WINDOWS #21 / WR-09) exists to stop. A
+    behavioural test cannot tell the two spellings apart -- this one can.
+    """
+    source = (REPO_ROOT / "ops" / "health.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "generation.higgsfield_cli":
+            imported.update(alias.name for alias in node.names)
+
+    assert "credential_snapshot" in imported, (
+        "ops/health.py must read the credential through the public wrapper"
+    )
+    assert "_snapshot" not in imported
+    assert "_snapshot" not in source, "no reach into the private name, in any form"
+
+
+def test_stale_token_the_public_wrapper_exposes_no_more_than_the_private_one(
+    monkeypatch, tmp_path
+):
+    """
+    T-07-14. The wrapper is a rename, not a widening: same keys, same
+    fingerprints, and no raw token in either.
+    """
+    from generation import higgsfield_cli
+
+    write_higgsfield_credential(
+        monkeypatch, tmp_path, access_token="ACCESS-SECRET", refresh_token="REFRESH-SECRET"
+    )
+
+    public = higgsfield_cli.credential_snapshot()
+
+    assert public == higgsfield_cli._snapshot()
+    assert "ACCESS-SECRET" not in json.dumps(public)
+    assert "REFRESH-SECRET" not in json.dumps(public)
+
+
+@pytest.mark.slow
+def test_stale_token_no_raw_token_value_reaches_a_finding_or_the_event_log(
+    clean_ops_tables, monkeypatch, tmp_path
+):
+    """
+    The finding body goes to Telegram and the detail goes to `events`. Neither
+    may carry a token -- which is why the finding is built from the SNAPSHOT
+    (fingerprints and an expiry) and never from the file's contents.
+    """
+    conn = clean_ops_tables
+    write_higgsfield_credential(
+        monkeypatch,
+        tmp_path,
+        access_token="ACCESS-SECRET",
+        refresh_token=None,
+    )
+    notifier = FakeNotificationPort()
+
+    findings = health.check_health(conn, notifier)
+    assert "credential.stale" in kinds(findings)
+
+    haystack = json.dumps(
+        [
+            [f.title, f.body, f.detail]
+            for f in findings
+            if f.kind == "credential.stale"
+        ]
+        + notifier.pages,
+        default=str,
+    )
+    assert "ACCESS-SECRET" not in haystack
+
+    logged = conn.execute(
+        "SELECT detail FROM events WHERE category = 'health.finding'"
+    ).fetchall()
+    assert "ACCESS-SECRET" not in json.dumps(logged, default=str)
 
 
 # ---------------------------------------------------------------------------
