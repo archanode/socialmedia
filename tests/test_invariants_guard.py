@@ -470,3 +470,66 @@ def test_budget_override_and_refusal_of_a_nonsense_budget():
     for bad in (0, -1, -0.01):
         with pytest.raises(ValueError):
             build_agent_options(max_budget_usd=bad)
+
+
+# ---------------------------------------------------------------------------
+# REQ-008, population 2: the BUILD HARNESS
+# ---------------------------------------------------------------------------
+#
+# Everything above governs the agents this system RUNS. 06-SECURITY found the
+# other population: Claude Code sessions developing this repo, whose permissions
+# come from `.claude/settings.json` -- which had no rule at all, and it was a
+# development session that actually edited `config/invariants.yaml` in Phase 6.
+# Not a broken control; a headline sentence ("read-only to agents") broader than
+# the enforcement beneath it. REQ-008's text now names both populations and this
+# is population 2's witness, so the rule cannot be quietly dropped.
+
+
+WRITE_CAPABLE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
+
+
+def _harness_deny_rules() -> list[str]:
+    import json
+
+    settings_path = REPO_ROOT / ".claude" / "settings.json"
+    assert settings_path.exists(), (
+        "the build harness has no settings.json, so it carries no deny rule "
+        "and REQ-008's second population is unenforced"
+    )
+    document = json.loads(settings_path.read_text(encoding="utf-8"))
+    return list(document.get("permissions", {}).get("deny", []))
+
+
+def test_the_build_harness_denies_every_write_capable_tool_on_the_invariants():
+    """
+    REQ-008 for the sessions that BUILD this repo, not the ones it runs.
+
+    Asserted per tool rather than as a set comparison so a partial rule -- three
+    of the four, which is what an edit under time pressure produces -- names the
+    tool that is missing.
+    """
+    rules = _harness_deny_rules()
+    relative = INVARIANTS_PATH.relative_to(REPO_ROOT).as_posix()
+    for tool in WRITE_CAPABLE_TOOLS:
+        assert f"{tool}({relative})" in rules, (
+            f"`.claude/settings.json` does not deny {tool} on {relative}; a "
+            f"development session can write the governance file"
+        )
+
+
+def test_the_harness_rule_names_the_path_the_hook_protects():
+    """
+    Non-vacuity, and the failure it is aimed at is a rename.
+
+    The deny rules are STRINGS in a JSON file with no reference to the constant
+    the production hook canonicalises. Moving or renaming `invariants.yaml`
+    updates `INVARIANTS_PATH` and leaves the harness denying a path that no
+    longer exists -- silently, since a deny rule for a missing file raises
+    nothing. This asserts the two still describe the same file.
+    """
+    relative = INVARIANTS_PATH.relative_to(REPO_ROOT).as_posix()
+    assert (REPO_ROOT / relative).exists(), (
+        f"{relative} does not exist, so every harness deny rule naming it is "
+        f"protecting nothing"
+    )
+    assert any(relative in rule for rule in _harness_deny_rules())

@@ -398,17 +398,34 @@ class HoldoutNotAMinority(Exception):
     holdout post and the gate returns `reason="unsupported"` forever, for every
     challenger, with a clean audit trail saying the evidence was sufficient and
     against it. A wrong answer that looks like a careful one. Refusing by name
-    is the only honest thing available until the comparator population and the
-    holdout are made disjoint -- see `holdout_evidence` for why that is a design
-    change and not a fix.
+    was the only honest thing available while the holdout was the whole
+    channel; since T-06-15 (2026-09-08) the holdout is filtered to the
+    challenger's own attribute predicate, which makes the regime rarer without
+    making it unreachable -- a challenger is free to write a BROAD predicate,
+    and this still refuses it. See `holdout_evidence`.
+
+    THE COUNTS ARE PER `kind` AND INSIDE THE COMPARISON WINDOW (06-VERIFICATION
+    NF-1). The first version of this guard counted every scored post on the
+    channel, ALL TIME and ALL KINDS, against a holdout drawn from a trailing
+    window -- so it reduced to `post_challenger <= pre_challenger` and stayed
+    SILENT on any channel with more history behind the challenger than ahead of
+    it, which is every channel this system will ever have. It was therefore
+    quietest in exactly the steady state the paragraph above names. The pool is
+    now counted with the RANKS' OWN PREDICATES.
     """
 
     def __init__(
-        self, message: str, *, holdout_size: int, pool_size: int
+        self,
+        message: str,
+        *,
+        holdout_size: int,
+        pool_size: int,
+        kind: str | None = None,
     ) -> None:
         super().__init__(message)
         self.holdout_size = holdout_size
         self.pool_size = pool_size
+        self.kind = kind
 
 
 class HoldoutUnaccounted(Exception):
@@ -1610,54 +1627,90 @@ def build_reward_pool(
 
 
 def _require_holdout_is_a_minority(
-    conn: psycopg.Connection, holdout: list[int]
+    conn: psycopg.Connection, holdout: list[int], *, now: dt.datetime
 ) -> None:
     """
     Refuse a holdout that is a majority of the population its ranks came from.
 
-    THE POOL IS THE SCORED POSTS ON THE HOLDOUT'S OWN CHANNELS, and it is an
-    APPROXIMATION of the per-post comparator set rather than that set exactly.
-    `_comparator_values` builds a comparator list PER POST, filtered by `kind`
-    and by whether each candidate had matured at the moment that post was
-    scored, so no single count reproduces all of them. What the approximation
-    gets exactly right is the property being tested -- whether the holdout is
-    most of its own channel's scored history -- and it errs in the SAFE
-    direction: the true per-post pools are subsets of this one, so a holdout
-    that is a minority here may still be a majority of some individual post's
-    comparators, and a holdout that is a majority here is a majority of every
-    one of them.
+    THE POOL IS COUNTED WITH THE RANKS' OWN PREDICATES: same channel, same
+    `kind`, inside the trailing `COMPARISON_WINDOW_DAYS`, scored. That is what
+    `_comparator_values` selects, so the count is a mirror of the denominator
+    the percentile ranks were actually taken against, and the comparison is
+    made PER KIND -- a still image and a thirty-second video do not share a
+    distribution, so they do not share a majority test either.
+
+    WHY THIS IS NOT THE ALL-TIME COUNT IT USED TO BE (06-VERIFICATION NF-1)
+    ------------------------------------------------------------------------
+    The first version counted every scored post on the holdout's channels with
+    no window predicate and no `kind` predicate. Against a holdout that is
+    every scored post since the challenger's birth, that comparison reduces to
+
+        len(holdout) * 2 <= pre_challenger + len(holdout)
+          <=>  len(holdout) <= pre_challenger
+
+    -- it passed whenever the challenger had less history ahead of it than
+    behind it. A channel with a year of scored posts before the challenger
+    therefore had a full year of silence available, while the degenerate state
+    this guard exists to catch arrives after `COMPARISON_WINDOW_DAYS`. The
+    guard was quietest in precisely the steady state its own docstring names.
+
+    STILL AN APPROXIMATION, AND IN WHICH DIRECTION
+    -----------------------------------------------
+    `_comparator_values` builds a comparator list PER POST and excludes each
+    candidate that had not matured at the moment that post was scored, so no
+    single count reproduces every one of them. `composite_score IS NOT NULL`
+    stands in for that -- a post has no composite until its window closed --
+    and the remaining slack is the ordering WITHIN the window. Holdout members
+    that fall outside the window are not counted on either side: they were
+    ranked against a window that has since rolled past, and counting them
+    against today's pool would refuse for a reason that is not this one.
 
     An EMPTY holdout is not refused: zero observations give Beta(1,1) and
     `evidence_verdict` refuses that on sufficiency, naming the evidence
-    threshold, which is the refusal an operator can act on.
+    threshold, which is the refusal an operator can act on. A holdout entirely
+    outside the window reaches the same refusal by the same route.
     """
     if not holdout:
         return
-    row = conn.execute(
-        "SELECT count(*) "
+    ids = [int(value) for value in holdout]
+    rows = conn.execute(
+        "SELECT i.kind, "
+        "       count(*) FILTER (WHERE p.id = ANY(%s)) AS holdout_n, "
+        "       count(*) AS pool_n "
         "  FROM post_scores s "
         "  JOIN publications p ON p.id = s.publication_id "
+        "  JOIN content_items i ON i.id = p.content_item_id "
         " WHERE p.channel_id IN ("
         "         SELECT DISTINCT p2.channel_id FROM publications p2 "
         "          WHERE p2.id = ANY(%s))"
-        "   AND s.composite_score IS NOT NULL",
-        ([int(value) for value in holdout],),
-    ).fetchone()
-    pool_size = int(row[0])
-    if len(holdout) * 2 <= pool_size:
-        return
-    raise HoldoutNotAMinority(
-        f"the held-out set is {len(holdout)} of the {pool_size} scored "
-        f"publication(s) on its own channel(s). Success is a percentile RANK "
-        f"against that same population, so a holdout holding more than half of "
-        f"it contains the population's own median: its success rate is pinned "
-        f"near {SUCCESS_PERCENTILE} by construction and REQ-006's support bar "
-        f"cannot be cleared however good the strategy is. This is refused "
-        f"rather than answered, because the number that would come back reads "
-        f"exactly like a strategy the evidence is against.",
-        holdout_size=len(holdout),
-        pool_size=pool_size,
-    )
+        "   AND s.composite_score IS NOT NULL "
+        "   AND p.published_at IS NOT NULL "
+        "   AND p.published_at >= %s "
+        " GROUP BY i.kind "
+        " ORDER BY i.kind",
+        (ids, ids, now - dt.timedelta(days=COMPARISON_WINDOW_DAYS)),
+    ).fetchall()
+
+    for kind, holdout_n, pool_n in rows:
+        holdout_n = int(holdout_n)
+        pool_n = int(pool_n)
+        if holdout_n == 0 or holdout_n * 2 <= pool_n:
+            continue
+        raise HoldoutNotAMinority(
+            f"the held-out set is {holdout_n} of the {pool_n} scored "
+            f"{kind!r} publication(s) on its own channel(s) inside the "
+            f"trailing {COMPARISON_WINDOW_DAYS} days. Success is a percentile "
+            f"RANK against that same population, so a holdout holding more "
+            f"than half of it contains the population's own median: its "
+            f"success rate is pinned near {SUCCESS_PERCENTILE} by "
+            f"construction and REQ-006's support bar cannot be cleared "
+            f"however good the strategy is. This is refused rather than "
+            f"answered, because the number that would come back reads exactly "
+            f"like a strategy the evidence is against.",
+            holdout_size=holdout_n,
+            pool_size=pool_n,
+            kind=str(kind),
+        )
 
 
 def _require_pool_accounts_for_every_id(
@@ -1716,6 +1769,7 @@ def holdout_evidence(
     attribute: str,
     value: str,
     winsorize_fraction: float,
+    now: dt.datetime,
 ) -> OwnEvidence:
     """
     The OWN-EVIDENCE a set of scored publications carries. REQ-023's seam, filled.
@@ -1770,41 +1824,41 @@ def holdout_evidence(
     So this refuses, loudly and by name, rather than returning a number whose
     meaning has quietly inverted. `HoldoutNotAMinority` carries both counts.
 
-    WHAT THIS DOES *NOT* FIX, AND WHY IT IS NOT A FIX-PASS JOB
-    -----------------------------------------------------------
-    06-REVIEW CR-02 has three parts and this closes only the third.
+    WHAT CLOSED IT, AND WHAT IS STILL OPEN (T-06-15, 2026-09-08)
+    --------------------------------------------------------------
+    06-REVIEW CR-02 had three parts. All three now have an answer.
 
-      (a) THE HOLDOUT IS NOT FILTERED TO THE CHALLENGER'S ATTRIBUTES.
-          `learning_stage._temporal_split` selects every scored post under the
-          asset or channel and `evidence_for` stamps it
-          `attribute="strategy", value=f"id:{id}"` -- a LABEL, not a filter.
-          REQ-005 requires "~20-30 observations OF THE RELEVANT ATTRIBUTE" and
-          the gate is handed observations of the channel.
+      (a) THE HOLDOUT IS FILTERED TO THE CHALLENGER'S ATTRIBUTES.
+          `learning_stage._attribute_predicate` reads a `content_attributes`
+          predicate off the challenger's own `constraints_json` and
+          `_temporal_split` puts it in the `WHERE` clause, so the rows this
+          function scores were selected BY the attribute the verdict is
+          labelled with. A challenger naming no predicate is REFUSED by name;
+          there is no permissive default, because "no predicate" and "every
+          post on the channel" select the same population and that population
+          was the defect. The Phase-5 cascade does not emit the key yet, so in
+          production every challenger takes that refusal -- which is the point:
+          nothing can be promoted on channel-wide evidence in the meantime.
 
-          IT CANNOT BE FILTERED TODAY. `agents.hypotheses.Hypothesis` carries
-          `claim` (prose), `target_kpi`, `predicted_direction`, `threshold`,
-          `evaluation_window_days` and `baseline_ref` (prose). NOTHING on a
-          hypothesis names a `content_attributes` column or value, and
-          `constraints` is an unschema'd `dict[str, Any]`. There is no
-          structured attribute predicate on a challenger to filter by, so
-          implementing (a) means extending REQ-011's schema, having the CMO/SMM
-          cascade populate it, validating it, and deciding what happens to every
-          existing challenger that has none. That is a design change across
-          Phase 5's agent contracts, not a fix.
+      (b) THE HOLDOUT POSTS WERE MADE UNDER THE INCUMBENT, and that remains
+          true. A challenger is by definition not active. What (a) selects is
+          the REQ-012 exploration-slot posts carrying the challenger's
+          attribute combination, published while the incumbent ran, so the
+          evidence is about the ATTRIBUTES and not about the strategy's
+          execution. No split can close that -- it needs the challenger to have
+          run -- and the honest reading of a promotion is therefore "these
+          attributes performed", not "this strategy would".
 
-      (b) THE HOLDOUT POSTS WERE MADE UNDER THE INCUMBENT. A challenger is by
-          definition not active, so nothing was ever published under it. The
-          only coherent reading is REQ-012's exploration quota -- posts carrying
-          the challenger's attributes, made in exploration slots under the
-          incumbent -- and identifying those needs exactly the structured
-          attribute (a) does not have. (a) and (b) are one piece of work.
+      (c) A MAJORITY HOLDOUT IS REFUSED, and since 06-VERIFICATION NF-1 the
+          count that decides it uses the RANKS' own predicates rather than an
+          all-time all-kind count that reduced to `post <= pre`.
 
     Both are recorded rather than papered over, and the refusal below means the
     gate now fails LOUDLY in the regime where its answer had become meaningless,
     instead of quietly returning the wrong reason forever.
     """
     holdout = list(publication_ids)
-    _require_holdout_is_a_minority(conn, holdout)
+    _require_holdout_is_a_minority(conn, holdout, now=now)
     pool = build_reward_pool(
         conn,
         holdout,

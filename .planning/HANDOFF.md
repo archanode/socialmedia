@@ -34,6 +34,194 @@ unblocks execution.
 
 ---
 
+## 2026-09-08 — PHASE 6 IS BUILT, REVIEWED, AUDITED, VERIFIED, AND ITS FINDINGS ARE DISPOSITIONED
+
+**Read this section and the four Phase-6 artifacts before touching the learning loop.** Everything
+below is closed or explicitly named as open. Nothing is left implied.
+
+### The one thing you must not do
+
+**Do not flip `learning_trigger_enabled` before `db.migrate` has run 014 → 016, and do not
+separate the two.** Production is at **013**. Six mitigations exist only in the suite's database —
+the posteriors provenance columns, the playbook NOT NULLs and `evidence_source`,
+`negative_signal_unmeasurable`, the `strategy_freezes` table (no table, no freeze), the posteriors
+unique index, and the `posterior_folds` ledger. This is **fail-closed by crash**: every one of
+those statements names a missing column, so against 013 the stage raises and dead-letters. But if
+those bodies ever run against 013 with errors suppressed, four threats open at once and — per
+migration 016's own comment — **the double-fold becomes undetectable afterwards**, because
+`own_evidence`'s audit doubles on both sides.
+
+### Where the phase actually stands
+
+| artifact | verdict |
+|---|---|
+| `06-REVIEW.md` | 5 Criticals, all fixed; CR-01 fixed *better* than asked |
+| `06-SECURITY.md` | **SECURED** — 23/24 closed, 1 below threshold. Was OPEN_THREATS until T-06-15's disposition on 2026-09-08 |
+| `06-VERIFICATION.md` | **gaps_found**, dispositioned 2026-09-08. 2/7 criteria MET, 2 PARTIAL, 1 BLOCKED, 2 NOT MET |
+
+**The verification's verdict has not been revised upward and should not be.** Five of its seven
+shortfalls trace to one line in the phase contract — *"Depends on: enough accumulated real post
+data for the windows to have closed"* — and that is still false. `pipeline_runs` holds **890 rows,
+every one `pipeline_type='tracer'`**. No learning or strategy run has ever existed. Production holds
+zero `post_scores` rows. This phase is evidence about **mechanism** and about nothing else, and
+every artifact in it says so.
+
+### T-06-15 — the disposition, and why neither offered option was taken
+
+The security audit put a choice: *accepted risk with a named follow-on*, or *leave blocking*.
+**Neither, as written.** A documentary accepted risk would have armed itself on the operator's next
+obvious action — DV-8 already says the day someone writes the governance numbers is the day the
+register goes live, and promotion refuses today only because every key is null. Nothing would have
+stood between writing a threshold and a promotion decided on channel-wide evidence carrying a clean
+audit trail.
+
+The threat was never that the gate is bypassed. It is that the gate was **fed the wrong
+population**: `_temporal_split` selected every scored post under the asset, and `evidence_for`
+stamped `attribute="strategy", value="id:N"` — **a label, not a filter**. Evidence about a channel,
+presented as evidence about a strategy. That is CLAUDE.md's laundering shape arriving through a
+promotion gate.
+
+**So the gate side was closed in code:**
+
+- `_attribute_predicate` reads a `content_attributes` predicate off the challenger's own
+  `constraints_json`, validates its keys against `strategy.correlation.CATEGORICAL_COLUMNS`, and
+  **refuses by name when there is none.** No permissive default — "no predicate" and "every post on
+  the channel" select the same rows, and those rows were the defect. A malformed predicate is
+  refused too, naming the offending column, because being silently ignored is the dangerous
+  direction.
+- `_temporal_split` filters **the holdout** by it. The `attribute="strategy"` label now describes
+  rows a filter actually chose.
+- **The motivating side stays unfiltered on purpose.** It exists to be excluded — it is what
+  REQ-023's "disjoint from the posts that motivated it" is disjoint *from* — and what motivated a
+  challenger is the *incumbent's* performance. A broader exclusion set is the safer one.
+
+**Consequence you need to expect: every challenger in production is refused today.** The Phase-5
+cascade does not emit the key. That is the intended state — promotion is unreachable *by design*
+rather than by accident — and it is in WINDOWS so nobody later mistakes it for a working promotion
+path. The upstream half is now **Phase 6.1** in the roadmap.
+
+**What no split can close, and the artifacts must not claim:** the held-out posts were made under
+the **incumbent**. What the predicate selects is REQ-012 exploration-slot posts carrying the
+challenger's attribute combination, published while the incumbent ran. The evidence is about the
+**attributes**, not the strategy's execution. The honest reading of any promotion is *"these
+attributes performed"*.
+
+### The finding worth carrying forward, which is still open
+
+**Criterion 2's negative result does not survive a change of noise model.** Same builder, same
+volume, same governance values, `effect=0.0`, three noise regimes:
+
+| regime | promoted |
+|---|---|
+| i.i.d. lognormal (what the fixture draws) | 0/6 |
+| AR(1) φ=0.85 | 0/6 |
+| zero-drift **random walk** | **2/6** |
+
+Real platform metrics are autocorrelated. The standing regression proves the system does not learn
+from nothing **only for the one noise shape it happens to draw**. Filed in WINDOWS, not fixed —
+widening the battery turns a green regression red the day it lands, and that is a decision, not a
+cleanup.
+
+**And the composition it exposed is the thing to remember.** In both promoting seeds the
+step-change detector *did* see the drift and classified it a `rise`. CR-03's fix — correct — means
+a rise is reported rather than frozen. Under T-06-15 — also correctly described — an exogenous
+platform lift and a challenger's success were the same observation. **The one control that noticed
+was the one told not to act.** Two individually-right decisions composing into a hole neither the
+review nor the audit could see, because each was looking at one of them. T-06-15's closure
+**narrows** this materially: the holdout is attribute-filtered now, so a platform-wide lift no
+longer arrives as a challenger's evidence. **Narrowed is not closed** — it wants a re-run against
+the new gate before anyone calls it gone.
+
+### What else was closed on 2026-09-08
+
+**NF-1 (verification blocker).** `_require_holdout_is_a_minority` counted **all-time, all-kind**
+scored posts while the ranks it guards come from a **trailing-90-day, same-kind** window. It
+therefore reduced to `post_challenger <= pre_challenger` and was **silent on any channel with more
+history behind the challenger than ahead of it** — which is every channel this system will have —
+while the degenerate state it exists to catch arrives after ~90 days. It was quietest in exactly
+the steady state its own docstring names. Now counted with the ranks' own predicates, per `kind`,
+and the refusal names which kind.
+
+**NF-3 (integrity).** Six requirements carried `[x]` against status rows saying *Partial*. Its own
+header said six and its body listed **seven** — REQ-004 was over-listed; that row reads **Met**.
+The six are REQ-005, 006, 019, 022, 023, 024 and all are now `[~]`. **The root cause was that
+`[x]`/`[~]`/`[ ]` had no legend anywhere** — `[~]` had been used exactly once, explained inline
+under REQ-020. A private convention is how six requirements came to read as complete to a milestone
+audit. `.planning/REQUIREMENTS.md` now defines all three and states which side wins on
+disagreement: **the table is right and the checkbox is the bug.**
+
+**REQ-008's scope.** Its text now names **two** agent populations — the agents this system runs
+(hook + options validator, two layers, in code) and **the build harness**, which had no rule at all
+until a Phase-6 fix pass edited `config/invariants.yaml` and flagged it rather than doing it
+silently. `.claude/settings.json` carries the deny rules, and `tests/test_invariants_guard.py` now
+witnesses them, so the rule cannot be silently dropped and a rename cannot leave it protecting
+nothing. Never a broken control — a headline sentence broader than the enforcement beneath it.
+
+**WARN-2, and the correction mattered more than the fix.** `LEARNING_PIPELINE_MODULES` is derived
+from disk now. But the docstring had claimed the scan checked *"the IMPORT GRAPH of every module
+the pipeline reaches"*, and the true closure from `learning_stage.py` is **38 first-party modules**
+— it reaches `orchestrator/agent_stage.py`, `agents/roster.py` and `research/tagging.py` through
+the state-machine registry and the roster. **A transitive scan would go red for a true fact stated
+wrongly: reachability through an import is not a call.** What is enforceable is that no module the
+loop is *made of* reaches a model, directly or through another owned module. That the loop spends
+nothing is a different claim with a different witness — `cost_ledger`.
+
+### One red test on main, and it is not from this work
+
+`tests/test_strategy_promotion.py::test_rollback_rate_reads_rollbacks_over_promotions` **fails
+deterministically on merged `main`.** Reproduced from the unmodified shared checkout, so it is not
+caused by the 2026-09-08 changes — and it **passed** in the 2026-09-07 verification (chunk `[r-z]`,
+1057 passed), so it appeared between then and now.
+
+`rollback_rate` returns `promotions=2, rollbacks=0`. The two `strategy.promoted` rows land inside
+the window and the `strategy.rolled_back` row does not, although all three go through the same
+`log_event`, on the same connection, microseconds apart. That asymmetry rules out the obvious
+explanations, and each was checked rather than assumed:
+
+- **not clock skew** — the promotions counted, and they are stamped by the same DB `now()`;
+- **not a category-constant mismatch** — all three literals verified against `rollback_rate`'s
+  `ANY` list;
+- **not migrations 014–016** — they mention `events` only in comments.
+
+`rollback_strategy`'s `log_event` sits inside `with conn.transaction():` after two `_swap` calls,
+and T-06-19 makes a `rowcount != 1` raise **before** the log — so a silently-failed swap should
+have surfaced as an exception, not an assertion failure. **It was left uninvestigated on purpose:**
+it is REQ-023's rollback health metric, it is outside the two items this pass was asked for, and it
+deserves its own debugging session rather than a guess appended to this one. Filed in WINDOWS.
+
+### Still open, deliberately
+
+1. **Every governance key is null and every one refuses.** `evidence_thresholds` `{}`,
+   `playbook_rule_threshold`, `pooling_shrinkage_k`, `step_change_sensitivity`,
+   `step_change_freeze_cycles`, plus `competitor_median_min_n` and `pairwise_correlation_ceiling`
+   from earlier phases. The refusal inventory is executable and names the production symbol each
+   one disables. **The day an operator writes those numbers is the day the whole register goes
+   live.**
+2. **`negative_signal_flag` has no source.** REQ-019 ships the **typed absence** with no proxy.
+   The Meta Graph API route was proposed by Claude, approved by the operator on that advice, and
+   **withdrawn on verification** — those four metric names survive only as an orphaned
+   documentation subsection with no table entry. Instagram has no equivalent. Recorded in full on
+   REQ-019's row; do not re-propose it without re-checking primary docs.
+3. **NF-2.** At n=10 the only promoting outcome is 10/10; P(promote | coin-flip) = 0.098%. The
+   negative leg exercises REQ-005's sufficiency half and never reaches REQ-006's support bar. Named
+   rather than quietly widened.
+4. **WARN-6** — the playbook is append-only *and* write-only. Nothing writes `validated`, so
+   `is_a_rule_in_force` can never return `True`, and twelve monthly runs give twelve contradictory
+   live rows per attribute-value. Combined with **DV-4**: the day this is wired, twelve
+   contradictory hypotheses render into one prompt.
+5. **WARN-7** — `SUCCESS_PERCENTILE = 0.5` is justified as the median of a percentile rank and is
+   compared against the **winsorized composite**, whose median is not 0.5. The justification was
+   transferred to a different quantity. This is the evidence discipline's own failure mode, inside
+   the phase that enforces it.
+
+### Next
+
+`/gsd:plan-phase 7` — or **6.1**, if you want promotion reachable before the dashboard. 6.1 is the
+smaller of the two and it is what stands between this system and a challenger that can actually be
+adopted.
+
+---
+
 ## 2026-09-05 — PHASE 4 IS BUILT. SIX PLANS, ALL SEALED. THREE THINGS ARE NOT CLOSED, ON PURPOSE.
 
 All six plans carry SUMMARYs. **Suite 1,907 passing non-slow, 0 failing** (Phase 4 started at

@@ -2,6 +2,7 @@
 phase: 06
 slug: learning-loop
 status: gaps_found
+gaps_dispositioned: 2026-09-08
 verified: 2026-09-08
 verified_at_commit: 03034d8
 criteria_total: 7
@@ -659,6 +660,56 @@ NULL, and I read the production schema — all three are still nullable. Its sec
 ("surfaced to agent context labelled as a hypothesis") is served by
 `render_for_agent_context`, which has **zero production callers**. REQ-024's row is Partial
 against a table that does not exist in production. The checkbox is what a reader scans.
+
+---
+
+## Disposition of the new findings — 2026-09-08
+
+Recorded here rather than in a fresh document, because a verification whose findings are closed
+somewhere else is a verification a later reader will trust for the wrong reason.
+
+**NF-1 — CLOSED IN CODE.** `_require_holdout_is_a_minority` now counts the pool with the ranks'
+own predicates: same channel, same `kind`, inside the trailing `COMPARISON_WINDOW_DAYS`, scored —
+a mirror of what `_comparator_values` actually selects — and it compares **per kind**, because a
+still image and a thirty-second video do not share a distribution and therefore do not share a
+majority test. The finding's arithmetic was exact: against an all-time all-kind count the guard
+reduced to `post_challenger <= pre_challenger`, so it was quietest in precisely the steady state
+its own docstring names. `HoldoutNotAMinority` now carries the `kind` it refused on, and the stage
+records it in `output_json`.
+
+**NF-2 — ACKNOWLEDGED, NOT CLOSED, AND IT SHOULD NOT BE.** At n=10 the only promoting outcome is
+10/10 and P(promote | coin-flip) = 0.098%. That is a true and useful characterisation of what the
+negative leg proves — it exercises REQ-005's sufficiency half and never reaches REQ-006's support
+bar — but the fix is a larger battery, and a larger battery is a cost decision on a test that
+already runs in the standing suite. Left named rather than quietly widened.
+
+**NF-3 — CLOSED, AND THE FINDING ITSELF NEEDED ONE CORRECTION.** Its header says six and its body
+lists **seven**: REQ-004, 005, 006, 019, 022, 023, 024. Checked one by one against the status
+table — **REQ-004's row reads "Met (06-01)", not Partial.** It carries a caveat (*proven against
+CONSTRUCTED rows*), which is true of most of this phase and is not the same as a Partial verdict.
+So the real set is **six**, matching the header and not the list: REQ-005, 006, 019, 022, 023, 024.
+All six are now `[~]`.
+
+Two things were added that the finding did not ask for and that are the reason it happened:
+
+- **`[x]`, `[~]` and `[ ]` had no legend anywhere.** `[~]` had been used exactly once, explained
+  inline under REQ-020. A private convention is how six requirements came to read as complete to a
+  milestone audit. `.planning/REQUIREMENTS.md` now defines all three at the top, and states which
+  side wins when the checkbox and the table disagree: **the table is right and the checkbox is the
+  bug.**
+- **REQ-006's note carries all three failing clauses**, not just the null key — the nullable
+  `playbook` columns and the zero-caller `render_for_agent_context` came from this finding and are
+  the substantive half of it.
+
+**Criterion 2's noise-model result — RECORDED, NOT FIXED.** Filed in WINDOWS. Widening the standing
+battery to AR(1) and random-walk regimes would turn a green regression red on the day it lands, and
+the honest reading is that this is a **known limit of the negative proof**, not a defect to paper
+over: the criterion holds against i.i.d. draws and does not survive a change of noise model. The
+composition it exposed — the step-change detector saw the drift and classified it a `rise`, CR-03
+reports rather than freezes a rise, and under T-06-15 an exogenous rise and a challenger's success
+were the same observation — is materially narrowed by T-06-15's closure, since the holdout is now
+attribute-filtered and a platform-wide lift no longer arrives as a challenger's evidence. **Narrowed
+is not closed.** It wants a re-run against the new gate before anyone calls it gone.
 
 ---
 

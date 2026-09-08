@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 23
+open_count: 26
 waived_count: 0
 fixed_count: 16
-total_count: 39
-last_updated: 2026-09-07T10:32:39.457Z
+total_count: 42
+last_updated: 2026-09-08T08:03:44.954Z
 ---
 
 # Broken Windows Ledger
@@ -54,6 +54,9 @@ last_updated: 2026-09-07T10:32:39.457Z
 | 37 | 02 | todo | tests/conftest.py |  | AN APPLIED MIGRATION IS NOT UNDER TEST. Found by mutation 2026-09-07 and recorded verbatim: 'M12-migration-keeps-vocabulary-at-one -- revert migration 013's CHECK to metrics_state IN (unreadable). 44 passed, 0 failed. SURVIVOR.' Cause: tests/conftest.py::_migrated_database calls db.migrate.apply_pending, which applies only UNAPPLIED files, and the suite's database PERSISTS between sessions. Once a migration has run, its FILE can be edited to say anything at all and every assertion about the resulting schema still passes -- because those assertions are about the DATABASE, and the database no longer has any connection to the text that produced it. The file is not under test; the residue of an old run is. This is WINDOWS #33 wearing a different hat: the same migrations-vs-schema drift, found between db/migrations/ and the SUITE's database rather than production's, and it means a wrong or reverted migration ships green. CLOSED FOR MIGRATION 013 ONLY, by tests/test_metrics_collector.py::test_the_migration_file_the_live_check_and_the_constants_all_agree -- a three-way assertion over the vocabulary the FILE declares, the vocabulary the LIVE CHECK enforces, and the CONSTANTS the collector writes, plus the constraint NAME so that '013 never ran' is red too. It kills M12, M15 (rename the constraint in the file) and M16 (drift the collector constant). NOT closed generally: every other file in db/migrations/ has the identical hole and nothing scans for it. TO CLOSE IT STRUCTURALLY, two options and the second is better: give the suite a from-scratch database per session (slow, and the persistent database was a deliberate Phase 2 choice), or add a checksum column to schema_migrations and refuse when an applied file's hash no longer matches -- which also detects the PRODUCTION case WINDOWS #33 records, from the same one mechanism. | open |  | 2026-09-07T00:00:00.000Z |  |
 | 38 | 06 | unmet-truth | learning/evidence.py |  | UNVERIFIED: that the credible-interval half-width stopping rule is the right formulation for REQ-005's threshold. MEDIA_SYSTEM_BRIEF.md:433 states the PROPERTY ('calibrated from that attribute's own observed variance rather than a fixed constant') and gives no method, no citation and no worked example; 06-RESEARCH labels its own recommendation [ASSUMED] (Assumption A1) in the same sentence it makes it. The rule as built is standard statistics and it demonstrably has the property the brief asks for -- a zero-variance constructed series crosses at n=8 and a coin-flip series at n=28 under the same precision target -- but no requirement, brief section or measurement in this project chose it. The numbers that parameterize it are also unset: evidence_thresholds is {} on disk and get_evidence_precision raises EvidencePrecisionNotSet, so the production path REFUSES rather than answering. TO CLOSE IT: the operator confirms the stopping-rule formulation (or names another), and writes per-KPI (credible_level, target_halfwidth) into config/invariants.yaml. Until then nothing in production can consult the gate, which is the safe direction and is not the requirement met. | open |  | 2026-09-07T10:32:26.889Z |  |
 | 39 | 06 | unmet-truth | learning/scoring.py |  | REQ-019's negative signals HAVE NO SOURCE, and the veto that depends on them has therefore never had anything to veto with. The requirement names four -- unfollows, 'see less often', negative-sentiment ratio, reports -- and gives them veto power over reinforcing an otherwise high-engagement post. Zernio's documented analytics carry none of them (impressions, reach, likes, comments, shares, saves, clicks, views, engagementRate, lastUpdated, plus Instagram's follows, reposts, reels_skip_rate, ig_reels_avg_watch_time, ig_reels_video_view_total_time), checked against the contract-grounded captured field list. 06-02 shipped the veto MECHANISM real, total and mutation-proven (a 0.5 down-weight turns two tests red on the posterior deltas) and the SIGNAL as a typed absence: negative_signal_unmeasurable=true on every scored row, surfaced in the stage output, NO PROXY substituted. 06-RESEARCH A6 raises a Haiku-classified comment-sentiment ratio as a substitute; that is an operator decision, because a proxy adopted without evidence that it correlates with real negative sentiment would encode an unvalidated [M] straight into the reward function that decides what the whole system optimizes toward. A regression test now fails if a negative-signal field ever appears in the provider's field list, so the gap cannot close silently. TO CLOSE IT: land a real source (the operator has separately scoped reading negative feedback from Meta's Graph API as a second route alongside Zernio) and wire it to negative_signal_flag, or decide the proxy explicitly with the correlation evidence that would justify it. | open |  | 2026-09-07T10:32:39.457Z |  |
+| 40 | 06 | unmet-truth | tests/test_learning_noise_negative.py |  | Criterion 2's negative result (pure noise promotes nothing) holds only under the i.i.d. lognormal draws the fixture uses. 06-VERIFICATION re-ran the same builder, volume and governance values with effect=0.0 under three noise models: i.i.d. 0/6 promoted, AR(1) phi=0.85 0/6, zero-drift RANDOM WALK 2/6. Real platform metrics are autocorrelated. The standing regression proves the system does not learn from nothing ONLY for the one noise shape it happens to draw. | open |  | 2026-09-08T07:37:19.815Z |  |
+| 41 | 06 | unmet-truth | orchestrator/stages/learning_stage.py |  | T-06-15's UPSTREAM half: the Phase-5 cascade does not emit constraints.content_attributes, so _attribute_predicate refuses EVERY challenger in production. The gate side is closed (predicate required, holdout filtered by it, refusal named), and promotion is therefore unreachable by design until Phase 6.1 lands the schema change and the cascade populates it. Intended state, not a regression -- recorded so it is not mistaken for a working promotion path. | open |  | 2026-09-08T07:37:28.079Z |  |
+| 42 | 06 | skipped-test | tests/test_strategy_promotion.py |  | test_rollback_rate_reads_rollbacks_over_promotions FAILS ON MAIN, deterministically, and is NOT caused by the 2026-09-08 T-06-15/NF-1 work -- reproduced from the unmodified shared checkout at merged HEAD. rollback_rate returns promotions=2, rollbacks=0: the two EVENT_PROMOTED rows land inside the window and the EVENT_ROLLED_BACK row does not, though all three go through the same log_event on the same connection microseconds apart. Rules out clock skew (the promotions counted), a category-constant mismatch (all three literals verified), and migrations 014-016 (they mention events only in comments). rollback_strategy's log_event sits inside 'with conn.transaction()' after two _swap calls, and T-06-19 makes rowcount!=1 raise BEFORE the log, so a silently-failed swap should have propagated an exception rather than an assertion failure. IT PASSED in the 2026-09-07 verification (chunk r-z, 1057 passed), so it appeared between then and now. REQ-023's rollback health metric is what is under test. | open |  | 2026-09-08T08:03:44.954Z |  |
 
 ````json
 [
@@ -523,6 +526,42 @@ last_updated: 2026-09-07T10:32:39.457Z
     "status": "open",
     "reason": "",
     "recorded_at": "2026-09-07T10:32:39.457Z",
+    "resolved_at": null
+  },
+  {
+    "id": 40,
+    "kind": "unmet-truth",
+    "phase": "06",
+    "file": "tests/test_learning_noise_negative.py",
+    "line": null,
+    "description": "Criterion 2's negative result (pure noise promotes nothing) holds only under the i.i.d. lognormal draws the fixture uses. 06-VERIFICATION re-ran the same builder, volume and governance values with effect=0.0 under three noise models: i.i.d. 0/6 promoted, AR(1) phi=0.85 0/6, zero-drift RANDOM WALK 2/6. Real platform metrics are autocorrelated. The standing regression proves the system does not learn from nothing ONLY for the one noise shape it happens to draw.",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-09-08T07:37:19.815Z",
+    "resolved_at": null
+  },
+  {
+    "id": 41,
+    "kind": "unmet-truth",
+    "phase": "06",
+    "file": "orchestrator/stages/learning_stage.py",
+    "line": null,
+    "description": "T-06-15's UPSTREAM half: the Phase-5 cascade does not emit constraints.content_attributes, so _attribute_predicate refuses EVERY challenger in production. The gate side is closed (predicate required, holdout filtered by it, refusal named), and promotion is therefore unreachable by design until Phase 6.1 lands the schema change and the cascade populates it. Intended state, not a regression -- recorded so it is not mistaken for a working promotion path.",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-09-08T07:37:28.079Z",
+    "resolved_at": null
+  },
+  {
+    "id": 42,
+    "kind": "skipped-test",
+    "phase": "06",
+    "file": "tests/test_strategy_promotion.py",
+    "line": null,
+    "description": "test_rollback_rate_reads_rollbacks_over_promotions FAILS ON MAIN, deterministically, and is NOT caused by the 2026-09-08 T-06-15/NF-1 work -- reproduced from the unmodified shared checkout at merged HEAD. rollback_rate returns promotions=2, rollbacks=0: the two EVENT_PROMOTED rows land inside the window and the EVENT_ROLLED_BACK row does not, though all three go through the same log_event on the same connection microseconds apart. Rules out clock skew (the promotions counted), a category-constant mismatch (all three literals verified), and migrations 014-016 (they mention events only in comments). rollback_strategy's log_event sits inside 'with conn.transaction()' after two _swap calls, and T-06-19 makes rowcount!=1 raise BEFORE the log, so a silently-failed swap should have propagated an exception rather than an assertion failure. IT PASSED in the 2026-09-07 verification (chunk r-z, 1057 passed), so it appeared between then and now. REQ-023's rollback health metric is what is under test.",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-09-08T08:03:44.954Z",
     "resolved_at": null
   }
 ]

@@ -19,6 +19,21 @@ into a plan, an agent prompt, or a code comment.
 
 ## v1 Requirements
 
+**Checkbox meanings.** These are load-bearing and were not written down until 2026-09-08
+(06-VERIFICATION NF-3), which is how six requirements came to carry `[x]` against status rows
+saying *Partial*:
+
+- `[x]` — **met.** Every clause of the requirement's own Verification text holds on a production
+  path. A milestone audit may read this as done.
+- `[~]` — **partial.** The mechanism exists and is tested, and at least one clause does not hold in
+  production — most often because a governance key is null and the path refuses rather than answers.
+  A refusal is the safe direction and it is **not** the requirement met.
+- `[ ]` — **not started, or built and unsealed.**
+
+The status column of the traceability table is the detail; where the two disagree, **the table is
+right and the checkbox is the bug**.
+
+
 ### Core Invariants (REQ-001 … REQ-012)
 
 These twelve are not preferences. They are what keeps this system from being dangerous or
@@ -59,16 +74,27 @@ into a plan's `must_haves`.
   path accepts) when called on a publication whose age is below its platform's window. Test asserts
   a day-2 TikTok post cannot reach `post_scores`, and that a safety pull on the same post succeeds.
 
-- [x] **REQ-005**: Evidence threshold before strategy change. ~20–30 observations of the relevant
+- [~] **REQ-005**: Evidence threshold before strategy change. ~20–30 observations of the relevant
   attribute, computed from that attribute's own observed variance rather than hardcoded. A single
   bad post never triggers a rewrite.
+  **`[~]` not `[x]` since 2026-09-08 (06-VERIFICATION NF-3):** the mechanism is complete and
+  mutation-proven; the requirement is not met, because `evidence_thresholds` is `{}` on disk and the
+  production path raises `EvidencePrecisionNotSet`. The rule refuses rather than answers. See the
+  status table.
   **Verification:** test feeds n below threshold and asserts no strategy transition fires; feeds n
   above threshold with a real effect and asserts it does. A second test asserts the threshold is
   derived from observed variance, not read from a constant.
 
-- [x] **REQ-006**: Learnings are posteriors, not claims. Every playbook entry stores a posterior
+- [~] **REQ-006**: Learnings are posteriors, not claims. Every playbook entry stores a posterior
   probability, credible interval and n. Below ~80% posterior it is a hypothesis under test, not a
   rule in force. No code path may read a playbook entry as a boolean.
+  **`[~]` not `[x]` since 2026-09-08 (06-VERIFICATION NF-3):** three clauses fail, not one.
+  `playbook_rule_threshold` is null, so `PlaybookEntry.is_a_rule_in_force` raises rather than
+  answering — the ~80% line is refused, not implemented — and nothing writes `validated`. The
+  Verification text below requires `playbook.posterior_prob`, `ci_low` and `ci_high` to be NOT NULL
+  and **all three are still nullable in the production schema.** And "surfaced to agent context
+  labelled as a hypothesis" is served by `render_for_agent_context`, which has zero production
+  callers. See the status table.
   **Verification:** `playbook` schema requires `posterior_prob`, `ci_low`, `ci_high`, `n_obs` as
   NOT NULL; the retrieval API returns a typed object with no truthiness shortcut, and a test asserts
   a 0.62-posterior entry is surfaced to agent context labelled as a hypothesis, not as a rule.
@@ -83,9 +109,22 @@ into a plan's `must_haves`.
 - [x] **REQ-008**: Invariants file is read-only to agents. `config/invariants.yaml` holds brand
   voice, legal constraints, KPI formula structure, evidence thresholds, exploration floor and spend
   cap. Enforced in tool permissions. If an agent can write to it, the governance model is decorative.
+  **WHICH AGENTS — amended 2026-09-08 (06-SECURITY).** "Agents" was written meaning *the pipeline's
+  runtime agents*, and read as universal. There are two populations and both are now named:
+  1. **The agents this system runs.** Enforced two layers deep, in code: a `PreToolUse` hook with
+     path canonicalisation, plus `build_agent_options._validate_extra`, which refuses every
+     write-capable tool and any allowlist entry containing `invariants`.
+  2. **The build harness** — Claude Code sessions developing this repo, whose permissions come from
+     `.claude/settings.json`. This population had NO rule at all until Phase 6, when a fix pass
+     edited the file (a comment correcting σ→MAD) and flagged it rather than doing it silently. It
+     now carries `permissions.deny` for Edit/Write/MultiEdit/NotebookEdit on the path.
+
+  The gap was never a broken control; it was a headline sentence broader than the enforcement
+  beneath it, and Phase 6 was the first phase where an agent walked the uncovered path.
   **Verification:** a test drives an agent-context write attempt against the path and asserts denial
   at the hook layer (not by the agent declining); the path is asserted absent from every agent's
-  write allowlist, including glob expansions.
+  write allowlist, including glob expansions. Separately, `.claude/settings.json` is asserted to deny
+  every write-capable tool against the path, so population 2 cannot silently lose the rule.
 
 - [x] **REQ-009**: Spend capped in code. Every LLM and generation call writes to `cost_ledger`
   tagged by asset and agent role. A guard function checks the rolling sum before launching any stage
@@ -453,7 +492,7 @@ into a plan's `must_haves`.
 
 ### Learning Loop
 
-- [x] **REQ-019**: Composite objective with hard guardrails, never raw engagement. A brand-safety
+- [~] **REQ-019**: Composite objective with hard guardrails, never raw engagement. A brand-safety
   floor as a hard gate — failing content is excluded from the reward pool entirely, not
   down-weighted. Negative signals (unfollows, "see less often", negative-sentiment ratio, reports)
   carry **veto power** over reinforcing an otherwise high-engagement post. The same winsorization
@@ -461,6 +500,10 @@ into a plan's `must_haves`.
   Unconstrained engagement optimization can perform worse than a random-recommendation baseline on
   user utility, and can underperform quality-based optimization on realized engagement itself
   (Immorlica, Jagadeesan & Jin, WWW 2024, validated on real Twitter data) `[E]`.
+  **`[~]` not `[x]` since 2026-09-08 (06-VERIFICATION NF-3):** the veto mechanism is real and total;
+  `negative_signal_flag` has NO SOURCE, so every scored row ships the typed absence
+  `negative_signal_unmeasurable=true` with no proxy. The guardrail cannot fire on a signal nothing
+  measures. See the status table.
   **Verification:** test asserts a safety-gate failure removes a post from the reward pool entirely;
   asserts a high-engagement post with a negative-signal flag does not reinforce its attributes;
   asserts reward winsorization is applied before posterior update.
@@ -492,17 +535,20 @@ into a plan's `must_haves`.
   `content_attributes` row; a correlation test over a generated quarter asserts pairwise attribute
   correlation stays below a defined ceiling.
 
-- [x] **REQ-022**: Bayesian hierarchical pooling across channels and assets. Each channel's response
+- [~] **REQ-022**: Bayesian hierarchical pooling across channels and assets. Each channel's response
   to an attribute is modelled as drawn from shared platform-level and global distributions, so a
   channel with 12 posts borrows strength from every other channel's evidence on the same attribute
   while genuinely channel-specific effects still surface. The key property is shrinkage: thin data
   is pulled toward the pooled estimate, consistent data is trusted on its own. This is why running
   multiple assets is a statistical asset and not merely a business one (Brief §A5).
+  **`[~]` not `[x]` since 2026-09-08 (06-VERIFICATION NF-3):** `pooling_shrinkage_k` is null and the
+  production path raises `ShrinkageStrengthNotSet`; `posteriors` has no channel column, so a
+  channel-scoped belief has nowhere to record which channel it is about. See the status table.
   **Verification:** test asserts a 12-observation channel's posterior sits between its own raw rate
   and the pooled rate; asserts a channel with strong consistent contrary evidence is *not* shrunk to
   the pool.
 
-- [x] **REQ-023**: Symmetric promotion and demotion, rollback as a data operation. A challenger
+- [~] **REQ-023**: Symmetric promotion and demotion, rollback as a data operation. A challenger
   strategy is demoted on the same evidence threshold that promoted it — asymmetry biases the system
   toward accumulating bad changes. Proposals are validated on **held-out** data, never on the same
   posts that motivated them. Multiple candidates stay alive rather than one evolving state (the
@@ -510,15 +556,21 @@ into a plan's `must_haves`.
   change is reversible: `strategies` is fully versioned with a parent chain and evidence references,
   so rollback is a data operation, not a re-derivation. Rollback frequency is logged as a health
   metric of the proposal process — near-zero means the bar is too high to ever learn.
+  **`[~]` not `[x]` since 2026-09-08 (06-VERIFICATION NF-3):** both governance keys are null, so
+  promotion and demotion both raise on the production path, and no strategy has ever been promoted —
+  production holds zero `post_scores` rows. See the status table.
   **Verification:** test asserts promotion and demotion read the same threshold constant; asserts
   validation set is disjoint from the motivating set; asserts a rollback restores the prior active
   strategy version without regenerating it; asserts rollback frequency is recorded.
 
-- [x] **REQ-024**: Platform step-change detection freezes strategy updates. Each channel's own
+- [~] **REQ-024**: Platform step-change detection freezes strategy updates. Each channel's own
   30-day rolling median is tracked as a time series and step-changes are flagged. On detection,
   strategy updates for that channel freeze for a cycle rather than attributing a platform shift to a
   content decision. A simultaneous drop across unrelated assets on the same platform is treated as
   overwhelmingly platform-side.
+  **`[~]` not `[x]` since 2026-09-08 (06-VERIFICATION NF-3):** `step_change_sensitivity` and
+  `step_change_freeze_cycles` are both null and both raise on the production path; the cross-asset
+  clause needs two real independent assets and production has one. See the status table.
   **Verification:** test injects a synthetic step-change and asserts strategy updates for that
   channel are blocked for the defined window; asserts a correlated cross-asset drop is classified
   platform-side rather than content-side.

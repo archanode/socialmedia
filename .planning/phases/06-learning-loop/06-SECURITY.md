@@ -6,14 +6,29 @@ asvs_level: 1
 verified_at_depth: 2
 block_on: high
 threats_total: 24
-threats_closed: 22
-threats_open: 1
-verdict: OPEN_THREATS
+threats_closed: 23
+threats_open: 0
+verdict: SECURED
+disposition_at: 2026-09-08
 ---
 
 # Phase 6 — Security audit
 
-**Verdict: OPEN_THREATS.** 22 of 24 closed, **one blocking (T-06-15)**, one below threshold. Audited post-fix at `38aa40c`, ASVS L1 with **L2 depth on the promotion/evidence chain and the freeze path**.
+**Verdict: SECURED as of 2026-09-08.** Audited post-fix at `38aa40c` as OPEN_THREATS — 22 of 24 closed, one blocking (T-06-15), one below threshold — at ASVS L1 with **L2 depth on the promotion/evidence chain and the freeze path**. T-06-15's disposition below closed it in code rather than on paper, taking the register to 23 of 24 with the twenty-fourth below threshold.
+
+## T-06-15 — DISPOSITION, 2026-09-08
+
+**Neither option as offered.** The choice put to the operator was *accepted risk with a named follow-on* or *leave blocking*, and a documentary accepted risk was the wrong instrument here: DV-8 below already states that **the day an operator writes the governance numbers is the day this register goes live**. Promotion refuses today for reasons that have nothing to do with this threat — every key is null — so an accepted risk would have sat silently between the operator's next obvious action and a promotion decided on channel-wide evidence with a clean audit trail. Nothing would have stood in the gap.
+
+**The gate side was closed in code instead.** The threat was never that the gate is bypassed; it is that the gate is fed the wrong population. So the population is now selected:
+
+- `learning_stage._attribute_predicate` reads a `content_attributes` predicate off the challenger's own `constraints_json`, validates its keys against `strategy.correlation.CATEGORICAL_COLUMNS`, and **refuses by name when there is none.** There is no permissive default — "no predicate" and "every post on the channel" select the same rows, and those rows *were* the defect. A malformed predicate is refused too, naming the offending column, because being silently ignored is the dangerous direction.
+- `_temporal_split` puts the predicate in the `WHERE` clause **for the holdout**. The verdict's `attribute="strategy"` label now describes rows a filter chose.
+- **The motivating side stays unfiltered, deliberately.** It exists to be excluded — it is what REQ-023's "disjoint from the posts that motivated it" is disjoint *from* — and what motivated a challenger is the incumbent's performance. Filtering it would shrink the exclusion set and weaken the guarantee.
+
+**What this does not close, and the artefacts must not claim it does.** The held-out posts were made under the **incumbent**. What the predicate selects is REQ-012 exploration-slot posts carrying the challenger's attribute combination, published while the incumbent ran, so the evidence is about the **attributes** and not about the strategy's execution. No split closes that; it needs the challenger to have run.
+
+**The upstream half is now Phase 6.1**, in ROADMAP: the Phase-5 cascade does not emit the key, so **every challenger in production takes the refusal today**. That is the intended state — promotion is unreachable by design rather than by accident — and it is recorded in WINDOWS so it is not later mistaken for a working promotion path.
 
 All five code-review Criticals were verified fixed — CR-01 *better* than the review asked. The blocking threat is not one of them; it is the half of CR-02 the fix pass **refused with evidence**, and the refusal was correct.
 
@@ -99,7 +114,7 @@ Production stops at `013`. **014, 015 and 016 are all pending**, so six mitigati
 
 ## Next
 
-1. **Decide T-06-15**: accepted risk with a named follow-on phase, or blocking.
-2. Add the `.claude/settings.json` deny rule for `config/invariants.yaml`.
-3. Derive `LEARNING_PIPELINE_MODULES` from disk.
-4. **Do not flip `learning_trigger_enabled` before `db.migrate` runs 014→016.**
+1. ~~**Decide T-06-15**~~ — closed in code 2026-09-08; upstream half is Phase 6.1. See the disposition section.
+2. ~~Add the `.claude/settings.json` deny rule~~ — done, with `tests/test_invariants_guard.py` witnesses so the rule cannot be silently dropped, and REQ-008's text amended to name both agent populations.
+3. ~~Derive `LEARNING_PIPELINE_MODULES` from disk~~ — done. **WARN-2's claim was also corrected downward, which mattered more than the derivation.** The docstring said the scan checked "the IMPORT GRAPH of every module the pipeline reaches"; the true transitive closure from `learning_stage.py` is 38 first-party modules and it *does* reach `orchestrator/agent_stage.py`, `agents/roster.py` and `research/tagging.py` through the state-machine registry and the roster. A transitive scan would therefore go red for a true fact stated wrongly — **reachability through an import is not a call.** What is enforceable is that no module the loop is *made of* can reach a model, direct or through another owned module, and that is now what it says and what it asserts. That the loop spends nothing is a different claim with a different witness: `cost_ledger`.
+4. **Do not flip `learning_trigger_enabled` before `db.migrate` runs 014→016.** Unchanged, and still the operator gate that matters most.

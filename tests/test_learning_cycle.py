@@ -41,6 +41,7 @@ import ast
 import dataclasses
 import datetime as dt
 import importlib
+import json
 import pathlib
 import re
 from typing import Any
@@ -74,10 +75,12 @@ from strategy.promotion import (
 )
 from tests.seeded_learning import (
     CHALLENGER_HOOK,
+    CONSTANT_ATTRIBUTES,
     SHORT_OF_MINIMUM_SPAN_DAYS,
     SMALL_BLOCKS,
     EFFECT_STRENGTH,
     HOLDOUT_POSTS,
+    INCUMBENT_HOOK,
     NOW,
     TEST_FREEZE_CYCLES,
     TEST_PRECISION,
@@ -352,10 +355,27 @@ def test_the_held_out_set_could_not_have_motivated_the_proposal(
         asset_id=cycle.asset_id,
         channel_id=cycle.channel_id,
         created_at=cycle.challenger_created_at,
+        attributes={"hook_type": CHALLENGER_HOOK},
     )
     assert set(motivating) & set(holdout) == set()
     assert set(holdout) == set(cycle.holdout_ids)
     assert set(motivating) == set(cycle.history_ids + cycle.motivating_ids)
+
+    # T-06-15, non-vacuity. The predicate has to be able to EXCLUDE, or the
+    # filter above is decoration and the holdout is still the whole channel.
+    # The incumbent's hook selects nothing after the challenger's birth.
+    _, empty = learning_stage._temporal_split(
+        conn,
+        asset_id=cycle.asset_id,
+        channel_id=cycle.channel_id,
+        created_at=cycle.challenger_created_at,
+        attributes={"hook_type": INCUMBENT_HOOK},
+    )
+    assert empty == (), (
+        "the attribute predicate selected the challenger's holdout under the "
+        "INCUMBENT's hook, so it is not filtering -- which is the whole of "
+        "T-06-15: a label that does not select rows"
+    )
 
     rows = dict(
         conn.execute(
@@ -631,6 +651,90 @@ def test_an_interrupted_posteriors_stage_re_enters_without_double_counting(
     assert posteriors_output["posteriors_updated"] == 0
 
 
+def test_a_challenger_naming_no_attribute_predicate_is_refused_by_name(
+    clean_b5_tables, monkeypatch
+):
+    """
+    T-06-15. The gate is not bypassed; it was being FED THE WRONG POPULATION.
+
+    `run_promotion` stamps its verdict `attribute="strategy", value="id:N"`, and
+    until the predicate existed that was a LABEL rather than a filter:
+    `_temporal_split` selected every scored post under the scope, so REQ-005's
+    "~20-30 observations OF THE RELEVANT ATTRIBUTE" was satisfied with
+    observations of the CHANNEL. Evidence about a channel, with a clean audit
+    trail, presented as evidence about a strategy -- CLAUDE.md's laundering
+    shape arriving through a promotion gate.
+
+    THERE IS NO PERMISSIVE DEFAULT, and that is the whole design. "No predicate"
+    and "every post on the channel" select the same rows, and those rows are the
+    defect, so a challenger that names nothing is REFUSED rather than judged
+    broadly. In production every challenger takes this refusal today: the
+    Phase-5 cascade does not emit `constraints["content_attributes"]` yet. That
+    is the intended state -- nothing can be promoted on channel-wide evidence
+    while the upstream half is open -- and it is asserted here so that the day
+    the cascade starts emitting the key, this test says so by going red.
+    """
+    conn = clean_b5_tables
+    supply_governance(monkeypatch)
+    cycle = build_cycle(conn, seed=11, effect=EFFECT_STRENGTH)
+
+    # A challenger exactly as the Phase-5 cascade emits one today: constraints
+    # that bind the next level, naming no content attributes.
+    conn.execute(
+        "UPDATE strategies SET constraints_json = %s WHERE id = %s",
+        (json.dumps({"posts_per_week": 4}), cycle.challenger_id),
+    )
+
+    outputs = stage_outputs(conn, drive_learning_run(conn, cycle.asset_id))
+    promotion = outputs["learning_promotion"]
+
+    assert promotion["promoted"] == 0
+    record = promotion["challengers"][0]
+    assert record["reason"] == "no_attribute_predicate", record
+    assert "content_attributes" in record["detail"]
+    # The stage COMPLETES and says why, in the same shape as every other
+    # governance refusal -- this is an outcome, not a failure.
+    assert "no_attribute_predicate" in promotion["refusals"]
+    assert strategy_status(conn, cycle.incumbent_id) == "active"
+    assert strategy_status(conn, cycle.challenger_id) == "challenger"
+
+
+def test_a_malformed_attribute_predicate_is_refused_rather_than_ignored(
+    clean_b5_tables, monkeypatch
+):
+    """
+    Non-vacuity for the predicate reader, on the failure that would be silent.
+
+    A predicate naming a column `content_attributes` does not have would produce
+    a `WHERE` clause on a column that does not exist -- or, if it were merely
+    dropped as unrecognised, an EMPTY predicate and a holdout of the whole
+    channel again, arriving by a route that looks like it was filtered. The
+    dangerous direction is being ignored, so it is refused by name.
+    """
+    conn = clean_b5_tables
+    supply_governance(monkeypatch)
+    cycle = build_cycle(conn, seed=11, effect=EFFECT_STRENGTH)
+
+    conn.execute(
+        "UPDATE strategies SET constraints_json = %s WHERE id = %s",
+        (
+            json.dumps({"content_attributes": {"vibe": "upbeat"}}),
+            cycle.challenger_id,
+        ),
+    )
+
+    outputs = stage_outputs(conn, drive_learning_run(conn, cycle.asset_id))
+    promotion = outputs["learning_promotion"]
+    record = promotion["challengers"][0]
+
+    assert promotion["promoted"] == 0
+    assert record["reason"] == "no_attribute_predicate", record
+    assert "vibe" in record["detail"], (
+        "the refusal must name the offending column; an operator reading "
+        f"output_json needs to know which key was wrong: {record}"
+    )
+
+
 def test_a_holdout_that_is_most_of_its_own_comparator_pool_refuses_by_name(
     clean_b5_tables, monkeypatch
 ):
@@ -658,6 +762,26 @@ def test_a_holdout_that_is_most_of_its_own_comparator_pool_refuses_by_name(
     property enforced by a comment. Here the challenger is moved EARLIER in the
     timeline so almost every post falls on the holdout side, which is what the
     passage of time does on its own.
+
+    TWO THINGS CHANGED UNDER IT SINCE, AND BOTH ARE SET UP EXPLICITLY BELOW
+    ------------------------------------------------------------------------
+    T-06-15 made the holdout ATTRIBUTE-FILTERED, so moving the birth date alone
+    no longer reaches the degenerate state: the holdout became the
+    challenger-hook subset, which is a minority of its own comparator pool by
+    construction. That is a real improvement and it made this test silently
+    pass for the wrong reason -- the refusal stopped firing because the
+    condition stopped occurring. The regime is still reachable, by the broad
+    predicate a challenger is free to write: the five `CONSTANT_ATTRIBUTES`
+    columns hold the same value on every post in the cycle, so a predicate on
+    one of them selects the whole channel. That is exactly the population
+    T-06-15 refuses to let a challenger claim by default, and a challenger that
+    ASKS for it still has to clear this guard.
+
+    06-VERIFICATION NF-1 then made the pool count use the ranks' own predicates
+    (trailing window, same `kind`) instead of an all-time all-kind count that
+    reduced to `post_challenger <= pre_challenger`. The whole cycle is inside
+    one window and one `kind`, so the comparison here is unaffected -- which is
+    the point of asserting both counts below rather than only the outcome.
     """
     conn = clean_b5_tables
     supply_governance(monkeypatch)
@@ -673,6 +797,19 @@ def test_a_holdout_that_is_most_of_its_own_comparator_pool_refuses_by_name(
             cycle.challenger_id,
         ),
     )
+    # The broad predicate. `format` is one of the five columns this fixture
+    # holds constant, so it matches every post -- the challenger is claiming
+    # the whole channel as its evidence, in the one form T-06-15 permits it to
+    # be claimed: by saying so.
+    conn.execute(
+        "UPDATE strategies "
+        "   SET constraints_json = constraints_json || %s::jsonb "
+        " WHERE id = %s",
+        (
+            json.dumps({"content_attributes": {"format": CONSTANT_ATTRIBUTES[0]}}),
+            cycle.challenger_id,
+        ),
+    )
 
     outputs = stage_outputs(conn, drive_learning_run(conn, cycle.asset_id))
     promotion = outputs["learning_promotion"]
@@ -684,6 +821,9 @@ def test_a_holdout_that_is_most_of_its_own_comparator_pool_refuses_by_name(
     )
     assert record["holdout_size"] * 2 > record["comparator_pool_size"]
     assert record["holdout_publications"] == len(cycle.publication_ids)
+    # NF-1: the count that decided it is per `kind` and inside the window, so
+    # the refusal names which kind rather than a channel-wide total.
+    assert record["comparator_kind"] == "video"
     # The incumbent is untouched, and nothing was promoted on a 0.5 posterior.
     assert strategy_status(conn, cycle.incumbent_id) == "active"
     assert strategy_status(conn, cycle.challenger_id) == "challenger"
@@ -1420,17 +1560,27 @@ MODEL_CALL_MARKERS = (
     "query",
 )
 
-LEARNING_PIPELINE_MODULES = (
-    "orchestrator/stages/learning_stage.py",
-    "learning/scoring.py",
-    "learning/posteriors.py",
-    "learning/playbook.py",
-    "learning/evidence.py",
-    "learning/step_change.py",
-    "learning/agent_kpis.py",
-    "learning/scorecards.py",
-    "strategy/promotion.py",
-)
+#: Which modules the learning pipeline OWNS. Derived from disk, not typed out:
+#: everything under `learning/`, plus the two modules outside it that the loop
+#: is made of. 06-SECURITY WARN-2 -- the hand-maintained version of this tuple
+#: had drifted (it named `learning/agent_kpis.py`, which nothing in the pipeline
+#: imports, and could silently miss any `learning/*.py` added later), and this
+#: repo has already been burned twice by a scan whose scope was a list someone
+#: had to remember to update. The ACCESSOR scan next door derives its scope from
+#: disk for exactly this reason; this one now does too.
+def _learning_pipeline_modules() -> tuple[str, ...]:
+    owned = {
+        "orchestrator/stages/learning_stage.py",
+        "strategy/promotion.py",
+    }
+    for path in (REPO_ROOT / "learning").rglob("*.py"):
+        if path.name == "__init__.py":
+            continue
+        owned.add(str(path.relative_to(REPO_ROOT)).replace("\\", "/"))
+    return tuple(sorted(owned))
+
+
+LEARNING_PIPELINE_MODULES = _learning_pipeline_modules()
 
 
 def _imported_names(path: str) -> set[str]:
@@ -1446,6 +1596,29 @@ def _imported_names(path: str) -> set[str]:
     return names
 
 
+def test_the_owned_module_set_is_derived_from_disk_and_covers_the_loop():
+    """
+    Non-vacuity for the scope itself. A derived list that derived nothing would
+    pass every scan below while covering one file.
+
+    Asserts the shape that made the hand-maintained tuple wrong: every
+    `learning/*.py` on disk is in scope, and the two modules outside `learning/`
+    that the loop is made of are too. If a future `learning/foo.py` appears, it
+    is scanned without anyone remembering to add it.
+    """
+    modules = set(LEARNING_PIPELINE_MODULES)
+    on_disk = {
+        str(path.relative_to(REPO_ROOT)).replace("\\", "/")
+        for path in (REPO_ROOT / "learning").rglob("*.py")
+        if path.name != "__init__.py"
+    }
+    assert on_disk, "no learning modules found on disk; the scan scans nothing"
+    assert on_disk <= modules
+    assert "orchestrator/stages/learning_stage.py" in modules
+    assert "strategy/promotion.py" in modules
+    assert "learning/scoring.py" in modules
+
+
 @pytest.mark.parametrize("path", LEARNING_PIPELINE_MODULES)
 def test_no_module_in_the_learning_pipeline_can_make_a_model_call(path):
     """
@@ -1458,8 +1631,22 @@ def test_no_module_in_the_learning_pipeline_can_make_a_model_call(path):
     would make the learning loop's cost scale with post volume AND make its
     verdicts unreproducible, which is the worse of the two.
 
-    Checked on the IMPORT GRAPH of every module the pipeline reaches, so a call
-    added later has nowhere to come from without a red test.
+    WHAT THIS CHECKS, STATED EXACTLY (06-SECURITY WARN-2)
+    ------------------------------------------------------
+    The direct imports of every module the learning pipeline OWNS. It used to
+    say it checked "the IMPORT GRAPH of every module the pipeline reaches",
+    which was a bigger claim than the code made and a bigger claim than is even
+    TRUE: the transitive closure from `learning_stage.py` is 38 first-party
+    modules and it reaches `orchestrator/agent_stage.py`, `agents/roster.py` and
+    `research/tagging.py` through shared infrastructure -- the state machine's
+    registry and the roster -- none of which the learning loop calls.
+
+    So a transitive scan would be red for a true fact stated wrongly:
+    reachability through an import is not a call. What is enforceable here is
+    that no module the loop is MADE OF can reach a model without a red test, and
+    that is what this asserts. That the loop actually spends nothing is a
+    different claim with a different witness -- `cost_ledger`, which records
+    $0.00 for every Phase 6 run -- and it is not evidence this test produces.
     """
     imported = _imported_names(path)
     offenders = sorted(
@@ -1472,6 +1659,33 @@ def test_no_module_in_the_learning_pipeline_can_make_a_model_call(path):
         f"{path} imports {offenders}; nothing in the learning pipeline may make "
         f"a model call"
     )
+
+
+def test_no_owned_module_reaches_a_model_call_through_another_owned_module():
+    """
+    The transitive half, restricted to the modules the loop owns.
+
+    `learning/a.py` importing `learning/b.py` importing `anthropic` is a real
+    hole in a direct-import scan, and it is the one transitive statement that
+    can be made without the false positive described above: the closure stays
+    inside the pipeline, so every edge in it is one the loop actually walks.
+    """
+    owned = set(LEARNING_PIPELINE_MODULES)
+    by_module = {path.replace("/", ".")[: -len(".py")]: path for path in owned}
+    offenders: list[str] = []
+    for path in sorted(owned):
+        seen, stack = {path}, [path]
+        while stack:
+            current = stack.pop()
+            for name in _imported_names(current):
+                for marker in MODEL_CALL_MARKERS:
+                    if marker in name.split("."):
+                        offenders.append(f"{path} -> {current} -> {name}")
+                nxt = by_module.get(name)
+                if nxt is not None and nxt not in seen:
+                    seen.add(nxt)
+                    stack.append(nxt)
+    assert offenders == [], offenders
 
 
 def test_the_model_call_scan_would_catch_one():
@@ -2205,6 +2419,7 @@ def test_the_evidence_the_promotion_gate_reads_is_built_from_the_reward_pool(
         attribute="strategy",
         value="constructed",
         winsorize_fraction=WINSORIZE_FRACTION,
+        now=NOW,
     )
     assert before.n_obs == len(cycle.holdout_ids)
 
@@ -2219,6 +2434,7 @@ def test_the_evidence_the_promotion_gate_reads_is_built_from_the_reward_pool(
         attribute="strategy",
         value="constructed",
         winsorize_fraction=WINSORIZE_FRACTION,
+        now=NOW,
     )
     assert after.n_obs == before.n_obs - 1, (
         "a vetoed publication still reached the promotion gate; REQ-019's veto "
@@ -2271,6 +2487,7 @@ def test_a_holdout_id_the_gate_cannot_read_back_is_a_refusal_not_a_smaller_n(
             attribute="strategy",
             value="constructed",
             winsorize_fraction=WINSORIZE_FRACTION,
+            now=NOW,
         )
     assert caught.value.unaccounted == (lost,), (
         "the refusal must name WHICH publication went missing; an operator "
@@ -2286,5 +2503,6 @@ def test_a_holdout_id_the_gate_cannot_read_back_is_a_refusal_not_a_smaller_n(
         attribute="strategy",
         value="constructed",
         winsorize_fraction=WINSORIZE_FRACTION,
+        now=NOW,
     )
     assert evidence.n_obs == len(rest)

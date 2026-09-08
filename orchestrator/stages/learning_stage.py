@@ -133,6 +133,7 @@ deleted from the platforms before any metric was collected.
 from __future__ import annotations
 
 import datetime as dt
+import json
 import logging
 from typing import Any
 
@@ -163,6 +164,7 @@ from learning.step_change import (
     record_freeze,
 )
 from orchestrator.state_machine import PIPELINES, STAGE_REGISTRY
+from strategy.correlation import CATEGORICAL_COLUMNS
 from strategy.promotion import (
     PromotionRefused,
     RollbackRateUnmeasurable,
@@ -789,6 +791,7 @@ def _temporal_split(
     asset_id: int,
     channel_id: int | None,
     created_at: dt.datetime,
+    attributes: dict[str, str],
 ) -> tuple[tuple[int, ...], tuple[int, ...]]:
     """
     The scored publications under a challenger's scope, split at its birth.
@@ -811,49 +814,74 @@ def _temporal_split(
     `promotion._frozen_channels` applies to the freeze check, pointed at the
     evidence instead.
 
-    DISJOINT IN TIME, NOT IN ATTRIBUTE, AND THAT IS A REAL GAP (06-REVIEW CR-02)
-    -----------------------------------------------------------------------------
-    This split is disjoint in exactly the sense REQ-023's "disjoint from the
-    posts that motivated it" states, and in no other sense. Two things it is
-    NOT, both worth stating here rather than being inferred from the SQL:
+    DISJOINT IN TIME *AND* IN ATTRIBUTE (T-06-15, closed 2026-09-08)
+    ------------------------------------------------------------------
+    `attributes` is a `content_attributes` predicate and it is REQUIRED, not
+    optional. THE HOLDOUT is filtered by it, so the verdict `run_promotion`
+    stamps `attribute="strategy"` now describes rows a filter actually
+    selected -- which is what REQ-005's "~20-30 observations of the RELEVANT
+    ATTRIBUTE" asks for and what the earlier version could not say. There is no
+    permissive default: `_attribute_predicate` refuses a challenger that names
+    none, because "no predicate" and "every post on the channel" select the
+    same population and that population is the defect.
 
-      * IT IS NOT RESTRICTED TO THE CHALLENGER'S ATTRIBUTES. Every scored post
-        under the scope is selected, and `run_promotion`'s `evidence_for` then
-        stamps the verdict `attribute="strategy", value=f"id:{id}"` -- a LABEL
-        describing which strategy the verdict is about, NOT a filter that
-        selected the rows. REQ-005 asks for "~20-30 observations of the RELEVANT
-        ATTRIBUTE"; this hands the gate observations of the channel.
-      * THE POSTS WERE MADE UNDER THE INCUMBENT. A challenger is not active, so
-        nothing was ever published under it; every post that matured after its
-        `created_at` was produced by the strategy it wants to replace.
+    THE MOTIVATING SIDE IS DELIBERATELY *NOT* FILTERED, and the asymmetry is
+    the point. That set exists to be excluded -- it is what REQ-023's "disjoint
+    from the posts that motivated it" is disjoint FROM -- and what motivated a
+    challenger is the INCUMBENT's performance, which by construction does not
+    carry the challenger's attributes. Filtering it would shrink the exclusion
+    set to near-empty and weaken the guarantee, so the broad set is kept: every
+    scored post before the challenger's birth. Disjointness still holds by
+    time, which is the only sense REQ-023 states.
 
-    Neither is fixable from here. `agents.hypotheses.Hypothesis` carries no
-    field naming a `content_attributes` column or value -- `claim` and
-    `baseline_ref` are prose, `constraints` is an unschema'd dict -- so there is
-    no structured attribute on a challenger to filter by. Closing it means
-    extending REQ-011's schema and the cascade that populates it.
-    `learning.scoring.holdout_evidence` carries the full statement of what is
-    and is not closed.
+    WHAT IS STILL TRUE AND STILL WORTH STATING. The posts were made under the
+    INCUMBENT. A challenger is not active, so nothing was ever published under
+    it; what the predicate selects is the exploration-slot posts (REQ-012)
+    carrying the challenger's attribute combination, made while the incumbent
+    ran. That is the only coherent held-out set this system can build before a
+    strategy is live, and it is evidence about the ATTRIBUTES rather than about
+    the strategy's execution. The distinction is real and is not closable by
+    any split -- it needs the challenger to have run.
+
+    THE OPEN HALF IS UPSTREAM. The Phase-5 cascade does not yet emit
+    `constraints["content_attributes"]`, so in production every challenger is
+    refused by name here. The refusal is the intended state: nothing can be
+    promoted on channel-wide evidence, and the gate begins working the day the
+    cascade populates the key, with no change to this module.
     """
+    # THE PREDICATE IS A PARAMETER, NOT COMPOSED SQL, and that is not a style
+    # preference -- `test_scorecard_writer.py` Rule D forbids a composed query
+    # string anywhere near the governed tables, because a string built at
+    # runtime is one an AST scan cannot read. Containment against `to_jsonb`
+    # keeps the statement a single static literal with one JSONB argument, so
+    # the scan sees the whole query and the predicate cannot carry SQL.
+    # `COALESCE` because a publication with no `content_attributes` row is
+    # LEFT-JOINed to nulls and must read as "does not match", not as unknown.
     rows = conn.execute(
-        "SELECT s.publication_id, s.matured_at "
+        "SELECT s.publication_id, s.matured_at, "
+        "       COALESCE(to_jsonb(a) @> %s::jsonb, false) AS matches "
         "  FROM post_scores s "
         "  JOIN publications p ON p.id = s.publication_id "
         "  JOIN channels c ON c.id = p.channel_id "
+        "  LEFT JOIN content_attributes a "
+        "         ON a.content_item_id = p.content_item_id "
         " WHERE c.asset_id = %s "
         "   AND (%s::bigint IS NULL OR p.channel_id = %s::bigint) "
         "   AND s.matured_at IS NOT NULL "
         " ORDER BY s.publication_id",
-        (asset_id, channel_id, channel_id),
+        (json.dumps(attributes), asset_id, channel_id, channel_id),
     ).fetchall()
 
     motivating: list[int] = []
     holdout: list[int] = []
-    for publication_id, matured_at in rows:
+    for publication_id, matured_at, matches in rows:
         stamp = matured_at
         if stamp.tzinfo is None:
             stamp = stamp.replace(tzinfo=dt.timezone.utc)
-        (holdout if stamp >= created_at else motivating).append(int(publication_id))
+        if stamp < created_at:
+            motivating.append(int(publication_id))
+        elif matches:
+            holdout.append(int(publication_id))
     return tuple(motivating), tuple(holdout)
 
 
@@ -873,6 +901,75 @@ def _challenger_kpi(hypotheses: Any) -> str:
     if not isinstance(first, dict) or not first.get("target_kpi"):
         raise ValueError("challenger's first hypothesis names no target_kpi")
     return str(first["target_kpi"])
+
+
+def _attribute_predicate(constraints: Any) -> dict[str, str]:
+    """
+    The structured content-attribute predicate a challenger is judged on.
+
+    T-06-15, and this is the half that was open. `run_promotion` labels its
+    verdict `attribute="strategy", value=f"id:{id}"`, and until this existed
+    that was a LABEL rather than a filter: `_temporal_split` selected every
+    scored post under the scope, so REQ-005's "~20-30 observations OF THE
+    RELEVANT ATTRIBUTE" was satisfied with observations of the CHANNEL. Evidence
+    about a channel, carrying a clean audit trail, presented as evidence about a
+    strategy -- CLAUDE.md's laundering shape arriving through a promotion gate.
+
+    A challenger now has to SAY what it is a claim about, in a form a `WHERE`
+    clause can use, and the keys are `strategy.correlation.CATEGORICAL_COLUMNS`
+    -- the same six columns REQ-021 makes non-null on every publishable item, so
+    a predicate is answerable against every scored row by construction.
+
+    RAISES rather than returning empty when the key is absent. A challenger with
+    no predicate is not a challenger with a permissive one: the population that
+    would be selected is the whole channel, which is the exact defect this
+    closes. The refusal is recorded against the challenger like any other, the
+    stage completes, and nothing is promoted on it.
+
+    Reading it off `constraints` rather than off a hypothesis is deliberate.
+    `StrategyOutput.constraints` is REQ-011's BINDING half -- the object the
+    next cascade level is bound by -- so a strategy that constrains its content
+    to an attribute combination is already saying what its posts look like. The
+    open half is that the Phase-5 cascade does not yet EMIT this key, so in
+    production every challenger takes the refusal below. That is the intended
+    state: no promotion can be decided on channel-wide evidence, and the day the
+    cascade emits a predicate the gate starts working with no change here.
+    """
+    if not isinstance(constraints, dict):
+        raise ValueError(
+            "challenger carries no constraints object, so it names no content "
+            "attributes and there is nothing to select its evidence by"
+        )
+    raw = constraints.get("content_attributes")
+    if raw is None:
+        raise ValueError(
+            "challenger's constraints name no 'content_attributes' predicate. "
+            "Without one the held-out set is every scored post on the channel "
+            "and the verdict would be labelled with an attribute no filter "
+            "selected -- REQ-005 asks for observations OF THE RELEVANT "
+            "ATTRIBUTE. Refused rather than answered"
+        )
+    if not isinstance(raw, dict) or not raw:
+        raise ValueError(
+            "challenger's 'content_attributes' predicate is not a non-empty "
+            f"object; got {type(raw).__name__}"
+        )
+    unknown = sorted(set(raw) - set(CATEGORICAL_COLUMNS))
+    if unknown:
+        raise ValueError(
+            f"challenger's 'content_attributes' predicate names {unknown}, "
+            f"which are not content_attributes columns; the columns are "
+            f"{list(CATEGORICAL_COLUMNS)}"
+        )
+    predicate: dict[str, str] = {}
+    for column, value in raw.items():
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(
+                f"challenger's 'content_attributes' predicate gives "
+                f"{column!r} a non-string or blank value"
+            )
+        predicate[str(column)] = value.strip()
+    return predicate
 
 
 def run_promotion(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
@@ -932,14 +1029,23 @@ def run_promotion(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
         return output
 
     rows = conn.execute(
-        "SELECT id, level, channel_id, version, created_at, hypotheses_json "
+        "SELECT id, level, channel_id, version, created_at, hypotheses_json, "
+        "       constraints_json "
         "  FROM strategies "
         " WHERE asset_id = %s AND status = 'challenger' "
         " ORDER BY id",
         (asset_id,),
     ).fetchall()
 
-    for strategy_id, level, channel_id, version, created_at, hypotheses in rows:
+    for (
+        strategy_id,
+        level,
+        channel_id,
+        version,
+        created_at,
+        hypotheses,
+        constraints,
+    ) in rows:
         strategy_id = int(strategy_id)
         record: dict[str, Any] = {
             "strategy_id": strategy_id,
@@ -959,6 +1065,31 @@ def run_promotion(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
             continue
         record["kpi"] = kpi
 
+        try:
+            attributes = _attribute_predicate(constraints)
+        except ValueError as exc:
+            record["outcome"] = "refused"
+            record["reason"] = "no_attribute_predicate"
+            record["detail"] = str(exc)
+            output["refused"] += 1
+            output["refusals"].setdefault(
+                "no_attribute_predicate",
+                {
+                    "message": str(exc),
+                    "consequence": (
+                        "T-06-15. Without a content-attribute predicate the "
+                        "held-out set is every scored post on the channel, so "
+                        "the verdict would be labelled with an attribute no "
+                        "filter selected -- evidence about a channel presented "
+                        "as evidence about a strategy. Nothing is promoted on "
+                        "it. The Phase-5 cascade does not emit the key yet, so "
+                        "this is the expected state of every challenger today."
+                    ),
+                },
+            )
+            continue
+        record["attribute_predicate"] = dict(sorted(attributes.items()))
+
         birth = created_at
         if birth.tzinfo is None:
             birth = birth.replace(tzinfo=dt.timezone.utc)
@@ -967,6 +1098,7 @@ def run_promotion(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
             asset_id=asset_id,
             channel_id=None if channel_id is None else int(channel_id),
             created_at=birth,
+            attributes=attributes,
         )
         record["motivating_publications"] = len(motivating)
         record["holdout_publications"] = len(holdout)
@@ -983,6 +1115,7 @@ def run_promotion(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
                 attribute="strategy",
                 value=f"id:{_strategy_id}",
                 winsorize_fraction=WINSORIZE_FRACTION,
+                now=now,
             )
 
         try:
@@ -1014,6 +1147,7 @@ def run_promotion(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
             record["detail"] = str(refusal)
             record["holdout_size"] = refusal.holdout_size
             record["comparator_pool_size"] = refusal.pool_size
+            record["comparator_kind"] = refusal.kind
             output["refused"] += 1
             continue
         except HoldoutUnaccounted as refusal:

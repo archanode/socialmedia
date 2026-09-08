@@ -2,11 +2,11 @@
 gsd_state_version: 1.0
 current_phase: 6
 current_phase_name: Learning loop
-status: executing
-stopped_at: "Completed 06-05-PLAN.md -- Phase 6 fully executed (5/5 plans). Next: /gsd:verify-work 6"
-last_updated: "2026-09-07T20:36:16.368Z"
-last_activity: 2026-09-07
-last_activity_desc: "Phase 6 plan 02 executed: REQ-005's evidence gate, REQ-019's two total exclusions and REQ-020's remaining breadth, all on CONSTRUCTED rows because production still holds zero KPI observations. THE GATE NO LONGER ACCEPTS A PosteriorRecord -- operator direction mid-plan. It takes OwnEvidence, which carries no blended alpha/beta in any form and is constructible only by own_evidence() behind a construction token, so reading the wrong interval is a TypeError rather than a rule a caller must remember; four controls in this project have already failed the remembering way. The subtraction and its provenance audit share a function, so mutation (b1) raised EvidenceProvenanceBroken naming the 18.0 own-evidence mass against n_obs=0 instead of returning a plausible wrong number. The threshold is a credible-interval half-width STOPPING RULE: a zero-variance constructed series crosses at n=8 and a coin-flip series at n=28 under the same target, which is the derived-from-variance property asserted as an inequality and lands the brief's '~20-30' with no such literal in the module. Mutation (a) is the argument for the AST scan: replacing the rule with n_obs >= 8 left 28 of 30 tests GREEN and only the structural check saw it. Five mutations, five killed, zero survivors, each read for its failure message. Deliberate omission worth carrying: threshold_met has NO n_obs > 0 conjunct, because it is redundant AND would have MASKED mutation (b) -- the extra safety check would have made the suite worse. REQ-019 ships the veto mechanism real, total and mutation-proven (a 0.5 down-weight turns two tests red on posterior deltas) and the SIGNAL absent: Zernio carries no unfollow, see-less, sentiment or report field, so the typed absence ships with NO PROXY plus a regression test that fails if one ever appears. REQ-020 is now COMPLETE. THE FULL SUITE CAUGHT WHAT THE PLAN'S CHUNK COULD NOT: importing generation.qa_gates into learning/scoring.py invalidated REQ-025's import-graph exclusion for learning/; fixed by reading the gate names off the stored row, which is better than the import. Suite 3,011 non-slow, 0 failing, baseline re-established at 2,951 first. $0.00. THREE OPERATOR ITEMS: confirm RESEARCH A1's [ASSUMED] CI-half-width rule and write the per-KPI precision targets; decide the negative-signal proxy or land a real source; the winsorized-reward reading of REQ-019 is [ASSUMED] too. PRIOR: Phase 6 plan 01 (the TRACER) executed: the learning spine runs end to end on CONSTRUCTED rows through the production state machine, and every artefact says the rows are constructed -- production has zero KPI observations, so this phase is evidence about MECHANISM and about nothing else. Criterion 4 closed at the mechanism level: a day-2 TikTok post cannot reach post_scores and its safety pull succeeds on the same row. REQ-006 is enforced on READS as well as writes (Rule R), deliberately beyond REQ-007's write-only precedent, with the limit pinned so counts and ids stay legal. sync_stalled is DEFERRED and never excluded; the set is imported by identity from metrics.collector. Migration 014 proves its own file against the live schema, and applies after pending 012/013 in one call. Seven mutations, seven caught, zero survivors. Suite 2,951 non-slow, $0.00. PRIOR: Phase 5 plan 03 executed: REQ-007's two clauses are enforced by two different mechanisms and mutated against each other in BOTH directions -- disabling the row-keyed self-grading refusal turned 3 tests red and left the single-writer AST scan green, planting a second writer turned 1 test red and left all 36 refusal tests green. Database grants were ruled out by BYPASSRLS, not by preference. REQ-021 now refuses a publish with no content_attributes row at the ONE pre-platform seam both ops/submit.py paths reach, and the WIRING itself is mutation-proven: deleting the call left all 21 unit tests green and turned 5 seam tests red. BREAKING: `python -m ops.submit` requires --attr NAME=VALUE for all six categorical columns, because run_submit creates the item it publishes and the guard may not infer attributes. Suite 2,462 non-slow, 0 failing, $0.00. PRIOR: Phase 5 plan 02 executed: criteria 3 and 5 became mechanical properties. The exploration quota is fixed BEFORE any confidence is consulted and the order is what is asserted — a pure-reorder mutation with byte-identical output still goes red. The calendar's attribute assignment is now a pairwise-balanced greedy design measuring 0.027-0.072 Cramer's V over an aligned quarter, and the module asserts BOTH that the quarter is decorrelated and that one week is not, so the scope caveat cannot rot. pairwise_correlation_ceiling ships null and refuses, because criterion 5's 'defined ceiling' is defined nowhere in this project and 0.3 is an [ASSUMED] textbook convention that lives only in the invariants comment and in explicit test arguments, policed by an AST scan. Two findings worth carrying: a straddled 13-week window at four posts/week reaches 0.244 (a rolling-window fix was measured at 0.66 and rejected), and the plan's mis-keyed-tally mutation SURVIVED both tests it was predicted to kill because Cramer's V is invariant under every injective re-indexing — closed with three new counts-matrix tests. Suite 2,397 non-slow, zero spend. PRIOR: Phase 5 plan 01 (the tracer) executed: the cascade spine runs end to end against LIVE Sonnet on SEEDED findings, and every artefact says the findings are seeded — Phase 4 cannot produce real ones today, so this is evidence about the cascade and not about research. REQ-011's gate is proven where it matters: an AST scan establishes that run_agent_stage and run_structured_call are the ONLY two doors into a model from strategy/, both validate internally, and a narrative-only answer therefore dead-letters the stage rather than becoming a row. Two mutation SURVIVORS were caught and closed with new direct tests rather than reshaped assertions. Cost is the phase's live finding: $0.8387 for a five-call cascade, single calls measured $0.10-$0.29 with nearly 3x run-to-run variance, and a ceiling I had guessed at $0.30 refused a normal call — which incidentally exercised the unmeasured-cost absence path live and unplanned. current_phase advanced to 5; Phases 3 and 4 remain built-but-unsealed with their operator tails open."
+status: verified
+stopped_at: "Phase 6 built, reviewed, audited and verified; all findings dispositioned 2026-09-08. SECURITY is SECURED (23/24). VERIFICATION stays gaps_found: 2/7 criteria MET, and five of the seven shortfalls trace to the phase contract's own Depends-on clause, which is not satisfied. Next: /gsd:plan-phase 6.1 (T-06-15 upstream half) or /gsd:plan-phase 7."
+last_updated: "2026-09-08T08:00:00.000Z"
+last_activity: 2026-09-08
+last_activity_desc: "PHASE 6 FINDINGS DISPOSITIONED. T-06-15 was closed in CODE rather than accepted on paper: the audit offered accepted-risk-with-follow-on or leave-blocking, and neither was right, because DV-8 already said the register goes live the day an operator writes the governance numbers -- an accepted risk would have sat silently in that gap. The threat was never a bypassed gate but a gate FED THE WRONG POPULATION: _temporal_split took every scored post under the asset while evidence_for stamped attribute=strategy, a LABEL not a filter. Now _attribute_predicate reads a content_attributes predicate off the challenger's own constraints_json, validates it against CATEGORICAL_COLUMNS, and REFUSES BY NAME when absent -- no permissive default, because no-predicate and every-post-on-the-channel select the same rows and those rows were the defect. _temporal_split filters the HOLDOUT by it; the motivating side stays unfiltered on purpose, since it exists to be excluded and a broader exclusion set is safer. CONSEQUENCE TO EXPECT: every challenger in production is refused today because the Phase-5 cascade does not emit the key -- intended, recorded in WINDOWS, and now Phase 6.1. NF-1 closed: the minority guard counted ALL-TIME ALL-KIND posts while the ranks came from a trailing-90d same-kind window, so it reduced to post<=pre and was SILENT on any channel with more history behind the challenger than ahead -- quietest in exactly the steady state its own docstring names; now counted with the ranks' own predicates, per kind. NF-3 closed and CORRECTED: its header said six and its body listed seven, and REQ-004's row reads Met, not Partial -- the six are REQ-005/006/019/022/023/024, all now [~], and the root cause was that [x]/[~]/[ ] had NO LEGEND anywhere, so a private convention let six requirements read as complete to a milestone audit. REQ-008 amended to name BOTH agent populations with the build harness now witnessed by tests. WARN-2: the derivation mattered less than the correction -- the docstring claimed an IMPORT-GRAPH check, the true closure is 38 modules and DOES reach agent_stage/roster/tagging through the state-machine registry, so a transitive scan would go red for a true fact stated wrongly; reachability is not a call. STILL OPEN AND FILED: criterion 2's negative result does not survive a change of noise model (i.i.d. 0/6, AR(1) 0/6, random walk 2/6), and the composition behind it -- the step-change detector saw the drift and called it a rise, CR-03 reports a rise, and under T-06-15 an exogenous lift and a challenger's success were the same observation, so the one control that noticed was the one told not to act. T-06-15's closure NARROWS that and does not close it. Production is at migration 013 with 014-016 pending; pipeline_runs holds 890 rows ALL of type tracer -- no learning or strategy run has ever existed."
 state_head: c7631539fb80c0ed4a70b8bfe68c249ee41cfe0c
 progress:
   total_phases: 9
@@ -28,44 +28,44 @@ each brand, and acts on it.
 
 ## Current Position
 
-PHASE 2 IS SHIPPED, 2026-08-31. Verification `passed` (5/5 applicable criteria,
-criterion 4 recorded as descoped by D-48 rather than passed or omitted), security
-20/20 with threats_open 0, code review clean with all 7 findings fixed, UAT 61/61.
-`phase uat-passed 2 --require-verification` returns passed:true, blockers [].
-All four sealing artifacts now exist, matching Phase 1's standard.
+**Phase 6 (Learning loop) is BUILT, REVIEWED, AUDITED, VERIFIED — and as of 2026-09-08 every
+finding it produced has an explicit disposition.** Five plans, all with SUMMARYs.
 
-Phase: 3 (Generation pipeline) — **PLANNED, verified, and ready to execute.**
-SPIKE-001 confirmed it is ungated on cost, and the refresh-token question that
-stood in front of planning is answered: **it rotates** `[V]`, no browser bounce,
-so the credential goes behind the write-ahead marker pattern and unattended
-generation survives. Six plans across four waves, plan check **PASS** after one
-revision cycle that closed 4 blockers and 3 warnings.
+| artifact | verdict |
+|---|---|
+| `06-REVIEW.md` | 5 Criticals, all fixed; CR-01 fixed *better* than asked |
+| `06-SECURITY.md` | **SECURED** — 23/24 closed, 1 below threshold (was OPEN_THREATS until T-06-15's disposition) |
+| `06-VERIFICATION.md` | **gaps_found**, dispositioned. 2/7 criteria MET, 2 PARTIAL, 1 BLOCKED, 2 NOT MET |
 
-**03-01 IS DONE (2026-09-03).** The operator approved the package-legitimacy
-checkpoint on PyPI publish attestations — Pillow and c2pa-python are both
-ATTESTED to their real repos, which is what actually resolved c2pa-python's
-"no-repository" flag. All four packages pinned; three installed.
+**The verification verdict has NOT been revised upward, and should not be.** Five of its seven
+shortfalls trace to one line in the phase contract — *"Depends on: enough accumulated real post
+data for the windows to have closed"* — and that line is still false. `pipeline_runs` holds **890
+rows, every one `pipeline_type='tracer'`**; no learning or strategy run has ever existed;
+production holds zero `post_scores` rows. **This phase is evidence about mechanism and nothing
+else**, and every artifact in it says so.
 
-The tracer then ran end to end on live infrastructure: brief → `hf.exe`
-submit/poll → Pillow composite → five QA gates against real Haiku 4.5 → C2PA
-embed → upload → a selected `content_variants` row. 0.12 credits, $0.0040, 73s.
-Suite 954 passing, up from 892.
+**THE OPERATOR GATE THAT MATTERS MOST.** Production is at migration **013**; **014, 015 and 016 are
+all pending**. Six mitigations exist only in the suite's database, including the `strategy_freezes`
+table — no table, no freeze. This is fail-closed *by crash*, not fail-open: every one of those
+statements names a missing column. But `db.migrate` must run 014→016 **before**
+`learning_trigger_enabled` is flipped, and **the two must not be separated** — if these bodies run
+against 013 with errors suppressed, four threats open at once and the double-fold is undetectable
+afterwards, because `own_evidence`'s audit doubles on both sides.
 
-**Doing it for real found four things the plan and RESEARCH had wrong**, each of
-which would otherwise have shipped: the submit envelope is an array of bare id
-strings (not an object); the vendor picks the image dimensions, so the planned
-exact-dimension spec whitelist rejected our own correct output; c2pa renames the
-assertion label to `c2pa.actions.v2` on read-back; and a 1MB image overruns the
-Agent SDK's transport. Full detail in `03-01-SUMMARY.md`.
+**Promotion is unreachable today, by design.** Every governance key is null and every one refuses,
+and since T-06-15's closure a challenger with no `content_attributes` predicate is refused by name.
+The Phase-5 cascade does not emit that key, so **every challenger in production takes that
+refusal**. Recorded in WINDOWS so it is not later mistaken for a working promotion path. The
+upstream half is **Phase 6.1**.
 
-**Two honest downgrades were recorded rather than papered over.** REQ-018 and
-REQ-009 were auto-checked complete by the tooling and have been UNCHECKED:
-REQ-018's own contract wants a deliberately-failing artifact through EACH gate
-and 03-01 has them for spec and safety only, and REQ-009 fails open on any call
-site that never writes a row, so Phase 05 must still carry its own proof.
+**Phases 3, 4 and 5 remain built-but-unsealed with their operator tails open.** Phase 2 is shipped
+(2026-08-31); Phase 1 is sealed. Phase 2.1 is operator-gated on a TikTok developer app.
 
-**Next:** wave 2 (`03-02`, `03-03`). `03-02` builds the Higgsfield fake against
-the verbatim envelopes now committed at `tests/fixtures/generation/`.
+**Next:** `/gsd:plan-phase 6.1` — the smaller of the two, and what stands between this system and a
+challenger that can actually be adopted — or `/gsd:plan-phase 7`.
+
+Full detail, including the findings that are open on purpose: `.planning/HANDOFF.md`, the
+2026-09-08 block.
 
 ## 2026-09-07 — 06-03 DONE: shrinkage that does not always shrink, and a bandit that says when it knew nothing
 

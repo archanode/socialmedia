@@ -45,6 +45,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [ ] **Phase 4: Research engine** - Creative Center, YouTube, Trends, nodriver scrapers, identity isolation, outlier scoring
 - [ ] **Phase 5: Agent team and strategy cascade** - Seven standing agents, ephemeral scouts, binding constraints, decorrelated tactics
 - [ ] **Phase 6: Learning loop** - Percentile scoring, Thompson sampling, hierarchical pooling, playbook, challenger promotion, rollback
+- [ ] **Phase 6.1: Attribute-scoped promotion evidence** - INSERTED 2026-09-08 to hold T-06-15's upstream half. Phase 6 closed the gate side: a challenger without a `content_attributes` predicate is refused and the holdout is filtered by the predicate when there is one. What is left is upstream — the Phase-5 cascade does not EMIT the key, so every challenger is refused today
 - [ ] **Phase 7: Dashboard, graduation and hardening** - FastAPI/HTMX dashboard, autonomy graduation, health monitoring, backup verification
 - [ ] **Phase 8: Sandbox — synthetic audience pre-testing** - INSERTED 2026-09-06 at operator request. Aggregate audience personas modelled from public competitor-channel data; posts pre-tested against them before publish. **Pre-filter and prior only, never a KPI (D-53)**
 
@@ -469,6 +470,62 @@ Plans:
 
 ---
 
+### Phase 6.1: Attribute-scoped promotion evidence
+
+**INSERTED 2026-09-08**, from 06-SECURITY's blocking threat T-06-15. Not new scope invented at
+disposition time — it is the half of that threat which cannot be closed inside Phase 6, moved out
+intact so a finished phase is not held open by another phase's contract.
+
+**THE DISPOSITION, AND WHY IT IS NOT "ACCEPTED RISK".** The audit offered two options: convert
+T-06-15 to a documented accepted risk with a named follow-on, or leave it blocking. Neither was
+taken as written, because a documentary accepted risk here would have armed itself on the
+operator's next obvious action. Every Phase 6 governance key is null, so promotion refuses today
+for reasons that have nothing to do with this threat — and `06-SECURITY` DV-8 already states that
+*the day an operator writes those numbers is the day the register goes live*. There would have been
+nothing between writing a threshold and a promotion decided on channel-wide evidence with a clean
+audit trail.
+
+So the gate side was closed in code instead, on 2026-09-08:
+
+  - `learning_stage._attribute_predicate` reads a `content_attributes` predicate off the
+    challenger's own `constraints_json`, validated against `strategy.correlation.
+    CATEGORICAL_COLUMNS`, and **refuses by name when there is none.** There is no permissive
+    default: "no predicate" and "every post on the channel" select the same rows, and those rows
+    were the defect.
+  - `_temporal_split` puts the predicate in the `WHERE` clause for the **holdout** — so the verdict
+    `attribute="strategy"` now describes rows a filter selected. The **motivating** side stays
+    unfiltered on purpose: it exists to be excluded, and a broader exclusion set is the safer one.
+
+**Goal**: The cascade emits what the gate requires, so promotion can run on evidence about the
+attributes a challenger actually claims.
+**Depends on**: Phase 5 (the cascade that populates it), Phase 6 (the gate that consumes it).
+**Requirements**: REQ-011 (schema extension), REQ-005, REQ-023.
+
+**Success Criteria** (what must be TRUE):
+
+  1. A strategy produced by the real CMO/SMM cascade carries a `content_attributes` predicate in
+     `constraints_json`, validated by schema rather than by review, and a strategy without one
+     fails validation at the cascade rather than at the promotion gate.
+  2. A challenger promoted end to end was judged on a holdout selected BY its own predicate, and a
+     test proves the predicate can exclude — an incumbent-attribute predicate selects none of it.
+  3. Every challenger that predates the schema change has a recorded disposition. A strategy with
+     no predicate is refused, not defaulted, and the refusal is visible in `output_json`.
+
+**WHAT THIS PHASE CANNOT CLOSE, AND SHOULD NOT CLAIM TO.** The held-out posts were made under the
+INCUMBENT. A challenger is by definition not active, so nothing was ever published under it; what
+the predicate selects is the REQ-012 exploration-slot posts carrying the challenger's attribute
+combination, published while the incumbent ran. The evidence is therefore about the ATTRIBUTES, not
+about the strategy's execution, and no split can change that — it needs the challenger to have run.
+The honest reading of a promotion is "these attributes performed", and the artefacts should say so.
+
+**Plans**: TBD
+
+Plans:
+
+- [ ] 06.1-01: TBD at `/gsd:plan-phase 6.1`
+
+---
+
 ### Phase 7: Dashboard, graduation and hardening
 
 **Goal**: The operator can approve a post from their phone and see per-asset cost and performance without opening a terminal.
@@ -620,7 +677,7 @@ broken rather than re-scoping it.
 ## Progress
 
 **Execution Order:**
-Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7
+Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 6.1 → 7
 
 Per-phase GSD sequence: `/gsd:discuss-phase N` → `/gsd:plan-phase N` → `/gsd:execute-phase N` →
 `/gsd:verify-work N` → `/gsd:code-review N` → `/gsd:ship N`. Code review runs on **every** phase,

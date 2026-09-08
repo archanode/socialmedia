@@ -70,6 +70,7 @@ from tests.seeded_learning import (
     EFFECT_STRENGTH,
     HOLDOUT_POSTS,
     NOISE_SEEDS,
+    NOW,
     TEST_PRECISION,
     TEST_SUPPORT_THRESHOLD,
     build_cycle,
@@ -178,6 +179,7 @@ def test_pure_noise_at_the_same_volume_fires_no_strategy_change(
         attribute="strategy",
         value=f"id:{cycle.challenger_id}",
         winsorize_fraction=WINSORIZE_FRACTION,
+        now=NOW,
     )
     assert evidence.n_obs == HOLDOUT_POSTS
     assert evidence.posterior_prob < TEST_SUPPORT_THRESHOLD, (
@@ -240,6 +242,7 @@ def test_the_signal_and_noise_legs_diverge_on_the_same_day_in_one_run(
         attribute="strategy",
         value="signal",
         winsorize_fraction=WINSORIZE_FRACTION,
+        now=NOW,
     )
     noise_evidence = holdout_evidence(
         conn,
@@ -247,6 +250,7 @@ def test_the_signal_and_noise_legs_diverge_on_the_same_day_in_one_run(
         attribute="strategy",
         value="noise",
         winsorize_fraction=WINSORIZE_FRACTION,
+        now=NOW,
     )
     assert signal_evidence.n_obs == noise_evidence.n_obs == HOLDOUT_POSTS
     assert signal_evidence.posterior_prob >= TEST_SUPPORT_THRESHOLD

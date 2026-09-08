@@ -431,7 +431,20 @@ def _insert_strategy(
             channel_id,
             version,
             parent_version_id,
-            json.dumps({"posts_per_week": 4}),
+            json.dumps(
+                {
+                    "posts_per_week": 4,
+                    # T-06-15. The BINDING half of REQ-011: what this
+                    # strategy's posts look like, in the six columns
+                    # `content_attributes` actually has. `_temporal_split`
+                    # selects the held-out evidence BY this, so the verdict's
+                    # `attribute="strategy"` label describes rows a filter
+                    # chose rather than every post on the channel. `hook_type`
+                    # is the one column this fixture varies, and
+                    # CHALLENGER_HOOK is the value the holdout block carries.
+                    "content_attributes": {"hook_type": CHALLENGER_HOOK},
+                }
+            ),
             json.dumps(
                 [
                     {
