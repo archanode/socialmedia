@@ -1,16 +1,16 @@
 ---
 gsd_state_version: 1.0
 status: verified
-stopped_at: Completed 08-01-PLAN.md (sandbox tracer + REQ-033 containment scan)
-last_updated: "2026-09-08T17:53:04.919Z"
+stopped_at: Completed 08-03-PLAN.md
+last_updated: "2026-09-08T18:14:50.033Z"
 last_activity: 2026-09-08
 last_activity_desc: "PHASE 6 FINDINGS DISPOSITIONED. T-06-15 was closed in CODE rather than accepted on paper: the audit offered accepted-risk-with-follow-on or leave-blocking, and neither was right, because DV-8 already said the register goes live the day an operator writes the governance numbers -- an accepted risk would have sat silently in that gap. The threat was never a bypassed gate but a gate FED THE WRONG POPULATION: _temporal_split took every scored post under the asset while evidence_for stamped attribute=strategy, a LABEL not a filter. Now _attribute_predicate reads a content_attributes predicate off the challenger's own constraints_json, validates it against CATEGORICAL_COLUMNS, and REFUSES BY NAME when absent -- no permissive default, because no-predicate and every-post-on-the-channel select the same rows and those rows were the defect. _temporal_split filters the HOLDOUT by it; the motivating side stays unfiltered on purpose, since it exists to be excluded and a broader exclusion set is safer. CONSEQUENCE TO EXPECT: every challenger in production is refused today because the Phase-5 cascade does not emit the key -- intended, recorded in WINDOWS, and now Phase 6.1. NF-1 closed: the minority guard counted ALL-TIME ALL-KIND posts while the ranks came from a trailing-90d same-kind window, so it reduced to post<=pre and was SILENT on any channel with more history behind the challenger than ahead -- quietest in exactly the steady state its own docstring names; now counted with the ranks' own predicates, per kind. NF-3 closed and CORRECTED: its header said six and its body listed seven, and REQ-004's row reads Met, not Partial -- the six are REQ-005/006/019/022/023/024, all now [~], and the root cause was that [x]/[~]/[ ] had NO LEGEND anywhere, so a private convention let six requirements read as complete to a milestone audit. REQ-008 amended to name BOTH agent populations with the build harness now witnessed by tests. WARN-2: the derivation mattered less than the correction -- the docstring claimed an IMPORT-GRAPH check, the true closure is 38 modules and DOES reach agent_stage/roster/tagging through the state-machine registry, so a transitive scan would go red for a true fact stated wrongly; reachability is not a call. STILL OPEN AND FILED: criterion 2's negative result does not survive a change of noise model (i.i.d. 0/6, AR(1) 0/6, random walk 2/6), and the composition behind it -- the step-change detector saw the drift and called it a rise, CR-03 reports a rise, and under T-06-15 an exogenous lift and a challenger's success were the same observation, so the one control that noticed was the one told not to act. T-06-15's closure NARROWS that and does not close it. Production is at migration 013 with 014-016 pending; pipeline_runs holds 890 rows ALL of type tracer -- no learning or strategy run has ever existed."
-state_head: 3a16000696bdbf649808c0961806577a9e470f91
+state_head: b3eb86cb87ea38f3975ed10e976cdd734fb3dcb5
 progress:
   total_phases: 10
   completed_phases: 2
   total_plans: 47
-  completed_plans: 42
+  completed_plans: 43
   percent: 20
 current_phase: 6
 current_phase_name: Learning loop
@@ -923,6 +923,7 @@ Progress: [██░░░░░░░░] 20%
 | Phase 07 P06 | 3h | 3 tasks | 31 files |
 | Phase 08 P02 | 40m | 2 tasks | 2 files |
 | Phase 08 P01 | ~95 min | 2 tasks | 9 files |
+| Phase 08 P03 | ~70 min | 2 tasks | 3 files |
 
 ## Accumulated Context
 
@@ -1247,8 +1248,8 @@ URI. Checklist at `.planning/spikes/002-tiktok-round-trip/CHECKLIST-human-steps.
 
 ## Session
 
-**Last session:** 2026-09-08T17:53:04.497Z
-**Stopped at:** Completed 08-01-PLAN.md (sandbox tracer + REQ-033 containment scan)
+**Last session:** 2026-09-08T18:14:49.600Z
+**Stopped at:** Completed 08-03-PLAN.md
 
 PRIOR SESSION — Completed 06-02-PLAN.md — REQ-005's evidence gate, REQ-019's two total exclusions, REQ-020's remaining breadth. THE DESIGN CHANGE THE OPERATOR DIRECTED MID-PLAN: the gate does not accept a PosteriorRecord at all. It takes OwnEvidence — a type carrying no blended alpha/beta in any form, constructible only by own_evidence() behind a construction token — so 'read the own-evidence interval, never the blended one' is a TypeError at the call rather than a rule a caller must remember. Four controls in this project have already failed the remembering way. The subtraction and its provenance audit live in the SAME function, so removing the subtraction breaks the audit: mutation (b1) produced EvidenceProvenanceBroken naming the 18.0 own-evidence mass against n_obs=0, not a plausible wrong number. THE THRESHOLD IS A STOPPING RULE, NOT A COUNT: the operator sets a per-KPI precision target and n* is whatever n the data needs. Measured on constructed series at (0.9, 0.15): a zero-variance series crosses at n=8, a coin-flip series at n=28 — which is the derived-from-variance property asserted as an inequality, and lands the brief's '~20-30' without 20, 25 or 30 existing in the module. An AST scan forbids every non-structural numeric literal in learning/evidence.py (0/1/2 whitelisted BY VALUE, module level included, which is why the audit uses math.isclose rather than a tolerance constant) with a teeth test and a planted-function test proving the scope comes from the parsed file. MUTATION (a) IS THE ARGUMENT FOR THE SCAN: replacing the rule with n_obs >= 8 left 28 of 30 tests GREEN and was caught by the scan alone. FIVE MUTATIONS, FIVE KILLED, ZERO SURVIVORS — each read for its failure message, not its colour. One deliberate omission worth carrying: threshold_met carries NO n_obs > 0 conjunct, because it would be redundant AND would MASK mutation (b) — the redundant safety check would have made the suite worse. REQ-019 SHIPS THE MECHANISM REAL AND THE SIGNAL ABSENT: safety-failed posts leave the pool before any metric is read (no post_scores row afterwards, not a smaller one), flagged posts contribute ZERO observations proven on posterior deltas (a 0.5 down-weight turns two tests red at alpha 4→5, n_obs 3→4), winsorization runs before the update with the ORDER recorded via injectable seams — 5 spikes at 0.99 in a body of 0.10 stop counting as successes and alpha stays at 1.0. But negative_signal_flag has NO SOURCE: Zernio carries no unfollow, see-less, sentiment or report field, so the typed absence ships with NO PROXY and a regression test that fails if a negative-signal field ever appears. REQ-020 IS NOW COMPLETE (all three clauses). THE FULL SUITE CAUGHT WHAT THE PLAN'S CHUNK COULD NOT: importing generation.qa_gates into learning/scoring.py turned test_a_phase_five_package_cannot_reach_a_renderer[learning] red — that import graph is the checkable ground for excluding learning/ from REQ-025's SCANNED_PACKAGES. Fixed by reading the gate names off the stored qa_json row, which is strictly better than the import. Suite 3,011 non-slow, 0 failing (baseline re-established at 2,951 first). $0.00 spent. FOR THE OPERATOR, THREE ITEMS, NONE MINE TO DECIDE: confirm RESEARCH A1's CI-half-width formulation ([ASSUMED], the brief gives the property and no method) and write the per-KPI precision targets; decide the negative-signal proxy or land a real source; and the winsorized-reward reading of REQ-019 is [ASSUMED] too.
 

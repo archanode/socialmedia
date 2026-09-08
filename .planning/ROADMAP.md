@@ -713,7 +713,7 @@ to exhibit low variance, reproduce training-data stereotypes, and shift with pro
 phase is built so that claim can be *tested* — criterion 3 exists for exactly that — and so that the
 system loses nothing if the answer turns out to be no.
 
-**Plans**: 2/5 plans executed, 3 waves
+**Plans**: 3/5 plans executed, 3 waves
 
 Plans:
 
@@ -723,7 +723,7 @@ Plans:
 - [x] 08-02-PLAN.md — Prerequisite: a typed, maturation-aware single-ACCESSOR reader for
   `post_scores`, so the calibration job has something legal to read (Wave 1)
 
-- [ ] 08-03-PLAN.md — Full 15-20-persona construction from fixture aggregate data (D-62), the
+- [x] 08-03-PLAN.md — Full 15-20-persona construction from fixture aggregate data (D-62), the
   criterion-1 GDPR type-shape proof, and migration 018's provenance three-way-agreement test
   (Wave 2)
 
