@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 35
+open_count: 37
 waived_count: 0
 fixed_count: 20
-total_count: 55
-last_updated: 2026-09-08T19:34:49.667Z
+total_count: 57
+last_updated: 2026-09-08T20:22:00.747Z
 ---
 
 # Broken Windows Ledger
@@ -70,6 +70,8 @@ last_updated: 2026-09-08T19:34:49.667Z
 | 53 | 08 | stub | sandbox/gates.py |  | 08-05: default_panel() builds production's 15-persona panel from sandbox.personas.fixture_cohort() -- a CONSTRUCTED cohort from no data. The panel is real in SHAPE (D-62's 15-20, floor-gated, deterministic) and synthetic in ORIGIN. Every verdict it produces is stamped provenance='sandbox' and predictive validity remains UNKNOWN (criterion 5), so nothing is mislabelled -- but no claim about any real audience may be read off it. Real aggregate evidence must arrive through the identity-isolated research/ worker per REQ-013; 08-CONTEXT forbids a live scrape in this phase. Intentional and named at the function. | open |  | 2026-09-08T19:34:36.037Z |  |
 | 54 | 08 | unrun-verify | tests/test_sandbox_cost_ledger.py |  | 08-05: the live per-post cost measurement SKIPPED, so 08-RESEARCH.md Assumption A1 keeps its [ASSUMED] tag ($0.0020/call x 15 = $0.030/post, an extrapolation). Two measured reasons: no ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN in this environment, and a credential-less run_structured_call was observed HANGING (not failing) twice in this session until killed -- hence the test is opt-in via SANDBOX_COST_MEASUREMENT and marked slow rather than credential-detected. The reconciliation MECHANISM is built and proven (reserve-then-reconcile from ResultMessage.total_cost_usd); what is outstanding is one operator run. Retirement procedure in 08-MEASURED-COSTS.md. | open |  | 2026-09-08T19:34:40.914Z |  |
 | 55 | 08 | deviation | generation/pipeline.py |  | 08-05: sandbox_personas and sandbox_classifier were in NEITHER pipeline.UNPERSISTED_PARAMS nor the real _variant_context(...) call at pipeline.py:673, and test_the_replay_record_covers_every_content_parameter_of_generate_variant could not see it -- _variant_context echoes whatever keys it is handed, so recorded == content_params holds by construction and the test never touches the real call site. Both names are now in UNPERSISTED_PARAMS (correct: they are injection seams, and a Callable cannot be serialised), but the COVERAGE TEST ITSELF remains structurally vacuous for any parameter dropped at the real call site. Not fixed here: tests/test_generation_stage.py is outside this plan's scope and the fix is a redesign of that check, not an edit. | open |  | 2026-09-08T19:34:49.667Z |  |
+| 56 | 08 | fixme | tests/fixtures/generation/poll_text2image_soul_v2_queued.json |  | The generation tests REWRITE their own Higgsfield poll fixtures when run. Observed 2026-09-08: after Phase 8's suite runs, poll_text2image_soul_v2_queued.json and _in_progress.json came back dirty with a fresh created_at (2026-09-08T17:38:33), a fresh job id and a fresh seed -- a re-record, not an edit, and claimed by no plan's SUMMARY. Reverted by the orchestrator rather than committed. WHY IT MATTERS: a test that mutates its own fixture can silently change what it asserts. Commit the regenerated file once and the test is thereafter pinned to a different id/seed than the one it was written against, with no diff review because nobody expected the fixture to move. This is the same family as the seven checks this project closed that passed while examining nothing -- the assertion still runs, it just stops testing what it was built to test. NOT investigated: which test writes them, and whether the write is a deliberate record-mode or an accident. Neither is known. | open |  | 2026-09-08T19:43:52.683Z |  |
+| 57 | 08 | unmet-truth | tests/test_scorecard_writer.py |  | REQ-007's containment scan stops SQL, not a Python call -- and Phases 5, 6, 7 and 8 have each claimed more than it delivers. Found 2026-09-08 by Phase 8's code review as CR-01 against the COPY, then confirmed by direct reading against the ORIGINAL. The scan recognises raw SQL string literals plus one named function (activate_strategy). It has NO rule for a plain Python call to a guarded table's own legitimate writer: write_post_score, write_scorecard, write_playbook_entry, update_posterior, seed_prior. None of those identifiers contains the plural table name as a substring, so even Rule D's coarse any(table in source) trigger stays silent. CONSEQUENCE: 'from learning.scorecards import write_post_score' in any module outside the chokepoint passes the scan. Nothing exploits it today -- no such import exists anywhere -- so this is a narrowed GUARANTEE, not a live breach. But every phase citing REQ-007 containment as proven has claimed more than the evidence supports. Phase 8's own copy was FIXED in dc98d65 with name-based rules plus a planted-probe floor observed RED; the ORIGINAL is deliberately untouched because it spans four phases and needs its own decision rather than a drive-by change during a Phase 8 repair. THE GENERAL LESSON, which is why this entry is worth reading later: copying a proven control faithfully copies its blind spots faithfully too. This project spent an entire phase verifying that its scans assert over non-empty collections, and the floors were real and checked twice. Nobody checked what the scan was looking FOR. A floor proves a check can fail; it says nothing about whether the check is looking in the right place. | open |  | 2026-09-08T20:22:00.747Z |  |
 
 ````json
 [
@@ -731,6 +733,30 @@ last_updated: 2026-09-08T19:34:49.667Z
     "status": "open",
     "reason": "",
     "recorded_at": "2026-09-08T19:34:49.667Z",
+    "resolved_at": null
+  },
+  {
+    "id": 56,
+    "kind": "fixme",
+    "phase": "08",
+    "file": "tests/fixtures/generation/poll_text2image_soul_v2_queued.json",
+    "line": null,
+    "description": "The generation tests REWRITE their own Higgsfield poll fixtures when run. Observed 2026-09-08: after Phase 8's suite runs, poll_text2image_soul_v2_queued.json and _in_progress.json came back dirty with a fresh created_at (2026-09-08T17:38:33), a fresh job id and a fresh seed -- a re-record, not an edit, and claimed by no plan's SUMMARY. Reverted by the orchestrator rather than committed. WHY IT MATTERS: a test that mutates its own fixture can silently change what it asserts. Commit the regenerated file once and the test is thereafter pinned to a different id/seed than the one it was written against, with no diff review because nobody expected the fixture to move. This is the same family as the seven checks this project closed that passed while examining nothing -- the assertion still runs, it just stops testing what it was built to test. NOT investigated: which test writes them, and whether the write is a deliberate record-mode or an accident. Neither is known.",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-09-08T19:43:52.683Z",
+    "resolved_at": null
+  },
+  {
+    "id": 57,
+    "kind": "unmet-truth",
+    "phase": "08",
+    "file": "tests/test_scorecard_writer.py",
+    "line": null,
+    "description": "REQ-007's containment scan stops SQL, not a Python call -- and Phases 5, 6, 7 and 8 have each claimed more than it delivers. Found 2026-09-08 by Phase 8's code review as CR-01 against the COPY, then confirmed by direct reading against the ORIGINAL. The scan recognises raw SQL string literals plus one named function (activate_strategy). It has NO rule for a plain Python call to a guarded table's own legitimate writer: write_post_score, write_scorecard, write_playbook_entry, update_posterior, seed_prior. None of those identifiers contains the plural table name as a substring, so even Rule D's coarse any(table in source) trigger stays silent. CONSEQUENCE: 'from learning.scorecards import write_post_score' in any module outside the chokepoint passes the scan. Nothing exploits it today -- no such import exists anywhere -- so this is a narrowed GUARANTEE, not a live breach. But every phase citing REQ-007 containment as proven has claimed more than the evidence supports. Phase 8's own copy was FIXED in dc98d65 with name-based rules plus a planted-probe floor observed RED; the ORIGINAL is deliberately untouched because it spans four phases and needs its own decision rather than a drive-by change during a Phase 8 repair. THE GENERAL LESSON, which is why this entry is worth reading later: copying a proven control faithfully copies its blind spots faithfully too. This project spent an entire phase verifying that its scans assert over non-empty collections, and the floors were real and checked twice. Nobody checked what the scan was looking FOR. A floor proves a check can fail; it says nothing about whether the check is looking in the right place.",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-09-08T20:22:00.747Z",
     "resolved_at": null
   }
 ]
