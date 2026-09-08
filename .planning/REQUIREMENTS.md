@@ -587,12 +587,22 @@ into a plan's `must_haves`.
 ### Autonomy and Interface
 
 - [ ] **REQ-028**: Autonomy graduation criteria live in code, not prompts. The approval gate is
-  per-asset and graduating: every post is queued at launch; an asset auto-graduates to unattended
-  once its rolling quality-gate pass rate and human-approval rate both hold above threshold for a
-  defined number of cycles; any safety-gate failure or manual rejection demotes it back.
-  **Verification:** test drives an asset through the graduation threshold and asserts autonomy level
-  advances; injects a safety-gate failure and asserts immediate demotion; asserts the criteria are
-  read from code/config and are not reachable by any agent.
+  **per-channel** and graduating: every post is queued at launch; a **channel** auto-graduates to
+  unattended once its rolling quality-gate pass rate and human-approval rate both hold above
+  threshold for a defined number of cycles; any safety-gate failure or manual rejection demotes it
+  back. **Verification:** test drives a **channel** through the graduation threshold and asserts
+  autonomy level advances; injects a safety-gate failure and asserts immediate demotion; asserts the
+  criteria are read from code/config and are not reachable by any agent.
+
+  **AMENDED 2026-09-08 (D-58, operator), per-asset → per-channel.** The original wording said
+  per-asset; `db/migrations/002_full_schema.sql:97` has held `channels.autonomy_level` — a
+  per-CHANNEL column — since the schema was ported, with a comment naming Phase 7 as owner of its
+  vocabulary and transitions. The schema's grain is the correct one and the requirement is what
+  changed. Why: the operator's own roster holds 35,000 Facebook followers against 1,885 on
+  Instagram for the same brand, and those two channels will earn trust at very different rates. An
+  asset-level level is dragged by the weakest channel, or — the dangerous direction — promotes a
+  weak channel on a strong one's record. Amended explicitly rather than left to the code, because a
+  requirement and an implementation that quietly disagree is how the Phase-5 grain bug happened.
 
 ---
 
