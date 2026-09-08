@@ -61,6 +61,7 @@ import argparse
 import dataclasses
 import logging
 import pathlib
+import subprocess
 import sys
 from typing import Any
 
@@ -81,10 +82,13 @@ __all__ = [
     "Finding",
     "HIGGSFIELD_SUBJECT",
     "INTENT_STALE_HOURS",
+    "ORCHESTRATOR_STARTED_CATEGORY",
+    "SEVERITY_BY_KIND",
     "SILENT_STOP_HOURS",
     "STALL_MULTIPLIER",
     "check_health",
     "health_job",
+    "severity_for",
 ]
 
 # Three reaper thresholds, not one. At one threshold a stale run is NORMAL --
@@ -812,6 +816,152 @@ def _block_rate(conn: psycopg.Connection) -> list[Finding]:
     return findings
 
 
+#: Constant subject: there is one orchestrator, so every sweep that finds it on
+#: an old build is the SAME alert.
+ORCHESTRATOR_SUBJECT = "orchestrator"
+
+#: The startup marker the orchestrator writes. Spelled here and in
+#: `orchestrator/main.py`; `tests/test_health.py` asserts the round trip.
+ORCHESTRATOR_STARTED_CATEGORY = "orchestrator.started"
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+
+def _current_git_sha() -> str | None:
+    """
+    The SHA on disk RIGHT NOW. `None` when git cannot answer.
+
+    None is the safe answer and is treated as "no evidence" by the caller, not
+    as a mismatch. `git` may be absent from the machine PATH under LocalSystem,
+    the deployment may not be a checkout at all, and neither is evidence that
+    the orchestrator is running stale code -- it is evidence about this
+    function's environment. A check that pages about its own environment is the
+    kind that gets muted.
+
+    Separated from `_build_identity` so tests can control it: the alternative
+    is a test that only passes on a machine whose git history happens to
+    cooperate, which is a test that measures the checkout.
+    """
+    try:
+        completed = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except Exception:  # noqa: BLE001 - git being unusable is not this job's problem
+        logger.info("git rev-parse was unusable; skipping the build-identity check")
+        return None
+    if completed.returncode != 0:
+        return None
+    sha = completed.stdout.strip()
+    return sha or None
+
+
+def _build_identity(conn: psycopg.Connection) -> list[Finding]:
+    """
+    Is the running orchestrator on the code that is currently checked out?
+
+    D-56 SPLIT THE DASHBOARD INTO ITS OWN SERVICE, WHICH IS WHY THIS EXISTS.
+    On 2026-09-08 the orchestrator ran an 80-minute-old build while everything
+    looked green, and two services on one machine makes that confusion easier
+    rather than harder. A health panel that reported ITS OWN version would have
+    shown green throughout.
+
+    This check cannot make that mistake, and the reason is worth being precise
+    about: it compares a SHA the ORCHESTRATOR wrote at its own startup against
+    a fresh read of the checkout on disk. The identity of whatever process is
+    running the check never enters the comparison, so the answer is the same
+    whoever asks. Do not "improve" this by falling back to the calling
+    process's own SHA when there is no marker -- that one line is exactly the
+    2026-09-08 failure, wearing the clothes of a robustness fix.
+
+    Silent in two cases, both deliberate:
+      * no startup marker -- the orchestrator has not run since this shipped,
+        or is not running at all. The second is `events.silent`'s job and it
+        does it better; double-paging one condition under two names is how a
+        pager loses its meaning.
+      * git cannot answer -- see `_current_git_sha`.
+    """
+    row = conn.execute(
+        "SELECT detail->>'git_sha', ts FROM events WHERE category = %s "
+        # The LATEST, never the first. Reading the earliest marker would leave
+        # this firing forever after an operator restarted onto the new build --
+        # i.e. after they did exactly what the page asked.
+        "ORDER BY id DESC LIMIT 1",
+        (ORCHESTRATOR_STARTED_CATEGORY,),
+    ).fetchone()
+    if row is None or not row[0]:
+        return []
+    running_sha, started_at = row[0], row[1]
+
+    checkout_sha = _current_git_sha()
+    if checkout_sha is None or checkout_sha == running_sha:
+        return []
+
+    return [
+        Finding(
+            kind="orchestrator.stale_build",
+            subject=ORCHESTRATOR_SUBJECT,
+            title="The orchestrator is running older code than the checkout",
+            body=(
+                f"The orchestrator started at {started_at} on {running_sha[:12]}; "
+                f"the working tree is now at {checkout_sha[:12]}. Every change "
+                f"committed since is on disk and NOT running, which is the "
+                f"2026-09-08 failure: an 80-minute-old build behind panels that "
+                f"all showed green.\n\n"
+                f"Restart the service to pick it up:\n"
+                f"    nssm restart MediaSystemOrchestrator\n"
+                f"Restarting the dashboard does not help -- since D-56 they are "
+                f"two services and this finding is about the other one."
+            ),
+            detail={
+                "running_sha": running_sha,
+                "checkout_sha": checkout_sha,
+                "started_at": started_at,
+            },
+        )
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Severity
+# ---------------------------------------------------------------------------
+
+#: What 07-06's health view reads to render the Critical / Warning tiering.
+#:
+#: `warning` is reserved for the two findings that describe a MISSING
+#: PRECONDITION rather than a system that has stopped: nothing is failing yet
+#: and nothing has been lost, but the next run of the affected lane will fail.
+#: Everything else is a system that is already not doing its job.
+SEVERITY_BY_KIND: dict[str, str] = {
+    "pipeline.stalled": "critical",
+    "spend.refused": "critical",
+    "events.silent": "critical",
+    "dead_letter.unresolved": "critical",
+    "intent.stale": "critical",
+    "asset_bucket": "warning",
+    "ffmpeg_toolchain": "warning",
+    "credential.stale": "critical",
+    "scrape.block_rate": "warning",
+    "orchestrator.stale_build": "critical",
+}
+
+
+def severity_for(kind: str) -> str:
+    """
+    The severity of a finding kind. Unmapped kinds are `critical`.
+
+    Loud by default, never silently downgraded. A check added later without an
+    entry here should shout rather than whisper -- if the fallback were
+    `warning`, forgetting the map entry would quietly demote a real alert and
+    nothing would notice.
+    """
+    return SEVERITY_BY_KIND.get(kind, "critical")
+
+
 CHECKS = (
     _stalled_runs,
     _spend_refusals,
@@ -822,6 +972,7 @@ CHECKS = (
     _ffmpeg_toolchain,
     _stale_credentials,
     _block_rate,
+    _build_identity,
 )
 
 
