@@ -402,7 +402,7 @@ def promote(conn: Any, channel_id: int) -> None:
 #: an expiry date. A panel that 500s because some unrelated event logged a
 #: string is a bad trade for a marginally tidier comparison.
 _AUTONOMY_PANEL_SQL = """
-    SELECT c.id, c.platform, c.handle, c.autonomy_level, c.status,
+    SELECT c.id, c.asset_id, c.platform, c.handle, c.autonomy_level, c.status,
            e.category, e.ts, e.detail
       FROM channels c
       LEFT JOIN LATERAL (
@@ -435,10 +435,17 @@ def channel_autonomy_rows(conn: Any) -> list[dict]:
     honest, correct, universal starting state, not a defect, and offering an
     action that would change nothing observable is the dead control 07-UI-SPEC
     forbids. It is TRUE for a mismatched row, because force-gating is the repair.
+
+    `asset_id` is carried per row (D-66/T-09-07) so a caller can scope this
+    panel to one asset through `dashboard.asset_scope.scope_by_asset` the same
+    way `ops/reporting.py`'s rows already could -- `_AUTONOMY_PANEL_SQL` did not
+    select it before this, which is why this was the one read D-66 flagged as
+    needing a SQL change before it could be scoped at all.
     """
     rows = []
     for (
         channel_id,
+        asset_id,
         platform,
         handle,
         stored,
@@ -451,6 +458,7 @@ def channel_autonomy_rows(conn: Any) -> list[dict]:
         rows.append(
             {
                 "channel_id": channel_id,
+                "asset_id": asset_id,
                 "platform": platform,
                 "handle": handle,
                 "status": status,

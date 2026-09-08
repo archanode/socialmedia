@@ -7,6 +7,9 @@
 {% block title %}Autonomy — Media System{% endblock %}
 
 {% block content %}
-<h1>Autonomy</h1>
+<h1>
+  Autonomy —
+  {{ selected_asset.name if selected_asset else "Whole portfolio" }}
+</h1>
 {% include "graduation_section.html" %}
 {% endblock %}

@@ -269,6 +269,90 @@ def test_a_hostile_handle_is_escaped(clean_b5_tables):
 
 
 # ---------------------------------------------------------------------------
+# D-66: the project selector scopes to ONE asset -- proven with TWO assets
+# ---------------------------------------------------------------------------
+
+
+def test_channel_autonomy_rows_carries_asset_id(clean_b5_tables):
+    """
+    T-09-07's SQL fix. `_AUTONOMY_PANEL_SQL` did not select `c.asset_id` before
+    this plan, so `channel_autonomy_rows` could not be scoped by asset at all --
+    the one read D-66 flagged as needing a schema-level change first.
+    """
+    conn = clean_b5_tables
+    asset_id = _seed_asset(conn)
+    channel_id = _seed_channel(conn, asset_id)
+
+    row = next(r for r in channel_autonomy_rows(conn) if r["channel_id"] == channel_id)
+    assert row["asset_id"] == asset_id
+
+
+def test_graduation_context_scopes_rows_by_asset_id(clean_b5_tables):
+    """
+    The unit-level companion, direct on `graduation_context` -- no HTTP, no
+    template, so a template-layer coincidence cannot produce a false pass here.
+    Also the regression proof for the unscoped default: omitting `asset_id`
+    must still return every channel, unchanged from before this plan.
+    """
+    from dashboard.routes.graduation import graduation_context
+
+    conn = clean_b5_tables
+    asset_a = _seed_asset(conn, slug="rows-alpha")
+    asset_b = _seed_asset(conn, slug="rows-beta")
+    _seed_channel(conn, asset_a, handle="@rows_alpha_ig", platform="instagram")
+    _seed_channel(conn, asset_b, handle="@rows_beta_fb", platform="facebook")
+
+    scoped = graduation_context(conn, asset_id=asset_a)["channel_rows"]
+    assert len(scoped) == 1, scoped
+    assert scoped[0]["asset_id"] == asset_a
+
+    both = graduation_context(conn)["channel_rows"]
+    assert len(both) == 2, both
+    assert {r["asset_id"] for r in both} == {asset_a, asset_b}
+
+
+def test_the_panel_scopes_to_asset_id_with_two_asset_containment(clean_b5_tables):
+    """
+    Criterion T-09-07's control. Production has exactly one asset (D-63.3), so
+    a one-asset test structurally cannot detect cross-asset leakage -- it would
+    pass against completely broken scoping just as readily as against correct
+    scoping. Two seeded, distinguishable assets are the only fixture that can
+    tell "correctly scoped" from "coincidentally correct".
+    """
+    conn = clean_b5_tables
+    asset_a = _seed_asset(conn, slug="autonomy-alpha")
+    asset_b = _seed_asset(conn, slug="autonomy-beta")
+    channel_a = _seed_channel(
+        conn, asset_a, handle="@alpha_ig", platform="instagram",
+        autonomy_level=UNATTENDED,
+    )
+    channel_b = _seed_channel(
+        conn, asset_b, handle="@beta_fb", platform="facebook",
+        autonomy_level=GATED,
+    )
+
+    # NON-VACUITY FLOOR. The seeded fixture must actually be two DIFFERENT
+    # assets with two DIFFERENT channels, or every containment assertion below
+    # could hold vacuously.
+    assert channel_a != channel_b
+    assert asset_a != asset_b
+
+    with TestClient(app) as client:
+        scoped_to_a = client.get(f"/graduation?asset_id={asset_a}").text
+        scoped_to_b = client.get(f"/graduation?asset_id={asset_b}").text
+
+    assert "@alpha_ig" in scoped_to_a, "asset A's own channel did not render"
+    assert "@beta_fb" not in scoped_to_a, (
+        "asset B's channel handle leaked into a response scoped to asset A"
+    )
+
+    assert "@beta_fb" in scoped_to_b, "asset B's own channel did not render"
+    assert "@alpha_ig" not in scoped_to_b, (
+        "asset A's channel handle leaked into a response scoped to asset B"
+    )
+
+
+# ---------------------------------------------------------------------------
 # The one action
 # ---------------------------------------------------------------------------
 
