@@ -119,9 +119,46 @@ SANDBOX_PACKAGE = "sandbox"
 #: REQ-033 forbids the sandbox reaching it by any route.
 STRATEGY_ACTIVATION = "activate_strategy"
 
+#: CR-01, 08-REVIEW.md. The known legitimate writer of each of the four guarded
+#: tables, checked BY NAME exactly as `STRATEGY_ACTIVATION` is -- because a call
+#: to `learning.scorecards.write_post_score` is a table write Rule W is
+#: structurally blind to (it scans string literals, and there is no SQL
+#: literal at the call site) and that Rule D's own coarse trigger
+#: (`any(table in source for table in GUARDED_TABLES)`) also misses: none of
+#: these five names contains its table's plural as a substring
+#: (`write_post_score` does not contain `post_scores`; `update_posterior` does
+#: not contain `posteriors`). Grep-confirmed against the real modules:
+#: `learning/scorecards.py` (`write_post_score`, `write_scorecard`),
+#: `learning/playbook.py` (`write_playbook_entry`), `learning/posteriors.py`
+#: (`update_posterior`, `seed_prior`). `test_the_guarded_table_writers_still_
+#: exist_by_that_name` is the drift control.
+GUARDED_TABLE_WRITERS = (
+    "write_post_score",
+    "write_scorecard",
+    "write_playbook_entry",
+    "update_posterior",
+    "seed_prior",
+)
+
 #: The phase's own new table, and the ONE module allowed to write it.
 GUARDED_OWN_TABLE = "sandbox_verdicts"
 OWN_CHOKEPOINT = "sandbox/gates.py"
+
+#: CR-01's reverse-direction half. `own_table_writes` proves nothing outside
+#: `sandbox/gates.py` composes raw SQL against `sandbox_verdicts` -- it has no
+#: rule for a module calling the sandbox's own trigger or its private writer
+#: BY NAME instead, which writes the same table through a route with no SQL
+#: literal for Rule W or Rule D to see (the INSERT itself lives inside the
+#: chokepoint).
+OWN_TABLE_WRITER_FUNCTIONS = ("run_sandbox", "_store_verdict")
+
+#: The ONE production module besides the chokepoint itself that legitimately
+#: triggers a sandbox run. Confirmed by grep to be the ONLY external caller of
+#: `run_sandbox` in the whole tree (`generation/pipeline.py:106,866`), and
+#: independently confirmed WIRED by 08-VERIFICATION.md's Key Link table. This
+#: is an exemption for the CALLER, not a second writer of the table --
+#: `own_table_writes` still scans this file in full for raw SQL, unchanged.
+OWN_CHOKEPOINT_CALLER = "generation/pipeline.py"
 
 _WRITE_VERBS = r"insert\s+into|update|delete\s+from|truncate(?:\s+table)?"
 
@@ -272,6 +309,54 @@ def activation_references(tree: ast.Module) -> list[str]:
     return found
 
 
+def writer_function_references(tree: ast.Module) -> list[str]:
+    """
+    CR-01. Every route by which a module could call one of the four guarded
+    tables' own legitimate writer functions, by NAME.
+
+    `activation_references`'s exact three shapes (attribute access, a bare
+    name, the import that would make the bare name work), pointed at
+    `GUARDED_TABLE_WRITERS` instead of `STRATEGY_ACTIVATION`. A module that
+    does `from learning.scorecards import write_post_score` and calls it is
+    doing in Python what Rule W catches in SQL, and it lands clean through
+    every rule above: there is no string literal for Rule W to match and no
+    guarded table NAME in the source for Rule D's trigger to see.
+    """
+    found: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr in GUARDED_TABLE_WRITERS:
+            found.append(f"line {node.lineno}: .{node.attr}")
+        elif isinstance(node, ast.Name) and node.id in GUARDED_TABLE_WRITERS:
+            found.append(f"line {node.lineno}: {node.id}")
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name in GUARDED_TABLE_WRITERS:
+                    found.append(f"line {node.lineno}: from ... import {alias.name}")
+    return found
+
+
+def own_table_writer_calls(tree: ast.Module) -> list[str]:
+    """
+    CR-01's reverse-direction half. Every route by which a module could call
+    `run_sandbox`/`_store_verdict` by NAME -- `activation_references`'s same
+    three shapes, pointed at `OWN_TABLE_WRITER_FUNCTIONS`. A module that can
+    call either can make `sandbox_verdicts` say 'sandbox' for a row the
+    chokepoint did not itself store, through a route with no SQL literal for
+    `own_table_writes` to catch.
+    """
+    found: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr in OWN_TABLE_WRITER_FUNCTIONS:
+            found.append(f"line {node.lineno}: .{node.attr}")
+        elif isinstance(node, ast.Name) and node.id in OWN_TABLE_WRITER_FUNCTIONS:
+            found.append(f"line {node.lineno}: {node.id}")
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name in OWN_TABLE_WRITER_FUNCTIONS:
+                    found.append(f"line {node.lineno}: from ... import {alias.name}")
+    return found
+
+
 def sandbox_files() -> list[pathlib.Path]:
     """
     Every production file under `sandbox/`, derived from the same
@@ -336,6 +421,71 @@ def test_nothing_in_the_sandbox_package_reaches_strategy_activation():
         for hit in activation_references(tree):
             offenders.append(f"{_relative(path)}: {hit}")
     assert not offenders, offenders
+
+
+def test_nothing_in_the_sandbox_package_calls_a_guarded_tables_own_writer():
+    """
+    CR-01, 08-REVIEW.md. The Python-shaped hole the SQL rules cannot see.
+
+    `forbidden_access` catches a sandbox module composing its own
+    `INSERT INTO post_scores`. It has no rule for the far easier route: calling
+    the legitimate writer function `learning.scorecards.write_post_score`
+    already exports for exactly this table. `from learning.scorecards import
+    write_post_score` inside `sandbox/` would pass every other check this file
+    runs, which is exactly the failure `sandbox/calibration.py`'s own docstring
+    names ("Tune the personas, watch the sandbox scores rise...").
+    """
+    offenders: list[str] = []
+    for path in sandbox_files():
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for hit in writer_function_references(tree):
+            offenders.append(f"{_relative(path)}: {hit}")
+    assert not offenders, (
+        "the sandbox package calls a guarded table's own writer function "
+        "directly: " + "; ".join(offenders) + ". REQ-033: a sandbox verdict "
+        "is a PRE-FILTER and a PRIOR, never a KPI. The repair is never an "
+        "exemption added here -- it is to stop reaching for the writer."
+    )
+
+
+def test_the_writer_check_would_catch_every_spelling():
+    """
+    FLOOR for the writer-name check, over all three routes it claims to cover
+    -- `test_the_activation_check_would_catch_every_spelling`'s exact shape,
+    pointed at the five writer names instead of one.
+    """
+    source = (
+        "from learning.scorecards import write_post_score\n"
+        "from learning import posteriors\n"
+        "def go(conn):\n"
+        "    write_post_score(conn, scored_by='x', publication_id=1, composite_score=0.9)\n"
+        "    posteriors.update_posterior(conn, scope='x')\n"
+    )
+    hits = writer_function_references(ast.parse(source))
+    assert len(hits) >= 3, hits
+    assert any("import" in hit for hit in hits)
+    assert any(hit.endswith(".update_posterior") for hit in hits)
+
+
+def test_the_guarded_table_writers_still_exist_by_that_name():
+    """
+    The name check is worth nothing if a writer has been renamed. Confirmed
+    against the real modules rather than restated a second time, so a future
+    rename turns this red instead of leaving CR-01's rule guarding a name
+    nobody can call.
+    """
+    sources = {
+        "learning/scorecards.py": ("write_post_score", "write_scorecard"),
+        "learning/playbook.py": ("write_playbook_entry",),
+        "learning/posteriors.py": ("update_posterior", "seed_prior"),
+    }
+    for relative_path, names in sources.items():
+        source = (REPO_ROOT / relative_path).read_text(encoding="utf-8")
+        for name in names:
+            assert f"def {name}(" in source, (
+                f"{relative_path} no longer defines {name}; CR-01's writer "
+                f"check now guards a name that cannot be called"
+            )
 
 
 def test_the_forward_scan_actually_reads_the_sandbox_package():
@@ -666,6 +816,71 @@ def test_the_chokepoint_itself_would_be_flagged_if_it_were_scanned():
     assert any(
         GUARDED_OWN_TABLE in evidence for rule, evidence in hits if rule == "W"
     ), hits
+
+
+def test_only_the_chokepoint_and_its_one_caller_can_reach_the_sandbox_writer():
+    """
+    CR-01's reverse-direction half. `own_table_writes` proves nothing outside
+    `sandbox/gates.py` composes raw SQL against `sandbox_verdicts` -- it has no
+    rule for a module calling `run_sandbox`/`_store_verdict` BY NAME instead,
+    which writes the same table through a route with no SQL literal to catch,
+    because the actual INSERT lives inside the chokepoint.
+
+    `generation/pipeline.py` is exempted as the CALLER, not as a second
+    writer: `own_table_writes` still scans it in full for raw SQL, unchanged.
+    This list names exactly the one production module that legitimately
+    triggers a sandbox run -- confirmed by grep and by 08-VERIFICATION.md's
+    Key Link table, not assumed.
+    """
+    offenders: list[str] = []
+    exempt = {OWN_CHOKEPOINT, OWN_CHOKEPOINT_CALLER}
+    for path in production_files():
+        relative_path = _relative(path)
+        if relative_path in exempt:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for hit in own_table_writer_calls(tree):
+            offenders.append(f"{relative_path}: {hit}")
+    assert not offenders, (
+        f"a module outside {sorted(exempt)} can reach "
+        f"{OWN_TABLE_WRITER_FUNCTIONS}: " + "; ".join(offenders) + ". A "
+        "verdict the chokepoint did not itself store is worse than no "
+        "verdict: it is labelled 'sandbox' by a column that cannot tell the "
+        "difference."
+    )
+
+
+def test_the_own_writer_call_check_would_catch_every_spelling():
+    """
+    FLOOR for the own-writer-call check, over all three routes it claims to
+    cover -- `activation_references`'s exact shape, pointed at
+    `OWN_TABLE_WRITER_FUNCTIONS` instead of `STRATEGY_ACTIVATION`.
+    """
+    source = (
+        "from sandbox.gates import run_sandbox\n"
+        "from sandbox import gates\n"
+        "def go(conn):\n"
+        "    run_sandbox(conn, 1)\n"
+        "    gates._store_verdict(conn, 1, None)\n"
+    )
+    hits = own_table_writer_calls(ast.parse(source))
+    assert len(hits) >= 3, hits
+    assert any("import" in hit for hit in hits)
+    assert any(hit.endswith("._store_verdict") for hit in hits)
+
+
+def test_the_one_exempted_caller_really_does_call_the_sandbox_trigger():
+    """
+    FLOOR: the exemption for `generation/pipeline.py` still shields something
+    real. If that module stopped calling `run_sandbox` -- refactored behind a
+    helper, moved to a sibling -- the exemption would go on existing while
+    protecting nothing, silently widening who this scan actually trusts and
+    saying nothing about it.
+    """
+    path = REPO_ROOT / OWN_CHOKEPOINT_CALLER
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    hits = own_table_writer_calls(tree)
+    assert any(hit.endswith("run_sandbox") for hit in hits), hits
 
 
 def test_the_reverse_scan_reads_the_whole_production_tree():
