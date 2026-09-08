@@ -412,6 +412,52 @@ def test_verify_only_restores_the_service_even_when_a_step_fails_midway(script_t
     )
 
 
+def test_the_canary_must_actually_start_and_must_name_itself(script_text):
+    """
+    CR-01, the PowerShell half. The seventh vacuous check in this phase.
+
+    `-VerifyOnly` is item 1 of 07-OPERATOR-ACTIONS and its exit code is the gate
+    on the full install, so a green that examined nothing is not merely useless
+    -- it is the thing that says "proceed". Two lines made it vacuous:
+
+      1. `& $script:Nssm start $ServiceName | Out-Null` was the ONE nssm call in
+         this script whose exit code was never checked, in a script that routes
+         every other one through `Invoke-Nssm`. A service that did not start
+         produced a 12-second sleep, a stop that stopped nothing, and a verdict
+         read entirely off history.
+      2. The canary's environment carried `MEDIA_SERVICE_CONTEXT=1` but not
+         WHICH service, so the report it feeds could not scope itself and passed
+         a brand-new MediaSystemDashboard on the orchestrator's August run.
+
+    Asserted against CODE ONLY, comments stripped, for the reason `code_lines`
+    gives: five source scans in this phase have already matched a forbidden
+    string inside the comment explaining that it is forbidden, and the comments
+    above these very lines name `& $script:Nssm start`.
+    """
+    verify_block = script_text.split("if ($VerifyOnly)", 1)[1].split("exit $verdict", 1)[0]
+    code = "\n".join(
+        line for line in verify_block.splitlines() if not line.lstrip().startswith("#")
+    )
+
+    assert "Invoke-Nssm start $ServiceName" in code, (
+        "the canary's start must go through Invoke-Nssm, which fails on a "
+        "non-zero exit code -- otherwise a service that never started yields a "
+        "sleep and a PASS read off older events"
+    )
+    assert "& $script:Nssm start" not in code, (
+        "the unchecked bare start is back: a canary whose start is not verified "
+        "cannot say anything about the service it was supposed to exercise"
+    )
+    assert "MEDIA_SERVICE_NAME=$ServiceName" in code, (
+        "the canary must tell the event log WHICH service it ran as, or the "
+        "report cannot tell this service's run from another service's"
+    )
+    assert "--service $ServiceName" in code, (
+        "the report must be scoped to the service just started; an unscoped "
+        "--report answers 'has ANY service ever read the secret'"
+    )
+
+
 # ---------------------------------------------------------------------------
 # The canary, in the only context a test can reach
 # ---------------------------------------------------------------------------
@@ -564,6 +610,145 @@ def test_the_machine_account_is_recognised_as_local_system(monkeypatch):
 
     monkeypatch.setenv("USERNAME", "dangh")
     assert verify_service_secret.context_report()["is_local_system"] is False
+
+
+# ---------------------------------------------------------------------------
+# CR-01: what the report is allowed to call a PASS
+# ---------------------------------------------------------------------------
+
+
+def _record_canary(conn, *, service_name, minutes_ago=0, readable=True):
+    """
+    Write one `service.secret_check` event, with control over its age.
+
+    Inserted directly rather than through `log_event` because the age is the
+    variable under test and `log_event` always stamps `now()`. The DETAIL shape
+    is the one `run_canary` builds -- if that ever drifts, the tests below stop
+    describing anything real, which is why `test_the_canary_records_which_
+    service_it_ran_as` pins the field against the real writer.
+    """
+    conn.execute(
+        "INSERT INTO events (ts, category, detail) "
+        "VALUES (now() - make_interval(mins => %s), %s, %s)",
+        (
+            minutes_ago,
+            "service.secret_check",
+            json.dumps(
+                {
+                    "readable": readable,
+                    "ran_under_service": True,
+                    "service_name": service_name,
+                    "username": "SYSTEM",
+                    "fingerprint": "abc123def456",
+                }
+            ),
+        ),
+    )
+
+
+def test_the_canary_records_which_service_it_ran_as(monkeypatch):
+    """
+    Pins the field the report matches on against the code that WRITES it.
+
+    Without this the two halves could drift -- the report filtering on
+    `service_name` while the canary recorded something else, or nothing -- and
+    the visible symptom would be a gate that never passes, whose obvious fix is
+    to remove the filter.
+    """
+    monkeypatch.setenv(verify_service_secret.SERVICE_NAME_ENV, "MediaSystemDashboard")
+    assert verify_service_secret.context_report()["service_name"] == "MediaSystemDashboard"
+
+    # From a terminal there is no service, and the honest answer is None -- not
+    # a guess, and not a value that could accidentally match a real request.
+    monkeypatch.delenv(verify_service_secret.SERVICE_NAME_ENV, raising=False)
+    assert verify_service_secret.context_report()["service_name"] is None
+
+
+def test_the_report_does_not_pass_one_service_on_another_services_canary(
+    clean_ops_tables,
+):
+    """
+    CR-01, the finding itself. D-56 introduced a second service; the gate could
+    not tell them apart.
+
+    The operator follows 07-OPERATOR-ACTIONS item 1, runs `-VerifyOnly` against
+    the brand-new MediaSystemDashboard, and the report prints "PASS: a
+    SERVICE-context run read the secret" -- on the strength of the ORCHESTRATOR's
+    run. Same machine, different service, possibly a different account, and
+    certainly a different install. The gate is in the operator's own
+    instructions, so a green that means nothing is actively harmful: it is the
+    output that says proceed.
+    """
+    conn = clean_ops_tables
+    _record_canary(conn, service_name="MediaSystemOrchestrator")
+
+    assert verify_service_secret.report(service_name="MediaSystemDashboard") == 1, (
+        "the orchestrator's canary was accepted as proof about the dashboard"
+    )
+    # And the same event still proves what it really does prove.
+    assert verify_service_secret.report(service_name="MediaSystemOrchestrator") == 0
+
+
+def test_the_report_does_not_pass_on_a_canary_that_names_no_service(clean_ops_tables):
+    """
+    Absence is not a match. The same asymmetry `ran_under_service` was rewritten
+    for in August, one field along.
+
+    Every event written before CR-01 has no `service_name` at all, so the
+    tempting `recorded is None or recorded == asked` would make the entire
+    historical table count as proof about whatever service is asked about next
+    -- which is precisely the bug, restored by the accommodating branch.
+    """
+    conn = clean_ops_tables
+    _record_canary(conn, service_name=None)
+
+    assert verify_service_secret.report(service_name="MediaSystemDashboard") == 1
+    # An unscoped look-around still shows it. The scoping is the caller's
+    # question, not a rewrite of what the event says.
+    assert verify_service_secret.report(service_name=None) == 0
+
+
+def test_the_report_does_not_pass_on_a_stale_canary(clean_ops_tables):
+    """
+    "Has this service EVER read the secret" is a different question from "can it
+    read the secret after the change I just made", and only the second is worth
+    gating an install on.
+
+    The old query had `LIMIT 20` and no time bound, so a run from any point in
+    history counted -- including one from before the ACL, the service account or
+    the store changed underneath it. The installer starts the service, sleeps
+    12s and reports, so the window is generous by three orders of magnitude for
+    the intended flow and still refuses last month.
+    """
+    conn = clean_ops_tables
+    _record_canary(
+        conn,
+        service_name="MediaSystemDashboard",
+        minutes_ago=verify_service_secret.DEFAULT_MAX_AGE_MINUTES + 5,
+    )
+
+    assert verify_service_secret.report(service_name="MediaSystemDashboard") == 1
+    # Widen the window and the very same row proves it -- so the refusal above
+    # is the AGE and nothing else.
+    assert (
+        verify_service_secret.report(
+            service_name="MediaSystemDashboard",
+            max_age_minutes=verify_service_secret.DEFAULT_MAX_AGE_MINUTES + 60,
+        )
+        == 0
+    )
+
+
+def test_a_fresh_matching_unreadable_canary_is_still_not_a_pass(clean_ops_tables):
+    """
+    The negative control on the two new filters: right service, right age, and
+    the secret was NOT readable. If this passed, the added scoping would have
+    replaced the check rather than narrowed it.
+    """
+    conn = clean_ops_tables
+    _record_canary(conn, service_name="MediaSystemDashboard", readable=False)
+
+    assert verify_service_secret.report(service_name="MediaSystemDashboard") == 1
 
 
 def test_the_canary_result_file_lands_somewhere_gitignored():

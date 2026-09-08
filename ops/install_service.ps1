@@ -403,16 +403,32 @@ if ($VerifyOnly) {
         Invoke-Nssm set $ServiceName AppParameters "-m ops.verify_service_secret"
         Invoke-Nssm set $ServiceName AppExit Default Exit
         Invoke-Nssm set $ServiceName Start SERVICE_DEMAND_START
+        # MEDIA_SERVICE_NAME is CR-01's other half. The canary event recorded
+        # username, session id, pid and executable -- never WHICH service -- so
+        # a -VerifyOnly run against a brand-new MediaSystemDashboard passed on
+        # the orchestrator's August run. The report cannot scope itself to this
+        # service unless this service tells it its own name.
         Invoke-Nssm set $ServiceName AppEnvironmentExtra `
             "$SubagentDepthVar=$SubagentDepth" "$SubagentConcurrentVar=$SubagentConcurrent" `
-            "MEDIA_SERVICE_CONTEXT=1"
+            "MEDIA_SERVICE_CONTEXT=1" "MEDIA_SERVICE_NAME=$ServiceName"
 
-        & $script:Nssm start $ServiceName | Out-Null
+        # `Invoke-Nssm`, not a bare call. CR-01: this was the ONE nssm
+        # invocation in the script whose exit code was not checked, in a script
+        # that routes everything else through the helper that fails on non-zero.
+        # A service that did not start at all meant a 12-second sleep, a stop
+        # that stopped nothing, and a report over history -- i.e. the canary's
+        # verdict was decided by events the canary had not produced. Failing
+        # here is safe: `Fail` exits, PowerShell unwinds an exit through
+        # `finally`, so the restore below still runs.
+        Invoke-Nssm start $ServiceName
         Start-Sleep -Seconds 12
         & $script:Nssm stop $ServiceName confirm | Out-Null
 
         Write-Step "What the service context found"
-        & $VenvPython -m ops.verify_service_secret --report
+        # --service scopes the verdict to the service just started. Without it
+        # the report answers "has ANY service ever read the secret", which is
+        # not the question an install gate for THIS service is asking.
+        & $VenvPython -m ops.verify_service_secret --report --service $ServiceName
         $verdict = $LASTEXITCODE
 
         Write-Host ""
