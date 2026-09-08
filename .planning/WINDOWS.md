@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 32
+open_count: 33
 waived_count: 0
 fixed_count: 19
-total_count: 51
-last_updated: 2026-09-08T17:46:01.813Z
+total_count: 52
+last_updated: 2026-09-08T17:53:34.579Z
 ---
 
 # Broken Windows Ledger
@@ -66,6 +66,7 @@ last_updated: 2026-09-08T17:46:01.813Z
 | 49 | 07 | unmet-truth | dashboard/routes/backups.py |  | POST /backups/verify runs a FULL restore synchronously inside the request. It is correct, guarded and non-destructive (07-04's scratch-target refusal runs before any SQL and the schema is dropped in a finally on every path), but it blocks a uvicorn worker for minutes and there is no cancel. Acceptable today: the dashboard is single-operator over Tailscale and the button's own copy says it takes a few minutes. Becomes a real problem the first time the operator taps it twice, or taps it and then loads another page. A background job with a polled status fragment is the fix; not built here because it needs a job table and a lifecycle nothing else in this phase has. | open |  | 2026-09-08T15:25:55.831Z |  |
 | 50 | 07 | unmet-truth | tests/conftest.py |  | The full pytest suite does NOT run in the 14 minutes the executor briefing claims. Measured 2026-09-08 by 07-06: ~9 percent complete after 70 minutes on this machine, projecting to roughly thirteen hours. Every test green up to that point (all dots, no failures) so this is a SPEED finding, not a correctness one. Plausible causes, none isolated: nearly every test round-trips to Supabase over the network, the suite serialises on a shared advisory DB lock, and the orchestrator service is running concurrently on the same box. The consequence is what matters -- any plan that budgets 14 minutes for a full regression will either block or quietly skip it, and 'the full suite was green' becomes a claim nobody can afford to make. Needs either a measurement to correct the briefing or a fast lane that excludes the network-bound tests. | open |  | 2026-09-08T15:33:26.873Z |  |
 | 51 | 08 | unmet-truth | ops/reporting.py | 173 | PRE-EXISTING, not introduced by 08-02: tests/test_scorecard_writer.py::test_only_one_production_module_writes_the_guarded_tables is RED on ops/reporting.py. Its module-level _SPEND_SQL constant contains 'LEFT JOIN post_scores ps' (line 110) and three conn.execute(NAME, ...) call sites (173, 202, 251) pass a Name rather than a literal, which is exactly Rule D -- composed SQL in a module that mentions a guarded table. Landed with 07-06 (f6506c8) when ops/ gained the spend report; ops/ is unmodified at HEAD (git diff HEAD -- ops/ is empty), so the red predates this plan and 08-02 changed nothing in it. REQ-007's clause-1 scan is therefore currently failing project-wide and cannot be cited as green by any phase until ops/reporting.py either inlines those literals or is given a deliberate, argued exemption. | open |  | 2026-09-08T17:46:01.813Z |  |
+| 52 | 08 | stub | generation/pipeline.py |  | 08-01: generate_variant's sandbox panel defaults to EMPTY, so the wired sandbox call writes NO verdict for any real production run today. The wiring, migration, verdict row and both containment scans are proven; what is missing is the panel itself, which is Plan 08-03's deliverable (D-62's 15-20 personas from aggregate fixture data). Until 08-03 lands, criterion 3's calibration record accumulates nothing in production. Deliberate and documented at the call site -- the alternative (a real default panel with no injected classifier) would have made a live SDK call inside the test suite, and routing the shared QA classifier in would have turned five existing pipeline test modules red. | open |  | 2026-09-08T17:53:34.579Z |  |
 
 ````json
 [
@@ -679,6 +680,18 @@ last_updated: 2026-09-08T17:46:01.813Z
     "status": "open",
     "reason": "",
     "recorded_at": "2026-09-08T17:46:01.813Z",
+    "resolved_at": null
+  },
+  {
+    "id": 52,
+    "kind": "stub",
+    "phase": "08",
+    "file": "generation/pipeline.py",
+    "line": null,
+    "description": "08-01: generate_variant's sandbox panel defaults to EMPTY, so the wired sandbox call writes NO verdict for any real production run today. The wiring, migration, verdict row and both containment scans are proven; what is missing is the panel itself, which is Plan 08-03's deliverable (D-62's 15-20 personas from aggregate fixture data). Until 08-03 lands, criterion 3's calibration record accumulates nothing in production. Deliberate and documented at the call site -- the alternative (a real default panel with no injected classifier) would have made a live SDK call inside the test suite, and routing the shared QA classifier in would have turned five existing pipeline test modules red.",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-09-08T17:53:34.579Z",
     "resolved_at": null
   }
 ]

@@ -713,11 +713,11 @@ to exhibit low variance, reproduce training-data stereotypes, and shift with pro
 phase is built so that claim can be *tested* — criterion 3 exists for exactly that — and so that the
 system loses nothing if the answer turns out to be no.
 
-**Plans**: 1/5 plans executed, 3 waves
+**Plans**: 2/5 plans executed, 3 waves
 
 Plans:
 
-- [ ] 08-01-PLAN.md — Tracer: one persona/one variant wired end-to-end into generate_variant, plus
+- [x] 08-01-PLAN.md — Tracer: one persona/one variant wired end-to-end into generate_variant, plus
   criterion 2's containment AST scan (both directions, both non-vacuity floors) (Wave 1)
 
 - [x] 08-02-PLAN.md — Prerequisite: a typed, maturation-aware single-ACCESSOR reader for
