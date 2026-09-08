@@ -63,6 +63,20 @@ PRODUCTION_PACKAGES = (
     "community",
     "config",
     "connectors",
+    # Phase 7's operator dashboard. Added by 07-06 as a REPAIR, not with the
+    # package -- 07-01 created `dashboard/` and listed it nowhere, so from
+    # 79fd088 until this commit the REQ-003 engagement scan, the REQ-010
+    # permission-mode scan and the SQL-composition scan all silently stopped
+    # short of it. That is the ninth time, and the exact 02-01 `publish/` shape
+    # the drift check below exists to catch; the drift check DID catch it, and
+    # what it caught was left red for two waves (WINDOWS #44).
+    #
+    # This package has the strongest claim of any added since `community`: it is
+    # the only one in the tree that accepts NETWORK INPUT from outside the
+    # process and drives it into `publications`. A scan that stopped covering it
+    # would stop covering the newest untrusted input path AND the newest caller
+    # of the publish chokepoint at the same time.
+    "dashboard",
     "db",
     # Phase 3's generation pipeline. Added in the same commit that creates the
     # package, for the third time and the same reason: this package shells out
@@ -218,6 +232,23 @@ NON_PERMISSION_LITERALS: dict[str, dict[str, str]] = {
             "test_an_exempted_file_has_no_permission_machinery_at_all."
         ),
     },
+    "publish/orchestrator.py": {
+        "auto": (
+            "`DECIDED_VIA` is the `approvals.decided_via` vocabulary, copied "
+            "from that column's own CHECK constraint in migration 002 "
+            "(`CHECK (decided_via IN ('telegram','dashboard','auto'))`). It "
+            "names the ORIGIN of an approval decision -- a human on Telegram, a "
+            "human on the dashboard, or an unattended channel deciding without "
+            "one -- and has nothing to do with the Claude Agent SDK's "
+            "permission modes. Introduced by 07-02 (ca2cdfe); WINDOWS #44. "
+            "Two independent grounds, both checked rather than asserted: "
+            "test_an_exempted_file_has_no_permission_machinery_at_all proves "
+            "there is no permission machinery in the file for the literal to "
+            "reach, and test_the_decided_via_exemption_matches_the_schema "
+            "below proves the tuple is still the schema's vocabulary and not "
+            "something that merely used to be."
+        ),
+    },
 }
 
 
@@ -277,6 +308,56 @@ def test_an_exempted_file_has_no_permission_machinery_at_all():
     assert not offenders, (
         "an exempted file grew permission machinery, so its exemption's ground "
         f"no longer holds: {offenders}"
+    )
+
+
+def test_the_decided_via_exemption_matches_the_schema():
+    """
+    The second ground under `publish/orchestrator.py: 'auto'`, read from disk.
+
+    The first ground (no permission machinery in the file) says the literal
+    CANNOT be a permission mode. This one says what it positively IS: the
+    `approvals.decided_via` CHECK vocabulary. Both are needed, because the
+    first alone would keep standing the day somebody adds an unrelated `auto`
+    to a file that still happens to have no permission machinery -- an
+    exemption that has quietly widened from one literal's meaning to one file's
+    name.
+
+    Parsed out of the migration rather than restated here. A restated tuple
+    would agree with `DECIDED_VIA` by construction and prove nothing about the
+    column either of them claims to describe.
+    """
+    from publish.orchestrator import DECIDED_VIA
+
+    sql_text = (REPO_ROOT / "db" / "migrations" / "002_full_schema.sql").read_text(
+        encoding="utf-8"
+    )
+    match = re.search(
+        r"decided_via\s+TEXT\s+CHECK\s*\(\s*decided_via\s+IN\s*\(([^)]*)\)",
+        sql_text,
+    )
+    assert match, (
+        "no `decided_via ... CHECK (decided_via IN (...))` found in migration "
+        "002. The exemption for publish/orchestrator.py's 'auto' rests on that "
+        "constraint existing -- if the column moved, the exemption is stale, "
+        "not merely unverifiable."
+    )
+    vocabulary = tuple(
+        part.strip().strip("'") for part in match.group(1).split(",") if part.strip()
+    )
+    # Non-vacuity floor. A regex that matched an empty group would make the
+    # comparison below pass against nothing -- the exact shape of the three
+    # checks this phase already caught iterating over empty collections.
+    assert len(vocabulary) >= 3, f"parsed too few decided_via values: {vocabulary}"
+    assert "auto" in vocabulary, (
+        "'auto' is no longer in the decided_via CHECK, so the exemption in "
+        "NON_PERMISSION_LITERALS no longer describes anything real -- delete it "
+        "rather than leaving standing permission behind"
+    )
+    assert tuple(DECIDED_VIA) == vocabulary, (
+        f"publish.orchestrator.DECIDED_VIA is {DECIDED_VIA} but the schema's "
+        f"CHECK says {vocabulary}. The exemption's ground is that the constant "
+        "IS the column's vocabulary; drifted, it is a bare literal again."
     )
 
 
@@ -1154,6 +1235,15 @@ def test_the_production_scan_covers_the_modules_it_claims_to():
         "connectors/payload_builders.py",
         "connectors/tiktok_oauth.py",
         "connectors/zernio_client.py",
+        # The dashboard, named file-by-file rather than trusting that listing
+        # the package was enough. `PRODUCTION_PACKAGES` gaining an entry proves
+        # the STRING is in a tuple; these lines prove `rglob` actually reached
+        # the modules that take network input and reach the publish chokepoint.
+        "dashboard/app.py",
+        "dashboard/auth.py",
+        "dashboard/main.py",
+        "dashboard/routes/approvals.py",
+        "dashboard/routes/graduation.py",
         "db/client.py",
         "db/migrate.py",
         "orchestrator/agent_stage.py",
