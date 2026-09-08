@@ -71,6 +71,7 @@ from sandbox.calibration import (
     TunedPersonaVersion,
     apply_persona_tuning,
     calibration_evidence,
+    panel_mean_by_publication,
 )
 from tests.test_permission_discipline import REPO_ROOT
 
@@ -121,6 +122,12 @@ def _seed_publishable(conn, asset_id: int, suffix: str) -> tuple[int, int]:
     `sandbox_verdicts -> content_variants -> content_items -> publications` and a
     fixture that skipped the middle would be exercising a path production cannot
     reach.
+
+    `is_selected=true` (CR-02, 08-REVIEW.md): this is THE variant of the item
+    that publishes -- the only one, in this single-variant fixture -- and
+    `panel_mean_by_publication` now scopes its join to selected variants only,
+    so a fixture that left this false would represent a publication with no
+    selected variant, which is not a shape production can produce.
     """
     channel_id = conn.execute(
         "INSERT INTO channels (asset_id, platform, handle, status) "
@@ -133,8 +140,8 @@ def _seed_publishable(conn, asset_id: int, suffix: str) -> tuple[int, int]:
         (asset_id,),
     ).fetchone()[0]
     variant_id = conn.execute(
-        "INSERT INTO content_variants (content_item_id, label) "
-        "VALUES (%s, %s) RETURNING id",
+        "INSERT INTO content_variants (content_item_id, label, is_selected) "
+        "VALUES (%s, %s, true) RETURNING id",
         (item_id, f"variant-{suffix}"),
     ).fetchone()[0]
     publication_id = conn.execute(
@@ -144,6 +151,49 @@ def _seed_publishable(conn, asset_id: int, suffix: str) -> tuple[int, int]:
         (item_id, channel_id, f"{item_id}:{channel_id}"),
     ).fetchone()[0]
     return publication_id, variant_id
+
+
+def _seed_multi_variant_publication(
+    conn, asset_id: int, suffix: str
+) -> tuple[int, int, int]:
+    """
+    CR-02, 08-REVIEW.md: one content item, TWO variants, one publication.
+
+    The shape production is not supposed to reach today (`_claimable_items`
+    never lets an item acquire a second variant) but that invariant is
+    unenforced at the boundary this join depends on, and `content_variants.
+    is_selected` exists precisely because more than one variant CAN be
+    generated per item. Returns (publication_id, selected_variant_id,
+    rejected_variant_id) so a test can judge each variant differently and
+    assert which one the join actually counted.
+    """
+    channel_id = conn.execute(
+        "INSERT INTO channels (asset_id, platform, handle, status) "
+        "VALUES (%s, 'instagram', %s, 'active') RETURNING id",
+        (asset_id, f"@calibration_multi_{suffix}"),
+    ).fetchone()[0]
+    item_id = conn.execute(
+        "INSERT INTO content_items (asset_id, kind, status) "
+        "VALUES (%s, 'image', 'published') RETURNING id",
+        (asset_id,),
+    ).fetchone()[0]
+    selected_variant_id = conn.execute(
+        "INSERT INTO content_variants (content_item_id, label, is_selected) "
+        "VALUES (%s, %s, true) RETURNING id",
+        (item_id, f"selected-{suffix}"),
+    ).fetchone()[0]
+    rejected_variant_id = conn.execute(
+        "INSERT INTO content_variants (content_item_id, label, is_selected) "
+        "VALUES (%s, %s, false) RETURNING id",
+        (item_id, f"rejected-{suffix}"),
+    ).fetchone()[0]
+    publication_id = conn.execute(
+        "INSERT INTO publications "
+        "(content_item_id, channel_id, idempotency_key, status, ai_disclosed) "
+        "VALUES (%s, %s, %s, 'published', true) RETURNING id",
+        (item_id, channel_id, f"{item_id}:{channel_id}"),
+    ).fetchone()[0]
+    return publication_id, selected_variant_id, rejected_variant_id
 
 
 def _score(conn, publication_id: int, *, composite_score, matured_at=MATURED_AT) -> None:
@@ -896,6 +946,39 @@ def test_the_panel_summary_row_does_not_vote_alongside_its_own_members(
     assert evidence.n_pairs == 1
     assert evidence.baseline_error == pytest.approx(0.0)
     assert evidence.candidate_error == pytest.approx(0.0)
+
+
+def test_panel_mean_by_publication_uses_only_the_selected_variant_when_an_item_has_two(
+    clean_b5_tables, calibration_asset
+):
+    """
+    CR-02, 08-REVIEW.md. `panel_mean_by_publication` joins
+    `sandbox_verdicts -> content_variants -> content_items -> publications`,
+    and `publications.content_item_id` names an ITEM, not the specific variant
+    that published. Without `cv.is_selected = true` the join averages a
+    rejected render's panel opinion into the number attributed to the variant
+    that actually went out -- silently, since the mean is still a plausible
+    number.
+
+    One item, two variants judged with very different scores (0.10 vs 0.90):
+    an implementation still blending both would report a mean near 0.50, which
+    could not be mistaken for either variant's own number.
+    """
+    conn = clean_b5_tables
+    publication_id, selected_variant_id, rejected_variant_id = (
+        _seed_multi_variant_publication(conn, calibration_asset, "multi")
+    )
+    _judge(conn, selected_variant_id, BASELINE, [0.10])
+    _judge(conn, rejected_variant_id, BASELINE, [0.90])
+
+    means = panel_mean_by_publication(
+        conn, asset_id=calibration_asset, persona_version=BASELINE
+    )
+
+    assert means == {publication_id: pytest.approx(0.10)}, (
+        f"got {means}; the rejected variant's verdict (0.90) must not enter "
+        f"the number attributed to publication {publication_id}"
+    )
 
 
 def test_an_unmatured_score_cannot_enter_a_calibration_set(

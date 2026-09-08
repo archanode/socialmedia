@@ -335,6 +335,22 @@ def panel_mean_by_publication(conn, *, asset_id: int, persona_version: str):
     double-count that migration's comment warns about -- and it would be
     invisible in the result, because the mean would still be a plausible number.
 
+    `cv.is_selected` (CR-02, 08-REVIEW.md): `publications.content_item_id`
+    references an ITEM, not a specific `content_variants` row, and the schema
+    has no `content_variant_id` column on `publications` at all -- a real fact
+    this data model cannot state today. Without this filter the join attributes
+    a publication's verdict to the mean over EVERY variant ever generated for
+    that item, blending a rejected render's panel opinion into the number
+    attributed to the one that actually published. `is_selected` is the one
+    column that already exists to say which variant that was
+    (`002_full_schema.sql:361`), so it is the interim guard rather than a new
+    column: correct as long as at most one variant per item is ever marked
+    selected, which nothing in this query enforces -- if that ever stops being
+    true, this silently reverts to the same blend for the ambiguous item,
+    unguarded by anything here. `test_panel_mean_by_publication_uses_only_the_
+    selected_variant_when_an_item_has_two` is the floor under this specific
+    fix.
+
     One plain string literal and one `fetchall`. This module names `post_scores`
     in prose, so `tests/test_sandbox_writer.py`'s Rule D applies to every
     `execute` here: composed SQL near a governed table lands in the same branch
@@ -352,6 +368,7 @@ def panel_mean_by_publication(conn, *, asset_id: int, persona_version: str):
         "   AND v.persona_ordinal IS NOT NULL "
         "   AND v.rank_score IS NOT NULL "
         "   AND i.asset_id = %s "
+        "   AND cv.is_selected = true "
         " GROUP BY p.id "
         " ORDER BY p.id",
         (persona_version, asset_id),
