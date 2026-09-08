@@ -660,9 +660,28 @@ because unlike the learning loop it needs no accumulated real KPI data to be use
   1. Personas are built from public aggregate data only, and a test proves no identifiable individual
      attribute can enter a persona record — enforced structurally, not by convention.
 
-  2. The sandbox can REJECT a post and can RANK a set, and there is no code path by which its output
-     reaches `post_scores`, `posteriors`, `playbook` or a strategy activation. Asserted the way
-     REQ-007's writer chokepoint is: an AST scan with a derived scope, plus a planted violation.
+  2. The sandbox can return a REJECTING VERDICT and can RANK a set, and there is no code path by
+     which its output reaches `post_scores`, `posteriors`, `playbook` or a strategy activation.
+     Asserted the way REQ-007's writer chokepoint is: an AST scan with a derived scope, plus a
+     planted violation.
+
+     > **AMENDED 2026-09-08 by D-61 (operator).** This clause originally read *"The sandbox can
+     > REJECT a post"*. Under D-61 the sandbox is **advisory and never blocks a publish** — it
+     > produces a `reject` verdict that is persisted and surfaced on the approval queue, but the
+     > operator decides. So "can reject" now means "can return a rejecting verdict", NOT "can
+     > prevent a publish". That is a genuine narrowing and it is recorded here rather than absorbed
+     > silently, so verification judges the amended reading rather than scoring the original text.
+     >
+     > **Rationale:** the phase's own caveat says LLM-simulated audience response is `[M]` at best,
+     > and criterion 5 requires reporting predictive validity as UNKNOWN until real KPIs exist.
+     > Giving an unvalidated signal veto power over a live brand page would make its errors
+     > invisible — you never see the posts it killed.
+     >
+     > **The second half of this criterion is UNCHANGED and is the harder half:** no code path from
+     > sandbox output to `post_scores` / `posteriors` / `playbook` / strategy activation. D-61
+     > weakens the sandbox's authority; it does not weaken REQ-007's containment. Calibration is
+     > also unaffected — criterion 3's verdicts are written before publish whether or not they
+     > block, so correlation data accumulates from day one either way.
 
   3. Every sandbox verdict is persisted with the post it judged, so that when real KPIs exist the two
      can be correlated. **The sandbox writes its prediction before the post is published**, or the

@@ -447,6 +447,40 @@ into a plan's `must_haves`.
   > ≤10 per app `[V]`. An `http://localhost` callback is rejected, so there is no purely-local
   > OAuth path. This moves the site from parallel-track to a Phase 2 blocking dependency.
 
+- [ ] **REQ-033**: Synthetic signal is structurally distinguishable from measured evidence, and can
+  never become evidence. **Written 2026-09-08** — Phase 8's ROADMAP entry promised "a new provenance
+  requirement" and none was ever written, so the phase had no requirement ID to trace to. This is it.
+
+  Every record carrying a judgement about content records **where that judgement came from**, as a
+  **column with a `CHECK` constraint — never a comment, a naming convention, or a boolean flag set
+  by the writer's good intentions.** The distinction that must survive every hop: a *synthetic
+  prior* is something the system imagined; an *observed posterior* is something the world did.
+
+  Four things follow, and each is testable:
+
+  1. **A sandbox verdict may never reach `post_scores`, `posteriors`, `playbook`, or a strategy
+     activation.** Enforced by an AST scan with a derived scope plus a planted violation, in the
+     shape `tests/test_scorecard_writer.py` already proves for REQ-007's writer chokepoint — Rule W
+     over string-literal writes and Rule D refusing composed SQL near a guarded table, since Rule W
+     is structurally blind to it.
+  2. **REQ-005's evidence threshold counts own-observations ONLY.** A synthetic verdict must not
+     advance any counter that gates a strategy change. Passing the threshold on imagined data is the
+     precise failure this forecloses.
+  3. **REQ-006's posteriors never blend synthetic and measured** into one number. A credible interval
+     over a mixture of the two describes nothing real, and would read as ordinary evidence.
+  4. **Provenance is recorded at WRITE time by the schema**, not asserted at read time by a caller.
+     A reader must not need to know which writer produced a row in order to trust it.
+
+  **Why this is a requirement and not a Phase 8 design note:** the sandbox is the first component
+  that manufactures a judgement about content without observing anything. Once such a thing exists,
+  every downstream consumer of `playbook` and `posteriors` inherits the burden of not confusing it
+  with measurement — and CLAUDE.md's central failure mode is exactly this, an `[M]` laundered into a
+  fact somewhere in the chain, after which the system optimises confidently toward something that
+  was never true. Provenance-as-a-column is the structural defence.
+
+  Constrains **REQ-005**, **REQ-006**, **REQ-007**. Introduced by Phase 8; binding on every later
+  phase that reads a playbook entry or a posterior.
+
   Additionally pinned by SPIKE-002: `creator_info` (`POST /v2/post/publish/creator_info/query/`)
   must be queried before **every** direct post — TikTok mandates it for UX-guideline compliance.
   It is a required step in the publish path, not an optimization.
