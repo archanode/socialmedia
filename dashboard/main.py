@@ -30,6 +30,7 @@ T-07-03.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import subprocess
 
@@ -37,6 +38,7 @@ __all__ = [
     "DEFAULT_PORT",
     "TailscaleUnavailable",
     "WildcardBindRefused",
+    "is_wildcard",
     "resolve_host",
     "resolve_port",
     "main",
@@ -44,20 +46,66 @@ __all__ = [
 
 DEFAULT_PORT = 8420
 
-#: Every spelling of "listen on every interface" this must never return.
-#: IPv6's `::` and its fully-expanded form are here because refusing only the
-#: IPv4 spelling would be a check that reads correctly and stops one of three
-#: doors.
-_WILDCARDS = frozenset(
-    {
-        "0.0.0.0",
-        "::",
-        "0:0:0:0:0:0:0:0",
-        "0000:0000:0000:0000:0000:0000:0000:0000",
-        "*",
-        "",
-    }
-)
+#: The two non-address spellings of "every interface". Everything else is
+#: decided by `ipaddress`, not by this tuple -- see `is_wildcard`.
+#:
+#: `""` is here because an empty host is uvicorn's own "bind everything", and
+#: `"*"` because it is the spelling an operator reaches for by analogy with a
+#: firewall rule. Neither parses as an address, so neither can be settled by the
+#: property check; they are the whole of what is left to enumerate.
+_NON_ADDRESS_WILDCARDS = ("", "*")
+
+
+def is_wildcard(candidate: str) -> bool:
+    """
+    Does this bind address mean "every interface"? Decided, not enumerated.
+
+    CR-04 (2026-09-08 review). This used to be `candidate in _WILDCARDS`, a
+    frozenset of five spellings, and the docstring claimed the IPv6 doors were
+    covered because `::` and its fully-expanded form were both listed. Measured
+    on this machine's interpreter, they were not:
+
+        DASHBOARD_HOST='::0'            -> binds ('::', 8420)   -- the IPv6 wildcard
+        DASHBOARD_HOST='::ffff:0.0.0.0' -> binds the mapped IPv4 wildcard
+        '0::0', '0::', '::0000'         -- the same hole, three more times
+
+    A denylist of SPELLINGS is the wrong shape for this and those five strings
+    are the proof: IPv6 has an unbounded number of ways to write zero, so the
+    set can never be complete and its incompleteness is invisible. Under D-57
+    the tailnet boundary is the dashboard's ONLY authentication, so a missed
+    spelling does not expose a little more -- it removes the authentication.
+
+    So the question asked here is the PROPERTY, not the spelling: parse the
+    candidate and ask whether the resulting address is unspecified. `ipaddress`
+    normalises every one of those spellings to the same object, which leaves
+    nothing to enumerate and makes a sixth spelling nobody thought of refuse
+    itself.
+
+    The IPv4-mapped case is checked EXPLICITLY rather than left to
+    `is_unspecified`. On this interpreter (3.14) `ip_address('::ffff:0.0.0.0')
+    .is_unspecified` already answers True because the mapped properties are
+    delegated to the IPv4 address, but that delegation is a relatively recent
+    CPython behaviour and this is not a property to hold on a version detail.
+
+    A candidate that is not an address at all is NOT a wildcard: it is a
+    hostname, and what it resolves to is the resolver's business rather than a
+    literal request to bind everything. That is the one deliberately permissive
+    branch here, and it is bounded -- `resolve_host` hands back a name, the
+    stack resolves it, and a name that resolves to a wildcard is a different
+    (and much narrower) hole than a wildcard typed directly. Measured on this
+    machine: the short forms that might have snuck through as names -- `0`,
+    `0.0`, `0.0.0`, `00.0.0.0` -- do not resolve at all here.
+    """
+    if candidate in _NON_ADDRESS_WILDCARDS:
+        return True
+    try:
+        address = ipaddress.ip_address(candidate)
+    except ValueError:
+        return False
+    if address.is_unspecified:
+        return True
+    mapped = getattr(address, "ipv4_mapped", None)
+    return mapped is not None and mapped.is_unspecified
 
 
 class TailscaleUnavailable(RuntimeError):
@@ -112,7 +160,7 @@ def resolve_host() -> str:
     override = os.environ.get("DASHBOARD_HOST")
     if override is not None:
         candidate = override.strip().strip("[]").lower()
-        if candidate in _WILDCARDS:
+        if is_wildcard(candidate):
             raise WildcardBindRefused(
                 f"DASHBOARD_HOST={override!r} asks for a wildcard bind. Refused: "
                 f"under D-57 the tailnet boundary is the ONLY authentication "
@@ -123,7 +171,7 @@ def resolve_host() -> str:
             return candidate
 
     resolved = _tailscale_ip().strip()
-    if not resolved or resolved.lower() in _WILDCARDS:
+    if not resolved or is_wildcard(resolved.strip("[]").lower()):
         raise TailscaleUnavailable(
             "could not resolve a Tailscale IPv4 address (`tailscale ip -4`). "
             "Refusing to start rather than falling back to a wildcard or "

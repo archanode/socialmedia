@@ -979,19 +979,167 @@ def test_an_unresolvable_tailscale_ip_raises_rather_than_falling_back(monkeypatc
         main.resolve_host()
 
 
-@pytest.mark.parametrize("wildcard", ["0.0.0.0", "::", "0000:0000:0000:0000:0000:0000:0000:0000"])
-def test_even_an_explicit_env_override_cannot_request_a_wildcard(monkeypatch, wildcard):
+def _unspecified_spellings() -> list[str]:
+    """
+    Every way to write "every interface", GENERATED from the IPv6 text grammar
+    and then filtered by an INDEPENDENT oracle -- never copied from
+    `dashboard.main`.
+
+    CR-04 is why this function exists. The test it replaces parametrized over
+    `["0.0.0.0", "::", "0000:0000:...:0000"]` -- three of the five strings the
+    implementation's own `_WILDCARDS` frozenset already listed. A test that
+    enumerates the implementation's list can only ever confirm the entries that
+    are there; it is structurally incapable of finding the ones that are
+    missing, and two were: `DASHBOARD_HOST='::0'` bound `::`, and
+    `'::ffff:0.0.0.0'` bound the mapped IPv4 wildcard.
+
+    So the spellings are DERIVED instead. `::` compresses any run of zero
+    groups and each written group may be padded to 1-4 hex digits, so the
+    grammar is enumerable even though the resulting string set is not something
+    anyone would write out by hand. `ipaddress` -- which is not the code under
+    test and does not import it -- then decides which of the candidates really
+    are the unspecified address. The implementation is never consulted.
+    """
+    import ipaddress
+
+    candidates = {"0.0.0.0"}
+    for left in range(0, 8):
+        for right in range(0, 8 - left):
+            for width in (1, 2, 4):
+                group = "0" * width
+                candidates.add(
+                    ":".join([group] * left) + "::" + ":".join([group] * right)
+                )
+    for width in (1, 2, 4):
+        candidates.add(":".join(["0" * width] * 8))
+    # The IPv4-mapped forms, which are a second address family's wildcard
+    # wearing an IPv6 costume.
+    candidates.update(
+        {"::ffff:0.0.0.0", "::ffff:0:0", "0:0:0:0:0:ffff:0:0", "::ffff:0000:0000"}
+    )
+
+    spellings = []
+    for candidate in sorted(candidates):
+        try:
+            address = ipaddress.ip_address(candidate)
+        except ValueError:
+            continue
+        mapped = getattr(address, "ipv4_mapped", None)
+        if address.is_unspecified or (mapped is not None and mapped.is_unspecified):
+            spellings.append(candidate)
+    return spellings
+
+
+UNSPECIFIED_SPELLINGS = _unspecified_spellings()
+
+
+def test_the_generated_wildcard_spellings_are_not_a_vacuous_set():
+    """
+    The floor this phase has now paid for seven times.
+
+    A generator that produced nothing would make every parametrized case below
+    vanish silently, and pytest would report a green run over zero assertions --
+    which is the failure this phase has hit with a `-k` filter selecting 0 of
+    17, a `-m slow` gate deselecting all 9 safety tests, and a CSRF walker over
+    0 routes. So the set is asserted to be large AND to contain, by name, the
+    two spellings that were actually getting through.
+    """
+    assert len(UNSPECIFIED_SPELLINGS) > 50, (
+        f"the spelling generator produced only {len(UNSPECIFIED_SPELLINGS)} "
+        f"candidates -- the grammar walk is broken and every case below is vacuous"
+    )
+    for measured_hole in ("::0", "0::0", "::0000", "::ffff:0.0.0.0"):
+        assert measured_hole in UNSPECIFIED_SPELLINGS
+
+
+@pytest.mark.parametrize("spelling", UNSPECIFIED_SPELLINGS)
+def test_every_spelling_of_the_unspecified_address_is_a_wildcard(spelling):
+    """
+    The PROPERTY: the resolved address must not be unspecified. Not a denylist.
+
+    Under D-57 the tailnet boundary is the dashboard's only authentication, so
+    a spelling that slips through does not expose a little more of the
+    dashboard -- it serves approve-and-publish to the whole LAN with no
+    authentication at all. IPv6 has an unbounded number of ways to write zero,
+    so a set of strings can never be complete and its incompleteness is
+    invisible; `ipaddress` normalises all of them to one object, which is why
+    the check is now a question about the address rather than about the text.
+    """
+    from dashboard import main
+
+    assert main.is_wildcard(spelling), (
+        f"{spelling!r} is the unspecified address -- ipaddress says so -- and "
+        f"is_wildcard let it through"
+    )
+
+
+@pytest.mark.parametrize("spelling", ["", "*"])
+def test_the_non_address_spellings_of_every_interface_are_also_refused(spelling):
+    """
+    `""` is uvicorn's own "bind everything" and `"*"` is the spelling an
+    operator reaches for by analogy with a firewall rule. Neither parses as an
+    address, so neither can be settled by the property check -- they are the
+    whole of what is left to enumerate, and they are enumerated deliberately
+    rather than by accident.
+    """
+    from dashboard import main
+
+    assert main.is_wildcard(spelling)
+
+
+@pytest.mark.parametrize(
+    "address", ["100.101.102.103", "127.0.0.1", "::1", "192.168.1.10", "fe80::1"]
+)
+def test_a_specific_address_is_not_mistaken_for_a_wildcard(address):
+    """
+    The negative control, without which the whole property could be satisfied by
+    `return True` -- and every one of the refusal tests above would still pass
+    while the dashboard refused to start at all.
+    """
+    from dashboard import main
+
+    assert not main.is_wildcard(address)
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    # A representative slice rather than all 114: this case boots the whole
+    # resolver per parameter, and the property itself is already covered
+    # exhaustively above. These four are the ones that MEASURABLY got through
+    # the old frozenset, plus the two it did catch, so the case is anchored on
+    # real holes rather than on a sample.
+    ["0.0.0.0", "::", "::0", "0::0", "::0000", "::ffff:0.0.0.0"],
+)
+def test_even_an_explicit_env_override_cannot_request_a_wildcard(monkeypatch, spelling):
     """
     The override exists for local dev; it is not an escape hatch from D-57.
 
     `DASHBOARD_HOST` lets a developer run against localhost without Tailscale.
-    If it also accepted `0.0.0.0`, the must-have "the dashboard process never
+    If it also accepted a wildcard, the must-have "the dashboard process never
     binds 0.0.0.0" would hold only until someone set an env var -- which is
     exactly how an unattended box ends up serving publish controls to its whole
-    LAN.
+    LAN. `resolve_host`, not just `is_wildcard`: the predicate being right is
+    worth nothing if the caller stops asking it.
     """
     from dashboard import main
 
-    monkeypatch.setenv("DASHBOARD_HOST", wildcard)
+    monkeypatch.setenv("DASHBOARD_HOST", spelling)
     with pytest.raises(main.WildcardBindRefused):
+        main.resolve_host()
+
+
+def test_a_wildcard_from_tailscale_itself_is_refused_too(monkeypatch):
+    """
+    The second caller of the same predicate.
+
+    `resolve_host` checks the env override AND whatever `tailscale ip -4`
+    printed. Only the first had a test, so the second could have been left on
+    the old membership check indefinitely -- and it is the path that runs on the
+    unattended box, where nobody is reading the output.
+    """
+    from dashboard import main
+
+    monkeypatch.delenv("DASHBOARD_HOST", raising=False)
+    monkeypatch.setattr(main, "_tailscale_ip", lambda: "::0")
+    with pytest.raises(main.TailscaleUnavailable):
         main.resolve_host()
