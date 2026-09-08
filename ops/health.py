@@ -73,6 +73,9 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "ACCOUNT_TOKEN_LAPSED_GRACE_HOURS",
+    "BLOCK_EVENT_CATEGORY",
+    "BLOCK_RATE_THRESHOLD",
+    "BLOCK_RATE_WINDOW_HOURS",
     "COOLDOWN_MINUTES",
     "DEAD_LETTER_AGE_HOURS",
     "Finding",
@@ -108,6 +111,30 @@ DEAD_LETTER_AGE_HOURS = 24
 
 # Per-finding page suppression window.
 COOLDOWN_MINUTES = 60
+
+# D-59's block counter. The category is spelled in
+# `worker_scraper/browser.BLOCK_EVENT_CATEGORY` too -- deliberately, since this
+# module must not import the scraper worker package -- and
+# `tests/test_health.py::test_block_rate_the_ingest_seam_...` asserts the two
+# spellings and the ingest seam's spelling are one string.
+BLOCK_EVENT_CATEGORY = "scrape.blocked"
+
+# The trailing window and the count that crosses from "the internet" into "we
+# are being blocked".
+#
+# NOT CALIBRATED against any measured block rate, and labelled rather than
+# quietly chosen: no live block has ever been observed by this project, so
+# there is no distribution to set a threshold against. SPIKE-003's "90%" is a
+# SUCCESS RATE across 31 heterogeneous targets and is not a block-rate
+# projection for TikTok or Instagram -- `worker_scraper/browser.py` already
+# refuses to carry that number forward and neither does this.
+#
+# What the numbers ARE: the scrape lane runs weekly against a handful of
+# competitor targets, so five refusals inside six hours cannot be ordinary
+# noise at that volume. Both are module constants precisely so the first real
+# observation can move them without re-instrumenting anything.
+BLOCK_RATE_WINDOW_HOURS = 6
+BLOCK_RATE_THRESHOLD = 5
 
 # How long an ACTIVE account's access token may sit lapsed before the lapse
 # stops meaning "between posts" and starts meaning "nothing is renewing this".
@@ -712,6 +739,79 @@ def _stale_credentials(conn: psycopg.Connection) -> list[Finding]:
     return _higgsfield_credential() + _account_tokens(conn)
 
 
+def _block_rate(conn: psycopg.Connection) -> list[Finding]:
+    """
+    Is a platform refusing our scraper? ROADMAP criterion 5's third signal.
+
+    WHAT THIS COUNTS, AND WHAT IT REFUSES TO COUNT
+    -----------------------------------------------
+    It counts `scrape.blocked` only: HTTP 403/429 and challenge interstitials,
+    classified at the fetch boundary in `worker_scraper/browser.py` and written
+    by `research/scrape_ingest.py`.
+
+    It does NOT count `research.heal_rejected` or `research.canary_failed`.
+    Those measure selector drift -- a page that LOADED FINE and parsed wrong --
+    and D-59 rejected shipping them as a block-rate proxy. The two failures
+    look similar on a dashboard and want opposite responses: drift wants a
+    selector repair, blocking wants a slower cadence or a different browser.
+    Conflating them would send an operator to fix the wrong one at 3am, and
+    presenting a drift number AS a blocking number is the [M]-into-fact
+    laundering CLAUDE.md's evidence discipline exists to prevent.
+
+    Per-platform subject: TikTok blocking us and Instagram blocking us are two
+    incidents. A shared subject would suppress the second behind the first for
+    an hour.
+    """
+    rows = conn.execute(
+        """
+        SELECT COALESCE(detail->>'platform', 'unknown') AS platform,
+               count(*),
+               count(*) FILTER (WHERE detail->>'reason' = 'http_status'),
+               count(*) FILTER (WHERE detail->>'reason' = 'challenge_page'),
+               max(ts)
+          FROM events
+         WHERE category = %s
+           AND ts > now() - make_interval(hours => %s)
+         GROUP BY 1
+        HAVING count(*) >= %s
+         ORDER BY 1
+        """,
+        (BLOCK_EVENT_CATEGORY, BLOCK_RATE_WINDOW_HOURS, BLOCK_RATE_THRESHOLD),
+    ).fetchall()
+
+    findings = []
+    for platform, total, by_status, by_challenge, latest in rows:
+        findings.append(
+            Finding(
+                kind="scrape.block_rate",
+                subject=platform,
+                title=f"{platform} is blocking the scraper",
+                body=(
+                    f"{total} blocked fetch(es) on {platform} in the last "
+                    f"{BLOCK_RATE_WINDOW_HOURS}h -- {by_status} refused by HTTP "
+                    f"status (403/429) and {by_challenge} served a challenge or "
+                    f"captcha page. Most recent {latest}.\n\n"
+                    f"This is a BLOCK RATE, counted from refusals at the fetch "
+                    f"boundary. It is NOT the selector-drift signal: "
+                    f"research.heal_rejected and research.canary_failed measure "
+                    f"pages that loaded fine and parsed wrong, and they are not "
+                    f"counted here. A drift repair will not fix this one -- the "
+                    f"levers are pacing, the proxy, and the browser spec field."
+                ),
+                detail={
+                    "platform": platform,
+                    "blocked": total,
+                    "http_status": by_status,
+                    "challenge_page": by_challenge,
+                    "window_hours": BLOCK_RATE_WINDOW_HOURS,
+                    "threshold": BLOCK_RATE_THRESHOLD,
+                    "latest": latest,
+                },
+            )
+        )
+    return findings
+
+
 CHECKS = (
     _stalled_runs,
     _spend_refusals,
@@ -721,6 +821,7 @@ CHECKS = (
     _asset_bucket,
     _ffmpeg_toolchain,
     _stale_credentials,
+    _block_rate,
 )
 
 

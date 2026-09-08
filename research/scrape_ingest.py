@@ -388,6 +388,26 @@ def _run_one_job(
     results = envelope.get("results") or {}
     pages = results.get("pages") or []
 
+    # D-59's block counter, written HERE because this is the first process in
+    # the chain that holds a database connection. The worker classified these
+    # at the fetch boundary (`worker_scraper/browser.classify_block`) and
+    # cannot persist them: `worker_scraper/__init__.py` forbids it and
+    # `tests/test_worker_launch.py` enforces it structurally.
+    #
+    # Written BEFORE extraction, unconditionally. A blocked fetch is very
+    # likely to fail extraction moments later and dead-letter the job, and the
+    # block-rate signal must survive that -- a counter that only records when
+    # the rest of the stage succeeded would go quietest exactly when the
+    # scraper is most blocked.
+    for signal in results.get("blocked") or []:
+        log_event(
+            conn,
+            "scrape.blocked",
+            competitor_id=job.competitor_id,
+            template_id=job.template_id,
+            **{k: v for k, v in signal.items() if k != "competitor_id"},
+        )
+
     written = 0
     healed_any = False
 
