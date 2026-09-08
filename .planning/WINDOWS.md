@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 26
+open_count: 28
 waived_count: 0
 fixed_count: 18
-total_count: 44
-last_updated: 2026-09-08T14:27:41.903Z
+total_count: 46
+last_updated: 2026-09-08T14:35:42.976Z
 ---
 
 # Broken Windows Ledger
@@ -59,6 +59,8 @@ last_updated: 2026-09-08T14:27:41.903Z
 | 42 | 06 | skipped-test | tests/test_strategy_promotion.py |  | test_rollback_rate_reads_rollbacks_over_promotions FAILS ON MAIN, deterministically, and is NOT caused by the 2026-09-08 T-06-15/NF-1 work -- reproduced from the unmodified shared checkout at merged HEAD. rollback_rate returns promotions=2, rollbacks=0: the two EVENT_PROMOTED rows land inside the window and the EVENT_ROLLED_BACK row does not, though all three go through the same log_event on the same connection microseconds apart. Rules out clock skew (the promotions counted), a category-constant mismatch (all three literals verified), and migrations 014-016 (they mention events only in comments). rollback_strategy's log_event sits inside 'with conn.transaction()' after two _swap calls, and T-06-19 makes rowcount!=1 raise BEFORE the log, so a silently-failed swap should have propagated an exception rather than an assertion failure. IT PASSED in the 2026-09-07 verification (chunk r-z, 1057 passed), so it appeared between then and now. REQ-023's rollback health metric is what is under test. [CORRECTED ON CLOSE 2026-09-08 -- TWO CLAIMS IN THIS DESCRIPTION ARE WRONG; read the reason column before trusting any of it. Text preserved verbatim as the historical record of what was believed at 08:03.] | fixed | RESOLVED -- FIXED 2026-09-08. Full evidence trail: .planning/debug/resolved/rollback-rate-reads-zero.md. THIS ENTRY'S DESCRIPTION IS MATERIALLY WRONG IN TWO WAYS, and the corrections are worth more than the close itself. (a) It frames the symptom as 'the EVENT_ROLLED_BACK row falls outside the window'. That was an INTERPRETATION, never an observation, and it names an ARTIFACT rather than a cause -- a row landing outside the window is what one-sided truncation DOES, not why it happened. Reframe as: the rollback was never COUNTED. (b) It 'rules out clock skew (the promotions counted)' on INVERTED logic. Skew at the UPPER bound is EXPECTED to spare the early rows and cut only the newest, so 'the two promotions counted correctly' is a PREDICTION of upper-bound skew, not a refutation of it. That inversion is what sent the investigation into an 8-commit bisect with no answer in it. ACTUAL ROOT CAUSE, AND-gated -- both conditions required, neither sufficient alone: (1) LATENT CODE DEFECT [VERIFIED] -- rollback_rate's DEFAULT upper bound was taken from the CLIENT wall clock ('until = until or dt.datetime.now(dt.timezone.utc)') while events.ts is stamped by the SERVER ('TIMESTAMPTZ NOT NULL DEFAULT now()'); present since the function was written. (2) ENVIRONMENT CHANGE [VERIFIED, measured] -- the operator's machine clock drifted ~0.39s BEHIND the Supabase server (+0.386831 / +0.387752 / +0.388119 s across three samples, against an RTT of only 0.066 s), so every event written within ~0.39s of the call was stamped ABOVE the client-sourced bound and dropped out of 'ts < until'. The truncation is ONE-SIDED: it removes the NEWEST rows and leaves older ones, so the result stays plausible. In the failing test the rollback was the last of three writes, so it alone was cut. NO COMMIT IN THE 8-COMMIT SUSPECT RANGE IS IMPLICATED. strategy/promotion.py was NOT TOUCHED by any of them, and neither was tests/test_strategy_promotion.py or db/client.py (verified by 'git log --stat 012e35f^..HEAD'). The 'which commit broke it' framing had no answer because the code never changed -- the environment did. FIX: rollback_rate takes its default 'until' from 'SELECT clock_timestamp()' on the connection already in hand, guarded by 'if until is None'; caller-supplied bounds untouched. clock_timestamp() rather than now() because now() is transaction-START time, which would re-introduce the same truncation for any caller wrapping the read in conn.transaction(). This makes the function do what its only production caller, learning_stage._rollback_health, ALREADY documents it as doing and already reports to output_json as true. NOT a skipped test and never was -- the 'skipped-test' kind above is also inaccurate. The test encoded correct behaviour throughout and its original assertion is intact (63 insertions, 0 deletions). RECURRENCE GUARD: tests/test_strategy_promotion.py::test_the_default_window_closes_on_the_database_clock -- stops the client clock dead and asserts 'window_end > max(events.ts)'. Drift-INDEPENDENT, which the original test was not: the original was an ambient detector and was GREEN on 2026-09-07 with the defect fully present. VERIFIED: 40 passed in test_strategy_promotion.py; 113 passed with test_learning_cycle.py (the production caller) included; revert-check turns BOTH tests red with the fix removed. STILL OPEN, EXPLICITLY NOT CLOSED BY THIS ENTRY: (i) the ~0.39s machine clock drift itself [VERIFIED, measured] is unaddressed and is a system-wide hazard on an unattended box -- 'w32tm /resync' -- an OPERATOR RECOMMENDATION, an operations item rather than a code one; (ii) learning_stage._now() and learning.step_change._utcnow() feed client-clock values into comparisons against server-stamped columns -- recorded as INFERENCE ONLY, UNMEASURED, NOT a claimed defect, harmless at REQ-004's day-scale windows, swept separately. | 2026-09-08T08:03:44.954Z | 2026-09-08T09:41:28.713Z |
 | 43 | 07 | stub | worker_scraper/browser.py |  | CHALLENGE_MARKERS is [ASSUMED], never measured: no live block page has ever been captured (no residential proxy, REQ-013). A false negative is SILENT -- if the real interstitial says something not in the list, the block-rate counter reads zero and health reports green while the scraper is fully blocked. The 403/429 half is unaffected on the camoufox path and absent on nodriver, which surfaces no HTTP status at all. | open |  | 2026-09-08T14:27:32.973Z |  |
 | 44 | 07 | unmet-truth | tests/test_permission_discipline.py |  | The dashboard package is not in PRODUCTION_PACKAGES, so the REQ-003 engagement scan, the REQ-010 permission-mode scan and the SQL-composition scan do not reach dashboard/ at all. Introduced by 07-01 (79fd088); found by 07-05 while regression-testing, NOT caused by it. Second, related failure on the same branch: publish/orchestrator.py now contains a forbidden 'auto' permission-mode literal, introduced by 07-02 (ca2cdfe). | open |  | 2026-09-08T14:27:41.903Z |  |
+| 45 | 07 | unmet-truth | ops/submit.py |  | An 'unattended' channel never publishes: _approval_states filters it out of the queue and nothing auto-finalizes it. Fail-closed (nothing publishes without asking) but REQ-028's promotion has no functional effect yet. 07-02's must_haves names gated_and_auto_channels for this; no 07-02 task specifies it. 07-06 owns the composed page. | open |  | 2026-09-08T14:35:26.457Z |  |
+| 46 | 07 | deviation | ops/graduation.py |  | review_channel (promote-if-earned) has no scheduled caller. Harmless today because all three autonomy_graduation thresholds ship null, so a sweep would only refuse on a cadence -- but nothing automatically promotes a channel that has earned it. Wiring is a one-line trigger registration the day an operator sets the bar. | open |  | 2026-09-08T14:35:42.976Z |  |
 
 ````json
 [
@@ -588,6 +590,30 @@ last_updated: 2026-09-08T14:27:41.903Z
     "status": "open",
     "reason": "",
     "recorded_at": "2026-09-08T14:27:41.903Z",
+    "resolved_at": null
+  },
+  {
+    "id": 45,
+    "kind": "unmet-truth",
+    "phase": "07",
+    "file": "ops/submit.py",
+    "line": null,
+    "description": "An 'unattended' channel never publishes: _approval_states filters it out of the queue and nothing auto-finalizes it. Fail-closed (nothing publishes without asking) but REQ-028's promotion has no functional effect yet. 07-02's must_haves names gated_and_auto_channels for this; no 07-02 task specifies it. 07-06 owns the composed page.",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-09-08T14:35:26.457Z",
+    "resolved_at": null
+  },
+  {
+    "id": 46,
+    "kind": "deviation",
+    "phase": "07",
+    "file": "ops/graduation.py",
+    "line": null,
+    "description": "review_channel (promote-if-earned) has no scheduled caller. Harmless today because all three autonomy_graduation thresholds ship null, so a sweep would only refuse on a cadence -- but nothing automatically promotes a channel that has earned it. Wiring is a one-line trigger registration the day an operator sets the bar.",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-09-08T14:35:42.976Z",
     "resolved_at": null
   }
 ]
