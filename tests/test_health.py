@@ -671,6 +671,260 @@ def test_stale_token_no_raw_token_value_reaches_a_finding_or_the_event_log(
 
 
 # ---------------------------------------------------------------------------
+# 7. Scraper block rate -- D-59's REAL counter, not the heal-rejected proxy
+# ---------------------------------------------------------------------------
+#
+# Every test here carries `block_rate` in its name, for the plan's `-k` filter.
+
+
+def log_blocks(conn, *, platform: str, count: int, reason: str = "http_status") -> None:
+    from db.client import log_event
+
+    for index in range(count):
+        log_event(
+            conn,
+            "scrape.blocked",
+            platform=platform,
+            url=f"https://example.invalid/{platform}/{index}",
+            status=429,
+            reason=reason,
+            excerpt="Too Many Requests",
+        )
+
+
+def test_block_rate_a_403_is_classified_as_a_block():
+    from worker_scraper import browser
+
+    signal = browser.classify_block("<html>nope</html>", status=403)
+
+    assert signal is not None
+    assert signal["reason"] == "http_status"
+    assert signal["status"] == 403
+
+
+def test_block_rate_a_429_is_classified_as_a_block():
+    from worker_scraper import browser
+
+    assert browser.classify_block("<html>slow down</html>", status=429) is not None
+
+
+def test_block_rate_a_captcha_interstitial_is_classified_without_any_status():
+    """
+    Neither driver hands us an HTTP status on the nodriver path -- `get_content()`
+    returns rendered HTML and nothing else -- so content classification is not a
+    nicety, it is the only signal available there.
+    """
+    from worker_scraper import browser
+
+    page = "<html><title>Just a moment...</title><body>Verify you are human</body></html>"
+    signal = browser.classify_block(page, status=None)
+
+    assert signal is not None
+    assert signal["reason"] == "challenge_page"
+    assert signal["marker"] in browser.CHALLENGE_MARKERS
+
+
+def test_block_rate_an_ordinary_page_is_not_a_block():
+    """Negative control. A 200 with real content classifies as nothing."""
+    from worker_scraper import browser
+
+    assert browser.classify_block("<html><body>a profile page</body></html>", status=200) is None
+    assert browser.classify_block("<html><body>a profile page</body></html>") is None
+
+
+def test_block_rate_the_logged_excerpt_is_truncated_and_carries_no_full_page():
+    """
+    The excerpt exists so an operator can tell a Cloudflare page from a rate
+    limit without a full page body landing in `events`. 500 chars, the same
+    discipline `connectors/zernio_client.py` already applies to logged bodies.
+    """
+    from worker_scraper import browser
+
+    signal = browser.classify_block("<html>" + "x" * 5000 + "</html>", status=403)
+
+    assert signal is not None
+    assert len(signal["excerpt"]) <= browser.BLOCK_EXCERPT_CHARS
+
+
+def test_block_rate_the_counter_never_reuses_the_media_blocking_vocabulary():
+    """
+    Pitfall 2, and it is a naming test on purpose. `set_blocked_ur_ls` already
+    means something entirely different in this module -- ad/media request
+    filtering to keep bytes off a metered proxy -- and a bare `blocked` event
+    name would collide with it for every future reader and every grep.
+    """
+    from worker_scraper import browser
+
+    assert browser.BLOCK_EVENT_CATEGORY == "scrape.blocked"
+    assert "blocked" not in {browser.BLOCK_EVENT_CATEGORY.split(".")[0]}
+
+
+def test_block_rate_the_worker_reports_blocks_without_importing_the_database():
+    """
+    The counter is collected in the worker and WRITTEN orchestrator-side.
+
+    `worker_scraper/__init__.py` forbids a database connection in this package
+    and `tests/test_worker_launch.py` enforces it with an AST scan over every
+    import at any nesting depth. So the block signal travels out in the result
+    envelope like every other worker output, and `research/scrape_ingest.py`
+    turns it into the event. This test states the constraint locally so that
+    the reason is visible from the block-rate code rather than only from a
+    failure in another module.
+    """
+    source = (REPO_ROOT / "worker_scraper" / "browser.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            assert not node.module.startswith("db"), node.module
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                assert not alias.name.startswith(("db", "psycopg")), alias.name
+
+
+def test_block_rate_a_blocked_fetch_reaches_the_sink_through_fetch_page(tmp_path):
+    """The wiring, end to end inside the worker: classify at the fetch boundary
+    and hand the signal to whatever the caller passed in."""
+    from worker_scraper import browser
+
+    collected: list[dict] = []
+
+    def fake_fetch(url, *, spec, profile):
+        return "<html><title>Just a moment...</title></html>"
+
+    html = browser.fetch_page(
+        "https://www.tiktok.com/@someone",
+        spec={"proxy_url": "http://user:pw@proxy.invalid:8080", "platform": "tiktok"},
+        profile=tmp_path,
+        fetch=fake_fetch,
+        on_blocked=collected.append,
+    )
+
+    assert html.startswith("<html>"), "the return contract is unchanged"
+    assert len(collected) == 1
+    assert collected[0]["platform"] == "tiktok"
+    assert collected[0]["url"] == "https://www.tiktok.com/@someone"
+
+
+@pytest.mark.slow
+def test_block_rate_a_spike_crosses_the_threshold_and_fires(clean_ops_tables):
+    conn = clean_ops_tables
+    log_blocks(conn, platform="tiktok", count=health.BLOCK_RATE_THRESHOLD)
+
+    findings = health.check_health(conn, FakeNotificationPort())
+
+    assert "scrape.block_rate" in kinds(findings)
+    block = [f for f in findings if f.kind == "scrape.block_rate"][0]
+    assert block.subject == "tiktok"
+
+
+@pytest.mark.slow
+def test_block_rate_a_handful_of_blocks_below_the_threshold_does_not_fire(
+    clean_ops_tables,
+):
+    """Negative control. The occasional 429 is the internet, not a block-out."""
+    conn = clean_ops_tables
+    log_blocks(conn, platform="tiktok", count=health.BLOCK_RATE_THRESHOLD - 1)
+
+    assert "scrape.block_rate" not in kinds(
+        health.check_health(conn, FakeNotificationPort())
+    )
+
+
+@pytest.mark.slow
+def test_block_rate_blocks_older_than_the_window_do_not_count(clean_ops_tables):
+    conn = clean_ops_tables
+    log_blocks(conn, platform="tiktok", count=health.BLOCK_RATE_THRESHOLD + 5)
+    age_events(conn, hours=health.BLOCK_RATE_WINDOW_HOURS + 1)
+
+    assert "scrape.block_rate" not in kinds(
+        health.check_health(conn, FakeNotificationPort())
+    )
+
+
+@pytest.mark.slow
+def test_block_rate_each_platform_is_its_own_alert(clean_ops_tables):
+    """
+    Instagram blocking us and TikTok blocking us are two different incidents
+    with two different responses. One shared subject would suppress the second
+    for an hour behind the first.
+    """
+    conn = clean_ops_tables
+    log_blocks(conn, platform="tiktok", count=health.BLOCK_RATE_THRESHOLD)
+    log_blocks(conn, platform="instagram", count=health.BLOCK_RATE_THRESHOLD)
+
+    findings = health.check_health(conn, FakeNotificationPort())
+    subjects = sorted(f.subject for f in findings if f.kind == "scrape.block_rate")
+
+    assert subjects == ["instagram", "tiktok"]
+
+
+@pytest.mark.slow
+def test_block_rate_selector_drift_alone_never_fires_the_block_rate_check(
+    clean_ops_tables,
+):
+    """
+    THE test for D-59, and the one worth breaking the build over.
+
+    `research.heal_rejected` and `research.canary_failed` measure SELECTOR
+    DRIFT and in-band refusals -- a page that loaded fine and parsed wrong.
+    Reading that number as a blocking number is an [M]-into-fact laundering
+    with a graph attached, which is exactly what CLAUDE.md's evidence
+    discipline forbids. The two signals must stay disjoint, and a hundred of
+    the wrong one must move this check by nothing at all.
+    """
+    conn = clean_ops_tables
+    from db.client import log_event
+
+    for _ in range(health.BLOCK_RATE_THRESHOLD * 10):
+        log_event(conn, "research.heal_rejected", template_id="tiktok_profile")
+        log_event(conn, "research.canary_failed", reason="selector_missing")
+
+    assert "scrape.block_rate" not in kinds(
+        health.check_health(conn, FakeNotificationPort())
+    )
+
+
+@pytest.mark.slow
+def test_block_rate_the_finding_says_what_it_measured_and_what_it_did_not(
+    clean_ops_tables,
+):
+    """
+    D-59 rejects an unlabelled proxy. The inverse obligation applies to the
+    real counter: the page an operator reads at 3am has to say which of the two
+    numbers it is, or the distinction that made this check worth building is
+    lost at the only moment it matters.
+    """
+    conn = clean_ops_tables
+    log_blocks(conn, platform="tiktok", count=health.BLOCK_RATE_THRESHOLD)
+
+    block = [
+        f
+        for f in health.check_health(conn, FakeNotificationPort())
+        if f.kind == "scrape.block_rate"
+    ][0]
+
+    assert "heal_rejected" in block.body, "name the signal this is NOT"
+    assert "403" in block.body or "429" in block.body or "challenge" in block.body
+
+
+def test_block_rate_the_ingest_seam_writes_the_event_the_health_check_reads():
+    """
+    The one join that makes the counter real. The worker classifies and the
+    ORCHESTRATOR writes, because the worker holds no database privilege --
+    so the category spelled in `worker_scraper/browser.py` and the category
+    queried by `ops/health.py` have to be the same string, and nothing else
+    checks that.
+    """
+    from worker_scraper import browser
+
+    ingest = (REPO_ROOT / "research" / "scrape_ingest.py").read_text(encoding="utf-8")
+
+    assert browser.BLOCK_EVENT_CATEGORY == health.BLOCK_EVENT_CATEGORY
+    assert f'"{browser.BLOCK_EVENT_CATEGORY}"' in ingest
+
+
+# ---------------------------------------------------------------------------
 # Alert hygiene
 # ---------------------------------------------------------------------------
 
