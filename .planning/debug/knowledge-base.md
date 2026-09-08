@@ -82,3 +82,56 @@ Three consequences worth carrying:
   permits it.
 
 ---
+
+## Follow-up: the codebase-wide sweep, run the same day
+
+The bullet above left `learning_stage._now()` / `step_change._utcnow()` recorded
+as an UNEXAMINED instance, to be swept separately. **That sweep has now run.** It
+traced every candidate to its SQL predicate AND read the DDL to establish which
+clock actually writes each column — rather than pattern-matching on
+`datetime.now()`, which is how WINDOWS #42 originally ruled out the true cause.
+
+**RESULT: no further defects. `rollback_rate` was the only one.** 15 sites
+assessed. The two named above are cleared with evidence, not by assumption:
+
+- `step_change._utcnow()` at :724 reaches `m.collected_at <= %s`, but
+  `metrics_timeseries.collected_at` is **client-written** —
+  `metrics/collector.py:1304` always binds it explicitly, so its `DEFAULT now()`
+  never fires. Same clock both sides: NOT-THIS-PATTERN, not merely benign.
+- `step_change._utcnow()` at :884 (`active_freeze`) never reaches SQL at all —
+  `now < expires_at` is evaluated in Python; the SQL predicate is
+  `released_at IS NULL` only.
+- `learning_stage._now()` at :357 (`score_newly_matured`) likewise never reaches
+  a SQL time predicate — `_unscored_candidates:1046` has no time bound, and the
+  maturation gate is the Python comparison at `scoring.py:965`. Benign for a
+  stronger reason than "the window is wide".
+
+**The generalisable rule is narrower than it first looks.** A cross-frame
+comparison is dangerous only when it is an **upper bound closing at "now" against
+a genuinely server-stamped column.** Everything else here is safe structurally:
+
+- **Lower-bound-only windows are safe in this direction.** With the client behind
+  the server, a client-derived lower bound *widens* the window — it admits extra
+  older rows and cannot drop a new one. `published_at >= %s` (`scoring.py`) and
+  `detected_at >= %s` (`research/digest.py`) are this shape.
+- **Several columns are correctly all-client:** `collected_at`, `planned_for`,
+  `posted_at`, `token_expires_at` are bound explicitly by their writers, and
+  `connectors/tiktok_oauth.py:588-592` documents this as deliberate.
+- **`competitor_posts.posted_at` is a false positive by shape.** It closes at
+  `generated_at` and looks identical to the bug, but it is the PLATFORM's publish
+  time supplied by the scraper — never server-stamped.
+
+**DO NOT make `clock_timestamp()` a blanket convention.** This repo already has
+the better rule, written at `metrics/collector.py:613-621` and
+`connectors/tiktok_oauth.py:588-592`: **pick one clock per column and use it for
+both the write and the comparison.** Blanket-applying the fix would have broken
+the four columns that are correctly client-framed. Enforce only the narrow rule:
+*a bound that closes at "now" against a `DEFAULT now()` column must come from the
+server.*
+
+**Nearest structural sibling, for future reference:** `learning/agent_kpis.py:231`
+(`s.matured_at >= %s AND < %s`) is the one other site with an upper bound against
+a server-frame column. It escapes on three counts — both bounds are REQUIRED
+arguments the caller states explicitly (deliberate, per its D-45 docstring note),
+the periods are month-scale, and it has **no production caller**. If it ever gains
+one over a short window, that is where this bug reappears.
