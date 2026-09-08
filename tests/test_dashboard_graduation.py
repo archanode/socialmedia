@@ -115,6 +115,59 @@ def test_the_panel_shows_every_channels_level(portfolio):
     assert "badge-gated" in body
 
 
+def test_an_unattended_badge_discloses_that_the_behaviour_is_not_wired_yet(
+    portfolio,
+):
+    """
+    WINDOWS #45 and #46, disclosed on the screen instead of only in a ledger.
+
+    The badge says "Unattended". Today that is a STORED LEVEL WITH NO BEHAVIOUR
+    BEHIND IT: `ops.submit.submit_variant` routes every channel through
+    `approve_and_begin`, so an unattended channel still waits for a human, and
+    `ops.graduation.review_channel` has no scheduled caller, so nothing promotes
+    a channel that has earned it.
+
+    Both gaps are fail-CLOSED and neither is dangerous. What makes them worth
+    rendering is that they are otherwise INVISIBLE from this panel -- an
+    operator reading "Unattended" beside a system that keeps asking concludes
+    the machinery is broken, which is the same screen-and-system disagreement
+    `channel_autonomy_rows` already refuses to produce for the stored-vs-
+    effective case, one level up.
+
+    07-06 did NOT close them: wiring unattended publishing is a change to the
+    single most safety-critical path in the system (REQ-001/002/010), and this
+    plan ran unattended with no operator to review it. Disclosing is what a
+    plan that cannot responsibly fix something owes the person who can.
+    """
+    with TestClient(app) as client:
+        body = " ".join(client.get("/graduation").text.split())
+
+    assert "badge-unattended" in body, "fixture assumption broken"
+    assert "unattended publishing is not wired yet" in body
+    assert "every post still waits for your approval" in body
+
+
+def test_a_fully_gated_portfolio_is_not_warned_about_a_gap_it_does_not_have(
+    clean_b5_tables,
+):
+    """
+    The caveat above appears only where it applies.
+
+    A permanent warning nobody is affected by is a warning everybody learns to
+    skip -- and this dashboard's whole severity discipline depends on the
+    operator still reading the amber ones.
+    """
+    conn = clean_b5_tables
+    asset_id = _seed_asset(conn)
+    _seed_channel(conn, asset_id, handle="@only_gated", autonomy_level=GATED)
+
+    with TestClient(app) as client:
+        body = client.get("/graduation").text
+
+    assert "@only_gated" in body, "fixture assumption broken"
+    assert "not wired yet" not in body
+
+
 def test_the_panel_renders_the_designed_empty_state(clean_b5_tables):
     """
     D-54's default. A bare table with no rows is indistinguishable from a page
