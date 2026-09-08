@@ -42,6 +42,22 @@ This is CLAUDE.md's laundering shape arriving through a promotion gate: **eviden
 
 **The refusal to fix it here was right, and independently verified.** `agents.hypotheses.Hypothesis` carries `claim` and `baseline_ref` (prose), `target_kpi`, `predicted_direction`, `threshold`, `evaluation_window_days`, and an unschema'd `constraints: dict[str, Any]`. **Nothing on it names a `content_attributes` column or value**, so there is no structured predicate to filter a holdout by. Closing it means extending REQ-011's schema and the Phase-5 cascade that populates it — a design change across another phase's contracts, not a fix pass.
 
+> **CORRECTION, 2026-09-08 (added during Phase 6.1 research; the paragraph above is left as written).**
+> Two factual errors in the paragraph above, both found by direct read of `agents/hypotheses.py`:
+>
+> 1. **`constraints` is NOT on `Hypothesis`.** `Hypothesis` is declared at line 227;
+>    `constraints: dict[str, Any]` is at line 336, on the **sibling class `StrategyOutput`**
+>    (line 292). The conclusion — that nothing carries a structured `content_attributes`
+>    predicate — is unaffected and stands; only the class name was wrong. `06-VERIFICATION.md`
+>    repeats the same error at lines 58, 207 and 348.
+> 2. **"extending REQ-011's schema" overstates the work.** `constraints_json` is unconstrained
+>    JSONB, so this is Pydantic validation, **not DDL** — no migration is required.
+>
+> A third, larger correction belongs with this threat but was not knowable here: the sentence
+> "the Phase-5 cascade that populates it" presumes Phase 5 produces challengers. It does not —
+> nothing outside test fixtures ever writes `strategies.status = 'challenger'`. See ROADMAP
+> §Phase 6.1, scope-widened 2026-09-08.
+
 **Operator disposition required:** convert to a documented accepted risk naming a follow-on phase, or leave blocking. It cannot be closed inside Phase 6.
 
 The third part of CR-02 *was* fixed: `_require_holdout_is_a_minority` refuses by name when the holdout is at least half the pool, so the degenerate steady state — where a holdout's success rate is ~0.5 **by construction** and the support bar is unclearable — now fails loudly instead of returning "unsupported" for the wrong reason.

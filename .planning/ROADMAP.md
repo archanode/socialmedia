@@ -496,20 +496,42 @@ So the gate side was closed in code instead, on 2026-09-08:
     `attribute="strategy"` now describes rows a filter selected. The **motivating** side stays
     unfiltered on purpose: it exists to be excluded, and a broader exclusion set is the safer one.
 
-**Goal**: The cascade emits what the gate requires, so promotion can run on evidence about the
-attributes a challenger actually claims.
-**Depends on**: Phase 5 (the cascade that populates it), Phase 6 (the gate that consumes it).
-**Requirements**: REQ-011 (schema extension), REQ-005, REQ-023.
+**SCOPE WIDENED 2026-09-08, BY OPERATOR DECISION, ON A FALSE PREMISE FOUND IN RESEARCH.** The
+`Depends on` line below originally read *"Phase 5 (the cascade that populates it)"*, which implied
+Phase 5 already produces challengers that merely need a new field. **It does not produce
+challengers at all.** `06.1-RESEARCH.md` established by full-repo grep that **no code outside test
+fixtures ever writes `strategies.status = 'challenger'`** — `strategy/cascade.py::activate_strategy`
+explicitly *refuses* to, with a comment calling it *"Phase 6's policy… nobody has written."* A draft
+that finds an incumbent already active stays `draft` forever.
+
+So criteria 1 and 2 were never one gap; they are two. Adding the predicate alone would leave
+promotion exactly as unreachable as it is today — the reason merely changing from *"no predicate"*
+to *"no challenger exists"*. The operator was given the three-way choice (predicate only with
+criterion 2 descoped / predicate now and the transition as a 6.2 / both here) and **chose both
+here**, because that is the only scoping under which this phase's own Goal is actually achieved.
+
+**Goal**: The cascade emits what the gate requires **and can produce a challenger to emit it for**,
+so promotion can run on evidence about the attributes a challenger actually claims.
+**Depends on**: Phase 6 (the gate that consumes it). **NOT** Phase 5 in the sense originally
+written — Phase 5 supplies the cascade this phase extends, but the draft→challenger transition it
+was assumed to provide does not exist and is built HERE.
+**Requirements**: REQ-011 (Pydantic validation, **not** DDL — `constraints_json` is unconstrained
+JSONB and no migration is needed), REQ-005, REQ-023.
 
 **Success Criteria** (what must be TRUE):
 
   1. A strategy produced by the real CMO/SMM cascade carries a `content_attributes` predicate in
      `constraints_json`, validated by schema rather than by review, and a strategy without one
      fails validation at the cascade rather than at the promotion gate.
-  2. A challenger promoted end to end was judged on a holdout selected BY its own predicate, and a
+  2. **The draft→challenger transition exists and has a stated policy.** A draft that finds an
+     incumbent active becomes a `challenger` by a rule written down here, rather than staying
+     `draft` forever. `activate_strategy`'s current refusal is replaced by that rule, not bypassed.
+  3. A challenger promoted end to end was judged on a holdout selected BY its own predicate, and a
      test proves the predicate can exclude — an incumbent-attribute predicate selects none of it.
-  3. Every challenger that predates the schema change has a recorded disposition. A strategy with
+  4. Every challenger that predates the schema change has a recorded disposition. A strategy with
      no predicate is refused, not defaulted, and the refusal is visible in `output_json`.
+     **Note:** production holds zero `strategies` rows, so this may already be satisfied by Phase
+     6's shipped refusal — confirm against production rather than assuming, and record which.
 
 **WHAT THIS PHASE CANNOT CLOSE, AND SHOULD NOT CLAIM TO.** The held-out posts were made under the
 INCUMBENT. A challenger is by definition not active, so nothing was ever published under it; what
