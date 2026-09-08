@@ -18,6 +18,12 @@ and in poor light. It is scanned and acted on, not read. There is no login scree
 other user ever sees it. Every visual decision below optimizes for "what does the operator learn
 or act on in three seconds," not for aesthetic range.
 
+**Primary visual anchor.** The Approval Queue is the focal point of the dashboard home screen: it
+is the first section rendered, top of page, ahead of Cost & Performance, Autonomy, Health and
+Backups in the section order below. Everything else on the page is diagnostic context; the queue
+is the one section that blocks the pipeline when it has unreviewed content, so it gets the top
+position and first-read priority, not a shared billing with the other four sections.
+
 ---
 
 ## Design System
@@ -49,12 +55,20 @@ research or CONTEXT argues for a different scale):
 | 2xl | 48px | Page header to first section |
 | 3xl | 64px | Not used at this phase's density — reserved, do not force it in |
 
-**Exception — touch targets.** Every tappable control (approve/reject buttons, checkboxes, the
-bulk-action bar buttons, autonomy Force-to-Gated) has a **minimum hit area of 44×44px**, even
+**Exception — touch targets.** Every tappable control has a **minimum hit area of 44×44px**, even
 where the visible glyph is smaller, via padding rather than font-size inflation. This is not
 optional decoration — the design brief names "operated at speed, sometimes on a phone," and a
 44px target is the same floor iOS/Android accessibility guidance uses. A checkbox rendered at its
 native ~16px box must sit inside a 44px padded hit area, not be enlarged to 44px visually.
+
+The rule is **universal — every interactive element in this phase, with no exception** — and the
+list below is illustrative, not exhaustive. Named explicitly so no executor reads it as a closed
+set: approve/reject buttons, checkboxes, the bulk-action bar buttons, autonomy Force-to-Gated,
+modal Confirm and Cancel buttons (including the bulk-publish and force-gate confirmation dialogs),
+every `Retry` button, the Backups panel's `Verify now` trigger, and the `<summary>` toggle on
+every `<details>` disclosure (health finding detail, truncated queue caption). If a new control is
+added later that is not on this list, it still gets 44×44px — the list documents examples found
+during this pass, not the boundary of the rule.
 
 ---
 
@@ -90,12 +104,15 @@ smallest text on the page is Label at 14px.
 Single theme (no dark mode this phase — see UI Considerations note below for why that was
 scoped out rather than silently skipped). Contrast targets: body text ≥ 7:1 against its
 background (AAA), status badge text ≥ 4.5:1 (AA) — chosen over the AA floor everywhere because
-"poor light, at speed" is exactly the condition AAA exists for.
+"poor light, at speed" is exactly the condition AAA exists for. The 7:1 claim is anchored to a
+concrete token, **Ink**, in the table below, with a computed ratio stated — not left as an
+aspiration with nothing in the contract to measure it against.
 
 | Role | Value | Usage |
 |------|-------|-------|
 | Dominant (60%) | `#ffffff` | Page background |
 | Secondary (30%) | `#f4f5f7` | Panel/card backgrounds, table zebra striping, the queue's sticky bulk-action bar |
+| **Ink (default text)** | `#1f2937` | The default color for **Label / Body / Heading / Display** — i.e. ordinary text, the vast majority of every screen. Distinct from `Info/neutral (ink-soft)` below, which stays reserved to the "Gated" badge and unknown-state text only, per the semantic-color separation this spec already commits to. **Computed contrast (WCAG relative-luminance formula, not restated target):** `#1f2937` on Dominant `#ffffff` = **14.7:1**; on Secondary `#f4f5f7` = **13.4:1**. Both clear the ≥7:1 AAA bar with wide margin — the value was chosen and checked, not asserted. |
 | Accent (10%) | `#1f4ed8` | Reserved for: the primary "Approve & Publish" button, active nav-section indicator, links, the focus ring (paired with `outline-offset`), the selected-row highlight in the bulk-select queue. Reused from `site/assets/style.css`'s `--accent` so the operator's two touchpoints (public site, dashboard) share one brand color rather than inventing a second blue. |
 | Destructive | `#b91c1c` on `#fff1f1` | Reserved narrowly, on purpose (see below) |
 
@@ -144,6 +161,17 @@ severity-bearing element carries three redundant channels simultaneously:
 | Error state — publish action fails | `Publish failed: {reason}. {next step}` e.g. `Publish failed: TikTok returned an authentication error. Check Health for a stale-token warning before retrying.` — never a raw exception string (see Jinja2 autoescaping note below; this project has already been burned once by an unescaped `<class 'RuntimeError'>` in `notify/telegram.py::format_page`) |
 | Error state — bulk action partially fails | `{X} of {N} published. {Y} failed — see the flagged rows below.` Failed rows stay selected and visibly flagged (Critical icon inline), not silently dropped from the list |
 | Error state — restore-and-verify fails | `Restore verification failed: {reason}. The last known-good backup is still {date}.` — never implies the live backup itself is compromised; the failure is in the *verification* step unless stated otherwise |
+
+**Why single-row Approve has no confirmation step, even though it is equally irreversible as bulk
+publish.** This is a deliberate asymmetry, not inherited debt. Two separate reasons, both required:
+1. Single-row Approve mirrors the inline-button flow the operator already uses today via Telegram
+   — no confirm step exists there either, because the entire point of that surface is one-tap
+   speed. Adding friction here that the operator's existing muscle memory doesn't expect would be
+   the inconsistency, not the omission.
+2. Blast radius scales with scope, not with reversibility. A single wrong tap on Approve publishes
+   one post to one channel; a wrong tap on bulk-publish fires N posts across potentially N channels
+   simultaneously. Both actions are equally irreversible once fired — the friction is proportional
+   to the *consequence* of a mistake, not to whether the mistake can be undone afterward.
 
 ---
 
