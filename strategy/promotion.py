@@ -900,7 +900,34 @@ def rollback_rate(
     rule D-43 protects is about a DETECTOR trusting its own bookkeeping to
     decide something; nothing in this repository branches on this figure.
     """
-    until = until or dt.datetime.now(dt.timezone.utc)
+    if until is None:
+        # THE DEFAULT UPPER BOUND COMES FROM THE DATABASE, NOT FROM THIS
+        # PROCESS. `events.ts` is `DEFAULT now()`, stamped by the server, so a
+        # bound read from the client's wall clock compares two different
+        # clocks. Any offset between them silently truncates the window by that
+        # offset -- and it truncates the NEWEST rows, the ones a caller asking
+        # "what has happened lately" most needs, while leaving older rows in
+        # place so the result still looks plausible.
+        #
+        # Measured, not theorised: with the operator's machine 0.39s behind the
+        # Supabase server, `test_rollback_rate_reads_rollbacks_over_promotions`
+        # reported promotions=2, rollbacks=0 -- the rollback row present and
+        # correct, its ts 0.06s ABOVE a client-stamped `until`. The counters had
+        # been read on two clocks since this function was written; only the
+        # drift was new, which is why no code change is anywhere near the
+        # regression window.
+        #
+        # This is the invariant `_rollback_health` already documents and already
+        # reports to the operator ("closes on the database clock, the same frame
+        # events.ts is written in"). Its `since` is `pipeline_runs.started_at`,
+        # also server-stamped, so taking `until` from here puts BOTH ends of the
+        # window in one frame.
+        #
+        # `clock_timestamp()`, not `now()`: `now()` is transaction-START time,
+        # so a caller who ever wrapped this read in `conn.transaction()` would
+        # get a bound frozen at the top of their transaction and re-introduce
+        # the same truncation by a different route.
+        until = conn.execute("SELECT clock_timestamp()").fetchone()[0]
     rows = conn.execute(
         "SELECT category, count(*) FROM events "
         " WHERE category = ANY(%s) AND ts >= %s AND ts < %s "

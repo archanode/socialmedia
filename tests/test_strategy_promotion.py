@@ -1314,6 +1314,69 @@ def test_rollback_rate_respects_its_window(clean_b5_tables):
         rollback_rate(conn, since=future, until=future + dt.timedelta(hours=1))
 
 
+def test_the_default_window_closes_on_the_database_clock(
+    clean_b5_tables, monkeypatch
+):
+    """
+    THE DEFAULT UPPER BOUND MUST NOT COME FROM THIS PROCESS'S CLOCK.
+
+    `events.ts` is `DEFAULT now()`, stamped by the server. A default `until`
+    read from the client's wall clock compares two clocks, and any offset
+    between them truncates the window by that offset -- silently, and from the
+    NEWEST end, so the rows most likely to matter are the ones dropped while
+    older rows stay put and keep the answer looking plausible.
+
+    That is not hypothetical. With the operator's machine 0.39s behind the
+    Supabase server, `test_rollback_rate_reads_rollbacks_over_promotions`
+    reported `promotions=2, rollbacks=0`: the rollback row present, correctly
+    categorised, its `ts` 0.06s above a client-stamped bound. REQ-023 is read in
+    the direction where a LOW rollback figure is the alarming one, so a defect
+    that can only ever remove rollbacks from the numerator biases the metric
+    toward the exact misreading the requirement warns about.
+
+    THIS TEST EXISTS BECAUSE THE FAILURE IT GUARDS IS AMBIENT. The test above
+    only goes red while the machine's clock happens to be drifting; it was green
+    on 2026-09-07 and red on 2026-09-08 with no code change in between, so it
+    cannot be relied on to catch a regression here. This one STOPS the client
+    clock outright -- after every write, so setup is untouched -- and so fails
+    deterministically on any machine if the bound ever returns to being read
+    from this process. Under the fix `rollback_rate` does not consult `dt` at
+    all, which is what makes stopping it a clean discriminator.
+    """
+    conn = clean_b5_tables
+    lineage = constructed_lineage(
+        conn, slug="constructed-rate-clock", handle="@rate_clock"
+    )
+    since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1)
+    promote(conn, lineage)
+    rollback_strategy(conn, strategy_id=lineage.challenger_id)
+
+    latest_event_ts = conn.execute("SELECT max(ts) FROM events").fetchone()[0]
+
+    class _StoppedClock:
+        """Stands in for `datetime.datetime`, reporting a client clock 25 years slow."""
+
+        @staticmethod
+        def now(tz: Any = None) -> dt.datetime:
+            return dt.datetime(2000, 1, 1, tzinfo=dt.timezone.utc)
+
+    class _StubDatetimeModule:
+        datetime = _StoppedClock
+        timezone = dt.timezone
+        timedelta = dt.timedelta
+
+    monkeypatch.setattr("strategy.promotion.dt", _StubDatetimeModule)
+
+    measured = rollback_rate(conn, since=since)
+
+    assert measured.promotions == 1
+    assert measured.rollbacks == 1
+    assert measured.window_end > latest_event_ts, (
+        "the default window closed BELOW the newest event it was meant to "
+        "count, so the bound was not taken from the same clock as events.ts"
+    )
+
+
 # ---------------------------------------------------------------------------
 # 5. The freeze wiring: REQ-024 blocks REQ-023
 # ---------------------------------------------------------------------------
