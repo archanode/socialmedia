@@ -19,7 +19,23 @@ machine's service configuration.
 
 ```powershell
 # Elevated PowerShell
-.\ops\install_service.ps1 -ServiceName MediaSystemDashboard -EntryModule dashboard.main
+.\ops\install_service.ps1 -ServiceName MediaSystemDashboard -EntryModule dashboard.main `
+    -LogFile logs\dashboard.log
+```
+
+`-LogFile` is optional and worth passing. Without it the dashboard appends to `logs\service.log`,
+which is where the ORCHESTRATOR writes and the file HANDOFF.md tells you to read when the pipeline
+misbehaves — a uvicorn traceback in there is a wrong turn at exactly the wrong moment. (`-ServiceName`
+and `-EntryModule` are not optional: they have no defaults, and the script exits 1 naming whichever
+is missing. That is deliberate — a default `-ServiceName` would have reconfigured the live
+orchestrator on a forgotten flag.)
+
+**If you also want the `-VerifyOnly` secret-context proof for the dashboard**, pass the same two
+required arguments to it. Passing `-VerifyOnly` with the *orchestrator's* name re-points the LIVE
+pipeline at the canary for the duration of the run, which is the one thing not to do casually:
+
+```powershell
+.\ops\install_service.ps1 -ServiceName MediaSystemDashboard -EntryModule dashboard.main -VerifyOnly
 ```
 
 **After installing, verify BOTH services return after a reboot**, not just that the new one starts.
