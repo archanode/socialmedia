@@ -423,6 +423,74 @@ exploration_floor: null
 # design is acceptable.
 pairwise_correlation_ceiling: null
 
+# --- Autonomy graduation (Phase 7, REQ-028) ---------------------------------
+# When a CHANNEL stops needing a human before every post.
+#
+# REQ-028: "auto-graduates to unattended once its rolling quality-gate pass rate
+# and human-approval rate both hold above threshold for a defined number of
+# cycles". D-58 amends the grain from per-asset to per-channel, because Facebook
+# holds 35,000 followers against Instagram's 1,885 for the same brand and a
+# single asset-level level would promote the weak channel on the strong one's
+# record. The level itself lives in `channels.autonomy_level`; these three
+# numbers are the bar it has to clear, and they live HERE rather than in
+# `ops/graduation.py` for one reason: REQ-008. A threshold an agent can reach is
+# a threshold an agent optimizing for throughput can lower, and the whole point
+# of a graduation gate is that the thing being graded does not set the pass mark.
+#
+#   min_cycles              How many trailing cycles must be on record before a
+#                           promotion may even be considered. A cycle is one
+#                           approval decision that reached this channel -- see
+#                           `ops.graduation.channel_cycle_history` for the exact
+#                           definition and its limits. Fewer cycles than this on
+#                           record is NOT a pass; it is not enough evidence to
+#                           have an opinion, which is REQ-005's discipline
+#                           applied to a governance decision instead of a
+#                           strategy one.
+#
+#   pass_rate_threshold     Minimum share of those cycles whose selected variant
+#                           cleared every REQ-018 quality gate. Protects against
+#                           promoting a channel whose posts keep needing rework.
+#
+#   approval_rate_threshold Minimum share of those cycles the operator actually
+#                           approved. This is the half that matters most: it is
+#                           the direct measurement of "would the human have said
+#                           yes anyway", which is exactly the question
+#                           unattended publishing is betting on.
+#
+#   BOTH floors must clear. Either one alone is a different and weaker claim --
+#   a channel whose gates always pass but whose operator keeps rejecting it is
+#   producing technically-valid posts nobody wants, and a channel the operator
+#   approves on sight but whose gates keep failing is one the operator has
+#   stopped reading.
+#
+#   null is FAIL-CLOSED, and all three are null on purpose.
+#   `config.settings.get_autonomy_graduation_thresholds` raises
+#   `AutonomyGraduationThresholdsNotSet`, so `ops.graduation.evaluate_promotion`
+#   REFUSES to promote anything and every channel stays gated -- every post
+#   keeps waiting for a human. That is the safe direction and it is also the
+#   honest one: D-54 says learning starts cold, this system has published ONE
+#   real post (2026-08-31), and there is no cohort to calibrate a pass rate
+#   against. Writing a plausible 0.9/0.9/10 here would be inventing a governance
+#   constant from nothing and letting later work cite it as settled -- the
+#   [M]-into-fact failure CLAUDE.md names as this project's most likely cause of
+#   death, arriving through a YAML key.
+#
+#   An unset threshold is not a threshold of zero, and it is not "promote when
+#   it feels ready". Nothing promotes until an operator writes three numbers.
+#
+# What the operator is actually trading when they do. Tighter (say 30 cycles at
+# 0.95/0.95) means a channel takes months to earn autonomy and the operator
+# keeps approving posts by hand in the meantime; looser (say 5 at 0.6/0.6) means
+# a channel can go unattended on a handful of observations, which is below
+# REQ-005's own evidence bar for a far less consequential decision. The
+# asymmetry to weigh: a channel promoted too early publishes to a live brand
+# page without asking, and the only thing that pulls it back is a safety-gate
+# failure or a rejection that has ALREADY reached an audience.
+autonomy_graduation:
+  min_cycles: null
+  pass_rate_threshold: null
+  approval_rate_threshold: null
+
 # --- Brand voice constraints -------------------------------------------------
 # Portfolio-level voice rules that no per-asset strategy may override.
 brand_voice: {}

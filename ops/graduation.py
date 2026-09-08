@@ -1,11 +1,21 @@
 """
-REQ-028's autonomy gate: may this channel publish without asking a human?
+REQ-028's autonomy gate: may this channel publish without asking a human, and
+how does it earn or lose that?
 
-This module is the first slice of Phase 7's graduation machinery. It answers
-ONE question -- what autonomy level is this channel at -- and it answers it
-fail-closed. Promotion, demotion and the evidence thresholds that drive them are
-07-02's job and deliberately absent here; a reader looking for them should not
-find a half-built version in this file.
+Three things live here, and the split between them is the design:
+
+    autonomy_level_for   the READ -- fail-closed, never raises (07-01)
+    evaluate_promotion   the SLOW direction -- a trailing window, two floors,
+                         both read from `config/invariants.yaml`
+    demote               the FAST direction -- immediate, unconditional,
+                         no window, no averaging
+
+THE ASYMMETRY IS THE WHOLE POINT and it is not an accident of implementation.
+Promotion requires N cycles of sustained evidence; demotion requires ONE event.
+REQ-028 says "any safety-gate failure or manual rejection demotes it back", and
+"any" is doing real work there -- a demotion that had to clear a rate floor
+would let a channel keep publishing unattended through the exact incident that
+proved it should not.
 
 Why the answer is a function and not a column read
 --------------------------------------------------
@@ -35,9 +45,22 @@ from __future__ import annotations
 
 from typing import Any
 
+from config.settings import (
+    AutonomyGraduationThresholdsNotSet,
+    get_autonomy_graduation_thresholds,
+)
 from db.client import log_event
 
-__all__ = ["GATED", "UNATTENDED", "LEVELS", "autonomy_level_for"]
+__all__ = [
+    "GATED",
+    "UNATTENDED",
+    "LEVELS",
+    "autonomy_level_for",
+    "channel_cycle_history",
+    "evaluate_promotion",
+    "promote",
+    "review_channel",
+]
 
 #: Every post waits for a human. The state every channel ships in, and the
 #: state any unrecognised value resolves to.
@@ -47,10 +70,13 @@ GATED = "gated"
 #: exactly -- no case folding, no stripping. See `autonomy_level_for`.
 UNATTENDED = "unattended"
 
-#: The closed vocabulary. Migration 017 (written by 07-03, applied by the
-#: operator) adds the CHECK constraint that makes the database agree; until then
-#: this function is the only thing enforcing it, which is the reason it refuses
-#: rather than trusts.
+#: The closed vocabulary. `db/migrations/017_autonomy_level.sql` adds the CHECK
+#: constraint that makes the database agree -- applied to the test database by
+#: the suite's own fixture, and to production by an explicit operator run.
+#: PRODUCTION IS STILL AT 013, so on the live database this function remains the
+#: only thing enforcing the vocabulary, which is why it refuses rather than
+#: trusts. The two layers fail in opposite directions and neither replaces the
+#: other: see the migration's own header.
 LEVELS = (GATED, UNATTENDED)
 
 
@@ -107,3 +133,241 @@ def autonomy_level_for(conn: Any, channel_id: int) -> str:
         )
 
     return GATED
+
+
+# ---------------------------------------------------------------------------
+# REQ-028's slow direction -- earning autonomy
+# ---------------------------------------------------------------------------
+
+#: One batched query for a channel's trailing cycles. See
+#: `channel_cycle_history` for what a "cycle" is and what this join can and
+#: cannot see.
+#:
+#: ONE round trip regardless of window size. Supabase is across the network and
+#: per-row chatter is the cost model this project was told to design around --
+#: and a promotion check that issued a query per cycle would do it in a loop
+#: over every channel.
+_CYCLE_HISTORY_SQL = """
+    SELECT a.id,
+           a.decision,
+           a.decided_at,
+           ci.id,
+           cv.qa_json,
+           (p.id IS NOT NULL) AS reached_this_channel
+      FROM approvals a
+      JOIN content_items ci ON ci.id = a.content_item_id
+      JOIN channels c ON c.id = %s AND c.asset_id = ci.asset_id
+      LEFT JOIN content_variants cv
+        ON cv.content_item_id = ci.id AND cv.is_selected
+      LEFT JOIN publications p
+        ON p.content_item_id = ci.id AND p.channel_id = c.id
+     WHERE a.decided_at IS NOT NULL
+       AND (p.id IS NOT NULL OR a.decision = 'rejected')
+     ORDER BY a.decided_at DESC, a.id DESC
+     LIMIT %s
+"""
+
+
+def channel_cycle_history(conn: Any, channel_id: int, limit: int) -> list[dict]:
+    """
+    The channel's trailing `limit` cycles, most recent first. One query.
+
+    WHAT A CYCLE IS, AND WHY THIS DEFINITION
+    ----------------------------------------
+    One decided approval that reached this channel: either a post actually
+    carried by it (a `publications` row for this `(content_item, channel)`), or
+    a REJECTION of an item on this channel's asset.
+
+    The rejection half is not a nicety, it is what stops the approval-rate floor
+    being vacuous. Every `publications` row exists BECAUSE a human approved the
+    item -- `approve_and_begin` raises `NotApproved` before any marker is
+    written -- so a window built from publications alone would compute an
+    approval rate of exactly 1.0 forever, and REQ-028's second floor would be a
+    gate nothing can fail. A window that selects nothing it could refuse is the
+    same defect as a `pytest -k` filter that deselects every test: green, and
+    asserting nothing.
+
+    ATTRIBUTION, AND ITS LIMIT, STATED PLAINLY
+    ------------------------------------------
+    A rejection is per-ITEM, not per-channel -- Telegram asks once about a post
+    and the operator answers once, for every channel that post was going to. So
+    a rejection is attributed to every channel on the item's asset. That is the
+    SAME attribution `demote` uses when a rejection demotes "the channel(s) that
+    were the target of that approval", applied consistently in both directions.
+    Using a strict rule for the punishing direction and a lenient one for the
+    rewarding direction is precisely how a gate becomes asymmetrically
+    permissive.
+
+    The limit that follows from it: two sibling channels on one asset share
+    every rejection in their histories. They do NOT share their publications --
+    a channel refused for `account_not_configured` gets no row, so its window is
+    genuinely its own -- but the rejection half is asset-grained, and this
+    docstring is the place that says so rather than a reader inferring
+    per-channel precision the join cannot deliver. D-58's grain holds where it
+    matters most: the LEVEL is per-channel and the demotion is per-channel, so a
+    shared rejection gates both siblings rather than promoting one on the
+    other's record.
+
+    Returns dicts with `approval_id`, `content_item_id`, `decided_at`,
+    `approved` and `gates_passed`. Never raises for an unknown channel -- an id
+    nothing resolves to has no history, which is correctly reported as no
+    evidence rather than as an error.
+    """
+    # Imported here rather than at module scope, on `ops/submit.py`'s own
+    # precedent: `all_passed` is the single authority on what "passed" means,
+    # and re-expressing it as SQL in the query above would be a second
+    # implementation that goes stale the first time a gate is added. The lazy
+    # import also keeps the read path from depending on the generation package
+    # being loadable just to resolve an autonomy level.
+    from generation.qa_gates import all_passed
+
+    rows = conn.execute(_CYCLE_HISTORY_SQL, (channel_id, int(limit))).fetchall()
+
+    history: list[dict] = []
+    for approval_id, decision, decided_at, content_item_id, qa_json, _reached in rows:
+        verdicts = qa_json if isinstance(qa_json, dict) else {}
+        history.append(
+            {
+                "approval_id": approval_id,
+                "content_item_id": content_item_id,
+                "decided_at": decided_at,
+                # Exact match against the one value that means yes, for the same
+                # reason `autonomy_level_for` matches `UNATTENDED` exactly: NULL,
+                # '' and any decision vocabulary added later must count as NOT
+                # approved. The permissive reading is the one that promotes.
+                "approved": decision == "approved",
+                "gates_passed": all_passed(verdicts),
+            }
+        )
+    return history
+
+
+def evaluate_promotion(conn: Any, channel_id: int) -> bool:
+    """
+    Has this channel earned `unattended`? Reads the bar, never sets it.
+
+    REQ-028's rule, literally: both the quality-gate pass rate and the
+    human-approval rate must hold above their floors across the trailing
+    `min_cycles` cycles. Fewer than `min_cycles` on record is False -- not
+    enough evidence to have an opinion, which is REQ-005's discipline applied to
+    a governance decision instead of a strategy one.
+
+    BOTH floors, never either. `and`, not `or`, and the tests pin each half
+    failing alone: a channel whose gates always pass but whose operator keeps
+    rejecting it is producing technically-valid posts nobody wants.
+
+    Raises `AutonomyGraduationThresholdsNotSet` when the operator has not set
+    the bar -- fail-closed, propagated rather than swallowed so a caller cannot
+    mistake "no bar configured" for "did not qualify". `review_channel` is the
+    place that turns it into a quiet False, and it says why.
+
+    NOTE THE NUMBERS ARE NOT HERE. `min_cycles`, `pass_rate_threshold` and
+    `approval_rate_threshold` are read from `config/invariants.yaml` through
+    `config.settings`, which REQ-008's hook and allowlist deny to every agent.
+    Hardcoding any of the three in this file would put the pass mark inside code
+    an agent can propose edits to, which is the failure the whole invariants
+    layer exists to prevent.
+    """
+    thresholds = get_autonomy_graduation_thresholds()
+
+    history = channel_cycle_history(conn, channel_id, limit=thresholds.min_cycles)
+    if len(history) < thresholds.min_cycles:
+        return False
+
+    total = len(history)
+    pass_rate = sum(1 for cycle in history if cycle["gates_passed"]) / total
+    approval_rate = sum(1 for cycle in history if cycle["approved"]) / total
+
+    return (
+        pass_rate >= thresholds.pass_rate_threshold
+        and approval_rate >= thresholds.approval_rate_threshold
+    )
+
+
+def promote(conn: Any, channel_id: int) -> None:
+    """
+    Raise this channel to `unattended`, and say so in the event log.
+
+    Deliberately does NOT re-check `evaluate_promotion`. The caller decides;
+    this writes. Folding the check in here would make the function that MOVES
+    the level and the function that JUDGES it the same thing -- and the
+    operator's own force-gate has no symmetric "force-promote" precisely because
+    raising a channel must never be a one-click action.
+
+    `from_level` is read BEFORE the write so the event records the TRANSITION
+    rather than just the destination: "promoted to unattended" from an
+    already-unattended channel is a different fact from a real promotion, and
+    only the before-value can tell them apart afterwards. Read and write sit in
+    ONE transaction so the pair cannot half-happen on an autocommit connection
+    -- an event row claiming a transition the UPDATE never made would be worse
+    than no event at all.
+    """
+    with conn.transaction():
+        before = conn.execute(
+            "SELECT autonomy_level FROM channels WHERE id = %s FOR UPDATE",
+            (channel_id,),
+        ).fetchone()
+
+        if before is None:
+            # No such channel. Logged rather than raised, matching
+            # `autonomy_level_for`: a promotion aimed at nothing changed
+            # nothing, and turning a bookkeeping miss into an exception would
+            # let it take down whatever sweep called it.
+            log_event(
+                conn,
+                "graduation.unknown_channel",
+                channel_id=channel_id,
+                attempted="promote",
+            )
+            return
+
+        conn.execute(
+            "UPDATE channels SET autonomy_level = %s WHERE id = %s",
+            (UNATTENDED, channel_id),
+        )
+        log_event(
+            conn,
+            "graduation.promoted",
+            channel_id=channel_id,
+            # Canonicalized the same way the reader canonicalizes: anything
+            # outside the vocabulary WAS gated in effect, so that is what the
+            # event records it as.
+            from_level=before[0] if before[0] in LEVELS else GATED,
+            to_level=UNATTENDED,
+        )
+
+
+def review_channel(conn: Any, channel_id: int) -> bool:
+    """
+    Promote this channel if it has earned it. Returns whether it moved.
+
+    The composition a scheduled sweep or an operator command calls.
+
+    NOT CALLED FROM THE APPROVE/PUBLISH PATH, and that placement is a threat
+    mitigation rather than a preference (T-07-07). If promotion ran inside the
+    cycle that just published, a channel demoted seconds earlier by a safety
+    failure could be re-promoted by the very same cycle's arithmetic -- the
+    demotion real, recorded, and undone before anyone read the event.
+    Evaluation belongs on a separate clock from publishing.
+
+    THERE IS NO AUTOMATIC CALLER TODAY, deliberately and visibly: all three
+    thresholds ship null, so a scheduled sweep would do nothing but refuse on a
+    cadence forever. Wiring one is a one-line trigger registration the day an
+    operator writes the numbers, and this docstring is where that reader starts.
+
+    Swallows `AutonomyGraduationThresholdsNotSet` into `False`. That is the
+    fail-closed direction rather than a softening of it: "the bar is unset" and
+    "this channel has not cleared the bar" produce the same outcome -- the
+    channel stays gated -- and a sweep has nothing useful to do with the
+    exception. Note the asymmetry with `evaluate_promotion`, which propagates: a
+    caller asking the QUESTION deserves to know the bar is missing; a sweep
+    taking the ACTION only needs to not take it.
+    """
+    try:
+        if not evaluate_promotion(conn, channel_id):
+            return False
+    except AutonomyGraduationThresholdsNotSet:
+        return False
+
+    promote(conn, channel_id)
+    return True

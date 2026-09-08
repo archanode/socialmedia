@@ -17,21 +17,87 @@ everything else is about the six ways a column can fail to say that.
 
 from __future__ import annotations
 
+import contextlib
+import dataclasses
+import json
+import pathlib
+
+import psycopg
 import pytest
 
-from ops.graduation import GATED, UNATTENDED, autonomy_level_for
+from config import settings
+from config.settings import (
+    AutonomyGraduationThresholds,
+    AutonomyGraduationThresholdsNotSet,
+    get_autonomy_graduation_thresholds,
+)
+from ops.graduation import (
+    GATED,
+    LEVELS,
+    UNATTENDED,
+    autonomy_level_for,
+    channel_cycle_history,
+    evaluate_promotion,
+    promote,
+    review_channel,
+)
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+MIGRATION_017 = REPO_ROOT / "db" / "migrations" / "017_autonomy_level.sql"
+
+#: The constraint migration 017 adds. Named here so the tests that lift it and
+#: the tests that assert it exists cannot drift apart.
+CHECK_CONSTRAINT = "channels_autonomy_level_check"
+
+
+def _seed_asset(conn, slug="graduation-asset", name="Graduation Asset"):
+    return conn.execute(
+        "INSERT INTO assets (slug, name, status) VALUES (%s, %s, %s) RETURNING id",
+        (slug, name, "active"),
+    ).fetchone()[0]
 
 
 def _seed_channel(conn, autonomy_level, *, status="active"):
-    asset_id = conn.execute(
-        "INSERT INTO assets (slug, name, status) VALUES (%s, %s, %s) RETURNING id",
-        ("graduation-asset", "Graduation Asset", "active"),
-    ).fetchone()[0]
+    asset_id = _seed_asset(conn)
     return conn.execute(
         "INSERT INTO channels (asset_id, platform, handle, status, autonomy_level) "
         "VALUES (%s, %s, %s, %s, %s) RETURNING id",
         (asset_id, "instagram", "@grad_ig", status, autonomy_level),
     ).fetchone()[0]
+
+
+@contextlib.contextmanager
+def _without_the_check_constraint(conn):
+    """
+    Run the body with migration 017's CHECK lifted, then roll it back.
+
+    THIS IS NOT A WORKAROUND FOR AN INCONVENIENT CONSTRAINT -- it is how the
+    reader gets tested against the configuration PRODUCTION IS ACTUALLY IN.
+    Production sits at migration 013 (CLAUDE.md), so `channels_autonomy_level_
+    check` does not exist there and `autonomy_level_for` is the only thing
+    standing between a malformed value and an unattended publish. Asserting the
+    reader's fail-closed behaviour therefore REQUIRES a table that can hold a
+    malformed value; a test that could only insert legal values would be
+    testing the constraint twice and the reader never.
+
+    Postgres DDL is transactional, so the rollback restores the constraint
+    exactly. `psycopg.Rollback` is caught by the `conn.transaction()` block it
+    targets and does not propagate; an assertion failure inside the body rolls
+    back the same way and DOES propagate, which is what keeps a failing test
+    visible.
+    """
+    with conn.transaction():
+        # Spelled out rather than interpolated from `CHECK_CONSTRAINT`: an
+        # f-string in a query is the habit `test_permission_discipline.py`
+        # forbids in `db/`, and a test file is a poor place to teach the
+        # exception. `test_the_constraint_is_the_one_the_migration_names` is
+        # what keeps this literal and the constant in step.
+        conn.execute(
+            "ALTER TABLE channels DROP CONSTRAINT IF EXISTS "
+            "channels_autonomy_level_check"
+        )
+        yield
+        raise psycopg.Rollback
 
 
 def test_null_reads_as_gated(clean_b5_tables):
@@ -92,10 +158,17 @@ def test_every_unrecognised_value_reads_as_gated(clean_b5_tables, stored):
     `' unattended '` as UNLOCKED -- which is the direction that publishes
     without asking. Exact match against the canonical vocabulary is the only
     form that is safe in both directions, so the near-misses are what pin it.
+
+    Migration 017's CHECK now refuses to STORE any of these, which is a second
+    layer rather than a replacement for this one -- and the constraint is lifted
+    for the body below precisely so this test keeps measuring the READER. See
+    `_without_the_check_constraint`: production is at migration 013, so on the
+    live database the reader is still the only enforcement there is.
     """
     conn = clean_b5_tables
-    channel_id = _seed_channel(conn, stored)
-    assert autonomy_level_for(conn, channel_id) == GATED
+    with _without_the_check_constraint(conn):
+        channel_id = _seed_channel(conn, stored)
+        assert autonomy_level_for(conn, channel_id) == GATED
 
 
 def test_a_missing_channel_reads_as_gated_and_does_not_raise(clean_b5_tables):
@@ -151,3 +224,624 @@ def test_the_vocabulary_constants_are_the_two_the_schema_names(clean_b5_tables):
     """
     assert GATED == "gated"
     assert UNATTENDED == "unattended"
+    assert LEVELS == (GATED, UNATTENDED)
+
+
+# ---------------------------------------------------------------------------
+# Migration 017 -- the database now refuses what the reader already distrusted
+# ---------------------------------------------------------------------------
+
+
+def test_the_constraint_is_the_one_the_migration_names():
+    """
+    Pins the constraint name this module lifts to the one 017 actually creates.
+
+    Without this, `_without_the_check_constraint` could silently become a no-op
+    the day the migration renames it -- `DROP CONSTRAINT IF EXISTS` on a name
+    that does not exist succeeds quietly, and every malformed-value test above
+    would then start failing for a reason that has nothing to do with the
+    reader.
+    """
+    sql = MIGRATION_017.read_text(encoding="utf-8")
+    assert CHECK_CONSTRAINT in sql
+    assert "channels_autonomy_level_check" == CHECK_CONSTRAINT
+
+
+@pytest.mark.parametrize(
+    "stored",
+    ["", "   ", "UNATTENDED", "Unattended", " unattended", "auto", "full", "1"],
+)
+def test_the_check_constraint_rejects_every_value_outside_the_vocabulary(
+    clean_b5_tables, stored
+):
+    """
+    The storage half of the two-layer rule.
+
+    The reader already resolves all of these to `gated`, so nothing here
+    publishes without asking either way. What the constraint adds is that the
+    typo becomes VISIBLE: fail-closed reading means a hand-typed
+    `'Unattended'` produces no error and no publish, and the operator concludes
+    the graduation machinery is broken rather than that they mistyped.
+    """
+    conn = clean_b5_tables
+    asset_id = _seed_asset(conn)
+    with pytest.raises(psycopg.errors.CheckViolation):
+        conn.execute(
+            "INSERT INTO channels (asset_id, platform, handle, status, "
+            "autonomy_level) VALUES (%s, %s, %s, %s, %s)",
+            (asset_id, "instagram", "@bad", "active", stored),
+        )
+
+
+def test_the_check_constraint_still_permits_null(clean_b5_tables):
+    """
+    NOT NULL was deliberately not added -- see 017's header.
+
+    Every row in production is NULL today, and the reader's NULL branch is the
+    fail-closed default that matters most. A constraint that made NULL
+    impossible would leave that branch with nothing real to test against.
+    """
+    conn = clean_b5_tables
+    channel_id = _seed_channel(conn, None)
+    stored = conn.execute(
+        "SELECT autonomy_level FROM channels WHERE id = %s", (channel_id,)
+    ).fetchone()[0]
+    assert stored is None
+    assert autonomy_level_for(conn, channel_id) == GATED
+
+
+@pytest.mark.parametrize("stored", [GATED, UNATTENDED])
+def test_the_check_constraint_permits_both_vocabulary_values(clean_b5_tables, stored):
+    """Over-blocking is its own failure: the legal values must still store."""
+    conn = clean_b5_tables
+    channel_id = _seed_channel(conn, stored)
+    assert (
+        conn.execute(
+            "SELECT autonomy_level FROM channels WHERE id = %s", (channel_id,)
+        ).fetchone()[0]
+        == stored
+    )
+
+
+def test_a_channel_inserted_without_naming_the_column_lands_gated(clean_b5_tables):
+    """
+    017's DEFAULT. Not a behaviour change -- NULL and 'gated' both read as
+    gated -- but the most common way to create a channel now RECORDS the safe
+    state instead of leaving a reader to infer it. The unsafe direction has to
+    be typed out by hand.
+    """
+    conn = clean_b5_tables
+    asset_id = _seed_asset(conn)
+    channel_id = conn.execute(
+        "INSERT INTO channels (asset_id, platform, handle, status) "
+        "VALUES (%s, %s, %s, %s) RETURNING id",
+        (asset_id, "facebook", "@defaulted", "active"),
+    ).fetchone()[0]
+    assert (
+        conn.execute(
+            "SELECT autonomy_level FROM channels WHERE id = %s", (channel_id,)
+        ).fetchone()[0]
+        == GATED
+    )
+
+
+def test_the_migrations_backfill_statement_fills_a_null_row(clean_b5_tables):
+    """
+    017's UPDATE, run against a real NULL row rather than read as prose.
+
+    The statement is extracted from the migration FILE, so a future edit that
+    changes what it backfills to fails here. Asserting on the file's text alone
+    would prove only that a string is present.
+    """
+    conn = clean_b5_tables
+    channel_id = _seed_channel(conn, None)
+
+    backfill = [
+        line.strip()
+        for line in MIGRATION_017.read_text(encoding="utf-8").splitlines()
+        if line.strip().startswith("UPDATE channels SET autonomy_level")
+    ]
+    assert len(backfill) == 1, (
+        f"expected exactly one backfill statement in 017, found {backfill}"
+    )
+    conn.execute(backfill[0])
+
+    assert (
+        conn.execute(
+            "SELECT autonomy_level FROM channels WHERE id = %s", (channel_id,)
+        ).fetchone()[0]
+        == GATED
+    )
+
+
+# ---------------------------------------------------------------------------
+# REQ-008 -- the bar lives in invariants.yaml and ships unset
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def thresholds(monkeypatch):
+    """
+    Inject a graduation bar for one test, without touching invariants.yaml.
+
+    The real file ships all three keys null and MUST keep shipping them null
+    (`test_the_shipped_file_sets_no_graduation_bar` is the guard on that), so
+    every promotion test needs an injected bar. Patching the parsed cache rather
+    than the file on disk is deliberate: a test that wrote to
+    `config/invariants.yaml` would be doing the exact thing REQ-008 denies, and
+    it would leave the repository's governance file dirty if it failed midway.
+    """
+
+    def _set(min_cycles=3, pass_rate_threshold=0.8, approval_rate_threshold=0.8):
+        parsed = dict(settings.load_invariants())
+        parsed["autonomy_graduation"] = {
+            "min_cycles": min_cycles,
+            "pass_rate_threshold": pass_rate_threshold,
+            "approval_rate_threshold": approval_rate_threshold,
+        }
+        monkeypatch.setattr(settings, "_cache", parsed)
+        return get_autonomy_graduation_thresholds()
+
+    return _set
+
+
+def test_the_shipped_file_sets_no_graduation_bar():
+    """
+    D-54, asserted against the file rather than trusted.
+
+    This system has published ONE real post. There is no cohort to calibrate a
+    pass rate against, so writing a plausible 0.9/0.9/10 into invariants.yaml
+    would be inventing a governance constant from nothing and letting later work
+    cite it as settled -- CLAUDE.md's `[M]`-into-fact failure, arriving through
+    a YAML key. If a future operator sets these deliberately they will also
+    delete this test, which is the point: it has to be an explicit act.
+    """
+    block = settings.load_invariants(refresh=True).get("autonomy_graduation")
+    assert isinstance(block, dict), "the autonomy_graduation block must exist"
+    assert set(block) == {
+        "min_cycles",
+        "pass_rate_threshold",
+        "approval_rate_threshold",
+    }
+    assert all(value is None for value in block.values()), block
+
+
+def test_the_getter_raises_when_the_whole_block_is_null(monkeypatch):
+    """Fail-closed: an unset bar is not a bar of zero."""
+    parsed = dict(settings.load_invariants())
+    parsed["autonomy_graduation"] = None
+    monkeypatch.setattr(settings, "_cache", parsed)
+
+    with pytest.raises(AutonomyGraduationThresholdsNotSet) as excinfo:
+        get_autonomy_graduation_thresholds()
+    assert "fail-closed" in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    "absent",
+    ["min_cycles", "pass_rate_threshold", "approval_rate_threshold"],
+)
+def test_the_getter_raises_when_any_single_key_is_null(monkeypatch, absent):
+    """
+    Each key alone, because a partial block is the dangerous shape.
+
+    A cycle count with no rate floors promotes on volume alone; a rate floor
+    with no cycle count promotes on a single lucky post. Neither is REQ-028, and
+    a getter that filled in the missing one with a default would ship exactly
+    the invented constant this project forbids.
+    """
+    parsed = dict(settings.load_invariants())
+    parsed["autonomy_graduation"] = {
+        "min_cycles": 5,
+        "pass_rate_threshold": 0.9,
+        "approval_rate_threshold": 0.9,
+    }
+    parsed["autonomy_graduation"][absent] = None
+    monkeypatch.setattr(settings, "_cache", parsed)
+
+    with pytest.raises(AutonomyGraduationThresholdsNotSet) as excinfo:
+        get_autonomy_graduation_thresholds()
+    assert absent in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        {"min_cycles": 0, "pass_rate_threshold": 0.9, "approval_rate_threshold": 0.9},
+        {"min_cycles": -3, "pass_rate_threshold": 0.9, "approval_rate_threshold": 0.9},
+        {"min_cycles": 5, "pass_rate_threshold": 0.0, "approval_rate_threshold": 0.9},
+        {"min_cycles": 5, "pass_rate_threshold": 1.5, "approval_rate_threshold": 0.9},
+        {"min_cycles": 5, "pass_rate_threshold": 0.9, "approval_rate_threshold": -0.1},
+        {"min_cycles": 5, "pass_rate_threshold": 0.9, "approval_rate_threshold": 2.0},
+    ],
+)
+def test_the_getter_refuses_a_bar_nothing_can_fail_or_nothing_can_pass(
+    monkeypatch, block
+):
+    """
+    A window of zero cycles, or a rate floor outside (0, 1].
+
+    Both are ways of writing a threshold that is not a threshold, and the zero
+    cases are the ones that matter: `min_cycles: 0` promotes on no evidence at
+    all and `pass_rate_threshold: 0.0` is cleared by a channel that failed every
+    gate it ever ran.
+    """
+    parsed = dict(settings.load_invariants())
+    parsed["autonomy_graduation"] = block
+    monkeypatch.setattr(settings, "_cache", parsed)
+
+    with pytest.raises(AutonomyGraduationThresholdsNotSet):
+        get_autonomy_graduation_thresholds()
+
+
+def test_the_getter_returns_the_three_numbers_together(thresholds):
+    """One frozen object, on `get_spend_cap`'s precedent -- read as a set."""
+    bar = thresholds(min_cycles=7, pass_rate_threshold=0.9, approval_rate_threshold=0.75)
+    assert bar == AutonomyGraduationThresholds(
+        min_cycles=7, pass_rate_threshold=0.9, approval_rate_threshold=0.75
+    )
+    # Frozen, so nothing downstream can adjust a governance number in place on
+    # its way to the comparison.
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        bar.min_cycles = 1  # type: ignore[misc]
+
+
+# ---------------------------------------------------------------------------
+# REQ-028's slow direction -- a channel earning autonomy
+# ---------------------------------------------------------------------------
+
+
+def _seed_cycle(
+    conn,
+    asset_id,
+    channel_id,
+    *,
+    gates_passed=True,
+    approved=True,
+    reached=True,
+):
+    """
+    One cycle: a decided approval, a selected variant with gate verdicts, and
+    (when it published) a `publications` row on this channel.
+
+    `reached=False` models a channel the item never landed on -- the payload was
+    refused for it, or the account was unconfigured. Those cycles belong to the
+    OTHER channel's history, not this one, which is what makes two siblings on
+    one asset genuinely distinguishable.
+    """
+    from tests.conftest import passing_qa_verdicts
+
+    item_id = conn.execute(
+        "INSERT INTO content_items (asset_id, kind, status) "
+        "VALUES (%s, %s, %s) RETURNING id",
+        (asset_id, "image", "published"),
+    ).fetchone()[0]
+
+    verdicts = (
+        passing_qa_verdicts()
+        if gates_passed
+        else passing_qa_verdicts(safety={"passed": False, "skipped": False, "detail": {}})
+    )
+    conn.execute(
+        "INSERT INTO content_variants "
+        "(content_item_id, label, asset_path, caption_text, qa_json, is_selected) "
+        "VALUES (%s, %s, %s, %s, %s, %s)",
+        (item_id, "v1", "/tmp/x.jpg", "caption", json.dumps(verdicts), True),
+    )
+    conn.execute(
+        "INSERT INTO approvals (content_item_id, decision, decided_at, decided_via) "
+        "VALUES (%s, %s, now(), %s)",
+        (item_id, "approved" if approved else "rejected", "telegram"),
+    )
+    if approved and reached:
+        conn.execute(
+            "INSERT INTO publications "
+            "(content_item_id, channel_id, idempotency_key, status, published_at) "
+            "VALUES (%s, %s, %s, %s, now())",
+            (item_id, channel_id, f"{item_id}:{channel_id}", "published"),
+        )
+    return item_id
+
+
+@pytest.fixture()
+def channel(clean_b5_tables):
+    """One gated channel with an asset behind it, and no history."""
+    conn = clean_b5_tables
+    asset_id = _seed_asset(conn)
+    channel_id = conn.execute(
+        "INSERT INTO channels (asset_id, platform, handle, status, autonomy_level) "
+        "VALUES (%s, %s, %s, %s, %s) RETURNING id",
+        (asset_id, "instagram", "@grad_ig", "active", GATED),
+    ).fetchone()[0]
+    return conn, asset_id, channel_id
+
+
+def test_a_channel_that_clears_both_floors_for_the_full_window_is_promoted(
+    channel, thresholds
+):
+    """REQ-028's promotion clause, driven through the threshold as written."""
+    conn, asset_id, channel_id = channel
+    thresholds(min_cycles=5, pass_rate_threshold=0.8, approval_rate_threshold=0.8)
+    for _ in range(5):
+        _seed_cycle(conn, asset_id, channel_id)
+
+    assert evaluate_promotion(conn, channel_id) is True
+    assert review_channel(conn, channel_id) is True
+    assert autonomy_level_for(conn, channel_id) == UNATTENDED
+
+
+def test_a_channel_one_cycle_short_of_the_window_is_not_promoted(channel, thresholds):
+    """
+    Four perfect cycles against a five-cycle bar.
+
+    Not "nearly enough". REQ-005's discipline, applied to a governance decision:
+    below the window there is not enough evidence to have an opinion, and the
+    opinion this would be forming is "publish to a live brand page without
+    asking".
+    """
+    conn, asset_id, channel_id = channel
+    thresholds(min_cycles=5, pass_rate_threshold=0.8, approval_rate_threshold=0.8)
+    for _ in range(4):
+        _seed_cycle(conn, asset_id, channel_id)
+
+    assert evaluate_promotion(conn, channel_id) is False
+    assert review_channel(conn, channel_id) is False
+    assert autonomy_level_for(conn, channel_id) == GATED
+
+
+def test_a_channel_with_no_history_at_all_is_not_promoted(channel, thresholds):
+    """The state every channel is in today. Zero cycles is zero evidence."""
+    conn, _asset_id, channel_id = channel
+    thresholds(min_cycles=3, pass_rate_threshold=0.8, approval_rate_threshold=0.8)
+    assert channel_cycle_history(conn, channel_id, limit=3) == []
+    assert evaluate_promotion(conn, channel_id) is False
+
+
+def test_clearing_only_the_pass_rate_floor_does_not_promote(channel, thresholds):
+    """
+    Every gate passed; the operator kept saying no.
+
+    A channel producing technically-valid posts nobody wants. `and`, not `or` --
+    and this is the half a promotion rule is most likely to lose, because the
+    gate verdicts are the number that is easy to query.
+    """
+    conn, asset_id, channel_id = channel
+    thresholds(min_cycles=4, pass_rate_threshold=0.75, approval_rate_threshold=0.75)
+    for _ in range(2):
+        _seed_cycle(conn, asset_id, channel_id, approved=True)
+    for _ in range(2):
+        _seed_cycle(conn, asset_id, channel_id, approved=False)
+
+    history = channel_cycle_history(conn, channel_id, limit=4)
+    assert all(cycle["gates_passed"] for cycle in history)
+    assert sum(1 for cycle in history if cycle["approved"]) == 2
+
+    assert evaluate_promotion(conn, channel_id) is False
+    assert autonomy_level_for(conn, channel_id) == GATED
+
+
+def test_clearing_only_the_approval_rate_floor_does_not_promote(channel, thresholds):
+    """The operator approved everything; half of it failed its gates."""
+    conn, asset_id, channel_id = channel
+    thresholds(min_cycles=4, pass_rate_threshold=0.75, approval_rate_threshold=0.75)
+    for _ in range(2):
+        _seed_cycle(conn, asset_id, channel_id, gates_passed=True)
+    for _ in range(2):
+        _seed_cycle(conn, asset_id, channel_id, gates_passed=False)
+
+    history = channel_cycle_history(conn, channel_id, limit=4)
+    assert all(cycle["approved"] for cycle in history)
+    assert sum(1 for cycle in history if cycle["gates_passed"]) == 2
+
+    assert evaluate_promotion(conn, channel_id) is False
+    assert autonomy_level_for(conn, channel_id) == GATED
+
+
+def test_the_approval_rate_floor_is_not_vacuous(channel, thresholds):
+    """
+    The one that proves the second floor can actually fail.
+
+    Every `publications` row exists because a human approved the item, so a
+    history built from publications ALONE would report an approval rate of 1.0
+    forever and this floor would be a gate nothing can fail -- green, and
+    asserting nothing. Rejections are what make it real, so this test asserts a
+    rejection is IN the window and that it is what blocks promotion.
+    """
+    conn, asset_id, channel_id = channel
+    thresholds(min_cycles=3, pass_rate_threshold=0.5, approval_rate_threshold=0.9)
+    _seed_cycle(conn, asset_id, channel_id, approved=True)
+    _seed_cycle(conn, asset_id, channel_id, approved=True)
+    _seed_cycle(conn, asset_id, channel_id, approved=False)
+
+    history = channel_cycle_history(conn, channel_id, limit=3)
+    assert len(history) == 3, "a rejection must appear in the window"
+    assert [cycle["approved"] for cycle in history] == [False, True, True]
+    assert evaluate_promotion(conn, channel_id) is False
+
+    # ...and the same window WITHOUT the rejection clears, which is what makes
+    # the assertion above a statement about the rejection rather than about the
+    # window being short.
+    thresholds(min_cycles=2, pass_rate_threshold=0.5, approval_rate_threshold=0.9)
+    conn.execute(
+        "UPDATE approvals SET decision = 'approved' WHERE decision = 'rejected'"
+    )
+    assert evaluate_promotion(conn, channel_id) is True
+
+
+def test_the_history_is_trailing_and_most_recent_first(channel, thresholds):
+    """
+    ROLLING, per REQ-028's own word. Old cycles fall out of the window.
+
+    A channel with a bad early record and a clean recent one must be able to
+    promote, or the rule is "has never been bad" rather than "is good now".
+    """
+    conn, asset_id, channel_id = channel
+    thresholds(min_cycles=3, pass_rate_threshold=0.9, approval_rate_threshold=0.9)
+    for _ in range(3):
+        _seed_cycle(conn, asset_id, channel_id, gates_passed=False, approved=False)
+    recent = [_seed_cycle(conn, asset_id, channel_id) for _ in range(3)]
+
+    history = channel_cycle_history(conn, channel_id, limit=3)
+    assert [cycle["content_item_id"] for cycle in history] == list(reversed(recent))
+    assert evaluate_promotion(conn, channel_id) is True
+
+
+def test_a_siblings_publications_never_enter_this_channels_history(
+    clean_b5_tables, thresholds
+):
+    """
+    D-58, at the level where it actually bites.
+
+    Two channels, one asset. Every post landed on the sibling and none on this
+    one, so this channel has NO record of its own and must not inherit the
+    sibling's. Promoting the quiet channel on the busy one's history is exactly
+    the blast-radius mistake per-channel grain exists to prevent -- and the
+    dangerous direction, because the untested channel is the one with 35,000
+    followers in the operator's real roster.
+    """
+    conn = clean_b5_tables
+    asset_id = _seed_asset(conn)
+    busy = conn.execute(
+        "INSERT INTO channels (asset_id, platform, handle, status, autonomy_level) "
+        "VALUES (%s, %s, %s, %s, %s) RETURNING id",
+        (asset_id, "instagram", "@small", "active", GATED),
+    ).fetchone()[0]
+    quiet = conn.execute(
+        "INSERT INTO channels (asset_id, platform, handle, status, autonomy_level) "
+        "VALUES (%s, %s, %s, %s, %s) RETURNING id",
+        (asset_id, "facebook", "@big", "active", GATED),
+    ).fetchone()[0]
+
+    thresholds(min_cycles=3, pass_rate_threshold=0.8, approval_rate_threshold=0.8)
+    for _ in range(5):
+        _seed_cycle(conn, asset_id, busy)
+
+    assert evaluate_promotion(conn, busy) is True
+    assert channel_cycle_history(conn, quiet, limit=3) == []
+    assert evaluate_promotion(conn, quiet) is False
+
+    review_channel(conn, busy)
+    assert autonomy_level_for(conn, busy) == UNATTENDED
+    assert autonomy_level_for(conn, quiet) == GATED
+
+
+def test_a_shared_rejection_reaches_both_siblings(clean_b5_tables, thresholds):
+    """
+    The other half of the attribution rule, asserted rather than assumed.
+
+    A rejection is per-ITEM -- the operator answers once for a post that was
+    going to several channels -- so it counts against every channel on the
+    asset. That is the SAME attribution `demote` uses, applied in the rewarding
+    direction too. Using a strict rule for punishment and a lenient one for
+    reward is how a gate becomes asymmetrically permissive.
+    """
+    conn = clean_b5_tables
+    asset_id = _seed_asset(conn)
+    first = conn.execute(
+        "INSERT INTO channels (asset_id, platform, handle, status, autonomy_level) "
+        "VALUES (%s, %s, %s, %s, %s) RETURNING id",
+        (asset_id, "instagram", "@one", "active", GATED),
+    ).fetchone()[0]
+    second = conn.execute(
+        "INSERT INTO channels (asset_id, platform, handle, status, autonomy_level) "
+        "VALUES (%s, %s, %s, %s, %s) RETURNING id",
+        (asset_id, "facebook", "@two", "active", GATED),
+    ).fetchone()[0]
+
+    thresholds(min_cycles=1, pass_rate_threshold=0.5, approval_rate_threshold=0.9)
+    _seed_cycle(conn, asset_id, first, approved=False)
+
+    for channel_id in (first, second):
+        history = channel_cycle_history(conn, channel_id, limit=1)
+        assert [cycle["approved"] for cycle in history] == [False]
+        assert evaluate_promotion(conn, channel_id) is False
+
+
+def test_promotion_records_the_transition_in_the_event_log(channel, thresholds):
+    """
+    Repudiation mitigation. A channel that started publishing on its own with
+    no trace of when or why is one nobody can be held to.
+    """
+    conn, asset_id, channel_id = channel
+    thresholds(min_cycles=2, pass_rate_threshold=0.8, approval_rate_threshold=0.8)
+    for _ in range(2):
+        _seed_cycle(conn, asset_id, channel_id)
+
+    review_channel(conn, channel_id)
+
+    row = conn.execute(
+        "SELECT detail FROM events WHERE category = 'graduation.promoted' "
+        "ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    assert row is not None, "a promotion with no event row is unauditable"
+    detail = row[0]
+    assert detail["channel_id"] == channel_id
+    assert detail["from_level"] == GATED
+    assert detail["to_level"] == UNATTENDED
+
+
+def test_promote_against_an_unknown_channel_logs_and_does_not_raise(clean_b5_tables):
+    """
+    A write aimed at nothing changed nothing.
+
+    Logged rather than raised, matching `autonomy_level_for`: a bookkeeping miss
+    must not take down whatever sweep called it. The event is what makes the
+    miss findable afterwards.
+    """
+    conn = clean_b5_tables
+    promote(conn, 987654321)
+    row = conn.execute(
+        "SELECT detail FROM events WHERE category = 'graduation.unknown_channel' "
+        "ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    assert row is not None
+    assert row[0]["attempted"] == "promote"
+
+
+def test_evaluate_promotion_refuses_loudly_when_no_bar_is_configured(
+    channel, monkeypatch
+):
+    """
+    Fail-closed, and the exception is deliberate rather than a quiet False.
+
+    The shipped state. A caller asking the QUESTION deserves to know the bar is
+    missing -- silently answering "did not qualify" would make an unconfigured
+    system indistinguishable from a configured one nobody has earned yet.
+    """
+    conn, asset_id, channel_id = channel
+    parsed = dict(settings.load_invariants())
+    parsed["autonomy_graduation"] = {
+        "min_cycles": None,
+        "pass_rate_threshold": None,
+        "approval_rate_threshold": None,
+    }
+    monkeypatch.setattr(settings, "_cache", parsed)
+    for _ in range(20):
+        _seed_cycle(conn, asset_id, channel_id)
+
+    with pytest.raises(AutonomyGraduationThresholdsNotSet):
+        evaluate_promotion(conn, channel_id)
+
+
+def test_review_channel_promotes_nothing_while_the_bar_is_unset(channel, monkeypatch):
+    """
+    The sweep's half of the same fact, and the one that matters in production.
+
+    Twenty spotless cycles and the channel STILL does not move, because no
+    operator has said what "good enough" is. This is the behaviour that ships.
+    """
+    conn, asset_id, channel_id = channel
+    parsed = dict(settings.load_invariants())
+    parsed["autonomy_graduation"] = None
+    monkeypatch.setattr(settings, "_cache", parsed)
+    for _ in range(20):
+        _seed_cycle(conn, asset_id, channel_id)
+
+    assert review_channel(conn, channel_id) is False
+    assert autonomy_level_for(conn, channel_id) == GATED
+    assert (
+        conn.execute(
+            "SELECT count(*) FROM events WHERE category = 'graduation.promoted'"
+        ).fetchone()[0]
+        == 0
+    )
