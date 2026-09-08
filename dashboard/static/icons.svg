@@ -1,0 +1,145 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The dashboard's entire icon set: seven hand-authored symbols, one file.
+
+  NO ICON LIBRARY (locked stack, CLAUDE.md; 07-UI-SPEC's Design System table).
+  An icon font or a JS icon package would be a real dependency this tree carries
+  nowhere else, and a seven-symbol sprite is smaller than any package that ships
+  them. Referenced as <use href="/static/icons.svg#name">.
+
+  SHAPE IS A SEVERITY CHANNEL, not decoration. 07-UI-SPEC requires a DISTINCT
+  GLYPH per tier rather than one glyph re-tinted, so that severity survives
+  greyscale, a screen reader, and a colour-vision deficiency:
+
+    check-circle    OK / verified   -- FILLED disc, calm silhouette
+    alert-triangle  Warning         -- OUTLINED triangle, deliberately lighter
+    alert-octagon   Critical        -- FILLED octagon, the stop-sign outline
+
+  Those three must never be redrawn as the same shape in three colours. If they
+  are, the panel loses one of its three redundant channels and nobody finds out
+  until an operator with a colour-vision deficiency misses a Critical.
+
+  KNOWN AND ACCEPTED: `currentColor` inside an EXTERNALLY referenced sprite does
+  not inherit the referencing document's colour in every browser, so these may
+  render monochrome on some. That degrades safely here precisely because colour
+  is the redundant channel and never the carrying one -- the tier's word is
+  printed beside every glyph and Critical sorts to the top regardless. Inlining
+  the sprite to fix it would require a `| safe` filter in base.html, which the
+  autoescape scan in tests/test_dashboard_csrf.py forbids for good reason; a
+  monochrome icon is a far smaller cost than an escaping bypass on the page that
+  renders model-written captions.
+
+  Every symbol is 24x24 with stroke-width 2 and round caps -- one geometry, so
+  they sit on the same optical baseline without per-icon nudging.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none">
+
+  <!-- OK / verified. FILLED, so it reads as settled rather than as an outline
+       waiting to be filled in. -->
+  <symbol id="check-circle" viewBox="0 0 24 24">
+    <circle cx="12" cy="12" r="10" fill="currentColor" />
+    <path
+      d="M7.5 12.5l3 3 6-6.5"
+      fill="none"
+      stroke="#ffffff"
+      stroke-width="2.2"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+  </symbol>
+
+  <!-- Warning. OUTLINED on purpose: lighter weight than the two filled glyphs,
+       so a page of warnings does not read as a page of criticals. -->
+  <symbol id="alert-triangle" viewBox="0 0 24 24">
+    <path
+      d="M12 3.2L22 20H2L12 3.2z"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+      stroke-linejoin="round"
+    />
+    <path
+      d="M12 9.5v4.5"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+      stroke-linecap="round"
+    />
+    <circle cx="12" cy="17" r="1.15" fill="currentColor" />
+  </symbol>
+
+  <!-- Critical. FILLED octagon -- the stop-sign silhouette, recognisable at a
+       glance and at a distance, which is the whole point of the top row. -->
+  <symbol id="alert-octagon" viewBox="0 0 24 24">
+    <path
+      d="M8.2 2h7.6L22 8.2v7.6L15.8 22H8.2L2 15.8V8.2L8.2 2z"
+      fill="currentColor"
+    />
+    <path
+      d="M12 7v6"
+      fill="none"
+      stroke="#ffffff"
+      stroke-width="2.2"
+      stroke-linecap="round"
+    />
+    <circle cx="12" cy="16.6" r="1.25" fill="#ffffff" />
+  </symbol>
+
+  <!-- Queued / waiting. Used for "queued 2h ago" style meta, never for a tier. -->
+  <symbol id="clock" viewBox="0 0 24 24">
+    <circle
+      cx="12"
+      cy="12"
+      r="9"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+    />
+    <path
+      d="M12 7v5.4l3.4 2"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+  </symbol>
+
+  <!-- Disclosure, closed. Every control using these is icon-only and therefore
+       carries an aria-label at the call site -- see 07-UI-SPEC's open checker
+       recommendation. -->
+  <symbol id="chevron-down" viewBox="0 0 24 24">
+    <path
+      d="M5.5 9l6.5 6.5L18.5 9"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+  </symbol>
+
+  <!-- Disclosure, open. -->
+  <symbol id="chevron-up" viewBox="0 0 24 24">
+    <path
+      d="M5.5 15l6.5-6.5L18.5 15"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+  </symbol>
+
+  <!-- Dismiss. Also icon-only, also needs an accessible name at the call site. -->
+  <symbol id="x" viewBox="0 0 24 24">
+    <path
+      d="M6 6l12 12M18 6L6 18"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+      stroke-linecap="round"
+    />
+  </symbol>
+
+</svg>

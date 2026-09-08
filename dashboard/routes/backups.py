@@ -22,8 +22,8 @@ because that is where the guard lives:
     and uninvoked from anywhere else.
 
 A dashboard-side copy of any of that would be a second restore path with a
-weaker guard, reachable over HTTP. `tests/test_dashboard_backups.py` walks this
-package to keep it a caller.
+weaker guard, reachable over HTTP. `tests/test_dashboard_health.py` walks this
+module's AST to keep it a caller.
 
 Fragment-not-status, inherited from `routes/approvals.py`: the POST returns
 HTTP 200 with the panel's own markup and encodes success or failure in the
@@ -112,7 +112,7 @@ def _render(request: Request, name: str, **context) -> HTMLResponse:
 @router.get("/backups", response_class=HTMLResponse)
 def backups_view(request: Request) -> HTMLResponse:
     """The panel on its own page. Composed into `/` by `templates/index.html`."""
-    return _render(request, "backups.html", **backups_context())
+    return _render(request, "backups.html", nav="backups", **backups_context())
 
 
 @router.post(
@@ -146,7 +146,7 @@ def verify_now(request: Request) -> HTMLResponse:
             request,
             "backups_section.html",
             **backups_context(),
-            error=(
+            backup_error=(
                 "There is no snapshot to verify yet. A backup has to run before "
                 "its restore can be checked."
             ),
@@ -175,7 +175,7 @@ def verify_now(request: Request) -> HTMLResponse:
             request,
             "backups_section.html",
             **backups_context(),
-            error=(
+            backup_error=(
                 f"Restore verification failed: {exc}. The last known-good "
                 f"backup is still {directory.name}."
             ),

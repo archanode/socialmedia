@@ -1,56 +1,116 @@
 /*
- * Design tokens -- the slice the approval queue actually uses.
+ * The complete 07-UI-SPEC token sheet. Every colour, every size, every spacing
+ * step, and the two rules that are not tokens at all -- the universal 44x44px
+ * touch target and the focus ring.
  *
- * 07-06 completes the full 07-UI-SPEC token sheet (the icon sprite, the vendored
- * htmx file, the remaining semantic roles). Only what this one view renders is
- * defined here, deliberately: a token sheet full of unused roles is a sheet
- * nobody can tell is wrong.
+ * 07-01 and 07-02 each defined only the slice their own view rendered, on the
+ * principle that "a token sheet full of unused roles is a sheet nobody can tell
+ * is wrong". 07-06 is the plan that renders the rest, so the rest lands here --
+ * not as speculative roles, but because there is now a view for each one.
  *
- * NO CDN, NO WEBFONT, NO ICON LIBRARY (locked stack). The font stack is the
- * operating system's own, which is also why it needs no loading state.
+ * NO CDN, NO WEBFONT, NO ICON LIBRARY (locked stack, CLAUDE.md). The font stack
+ * is the operating system's own, which is also why it needs no loading state and
+ * cannot become an outage this project has no fallback transport for.
  *
- * Contrast, computed rather than asserted: Ink #1f2937 on Dominant #ffffff is
- * 14.7:1, and on Secondary #f4f5f7 is 13.4:1. Both clear the >=7:1 AAA bar the
- * UI-SPEC sets, because "poor light, at speed" is the condition the operator
- * actually reads this in.
+ * Contrast, COMPUTED rather than asserted: Ink #1f2937 on Dominant #ffffff is
+ * 14.7:1, and on Secondary #f4f5f7 is 13.4:1. Both clear the >=7:1 AAA bar,
+ * because "a phone, in poor light, at speed" is exactly the condition AAA
+ * exists for.
+ *
+ * TYPOGRAPHY: exactly four sizes and exactly two weights, and NO 12px anywhere.
+ * 07-01/07-02 shipped 13px for the Label role and 24px for h1; both are off the
+ * scale and are corrected here. The phone-in-poor-light constraint rules out
+ * fine print even for metadata -- the smallest text on this page is 14px.
  */
 
 :root {
-  /* 60 / 30 / 10 */
+  /* --- Colour: 60 / 30 / 10 ------------------------------------------- */
   --dominant: #ffffff;
   --secondary: #f4f5f7;
   --ink: #1f2937;
-  --ink-soft: #4a515c;
-  --accent: #1f4ed8;
-
-  /* Semantic status. Structurally separate from --accent, used nowhere else. */
-  --critical-fg: #b91c1c;
-  --critical-bg: #fff1f1;
-  --success-fg: #15803d;
-  --success-bg: #eafaf0;
 
   /*
-   * Warning. Added by 07-02 for the autonomy panel's demotion styling, which is
-   * the first role in this sheet that needed it.
-   *
-   * A demotion is Warning-amber and NOT Critical-red, per 07-UI-SPEC's Color
-   * table, and the restraint is the point: Critical-red is reserved to health
-   * findings at Critical severity and to the one button whose click cannot be
-   * taken back. If red appeared on ordinary demotions, an operator scanning
-   * fast would stop trusting it as a stop signal. A demotion is also the SAFE
-   * direction -- the system asking a human more often -- so red would be
-   * shouting about a thing going right.
+   * Info / neutral. RESERVED to the "Gated" badge and to unknown-state text,
+   * per the semantic separation 07-UI-SPEC commits to -- it is not a second,
+   * softer body colour, and using it as one would quietly drop those two
+   * meanings on the floor.
+   */
+  --ink-soft: #4a515c;
+
+  /*
+   * Accent, 10%. Reused from site/assets/style.css so the operator's two
+   * touchpoints share one brand colour rather than inventing a second blue.
+   * Reserved to: the primary Approve button, the active nav indicator, links,
+   * the focus ring, and the selected-row highlight. Nothing else.
+   */
+  --accent: #1f4ed8;
+
+  /* --- Semantic status. Structurally separate from --accent. ----------- */
+
+  /*
+   * Critical-red, reserved to TWO uses in the whole dashboard: health findings
+   * at Critical severity, and the one button whose click cannot be taken back
+   * mid-flight. If red appeared on ordinary demotions or on Reject, an operator
+   * scanning fast would stop trusting it as a stop signal -- the same
+   * 10%-discipline the accent gets, applied to the semantic channel.
+   */
+  --critical-fg: #b91c1c;
+  --critical-bg: #fff1f1;
+
+  /*
+   * Warning-amber. Health findings at Warning; an automatic demotion; a token
+   * nearing its stale threshold; and `restore_verified: false`, which is the
+   * DEFAULT state of every manifest this system has written (D-60) rather than
+   * an exceptional one.
    */
   --warning-fg: #92400e;
   --warning-bg: #fff6dd;
 
-  /* Spacing scale */
-  --space-1: 4px;
-  --space-2: 8px;
+  /* Success-green. OK findings, promotions, restore_verified: true, and a row
+   * that just published. */
+  --success-fg: #15803d;
+  --success-bg: #eafaf0;
+
+  /* --- Typography: 4 sizes, 2 weights, nothing below 14px -------------- */
+  --text-label: 14px;
+  --text-body: 16px;
+  --text-heading: 20px;
+  --text-display: 28px;
+  --weight-regular: 400;
+  --weight-semibold: 600;
+
+  /* --- Spacing: multiples of 4 ----------------------------------------- */
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 16px;
+  --space-lg: 24px;
+  --space-xl: 32px;
+  --space-2xl: 48px;
+
+  /*
+   * 07-01/07-02 aliases. Kept so their markup does not have to be rewritten to
+   * land this sheet, and mapped onto the scale above rather than left as a
+   * parallel one. `--space-3: 12px` is the single off-scale value in the tree
+   * and it is table-cell padding, not layout.
+   */
+  --space-1: var(--space-xs);
+  --space-2: var(--space-sm);
   --space-3: 12px;
-  --space-4: 16px;
-  --space-6: 24px;
-  --space-8: 32px;
+  --space-4: var(--space-md);
+  --space-6: var(--space-lg);
+  --space-8: var(--space-xl);
+
+  /*
+   * THE UNIVERSAL TOUCH TARGET. 44x44px minimum hit area on every tappable
+   * control, achieved with PADDING rather than by inflating the glyph -- a
+   * checkbox rendered at its native ~16px box sits inside a 44px padded target,
+   * it is not drawn 44px wide.
+   *
+   * The rule is universal with NO exception. 07-UI-SPEC lists examples and says
+   * plainly that the list documents what was found during that pass, not the
+   * boundary of the rule: a control added later still gets 44px.
+   */
+  --touch-target: 44px;
 
   --radius: 6px;
   --border: #dfe3e8;
@@ -64,30 +124,108 @@ body {
   margin: 0;
   background: var(--dominant);
   color: var(--ink);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
-    "Helvetica Neue", Arial, sans-serif;
-  font-size: 16px;
+  /*
+   * system-ui first, then the per-OS fallbacks. No webfont, no CDN -- this
+   * machine is reached only over Tailscale and a font CDN is an outage with no
+   * fallback transport behind it.
+   */
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial,
+    sans-serif;
+  font-size: var(--text-body);
+  font-weight: var(--weight-regular);
   line-height: 1.5;
 }
 
 main {
   max-width: 900px;
   margin: 0 auto;
-  padding: var(--space-6) var(--space-4);
+  padding: var(--space-lg) var(--space-md);
 }
+
+/* --- The four type roles, and nothing between them -------------------- */
 
 h1 {
-  font-size: 24px;
-  line-height: 1.25;
-  margin: 0 0 var(--space-6);
+  font-size: var(--text-display);
+  font-weight: var(--weight-semibold);
+  line-height: 1.15;
+  margin: 0 0 var(--space-lg);
 }
 
-/* Label role */
+h2 {
+  font-size: var(--text-heading);
+  font-weight: var(--weight-semibold);
+  line-height: 1.25;
+  margin: 0 0 var(--space-md);
+}
+
+h3,
+h4 {
+  font-size: var(--text-heading);
+  font-weight: var(--weight-semibold);
+  line-height: 1.25;
+  margin: 0 0 var(--space-sm);
+}
+
+/*
+ * Label. Metadata, not content -- slightly tracked so it reads as a caption at
+ * a glance. 14px, never 13px and never 12px.
+ */
 .label {
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: 0.01em;
+  font-size: var(--text-label);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.02em;
   color: var(--ink-soft);
+}
+
+/*
+ * Display. Reserved to the numbers that answer "what do I learn in three
+ * seconds" -- spend, proximity-to-cap. Never used for prose.
+ */
+.display {
+  display: block;
+  font-size: var(--text-display);
+  font-weight: var(--weight-semibold);
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+
+/* --- Page furniture --------------------------------------------------- */
+
+.site-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  padding: var(--space-sm) var(--space-md);
+  background: var(--secondary);
+  border-bottom: 1px solid var(--border);
+}
+
+/*
+ * Nav links are tappable, so they clear the same 44px floor every button does.
+ * 07-UI-SPEC's rule is written about tappable CONTROLS, not about <button>
+ * elements, and a nav link missed by a thumb is the same failure as a button
+ * missed by one.
+ */
+.site-nav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--touch-target);
+  padding: 0 var(--space-md);
+  border-radius: var(--radius);
+  color: var(--accent);
+  font-weight: var(--weight-semibold);
+  text-decoration: none;
+}
+
+.site-nav a[aria-current="page"] {
+  background: var(--dominant);
+  border: 1px solid var(--border);
+}
+
+section {
+  /* xl between major sections -- the one place the scale's largest ordinary
+   * step is load-bearing, because the five sections must not read as one list. */
+  margin: 0 0 var(--space-xl);
 }
 
 table {
@@ -103,23 +241,41 @@ td {
   vertical-align: top;
 }
 
+th {
+  font-size: var(--text-label);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.02em;
+  color: var(--ink-soft);
+}
+
 tbody tr:nth-child(even) {
   background: var(--secondary);
 }
 
+/* --- Controls --------------------------------------------------------- */
+
 /*
- * 44x44 minimum touch target, universally. The operator confirms this phase on
- * a PHONE (07-OPERATOR-ACTIONS item 4), and a control that is comfortable with
- * a mouse and not with a thumb fails there and only there.
+ * THE 44px FLOOR, applied to every interactive element in one place rather than
+ * per component. A selector list is what makes the rule survive a control added
+ * by a later plan: a new <button> or <summary> inherits it without anyone
+ * remembering to.
  */
+button,
+summary,
+.danger-summary,
+.cancel-link,
+input[type="checkbox"] + label,
+.site-nav a {
+  min-height: var(--touch-target);
+}
+
 button {
-  min-height: 44px;
-  min-width: 44px;
-  padding: var(--space-2) var(--space-4);
+  min-width: var(--touch-target);
+  padding: var(--space-sm) var(--space-md);
   border-radius: var(--radius);
   border: 1px solid transparent;
   font: inherit;
-  font-weight: 600;
+  font-weight: var(--weight-semibold);
   cursor: pointer;
 }
 
@@ -134,31 +290,74 @@ button.secondary {
   border-color: var(--border);
 }
 
+/*
+ * Warning-amber, not Critical-red: force-gating is the SAFE direction (the
+ * system asking a human more often), and 07-UI-SPEC says so for this button by
+ * name.
+ */
+button.warning {
+  background: var(--warning-bg);
+  color: var(--warning-fg);
+  border-color: var(--warning-fg);
+}
+
 button[disabled] {
   opacity: 0.6;
   cursor: default;
 }
 
 /*
- * Focus visibility. Never `outline: none` without an equally visible
+ * Focus visibility, applied globally and never removed. `outline: none` appears
+ * nowhere in this file and must not appear without an equally visible
  * replacement -- this operator uses a phone at speed and a keyboard at a desk
- * in the same week, and losing focus on either is a real failure here.
+ * in the same week, and losing focus on either is a real usability failure
+ * here rather than a nicety.
  */
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
+/* --- Icons ------------------------------------------------------------ */
+
+/*
+ * One geometry for every glyph, so they sit on a shared optical baseline. The
+ * colour comes from the tier class beside it; where an external <use> does not
+ * inherit currentColor the glyph renders monochrome, which is safe here because
+ * colour is the redundant channel and the tier's word is always printed.
+ */
+.icon {
+  width: 20px;
+  height: 20px;
+  flex: 0 0 auto;
+  vertical-align: -0.2em;
+}
+
+.icon-critical {
+  color: var(--critical-fg);
+}
+
+.icon-warning {
+  color: var(--warning-fg);
+}
+
+.icon-success {
+  color: var(--success-fg);
+}
+
+/* --- Empty states ----------------------------------------------------- */
+
 .empty-state {
-  padding: var(--space-8) var(--space-4);
+  padding: var(--space-xl) var(--space-md);
   text-align: center;
   background: var(--secondary);
   border-radius: var(--radius);
 }
 
-.empty-state h2 {
-  margin: 0 0 var(--space-2);
-  font-size: 20px;
+.empty-state h3,
+.empty-state h4 {
+  margin: var(--space-sm) 0 var(--space-sm);
+  font-size: var(--text-heading);
 }
 
 .empty-state p {
@@ -167,33 +366,266 @@ button[disabled] {
 }
 
 /*
- * Severity is never colour alone (UI-SPEC accessibility requirement): every
- * status below prints its own word as well as carrying its colour.
+ * The two health empty states, which must not look alike. Success-green for a
+ * check that RAN and found nothing; Warning-amber for a check that never ran.
+ * Absence of data is not evidence of health, and these two rules are where that
+ * distinction stops being prose and becomes pixels.
  */
-.status-published {
+.empty-state-success {
+  background: var(--success-bg);
+  color: var(--success-fg);
+}
+
+.empty-state-warning {
+  background: var(--warning-bg);
+  color: var(--warning-fg);
+}
+
+.empty-state-success p,
+.empty-state-warning p {
+  color: inherit;
+}
+
+/* --- Status, badges and inline messages ------------------------------- */
+
+/*
+ * Every badge PRINTS ITS OWN WORD as well as carrying its colour, so the
+ * distinction survives greyscale, a screen reader, and the ~8% of male
+ * operators with a colour-vision deficiency. Colour is the redundant channel
+ * here, never the carrying one.
+ */
+.status-published,
+.badge-gated,
+.badge-unattended,
+.badge-demoted,
+.tier-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius);
+  font-size: var(--text-label);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.02em;
+}
+
+.status-published,
+.badge-unattended,
+.tier-success {
   color: var(--success-fg);
   background: var(--success-bg);
-  padding: var(--space-1) var(--space-2);
-  border-radius: var(--radius);
-  font-weight: 600;
+}
+
+/* Gated is not a demotion and not a warning -- it is the honest starting state
+ * every channel ships in, so it gets the neutral role. */
+.badge-gated {
+  color: var(--ink-soft);
+  background: var(--secondary);
+}
+
+.badge-demoted,
+.tier-warning {
+  color: var(--warning-fg);
+  background: var(--warning-bg);
+}
+
+.tier-critical {
+  color: var(--critical-fg);
+  background: var(--critical-bg);
 }
 
 .error-line {
   color: var(--critical-fg);
   background: var(--critical-bg);
-  padding: var(--space-2) var(--space-3);
+  padding: var(--space-sm) var(--space-3);
   border-radius: var(--radius);
-  margin-top: var(--space-2);
+  margin-top: var(--space-sm);
+}
+
+.warning-line {
+  color: var(--warning-fg);
+  background: var(--warning-bg);
+  padding: var(--space-sm) var(--space-3);
+  border-radius: var(--radius);
+  margin-top: var(--space-sm);
+}
+
+.notice-line {
+  color: var(--ink-soft);
+  margin: var(--space-sm) 0 0;
+}
+
+.panel-lede {
+  color: var(--ink-soft);
+  margin: 0 0 var(--space-md);
+  max-width: 70ch;
 }
 
 .caption {
   white-space: pre-wrap;
 }
 
+/* --- The 5xx banner --------------------------------------------------- */
+
 /*
- * Mid-request state. htmx sets `.htmx-request` on the indicator target for the
- * duration of the request; the row also gets aria-busy so a screen reader
- * announces the change rather than going silent.
+ * 07-UI-SPEC's ONE acceptable generic message, for the case where a route
+ * crashed outside the success/failure fragment path it controls -- by
+ * definition nothing more specific was returned to render. Hidden until the
+ * htmx:responseError listener in base.html reveals it.
+ */
+.page-banner[hidden] {
+  display: none;
+}
+
+.page-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: var(--space-3) var(--space-md);
+  background: var(--critical-bg);
+  color: var(--critical-fg);
+  border-bottom: 1px solid var(--critical-fg);
+}
+
+.page-banner button {
+  margin-left: auto;
+  background: transparent;
+  color: inherit;
+  border-color: currentColor;
+}
+
+/* --- Cost & Performance ----------------------------------------------- */
+
+.asset-card {
+  padding: var(--space-lg);
+  margin-bottom: var(--space-lg);
+  background: var(--secondary);
+  border-radius: var(--radius);
+}
+
+.stat-tile {
+  margin-bottom: var(--space-md);
+}
+
+/*
+ * The cap bar is REDUNDANT with the percentage printed above it, never a
+ * replacement for it: a bar alone is unreadable to a screen reader and
+ * unmeasurable in poor light, which is why the number is the primary and this
+ * is aria-hidden.
+ */
+.cap-bar {
+  height: 8px;
+  margin-top: var(--space-sm);
+  background: var(--dominant);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  max-width: 320px;
+}
+
+.cap-bar-fill {
+  height: 100%;
+  background: var(--accent);
+}
+
+/* At or past the cap the breaker is refusing launches, so the bar stops being
+ * an accent-coloured progress indicator and becomes a status. */
+.cap-bar-over .cap-bar-fill {
+  background: var(--critical-fg);
+}
+
+/* --- Health ----------------------------------------------------------- */
+
+.finding-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.finding {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  margin-bottom: var(--space-sm);
+  background: var(--dominant);
+}
+
+/* A left border keyed to the tier -- a fourth, purely decorative cue. It adds
+ * nothing the shape/text/position channels do not already carry, which is
+ * exactly why it is allowed to be colour-only. */
+.finding-critical {
+  border-left: 4px solid var(--critical-fg);
+}
+
+.finding-warning {
+  border-left: 4px solid var(--warning-fg);
+}
+
+.finding-success {
+  border-left: 4px solid var(--success-fg);
+}
+
+/*
+ * The <summary> IS the trigger control, so it carries the 44px floor like every
+ * button. `list-style: none` removes the browser's own marker because the
+ * chevron in the markup is the affordance -- and that chevron carries an
+ * aria-label, since it is icon-only.
+ */
+.finding-summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: var(--space-sm) var(--space-3);
+  cursor: pointer;
+  list-style: none;
+}
+
+.finding-summary::-webkit-details-marker {
+  display: none;
+}
+
+.finding-title {
+  font-weight: var(--weight-semibold);
+}
+
+.chevron {
+  margin-left: auto;
+  color: var(--ink-soft);
+}
+
+details[open] .chevron {
+  transform: rotate(180deg);
+}
+
+.finding-body {
+  padding: 0 var(--space-3) var(--space-3) var(--space-3);
+  max-width: 70ch;
+}
+
+.finding-body p {
+  margin: 0 0 var(--space-sm);
+}
+
+/* --- Backups ---------------------------------------------------------- */
+
+.backup-facts {
+  margin: 0 0 var(--space-md);
+}
+
+.backup-facts dt {
+  margin-top: var(--space-sm);
+}
+
+.backup-facts dd {
+  margin: var(--space-xs) 0 0;
+}
+
+/* --- Mid-request state ------------------------------------------------ */
+
+/*
+ * htmx sets `.htmx-request` on the indicator target for the duration of the
+ * request; the row or panel also gets aria-busy so a screen reader announces
+ * the change rather than going silent. No global spinner: everything the
+ * operator is watching stays visible and everything else stays interactive.
  */
 .htmx-indicator {
   display: none;
@@ -207,80 +639,18 @@ button[disabled] {
   display: none;
 }
 
-/* ---------------------------------------------------------------------------
- * Autonomy panel (07-02). Still only the roles one more view renders, per the
- * convention at the top of this file -- 07-06 completes the sheet.
- * ------------------------------------------------------------------------ */
+/* --- The no-JavaScript confirmation step (07-02) ---------------------- */
 
-.panel-lede {
-  color: var(--ink-soft);
-  margin: calc(-1 * var(--space-4)) 0 var(--space-6);
-  max-width: 60ch;
-}
-
-/*
- * Both badges print their own word, so the distinction survives greyscale, a
- * screen reader, and the ~8% of male operators with a colour-vision deficiency.
- * Colour is the redundant channel here, never the carrying one.
- */
-.badge-gated,
-.badge-unattended,
-.badge-demoted {
-  display: inline-block;
-  padding: var(--space-1) var(--space-2);
-  border-radius: var(--radius);
-  font-size: 13px;
-  font-weight: 600;
-}
-
-/* Info / neutral. Gated is not a demotion and not a warning -- it is the
- * honest starting state every channel ships in, so it gets the neutral role. */
-.badge-gated {
-  color: var(--ink-soft);
-  background: var(--secondary);
-}
-
-.badge-unattended {
-  color: var(--success-fg);
-  background: var(--success-bg);
-}
-
-.badge-demoted {
-  color: var(--warning-fg);
-  background: var(--warning-bg);
-}
-
-.warning-line {
-  color: var(--warning-fg);
-  background: var(--warning-bg);
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius);
-  margin-top: var(--space-2);
-}
-
-.notice-line {
-  color: var(--ink-soft);
-  margin: var(--space-2) 0 0;
-}
-
-/*
- * The confirmation step, built on <details> so it needs no JavaScript. The
- * summary IS the trigger control, so it carries the same 44px floor every
- * button does -- 07-UI-SPEC's touch-target rule is written about tappable
- * controls, not about <button> elements, and the operator confirms this phase
- * on a phone.
- */
 .danger-summary,
 .cancel-link {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 44px;
-  min-width: 44px;
-  padding: var(--space-2) var(--space-4);
+  min-width: var(--touch-target);
+  padding: var(--space-sm) var(--space-md);
   border-radius: var(--radius);
   border: 1px solid var(--border);
-  font-weight: 600;
+  font-weight: var(--weight-semibold);
   cursor: pointer;
 }
 
@@ -295,20 +665,21 @@ button[disabled] {
   color: var(--ink);
   background: var(--dominant);
   text-decoration: none;
-  margin-top: var(--space-2);
+  margin-top: var(--space-sm);
 }
 
 .confirm-body {
   margin-top: var(--space-3);
   padding: var(--space-3);
-  background: var(--secondary);
+  background: var(--dominant);
+  border: 1px solid var(--border);
   border-radius: var(--radius);
   max-width: 42ch;
 }
 
 .confirm-body h3 {
-  margin: 0 0 var(--space-2);
-  font-size: 16px;
+  margin: 0 0 var(--space-sm);
+  font-size: var(--text-body);
 }
 
 .confirm-body p {
@@ -317,12 +688,18 @@ button[disabled] {
 }
 
 /*
- * Warning-amber, not Critical-red: force-gating is the SAFE direction (the
- * system asking a human more often), and 07-UI-SPEC says so explicitly for
- * this exact button.
+ * Visually hidden, still announced. The accessible-name escape hatch for a
+ * control whose visible content is a glyph -- used where an aria-label would be
+ * the wrong tool because the text is real content rather than a label.
  */
-button.warning {
-  background: var(--warning-bg);
-  color: var(--warning-fg);
-  border-color: var(--warning-fg);
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }

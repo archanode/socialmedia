@@ -5,16 +5,31 @@ READ-ONLY. There is no state-changing route in this module and there must never
 be one -- everything here is a report, and a report that can also act is a
 report an operator has to read twice.
 
+A CALLER, with no SQL of its own
+-------------------------------
+The two statements this view needs live in `ops/reporting.py`, not here.
+`dashboard/__init__.py` states the rule -- "this package is a CALLER of the
+business logic, never a home for it" -- and
+`tests/test_dashboard_graduation.py::test_the_route_never_writes_the_autonomy_
+column_itself` walks the whole package and fails on ANY `execute` call, reads
+included.
+
+That looked strict for a SELECT until this plan wrote one. The queries DECIDE
+things: which publications count as matured is REQ-004, which spend counts
+toward the cap is REQ-009's window. A decision made inside a route is a decision
+only the web surface obeys, and the next caller -- a CLI report, a Telegram
+digest -- would arrive at its own answer.
+
 Two queries, always, for the whole portfolio
 --------------------------------------------
-`ops/submit.py` states the discipline this module is bound by: "Supabase is
-across the network... per-row chatter is the cost model this project was told to
-design around". A per-asset loop issuing one query per asset is the natural way
-to write this view and it is the wrong one -- with ten assets it is twenty round
-trips over Tailscale for a page the operator refreshes on a phone.
+`ops/submit.py` states the discipline this view is bound by: "Supabase is across
+the network... per-row chatter is the cost model this project was told to design
+around". A per-asset loop issuing one query per asset is the natural way to write
+this and it is the wrong one -- with ten assets it is twenty round trips over
+Tailscale for a page the operator refreshes on a phone.
 
-So there are exactly two statements here regardless of how many assets exist,
-and `tests/test_dashboard_performance.py::test_the_whole_portfolio_costs_two_
+So there are exactly two statements regardless of how many assets exist, and
+`tests/test_dashboard_performance.py::test_the_whole_portfolio_costs_two_
 queries_regardless_of_asset_count` counts them through a wrapper rather than
 inspecting the SQL by eye. A third query added later fails that test on the day
 it is added.
@@ -47,7 +62,6 @@ Numbers this module refuses to invent
 
 from __future__ import annotations
 
-import json
 from decimal import Decimal
 
 from fastapi import APIRouter, Request
@@ -56,92 +70,11 @@ from fastapi.responses import HTMLResponse
 from config import settings
 from dashboard.auth import csrf_token
 from db.client import get_conn
-from learning.scoring import CENTRAL_METRIC_BY_PLATFORM
-from metrics.collector import DEFAULT_MATURATION_DAYS, MATURATION_DAYS
+from ops.reporting import asset_spend_rows, channel_performance_rows
 
 __all__ = ["performance_view", "router"]
 
 router = APIRouter()
-
-
-# ---------------------------------------------------------------------------
-# The two statements
-# ---------------------------------------------------------------------------
-
-#: Every asset with its rolling spend. LEFT JOIN so an asset that has spent
-#: nothing still appears -- an asset missing from this list would read as "not
-#: configured" when it means "has not cost anything yet", and those are opposite
-#: pieces of news.
-#:
-#: The window predicate is `recorded_at > now() - interval`, matching
-#: `db.spend_guard.rolling_spend` EXACTLY. A `>=` here would report a spend the
-#: breaker does not count.
-_SPEND_SQL = """
-SELECT a.id,
-       a.slug,
-       a.name,
-       a.status,
-       COALESCE(SUM(c.amount_usd), 0) AS spend
-  FROM assets a
-  LEFT JOIN cost_ledger c
-    ON c.asset_id = a.id
-   AND c.recorded_at > now() - make_interval(days => %s)
- GROUP BY a.id, a.slug, a.name, a.status
- ORDER BY a.name, a.id
-"""
-
-#: Every channel with its published/matured/scored counts, driven FROM
-#: `channels` rather than from `publications`.
-#:
-#: That direction is load-bearing for the cold start. Driving from
-#: `publications` would make a channel that has never published invisible, and
-#: an invisible channel cannot appear in the empty-state copy that names which
-#: platform's window the operator is waiting on -- which is the entire content
-#: of that copy.
-#:
-#: The maturation map and the central-metric map arrive as JSONB parameters
-#: rather than being interpolated into the statement, so this stays one literal
-#: string with bound parameters and adding a platform to either dict changes no
-#: SQL at all.
-_PERFORMANCE_SQL = """
-SELECT ch.asset_id,
-       ch.id                                        AS channel_id,
-       ch.platform,
-       ch.handle,
-       COALESCE((%s::jsonb ->> ch.platform)::int, %s) AS maturation_days,
-       count(p.id)                                  AS published,
-       count(p.id) FILTER (
-           WHERE p.published_at IS NOT NULL
-             AND p.published_at
-                 <= now() - make_interval(
-                        days => COALESCE((%s::jsonb ->> ch.platform)::int, %s))
-       )                                            AS matured,
-       count(ps.publication_id) FILTER (
-           WHERE ps.matured_at IS NOT NULL
-       )                                            AS scored,
-       avg(ps.composite_score) FILTER (
-           WHERE ps.matured_at IS NOT NULL
-       )                                            AS avg_score,
-       max(ps.percentile_rank) FILTER (
-           WHERE ps.matured_at IS NOT NULL
-       )                                            AS best_percentile,
-       count(p.id) FILTER (WHERE ps.breakout)       AS breakouts,
-       sum(reading.value)                           AS reach
-  FROM channels ch
-  LEFT JOIN publications p
-    ON p.channel_id = ch.id
-   AND p.status = 'published'
-  LEFT JOIN post_scores ps
-    ON ps.publication_id = p.id
-  LEFT JOIN LATERAL (
-      SELECT max(m.value) AS value
-        FROM metrics_timeseries m
-       WHERE m.publication_id = p.id
-         AND m.metric_name = (%s::jsonb ->> ch.platform)
-  ) reading ON true
- GROUP BY ch.asset_id, ch.id, ch.platform, ch.handle
- ORDER BY ch.platform, ch.handle, ch.id
-"""
 
 
 def _pct_of_cap(spend: Decimal, cap: Decimal) -> float:
@@ -180,50 +113,25 @@ def performance_rows(conn) -> dict:
     """
     cap_usd, window_days = settings.get_spend_cap()
 
-    maturation = json.dumps(MATURATION_DAYS)
-    central_metric = json.dumps(CENTRAL_METRIC_BY_PLATFORM)
-
-    spend_rows = conn.execute(_SPEND_SQL, (window_days,)).fetchall()
-    channel_rows = conn.execute(
-        _PERFORMANCE_SQL,
-        (
-            maturation,
-            DEFAULT_MATURATION_DAYS,
-            maturation,
-            DEFAULT_MATURATION_DAYS,
-            central_metric,
-        ),
-    ).fetchall()
-
+    spend_rows = asset_spend_rows(conn, window_days)
     by_asset: dict[int, list[dict]] = {}
-    for row in channel_rows:
-        by_asset.setdefault(int(row[0]), []).append(
-            {
-                "channel_id": int(row[1]),
-                "platform": row[2],
-                "handle": row[3],
-                "maturation_days": int(row[4]),
-                "published": int(row[5]),
-                "matured": int(row[6]),
-                "scored": int(row[7]),
-                "avg_score": row[8],
-                "best_percentile": row[9],
-                "breakouts": int(row[10]),
-                "reach": row[11],
-            }
-        )
+    for row in channel_performance_rows(conn):
+        by_asset.setdefault(row["asset_id"], []).append(row)
 
     assets = []
     portfolio_spend = Decimal("0")
-    for asset_id, slug, name, status, spend in spend_rows:
-        spend = Decimal(spend)
+    for row in spend_rows:
+        asset_id, name, slug, status = (
+            row["asset_id"], row["name"], row["slug"], row["status"]
+        )
+        spend = row["spend"]
         portfolio_spend += spend
-        channels = by_asset.get(int(asset_id), [])
+        channels = by_asset.get(asset_id, [])
         published = sum(c["published"] for c in channels)
         scored = sum(c["scored"] for c in channels)
         assets.append(
             {
-                "asset_id": int(asset_id),
+                "asset_id": asset_id,
                 "slug": slug,
                 "name": name,
                 "status": status,
@@ -301,5 +209,5 @@ def performance_view(request: Request) -> HTMLResponse:
     return templates.TemplateResponse(
         request=request,
         name="performance.html",
-        context={"csrf_token": csrf_token(), **context},
+        context={"csrf_token": csrf_token(), "nav": "performance", **context},
     )

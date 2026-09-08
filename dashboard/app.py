@@ -30,7 +30,14 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from dashboard.routes import approvals, backups, graduation, health, performance
+from dashboard.routes import (
+    approvals,
+    backups,
+    graduation,
+    health,
+    home,
+    performance,
+)
 
 __all__ = ["app", "templates"]
 
@@ -55,6 +62,11 @@ app = FastAPI(
 
 app.mount("/static", StaticFiles(directory=str(_HERE / "static")), name="static")
 
+#: `home` first: it owns `GET /`, the composed five-section page 07-06 made the
+#: operator's actual entry point. Order does not affect matching here (the paths
+#: are disjoint) -- it is listed first because it is the page, and the four
+#: below are the individual surfaces it composes.
+app.include_router(home.router)
 app.include_router(approvals.router)
 app.include_router(graduation.router)
 app.include_router(performance.router)

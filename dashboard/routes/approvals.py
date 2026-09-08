@@ -69,14 +69,30 @@ def _render(request: Request, name: str, **context) -> HTMLResponse:
     )
 
 
-@router.get("/", response_class=HTMLResponse)
+def queue_context(conn) -> dict:
+    """
+    Everything awaiting a human, in ONE query, on a caller-supplied connection.
+
+    `pending_approval_rows` is one statement for the whole queue, never a query
+    per row: Supabase is across the network and per-row chatter is the cost
+    model this project was told to design around.
+
+    Takes a connection rather than opening one so `routes/home.py` can render
+    all five sections on a single checkout. A function that opened its own would
+    make the composed page cost five.
+    """
+    return {"queue_rows": pending_approval_rows(conn)}
+
+
+@router.get("/approvals", response_class=HTMLResponse)
 def queue(request: Request) -> HTMLResponse:
     """
-    Everything awaiting a human, or the designed empty state.
+    The queue on its own page. Also the first section of the composed home page.
 
-    ONE query for the whole page (`pending_approval_rows`), never a query per
-    row: Supabase is across the network and per-row chatter is the cost model
-    this project was told to design around.
+    MOVED FROM `/` BY 07-06, which put the composed five-section page there
+    instead. The queue is still the FIRST thing on that page and still the
+    primary visual anchor (07-UI-SPEC) -- what changed is that it no longer has
+    the root path to itself, not its priority.
 
     The empty state is the DEFAULT here, not an edge case (D-54). This system
     has published one real post; for most of this phase's life the honest render
@@ -84,8 +100,8 @@ def queue(request: Request) -> HTMLResponse:
     from a page that failed to load.
     """
     with get_conn() as conn:
-        rows = pending_approval_rows(conn)
-    return _render(request, "approvals_queue.html", rows=rows)
+        context = queue_context(conn)
+    return _render(request, "approvals_queue.html", nav="approvals", **context)
 
 
 @router.post(

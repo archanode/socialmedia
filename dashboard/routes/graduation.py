@@ -69,10 +69,20 @@ def _row_for(conn, channel_id: int):
     return None
 
 
+def graduation_context(conn) -> dict:
+    """
+    Every channel, its level and its last transition, in ONE query.
+
+    Takes a connection rather than opening one so `routes/home.py` can render
+    all five sections of the composed page on a single checkout.
+    """
+    return {"channel_rows": channel_autonomy_rows(conn)}
+
+
 @router.get("/graduation", response_class=HTMLResponse)
 def panel(request: Request) -> HTMLResponse:
     """
-    Every channel, its level, and its last transition. ONE query for the page.
+    The panel on its own page. Also the third section of the composed home page.
 
     The empty state is the honest default here for the same reason it is on the
     approval queue (D-54): a portfolio with no channels configured yet renders a
@@ -80,8 +90,8 @@ def panel(request: Request) -> HTMLResponse:
     that failed to load.
     """
     with get_conn() as conn:
-        rows = channel_autonomy_rows(conn)
-    return _render(request, "graduation.html", rows=rows)
+        context = graduation_context(conn)
+    return _render(request, "graduation.html", nav="graduation", **context)
 
 
 @router.post(

@@ -11,8 +11,8 @@
 <section id="backups" aria-labelledby="backups-heading">
   <h2 id="backups-heading">Backups</h2>
 
-  {% if error %}
-  <p class="error-line" role="alert">{{ error }}</p>
+  {% if backup_error %}
+  <p class="error-line" role="alert">{{ backup_error }}</p>
   {% endif %}
 
   {% if not snapshot %}

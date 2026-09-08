@@ -540,18 +540,62 @@ def test_the_maturation_window_is_imported_not_restated():
     """
     REQ-004's numbers live in `metrics/collector.py` and nowhere else.
 
-    A second copy in the dashboard could drift away from the one the collector
-    obeys, and the panel would tell the operator a post was ready to judge
-    before the collector agreed.
+    A second copy anywhere could drift away from the one the collector obeys,
+    and the panel would tell the operator a post was ready to judge before the
+    collector agreed.
+
+    Scanned over BOTH files this view is made of -- the reporting query and the
+    route -- because moving the SQL into `ops/reporting.py` is exactly the kind
+    of refactor that leaves a check pointing at the file the number is no longer
+    in, and a scan of the wrong file passes for the wrong reason.
     """
-    source = (
-        settings.REPO_ROOT / "dashboard" / "routes" / "performance.py"
-    ).read_text(encoding="utf-8")
-    body = source.split('"""', 2)[2]  # skip the module docstring
-    for literal in (str(v) for v in set(MATURATION_DAYS.values())):
-        assert f"days => {literal}" not in body
-    assert "from metrics.collector import" in source
-    assert "MATURATION_DAYS" in source
+    files = [
+        settings.REPO_ROOT / "ops" / "reporting.py",
+        settings.REPO_ROOT / "dashboard" / "routes" / "performance.py",
+    ]
+    assert all(p.is_file() for p in files), files
+
+    for path in files:
+        source = path.read_text(encoding="utf-8")
+        body = source.split('"""', 2)[2]  # skip the module docstring
+        for literal in (str(v) for v in set(MATURATION_DAYS.values())):
+            assert f"days => {literal}" not in body, (path, literal)
+
+    reporting = files[0].read_text(encoding="utf-8")
+    assert "from metrics.collector import" in reporting
+    assert "MATURATION_DAYS" in reporting
+
+
+def test_the_dashboard_opens_no_sql_of_its_own():
+    """
+    The rule 07-02 wrote and this plan very nearly broke.
+
+    `dashboard/__init__.py` says the package is a CALLER of the business logic,
+    never a home for it, and 07-02's route walker fails on any `execute` call in
+    it -- reads included. The first draft of this view put two SELECTs straight
+    into the route, and the honest reason the guard is right is that those
+    queries DECIDE things: which publications count as matured is REQ-004, which
+    spend counts toward the cap is REQ-009's window. A decision made inside a
+    route is a decision only the web surface obeys.
+
+    Duplicated here rather than left to `test_dashboard_graduation.py` alone
+    because that test's name is about the autonomy column; nobody adding a
+    reporting query would think to read it.
+    """
+    import ast
+
+    paths = sorted((settings.REPO_ROOT / "dashboard").rglob("*.py"))
+    assert paths, "the dashboard package scan found no files"
+
+    offenders = []
+    for path in paths:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and (
+                getattr(node.func, "attr", None) in ("execute", "executemany")
+            ):
+                offenders.append(f"{path.name}:{node.lineno}")
+    assert not offenders, offenders
 
 
 def _asset_id(conn, slug):
