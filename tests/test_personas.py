@@ -202,7 +202,7 @@ def test_the_field_shape_predicate_reports_every_planted_identifying_field():
         follower_count: list[int]
 
     failures = _field_shape_failures(Planted)
-    flagged = {f.split(".", 1)[1].split(":", 1)[0] for f in failures}
+    flagged = {f.split(": ", 1)[0].rsplit(".", 1)[-1] for f in failures}
     assert flagged == {
         "handle",
         "display_name",
@@ -307,7 +307,7 @@ def _segment(
     )
 
 
-def _cohort(n_segments: int, *, posts_each: int = 40, creators: int = 4) -> AggregateCohort:
+def _cohort(n_segments: int, *, posts_each: int = 120, creators: int = 4) -> AggregateCohort:
     """A floor-clearing cohort of `n_segments` distinct segments."""
     ages = typing.get_args(typing.get_type_hints(PersonaRecord)["age_bracket"])
     interests = typing.get_args(typing.get_type_hints(PersonaRecord)["interest"])
