@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 33
+open_count: 35
 waived_count: 0
-fixed_count: 19
-total_count: 52
-last_updated: 2026-09-08T17:53:34.579Z
+fixed_count: 20
+total_count: 55
+last_updated: 2026-09-08T19:34:49.667Z
 ---
 
 # Broken Windows Ledger
@@ -66,7 +66,10 @@ last_updated: 2026-09-08T17:53:34.579Z
 | 49 | 07 | unmet-truth | dashboard/routes/backups.py |  | POST /backups/verify runs a FULL restore synchronously inside the request. It is correct, guarded and non-destructive (07-04's scratch-target refusal runs before any SQL and the schema is dropped in a finally on every path), but it blocks a uvicorn worker for minutes and there is no cancel. Acceptable today: the dashboard is single-operator over Tailscale and the button's own copy says it takes a few minutes. Becomes a real problem the first time the operator taps it twice, or taps it and then loads another page. A background job with a polled status fragment is the fix; not built here because it needs a job table and a lifecycle nothing else in this phase has. | open |  | 2026-09-08T15:25:55.831Z |  |
 | 50 | 07 | unmet-truth | tests/conftest.py |  | The full pytest suite does NOT run in the 14 minutes the executor briefing claims. Measured 2026-09-08 by 07-06: ~9 percent complete after 70 minutes on this machine, projecting to roughly thirteen hours. Every test green up to that point (all dots, no failures) so this is a SPEED finding, not a correctness one. Plausible causes, none isolated: nearly every test round-trips to Supabase over the network, the suite serialises on a shared advisory DB lock, and the orchestrator service is running concurrently on the same box. The consequence is what matters -- any plan that budgets 14 minutes for a full regression will either block or quietly skip it, and 'the full suite was green' becomes a claim nobody can afford to make. Needs either a measurement to correct the briefing or a fast lane that excludes the network-bound tests. | open |  | 2026-09-08T15:33:26.873Z |  |
 | 51 | 08 | unmet-truth | ops/reporting.py | 173 | PRE-EXISTING, not introduced by 08-02: tests/test_scorecard_writer.py::test_only_one_production_module_writes_the_guarded_tables is RED on ops/reporting.py. Its module-level _SPEND_SQL constant contains 'LEFT JOIN post_scores ps' (line 110) and three conn.execute(NAME, ...) call sites (173, 202, 251) pass a Name rather than a literal, which is exactly Rule D -- composed SQL in a module that mentions a guarded table. Landed with 07-06 (f6506c8) when ops/ gained the spend report; ops/ is unmodified at HEAD (git diff HEAD -- ops/ is empty), so the red predates this plan and 08-02 changed nothing in it. REQ-007's clause-1 scan is therefore currently failing project-wide and cannot be cited as green by any phase until ops/reporting.py either inlines those literals or is given a deliberate, argued exemption. | open |  | 2026-09-08T17:46:01.813Z |  |
-| 52 | 08 | stub | generation/pipeline.py |  | 08-01: generate_variant's sandbox panel defaults to EMPTY, so the wired sandbox call writes NO verdict for any real production run today. The wiring, migration, verdict row and both containment scans are proven; what is missing is the panel itself, which is Plan 08-03's deliverable (D-62's 15-20 personas from aggregate fixture data). Until 08-03 lands, criterion 3's calibration record accumulates nothing in production. Deliberate and documented at the call site -- the alternative (a real default panel with no injected classifier) would have made a live SDK call inside the test suite, and routing the shared QA classifier in would have turned five existing pipeline test modules red. | open |  | 2026-09-08T17:53:34.579Z |  |
+| 52 | 08 | stub | generation/pipeline.py |  | 08-01: generate_variant's sandbox panel defaults to EMPTY, so the wired sandbox call writes NO verdict for any real production run today. The wiring, migration, verdict row and both containment scans are proven; what is missing is the panel itself, which is Plan 08-03's deliverable (D-62's 15-20 personas from aggregate fixture data). Until 08-03 lands, criterion 3's calibration record accumulates nothing in production. Deliberate and documented at the call site -- the alternative (a real default panel with no injected classifier) would have made a live SDK call inside the test suite, and routing the shared QA classifier in would have turned five existing pipeline test modules red. | fixed |  | 2026-09-08T17:53:34.579Z | 2026-09-08T19:34:26.480Z |
+| 53 | 08 | stub | sandbox/gates.py |  | 08-05: default_panel() builds production's 15-persona panel from sandbox.personas.fixture_cohort() -- a CONSTRUCTED cohort from no data. The panel is real in SHAPE (D-62's 15-20, floor-gated, deterministic) and synthetic in ORIGIN. Every verdict it produces is stamped provenance='sandbox' and predictive validity remains UNKNOWN (criterion 5), so nothing is mislabelled -- but no claim about any real audience may be read off it. Real aggregate evidence must arrive through the identity-isolated research/ worker per REQ-013; 08-CONTEXT forbids a live scrape in this phase. Intentional and named at the function. | open |  | 2026-09-08T19:34:36.037Z |  |
+| 54 | 08 | unrun-verify | tests/test_sandbox_cost_ledger.py |  | 08-05: the live per-post cost measurement SKIPPED, so 08-RESEARCH.md Assumption A1 keeps its [ASSUMED] tag ($0.0020/call x 15 = $0.030/post, an extrapolation). Two measured reasons: no ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN in this environment, and a credential-less run_structured_call was observed HANGING (not failing) twice in this session until killed -- hence the test is opt-in via SANDBOX_COST_MEASUREMENT and marked slow rather than credential-detected. The reconciliation MECHANISM is built and proven (reserve-then-reconcile from ResultMessage.total_cost_usd); what is outstanding is one operator run. Retirement procedure in 08-MEASURED-COSTS.md. | open |  | 2026-09-08T19:34:40.914Z |  |
+| 55 | 08 | deviation | generation/pipeline.py |  | 08-05: sandbox_personas and sandbox_classifier were in NEITHER pipeline.UNPERSISTED_PARAMS nor the real _variant_context(...) call at pipeline.py:673, and test_the_replay_record_covers_every_content_parameter_of_generate_variant could not see it -- _variant_context echoes whatever keys it is handed, so recorded == content_params holds by construction and the test never touches the real call site. Both names are now in UNPERSISTED_PARAMS (correct: they are injection seams, and a Callable cannot be serialised), but the COVERAGE TEST ITSELF remains structurally vacuous for any parameter dropped at the real call site. Not fixed here: tests/test_generation_stage.py is outside this plan's scope and the fix is a redesign of that check, not an edit. | open |  | 2026-09-08T19:34:49.667Z |  |
 
 ````json
 [
@@ -689,9 +692,45 @@ last_updated: 2026-09-08T17:53:34.579Z
     "file": "generation/pipeline.py",
     "line": null,
     "description": "08-01: generate_variant's sandbox panel defaults to EMPTY, so the wired sandbox call writes NO verdict for any real production run today. The wiring, migration, verdict row and both containment scans are proven; what is missing is the panel itself, which is Plan 08-03's deliverable (D-62's 15-20 personas from aggregate fixture data). Until 08-03 lands, criterion 3's calibration record accumulates nothing in production. Deliberate and documented at the call site -- the alternative (a real default panel with no injected classifier) would have made a live SDK call inside the test suite, and routing the shared QA classifier in would have turned five existing pipeline test modules red.",
-    "status": "open",
+    "status": "fixed",
     "reason": "",
     "recorded_at": "2026-09-08T17:53:34.579Z",
+    "resolved_at": "2026-09-08T19:34:26.480Z"
+  },
+  {
+    "id": 53,
+    "kind": "stub",
+    "phase": "08",
+    "file": "sandbox/gates.py",
+    "line": null,
+    "description": "08-05: default_panel() builds production's 15-persona panel from sandbox.personas.fixture_cohort() -- a CONSTRUCTED cohort from no data. The panel is real in SHAPE (D-62's 15-20, floor-gated, deterministic) and synthetic in ORIGIN. Every verdict it produces is stamped provenance='sandbox' and predictive validity remains UNKNOWN (criterion 5), so nothing is mislabelled -- but no claim about any real audience may be read off it. Real aggregate evidence must arrive through the identity-isolated research/ worker per REQ-013; 08-CONTEXT forbids a live scrape in this phase. Intentional and named at the function.",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-09-08T19:34:36.037Z",
+    "resolved_at": null
+  },
+  {
+    "id": 54,
+    "kind": "unrun-verify",
+    "phase": "08",
+    "file": "tests/test_sandbox_cost_ledger.py",
+    "line": null,
+    "description": "08-05: the live per-post cost measurement SKIPPED, so 08-RESEARCH.md Assumption A1 keeps its [ASSUMED] tag ($0.0020/call x 15 = $0.030/post, an extrapolation). Two measured reasons: no ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN in this environment, and a credential-less run_structured_call was observed HANGING (not failing) twice in this session until killed -- hence the test is opt-in via SANDBOX_COST_MEASUREMENT and marked slow rather than credential-detected. The reconciliation MECHANISM is built and proven (reserve-then-reconcile from ResultMessage.total_cost_usd); what is outstanding is one operator run. Retirement procedure in 08-MEASURED-COSTS.md.",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-09-08T19:34:40.914Z",
+    "resolved_at": null
+  },
+  {
+    "id": 55,
+    "kind": "deviation",
+    "phase": "08",
+    "file": "generation/pipeline.py",
+    "line": null,
+    "description": "08-05: sandbox_personas and sandbox_classifier were in NEITHER pipeline.UNPERSISTED_PARAMS nor the real _variant_context(...) call at pipeline.py:673, and test_the_replay_record_covers_every_content_parameter_of_generate_variant could not see it -- _variant_context echoes whatever keys it is handed, so recorded == content_params holds by construction and the test never touches the real call site. Both names are now in UNPERSISTED_PARAMS (correct: they are injection seams, and a Callable cannot be serialised), but the COVERAGE TEST ITSELF remains structurally vacuous for any parameter dropped at the real call site. Not fixed here: tests/test_generation_stage.py is outside this plan's scope and the fix is a redesign of that check, not an edit.",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-09-08T19:34:49.667Z",
     "resolved_at": null
   }
 ]

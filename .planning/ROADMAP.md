@@ -713,7 +713,7 @@ to exhibit low variance, reproduce training-data stereotypes, and shift with pro
 phase is built so that claim can be *tested* — criterion 3 exists for exactly that — and so that the
 system loses nothing if the answer turns out to be no.
 
-**Plans**: 4/5 plans executed, 3 waves
+**Plans**: 5/5 plans executed, 3 waves
 
 Plans:
 
@@ -731,7 +731,7 @@ Plans:
   fail-closed governance keys, mutation-tested anti-gaming proof (criterion 6), and the
   predictive-validity-UNKNOWN report (criterion 5) (Wave 2)
 
-- [ ] 08-05-PLAN.md — Full N-persona loop with REJECT/RANK aggregation and the `SANDBOX_KEY`
+- [x] 08-05-PLAN.md — Full N-persona loop with REJECT/RANK aggregation and the `SANDBOX_KEY`
   companion verdict, read-only approval-queue surfacing (D-61), and the real per-post cost
   measurement (D-62) (Wave 3)
 
