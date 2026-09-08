@@ -492,6 +492,7 @@ So the gate side was closed in code instead, on 2026-09-08:
     CATEGORICAL_COLUMNS`, and **refuses by name when there is none.** There is no permissive
     default: "no predicate" and "every post on the channel" select the same rows, and those rows
     were the defect.
+
   - `_temporal_split` puts the predicate in the `WHERE` clause for the **holdout** — so the verdict
     `attribute="strategy"` now describes rows a filter selected. The **motivating** side stays
     unfiltered on purpose: it exists to be excluded, and a broader exclusion set is the safer one.
@@ -523,11 +524,14 @@ JSONB and no migration is needed), REQ-005, REQ-023.
   1. A strategy produced by the real CMO/SMM cascade carries a `content_attributes` predicate in
      `constraints_json`, validated by schema rather than by review, and a strategy without one
      fails validation at the cascade rather than at the promotion gate.
+
   2. **The draft→challenger transition exists and has a stated policy.** A draft that finds an
      incumbent active becomes a `challenger` by a rule written down here, rather than staying
      `draft` forever. `activate_strategy`'s current refusal is replaced by that rule, not bypassed.
+
   3. A challenger promoted end to end was judged on a holdout selected BY its own predicate, and a
      test proves the predicate can exclude — an incumbent-attribute predicate selects none of it.
+
   4. Every challenger that predates the schema change has a recorded disposition. A strategy with
      no predicate is refused, not defaulted, and the refusal is visible in `output_json`.
      **Note:** production holds zero `strategies` rows, so this may already be satisfied by Phase
@@ -571,22 +575,27 @@ there is no UI before this point. Stack is FastAPI + HTMX + Jinja2: a small conv
 AI agent maintains well. Streamlit's rerun model is wrong for transactional approvals; React adds an
 API boundary an approve/reject queue does not need.
 
-**Plans**: 6 plans
+**Plans**: 4/6 plans executed
 
 Plans:
 
-- [ ] 07-01-PLAN.md — Tracer: dashboard boots as its own FastAPI/uvicorn process, renders one real
+- [x] 07-01-PLAN.md — Tracer: dashboard boots as its own FastAPI/uvicorn process, renders one real
   queue row, bulk-approve reaches the unmodified publish/orchestrator.py chokepoint; CSRF gate and
   Tailscale-only bind proven from the start (Wave 1)
+
 - [ ] 07-02-PLAN.md — REQ-028 graduation state machine (migration, rolling-window promotion,
   immediate channel-scoped demotion, REQ-008-reused unreachable-by-any-agent thresholds) + dashboard
   Autonomy view (Wave 2)
-- [ ] 07-03-PLAN.md — Parameterize ops/install_service.ps1 for a second NSSM service (authoring
+
+- [x] 07-03-PLAN.md — Parameterize ops/install_service.ps1 for a second NSSM service (authoring
   only, per D-56; installation is an operator action) (Wave 2)
-- [ ] 07-04-PLAN.md — Backup restore-and-verify into an isolated scratch schema, content-verified
+
+- [x] 07-04-PLAN.md — Backup restore-and-verify into an isolated scratch schema, content-verified
   per D-60 (Wave 2)
-- [ ] 07-05-PLAN.md — Health checks: stale token, real scraper block-rate signal (D-59),
+
+- [x] 07-05-PLAN.md — Health checks: stale token, real scraper block-rate signal (D-59),
   orchestrator build-identity (D-56) (Wave 2)
+
 - [ ] 07-06-PLAN.md — Cost & Performance, Health, and Backups dashboard views; composed home page;
   full UI-SPEC token sheet, vendored htmx + icon sprite, accessibility pass (Wave 3)
 
@@ -729,7 +738,7 @@ verified, and what to change in the roadmap.
 | 4. Research engine | 5/6 | In Progress | Criterion 2 is **MET** (04-04) — a deliberately broken selector heals to a replacement proven working by re-running it, and a malformed-but-non-empty extraction (including the HTTP-200-with-refusal-body shape) heals rather than being ingested; three controls each mutation-verified. REQ-017 itself stays **PARTIAL**: no selector has seen a live page, no frontier model has generated one, and the weekly canary is 04-06's. Criterion 3 is **PARTIAL, 2 of 3 clauses** (04-03) — the egress clause needs a residential proxy purchase and refuses fail-closed until then; it is not counted as met. 04-05 adds a SECOND fail-closed egress refusal (Google Trends) rather than a second proof, and its YouTube live path is **UNVERIFIED** pending an operator-created `youtube_api_key`; both skip with asserted reasons |
 | 5. Agent team and strategy cascade | 5/5 | In Progress|  |
 | 6. Learning loop | 5/5 | In Progress|  |
-| 7. Dashboard, graduation and hardening | 0/TBD | Not started | - |
+| 7. Dashboard, graduation and hardening | 4/6 | In Progress|  |
 
 ---
 *Roadmap created: 2026-08-24. Phase structure taken verbatim from `GSD_KICKOFF.md` §4.*
