@@ -1,0 +1,110 @@
+{#
+  Health, as a SECTION -- included by index.html and by the standalone
+  health.html.
+
+  THE TWO EMPTY STATES BELOW ARE NOT THE SAME STATE and the whole panel is built
+  around saying so. "All systems healthy" is EVIDENCE: a check ran and found
+  nothing. "Health has not been checked yet" is the ABSENCE of evidence, and it
+  is amber rather than green because absence of data is not evidence of health.
+  07-UI-SPEC calls this the single most important empty-state decision in the
+  phase.
+
+  No `| safe` anywhere in this file, and there must not be: a finding's body is
+  assembled from event detail that can include a raw exception string (T-07-19,
+  and this project has already shipped that bug once in notify/telegram.py).
+#}
+<section id="health" aria-labelledby="health-heading">
+  <h2 id="health-heading">Health</h2>
+
+  {% if not checked %}
+  {#
+    THE UNKNOWN STATE. Warning-amber, per the Color table, because nothing is
+    known -- not because something is wrong.
+  #}
+  <div class="empty-state empty-state-warning" role="status">
+    <svg class="icon icon-warning" aria-hidden="true" focusable="false">
+      <use href="/static/icons.svg#alert-triangle"></use>
+    </svg>
+    <h3>Health has not been checked yet</h3>
+    <p>
+      No health run is on record. This is different from “all clear” — trigger
+      one from the scheduler or wait for the next cycle.
+    </p>
+  </div>
+
+  {% elif not findings %}
+  {#
+    THE GOOD STATE. Success-green, paired with the check-circle icon and the
+    time of the run, so it reads as a positive statement rather than as silence.
+  #}
+  <div class="empty-state empty-state-success" role="status">
+    <svg class="icon icon-success" aria-hidden="true" focusable="false">
+      <use href="/static/icons.svg#check-circle"></use>
+    </svg>
+    <h3>All systems healthy</h3>
+    <p>No open findings as of {{ checked_at }}.</p>
+  </div>
+
+  {% else %}
+  <p class="panel-lede">
+    {{ total_findings }} open finding(s) as of {{ checked_at }}.
+  </p>
+
+  <ul class="finding-list">
+    {% for finding in findings %}
+    {#
+      SEVERITY IS NEVER COLOUR ALONE. Three redundant channels on every row:
+        1. SHAPE  -- a distinct glyph per tier, not one glyph re-tinted.
+        2. TEXT   -- the tier's own word, printed, uppercase.
+        3. POSITION -- Critical sorted to the top by the route, whatever the
+           timestamp, so a scan of the first row is a scan of the worst problem.
+    #}
+    <li class="finding finding-{{ finding.css }}">
+      <details>
+        <summary class="finding-summary">
+          <svg class="icon icon-{{ finding.css }}" aria-hidden="true" focusable="false">
+            <use href="/static/icons.svg#{{ finding.icon }}"></use>
+          </svg>
+          <span class="tier-badge tier-{{ finding.css }}">{{ finding.label }}</span>
+          <span class="finding-title">{{ finding.title }}</span>
+          {#
+            The chevron is the ONLY icon-only control on this row, so it carries
+            the accessible name. Without it a screen reader announces the
+            summary as its text alone and the toggle affordance is invisible --
+            07-UI-SPEC's open checker recommendation, which is not optional on a
+            console operated at speed on a phone.
+          #}
+          <svg
+            class="icon chevron"
+            role="img"
+            aria-label="Show details for {{ finding.title }}"
+            focusable="false"
+          >
+            <use href="/static/icons.svg#chevron-down"></use>
+          </svg>
+        </summary>
+        <div class="finding-body">
+          <p class="label">{{ finding.kind }} · {{ finding.subject }}</p>
+          <p>{{ finding.body }}</p>
+        </div>
+      </details>
+    </li>
+    {% endfor %}
+  </ul>
+
+  {% if hidden %}
+  {#
+    07-UI-SPEC's `⚠ unresolved` overflow row. The spec asked the planner to pick
+    a default and record it as an assumption; ten is the spec's own suggestion.
+    Because Critical sorts first, the findings BELOW this line are always the
+    least severe -- collapsing them hides the quietest news, never the loudest.
+  #}
+  <p class="notice-line">
+    Showing the {{ findings | length }} most severe.
+    <a href="/health">Show all {{ total_findings }}</a> — the hidden
+    {{ hidden }} are the lowest-severity ones, because Critical findings always
+    sort to the top.
+  </p>
+  {% endif %}
+  {% endif %}
+</section>

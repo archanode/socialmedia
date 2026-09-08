@@ -30,7 +30,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from dashboard.routes import approvals, graduation, performance
+from dashboard.routes import approvals, backups, graduation, health, performance
 
 __all__ = ["app", "templates"]
 
@@ -58,3 +58,5 @@ app.mount("/static", StaticFiles(directory=str(_HERE / "static")), name="static"
 app.include_router(approvals.router)
 app.include_router(graduation.router)
 app.include_router(performance.router)
+app.include_router(health.router)
+app.include_router(backups.router)

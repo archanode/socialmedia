@@ -1023,11 +1023,29 @@ def check_health(
         # intent kind), and splatting collides with this event's own `kind`
         # with a TypeError from inside the failure-reporting path -- i.e. the
         # health check would crash on precisely the condition it was reporting.
+        #
+        # `severity`, `title` and `body` are recorded HERE, by the process that
+        # ran the check, and that is a D-56 requirement rather than a
+        # convenience. The dashboard is a separate service and
+        # `tests/test_health.py::test_build_identity_is_not_reachable_from_the_
+        # dashboard_process` forbids it from importing this module at all -- so
+        # a health panel that wanted to tier findings would otherwise have to
+        # keep its own copy of `SEVERITY_BY_KIND`, which is a second severity
+        # policy that can disagree with this one about how loud a real problem
+        # is. Writing the severity into the event means the operator reads the
+        # tier the CHECK assigned, not one a reader re-derived later.
+        #
+        # `severity_for`, not a `.get`: an unmapped kind must come out
+        # `critical`, and going through the function is what keeps that
+        # loud-by-default rule in one place.
         log_event(
             conn,
             "health.finding",
             kind=finding.kind,
             subject=finding.subject,
+            severity=severity_for(finding.kind),
+            title=finding.title,
+            body=finding.body,
             detail=finding.detail,
         )
         if finding.key in suppressed:

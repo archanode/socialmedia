@@ -1,0 +1,15 @@
+{#
+  Health on its own page, rendering EVERY finding.
+
+  The composed home page includes the same section capped at ten with a
+  "Show all N" link pointing here, so this page is where that link's promise is
+  kept. A thin wrapper around `health_section.html` and nothing else -- the
+  markup exists once and the two surfaces cannot drift.
+#}
+{% extends "base.html" %}
+{% block title %}Health — Media System{% endblock %}
+
+{% block content %}
+<h1>Health</h1>
+{% include "health_section.html" %}
+{% endblock %}

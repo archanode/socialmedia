@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import ast
 import pathlib
+import re
 
 import pytest
 from fastapi.testclient import TestClient
@@ -36,6 +37,16 @@ from dashboard.auth import CSRF_HEADER, csrf_token
 from tests.conftest import seed_generated_item, seed_pending_approval
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+#: `{# ... #}`, non-greedy, across lines. Jinja comments are removed from a
+#: template before the autoescape scan reads it, so a comment EXPLAINING that
+#: `| safe` is forbidden is not itself a violation. The negative control beside
+#: the scan proves this does not also remove the real filter.
+_JINJA_COMMENT = re.compile(r"\{#.*?#\}", re.DOTALL)
+
+
+def _strip_jinja_comments(source: str) -> str:
+    return _JINJA_COMMENT.sub("", source)
 
 #: TestClient's own origin. Same-origin requests carry this; a forged request
 #: carries anything else.
@@ -397,6 +408,14 @@ def test_the_app_never_disables_jinja_autoescaping():
     a TEMPLATE filter, so app.py could never contain a real one -- only prose
     about it, which is exactly what tripped it. A per-field escape bypass would
     live in the templates, so that is where it is looked for.
+
+    AND THE SAME MISTAKE, ONE LAYER IN. 07-06 hit it again: the scan below read
+    `| safe` inside a Jinja COMMENT explaining that `| safe` must never be used,
+    and failed two templates for documenting the rule they obey. A check that
+    forbids talking about the thing it forbids is a check somebody eventually
+    deletes -- and deleting it takes the real guard with it. Comments are
+    stripped first now, and the negative control below proves the stripper does
+    not eat the real filter along with them.
     """
     source = (REPO_ROOT / "dashboard" / "app.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
@@ -406,13 +425,45 @@ def test_the_app_never_disables_jinja_autoescaping():
                 isinstance(node.value, ast.Constant) and node.value.value is False
             ), "autoescaping is explicitly disabled in dashboard/app.py"
 
+    templates = sorted((REPO_ROOT / "dashboard" / "templates").rglob("*.html"))
+    # NON-VACUITY FLOOR. Three checks in this phase passed while examining
+    # nothing; a loop over a mistyped glob would make this the fourth.
+    assert templates, "the template scan found no templates -- the scan is broken"
+
     offenders = []
-    for template in sorted((REPO_ROOT / "dashboard" / "templates").rglob("*.html")):
-        body = template.read_text(encoding="utf-8")
+    for template in templates:
+        body = _strip_jinja_comments(template.read_text(encoding="utf-8"))
         for bypass in ("|safe", "| safe", "autoescape false", "{% autoescape off"):
             if bypass in body:
                 offenders.append(f"{template.name}: {bypass}")
     assert not offenders, (
         f"a template bypasses autoescaping: {offenders}. Captions rendered here "
         f"are model-written text (T-07-04)."
+    )
+
+
+def test_the_autoescape_scan_would_catch_a_planted_safe_filter(tmp_path):
+    """
+    Negative control for the scan above, running the REAL comment stripper.
+
+    Plants both shapes at once: a comment that merely MENTIONS the filter, which
+    must be ignored, and a real filter, which must not. Without this, stripping
+    comments could silently widen into stripping everything and the scan would
+    pass over any template at all.
+    """
+    planted = tmp_path / "planted.html"
+    planted.write_text(
+        "{# this comment says | safe and must be ignored #}\n"
+        "<p>{{ finding.body | safe }}</p>\n",
+        encoding="utf-8",
+    )
+    stripped = _strip_jinja_comments(planted.read_text(encoding="utf-8"))
+
+    assert "| safe" in stripped, "the stripper ate the real filter"
+    assert "must be ignored" not in stripped, "the comment was not stripped"
+
+    comment_only = tmp_path / "comment_only.html"
+    comment_only.write_text("{# no | safe here #}\n<p>{{ x }}</p>", encoding="utf-8")
+    assert "safe" not in _strip_jinja_comments(
+        comment_only.read_text(encoding="utf-8")
     )

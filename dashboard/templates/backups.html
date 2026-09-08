@@ -1,0 +1,12 @@
+{#
+  Backups on its own page. A thin wrapper around `backups_section.html`, which
+  is also the swap target of the Verify-now POST -- one piece of markup, three
+  surfaces, no drift.
+#}
+{% extends "base.html" %}
+{% block title %}Backups — Media System{% endblock %}
+
+{% block content %}
+<h1>Backups</h1>
+{% include "backups_section.html" %}
+{% endblock %}
