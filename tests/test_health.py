@@ -925,6 +925,245 @@ def test_block_rate_the_ingest_seam_writes_the_event_the_health_check_reads():
 
 
 # ---------------------------------------------------------------------------
+# 8. Build identity (D-56) -- the orchestrator's build, never the reporter's
+# ---------------------------------------------------------------------------
+
+
+def log_started(conn, *, git_sha: str) -> None:
+    from db.client import log_event
+
+    log_event(conn, "orchestrator.started", git_sha=git_sha, pid=4242)
+
+
+@pytest.mark.slow
+def test_build_identity_the_orchestrator_records_its_sha_at_startup(clean_ops_tables):
+    """
+    The marker half. Without something written at startup there is nothing to
+    compare a fresh checkout against, and the check is decorative.
+    """
+    from orchestrator.main import record_build_identity
+
+    conn = clean_ops_tables
+    recorded = record_build_identity(conn)
+
+    row = conn.execute(
+        "SELECT detail FROM events WHERE category = 'orchestrator.started'"
+    ).fetchone()
+    assert row is not None, "startup wrote no build marker"
+    detail = row[0]
+    if isinstance(detail, str):
+        detail = json.loads(detail)
+    assert detail["git_sha"] == recorded
+    assert isinstance(detail["pid"], int)
+
+
+@pytest.mark.slow
+def test_build_identity_a_running_orchestrator_older_than_the_checkout_fires(
+    clean_ops_tables, monkeypatch
+):
+    """
+    The 2026-09-08 incident, made visible.
+
+    The orchestrator ran an 80-minute-old build while every panel showed green.
+    D-56's split into two services makes that confusion EASIER, not harder, so
+    the defect it introduces has to be closed by design rather than by
+    remembering to check.
+    """
+    conn = clean_ops_tables
+    log_started(conn, git_sha="a" * 40)
+    monkeypatch.setattr(health, "_current_git_sha", lambda: "b" * 40)
+
+    findings = health.check_health(conn, FakeNotificationPort())
+
+    assert "orchestrator.stale_build" in kinds(findings)
+    stale = [f for f in findings if f.kind == "orchestrator.stale_build"][0]
+    assert "restart" in stale.body.lower(), "a page that names no action gets scrolled past"
+    assert stale.detail["running_sha"].startswith("a")
+    assert stale.detail["checkout_sha"].startswith("b")
+
+
+@pytest.mark.slow
+def test_build_identity_an_orchestrator_on_the_current_checkout_is_not_a_finding(
+    clean_ops_tables, monkeypatch
+):
+    conn = clean_ops_tables
+    log_started(conn, git_sha="c" * 40)
+    monkeypatch.setattr(health, "_current_git_sha", lambda: "c" * 40)
+
+    assert "orchestrator.stale_build" not in kinds(
+        health.check_health(conn, FakeNotificationPort())
+    )
+
+
+@pytest.mark.slow
+def test_build_identity_the_latest_startup_wins_not_the_first(
+    clean_ops_tables, monkeypatch
+):
+    """
+    A restart onto the new build must CLEAR the finding. Reading the earliest
+    marker would leave the alert firing forever after the operator did exactly
+    what it asked for -- which teaches them the alert is broken.
+    """
+    conn = clean_ops_tables
+    log_started(conn, git_sha="a" * 40)
+    log_started(conn, git_sha="d" * 40)
+    monkeypatch.setattr(health, "_current_git_sha", lambda: "d" * 40)
+
+    assert "orchestrator.stale_build" not in kinds(
+        health.check_health(conn, FakeNotificationPort())
+    )
+
+
+@pytest.mark.slow
+def test_build_identity_a_machine_with_no_git_never_false_positives(
+    clean_ops_tables, monkeypatch
+):
+    """
+    `git rev-parse` can fail -- no git on PATH, a deployment from an archive,
+    a permissions problem. An unreadable checkout is not evidence that the
+    orchestrator is stale, and reporting it as one would page about the health
+    check's own environment.
+    """
+    conn = clean_ops_tables
+    log_started(conn, git_sha="a" * 40)
+    monkeypatch.setattr(health, "_current_git_sha", lambda: None)
+
+    assert "orchestrator.stale_build" not in kinds(
+        health.check_health(conn, FakeNotificationPort())
+    )
+
+
+@pytest.mark.slow
+def test_build_identity_an_orchestrator_that_never_started_is_not_a_stale_build(
+    clean_ops_tables, monkeypatch
+):
+    """
+    No startup marker means the orchestrator has not run since this check
+    shipped -- or is not running at all, which `events.silent` already covers
+    and covers better. Firing here would double-page one condition under two
+    names.
+    """
+    conn = clean_ops_tables
+    monkeypatch.setattr(health, "_current_git_sha", lambda: "e" * 40)
+
+    assert "orchestrator.stale_build" not in kinds(
+        health.check_health(conn, FakeNotificationPort())
+    )
+
+
+def test_build_identity_never_reads_the_reporting_processs_own_version():
+    """
+    D-56's actual property, and the one a behavioural test cannot see.
+
+    The defect the split introduces is a health panel reporting the version of
+    whatever process is ASKING. This check is immune by construction -- it
+    compares a SHA the orchestrator wrote at its own startup against a fresh
+    read of the checkout on disk, and never reads the calling process's
+    identity at all -- but "immune by construction" is worth asserting, because
+    the tempting one-line change (report our own SHA when there is no marker)
+    would look like a robustness improvement and would silently reintroduce
+    exactly the 2026-09-08 failure.
+    """
+    source = (REPO_ROOT / "ops" / "health.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    func = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and node.name == "_build_identity"
+    )
+    body = ast.dump(func)
+
+    for forbidden in ("__version__", "sys.executable", "sys.argv", "getpid"):
+        assert forbidden not in body, forbidden
+
+
+def test_build_identity_is_not_reachable_from_the_dashboard_process():
+    """
+    The structural half of D-56. The dashboard is a SEPARATE service; a route
+    that ran this check would be computing "the current build" in the wrong
+    process, which is the confusion the split is supposed to make impossible.
+    The dashboard reads `health.finding` rows the orchestrator wrote.
+    """
+    dashboard = REPO_ROOT / "dashboard"
+    if not dashboard.is_dir():
+        pytest.skip("no dashboard package in this checkout")
+
+    offenders = []
+    for path in sorted(dashboard.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and (node.module or "").startswith(
+                "ops.health"
+            ):
+                offenders.append(f"{path.name}: from {node.module}")
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.startswith("ops.health"):
+                        offenders.append(f"{path.name}: import {alias.name}")
+
+    assert not offenders, (
+        f"the dashboard must not run health checks in its own process: {offenders}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Severity, and the marker that tells "0 findings" from "never ran"
+# ---------------------------------------------------------------------------
+
+
+def test_severity_every_kind_any_check_can_emit_has_one():
+    expected = {
+        "pipeline.stalled",
+        "spend.refused",
+        "events.silent",
+        "dead_letter.unresolved",
+        "intent.stale",
+        "asset_bucket",
+        "ffmpeg_toolchain",
+        "credential.stale",
+        "scrape.block_rate",
+        "orchestrator.stale_build",
+    }
+    assert expected <= set(health.SEVERITY_BY_KIND)
+    assert set(health.SEVERITY_BY_KIND.values()) <= {"critical", "warning"}
+
+
+def test_severity_an_unmapped_kind_is_loud_by_default():
+    """
+    Loud by default, never silently downgraded. A finding kind added later
+    without a severity entry has to page like the worst case, or the safe
+    direction becomes the one you have to remember.
+    """
+    assert health.severity_for("something.nobody.mapped") == "critical"
+    assert health.severity_for("pipeline.stalled") == "critical"
+
+
+@pytest.mark.slow
+def test_severity_the_health_checked_marker_is_written_even_with_zero_findings(
+    clean_ops_tables,
+):
+    """
+    07-06's health view has to tell "0 findings" from "the check never ran",
+    and those look identical if the only evidence is an absence of
+    `health.finding` rows.
+    """
+    conn = clean_ops_tables
+
+    assert health.check_health(conn, FakeNotificationPort()) == []
+
+    row = conn.execute(
+        "SELECT detail FROM events WHERE category = 'health.checked' "
+        "ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    assert row is not None, "a run with nothing wrong still has to leave a marker"
+    detail = row[0]
+    if isinstance(detail, str):
+        detail = json.loads(detail)
+    assert detail["findings"] == 0
+    assert detail["kinds"] == []
+
+
+# ---------------------------------------------------------------------------
 # Alert hygiene
 # ---------------------------------------------------------------------------
 
