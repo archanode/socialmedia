@@ -575,7 +575,7 @@ there is no UI before this point. Stack is FastAPI + HTMX + Jinja2: a small conv
 AI agent maintains well. Streamlit's rerun model is wrong for transactional approvals; React adds an
 API boundary an approve/reject queue does not need.
 
-**Plans**: 5/6 plans executed
+**Plans**: 6/6 plans executed
 
 Plans:
 
@@ -596,7 +596,7 @@ Plans:
 - [x] 07-05-PLAN.md — Health checks: stale token, real scraper block-rate signal (D-59),
   orchestrator build-identity (D-56) (Wave 2)
 
-- [ ] 07-06-PLAN.md — Cost & Performance, Health, and Backups dashboard views; composed home page;
+- [x] 07-06-PLAN.md — Cost & Performance, Health, and Backups dashboard views; composed home page;
   full UI-SPEC token sheet, vendored htmx + icon sprite, accessibility pass (Wave 3)
 
 ---
@@ -738,7 +738,7 @@ verified, and what to change in the roadmap.
 | 4. Research engine | 5/6 | In Progress | Criterion 2 is **MET** (04-04) — a deliberately broken selector heals to a replacement proven working by re-running it, and a malformed-but-non-empty extraction (including the HTTP-200-with-refusal-body shape) heals rather than being ingested; three controls each mutation-verified. REQ-017 itself stays **PARTIAL**: no selector has seen a live page, no frontier model has generated one, and the weekly canary is 04-06's. Criterion 3 is **PARTIAL, 2 of 3 clauses** (04-03) — the egress clause needs a residential proxy purchase and refuses fail-closed until then; it is not counted as met. 04-05 adds a SECOND fail-closed egress refusal (Google Trends) rather than a second proof, and its YouTube live path is **UNVERIFIED** pending an operator-created `youtube_api_key`; both skip with asserted reasons |
 | 5. Agent team and strategy cascade | 5/5 | In Progress|  |
 | 6. Learning loop | 5/5 | In Progress|  |
-| 7. Dashboard, graduation and hardening | 5/6 | In Progress|  |
+| 7. Dashboard, graduation and hardening | 6/6 | In Progress|  |
 
 ---
 *Roadmap created: 2026-08-24. Phase structure taken verbatim from `GSD_KICKOFF.md` §4.*
