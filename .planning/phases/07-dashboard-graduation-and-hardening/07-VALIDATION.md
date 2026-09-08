@@ -22,7 +22,42 @@ created: 2026-09-08
 | **Config file** | `pyproject.toml` → `[tool.pytest.ini_options]` — `pythonpath = ["."]`, `testpaths = ["tests"]`, `markers = ["slow: ..."]` |
 | **Quick run command** | `.venv\Scripts\python.exe -m pytest tests/test_<module>.py -q` |
 | **Full suite command** | `.venv\Scripts\python.exe -m pytest tests/ -q -m "slow or not slow"` |
-| **Estimated runtime** | Module-scoped ~10–60s. **Full suite: 14+ MINUTES per chunk** — measured 2026-09-08 (113 tests / 851s, 440 tests / 868s). |
+| **Estimated runtime** | Module-scoped ~10–60s. **Full suite: ~13 HOURS. Not a usable gate.** See correction below. |
+
+**⚠ THE "FULL SUITE GREEN" GATE IS NOT ACHIEVABLE, AND THIS FILE SAID OTHERWISE.**
+
+This row originally read *"Full suite: 14+ minutes per chunk"*, derived from two Phase-6 subset runs
+on 2026-09-08 (113 tests / 851s and 440 tests / 868s) and generalised to the whole suite. **That
+generalisation was wrong by roughly two orders of magnitude**, and it was repeated into all six
+Phase-7 executor briefings before anyone tested it.
+
+Measured 2026-09-08 by the 07-06 executor: a full run reached **~9% after 70 minutes**, all green,
+before being killed. The suite is **3,513 tests** (`--collect-only`, up from the 2,041 recorded at
+Phase 3). Extrapolated, a full pass is on the order of **13 hours** — it is not a gate, it is an
+overnight job.
+
+The arithmetic was available the whole time and nobody did it: 553 tests took 14 minutes, so 3,513
+was never going to take 14. Both source figures were subset timings; treating a subset rate as a
+whole-suite rate is the same shape of error as reading a filtered test command's exit code as
+coverage — the number was real, the inference from it was not.
+
+**The gate this phase actually uses instead — a blast radius**, run in one process:
+
+```
+pytest tests/test_backup.py tests/test_backup_restore.py tests/test_dashboard_approvals.py \
+       tests/test_dashboard_csrf.py tests/test_dashboard_graduation.py tests/test_dashboard_health.py \
+       tests/test_dashboard_home.py tests/test_dashboard_performance.py tests/test_graduation.py \
+       tests/test_health.py tests/test_health_asset_bucket.py tests/test_install_service_script.py \
+       tests/test_outbox.py tests/test_paging.py tests/test_permission_discipline.py \
+       tests/test_production_wiring.py tests/test_publish_idempotency.py tests/test_submit_variant.py -q
+```
+
+Everything Phase 7 wrote, plus the live publish path it refactored. **Say "blast radius green", never
+"suite green"** — the second is a claim this project cannot currently afford to make, and claiming it
+anyway would be exactly the laundering CLAUDE.md exists to prevent.
+
+**Worth a future phase:** a 13-hour suite is itself a defect. Most of the cost is per-test round
+trips to a network-backed Supabase test project. Nothing in this phase addresses it.
 
 **⚠ The suite serialises on a shared database lock.** `conftest.py` takes an advisory lock and a
 second run *waits up to 30 minutes* rather than corrupting both. Measured 2026-09-08: a 7-minute
