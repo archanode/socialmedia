@@ -843,14 +843,27 @@ operator overrides — see the open question below.
   5. The calendar honours an active override, and a test proves the cascade's value is used when no
      override exists — so the override path cannot silently become the only path.
 
-  6. Frequency values that the allocator cannot satisfy are REFUSED AT ENTRY with a named reason,
-     not accepted and silently mis-allocated. **This is a prerequisite, not a nicety:**
-     `strategy/allocator.py`'s `math.ceil` bounds the floor and not the resulting share, and
-     `.planning/GOVERNANCE-KEYS.md` establishes that **no legal `exploration_floor` works for
-     exactly 7 posts/week**. A Frequency tab hands the operator the control that walks into that
-     defect, so either the rounding is fixed or the unreachable values are refused with an
-     explanation. Deciding which is the planner's call; pretending the interaction does not exist is
-     not an option.
+  6. Frequency values the exploration band cannot satisfy are REFUSED AT ENTRY with the reason
+     named, not accepted and silently mis-allocated.
+
+     > **CORRECTED 2026-09-08 — this is NOT a rounding defect, and "fix the allocator" is not an
+     > available option.** An earlier draft of this criterion offered the planner a choice between
+     > fixing `math.ceil` and refusing the bad values. Computed against the live formula at
+     > `exploration_floor = 0.15`: at **7 slots the only reachable shares are 1/7 = 14.3% and
+     > 2/7 = 28.6%**, and neither is inside REQ-012's [15%, 25%] band — the band contains no
+     > multiple of 1/7. Same shape at 1, 2 and 3 slots (100%, 50%, 33%). Volumes 4–6 and 8–21 are
+     > satisfiable. Better rounding would only trade "above the ceiling" for "below the floor".
+     >
+     > **So the unsatisfiable set is {1, 2, 3, 7} and it is arithmetic, not a bug.** The planner has
+     > no choice to make here: refuse those volumes at the override entry point, naming the
+     > arithmetic in the refusal.
+     >
+     > **⚠ 7 posts/week is DAILY POSTING**, and this is the operator-facing consequence: at daily
+     > cadence REQ-012's exploration band cannot be honoured as written. Choosing between 28.6%
+     > (over-explore) and 14.3% (below the floor) is a REQ-012 amendment for the operator to make
+     > deliberately. **Surface that as an operator decision in this phase's artifacts — do not
+     > resolve it in code, and do not let a refusal read as "daily posting is unsupported" when the
+     > truth is "daily posting needs a band decision nobody has made."**
 
 **THE COLD-START CAVEAT, stated here rather than discovered in the UI.** Production holds zero
 `strategies`, zero `post_scores` and 970 `pipeline_runs` all of type `tracer`. **The Team view will
