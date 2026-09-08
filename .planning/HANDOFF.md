@@ -1,18 +1,42 @@
 # HANDOFF — read this first when you come back
 
-**Written:** 2026-08-25 16:05 · **Updated:** 2026-08-31 (later) — **THE FIRST
-LIVE POST HAPPENED**, and the code that made it happen has now been reviewed.
-One hand-written item published to Instagram through the real path:
-`ops.submit` → Telegram approval → guard → upload → Zernio → `publications`.
-`publications` id=2, `platform_post_id=6a958f886436ee94a86e110b`,
-`ai_disclosed=true`. REQ-002's disclosure flag is verified **on a real post**.
-That is ROADMAP criterion 1 as amended by D-46.
-**State:** Phases 1 and 2 both sealed. Suite **887 passing** against its own
-database; WINDOWS #21 closed.
-**Merged to `main` and RESTARTED 2026-08-31 22:19** — the running orchestrator is
-on the reviewed build, verified by start-time against commit-time (detail below).
-Note the merge predates the last few `.planning/` commits; see the end of this
-header for what still needs merging.
+**Written:** 2026-08-25 16:05 · **Updated:** 2026-09-08 · **Commits:** 408
+
+**WHERE THE BUILD ACTUALLY IS.** Two phases are sealed. Four more are built and
+audited but **not one of them passed verification**, and none is ticked in
+ROADMAP.md. That gap is the single most important thing on this page: the code
+exists, the artifacts exist, and the phases are still open on purpose.
+
+| phase | built | REVIEW | SECURITY | VERIFICATION | ROADMAP box |
+|---|---|---|---|---|---|
+| 1 Foundations | 6/6 plans | ✓ | ✓ | `passed` | `[x]` shipped 2026-08-25 |
+| 2 Publish path | 7/7 plans | ✓ 7/7 fixed | ✓ 20/20, `threats_open: 0` | `passed` 5/5 | `[x]` shipped 2026-08-31 |
+| 2.1 TikTok | 1 plan, 0 summaries | — | — | — | `[ ]` **operator-gated**, never executed |
+| 3 Generation | 6 plans, **5** summaries | ✓ | ✓ | `gaps_found` 3/5 | `[ ]` |
+| 4 Research | 6/6 plans | ✓ | ✓ | `gaps_found` 1/5 | `[ ]` |
+| 5 Agent team | 5/5 plans | ✓ | ✓ SECURED 18/21, `threats_open: 0` | `gaps_found` 3/6 | `[ ]` |
+| 6 Learning loop | 5/5 plans | ✓ 5 Criticals fixed | ✓ SECURED 23/24 | `gaps_found` 2/7, dispositioned | `[ ]` |
+| 6.1 Attribute-scoped | — | — | — | — | `[ ]` **next**, inserted 2026-09-08 |
+
+**Do not tick 3–6 to tidy the board.** Every one of them is `gaps_found` on
+purpose, and each VERIFICATION.md names exactly which criteria are unmet and
+why. Ticking a box is a completion claim these verdicts do not support — the
+same laundering CLAUDE.md's evidence discipline exists to prevent. `/gsd:ship`
+is what ticks a box, and none of these has shipped.
+
+**The recurring cause, in one line:** the unmet criteria are overwhelmingly
+*operator governance numbers left null* (`exploration_floor`,
+`pairwise_correlation_ceiling`, the Phase-6 governance keys) and *no accumulated
+real post data*, not defective code. Phase 6's own contract records
+`depends_on_satisfied: false`.
+
+**THE FIRST LIVE POST HAPPENED (2026-08-31)** and still stands: one hand-written
+item published to Instagram through the real path — `ops.submit` → Telegram
+approval → guard → upload → Zernio → `publications`. `publications` id=2,
+`platform_post_id=6a958f886436ee94a86e110b`, `ai_disclosed=true`. REQ-002's
+disclosure flag is verified **on a real post**. ROADMAP criterion 1 as amended by
+D-46. **This is still the only live post.**
+
 **PHASE 2 IS SHIPPED — 2026-08-31.** All four sealing artifacts exist, matching
 Phase 1's standard: UAT 61/61, VALIDATION, REVIEW (7/7 findings fixed), SECURITY
 (20/20, `threats_open: 0`), VERIFICATION (`passed`, 5/5 applicable criteria).
@@ -28,9 +52,40 @@ unexecuted.
 — especially DV-1: T-02-09 is closed on MOCK evidence only, because the live
 rotation proof *is* the descoped plan.
 
-**Commits:** 163 at that point; **194 as of 2026-09-03.** Phase 3 is planned and
-verified — see the 2026-09-03 block below for the single operator action that
-unblocks execution.
+**Suite size:** the last counted figure is **2041 unique tests passing, 0
+failing**, recorded in `03-VERIFICATION.md` on 2026-09-05 and run in three
+chunks. Phases 4, 5 and 6 have all landed since; the total has not been
+re-counted end to end. The header previously claimed 887 — that was the
+2026-08-31 figure and it was four phases stale.
+
+**⚠ AND THE SUITE IS NOT GREEN.** `WINDOWS.md` entry **42**, recorded
+2026-09-08 08:03, is an open `skipped-test`:
+`tests/test_strategy_promotion.py::test_rollback_rate_reads_rollbacks_over_promotions`
+**fails on `main`, deterministically**, reproduced from the unmodified shared
+checkout at merged HEAD. It is **not** caused by the T-06-15/NF-1 work.
+`rollback_rate` returns `promotions=2, rollbacks=0` — the two `EVENT_PROMOTED`
+rows land inside the window and the `EVENT_ROLLED_BACK` row does not, though all
+three go through the same `log_event` on the same connection microseconds apart.
+Clock skew, category-constant mismatch and migrations 014–016 are all ruled out
+in the entry. **It passed in the 2026-09-07 verification** (chunk r-z, 1057
+passed), so it appeared between then and now. **REQ-023's rollback health metric
+is what is under test — and REQ-023 is one of Phase 6.1's three requirements.**
+Ledger totals: 42 entries, **26 open**, 16 fixed, 0 waived.
+
+**⚠ THE RUNNING ORCHESTRATOR IS ONE COMMIT BEHIND — measured 2026-09-08, not
+assumed.** `MediaSystemOrchestrator` is **Running**, PID 42240, process created
+**2026-09-08 09:02:35**, and `logs/service.log` records `Scheduler started` at
+**09:02:40**. HEAD (`cb3ff4d`, T-06-15's fix) was committed at **10:23:50** — an
+hour and twenty minutes *after* that start. Same method the 2026-08-31 note used:
+start-time against commit-time.
+
+So the working tree is current and **the running process is not**: it does not
+carry `_attribute_predicate`'s by-name refusal, the NF-1 minority-guard fix, or
+anything else in `cb3ff4d`. The code on disk in the service's checkout
+(`C:\Users\dangh\Projects\media`) IS current — Python loaded its modules before
+the merge. **One restart picks it up.** Per the 2026-09-01 warning further down
+this file: do not assume a restart happened because a document said it was due —
+this one was checked.
 
 ---
 
@@ -219,6 +274,56 @@ deserves its own debugging session rather than a guess appended to this one. Fil
 `/gsd:plan-phase 7` — or **6.1**, if you want promotion reachable before the dashboard. 6.1 is the
 smaller of the two and it is what stands between this system and a challenger that can actually be
 adopted.
+
+---
+
+## 2026-09-06 — PHASE 5 IS BUILT, REVIEWED, AUDITED AND VERIFIED
+
+**This section was written on 2026-09-08, backfilled.** Phase 5 was built and verified on
+2026-09-06 and went two days with no HANDOFF entry at all — the file jumped straight from Phase 4
+to Phase 6. Nothing below is new work; it is the record that was missing.
+
+Five plans, all five with SUMMARYs. `05-RESEARCH.md`, `05-REVIEW.md` (deep, 26 files),
+`05-SECURITY.md`, `05-VALIDATION.md`, `05-VERIFICATION.md` all present, plus `deferred-items.md`.
+
+| artifact | verdict |
+|---|---|
+| `05-REVIEW.md` | deep review, 26 files |
+| `05-SECURITY.md` | **SECURED** — 21 threats, 18 closed, `threats_open: 0`, ASVS L1 at depth 2 |
+| `05-VERIFICATION.md` | **gaps_found** — 3/6 criteria MET, 1 PARTIAL, 1 BLOCKED, 1 NOT MET |
+
+**All three shortfalls share one cause: an operator governance number left null.** This is not
+defective code.
+
+- **Criterion 1 (cycle → populated calendar) — PARTIAL.** The mechanism is proven end to end
+  through the production state machine, but the calendar leg has **never executed on the
+  production path**. Every cycle proof in the repo — the seeded cycle, 05-01's live tracer,
+  05-05's degraded-live cycle — monkeypatches `resolve_exploration_floor` out, because
+  `exploration_floor` is null and the real resolver raises `InvariantNotSet`.
+  `orchestrator/stages/strategy_stage.py:934` is the first statement of `run_calendar`, so the
+  stage cannot complete unattended. The production database holds **zero `strategies` rows, zero
+  `strategy.*` events, zero `cost_ledger` rows** — the cascade has never run there.
+- **Criterion 3 (exploration slots in the 15–25% band) — BLOCKED**, same null. And a second,
+  separately measured problem: `EXPLORATION_FLOOR_BAND` validates the **floor**, not the resulting
+  **share**. `math.ceil` pushes the share above the 25% ceiling at 6 of 21 legal weekly volumes at
+  floor 0.20 (6 posts/week → 33.3%), and at 26 of 63 legal combinations overall. The phase
+  discloses this rather than hiding it, but criterion 3's literal band is not what the code holds.
+  **Needs an operator decision:** does the 25% ceiling bind the SHARE (which forces a minimum
+  weekly volume) or only the floor?
+- **Criterion 5 (pairwise attribute correlation below ceiling) — NOT MET**, three independent
+  reasons: `pairwise_correlation_ceiling` is null so the "defined ceiling" is defined nowhere;
+  `audit_calendar_correlation` has **zero production callers**, so nothing it measures reaches
+  `pipeline_stages.output_json`; and `05-REVIEW` **WR-06 is unfixed** — `_load_window` still
+  filters on `ci.asset_id` alone, pooling channels whose vocabularies are chosen independently.
+
+**To unblock Phase 5:** write `exploration_floor` (0.15–0.25) and `pairwise_correlation_ceiling`
+into `config/invariants.yaml`, then run one cycle with **no monkeypatch** against the production
+database. Until then criteria 1, 3 and 5 cannot be re-verified.
+
+**`deferred-items.md` logged a broken-ledger bug** — `WINDOWS.md` entry 32 carried an invalid
+`kind` (`structural-gap`), which made *every* `windows append` fail, silently, since it was added.
+**Fixed later, in Phase 6** (commit `4337699`, "I invented a kind value and broke the ledger
+tooling"). The ledger reads clean today: 42 entries, 26 open, 16 fixed, 0 waived.
 
 ---
 

@@ -24,7 +24,11 @@ See: .planning/PROJECT.md (updated 2026-08-24)
 
 **Core value:** The system produces honest, evidence-gated learning about what actually works for
 each brand, and acts on it.
-**Current focus:** Phase 03 — Generation pipeline (Phase 02 shipped 2026-08-31)
+**Current focus:** Phase 6.1 — Attribute-scoped promotion evidence (planning started 2026-09-08).
+Phases 1 and 2 are shipped. Phases 3, 4, 5 and 6 are **built, reviewed, security-audited and
+verified, every one `gaps_found`** — none shipped, none ticked in ROADMAP.md, and that is correct:
+their unmet criteria are overwhelmingly null operator governance numbers and absent real post
+data, not defective code. See the table at the top of `HANDOFF.md`.
 
 ## Current Position
 
