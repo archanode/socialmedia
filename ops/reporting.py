@@ -25,6 +25,29 @@ chokepoint and `tests/test_permission_discipline.py` enforces that nothing else
 constructs one -- but the stronger reason here is composition: the dashboard's
 home page renders five sections on ONE checkout, and a function that opened its
 own would make that page cost five.
+
+EVERY `execute` BELOW TAKES ONE PLAIN STRING LITERAL, and that is a rule rather
+than a style (WINDOWS #51). This module names `post_scores` in prose, so
+`tests/test_scorecard_writer.py`'s Rule D applies to every `execute` here: SQL
+passed as a NAME cannot be read by the scanner at all, and "cannot be scanned"
+lands in the same branch as "violates". The module-level SQL constants this file
+shipped with in 07-06 were exactly that shape, and the scan was red on them from
+`f6506c8` until this was fixed -- REQ-007's clause-1 scan failing project-wide
+because a REPORT held its SELECTs in a variable. `learning/scorecards.py` and
+`sandbox/calibration.py` already write their SQL this way for the same reason.
+The explanatory prose the constants carried is kept, in the comments above each
+literal; a scan whose only fix is "stop explaining the rule" would be a scan
+that deletes the rule.
+
+THE SCORE TABLE IS NOT READ HERE AT ALL. `channel_performance_rows` used to
+`LEFT JOIN post_scores` and aggregate it in SQL; it now asks
+`learning.scorecards.read_matured_post_scores` -- plan 08-02's single ACCESSOR,
+the one legal route to that table from outside `learning/` -- and aggregates the
+typed records it returns in Python. Inlining the literal alone would have turned
+the scan green while leaving a second, independent reading of REQ-004's
+maturation rule sitting in this file: the maturity filter now lives in exactly
+one place, and this module cannot disagree with it because it no longer states
+it.
 """
 
 from __future__ import annotations
@@ -34,6 +57,7 @@ from decimal import Decimal
 
 import psycopg
 
+from learning.scorecards import read_matured_post_scores
 from learning.scoring import CENTRAL_METRIC_BY_PLATFORM
 from metrics.collector import DEFAULT_MATURATION_DAYS, MATURATION_DAYS
 
@@ -42,119 +66,6 @@ __all__ = [
     "channel_performance_rows",
     "latest_health_run",
 ]
-
-
-#: Every asset with its rolling spend. LEFT JOIN so an asset that has spent
-#: nothing still appears -- an asset missing from this list would read as "not
-#: configured" when it means "has not cost anything yet", and those are opposite
-#: pieces of news.
-#:
-#: The window predicate is `recorded_at > now() - interval`, matching
-#: `db.spend_guard.rolling_spend` EXACTLY. A `>=` here would report a spend the
-#: breaker does not count, so the percentage on screen would stop being the
-#: percentage the breaker sees.
-_SPEND_SQL = """
-SELECT a.id,
-       a.slug,
-       a.name,
-       a.status,
-       COALESCE(SUM(c.amount_usd), 0) AS spend
-  FROM assets a
-  LEFT JOIN cost_ledger c
-    ON c.asset_id = a.id
-   AND c.recorded_at > now() - make_interval(days => %s)
- GROUP BY a.id, a.slug, a.name, a.status
- ORDER BY a.name, a.id
-"""
-
-#: Every channel with its published / matured / scored counts, driven FROM
-#: `channels` rather than from `publications`.
-#:
-#: That direction is load-bearing for the cold start. Driving from
-#: `publications` would make a channel that has never published invisible, and
-#: an invisible channel cannot appear in the empty-state copy naming which
-#: platform's maturation window the operator is waiting on -- which is the
-#: entire content of that copy.
-#:
-#: The maturation map and the central-metric map arrive as JSONB PARAMETERS
-#: rather than being interpolated, so this stays one literal string with bound
-#: parameters and adding a platform to either dict changes no SQL at all.
-_PERFORMANCE_SQL = """
-SELECT ch.asset_id,
-       ch.id                                        AS channel_id,
-       ch.platform,
-       ch.handle,
-       COALESCE((%s::jsonb ->> ch.platform)::int, %s) AS maturation_days,
-       count(p.id)                                  AS published,
-       count(p.id) FILTER (
-           WHERE p.published_at IS NOT NULL
-             AND p.published_at
-                 <= now() - make_interval(
-                        days => COALESCE((%s::jsonb ->> ch.platform)::int, %s))
-       )                                            AS matured,
-       count(ps.publication_id) FILTER (
-           WHERE ps.matured_at IS NOT NULL
-       )                                            AS scored,
-       avg(ps.composite_score) FILTER (
-           WHERE ps.matured_at IS NOT NULL
-       )                                            AS avg_score,
-       max(ps.percentile_rank) FILTER (
-           WHERE ps.matured_at IS NOT NULL
-       )                                            AS best_percentile,
-       count(p.id) FILTER (WHERE ps.breakout)       AS breakouts,
-       sum(reading.value)                           AS reach
-  FROM channels ch
-  LEFT JOIN publications p
-    ON p.channel_id = ch.id
-   AND p.status = 'published'
-  LEFT JOIN post_scores ps
-    ON ps.publication_id = p.id
-  LEFT JOIN LATERAL (
-      SELECT max(m.value) AS value
-        FROM metrics_timeseries m
-       WHERE m.publication_id = p.id
-         AND m.metric_name = (%s::jsonb ->> ch.platform)
-  ) reading ON true
- GROUP BY ch.asset_id, ch.id, ch.platform, ch.handle
- ORDER BY ch.platform, ch.handle, ch.id
-"""
-
-#: The last completed health check and every finding that belongs to it.
-#:
-#: "Belongs to it" is an id RANGE, not a timestamp window, and that is the only
-#: correct reading. `ops.health.check_health` writes its findings FIRST and its
-#: `health.checked` marker LAST, so a run's findings are exactly the
-#: `health.finding` rows between the previous marker and the latest one.
-#:
-#: A `ts > now() - interval` window would be wrong twice: it would sweep in the
-#: previous run's findings on a fast cadence, and it would return NOTHING for a
-#: system whose last check was yesterday -- which a panel renders as all-clear,
-#: the precise failure the health view exists to prevent.
-#:
-#: ZERO ROWS MEANS NEVER CHECKED. One row with a NULL finding means checked with
-#: nothing wrong. Both states come back from the same statement, so a reader
-#: cannot get one of them from a stale connection and disagree with itself.
-_LATEST_HEALTH_SQL = """
-WITH checks AS (
-    SELECT id, ts, detail,
-           lag(id) OVER (ORDER BY id) AS prev_id
-      FROM events
-     WHERE category = 'health.checked'
-),
-latest AS (
-    SELECT * FROM checks ORDER BY id DESC LIMIT 1
-)
-SELECT latest.id       AS checked_id,
-       latest.ts       AS checked_at,
-       f.id            AS finding_id,
-       f.detail        AS finding_detail
-  FROM latest
-  LEFT JOIN events f
-    ON f.category = 'health.finding'
-   AND f.id > COALESCE(latest.prev_id, 0)
-   AND f.id < latest.id
- ORDER BY f.id
-"""
 
 
 def asset_spend_rows(conn: psycopg.Connection, window_days: int) -> list[dict]:
@@ -170,7 +81,30 @@ def asset_spend_rows(conn: psycopg.Connection, window_days: int) -> list[dict]:
     that decides whether the system may keep spending money, and binary floating
     point accumulates error in exactly that operation.
     """
-    rows = conn.execute(_SPEND_SQL, (window_days,)).fetchall()
+    # LEFT JOIN so an asset that has spent nothing still appears -- an asset
+    # missing from this list would read as "not configured" when it means "has
+    # not cost anything yet", and those are opposite pieces of news.
+    #
+    # The window predicate is `recorded_at > now() - interval`, matching
+    # `db.spend_guard.rolling_spend` EXACTLY. A `>=` here would report a spend
+    # the breaker does not count, so the percentage on screen would stop being
+    # the percentage the breaker sees.
+    rows = conn.execute(
+        """
+        SELECT a.id,
+               a.slug,
+               a.name,
+               a.status,
+               COALESCE(SUM(c.amount_usd), 0) AS spend
+          FROM assets a
+          LEFT JOIN cost_ledger c
+            ON c.asset_id = a.id
+           AND c.recorded_at > now() - make_interval(days => %s)
+         GROUP BY a.id, a.slug, a.name, a.status
+         ORDER BY a.name, a.id
+        """,
+        (window_days,),
+    ).fetchall()
     return [
         {
             "asset_id": int(asset_id),
@@ -185,7 +119,7 @@ def asset_spend_rows(conn: psycopg.Connection, window_days: int) -> list[dict]:
 
 def channel_performance_rows(conn: psycopg.Connection) -> list[dict]:
     """
-    Per-channel publish and score counts. ONE statement, whole portfolio.
+    Per-channel publish and score counts, for the whole portfolio.
 
     `matured` is computed against `metrics.collector.MATURATION_DAYS` -- REQ-004's
     numbers, IMPORTED rather than restated. A second copy anywhere could drift
@@ -196,11 +130,84 @@ def channel_performance_rows(conn: psycopg.Connection) -> list[dict]:
     one documented place the cross-platform "views" mapping lives (D-44). This
     module does not decide that TikTok views and Instagram reach are the same
     thing; it asks the module that already owns the question.
+
+    THE FOUR SCORE COLUMNS COME FROM THE ACCESSOR, NOT FROM SQL. `scored`,
+    `avg_score`, `best_percentile` and `breakouts` are aggregated in Python over
+    what `learning.scorecards.read_matured_post_scores` returns. That reader is
+    scoped to ONE asset by construction (REQ-013: an unscoped read of every
+    matured score in the system has no legitimate caller), so the cost of this
+    report is ONE statement plus ONE call per asset THAT HAS PUBLISHED SOMETHING
+    -- never one per channel, never one per publication, and never one for an
+    asset whose channels hold no publications, because a publication that does
+    not exist cannot have been scored. That is the batching CLAUDE.md's D-01
+    demands: Supabase is across the network and this page is refreshed on a
+    phone over Tailscale.
+
+    TWO BEHAVIOURS CHANGED WITH THE ROUTE, both narrowly and both deliberately:
+
+    * `breakouts` counts breakouts among MATURED scores only. The old SQL
+      counted `FILTER (WHERE ps.breakout)` with no maturity predicate beside the
+      three filters that had one -- so an unmatured breakout would have been
+      counted on a panel whose every other score number excluded it. REQ-004
+      forbids scoring before the window closes, so such a row is a violation
+      rather than a case; counting it was the inconsistency, not this.
+    * `learning.scorecards.PublicationAssetAmbiguous` propagates. It is raised
+      when a publication's content item and channel name different assets, and
+      it is not caught here on purpose: the panel attributes spend and
+      performance PER BRAND, and a row belonging to no asset in particular is
+      exactly what REQ-013 says must not be resolved quietly. No path in this
+      system produces one today.
     """
     maturation = json.dumps(MATURATION_DAYS)
     central_metric = json.dumps(CENTRAL_METRIC_BY_PLATFORM)
+
+    # Driven FROM `channels` rather than from `publications`, which is
+    # load-bearing for the cold start: driving from `publications` would make a
+    # channel that has never published invisible, and an invisible channel
+    # cannot appear in the empty-state copy naming which platform's maturation
+    # window the operator is waiting on -- the entire content of that copy.
+    #
+    # The maturation map and the central-metric map arrive as JSONB PARAMETERS
+    # rather than being interpolated, so this stays one literal string with
+    # bound parameters and adding a platform to either dict changes no SQL.
+    #
+    # `publication_ids` is what replaces the score join: the ids of this
+    # channel's published posts, so the accessor's per-asset records can be
+    # attributed back to a channel WITHOUT this query naming the score table.
+    # It is aggregated in the same statement rather than fetched in a second
+    # one, so the round-trip count did not change.
     rows = conn.execute(
-        _PERFORMANCE_SQL,
+        """
+        SELECT ch.asset_id,
+               ch.id                                        AS channel_id,
+               ch.platform,
+               ch.handle,
+               COALESCE((%s::jsonb ->> ch.platform)::int, %s) AS maturation_days,
+               count(p.id)                                  AS published,
+               count(p.id) FILTER (
+                   WHERE p.published_at IS NOT NULL
+                     AND p.published_at
+                         <= now() - make_interval(
+                                days => COALESCE(
+                                    (%s::jsonb ->> ch.platform)::int, %s))
+               )                                            AS matured,
+               array_agg(p.id) FILTER (
+                   WHERE p.id IS NOT NULL
+               )                                            AS publication_ids,
+               sum(reading.value)                           AS reach
+          FROM channels ch
+          LEFT JOIN publications p
+            ON p.channel_id = ch.id
+           AND p.status = 'published'
+          LEFT JOIN LATERAL (
+              SELECT max(m.value) AS value
+                FROM metrics_timeseries m
+               WHERE m.publication_id = p.id
+                 AND m.metric_name = (%s::jsonb ->> ch.platform)
+          ) reading ON true
+         GROUP BY ch.asset_id, ch.id, ch.platform, ch.handle
+         ORDER BY ch.platform, ch.handle, ch.id
+        """,
         (
             maturation,
             DEFAULT_MATURATION_DAYS,
@@ -209,23 +216,71 @@ def channel_performance_rows(conn: psycopg.Connection) -> list[dict]:
             central_metric,
         ),
     ).fetchall()
-    return [
-        {
-            "asset_id": int(row[0]),
-            "channel_id": int(row[1]),
-            "platform": row[2],
-            "handle": row[3],
-            "maturation_days": int(row[4]),
-            "published": int(row[5]),
-            "matured": int(row[6]),
-            "scored": int(row[7]),
-            "avg_score": row[8],
-            "best_percentile": row[9],
-            "breakouts": int(row[10]),
-            "reach": row[11],
-        }
-        for row in rows
-    ]
+
+    #: One asset's matured scores, keyed by publication, fetched at most once
+    #: however many channels that asset owns.
+    by_asset: dict[int, dict[int, object]] = {}
+    out: list[dict] = []
+
+    for row in rows:
+        asset_id = int(row[0])
+        # NULL, not an empty array, when the FILTER matched nothing -- a channel
+        # that has published nothing at all.
+        publication_ids = [int(pid) for pid in (row[7] or ())]
+
+        if publication_ids and asset_id not in by_asset:
+            by_asset[asset_id] = {
+                record.publication_id: record
+                for record in read_matured_post_scores(conn, asset_id=asset_id)
+            }
+        scored_by_publication = by_asset.get(asset_id, {})
+
+        # Only this channel's published posts. The old `LEFT JOIN post_scores`
+        # hung off a `publications` join already narrowed to `status =
+        # 'published'`, so a score on a publication in any other state was never
+        # counted, and is not counted now either.
+        scores = [
+            scored_by_publication[pid]
+            for pid in publication_ids
+            if pid in scored_by_publication
+        ]
+
+        # `is not None`, never `or 0` and never truthiness. A composite of 0.0
+        # is a post that was measured and scored zero; a composite of NULL is a
+        # post nothing has scored. `avg()` in SQL skipped the NULLs and kept the
+        # zeros, and so does this -- see `MaturedPostScore`'s docstring, where
+        # collapsing the two is named as the defect these fields exist to
+        # prevent.
+        composites = [
+            s.composite_score for s in scores if s.composite_score is not None
+        ]
+        percentiles = [
+            s.percentile_rank for s in scores if s.percentile_rank is not None
+        ]
+
+        out.append(
+            {
+                "asset_id": asset_id,
+                "channel_id": int(row[1]),
+                "platform": row[2],
+                "handle": row[3],
+                "maturation_days": int(row[4]),
+                "published": int(row[5]),
+                "matured": int(row[6]),
+                "scored": len(scores),
+                # None, not 0.0, when nothing measurable is in there. "Scored
+                # zero" and "nothing scored" are opposite pieces of news and the
+                # panel renders them differently.
+                "avg_score": (
+                    (sum(composites) / len(composites)) if composites else None
+                ),
+                "best_percentile": max(percentiles) if percentiles else None,
+                "breakouts": sum(1 for s in scores if s.breakout),
+                "reach": row[8],
+            }
+        )
+
+    return out
 
 
 def latest_health_run(conn: psycopg.Connection) -> dict:
@@ -248,7 +303,43 @@ def latest_health_run(conn: psycopg.Connection) -> dict:
     file the import is written in. The severity is read from the event, where
     `check_health` recorded it.
     """
-    rows = conn.execute(_LATEST_HEALTH_SQL).fetchall()
+    # "Belongs to it" is an id RANGE, not a timestamp window, and that is the
+    # only correct reading. `ops.health.check_health` writes its findings FIRST
+    # and its `health.checked` marker LAST, so a run's findings are exactly the
+    # `health.finding` rows between the previous marker and the latest one.
+    #
+    # A `ts > now() - interval` window would be wrong twice: it would sweep in
+    # the previous run's findings on a fast cadence, and it would return NOTHING
+    # for a system whose last check was yesterday -- which a panel renders as
+    # all-clear, the precise failure the health view exists to prevent.
+    #
+    # ZERO ROWS MEANS NEVER CHECKED. One row with a NULL finding means checked
+    # with nothing wrong. Both states come back from the same statement, so a
+    # reader cannot get one of them from a stale connection and disagree with
+    # itself.
+    rows = conn.execute(
+        """
+        WITH checks AS (
+            SELECT id, ts, detail,
+                   lag(id) OVER (ORDER BY id) AS prev_id
+              FROM events
+             WHERE category = 'health.checked'
+        ),
+        latest AS (
+            SELECT * FROM checks ORDER BY id DESC LIMIT 1
+        )
+        SELECT latest.id       AS checked_id,
+               latest.ts       AS checked_at,
+               f.id            AS finding_id,
+               f.detail        AS finding_detail
+          FROM latest
+          LEFT JOIN events f
+            ON f.category = 'health.finding'
+           AND f.id > COALESCE(latest.prev_id, 0)
+           AND f.id < latest.id
+         ORDER BY f.id
+        """
+    ).fetchall()
     if not rows:
         return {"checked": False, "checked_at": None, "findings": []}
 
