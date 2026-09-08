@@ -713,7 +713,7 @@ to exhibit low variance, reproduce training-data stereotypes, and shift with pro
 phase is built so that claim can be *tested* — criterion 3 exists for exactly that — and so that the
 system loses nothing if the answer turns out to be no.
 
-**Plans**: 3/5 plans executed, 3 waves
+**Plans**: 4/5 plans executed, 3 waves
 
 Plans:
 
@@ -727,7 +727,7 @@ Plans:
   criterion-1 GDPR type-shape proof, and migration 018's provenance three-way-agreement test
   (Wave 2)
 
-- [ ] 08-04-PLAN.md — The calibration gate: construction-token `CalibrationEvidence`, two new
+- [x] 08-04-PLAN.md — The calibration gate: construction-token `CalibrationEvidence`, two new
   fail-closed governance keys, mutation-tested anti-gaming proof (criterion 6), and the
   predictive-validity-UNKNOWN report (criterion 5) (Wave 2)
 
