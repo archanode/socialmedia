@@ -48,6 +48,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [ ] **Phase 6.1: Attribute-scoped promotion evidence** - INSERTED 2026-09-08 to hold T-06-15's upstream half. Phase 6 closed the gate side: a challenger without a `content_attributes` predicate is refused and the holdout is filtered by the predicate when there is one. What is left is upstream — the Phase-5 cascade does not EMIT the key, so every challenger is refused today
 - [ ] **Phase 7: Dashboard, graduation and hardening** - FastAPI/HTMX dashboard, autonomy graduation, health monitoring, backup verification
 - [ ] **Phase 8: Sandbox — synthetic audience pre-testing** - INSERTED 2026-09-06 at operator request. Aggregate audience personas modelled from public competitor-channel data; posts pre-tested against them before publish. **Pre-filter and prior only, never a KPI (D-53)**
+- [ ] **Phase 9: Multi-project selector, the Team view, and frequency override** - INSERTED 2026-09-08 at operator request. A project selector for a system about to hold more than one asset; a READ-ONLY view of the seven agents' decisions and the feedback acting on them; and per-channel posting frequency the cascade still decides but the operator can override, with the override recorded as a deviation
 
 ## Phase Details
 
@@ -777,4 +778,97 @@ verified, and what to change in the roadmap.
 | 7. Dashboard, graduation and hardening | 6/6 | In Progress|  |
 
 ---
-*Roadmap created: 2026-08-24. Phase structure taken verbatim from `GSD_KICKOFF.md` §4.*
+
+### Phase 9: Multi-project selector, the Team view, and frequency override
+
+**INSERTED 2026-09-08**, operator request. Not in Brief §B and not in `GSD_KICKOFF.md` §4 — new
+scope, recorded as such.
+
+**Goal**: The operator can work in a system that holds more than one project, see what the seven
+agents actually decided and what feedback moved them, and override a channel's posting frequency
+without silently taking that decision away from the cascade.
+
+**Depends on**: Phase 7 (the dashboard this extends), Phase 5 (the cascade and the critique
+machinery the Team view reads), Phase 6 (`agent_scorecards`, which Growth & Analytics alone writes).
+**Requirements**: REQ-007 (constraining), REQ-008, REQ-028, plus a provenance requirement for
+operator overrides — see the open question below.
+
+**D-63 — the three decisions that define this phase, operator 2026-09-08:**
+
+1. **The Team view is READ-ONLY.** It shows each agent's decisions, its scorecard, and the critique
+   it received. **It writes nothing.** REQ-007 makes Growth & Analytics the single writer of agent
+   assessments through `learning/scorecards.py`; a dashboard that could write there would put a
+   second writer behind the very chokepoint whose scan was just found to have a Python-shaped blind
+   spot (`WINDOWS`, REQ-007 entry). The view must also show Growth's own exclusion from its rollup
+   (`AgentKPIRollup.unassessable`) rather than quietly omitting the row — an oversight mechanism
+   that cannot assess itself is a fact the operator should see, not a gap in a table.
+
+2. **Frequency stays a CASCADE decision; the operator may override per channel, and the override is
+   recorded as an explicit DEVIATION.** `posts_per_week` is produced by the CMO/SMM cascade and read
+   by `run_calendar` as `slots` (`strategy_stage.py:882-902`). The operator was offered three
+   models — bounds-only, operator-sets-exactly, and override-with-deviation — and chose the third,
+   which keeps the agent decision intact and visible while allowing intervention.
+
+   **The named cost, which this phase must design AGAINST rather than accept:** two sources of truth
+   for one number, and **a stale override outliving the reason it was set**. So an override is not
+   just a value. It carries a reason, an author, a timestamp, and its age is visible wherever the
+   number is shown. A frequency the operator set three months ago for a reason nobody remembers is
+   the failure mode; a number that displays its own provenance is the defence.
+
+3. **A project selector, for a system that currently holds one project.** The schema is already
+   multi-asset (`assets`, per-asset cost, per-asset KPI reads scoped by REQ-013), so this is
+   scoping and UI rather than new modelling. **The risk is the opposite of the obvious one:** not
+   that a view fails for a second asset, but that a view silently AGGREGATES across assets and looks
+   correct while one project's numbers contaminate another's.
+
+**Success Criteria** (what must be TRUE):
+
+  1. Every dashboard view is scoped to the selected project, and a test proves a second asset's rows
+     cannot appear in the first's numbers — asserted with two seeded assets, not one.
+
+  2. The Team view renders all seven agents (`cmo`, `smm`, `copywriter`, `art_director`,
+     `video_producer`, `growth_analytics`, `community_manager`), each showing decisions taken,
+     the scorecard Growth wrote, and critique received from peers — and **Growth's unassessable
+     status is displayed, not omitted**.
+
+  3. **No code path exists by which the dashboard writes `agent_scorecards`, `post_scores`,
+     `posteriors` or `playbook`.** Asserted the way REQ-007's chokepoint is — an AST scan with a
+     derived scope and a planted violation — and, learning from the REQ-007 blind spot found on
+     2026-09-08, **the scan must also refuse a NAMED CALL to a guarded writer, not only raw SQL.**
+
+  4. A per-channel frequency override is recorded with value, reason, author and timestamp; the
+     cascade's own `posts_per_week` remains visible alongside it; and the override's AGE is surfaced
+     wherever the effective number is used. An override with no reason is refused.
+
+  5. The calendar honours an active override, and a test proves the cascade's value is used when no
+     override exists — so the override path cannot silently become the only path.
+
+  6. Frequency values that the allocator cannot satisfy are REFUSED AT ENTRY with a named reason,
+     not accepted and silently mis-allocated. **This is a prerequisite, not a nicety:**
+     `strategy/allocator.py`'s `math.ceil` bounds the floor and not the resulting share, and
+     `.planning/GOVERNANCE-KEYS.md` establishes that **no legal `exploration_floor` works for
+     exactly 7 posts/week**. A Frequency tab hands the operator the control that walks into that
+     defect, so either the rounding is fixed or the unreachable values are refused with an
+     explanation. Deciding which is the planner's call; pretending the interaction does not exist is
+     not an option.
+
+**THE COLD-START CAVEAT, stated here rather than discovered in the UI.** Production holds zero
+`strategies`, zero `post_scores` and 970 `pipeline_runs` all of type `tracer`. **The Team view will
+be empty for weeks**, and the Frequency tab will have no cascade value to override until a strategy
+exists. Empty states are the default condition of this phase exactly as they were for Phase 7 —
+build them first, and make "no agent has run yet" read differently from "this agent did nothing".
+
+**Open question for the planner:** does an operator override need its own provenance requirement, or
+does REQ-033 cover it? REQ-033 separates *synthetic* from *measured*. An operator override is
+neither — it is **human-directed**, a third class. Decide explicitly and record it; do not let a
+human decision get stored in a column whose vocabulary was designed for a different distinction.
+
+**Plans**: TBD
+
+Plans:
+
+- [ ] 09-01: TBD at `/gsd:plan-phase 9`
+
+---
+*Roadmap created: 2026-08-24. Phase structure taken verbatim from `GSD_KICKOFF.md` §4, with Phases
+2.1, 6.1, 8 and 9 inserted later at operator request and marked INSERTED where they appear.*
