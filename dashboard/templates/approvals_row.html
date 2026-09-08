@@ -65,6 +65,15 @@
 <tr id="approval-{{ approval_id }}">
   <td colspan="4">
     <p class="error-line" role="alert">{{ error }}</p>
+    {#
+      Retry is offered ONLY where the approval is still PENDING, which is why
+      it is gated on an explicit flag rather than on `error` being set. After
+      `resolve_pending_approval` has written a decision, a second POST is
+      refused by `ApprovalAlreadyDecided` (CR-02) -- so an ungated button here
+      would be a control that cannot do anything, on the screen where the
+      operator's next move after a dead button is to post by hand.
+    #}
+    {% if retry %}
     <form
       method="post"
       action="/approvals/{{ approval_id }}/approve"
@@ -74,26 +83,59 @@
     >
       <button type="submit" class="secondary">Retry</button>
     </form>
+    {% endif %}
   </td>
 </tr>
 {% else %}
 {#
-  Published. No further action is offered, because there is none: the post
-  exists on a platform and cannot be unpublished. UI-SPEC is explicit that the
-  action buttons disappear rather than being disabled.
+  The outcome of a publish that actually ran. THREE groups, never two.
+
+  CR-03: this used to be the "published" branch, with everything that was not
+  `published` counted as `failed` -- which folded in `needs_operator`, the one
+  status whose entire meaning is that we do NOT know. An unknown channel was
+  reported to the operator as a definite "did not publish". The live
+  `ZernioPublisher` implements no `published_post_id` probe by design, so that
+  is the production adapter's own outcome.
+
+  No action is offered on any of these. A published post cannot be unpublished;
+  an unknown one must not be re-attempted from here at all; and a failed one
+  belongs to `ops.publish_recover` / Health, not to a button that would be
+  refused. UI-SPEC: the action disappears rather than being disabled.
 #}
 <tr id="approval-{{ approval_id }}">
   <td colspan="3">
+    {% if published %}
     <span class="status-published">Published</span>
     {% for result in published %}
     <span class="label">{{ result.platform_post_id }}</span>
     {% endfor %}
+    {% else %}
+    <span class="label">No channel published.</span>
+    {% endif %}
   </td>
   <td>
+    {% if uncertain %}
+    {#
+      Warning-amber, not Critical-red, and deliberately: this is the same
+      "absence of data is not evidence" case the Health panel's unknown state
+      gets, per the UI-SPEC colour table. Red would read as a definite failure,
+      which is the exact misreading CR-03 is about.
+    #}
+    <p class="warning-line" role="alert">
+      WARNING — {{ uncertain | length }} channel(s) are in an UNKNOWN state. The
+      post may or may not be live and this page cannot tell which. Do not repost
+      it by hand. Resolve with
+      <code>python -m ops.publish_recover --list</code>.
+    </p>
+    {% endif %}
     {% if failed %}
     <p class="error-line" role="alert">
+      {% if published or uncertain %}
       {{ failed | length }} channel(s) did not publish — see Health before
       retrying.
+      {% else %}
+      Publish failed: {{ failure_reason }} — see Health before retrying.
+      {% endif %}
     </p>
     {% endif %}
   </td>

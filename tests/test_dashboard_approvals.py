@@ -712,6 +712,154 @@ def test_the_fingerprint_is_stable_across_reads(queued):
 
 
 # ---------------------------------------------------------------------------
+# CR-03: `needs_operator` is not a failure, and must not be offered a Retry
+# ---------------------------------------------------------------------------
+
+
+def _outcome(monkeypatch, *results):
+    """
+    Drive the route with a chosen set of `ChannelResult`s.
+
+    The publish layer is replaced, NOT the classification: the real route, the
+    real template and the real copy all run. What is stubbed is only the thing
+    a test cannot otherwise produce here -- a `needs_operator` result arriving
+    at the route.
+
+    That it cannot otherwise be produced is itself worth writing down.
+    `needs_operator` needs a STALE intent marker (one whose attempt id is not
+    this run's), and `_finalize_decision` calls `begin_intent` for every channel
+    before `publish_item` ever runs -- so a stale marker raises `AlreadyInFlight`
+    out of the approval transaction first, and the route never reaches the
+    classification at all. The review's stated route (approve -> crash ->
+    Retry) therefore lands on WR-09's uncaught 500 today rather than on this
+    branch. The branch is still wrong, and is still the production adapter's own
+    outcome: `ZernioPublisher` implements no `published_post_id` probe by design
+    (`publish/orchestrator.py:944-948`), so the moment WR-09 is caught, or a
+    second entry point calls `publish_item` with a marker present, this is what
+    the operator reads.
+    """
+    from ops.submit import SubmitResult
+
+    monkeypatch.setattr(
+        "dashboard.routes.approvals.resolve_pending_approval",
+        lambda conn, approval_id, **kw: SubmitResult(
+            content_item_id=1,
+            content_uuid="00000000-0000-0000-0000-000000000000",
+            approval=None,
+            results=list(results),
+        ),
+    )
+
+
+def test_an_unknown_publish_state_is_not_reported_as_a_failure(queued, monkeypatch):
+    """
+    CR-03. The one status that means "we do not know", rendered as a definite no.
+
+    `ChannelResult.status` documents four values and says of this one: "known-
+    uncertain. The marker is still set and nothing automatic will touch this
+    channel again." The route split on `r.status != "published"`, so it landed
+    in `failed`, was rendered `Publish failed: {reason}` in Critical-red, and
+    carried a **Retry** button.
+
+    Both halves of that are dangerous in the same direction. The operator is
+    told a post did not go out when it may be live on a brand page, and is
+    handed the one action that duplicates it. When Retry refuses, the next move
+    is to post it by hand -- REQ-001's failure, re-entered through the copy
+    rather than through the code.
+    """
+    from publish.orchestrator import ChannelResult
+
+    conn, approval_id, _item_id, _variant_id, channel_id = queued
+    _outcome(
+        monkeypatch,
+        ChannelResult(channel_id, "needs_operator", error="no probe available"),
+    )
+
+    with TestClient(app) as client:
+        response = _approve(client, approval_id, "irrelevant")
+
+    body = _text(response.text)
+    assert response.status_code == 200
+
+    # It is named as unknown, not as a failure.
+    assert "UNKNOWN" in body
+    assert "may or may not be live" in body
+    assert "Publish failed" not in body
+    assert "did not publish" not in body
+
+    # Warning-amber, not Critical-red: absence of evidence is not a negative
+    # result, and red reads as one.
+    assert "warning-line" in response.text
+    assert "error-line" not in response.text
+
+    # And the operator is pointed at the tool that resolves it, not at a button.
+    assert "publish_recover" in body
+    assert "Retry" not in body
+    assert "repost it by hand" in body
+
+
+def test_a_mixed_outcome_offers_no_retry_while_any_channel_is_unknown(
+    queued, monkeypatch
+):
+    """
+    The mixed case is the one a third branch beside the old two would miss.
+
+    Channel A unknown, channel B genuinely failed. A Retry offered for B is a
+    Retry offered on a row where A may already be live -- and the operator
+    cannot see which channel the button applies to. Uncertainty outranks
+    failure for exactly this reason.
+    """
+    from publish.orchestrator import ChannelResult
+
+    conn, approval_id, _item_id, _variant_id, channel_id = queued
+    _outcome(
+        monkeypatch,
+        ChannelResult(channel_id, "needs_operator", error="no probe available"),
+        ChannelResult(channel_id + 1, "failed", error="the platform returned 502"),
+    )
+
+    with TestClient(app) as client:
+        response = _approve(client, approval_id, "irrelevant")
+
+    body = _text(response.text)
+    # Both facts are reported, each in its own words and its own severity.
+    assert "UNKNOWN" in body
+    assert "did not publish" in body
+    # And no retry, because one of the two channels must not be re-attempted.
+    assert "Retry" not in body
+
+
+def test_a_genuine_all_channel_failure_still_says_so_and_offers_no_dead_button(
+    queued, monkeypatch
+):
+    """
+    The other side of the same split: a real failure must NOT be softened.
+
+    Splitting `needs_operator` out is only correct if what remains still reads
+    as the definite negative it is -- UI-SPEC's `Publish failed: {reason}.
+    {next step}`. The Retry button goes because by this point the approval is
+    decided and CR-02's guard would refuse the second POST: a button that cannot
+    act is worse on this screen than no button, because the move after a dead
+    button is to post by hand.
+    """
+    from publish.orchestrator import ChannelResult
+
+    conn, approval_id, _item_id, _variant_id, channel_id = queued
+    _outcome(
+        monkeypatch,
+        ChannelResult(channel_id, "failed", error="the platform returned 502"),
+    )
+
+    with TestClient(app) as client:
+        response = _approve(client, approval_id, "irrelevant")
+
+    body = _text(response.text)
+    assert "Publish failed: the platform returned 502" in body
+    assert "UNKNOWN" not in body
+    assert "Retry" not in body
+
+
+# ---------------------------------------------------------------------------
 # Structural: the dashboard is a CALLER, not a second implementation
 # ---------------------------------------------------------------------------
 

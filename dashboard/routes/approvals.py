@@ -200,29 +200,60 @@ def approve(
                 row=_row_for(conn, approval_id),
                 error=f"Publish failed: {exc}",
                 gone=False,
+                # Nothing was decided and nothing was published on this path, so
+                # the approval is still pending and a retry after fixing the
+                # cause is a real action rather than a dead button.
+                retry=True,
             )
 
+        # `ChannelResult.status` has FOUR values and exactly one of them is not
+        # an answer: `needs_operator` means "the marker is set, the adapter has
+        # no probe, and we do not know whether the post is live". CR-02's
+        # sibling finding (CR-03) was that this line read
+        # `r.status != "published"`, which collapsed that one status into
+        # `failed` and told the operator a definite negative about a channel the
+        # post may well be on -- next to a Retry button. `publish/orchestrator
+        # .py:944-948` records that the live `ZernioPublisher` deliberately
+        # implements no probe, so this is the production adapter's own outcome,
+        # not an exotic one.
+        #
+        # Split out BY NAME rather than by exclusion, and `failed` is then
+        # defined by exclusion of BOTH: a fifth status added later lands in
+        # `failed`, which is the direction that over-reports rather than the one
+        # that silently promotes an unknown into a success.
         published = [r for r in result.results if r.status == "published"]
-        failed = [r for r in result.results if r.status != "published"]
+        uncertain = [r for r in result.results if r.status == "needs_operator"]
+        failed = [
+            r
+            for r in result.results
+            if r.status not in ("published", "needs_operator")
+        ]
         log_event(
             conn,
             "dashboard.approved",
             approval_id=approval_id,
             content_item_id=result.content_item_id,
             published=len(published),
+            uncertain=len(uncertain),
             failed=len(failed),
         )
 
-    if failed and not published:
-        reason = failed[0].error or failed[0].reason or "the channel refused it"
-        return _render(
-            request,
-            "approvals_row.html",
-            row=None,
-            approval_id=approval_id,
-            error=f"Publish failed: {reason}",
-            gone=False,
-        )
+    # ONE outcome render, and no Retry affordance on any of its branches.
+    #
+    # There used to be two: an all-failed render that took the `{% elif error %}`
+    # branch (red line + Retry button) and a success render. That split is what
+    # put a Retry under an UNCERTAIN outcome, and it cannot be fixed by adding a
+    # third branch beside it, because the dangerous case is the MIXED one --
+    # channel A unknown, channel B genuinely failed. A retry offered for B is a
+    # retry offered on a row where A may already be live.
+    #
+    # By this point the approval is also decided, so a Retry would be refused by
+    # `ApprovalAlreadyDecided` anyway (CR-02): the button would be dead as well
+    # as dangerous. The operator's real next step is named in the copy instead --
+    # `ops.publish_recover` for the unknown channels, Health for the failed ones.
+    failure_reason = None
+    if failed:
+        failure_reason = failed[0].error or failed[0].reason or "the channel refused it"
 
     return _render(
         request,
@@ -230,7 +261,9 @@ def approve(
         row=None,
         approval_id=approval_id,
         published=published,
+        uncertain=uncertain,
         failed=failed,
+        failure_reason=failure_reason,
     )
 
 
