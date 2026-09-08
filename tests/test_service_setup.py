@@ -145,9 +145,29 @@ def test_both_subagent_env_caps_are_set_on_the_service(script_text):
 
 
 def test_the_service_runs_the_venv_interpreter_not_a_system_python(script_text):
-    """A system Python has none of the pins and would fail on import."""
+    """
+    A system Python has none of the pins and would fail on import.
+
+    RETARGETED 2026-09-08 (D-56, plan 07-03), not relaxed. This asserted
+    `"-m orchestrator.main"` while exactly one service existed. The script now
+    installs A service named by `-ServiceName` running `-m $EntryModule`, so a
+    literal orchestrator.main in the configuring code is the DEFECT rather than
+    the requirement: it would mean a dashboard install silently produced a second
+    orchestrator.
+
+    The requirement this test protects is unchanged -- "the service runs the
+    venv's interpreter against a real module, not a system Python" -- only the
+    spelling of the module has moved from a literal to a required argument.
+    Which module the orchestrator gets is now asserted by
+    tests/test_install_service_script.py, against the parameter that carries it.
+    """
     assert r'".venv\Scripts\python.exe"' in script_text
-    assert "-m orchestrator.main" in script_text
+    assert '"-m $EntryModule"' in script_text, (
+        "the module must come from the required -EntryModule parameter"
+    )
+    # The orchestrator's own call is still written down -- as an explicit
+    # example, which is the whole point of removing the default.
+    assert "-EntryModule orchestrator.main" in script_text
 
 
 def test_restart_policy_logging_and_autostart_are_configured(script_text):
@@ -270,9 +290,15 @@ def test_verify_only_installs_the_canary_and_then_restores_the_orchestrator(
     script_text,
 ):
     """
-    The -VerifyOnly flow must leave the service pointed back at the orchestrator
-    with the production restart policy. A verify mode that left a one-shot
+    The -VerifyOnly flow must leave the service pointed back at its own entry
+    module with the production restart policy. A verify mode that left a one-shot
     canary installed as the boot service would be a self-inflicted outage.
+
+    RETARGETED 2026-09-08 (D-56, plan 07-03) from the literal
+    `"-m orchestrator.main"` to `"-m $EntryModule"`. Same guarantee, one service
+    wider: restoring a hardcoded orchestrator would mean a -VerifyOnly run
+    against MediaSystemDashboard "restored" it to running the pipeline -- a
+    second orchestrator, from the one flag that promises to change nothing.
     """
     verify_block = script_text.split("if ($VerifyOnly)", 1)[1]
     assert '"-m ops.verify_service_secret"' in verify_block
@@ -287,7 +313,7 @@ def test_verify_only_installs_the_canary_and_then_restores_the_orchestrator(
     # against it -- and a mutation run caught it. Bound the slice; do not trust
     # a substring search over a region you did not delimit.
     restore = verify_block.split("Restoring", 1)[1].split("exit $verdict", 1)[0]
-    assert '"-m orchestrator.main"' in restore
+    assert '"-m $EntryModule"' in restore
     assert "AppExit Default Restart" in restore
 
     # The START TYPE must be restored too, inside the -VerifyOnly block.
@@ -370,7 +396,7 @@ def test_verify_only_restores_the_service_even_when_a_step_fails_midway(script_t
     # A service left on `-m ops.verify_service_secret` boots into a one-shot
     # instead of the orchestrator, which is exactly as silent as demand-start.
     restore = code[finally_at:]
-    for setting in ('"-m orchestrator.main"', "AppExit Default Restart", "Start SERVICE_AUTO_START"):
+    for setting in ('"-m $EntryModule"', "AppExit Default Restart", "Start SERVICE_AUTO_START"):
         assert setting in restore, f"the finally block must restore {setting}"
 
     # The restore must NOT use Invoke-Nssm: that calls Fail -> exit, and an exit
