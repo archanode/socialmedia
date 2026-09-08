@@ -59,6 +59,39 @@ research's caveat forward.
 
 ---
 
+## ⚠ A VACUOUS GATE THAT WAS IN THIS FILE — corrected 2026-09-08, read before writing another
+
+This table originally gave criterion 1's Telegram half as `pytest tests/test_outbox.py -k approve -x`
+and marked it **✅ existing / ✅ green**. It was neither.
+
+**`-k approve` matches no test in that module.** Measured:
+
+```
+$ pytest tests/test_outbox.py -k approve --collect-only -q
+no tests collected (17 deselected)
+```
+
+Seventeen tests deselected, zero collected — and pytest exits **0**, so the gate reported PASS while
+executing nothing. It would have gone green against a completely broken publish path.
+
+**This is worse than a missing test, and the reason is the part worth remembering.** The command was
+quoted into `07-RESEARCH.md`, into this file marked green, into `07-01-PLAN.md`'s `<verification>`
+block, and then to the plan-checker as the evidence that refactoring `publish/orchestrator.py` — the
+live path that produced the only real post this system has published — was safe. The checker
+accepted it, reasonably, noting it was *"executed as a hard gate, not aspirational prose."* It is
+executed. It asserts nothing. Four documents and one review agreed a guarantee held because a
+command that tests nothing exits 0.
+
+Caught by the 07-01 executor, which noticed the deselection count rather than the exit status.
+
+**The rule this earns:** a filtered test command (`-k`, `-m`, a path glob) is not evidence until its
+COLLECTION COUNT has been seen. `--collect-only -q` costs 0.05s. An unfiltered module is safer than
+a clever filter, and no `-k` filter belongs in a gate this file marks green without a recorded count
+beside it. Correct verification for criterion 1 is `tests/test_outbox.py tests/test_submit_variant.py`
+in full — 17 + 25 tests, both observed green.
+
+---
+
 ## Per-Task Verification Map
 
 Task IDs are assigned by `plan-phase`; this table is seeded by requirement and is updated in place
@@ -69,7 +102,7 @@ once plans exist.
 | REQ-028 | Channel crossing the graduation threshold advances its autonomy level | unit | `pytest tests/test_graduation.py::test_threshold_crossing_advances_level -x` | ❌ W0 | ⬜ pending |
 | REQ-028 | **Injected** safety-gate failure demotes immediately | unit | `pytest tests/test_graduation.py::test_safety_gate_failure_demotes_immediately -x` | ❌ W0 | ⬜ pending |
 | REQ-028 / REQ-008 | Thresholds are read from code/config and are **not agent-writable** | static (AST) | `pytest tests/test_graduation.py::test_thresholds_not_agent_writable -x` | ❌ W0 | ⬜ pending |
-| Criterion 1 (Telegram half) | Telegram approve → `begin_intent` written | integration | `pytest tests/test_outbox.py -k approve -x` | ✅ existing | ✅ green |
+| Criterion 1 (Telegram half) | Telegram approve → `begin_intent` written | integration | `pytest tests/test_outbox.py tests/test_submit_variant.py -x` | ✅ existing | ✅ green |
 | Criterion 1 (dashboard half) | HTMX POST → the **same** `begin_intent` write path | integration | `pytest tests/test_dashboard_approvals.py -x` | ❌ W0 | ⬜ pending |
 | Criterion 1 (REQ-001) | Bulk approve cannot double-publish under retry | integration | `pytest tests/test_publish_idempotency.py -x` | ✅ existing | ✅ green |
 | Criterion 2 | Dashboard renders `cost_ledger` / `metrics_timeseries` aggregates per asset | integration | `pytest tests/test_dashboard_performance.py -x` | ❌ W0 | ⬜ pending |
