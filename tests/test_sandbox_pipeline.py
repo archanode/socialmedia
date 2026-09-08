@@ -144,13 +144,20 @@ def test_one_persona_produces_one_provenance_tagged_verdict_row(
     )
 
     assert judge.calls == 1, "one persona is one bounded call, never a loop"
-    assert [type(v) for v in returned] == [SandboxVerdict]
+    assert [type(v) for v in returned.per_persona] == [SandboxVerdict]
 
+    # TWO rows now, not one (Plan 08-05): the persona's own verdict and the
+    # panel's aggregate. `persona_ordinal IS NOT NULL` selects the first, which
+    # is the row this test has always been about.
     rows = conn.execute(
         "SELECT content_variant_id, persona_version, persona_ordinal, verdict, "
-        "rank_score, provenance, predicted_at FROM sandbox_verdicts"
+        "rank_score, provenance, predicted_at FROM sandbox_verdicts "
+        "WHERE persona_ordinal IS NOT NULL"
     ).fetchall()
     assert len(rows) == 1, rows
+    assert conn.execute(
+        "SELECT count(*) FROM sandbox_verdicts WHERE persona_ordinal IS NULL"
+    ).fetchone()[0] == 1, "the panel's aggregate row is missing"
     (
         stored_variant,
         persona_version,
@@ -380,10 +387,18 @@ def test_the_verdict_exists_before_the_variant_could_be_selected(
     assert selected_then is False
 
     row = conn.execute(
-        "SELECT content_variant_id, provenance, verdict FROM sandbox_verdicts"
+        "SELECT content_variant_id, provenance, verdict FROM sandbox_verdicts "
+        "WHERE persona_ordinal IS NOT NULL"
     ).fetchall()
     assert len(row) == 1, row
     assert row[0] == (variant_id, SANDBOX_PROVENANCE, "accept")
+
+    # The advisory companion key, recorded beside the five REQ-018 gates and
+    # read by nothing (D-61). `tests/test_sandbox_gates.py` proves it cannot
+    # change `all_passed`; this asserts the pipeline actually writes it.
+    assert result["qa_json"][sandbox_gates.SANDBOX_KEY]["verdict"] == "accept"
+    assert result["qa_json"][sandbox_gates.SANDBOX_KEY]["advisory"] is True
+    assert result["is_selected"] is True
 
 
 def test_the_sandbox_call_sits_between_the_gates_and_the_selectable_write():

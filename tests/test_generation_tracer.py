@@ -35,6 +35,7 @@ from generation.higgsfield_cli import (
     call_with_credential_watch,
 )
 from generation.qa_gates import SafetyResult, VisionQAResult, all_passed, run_gates
+from tests.conftest import NO_SANDBOX_PANEL
 
 FIXTURES = pathlib.Path(__file__).parent / "fixtures" / "generation"
 
@@ -480,6 +481,13 @@ def test_live_tracer_one_image_end_to_end(clean_b5_tables, tmp_path):
         headline="Deal yourself in this autumn",
         cta="Free on the App Store",
         port=HiggsfieldCLI(conn=conn),
+        # The live tracer's budget is stated in this module's docstring: ~0.12
+        # credits and a few cents of Haiku for the TWO gate calls. The real
+        # sandbox panel would add fifteen more live calls to that figure without
+        # the docstring changing, which is the quiet kind of cost growth D-62
+        # was explicitly asked to keep visible. The sandbox's own live cost is
+        # measured deliberately and once, in tests/test_sandbox_cost_ledger.py.
+        sandbox_personas=NO_SANDBOX_PANEL,
         work_dir=tmp_path,
         on_poll_record=capture,
         aspect_ratio="1:1",

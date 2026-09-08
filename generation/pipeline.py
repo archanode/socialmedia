@@ -103,7 +103,7 @@ from generation.higgsfield_cli import (
     ensure_workspace,
     cost_dry_run,
 )
-from sandbox.gates import run_sandbox
+from sandbox.gates import SANDBOX_KEY, default_panel, qa_json_entry, run_sandbox
 from sandbox.personas import PersonaRecord
 
 #: Provider string written to `cost_ledger.provider` and `generation_jobs.provider`.
@@ -209,6 +209,15 @@ UNPERSISTED_PARAMS = frozenset(
         "conn",
         "brand_kit",
         "classifier",
+        # The sandbox's two seams, classified with `classifier` for the same
+        # reason: they are INJECTION POINTS, not content. Replaying a variant
+        # must re-judge it with whatever panel production runs today, never with
+        # a panel serialised into a job request months ago -- and a `Callable`
+        # cannot be serialised at all. They were in neither list until Plan
+        # 08-05; the coverage test could not see the omission because
+        # `_variant_context` echoes whatever keys it is handed.
+        "sandbox_personas",
+        "sandbox_classifier",
         "port",
         "upload",
         "work_dir",
@@ -469,7 +478,16 @@ def generate_variant(
     attribution_url: str | None = None,
     label: str = "v1",
     classifier: Callable[..., Any] | None = None,
-    sandbox_personas: Sequence[PersonaRecord] = (),
+    # `None` means THE REAL PANEL (D-62's 15-20 personas), resolved at the call
+    # site below. `()` still means "no panel, deliberately" and is what the
+    # pipeline tests that are not about the sandbox pass, explicitly.
+    #
+    # The sentinel exists because the two states have to be distinguishable. A
+    # bare `()` default -- what Plans 08-01 and 08-03 shipped -- makes "nobody
+    # asked for a panel" and "somebody asked for no panel" the same value, and
+    # under that default PRODUCTION WROTE NO VERDICT AT ALL while every test
+    # passed.
+    sandbox_personas: Sequence[PersonaRecord] | None = None,
     sandbox_classifier: Callable[..., Any] | None = None,
     port: Any = None,
     work_dir: pathlib.Path | None = None,
@@ -825,10 +843,16 @@ def generate_variant(
     # a sixth member of it: the verdict lives in its own table, `qa_json` never
     # sees it, and `qa_gates.GATE_ORDER` is untouched.
     #
-    # The panel defaults to EMPTY, which writes nothing. D-62's real 15-20
-    # persona panel is built from aggregate fixture data in Plan 08-03; until a
-    # caller supplies one, an absent verdict is visibly absent rather than
-    # manufactured.
+    # The panel is D-62's REAL 15-20 personas by default (Plan 08-05). Plans
+    # 08-01 and 08-03 defaulted it to `()`, which wrote nothing: 08-01 because
+    # no real panel existed yet, 08-03 because building one and wiring it were
+    # separate plans. Both said so at the time. The consequence while it lasted
+    # is worth keeping written down, because it is the failure this project
+    # keeps finding: every test was green and production judged NOTHING.
+    #
+    # `()` remains meaningful and is passed explicitly by the pipeline tests
+    # that are not about the sandbox -- they state "no panel" rather than
+    # inheriting it.
     #
     # This call is NOT wrapped in a `try`. A failed model call raises and aborts
     # the variant, which is a real cost for an advisory stage and is the lesser
@@ -839,14 +863,32 @@ def generate_variant(
     # found passing while examining nothing. Loud beats silent here; a
     # resilience policy, if one is wanted, is a decision for Plan 08-05 to make
     # explicitly rather than one this line makes by accident.
-    run_sandbox(
+    sandbox_run = run_sandbox(
         variant_id,
         rendered,
-        sandbox_personas,
+        default_panel() if sandbox_personas is None else sandbox_personas,
         conn=conn,
         asset_id=asset_id,
         classifier=sandbox_classifier,
     )
+    if sandbox_run.aggregate is not None:
+        # The companion verdict, recorded UNDER ITS OWN KEY beside the five
+        # REQ-018 gates -- `generation/qa_gates.py`'s `COMPLIANCE_KEY` shape,
+        # and only its shape (see `sandbox.gates.SANDBOX_KEY`).
+        #
+        # Written AFTER `selected` was computed, thirty lines above, and that
+        # ordering is the guarantee rather than a tidy accident: by the time
+        # this key exists, the only thing that reads `verdicts` for a decision
+        # has already run and returned. D-61 cannot be broken here by an
+        # oversight; it would take moving `selected`.
+        #
+        # `all_passed` never sees the key at all -- `generation/qa_gates.py`
+        # does not contain the word `sandbox`, which
+        # `tests/test_sandbox_gates.py` asserts against the file. The entry
+        # itself also carries no `passed` flag, so a future refactor that
+        # generalised the `COMPLIANCE_KEY` read across the whole dict would
+        # find nothing here to act on.
+        verdicts[SANDBOX_KEY] = qa_json_entry(sandbox_run.aggregate)
 
     # -- 7. C2PA LAST, and it is the LAST write to these bytes ----------------
     #

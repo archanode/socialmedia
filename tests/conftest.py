@@ -699,6 +699,24 @@ def child_env():
 # correctly-tokened request WOULD have written.
 
 
+#: What a pipeline test passes when it is NOT about the sandbox.
+#:
+#: `generate_variant`'s `sandbox_personas` defaults to `None`, meaning D-62's
+#: real 15-20 persona panel, and a real panel with no `sandbox_classifier` makes
+#: fifteen LIVE Haiku calls -- per variant, in the test suite. Plans 08-01 and
+#: 08-03 avoided that by defaulting the panel to `()`, which had the far worse
+#: property that PRODUCTION judged nothing while every test stayed green. Plan
+#: 08-05 moved the default to the real panel and moved the emptiness HERE, where
+#: it is stated per call site instead of inherited.
+#:
+#: Passing this is a positive statement -- "this test does not exercise the
+#: sandbox" -- not an omission. The tests that DO exercise it are
+#: `tests/test_sandbox_gates.py`, `tests/test_sandbox_pipeline.py` and
+#: `tests/test_sandbox_cost_ledger.py`, and they pass a real panel with a stub
+#: judge (or, in the cost test, a real one on purpose).
+NO_SANDBOX_PANEL: tuple = ()
+
+
 def passing_qa_verdicts(**overrides) -> dict:
     """
     All five REQ-018 gates passing, plus a passing caption verdict.

@@ -59,12 +59,18 @@ from __future__ import annotations
 import dataclasses
 import json
 import pathlib
+import statistics
 from decimal import Decimal
 from typing import Any, Callable, Literal, Sequence
 
 from pydantic import BaseModel, Field
 
-from sandbox.personas import PERSONA_SET_VERSION, PersonaRecord
+from sandbox.personas import (
+    PERSONA_SET_VERSION,
+    PersonaRecord,
+    build_personas,
+    fixture_cohort,
+)
 
 #: The one value `sandbox_verdicts.provenance` may hold.
 #:
@@ -76,6 +82,24 @@ SANDBOX_PROVENANCE = "sandbox"
 #: The verdict vocabulary, matching migration 018's named CHECK constraint.
 #: Two values, because D-61 leaves the sandbox no third thing it could do.
 VERDICT_VOCABULARY: tuple[str, ...] = ("reject", "accept")
+
+#: Where the panel's AGGREGATE verdict lands inside `content_variants.qa_json`,
+#: beside the five REQ-018 gate verdicts.
+#:
+#: `generation/qa_gates.py`'s `COMPLIANCE_KEY` is the precedent and it is copied
+#: in ONE HALF ONLY, deliberately. What is copied: a companion verdict recorded
+#: under its own key, never appended to `GATE_ORDER`, so REQ-018's closed
+#: five-gate set stays five. What is NOT copied: `qa_gates.all_passed` DOES read
+#: `COMPLIANCE_KEY` and fails on it when present. Under D-61 the sandbox is
+#: ADVISORY -- it returns a rejecting verdict that persists and surfaces, and it
+#: never stops a post -- so nothing may read this key when deciding anything.
+#:
+#: The structural guarantee is that `generation/qa_gates.py` never names it:
+#: `all_passed` cannot consult a key its own module has no word for.
+#: `tests/test_sandbox_gates.py::test_the_qa_gate_engine_does_not_name_the_
+#: sandbox_at_all` holds that, with a control proving the check can see a
+#: mention when one exists.
+SANDBOX_KEY = "sandbox"
 
 #: CLAUDE.md's locked assignment: Haiku 4.5 for all classification and simulated
 #: response. Not a tuning knob -- changing it is changing a project decision.
@@ -118,10 +142,152 @@ class SandboxVerdict:
     cannot double-count the panel by including its own summary.
     """
 
-    persona_ordinal: int
+    persona_ordinal: int | None
     verdict: str
     rank_score: float
     detail: dict[str, Any]
+
+
+@dataclasses.dataclass(frozen=True)
+class AggregateVerdict:
+    """
+    The panel's combined judgement. ONE row per variant, NULL ordinal.
+
+    The aggregation rules are DESIGNED HERE and have no precedent in this
+    codebase -- 08-PATTERNS' own survey records "No Analog Found" -- so they are
+    stated in full rather than left to be inferred from the arithmetic:
+
+    `verdict` is a STRICT majority reject: `n_reject * 2 > n_personas`.
+    `qa_gates.all_passed`'s any-gate-fails model does not transfer, because the
+    five gates are independent HARD CHECKS on different properties while these
+    are fifteen independent OPINIONS about the same one. One persona out of
+    fifteen scrolling past is what an audience looks like, not a defect. An
+    exact tie is deliberately NOT a reject: half a panel rejecting is a split,
+    and under D-61 the honest summary of a split is the one that does not
+    over-report a rejection the panel never reached. The split is not lost --
+    `n_reject` and `n_personas` are both on the row, so a tie reads as a tie.
+
+    `rank_score` is the MEAN of the panel's rank scores, and it is the number
+    with the real risk attached. The ROADMAP's finding is that LLM-simulated
+    respondents show LOW variance; if that holds here, a mean over fifteen of
+    them collapses toward a near-constant and stops discriminating between
+    posts while still looking like a score. Nothing in this module can prevent
+    that. What it does instead is refuse to hide it: `rank_min`, `rank_max` and
+    `rank_spread` (population standard deviation) travel with every aggregate,
+    so a collapsed panel is VISIBLE in the row rather than inferred later from
+    a suspicion. Both rules are flagged for operator review in this plan's
+    SUMMARY and are not presented as settled.
+    """
+
+    verdict: str
+    rank_score: float
+    n_personas: int
+    n_reject: int
+    rank_min: float
+    rank_max: float
+    rank_spread: float
+
+
+@dataclasses.dataclass(frozen=True)
+class SandboxRun:
+    """
+    What one panel produced: every persona's own verdict, and the summary.
+
+    Returned as one record rather than a bare list because the caller needs
+    BOTH -- the rows are the calibration evidence and the aggregate is what the
+    operator reads -- and a function that returned only the list would push the
+    aggregation out to every caller, which is how two callers end up
+    aggregating differently.
+
+    `aggregate` is `None` for an empty panel, and only for an empty panel.
+    """
+
+    per_persona: tuple[SandboxVerdict, ...]
+    aggregate: AggregateVerdict | None
+
+
+def default_panel() -> tuple[PersonaRecord, ...]:
+    """
+    The panel production judges with when no caller supplies one (D-62).
+
+    Plan 08-01 shipped `generate_variant`'s panel defaulting to `()`, which
+    wrote no verdict at all, and Plan 08-03 built the real 15-20 panel but left
+    the default in place -- so production judged nothing. This function is that
+    stub closed: `generate_variant`'s parameter now defaults to the sentinel
+    `None` meaning "the real panel", and `()` remains available to a caller that
+    means "no panel, deliberately".
+
+    IT IS BUILT FROM `fixture_cohort()`, AND THE NAME IS THE WARNING. The cohort
+    is CONSTRUCTED, from no data -- 08-CONTEXT forbids a live scrape in this
+    phase and REQ-013 requires real aggregate evidence to arrive through the
+    identity-isolated `research/` worker. So the panel is real in SHAPE and
+    synthetic in ORIGIN, every verdict it produces is stamped
+    `provenance = 'sandbox'`, and no claim about any real audience may be read
+    off it. Criterion 5 stands: predictive validity is UNKNOWN.
+    """
+    return build_personas(fixture_cohort())
+
+
+def aggregate_panel(verdicts: Sequence[SandboxVerdict]) -> AggregateVerdict:
+    """
+    Combine independent persona opinions into one advisory summary.
+
+    Refuses an empty panel rather than returning a verdict. A mean over nothing
+    is not a number and `accept` over nobody is a claim -- and in a table whose
+    entire purpose is being honest about where its numbers came from, a summary
+    of zero opinions is indistinguishable from a panel that really ran.
+    """
+    if not verdicts:
+        raise ValueError(
+            "cannot aggregate an empty panel: a verdict over zero opinions is "
+            "indistinguishable in the table from one a real panel produced"
+        )
+
+    ranks = [float(v.rank_score) for v in verdicts]
+    n_reject = sum(1 for v in verdicts if v.verdict == "reject")
+    n = len(verdicts)
+
+    return AggregateVerdict(
+        # STRICT majority. See the class docstring for why a tie is not a
+        # reject and why any-one-rejects (the gate engine's model) is wrong here.
+        verdict="reject" if n_reject * 2 > n else "accept",
+        rank_score=statistics.fmean(ranks),
+        n_personas=n,
+        n_reject=n_reject,
+        rank_min=min(ranks),
+        rank_max=max(ranks),
+        # POPULATION standard deviation: this is the whole panel, not a sample
+        # drawn from one, and `pstdev` is defined for a single observation where
+        # `stdev` raises. A one-persona panel is a legitimate (tracer) input.
+        rank_spread=statistics.pstdev(ranks),
+    )
+
+
+def qa_json_entry(aggregate: AggregateVerdict) -> dict[str, Any]:
+    """
+    The `SANDBOX_KEY` entry recorded in `content_variants.qa_json`.
+
+    Carries NO `passed` key, and that absence is load-bearing rather than
+    stylistic. `qa_gates.all_passed` reads `passed` out of `COMPLIANCE_KEY`; a
+    later refactor that generalised that read across every key in the dict would
+    convert a sandbox rejection into a publish block on the day it landed, in
+    direct violation of D-61. The defence is that there is nothing there for
+    such a refactor to find. `advisory` is stated positively for the same
+    reason -- a reader of the stored JSON six months from now gets the rule with
+    the data.
+    """
+    return {
+        "verdict": aggregate.verdict,
+        "rank_score": aggregate.rank_score,
+        "n_personas": aggregate.n_personas,
+        "n_reject": aggregate.n_reject,
+        "rank_min": aggregate.rank_min,
+        "rank_max": aggregate.rank_max,
+        "rank_spread": aggregate.rank_spread,
+        "persona_version": PERSONA_SET_VERSION,
+        "provenance": SANDBOX_PROVENANCE,
+        "advisory": True,
+    }
 
 
 class PersonaJudgment(BaseModel):
@@ -236,6 +402,99 @@ def _store_verdict(
     )
 
 
+@dataclasses.dataclass(frozen=True)
+class StoredAggregateVerdict:
+    """
+    One aggregate row AS STORED, which is not the same thing as one just computed.
+
+    `AggregateVerdict` is what the aggregation produced under TODAY's panel.
+    This is what a row on disk says, and it carries its own `persona_version`
+    and `provenance` rather than the module's current values -- because the
+    whole point of stamping a version per row (Plan 08-03) is that a panel
+    revision must not silently re-label the history that preceded it. A reader
+    that displayed `PERSONA_SET_VERSION` beside a row written under the tracer
+    would undo that in the one place a human actually looks.
+    """
+
+    content_variant_id: int
+    verdict: str
+    rank_score: float | None
+    n_personas: int | None
+    n_reject: int | None
+    rank_spread: float | None
+    persona_version: str
+    provenance: str
+    predicted_at: Any
+
+
+def read_aggregate_verdicts(
+    conn: Any, content_variant_ids: Sequence[int]
+) -> dict[int, StoredAggregateVerdict]:
+    """
+    The panel summary for MANY variants, in ONE query. The dashboard's reader.
+
+    One statement for the whole approval queue rather than one per row, for the
+    reason `ops/submit.pending_approval_rows` already states: Supabase is across
+    the network and per-row chatter is the cost model this project was told to
+    design around (CLAUDE.md, deviation 1).
+
+    Lives HERE rather than in `dashboard/` on purpose. `sandbox/gates.py` is the
+    single writer `tests/test_sandbox_writer.py`'s reverse scan exempts, and the
+    scan is fail-closed on a module that MENTIONS the table (Rule D). Reading is
+    allowed -- the scan is explicit that forbidding reads would forbid the only
+    thing that makes writing worthwhile -- but a `dashboard/` route composing its
+    own SQL here would put the queue one refactor away from being a second
+    writer, in the layer least able to notice.
+
+    Selects `persona_ordinal IS NULL` and nothing else. The ordinal rows are the
+    calibration evidence; the NULL row is the summary. Mixing them is how a
+    reader averaging rank scores double-counts the panel by including its own
+    average, which is precisely what migration 018's nullable column exists to
+    prevent.
+    """
+    ids = [int(i) for i in content_variant_ids]
+    if not ids:
+        return {}
+    rows = conn.execute(
+        "SELECT content_variant_id, verdict, rank_score, persona_version, "
+        "provenance, predicted_at, detail_json FROM sandbox_verdicts "
+        "WHERE persona_ordinal IS NULL AND content_variant_id = ANY(%s) "
+        "ORDER BY predicted_at DESC, id DESC",
+        (ids,),
+    ).fetchall()
+
+    found: dict[int, StoredAggregateVerdict] = {}
+    for variant_id, verdict, rank_score, version, provenance, at, detail in rows:
+        # ORDER BY ... DESC plus first-wins keeps the LATEST summary for a
+        # variant that was re-judged, rather than an arbitrary one. A variant
+        # judged twice is not the normal case, but "arbitrary row" is not an
+        # answer a dashboard should ever show.
+        if variant_id in found:
+            continue
+        detail = detail if isinstance(detail, dict) else json.loads(detail or "{}")
+        found[int(variant_id)] = StoredAggregateVerdict(
+            content_variant_id=int(variant_id),
+            verdict=verdict,
+            rank_score=rank_score,
+            n_personas=detail.get("n_personas"),
+            n_reject=detail.get("n_reject"),
+            rank_spread=detail.get("rank_spread"),
+            persona_version=version,
+            provenance=provenance,
+            predicted_at=at,
+        )
+    return found
+
+
+def read_aggregate_verdict(
+    conn: Any, content_variant_id: int
+) -> StoredAggregateVerdict | None:
+    """One variant's panel summary, or `None` if the panel never judged it."""
+    return read_aggregate_verdicts(conn, [content_variant_id]).get(
+        int(content_variant_id)
+    )
+
+
 def run_sandbox(
     content_variant_id: int,
     rendered_path: pathlib.Path,
@@ -244,7 +503,7 @@ def run_sandbox(
     conn: Any,
     asset_id: int | None,
     classifier: Callable[..., Any] | None = None,
-) -> list[SandboxVerdict]:
+) -> SandboxRun:
     """
     Ask each persona about one rendered variant; persist each answer as it comes.
 
@@ -252,11 +511,19 @@ def run_sandbox(
     correctness property rather than a style: a panel of twenty that dies on the
     eighteenth call must not lose the seventeen judgements already paid for.
 
-    An empty panel writes nothing and returns nothing. That is the honest
-    behaviour for a stage whose real panel (15-20 personas from aggregate
-    fixture data, D-62) is Plan 08-03's deliverable -- an absent verdict is
-    visibly absent, whereas a manufactured one would be indistinguishable from a
-    real judgement.
+    An empty panel writes nothing, summarises nothing, and returns a run whose
+    `aggregate` is `None`. Production no longer reaches that branch --
+    `generate_variant` defaults to `default_panel()` -- but `()` remains the
+    honest way for a caller to say "no panel, deliberately", and an absent
+    verdict is visibly absent whereas a manufactured one would be
+    indistinguishable from a real judgement.
+
+    The AGGREGATE row is written LAST, after every persona's own row is on disk,
+    and it is not ledgered: it is arithmetic over answers already paid for, so a
+    ledger row here would inflate REQ-009's rolling sum by one call per post
+    that never happened. Written last is also what keeps a partial panel honest
+    -- a run that dies on the twelfth of fifteen calls leaves eleven persona
+    rows and NO summary, rather than a summary of a panel that never finished.
 
     Raises whatever the call raises. The sandbox is advisory about CONTENT, not
     about its own failures: a call that never answered is an error, and the
@@ -291,4 +558,27 @@ def run_sandbox(
         _store_verdict(conn, content_variant_id, verdict)
         produced.append(verdict)
 
-    return produced
+    if not produced:
+        return SandboxRun(per_persona=(), aggregate=None)
+
+    aggregate = aggregate_panel(produced)
+    _store_verdict(
+        conn,
+        content_variant_id,
+        SandboxVerdict(
+            # NULL, which is what migration 018's nullable `persona_ordinal`
+            # column exists to express: an integer is one persona's own verdict,
+            # NULL is the panel's summary. Plan 08-04's correlation reader
+            # excludes NULL rows so a reader averaging rank scores cannot
+            # double-count the panel by including its own average.
+            persona_ordinal=None,
+            verdict=aggregate.verdict,
+            rank_score=aggregate.rank_score,
+            detail={
+                "model": SANDBOX_MODEL,
+                "aggregation": "strict_majority_reject / mean_rank",
+                **qa_json_entry(aggregate),
+            },
+        ),
+    )
+    return SandboxRun(per_persona=tuple(produced), aggregate=aggregate)

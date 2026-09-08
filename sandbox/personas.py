@@ -66,7 +66,24 @@ from typing import Literal
 #: It is a MODULE constant rather than a field on the record on purpose: a
 #: free-text field on `PersonaRecord` would be precisely the open-typed slot the
 #: field-absence defence above exists to deny.
-PERSONA_SET_VERSION = "08-01-tracer"
+#:
+#: BUMPED BY PLAN 08-05, IN THE SAME COMMIT THAT WIRED THE REAL PANEL INTO
+#: `generate_variant`. The two changes are one change and must never be split.
+#:
+#: While the pipeline default was `()`, `"08-01-tracer"` was TRUE: no verdict row
+#: existed that had not been produced by `fixture_persona()`, so Plan 08-03 was
+#: right to leave it -- bumping it early would have made history claim rows came
+#: from a panel that had not run. The instant `generate_variant` judges with
+#: `build_personas(fixture_cohort())`, the same label becomes false in the
+#: SILENT direction: Plan 08-04's calibration compares verdicts WITHIN a version,
+#: so one string spanning both panels has it averaging fifteen-persona verdicts
+#: together with single-persona ones and reporting a number that means nothing.
+#: Nothing errors. The numbers just stop meaning what they say.
+#:
+#: `tests/test_sandbox_gates.py::test_the_persona_version_cannot_still_claim_the_
+#: tracer_once_the_real_panel_is_wired` ties the two facts together so the split
+#: is a RED test rather than a quiet corruption of the calibration record.
+PERSONA_SET_VERSION = "08-05-panel-fixture-cohort"
 
 #: Aggregate audience attributes. Each one is a bracket or a bucket that
 #: describes a POPULATION, and none of them can be narrowed to a person.
