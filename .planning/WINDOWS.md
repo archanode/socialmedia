@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 25
+open_count: 24
 waived_count: 0
-fixed_count: 17
+fixed_count: 18
 total_count: 42
-last_updated: 2026-09-08T09:41:28.713Z
+last_updated: 2026-09-08T13:41:43.953Z
 ---
 
 # Broken Windows Ledger
@@ -15,7 +15,7 @@ last_updated: 2026-09-08T09:41:28.713Z
 
 | id | phase | kind | file | line | description | status | reason | recorded_at | resolved_at |
 |----|-------|------|------|------|-------------|--------|--------|-------------|-------------|
-| 1 | 01 | stub | notify/telegram.py |  | Approval scaffolding (request_approval/poll_updates/answer_callback_query/from_operator) is unconsumed until Phase 7 | open |  | 2026-08-24T19:47:43.869Z |  |
+| 1 | 01 | stub | notify/telegram.py |  | Approval scaffolding (request_approval/poll_updates/answer_callback_query/from_operator) is unconsumed until Phase 7 | fixed | RESOLVED — STALE SINCE 2026-08-27, closed 2026-09-08 by plan 07-01. All four methods have been consumed in production since commit `7ada896` wired `publish/orchestrator.py::approve_and_begin` to them, and that path published this system's first real post on 2026-08-31. So this window was already closed in CODE nine days before it was closed on PAPER — the ledger, and the module docstring that said "Nothing in Phase 1 consumes a callback", both went on asserting scaffolding about a live publish path. Same shape as window 2: the entry outlived its subject and nobody re-checked it. The docstring was corrected in the same commit as this line. | 2026-08-24T19:47:43.869Z | 2026-09-08T13:41:43.953Z |
 | 2 | 01 | stub | ops/backup.py |  | Backups are written but never restore-tested; manifest records restore_verified: false. Phase 7 owns restore-and-verify. | open |  | 2026-08-24T19:47:44.255Z |  |
 | 3 | 02 | stub | ops/submit.py |  | production_defaults() raises ProductionWiringIncomplete instead of returning the real (adapter_for, upload) pair -- intentional per plan 02-01; plan 02-08 wires both, plan 02-04 supplies the adapter | fixed | RESOLVED — STALE, closed 2026-09-02. The entry describes code that no longer exists: grep finds no `production_defaults` and no `ProductionWiringIncomplete` anywhere in the tree. Plan 02-08 replaced them with `production_adapters` exactly as this entry predicted it would. Nothing to fix; the window simply outlived its subject and was never closed. Recorded rather than deleted so the ledger shows it was checked, not forgotten. | 2026-08-27T16:12:12.720Z | 2026-09-02T00:00:00.000Z |
 | 4 | 02 | stub | connectors/fakes/fake_zernio.py |  | PLACEHOLDER response/error envelopes and error_status=None -- Zernio's envelopes were not in the docs fetched 2026-08-27 (RESEARCH Open Question 7); plan 02-03 grounds the full contract | fixed | RESOLVED 2026-09-02. The fake now returns the REAL PostCreateResponse — {post: {_id, userId, content, mediaItems, platforms, status, createdAt}, message} — verified against the live 201 on 2026-08-31, replacing the invented {data: {postId}} wrapper. THIS WAS NOT COSMETIC: that placeholder is why the 2026-08-31 defect survived 838 green tests. Every test using the fake exercised data.postId while production returned post._id, so the orchestrator's extractor could not read the real shape and recorded a SUCCESSFUL publish as failed. The fake was not wrong about a detail, it was proving the wrong thing — the exact failure connectors/ports.py names in its own docstring: 'a fake that invents its own shape proves nothing'. partial_write now nulls the REAL `_id` rather than an invented key, so T-01-13's fake failure looks like production's. The publish envelope was removed from both PLACEHOLDER-announcement parametrize lists, because claiming PLACEHOLDER on a transcribed envelope is the inverse lie. Two new tests pin the shape AND the absence of the marker; mutation-verified — reverting the fake reddens six tests. Suite 891 passing (893 minus 4 retired placeholder cases plus 2 new). STILL PLACEHOLDER and correctly so: the creator-info wrapper and the analytics envelope, both still untranscribed. | 2026-08-27T16:12:13.191Z | 2026-09-02T00:00:00.000Z |
@@ -67,10 +67,10 @@ last_updated: 2026-09-08T09:41:28.713Z
     "file": "notify/telegram.py",
     "line": null,
     "description": "Approval scaffolding (request_approval/poll_updates/answer_callback_query/from_operator) is unconsumed until Phase 7",
-    "status": "open",
+    "status": "fixed",
     "reason": "",
     "recorded_at": "2026-08-24T19:47:43.869Z",
-    "resolved_at": null
+    "resolved_at": "2026-09-08T13:41:43.953Z"
   },
   {
     "id": 2,
