@@ -115,6 +115,22 @@ PRODUCTION_PACKAGES = (
     # a scan that silently stopped covering it would stop covering the newest
     # untrusted input path in the tree.
     "research",
+    # Phase 8's synthetic audience. Added in the same commit that creates the
+    # package -- the TENTH time this entry has had to be made, and the drift
+    # check below is why it is not the tenth time it was forgotten. The `publish`
+    # and `dashboard` comments above record what the omission costs: from 79fd088
+    # until 07-06 every scan in this file silently stopped short of `dashboard/`.
+    #
+    # This package's claim is specific and it is the strongest kind: `sandbox/`
+    # is the only package in the tree whose OUTPUT must never become evidence
+    # (REQ-033). Two containment scans in `tests/test_sandbox_writer.py` derive
+    # their file set from this list -- the forward one proving nothing here
+    # reaches `post_scores`/`agent_scorecards`/`posteriors`/`playbook`, the
+    # reverse one proving nothing outside `sandbox/gates.py` writes
+    # `sandbox_verdicts`. A package missing from this tuple would leave both of
+    # them green while scanning an empty file list, which is precisely the
+    # defect class Phase 7 spent a plan closing.
+    "sandbox",
     # Phase 5's strategy cascade. Added in the same commit that creates the
     # package -- the sixth time, and the drift check below is why it is not the
     # sixth time it was forgotten. This package is where untrusted model output

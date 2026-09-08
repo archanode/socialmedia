@@ -117,6 +117,18 @@ B5_TABLES = (
     # belief that did not move rather than as an error.
     "posterior_folds",
     "post_scores",
+    # Phase 8's synthetic verdicts (migration 018). Listed in the same commit
+    # that creates the table, for the reason `strategy_freezes` and
+    # `posterior_folds` above give: it is FK-attached to `content_variants` so
+    # CASCADE reaches it anyway, and naming it is what stops "nobody truncates
+    # this" from arriving silently if that FK is ever changed.
+    #
+    # The leftover-row failure is worse for this table than for most. Its rows
+    # are PREDICTIONS keyed to a variant id, and ids restart with each
+    # truncation -- so a verdict left behind by one test is a prediction about
+    # somebody else's variant in the next, which reads as real data rather than
+    # as residue.
+    "sandbox_verdicts",
     "metrics_timeseries",
     "publications",
     "approvals",

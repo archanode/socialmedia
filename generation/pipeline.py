@@ -103,6 +103,8 @@ from generation.higgsfield_cli import (
     ensure_workspace,
     cost_dry_run,
 )
+from sandbox.gates import run_sandbox
+from sandbox.personas import PersonaRecord
 
 #: Provider string written to `cost_ledger.provider` and `generation_jobs.provider`.
 PROVIDER = "higgsfield"
@@ -467,6 +469,8 @@ def generate_variant(
     attribution_url: str | None = None,
     label: str = "v1",
     classifier: Callable[..., Any] | None = None,
+    sandbox_personas: Sequence[PersonaRecord] = (),
+    sandbox_classifier: Callable[..., Any] | None = None,
     port: Any = None,
     work_dir: pathlib.Path | None = None,
     poll_timeout_s: int = POLL_TIMEOUT_S,
@@ -799,6 +803,50 @@ def generate_variant(
         brand_colors=", ".join(f"{k}={v}" for k, v in brand_kit.palette.items()),
     )
     selected = qa_gates.all_passed(verdicts)
+
+    # -- 6b. The sandbox: a PARALLEL judgement, deliberately after `selected` --
+    #
+    # Placed HERE, between the gates and the write below, and the position is
+    # the guarantee rather than a preference. REQ-033/criterion 3 require the
+    # synthetic verdict to exist BEFORE the variant can become selectable --
+    # "a prediction written after the fact is worthless" -- and the only write
+    # that makes a variant selectable is the `UPDATE content_variants ...
+    # is_selected` below. So the ordering is structural: the variant cannot
+    # become selectable until this call has returned.
+    # `test_the_sandbox_call_sits_between_the_gates_and_the_selectable_write`
+    # asserts it by LINE POSITION, so a refactor that moves it cannot leave a
+    # green test behind.
+    #
+    # AFTER `selected` is computed, on purpose. D-61: the sandbox is ADVISORY.
+    # It produces a rejecting verdict that persists and surfaces on the approval
+    # queue, and it NEVER stops a post. Computing `selected` first makes that
+    # visible in the code's own order -- there is nothing left for a sandbox
+    # verdict to influence. REQ-018 names a CLOSED five-gate set and this is not
+    # a sixth member of it: the verdict lives in its own table, `qa_json` never
+    # sees it, and `qa_gates.GATE_ORDER` is untouched.
+    #
+    # The panel defaults to EMPTY, which writes nothing. D-62's real 15-20
+    # persona panel is built from aggregate fixture data in Plan 08-03; until a
+    # caller supplies one, an absent verdict is visibly absent rather than
+    # manufactured.
+    #
+    # This call is NOT wrapped in a `try`. A failed model call raises and aborts
+    # the variant, which is a real cost for an advisory stage and is the lesser
+    # of the two errors available: a swallowed failure produces zero verdicts,
+    # which is indistinguishable from an empty panel, and criterion 3's whole
+    # value is a calibration record that accumulates. A sandbox that is quietly
+    # writing nothing is the exact shape of control this project has repeatedly
+    # found passing while examining nothing. Loud beats silent here; a
+    # resilience policy, if one is wanted, is a decision for Plan 08-05 to make
+    # explicitly rather than one this line makes by accident.
+    run_sandbox(
+        variant_id,
+        rendered,
+        sandbox_personas,
+        conn=conn,
+        asset_id=asset_id,
+        classifier=sandbox_classifier,
+    )
 
     # -- 7. C2PA LAST, and it is the LAST write to these bytes ----------------
     #
