@@ -32,7 +32,12 @@ from connectors.fakes.fake_zernio import FakeZernioPublisher
 from dashboard.app import app
 from dashboard.auth import CSRF_HEADER, csrf_token
 from db.outbox import pending_intents
-from ops.submit import PayloadChanged, approval_payload_fingerprint, resolve_pending_approval
+from ops.submit import (
+    ApprovalAlreadyDecided,
+    PayloadChanged,
+    approval_payload_fingerprint,
+    resolve_pending_approval,
+)
 from publish.orchestrator import KIND
 from tests.conftest import seed_generated_item, seed_pending_approval
 
@@ -82,9 +87,21 @@ def _seed_asset(conn, slug="dash-asset"):
 
 
 def _seed_channel(
-    conn, asset_id, handle="@dash_ig", platform="instagram", autonomy_level=None,
+    conn, asset_id, handle="@dash_ig", platform="instagram", autonomy_level="gated",
     status="active",
 ):
+    """
+    A channel as MIGRATION 017 leaves one, which is `gated` and not NULL.
+
+    The default was `None` until 2026-09-08, and that was a fixture telling a
+    small lie about production. 017 sets `DEFAULT 'gated'` AND backfills every
+    existing NULL, so no production row holds NULL today. Both read as gated
+    (`autonomy_level_for` resolves NULL and every unrecognised string that way),
+    so nothing about behaviour changed -- but the stored VALUE is in the payload
+    fingerprint, and a fixture seeded NULL makes the rejection demotion look
+    like a payload change when in production it is a no-op. That difference is
+    the whole of CR-02: seeded NULL, the bug hides behind `PayloadChanged`.
+    """
     channel_id = conn.execute(
         "INSERT INTO channels (asset_id, platform, handle, status, autonomy_level) "
         "VALUES (%s, %s, %s, %s, %s) RETURNING id",
@@ -321,28 +338,258 @@ def test_an_approved_row_publishes_through_the_existing_chokepoint(
     assert "Approve" not in response.text or "Published" in response.text
 
 
-def test_a_replayed_approval_is_refused_by_the_existing_guard(queued, fake_publisher):
+def test_a_replayed_approval_is_refused_and_does_not_rewrite_the_audit_row(
+    queued, fake_publisher
+):
     """
     REQ-001, and the proof that the dashboard added no second implementation.
 
-    The refusal must come from `publications.idempotency_key`'s UNIQUE
-    constraint path -- the guard that already exists -- and NOT from a
-    dashboard-side "is this already approved?" check. So the assertion is not
-    merely "the second click did not publish twice"; it is that the platform was
-    called exactly once across BOTH clicks, which is what a guard sitting below
-    the route guarantees and a route-level check does not.
+    The property is that the platform was called exactly once across BOTH
+    clicks -- not merely that the second click did not publish twice. A
+    route-level "is this already approved?" check does not give that; a guard
+    below the route does.
+
+    RENAMED AND STRENGTHENED, 2026-09-08 (CR-02/WR-10). It was
+    `..._refused_by_the_existing_guard`, and named the guard it expected:
+    `publications.idempotency_key`'s UNIQUE constraint, reached by letting the
+    replay travel the whole path. That refusal still exists and still works, but
+    it is no longer the FIRST thing the replay meets -- `resolve_pending_
+    approval` now refuses a row that is not pending, because the
+    already-published replay was only ever one of three ways a decided approval
+    could be re-approved, and the other two (a REJECTED row, and an approved row
+    whose publish crashed before any `publications` row existed) had no guard at
+    all. Reaching the refusal one layer earlier changes nothing this test
+    protects: the assertions below are unchanged and one is added.
+
+    The added assertion is WR-10. `_finalize_decision`'s UPDATE had no
+    `WHERE decision IS NULL`, so a dashboard replay of a TELEGRAM approval moved
+    `decided_at` to now() and rewrote `decided_via` to `'dashboard'` -- the
+    audit answer to "who approved this, and how", quietly destroyed by a second
+    tap that correctly published nothing.
     """
     conn, approval_id, item_id, _variant_id, channel_id = queued
 
     with TestClient(app) as client:
         fingerprint = _fingerprint_from(client.get("/").text)
         first = _approve(client, approval_id, fingerprint)
+        after_first = _approval(conn, approval_id)
         second = _approve(client, approval_id, fingerprint)
 
     assert first.status_code == 200
     assert second.status_code == 200
     assert len(_publications(conn)) == 1
     assert fake_publisher.publish_call_count(item_id, channel_id) == 1
+
+    # The decision record is exactly what the FIRST click wrote -- same
+    # decision, same channel, same timestamp to the microsecond.
+    assert _approval(conn, approval_id) == after_first
+
+
+# ---------------------------------------------------------------------------
+# CR-02: a REJECTION is a decision, and the payload fingerprint does not carry it
+# ---------------------------------------------------------------------------
+
+
+def _reject_as_telegram_does(conn, approval_id, channel_ids):
+    """
+    Reproduce `publish.orchestrator.approve_and_begin`'s reject branch exactly.
+
+    Not `approve_and_begin` itself: that path needs a notifier and a poll loop,
+    and what this test is about is the STATE a rejection leaves behind, not how
+    Telegram produced it. The two writes it makes are copied verbatim from
+    `publish/orchestrator.py` -- the decision row, and REQ-028's demotion of
+    every channel the post was aimed at.
+
+    The demotion is included precisely because it is a no-op here, and that is
+    the point of the bug: after migration 017 every channel is `gated` by
+    default, so demoting an already-gated channel changes no value the payload
+    fingerprint hashes.
+    """
+    from ops.graduation import DEMOTED_BY_REJECTION, demote
+
+    conn.execute(
+        "UPDATE approvals SET decision = %s, decided_at = now(), "
+        "decided_via = %s WHERE id = %s",
+        ("rejected", "telegram", approval_id),
+    )
+    for channel_id in channel_ids:
+        demote(conn, channel_id, reason=DEMOTED_BY_REJECTION)
+
+
+def test_a_rejected_approval_cannot_be_published_from_a_stale_dashboard_tab(
+    queued, fake_publisher
+):
+    """
+    CR-02. The human's "no", and the click that used to overwrite it.
+
+    The sequence is entirely on the operator's own devices and needs no
+    attacker: the queue is open on a phone, Telegram pages them for the same
+    item, they tap **Reject**, and then they tap **Approve** on the tab that was
+    already open. Before the fix that published the rejected post to a live
+    brand channel AND rewrote `decision='rejected'` to `'approved',
+    decided_via='dashboard'` -- so afterwards nothing in the record said a human
+    had ever said no.
+
+    Nothing downstream refused it. `AlreadyPublished` needs a `publications`
+    row and a rejection leaves none. `_publishable_variant` reads the variant
+    and its gates, never the decision. And the fingerprint -- asserted below
+    rather than argued -- is byte-identical across the rejection, because it
+    hashes the payload and the channels' autonomy levels and a rejection's
+    demotion is a no-op on an already-gated channel.
+    """
+    conn, approval_id, item_id, _variant_id, channel_id = queued
+
+    with TestClient(app) as client:
+        fingerprint = _fingerprint_from(client.get("/").text)
+
+        _reject_as_telegram_does(conn, approval_id, [channel_id])
+        rejected_row = _approval(conn, approval_id)
+        assert rejected_row[:2] == ("rejected", "telegram")
+
+        # The fingerprint does not save you. Asserted, because the whole finding
+        # rests on it: "approve what was shown" guards the payload, and the
+        # payload did not change -- the DECISION did.
+        assert approval_payload_fingerprint(conn, approval_id) == fingerprint
+
+        response = _approve(client, approval_id, fingerprint)
+
+    assert response.status_code == 200
+
+    # Nothing published, and no platform call at all.
+    assert _publications(conn) == []
+    assert fake_publisher.publish_call_count(item_id, channel_id) == 0
+    assert pending_intents(conn, KIND) == [], "no intent marker may survive"
+
+    # The human's decision is still the record, untouched -- decision,
+    # decided_via and decided_at all exactly as the rejection left them.
+    assert _approval(conn, approval_id) == rejected_row
+
+    # And the operator is told the truth: nothing failed, nothing published,
+    # the decision stands. No Retry button (07-UI-SPEC removes an action that
+    # cannot safely be taken, rather than disabling it).
+    body = _text(response.text)
+    assert "Nothing was published" in body
+    assert "rejected" in body.lower()
+    assert "Retry" not in body
+
+
+def test_the_decision_refusal_is_typed_and_names_itself(queued, fake_publisher):
+    """
+    The same contract `test_the_refusal_is_typed_and_names_itself` asserts for
+    the fingerprint: a caller with no HTML anywhere -- 07-02's auto-publish path
+    -- must be able to catch this by name rather than parse rendered text.
+    """
+    conn, approval_id, _item_id, _variant_id, channel_id = queued
+    fingerprint = approval_payload_fingerprint(conn, approval_id)
+    _reject_as_telegram_does(conn, approval_id, [channel_id])
+
+    with pytest.raises(ApprovalAlreadyDecided) as excinfo:
+        resolve_pending_approval(
+            conn,
+            approval_id,
+            decided_via="dashboard",
+            expected_fingerprint=fingerprint,
+        )
+    assert "already_decided" in str(excinfo.value)
+    assert excinfo.value.decision == "rejected"
+    assert _publications(conn) == []
+
+
+@pytest.mark.parametrize(
+    "decision",
+    [
+        "rejected",
+        "approved",
+        # A vocabulary this code has not been taught. `approvals.decision` is
+        # plain TEXT with no CHECK (002_full_schema.sql:401), deliberately -- so
+        # an unrecognised value is a state the database can really hold, not a
+        # hypothetical.
+        "deferred",
+        "REJECTED",
+    ],
+)
+def test_every_decision_that_is_not_pending_takes_the_same_refusal(
+    queued, fake_publisher, decision
+):
+    """
+    T-06-15's lesson, at the one place it had not yet been applied.
+
+    The guard is an ALLOWLIST: `decision IS NULL` is the only value that
+    proceeds. Written the tempting way round -- `if decision == "rejected"` --
+    a casing difference, a future vocabulary or another writer's value would
+    each restore exactly the permissive default this project has already paid
+    for once, and the failure would be a live publish rather than a bad report.
+
+    `'REJECTED'` and `'deferred'` are in here for that reason and not for
+    completeness: they are the spellings a denylist would let through.
+    """
+    conn, approval_id, item_id, _variant_id, channel_id = queued
+    fingerprint = approval_payload_fingerprint(conn, approval_id)
+    conn.execute(
+        "UPDATE approvals SET decision = %s, decided_at = now(), "
+        "decided_via = %s WHERE id = %s",
+        (decision, "telegram", approval_id),
+    )
+    before = _approval(conn, approval_id)
+
+    with pytest.raises(ApprovalAlreadyDecided):
+        resolve_pending_approval(
+            conn,
+            approval_id,
+            decided_via="dashboard",
+            expected_fingerprint=fingerprint,
+        )
+
+    assert _publications(conn) == []
+    assert fake_publisher.publish_call_count(item_id, channel_id) == 0
+    assert _approval(conn, approval_id) == before
+
+
+def test_an_unreadable_decision_refuses_exactly_as_a_rejection_does(monkeypatch):
+    """
+    A decision that could not be READ must not read as "not yet decided".
+
+    The two are indistinguishable under a bare `state["decision"]`-with-a-
+    default, and only one of them is safe to publish. This is the same asymmetry
+    as the fingerprint's "absence and mismatch take the same branch", and the
+    same one `context_report`'s `ran_under_service` had to be rewritten for: an
+    absence is not evidence of a pass.
+
+    Driven by removing the key from what `_approval_states` returns -- i.e. the
+    query stopped selecting the column, which is exactly how this regresses.
+    """
+    from ops import submit
+
+    logged = []
+    monkeypatch.setattr(
+        submit, "log_event", lambda conn, category, **detail: logged.append(detail)
+    )
+    monkeypatch.setattr(
+        submit,
+        "_approval_states",
+        lambda conn, **kw: [
+            {
+                "approval_id": 1,
+                "requested_at": None,
+                "content_item_id": 7,
+                "content_uuid": "u",
+                "kind": "image",
+                "asset_id": 1,
+                "variant_id": 1,
+                "caption_text": "c",
+                "asset_path": "p",
+                # no "decision" key at all
+                "channels": [],
+            }
+        ],
+    )
+
+    with pytest.raises(ApprovalAlreadyDecided) as excinfo:
+        submit.resolve_pending_approval(
+            object(), 1, decided_via="dashboard", expected_fingerprint="anything"
+        )
+    assert "unreadable" in str(excinfo.value)
+    assert logged and logged[0]["reason"] == "already_decided"
 
 
 # ---------------------------------------------------------------------------

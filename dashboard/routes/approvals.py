@@ -38,6 +38,7 @@ from fastapi.responses import HTMLResponse
 from dashboard.auth import csrf_token, require_csrf
 from db.client import get_conn, log_event
 from ops.submit import (
+    ApprovalAlreadyDecided,
     PayloadChanged,
     VariantNotPublishable,
     pending_approval_rows,
@@ -154,6 +155,36 @@ def approve(
                     "now -- approve it again if it still looks right."
                 ),
                 gone=current is None,
+            )
+        except ApprovalAlreadyDecided as exc:
+            # CR-02. A decision already exists on this row, so nothing was
+            # published and nothing failed -- both of which the "Publish failed"
+            # branch below would say wrongly. The rejected case is the one that
+            # matters: the operator tapped Reject on Telegram and is now looking
+            # at a stale tab, and the worst possible answer is a red error with
+            # a Retry button under it.
+            #
+            # `gone=True` is what withdraws that button. The row is genuinely no
+            # longer awaiting review, and 07-UI-SPEC's rule is that an action
+            # which cannot safely be taken is REMOVED rather than disabled.
+            log_event(
+                conn,
+                "dashboard.approve_refused",
+                approval_id=approval_id,
+                reason="already_decided",
+                decision=str(exc.decision),
+            )
+            return _render(
+                request,
+                "approvals_row.html",
+                row=None,
+                approval_id=approval_id,
+                error=(
+                    f"Nothing was published. This post was already decided "
+                    f"({exc.decision}) — that decision stands and this page "
+                    f"was showing a stale copy of the queue."
+                ),
+                gone=True,
             )
         except (VariantNotPublishable, LookupError) as exc:
             log_event(

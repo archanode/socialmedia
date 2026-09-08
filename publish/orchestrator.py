@@ -66,6 +66,7 @@ from publish.guard import (
 )
 
 __all__ = [
+    "ApprovalAlreadyDecided",
     "ApprovalOutcome",
     "ChannelResult",
     "ChannelTarget",
@@ -101,6 +102,38 @@ class NeedsOperator(Exception):
 
 class NotApproved(Exception):
     """The operator did not approve, or never answered. Nothing was published."""
+
+
+class ApprovalAlreadyDecided(Exception):
+    """
+    This approval already carries a human decision. Nothing was published.
+
+    CR-02 (2026-09-08 review). `approvals.decision` is the half of an approval a
+    HUMAN actually made, and until this existed nothing on the publish path ever
+    read it. The payload fingerprint guards WHAT publishes -- item, variant,
+    caption, bytes, channel set, autonomy -- and deliberately not the decision,
+    so a rejected approval re-approved from a stale dashboard tab produced a
+    byte-identical hash, sailed through every check, published to a live brand
+    channel, and then overwrote `decision='rejected'` with `'approved'`. The
+    operator's "no" was gone from the record, which is worse than the publish.
+
+    `AlreadyPublished` does not cover it. That guard needs a `publications` row,
+    and a rejection leaves none -- no row, no marker, nothing to refuse against.
+
+    The refusal is an ALLOWLIST, not a denylist of bad decisions: `decision IS
+    NULL` is the only state that means "still awaiting a human", and every other
+    value -- `rejected`, `approved`, a vocabulary this code has not been taught,
+    or a decision that could not be read at all -- takes this same branch. A
+    check written as `if decision == "rejected"` would be the permissive default
+    T-06-15 already cost this project once, and the fingerprint refusal's own
+    "absence and mismatch take the SAME branch" note says why.
+
+    Carries `.decision` so a caller can say WHICH decision without re-querying.
+    """
+
+    def __init__(self, message: str, *, decision: object = None) -> None:
+        super().__init__(message)
+        self.decision = decision
 
 
 class ProvenanceLost(Exception):
@@ -397,6 +430,10 @@ def _finalize_decision(
     `tests/test_publish_idempotency.py::test_the_approval_decision_and_every_
     intent_share_one_transaction` asserts the structure of this function, and
     that BOTH entry points reach it.
+
+    Raises:
+        ApprovalAlreadyDecided: the row already carries a human decision. The
+            transaction rolls back, so no intent marker is left behind either.
     """
     if decided_via not in DECIDED_VIA:
         # Refused here rather than left to the CHECK constraint. The constraint
@@ -412,11 +449,38 @@ def _finalize_decision(
     # begin_intent's own transaction as a SAVEPOINT, so this commits as a unit --
     # REQ-001's "written in the same transaction as approval", literally.
     with conn.transaction():
-        conn.execute(
+        # `AND decision IS NULL` -- CR-02/WR-10 (2026-09-08 review).
+        #
+        # Without it this UPDATE is a blind overwrite of whatever a human
+        # already decided. Two distinct harms came through the same missing
+        # clause: a REJECTED approval re-approved from a stale tab published and
+        # then recorded itself as approved (CR-02), and a replayed approve of an
+        # already-published Telegram decision moved `decided_at` to now() and
+        # rewrote `decided_via` to say the dashboard did it (WR-10). The first
+        # is a live post nobody authorised; the second silently destroys the
+        # audit answer to "who approved this, and how", which
+        # `approve_and_begin_now`'s own docstring names as the property worth
+        # protecting.
+        #
+        # Refused HERE as well as in `ops.submit.resolve_pending_approval`, and
+        # that is not redundancy for its own sake: this is the single write, in
+        # the single transaction, that every approval origin passes through. A
+        # guard only at the caller protects the callers that exist today.
+        decided = conn.execute(
             "UPDATE approvals SET decision = %s, decided_at = now(), "
-            "decided_via = %s WHERE id = %s",
+            "decided_via = %s WHERE id = %s AND decision IS NULL",
             ("approved", decided_via, approval_id),
-        )
+        ).rowcount
+        if decided != 1:
+            # Raised inside the block, so the transaction rolls back and no
+            # intent marker survives -- the decision and the markers commit
+            # together or not at all, in both directions.
+            raise ApprovalAlreadyDecided(
+                f"approval {approval_id} is not pending: nothing was updated, so "
+                f"a human decision already exists on that row and this call "
+                f"would have overwritten it. Nothing was published. Re-submit "
+                f"the item if it genuinely should go out.",
+            )
         for target in channels:
             key = idempotency_key_for(content_item_id, target.channel_id)
             attempts[target.channel_id] = begin_intent(

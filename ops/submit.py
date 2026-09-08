@@ -113,6 +113,7 @@ from ops.graduation import (  # noqa: E402
     demote,
 )
 from publish.orchestrator import (  # noqa: E402
+    ApprovalAlreadyDecided,
     ApprovalOutcome,
     ChannelResult,
     ChannelTarget,
@@ -126,6 +127,10 @@ from strategy.correlation import CATEGORICAL_COLUMNS  # noqa: E402
 __all__ = [
     "AccountNotConfigured",
     "AmbiguousChannel",
+    # Re-exported so the dashboard route and 07-02's auto-publish path can catch
+    # the decision refusal by name from the same module they call, rather than
+    # reaching past `ops.submit` into `publish.orchestrator` for one exception.
+    "ApprovalAlreadyDecided",
     "AttributesIncomplete",
     "NoSelectedVariant",
     "PayloadChanged",
@@ -1224,6 +1229,35 @@ class PayloadChanged(RuntimeError):
     """
 
 
+#: `approvals.decision` while a human has not answered. NULL is the schema's own
+#: "pending" sentinel (`idx_approvals_pending` is a partial index on exactly
+#: `decided_at IS NULL`), and it is the ONLY value `resolve_pending_approval`
+#: lets through.
+_PENDING_DECISION = None
+
+class _UnreadableDecision:
+    """
+    What a decision that could not be read at all resolves to.
+
+    A distinct object rather than `None`, so "the column was missing from the
+    row" can never be mistaken for "the operator has not answered yet" -- the
+    two look identical under a `.get(key)` with no default, and only one of them
+    is safe to publish. It names itself in the refusal message rather than
+    printing an object address, because the operator reading that sentence needs
+    to know the row could not be read, not where it lived in memory.
+    """
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:  # pragma: no cover -- trivial
+        return "unreadable"
+
+    __str__ = __repr__
+
+
+_UNREADABLE_DECISION = _UnreadableDecision()
+
+
 def _fingerprint(state: Mapping[str, Any]) -> str:
     """
     A stable hash over everything that decides WHAT publishes.
@@ -1269,7 +1303,7 @@ def _fingerprint(state: Mapping[str, Any]) -> str:
 #: `decided_at IS NULL`) serves the WHERE clause.
 _APPROVAL_STATE_SQL = """
     SELECT a.id, a.requested_at, ci.id, ci.uuid::text, ci.kind, ci.asset_id,
-           cv.id, cv.caption_text, cv.asset_path,
+           cv.id, cv.caption_text, cv.asset_path, a.decision,
            COALESCE((
              SELECT json_agg(
                       json_build_object(
@@ -1307,7 +1341,7 @@ def _approval_states(
 
     states = []
     for row in conn.execute(sql, tuple(params)).fetchall():
-        channels = row[9] or []
+        channels = row[10] or []
         states.append(
             {
                 "approval_id": row[0],
@@ -1319,6 +1353,15 @@ def _approval_states(
                 "variant_id": row[6],
                 "caption_text": row[7],
                 "asset_path": row[8],
+                # The half of an approval the HUMAN made. Selected in the same
+                # statement rather than fetched again at click time -- Supabase
+                # is across the network, and a guard that costs a second round
+                # trip is a guard somebody eventually moves for latency.
+                # Deliberately NOT part of `_fingerprint`: the fingerprint
+                # answers "is this still the post they read?", the decision
+                # answers "did they say yes?", and conflating them would make a
+                # rejection look like a payload change. See CR-02.
+                "decision": row[9],
                 # The channels the operator is being asked about. An
                 # `unattended` channel published at submit time without asking,
                 # so re-offering it here would invite the operator to approve
@@ -1380,16 +1423,24 @@ def resolve_pending_approval(
     so the dashboard is a second CALLER of REQ-001's chokepoint rather than a
     second implementation of it.
 
-    The approval row is looked up WITHOUT requiring `decided_at IS NULL`, which
-    looks like a missing guard and is the opposite. A dashboard-side "already
-    decided?" check would be a reimplementation of REQ-001 in the layer least
-    able to get it right; letting a replayed click travel the real path means
-    `publish.guard`'s `AlreadyPublished` refuses it, one platform call total,
-    proven by `tests/test_dashboard_approvals.py::test_a_replayed_approval_is_
-    refused_by_the_existing_guard`.
+    The approval row is looked up WITHOUT requiring `decided_at IS NULL` in the
+    SQL, and that is still deliberate -- but it is no longer unguarded. The
+    original reasoning was that a dashboard-side "already decided?" check would
+    reimplement REQ-001 in the layer least able to get it right, and that a
+    replayed click travelling the real path meets `publish.guard`'s
+    `AlreadyPublished`. That covers exactly one case: an approval that already
+    PUBLISHED. It never covered a REJECTED one, which leaves no `publications`
+    row and no marker, so nothing downstream had anything to refuse against
+    (CR-02, 2026-09-08). The row is therefore still fetched in one query, and
+    the DECISION is checked here -- at the chokepoint every approval origin
+    reaches, not in a route.
 
     Raises:
         LookupError: no such approval row.
+        ApprovalAlreadyDecided: the row is not pending. `decision IS NULL` is
+            the only state that proceeds; rejected, approved, an unrecognised
+            value and an unreadable one all take the SAME branch, for the reason
+            absence and mismatch share the fingerprint's branch.
         PayloadChanged: the fingerprint is absent or does not match what would
             publish now. See that class -- absence and mismatch take the SAME
             branch on purpose.
@@ -1400,6 +1451,41 @@ def resolve_pending_approval(
         raise LookupError(f"no approvals row with id={approval_id}")
     state = states[0]
     content_item_id = int(state["content_item_id"])
+
+    # -- APPROVE WHAT THEY DECIDED ------------------------------------------
+    # Checked BEFORE the fingerprint, because it is the more fundamental
+    # refusal and because in the case that motivated it the fingerprint passes:
+    # `_fingerprint` hashes the payload and the channels' autonomy levels, not
+    # the decision, and after migration 017 a rejection's demotion is a no-op on
+    # an already-gated channel -- so the hash of a rejected approval is
+    # byte-identical to the one the operator was shown. "Approve what was shown"
+    # guarded the payload; this guards the half a human actually made.
+    #
+    # An ALLOWLIST. `_PENDING_DECISION` (NULL) is the only value that proceeds,
+    # and a decision this code cannot read at all resolves to
+    # `_UNREADABLE_DECISION`, which is not pending and so takes the identical
+    # refusal. Written the other way round -- `if decision == "rejected"` -- a
+    # future vocabulary, a casing difference or a query that stopped selecting
+    # the column would each restore the permissive default this project already
+    # paid for once (T-06-15).
+    decision = state.get("decision", _UNREADABLE_DECISION)
+    if decision is not _PENDING_DECISION:
+        log_event(
+            conn,
+            "publish.refused",
+            reason="already_decided",
+            approval_id=approval_id,
+            content_item_id=content_item_id,
+            decided_via=decided_via,
+            decision=str(decision),
+        )
+        raise ApprovalAlreadyDecided(
+            f"already_decided: approval {approval_id} is not pending -- it "
+            f"already carries the decision {str(decision)!r}. Nothing was "
+            f"published. A decision is not a stale row: if this item should go "
+            f"out, submit it again and let a human be asked once more.",
+            decision=decision,
+        )
 
     # -- APPROVE WHAT WAS SHOWN ---------------------------------------------
     # Absence first, and it is not a shortcut: "no fingerprint supplied" and
