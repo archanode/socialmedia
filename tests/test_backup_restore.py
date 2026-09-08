@@ -415,3 +415,182 @@ def test_restore_backup_refuses_a_manifest_naming_a_vanished_table(
 
     with pytest.raises(backup.RestoreSchemaDrift, match="table_that_no_longer_exists"):
         backup.restore_backup(manifest_dir)
+
+
+# ---------------------------------------------------------------------------
+# Verification: on CONTENT, never on exit status (D-60)
+# ---------------------------------------------------------------------------
+
+
+def scratch_schema_exists() -> bool:
+    with backup.connect_scratch() as conn:
+        return (
+            conn.execute(
+                "SELECT count(*) FROM information_schema.schemata "
+                "WHERE schema_name = %s",
+                (backup.SCRATCH_SCHEMA,),
+            ).fetchone()[0]
+            > 0
+        )
+
+
+def read_manifest(manifest_dir: pathlib.Path) -> dict:
+    return json.loads(
+        (manifest_dir / backup.MANIFEST_NAME).read_text(encoding="utf-8")
+    )
+
+
+def test_compare_restored_counts_names_every_table_that_disagrees():
+    """
+    One mismatched table fails the whole verification, and says which.
+
+    A verification that reports "failed" without naming the table sends the
+    operator back to a 40-table diff at the exact moment they are recovering
+    from something.
+    """
+    expected = {"one": 3, "two": 7, "three": 0}
+
+    assert backup.compare_restored_counts(expected, dict(expected)) == []
+
+    problems = backup.compare_restored_counts(expected, {"one": 3, "two": 6})
+    joined = " ".join(problems)
+    assert "two" in joined and "three" in joined
+    assert "one" not in joined
+
+
+@pytest.mark.slow
+def test_verify_restore_flips_the_flag_only_on_content_evidence(
+    clean_b5_tables, tmp_path, scratch_cleanup
+):
+    """
+    The whole point of criterion 4, in one test.
+
+    `restore_verified` moves from false to true on the manifest that was
+    verified -- the backup directory itself becomes the durable record, not a
+    log line somewhere else -- and the evidence it moved on is row counts plus a
+    JOIN that would have failed had FK ordering been wrong.
+    """
+    conn = clean_b5_tables
+    seed_referential_chain(conn)
+    manifest_dir, manifest = take_snapshot(conn, tmp_path)
+    assert manifest["restore_verified"] is False
+
+    result = backup.verify_restore(manifest_dir)
+
+    written = read_manifest(manifest_dir)
+    assert written["restore_verified"] is True
+    assert written["restore_verified_at"].endswith("Z")
+    assert written["restore_verified_rows"] == manifest["rows"]
+
+    # The evidence, not the exit status. At least one referential check ran
+    # against rows that actually existed -- a JOIN over an empty table returns
+    # zero orphans too, and would be a pass asserting nothing.
+    assert result["referential_checks"], "no referential check ran at all"
+    assert result["checked_rows"] > 0
+    assert all(check["orphans"] == 0 for check in result["referential_checks"])
+    non_vacuous = [c for c in result["referential_checks"] if c["checked_rows"] > 0]
+    assert non_vacuous, "every referential check ran over zero rows"
+
+    # T-07-13: nothing is left holding a second copy of the data.
+    assert not scratch_schema_exists()
+
+
+@pytest.mark.slow
+def test_verify_restore_fails_on_one_mismatched_table_and_leaves_the_flag_false(
+    clean_b5_tables, tmp_path, scratch_cleanup
+):
+    conn = clean_b5_tables
+    seed_referential_chain(conn)
+    manifest_dir, manifest = take_snapshot(conn, tmp_path)
+
+    manifest["rows"]["assets"] = manifest["rows"]["assets"] + 5
+    (manifest_dir / backup.MANIFEST_NAME).write_text(
+        json.dumps(manifest, indent=2), encoding="utf-8"
+    )
+
+    with pytest.raises(backup.RestoreVerificationFailed, match="assets"):
+        backup.verify_restore(manifest_dir)
+
+    assert read_manifest(manifest_dir)["restore_verified"] is False
+    # Dropped on the failure path too: a half-verified schema left behind is
+    # both an exposure surface and something a later run could mistake for its
+    # own result.
+    assert not scratch_schema_exists()
+
+
+@pytest.mark.slow
+def test_verify_restore_refuses_a_vacuous_referential_check(
+    clean_b5_tables, tmp_path, scratch_cleanup
+):
+    """
+    A JOIN over zero rows returns zero orphans, and means nothing.
+
+    This is the failure that got through Wave 1 in another shape: a filtered
+    check that selected nothing reported success. A snapshot with no referential
+    rows to check cannot meet D-60's floor, and saying so is the only honest
+    outcome -- the alternative is a `restore_verified: true` earned by an empty
+    database.
+    """
+    manifest_dir, _ = take_snapshot(clean_b5_tables, tmp_path)
+
+    with pytest.raises(backup.RestoreVerificationFailed, match="referential"):
+        backup.verify_restore(manifest_dir)
+
+    assert read_manifest(manifest_dir)["restore_verified"] is False
+
+
+def test_restore_verify_job_never_raises_into_the_scheduler(
+    clean_ops_tables, monkeypatch, tmp_path
+):
+    """
+    Same swallow-and-log shape as `backup_job`, and for the same reason: a job
+    that raises into APScheduler kills itself and every later run of itself,
+    which turns one failed verification into no verifications at all.
+    """
+    conn = clean_ops_tables
+    directory = tmp_path / "20260908T030000Z"
+    directory.mkdir()
+    monkeypatch.setattr(backup, "latest_snapshot", lambda root=None: directory)
+
+    def explode(*args, **kwargs):
+        raise backup.RestoreVerificationFailed("counts did not match")
+
+    monkeypatch.setattr(backup, "verify_restore", explode)
+
+    assert backup.restore_verify_job(root=tmp_path) is None
+
+    categories = [
+        row[0] for row in conn.execute("SELECT category FROM events").fetchall()
+    ]
+    assert categories.count("restore.verify_failed") == 1
+
+
+def test_restore_verify_job_logs_the_success_it_is_watched_for(
+    clean_ops_tables, monkeypatch, tmp_path
+):
+    """
+    A verification that silently stopped running leaves no local trace to
+    notice. A gap in this stream is queryable -- and it is the same stream the
+    health job's silent-stream check already watches.
+    """
+    conn = clean_ops_tables
+    directory = tmp_path / "20260908T030000Z"
+    directory.mkdir()
+    monkeypatch.setattr(backup, "latest_snapshot", lambda root=None: directory)
+    monkeypatch.setattr(
+        backup,
+        "verify_restore",
+        lambda *a, **k: {
+            "rows": {"one": 2},
+            "checked_rows": 5,
+            "referential_checks": [],
+            "verified_at": "2026-09-08T03:00:00Z",
+        },
+    )
+
+    assert backup.restore_verify_job(root=tmp_path) is not None
+
+    categories = [
+        row[0] for row in conn.execute("SELECT category FROM events").fetchall()
+    ]
+    assert categories.count("restore.verified") == 1
