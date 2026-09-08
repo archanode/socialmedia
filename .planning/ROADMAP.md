@@ -39,7 +39,7 @@ before replanning. See §"Spikes" below.
 Decimal phases appear between their surrounding integers in numeric order.
 
 - [x] **Phase 1: Foundations and ops skeleton** - Repo, schema, state machine, scheduler, cost ledger, Telegram, service wrapper (completed 2026-08-25; checkbox ticked 2026-08-31 — it had been left unticked while the phase was sealed, which is what made `phase.complete 2` "advance" backwards into Phase 1)
-- [x] **Phase 2: Publish path** - Instagram publishing, idempotency, disclosure, metrics (TikTok descoped to 2.1 by D-48; Facebook structurally unpublishable through the provider, WINDOWS #17) (completed 2026-08-31)
+- [x] **Phase 2: Publish path** - Instagram publishing, idempotency, disclosure, metrics (TikTok descoped to 2.1 by D-48; **Facebook UNBLOCKED 2026-09-01 by D-49** — disclosure moved into the caption and enforced at both REQ-002 points, WINDOWS #17 `fixed`. This line previously read "Facebook structurally unpublishable through the provider" and was stale for a week; corrected 2026-09-08) (completed 2026-08-31)
 - [ ] **Phase 2.1: TikTok publishing and live token rotation** - OPERATOR-GATED on a TikTok developer app and a brand account. Carries what D-48 descoped from Phase 2
 - [ ] **Phase 3: Generation pipeline** - Higgsfield, images, compositing, shot assembly, five QA gates, C2PA
 - [ ] **Phase 4: Research engine** - Creative Center, YouTube, Trends, nodriver scrapers, identity isolation, outlier scoring

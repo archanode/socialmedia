@@ -1040,9 +1040,62 @@ Decisions are logged in PROJECT.md Key Decisions table. Locked at initialization
 - [Phase 6]: 06-05: resolve_promotion_governance reads NOTHING and returns (None, None) -- 06-02's single-caller scan on get_evidence_precision caught the first draft's try/except, and the fix went in the code rather than the scan
 - [Phase 6]: 06-05: Growth is excluded from the scorecard rollup and its absence is RETURNED in AgentKPIRollup.unassessable -- Growth's own oversight needs a mechanism that is not Growth, and this system has none
 
+- **[D-54] LEARNING STARTS FROM A COLD START. No historical baseline.** Operator, 2026-09-08,
+  after considering and REJECTING the alternative. The system will learn ONLY from posts it
+  generates itself; the existing Gin Rummy Super Facebook and Instagram history is **not** ingested
+  as a prior. The idea was raised, scoped, and withdrawn on second thought — recorded because
+  "why didn't we just use the posts we already have?" is a question that will recur.
+  What the rejected path would have cost: a Meta Graph API connector (none exists —
+  `connectors/` holds only `zernio_client.py` and `tiktok_oauth.py`), a retroactive tagging pass,
+  and a scoring backfill. What it would have bought was capped anyway: **Instagram retains Insights
+  for 90 days `[V]`** (REQ-016's whole reason for existing), so anything older is gone from the
+  platform and unrecoverable by anyone. And the evidence would have been OBSERVATIONAL — human-made
+  posts under varying strategy, confounded by timing, spend and seasonality — usable only as a
+  prior under REQ-006, never as proof, and silent on every attribute combination nobody tried.
+  CONSEQUENCE, stated plainly so it is not a surprise later: the learning loop does nothing useful
+  until roughly 20–30 matured posts per attribute exist (REQ-005), and maturation is 10 days TikTok
+  / 3 days Instagram (REQ-004). **Weeks, not days, after first publish.** This is the accepted cost
+  of clean experimental evidence over fast confounded evidence.
+- **[D-55] TikTok publishes through the Zernio bridge; no TikTok developer app is needed** for the
+  publishing path. Operator buying the Zernio paid plan 2026-09-08. Note this does NOT retire
+  REQ-032's audit track, which gates owning our own publishing path. **D-51 still stands
+  unoverridden** — TikTok is not CONNECTED until the system has run on Facebook and Instagram and
+  produced good results. Buying the plan early is not connecting the channel.
+- **[Phase 2] Facebook is NOT unpublishable — that line is stale wherever it still appears.**
+  D-49 (2026-09-01) unblocked it: AI disclosure lives in the CAPTION and is enforced at both
+  REQ-002 points — the guard refuses a publish whose caption lacks "made with ai", and the builder
+  refuses to construct one. WINDOWS #17 is `fixed`. ROADMAP's Phase 2 line still said
+  "structurally unpublishable" as of 2026-09-08 and was corrected then.
+- **[Ops] Higgsfield plan is ULTRA, not Plus.** Operator confirmed 2026-09-08; already recorded in
+  `config/assets/ginrummysuper.yaml` on 2026-09-01 (`plan: ultra`, 1,163 credits observed, Ultra
+  being 3,000/6,000/9,000 per month). SPIKE-001 verified the Plus-tier floor — that floor is not
+  what we are on, and cost models must use the Ultra table.
+- **[Ops] Machine clock FIXED 2026-09-08.** The Windows Time service was Stopped with StartType
+  Manual, which is why it drifted 0.39s and surfaced the `rollback_rate` two-clock defect. Now
+  Running / Automatic, last successful sync 12:09:34 against `time.windows.com`. Automatic is the
+  part that matters on an unattended box — a one-off resync would have drifted again.
+
 ### Pending Todos
 
-None yet.
+**BLOCKED ON THE OPERATOR — to be supplied after Phases 7 and 8 land (agreed 2026-09-08):**
+
+1. **Brand specification for Gin Rummy Super**, going to the operator's design team. Blocks Phase 3
+   generation, which composites NEW artwork and therefore needs rules rather than examples — the
+   existing board is an approved-OUTPUT library. Needs: logo lockups (light/dark,
+   horizontal/stacked) as SVG **and** PNG; the full palette with hex values and usage rules (only
+   two email-spec fragments exist today — background `#160B33`, CTA gradient `#7AE830`→`#2EA313`);
+   and the type stack **with licence scope explicitly covering social use**, because the system
+   sets type programmatically and licence scope is what makes that legal.
+2. **Singular access** for per-post tracking links. The north-star metric
+   (`installs_attributed_to_social`) is `SOURCE_IDENTIFIED_NOT_YET_WIRED`; the base link exists
+   (`gin.sng.link/D2ghj/1517/2ixb`, `pcrid` as the per-post parameter) but nothing generates
+   per-post links. Operator has a FREE Singular account — whether that tier permits programmatic
+   link creation is UNVERIFIED and is the first thing to check. Note a Singular **reporting** MCP
+   connector is available in the operator's environment; reporting is not link creation, so it does
+   not by itself close this.
+   **This sits on the critical path to TikTok** — D-51 pins "good results" to the north-star metric,
+   which cannot be measured without these links.
+3. **`existing_following.other`** — TikTok / YouTube / Pinterest handles, if any exist. Low urgency.
 
 ### Blockers/Concerns
 
