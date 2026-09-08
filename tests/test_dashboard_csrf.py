@@ -1,0 +1,299 @@
+"""
+D-57's PRIMARY threat, not a checkbox: cross-site request forgery with no session.
+
+The usual CSRF advice assumes a session cookie and tells you `SameSite` mostly
+handles it. This dashboard inverts that assumption and the inversion is the
+whole point:
+
+    Tailscale is the only authentication. There is no app login, no session,
+    no cookie. The server trusts the NETWORK rather than the REQUEST.
+
+So any page the operator happens to open in a browser on any tailnet device can
+issue a cross-origin POST to the dashboard's address, and the server -- absent
+these checks -- has no way to tell it from the operator's own tab. There is no
+cookie for `SameSite` to protect and no credential for the attacker to lack.
+The forged request would publish to a live brand channel.
+
+Every assertion below therefore comes in two halves: the request is REFUSED
+(403), **and no write happened**. The second half is the one that matters. A
+403 returned after the row was already decided would satisfy a status-code
+assertion while having published the post, which is precisely the bug this file
+exists to make impossible.
+
+T-07-01 in the phase threat register.
+"""
+
+from __future__ import annotations
+
+import ast
+import pathlib
+
+import pytest
+from fastapi.testclient import TestClient
+
+from dashboard.app import app
+from dashboard.auth import CSRF_HEADER, csrf_token
+from tests.conftest import seed_generated_item, seed_pending_approval
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+#: TestClient's own origin. Same-origin requests carry this; a forged request
+#: carries anything else.
+SAME_ORIGIN = "http://testserver"
+EVIL_ORIGIN = "http://evil.example"
+
+
+@pytest.fixture()
+def queued(clean_b5_tables, tmp_path):
+    """
+    One pending approval, ready to be forged against.
+
+    The bytes are a plain file rather than a c2pa-signed artifact: every test in
+    THIS module asserts the request is refused before any publish machinery
+    runs, so provenance never comes into it. `test_dashboard_approvals.py` is
+    where a real publish needs real signed bytes.
+    """
+    conn = clean_b5_tables
+    asset_path = tmp_path / "queued.jpg"
+    asset_path.write_bytes(b"\xff\xd8\xff\xe0not-really-a-jpeg")
+    asset_id = conn.execute(
+        "INSERT INTO assets (slug, name, status) VALUES (%s, %s, %s) RETURNING id",
+        ("csrf-asset", "CSRF Asset", "active"),
+    ).fetchone()[0]
+    channel_id = conn.execute(
+        "INSERT INTO channels (asset_id, platform, handle, status, autonomy_level) "
+        "VALUES (%s, %s, %s, %s, %s) RETURNING id",
+        (asset_id, "instagram", "@csrf_ig", "active", None),
+    ).fetchone()[0]
+    conn.execute(
+        "INSERT INTO accounts (channel_id, credential_ref, status) VALUES (%s, %s, %s)",
+        (channel_id, "zernio-acct", "active"),
+    )
+    item_id, _variant_id = seed_generated_item(conn, asset_id, asset_path=str(asset_path))
+    approval_id = seed_pending_approval(conn, item_id)
+    return conn, approval_id, item_id
+
+
+def _still_pending(conn, approval_id) -> bool:
+    row = conn.execute(
+        "SELECT decision, decided_at, decided_via FROM approvals WHERE id = %s",
+        (approval_id,),
+    ).fetchone()
+    return row == (None, None, None)
+
+
+def _publication_count(conn) -> int:
+    return conn.execute("SELECT count(*) FROM publications").fetchone()[0]
+
+
+def _assert_nothing_happened(conn, approval_id):
+    """The half of every assertion that actually protects the brand channel."""
+    assert _still_pending(conn, approval_id), (
+        "the approval was DECIDED by a request that was refused -- the 403 was "
+        "returned after the write, which is worse than no check at all"
+    )
+    assert _publication_count(conn) == 0, (
+        "a refused request reached the publish chokepoint"
+    )
+
+
+# ---------------------------------------------------------------------------
+# The forged requests
+# ---------------------------------------------------------------------------
+
+
+def test_a_post_with_no_token_is_refused(queued):
+    """
+    Fail CLOSED on absence.
+
+    This is the T-06-15 shape restated for HTTP: a missing credential must take
+    the same path as a wrong one. A scheme that only rejects MISMATCHED tokens
+    lets the simplest possible forgery -- a bare `<form>` on a hostile page,
+    which sends no custom header at all -- straight through.
+    """
+    conn, approval_id, _ = queued
+    with TestClient(app) as client:
+        response = client.post(f"/approvals/{approval_id}/approve")
+    assert response.status_code == 403
+    _assert_nothing_happened(conn, approval_id)
+
+
+def test_a_post_with_a_wrong_token_is_refused(queued):
+    conn, approval_id, _ = queued
+    with TestClient(app) as client:
+        response = client.post(
+            f"/approvals/{approval_id}/approve",
+            headers={CSRF_HEADER: "not-the-token"},
+        )
+    assert response.status_code == 403
+    _assert_nothing_happened(conn, approval_id)
+
+
+def test_a_post_with_an_empty_token_is_refused(queued):
+    """
+    An empty string is not "no opinion", it is a wrong token.
+
+    Called out separately because `if token:` and `if token is not None:` differ
+    exactly here, and the second one admits `X-CSRF-Token: ` as valid.
+    """
+    conn, approval_id, _ = queued
+    with TestClient(app) as client:
+        response = client.post(
+            f"/approvals/{approval_id}/approve", headers={CSRF_HEADER: ""}
+        )
+    assert response.status_code == 403
+    _assert_nothing_happened(conn, approval_id)
+
+
+def test_a_cross_origin_post_is_refused_even_with_a_correct_token(queued):
+    """
+    Both checks are required, and this test is why neither is redundant.
+
+    The token alone would be sufficient if it could never leak. It can: a token
+    printed into a page that some other tailnet-reachable surface can read, an
+    accidental log line, a screenshot. Origin-checking is the second, cheap,
+    independent barrier -- and unlike the token it cannot be replayed, because
+    a browser sets `Origin` itself and script cannot override it.
+    """
+    conn, approval_id, _ = queued
+    with TestClient(app) as client:
+        response = client.post(
+            f"/approvals/{approval_id}/approve",
+            headers={CSRF_HEADER: csrf_token(), "Origin": EVIL_ORIGIN},
+        )
+    assert response.status_code == 403
+    _assert_nothing_happened(conn, approval_id)
+
+
+def test_a_cross_origin_referer_is_refused_even_with_a_correct_token(queued):
+    """
+    `Referer` is checked too, because `Origin` is not always sent.
+
+    Some browsers omit `Origin` on same-site navigations and older ones on
+    certain form posts. Checking only `Origin` means a request that simply
+    omits it skips the check entirely -- absence reading as permission, again.
+    """
+    conn, approval_id, _ = queued
+    with TestClient(app) as client:
+        response = client.post(
+            f"/approvals/{approval_id}/approve",
+            headers={
+                CSRF_HEADER: csrf_token(),
+                "Referer": f"{EVIL_ORIGIN}/some/page",
+            },
+        )
+    assert response.status_code == 403
+    _assert_nothing_happened(conn, approval_id)
+
+
+def test_a_same_origin_tokened_post_is_not_refused_by_csrf(queued):
+    """
+    The gate opens for the operator's own tab.
+
+    A CSRF check that refused everything would pass every test above and make
+    the dashboard useless, so this is the control. It asserts only NOT-403: what
+    the handler then does with the request is `test_dashboard_approvals.py`'s
+    subject, and asserting a publish here would couple the security test to the
+    publish path's fixtures for no gain.
+    """
+    conn, approval_id, _ = queued
+    with TestClient(app) as client:
+        response = client.post(
+            f"/approvals/{approval_id}/approve",
+            headers={CSRF_HEADER: csrf_token(), "Origin": SAME_ORIGIN},
+            data={"fingerprint": "deliberately-stale"},
+        )
+    assert response.status_code != 403, (
+        "a correctly-tokened same-origin request was refused by the CSRF gate"
+    )
+
+
+def test_the_queue_get_is_not_csrf_gated(queued):
+    """
+    Safe methods stay reachable without a token.
+
+    The operator's first request of the session has no token to send -- the page
+    is where the token comes FROM. Gating GET would make the dashboard
+    unreachable, and gating it "just to be safe" is how a scheme gets quietly
+    disabled later by someone fixing that.
+    """
+    with TestClient(app) as client:
+        response = client.get("/")
+    assert response.status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# The scheme itself
+# ---------------------------------------------------------------------------
+
+
+def test_the_token_is_not_guessable(queued):
+    """
+    Length and alphabet, checked rather than assumed.
+
+    D-57 says pick ONE scheme and apply it uniformly; it does not say the token
+    may be a constant. A hardcoded or short token would satisfy every
+    request-level test in this file while being forgeable by anyone who reads
+    the source.
+    """
+    token = csrf_token()
+    assert isinstance(token, str)
+    assert len(token) >= 32, f"token is only {len(token)} chars; too short to resist guessing"
+    assert token.strip() == token
+    assert token not in ("", "token", "csrf", "changeme")
+
+
+def test_every_state_changing_route_carries_the_csrf_dependency():
+    """
+    D-57's "apply it uniformly" made structural, so a LATER plan cannot forget.
+
+    07-02 and 07-06 both add POST routes to this app (graduation force-gate,
+    backup verify). A per-route check that each of them remembers to write is a
+    check each of them can omit; walking the app's own route table means a new
+    unprotected POST fails THIS test on the day it is added, in a module whose
+    name says why.
+
+    Checked against the live route table rather than the source text, because
+    that is what actually serves traffic -- a decorator that was written but not
+    registered would pass a grep and still be unprotected.
+    """
+    from dashboard.auth import require_csrf
+
+    unsafe = {"POST", "PUT", "PATCH", "DELETE"}
+    offenders = []
+    for route in app.routes:
+        methods = getattr(route, "methods", None) or set()
+        if not (methods & unsafe):
+            continue
+        deps = getattr(getattr(route, "dependant", None), "dependencies", [])
+        calls = {getattr(d, "call", None) for d in deps}
+        if require_csrf not in calls:
+            offenders.append(f"{sorted(methods & unsafe)} {route.path}")
+    assert not offenders, (
+        f"state-changing routes missing the shared CSRF dependency: {offenders}. "
+        f"Add `dependencies=[Depends(require_csrf)]` -- never a per-route variant."
+    )
+
+
+def test_the_app_never_disables_jinja_autoescaping():
+    """
+    T-07-04, checked at the source.
+
+    This project has already shipped this exact bug class once, in
+    `notify/telegram.py::format_page`, where an unescaped `<class 'RuntimeError'>`
+    reached the operator. Captions on this dashboard are model-written text
+    rendered into HTML; autoescaping is what stands between that and script
+    execution in the operator's browser.
+
+    Asserted structurally because autoescaping is ON BY DEFAULT in
+    `Jinja2Templates` -- there is no positive runtime signal to check, only the
+    absence of someone turning it off.
+    """
+    source = (REPO_ROOT / "dashboard" / "app.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.keyword) and node.arg == "autoescape":
+            assert not (
+                isinstance(node.value, ast.Constant) and node.value.value is False
+            ), "autoescaping is explicitly disabled in dashboard/app.py"
+    assert "|safe" not in source

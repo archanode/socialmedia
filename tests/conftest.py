@@ -673,3 +673,106 @@ def child_env():
     env.pop("PIPELINE_TEST_PAUSE_AT_STAGE", None)
     env.pop("PIPELINE_TEST_PAUSE_MARKER", None)
     return env
+
+
+# ---------------------------------------------------------------------------
+# Phase 7 -- the dashboard's approval queue
+# ---------------------------------------------------------------------------
+#
+# These live here rather than in one dashboard test module because BOTH
+# `test_dashboard_approvals.py` and `test_dashboard_csrf.py` seed the same
+# shape: a generated item with a pending `approvals` row. The CSRF module needs
+# it for a genuinely load-bearing reason -- its assertions are "403 AND NO WRITE
+# HAPPENED", and "no write happened" is only meaningful against a row that a
+# correctly-tokened request WOULD have written.
+
+
+def passing_qa_verdicts(**overrides) -> dict:
+    """
+    All five REQ-018 gates passing, plus a passing caption verdict.
+
+    Deliberately the same SHAPE as `test_submit_variant.py::passing_verdicts`,
+    but read from the same source of truth (`generation.qa_gates.GATE_ORDER`),
+    so a sixth gate added to REQ-018 makes both files fail rather than letting
+    this one quietly seed an item that skips it.
+    """
+    from generation.qa_gates import COMPLIANCE_KEY, GATE_ORDER
+
+    verdicts = {
+        gate: {"passed": True, "skipped": False, "detail": {}} for gate in GATE_ORDER
+    }
+    verdicts[COMPLIANCE_KEY] = {"passed": True, "verdict": "allow"}
+    verdicts.update(overrides)
+    return verdicts
+
+
+def seed_generated_item(
+    conn,
+    asset_id,
+    *,
+    asset_path,
+    caption="A quiet table, three cards down. AI-generated.",
+    kind="image",
+    qa_json=None,
+    is_selected=True,
+    with_lineage=True,
+):
+    """
+    A content item as the GENERATION STAGE leaves it. Returns (item_id, variant_id).
+
+    `asset_path` is REQUIRED with no default, unlike its `test_submit_variant.py`
+    sibling. That file can default because a module-scoped autouse fixture
+    guarantees a signed artifact exists; there is no such guarantee here, and a
+    default pointing at a path that may not exist would fail inside
+    `publish.upload.upload_asset`'s `is_file()` refusal with an error about
+    bytes rather than about the fixture -- CR-01's exact shape.
+    """
+    item_id = conn.execute(
+        "INSERT INTO content_items (asset_id, kind, status) "
+        "VALUES (%s, %s, 'generated') RETURNING id",
+        (asset_id, kind),
+    ).fetchone()[0]
+    # REQ-021 (plan 05-03): the publish guard refuses an item with no attributes
+    # row before any of the variant refusals can run.
+    seed_content_attributes(conn, item_id)
+    variant_id = conn.execute(
+        "INSERT INTO content_variants "
+        "(content_item_id, label, asset_path, caption_text, qa_json, is_selected) "
+        "VALUES (%s, 'v1', %s, %s, %s, %s) RETURNING id",
+        (
+            item_id,
+            asset_path,
+            caption,
+            json.dumps(passing_qa_verdicts() if qa_json is None else qa_json),
+            is_selected,
+        ),
+    ).fetchone()[0]
+    if with_lineage:
+        # D-50's lineage fact. `_publishable_variant` refuses a variant without
+        # it, so an item seeded with `with_lineage=False` is testing the refusal.
+        job_id = conn.execute(
+            "INSERT INTO generation_jobs (variant_id, provider, model, status) "
+            "VALUES (%s, 'higgsfield', 'text2image_soul_v2', 'completed') RETURNING id",
+            (variant_id,),
+        ).fetchone()[0]
+        conn.execute(
+            "UPDATE content_variants SET generation_job_id = %s WHERE id = %s",
+            (job_id, variant_id),
+        )
+    return item_id, variant_id
+
+
+def seed_pending_approval(conn, content_item_id: int) -> int:
+    """
+    An `approvals` row as `request_approval` leaves it: pending, undecided.
+
+    Raw SQL rather than calling `publish.orchestrator.request_approval`, because
+    a test that seeds through the function under test cannot distinguish "the
+    queue reads pending rows" from "the queue reads rows this helper wrote".
+    The shape is pinned against the real writer by a dedicated test in
+    `test_dashboard_approvals.py`.
+    """
+    return conn.execute(
+        "INSERT INTO approvals (content_item_id) VALUES (%s) RETURNING id",
+        (content_item_id,),
+    ).fetchone()[0]
