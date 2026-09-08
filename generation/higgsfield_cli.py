@@ -322,6 +322,25 @@ def _snapshot() -> dict[str, Any]:
     }
 
 
+def credential_snapshot() -> dict[str, Any]:
+    """
+    The PUBLIC read of the credential file's health. Never returns a raw token.
+
+    A thin wrapper over `_snapshot`, identical in shape and deliberately so
+    (T-07-14): `present`, `unreadable`, `access_fp`, `refresh_fp`, `expires_at`
+    and nothing more. It exists because `ops/health.py` needs this fact and a
+    leading underscore means "not for other modules" -- the same discipline
+    `connectors/ports.py::extract_post_id` established when
+    `publish/orchestrator.py` stopped reaching for a private post-id helper
+    (WINDOWS #21 / WR-09).
+
+    Widening this return value is how the wrapper becomes a leak. If a caller
+    needs more, give it a second function with its own name and its own
+    argument about why -- do not add a key here.
+    """
+    return _snapshot()
+
+
 def _usable(snapshot: dict[str, Any]) -> bool:
     """
     Is this snapshot a credential we could actually authenticate with?

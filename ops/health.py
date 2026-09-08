@@ -72,9 +72,11 @@ from orchestrator.reaper import DEFAULT_STALE_AFTER_MINUTES
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "ACCOUNT_TOKEN_LAPSED_GRACE_HOURS",
     "COOLDOWN_MINUTES",
     "DEAD_LETTER_AGE_HOURS",
     "Finding",
+    "HIGGSFIELD_SUBJECT",
     "INTENT_STALE_HOURS",
     "SILENT_STOP_HOURS",
     "STALL_MULTIPLIER",
@@ -106,6 +108,19 @@ DEAD_LETTER_AGE_HOURS = 24
 
 # Per-finding page suppression window.
 COOLDOWN_MINUTES = 60
+
+# How long an ACTIVE account's access token may sit lapsed before the lapse
+# stops meaning "between posts" and starts meaning "nothing is renewing this".
+#
+# This is deliberately NOT a short lookahead window, and the reason is measured
+# rather than assumed. A TikTok access token lives 24h
+# (`connectors/tiktok_oauth.ACCESS_TTL_SECONDS`) and `TokenLifecycle.preflight`
+# renews it LAZILY -- at publish time, with a 5-minute skew -- so between two
+# posts a perfectly healthy account's token is expired by design. A check that
+# fired on "expires_at is in the past" would fire on the ordinary resting state
+# of a working system, every sweep, forever. One publishing cadence is the
+# shortest window in which a lapse is evidence of anything.
+ACCOUNT_TOKEN_LAPSED_GRACE_HOURS = 7 * 24
 
 
 @dataclasses.dataclass(frozen=True)
@@ -520,6 +535,183 @@ def _ffmpeg_toolchain(conn: psycopg.Connection) -> list[Finding]:
     ]
 
 
+#: Constant subject for the file-based Higgsfield credential: there is one
+#: credential file, so every sweep that finds it broken is the SAME alert.
+HIGGSFIELD_SUBJECT = "higgsfield"
+
+
+def _higgsfield_credential() -> list[Finding]:
+    """
+    Is the Higgsfield credential file in a state a human has to fix?
+
+    WHAT IS REPORTED, and what deliberately is not
+    -----------------------------------------------
+    Reported: the file is absent, or unreadable, or has no refresh token behind
+    the access token. Every one of those is unrecoverable by any code path in
+    this system -- the only fix is `higgsfield auth login` in a browser.
+
+    NOT reported: an access token whose `expires_at` has passed while a refresh
+    token is still there. CLAUDE.md deviation 5 records the measurement: that
+    token lives 24 HOURS and the CLI rotates it on use, silently, on a
+    read-only call (`[V, 2026-09-03]`). Paging on a lapsed access token would
+    page every single day on a healthy machine, and this module's whole
+    docstring is an argument that an alert firing on healthy behaviour is how a
+    working pager becomes a muted one.
+
+    The state that actually costs the account is the one CLAUDE.md flags as
+    still open: a crash inside the CLI's in-place rewrite losing the refresh
+    token. That is the third clause here.
+
+    Never raises, and never touches a token value: everything below reads the
+    fingerprinted snapshot, never the file.
+    """
+    try:
+        from generation.higgsfield_cli import CRED_PATH, credential_snapshot
+
+        snapshot = credential_snapshot()
+        cred_path = str(CRED_PATH)
+    except Exception as exc:  # noqa: BLE001
+        return [
+            Finding(
+                kind="credential.stale",
+                subject=HIGGSFIELD_SUBJECT,
+                title="The Higgsfield credential check could not run",
+                body=f"generation.higgsfield_cli was unusable: {exc!s}",
+            )
+        ]
+
+    reauth = (
+        "Re-authenticate with `higgsfield auth login` as the operator account. "
+        "Generation is blocked until the file is back."
+    )
+
+    if not snapshot.get("present"):
+        return [
+            Finding(
+                kind="credential.stale",
+                subject=HIGGSFIELD_SUBJECT,
+                title="There is no Higgsfield credential",
+                body=(
+                    f"No credential file at {cred_path}. Every image and video "
+                    f"generation call goes through the CLI and the CLI cannot "
+                    f"authenticate without it. {reauth}"
+                ),
+                detail={"present": False, "path": cred_path},
+            )
+        ]
+
+    if snapshot.get("unreadable"):
+        return [
+            Finding(
+                kind="credential.stale",
+                subject=HIGGSFIELD_SUBJECT,
+                title="The Higgsfield credential file is unreadable",
+                body=(
+                    f"{cred_path} exists but does not parse. The CLI rewrites "
+                    f"this file IN PLACE with no transactional guarantee, so an "
+                    f"unparseable read is the signature of a crash inside a "
+                    f"token rotation (T-03-01), not a formatting quirk. Do not "
+                    f"retry against it. {reauth}"
+                ),
+                detail={"present": True, "unreadable": True, "path": cred_path},
+            )
+        ]
+
+    if snapshot.get("refresh_fp") is None:
+        return [
+            Finding(
+                kind="credential.stale",
+                subject=HIGGSFIELD_SUBJECT,
+                title="The Higgsfield credential has no refresh token",
+                body=(
+                    f"{cred_path} holds an access token with nothing behind it. "
+                    f"That token lives 24 hours and there is now no way to renew "
+                    f"it, so generation stops working within the day and stays "
+                    f"broken. {reauth}"
+                ),
+                detail={
+                    "present": True,
+                    "has_refresh": False,
+                    "expires_at": snapshot.get("expires_at"),
+                    "path": cred_path,
+                },
+            )
+        ]
+
+    return []
+
+
+def _account_tokens(conn: psycopg.Connection) -> list[Finding]:
+    """
+    The SECOND credential source: `accounts.token_expires_at` (REQ-015).
+
+    One batched query, not one per account -- CLAUDE.md's Supabase-latency
+    constraint, and there is no reason to chatter for a table this small.
+
+    Scoped to `status = 'active'` on purpose. The only writer of
+    `token_expires_at` is `connectors/tiktok_oauth.py`'s refresh, which sets
+    `status = 'active'` in the same statement; a `pending` row is an OAuth flow
+    nobody has completed, which is a setup step rather than a credential that
+    went stale, and it would page forever without anything having broken.
+    """
+    rows = conn.execute(
+        """
+        SELECT a.id, a.credential_ref, a.token_expires_at, c.platform, c.handle,
+               EXTRACT(EPOCH FROM (now() - a.token_expires_at)) / 3600
+          FROM accounts a
+          JOIN channels c ON c.id = a.channel_id
+         WHERE a.status = 'active'
+           AND a.token_expires_at IS NOT NULL
+           AND a.token_expires_at < now() - make_interval(hours => %s)
+         ORDER BY a.id
+        """,
+        (ACCOUNT_TOKEN_LAPSED_GRACE_HOURS,),
+    ).fetchall()
+
+    findings = []
+    for account_id, credential_ref, expires_at, platform, handle, hours in rows:
+        findings.append(
+            Finding(
+                kind="credential.stale",
+                # Disjoint from HIGGSFIELD_SUBJECT by construction, so the two
+                # sources page independently instead of one suppressing the
+                # other for an hour on a shared key.
+                subject=f"account:{account_id}",
+                title=f"{platform} account {handle} has a stale token",
+                body=(
+                    f"Account {account_id} ({credential_ref}) has had an expired "
+                    f"access token for {int(hours)} hours -- past the "
+                    f"{ACCOUNT_TOKEN_LAPSED_GRACE_HOURS}h grace, which is longer "
+                    f"than one publishing cadence. Renewal happens lazily at "
+                    f"publish pre-flight (REQ-015), so a lapse this long means "
+                    f"either nothing has tried to publish or the refresh is "
+                    f"failing. The next scheduled post will abort before the "
+                    f"platform call rather than half-publish."
+                ),
+                detail={
+                    "account_id": account_id,
+                    "credential_ref": credential_ref,
+                    "platform": platform,
+                    "token_expires_at": expires_at,
+                    "lapsed_hours": int(hours),
+                },
+            )
+        )
+    return findings
+
+
+def _stale_credentials(conn: psycopg.Connection) -> list[Finding]:
+    """
+    ROADMAP criterion 5's "a stale token", across BOTH credential stores.
+
+    Two sources, one `kind`, disjoint `subject`s. They are checked together
+    because "can this system still authenticate to the things it needs" is one
+    question, and split into two kinds it would be two dashboard rows saying
+    half of it each.
+    """
+    return _higgsfield_credential() + _account_tokens(conn)
+
+
 CHECKS = (
     _stalled_runs,
     _spend_refusals,
@@ -528,6 +720,7 @@ CHECKS = (
     _stale_intents,
     _asset_bucket,
     _ffmpeg_toolchain,
+    _stale_credentials,
 )
 
 

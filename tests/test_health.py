@@ -25,6 +25,7 @@ from __future__ import annotations
 import ast
 import json
 import pathlib
+import re
 
 import pytest
 
@@ -604,7 +605,11 @@ def test_stale_token_the_check_uses_the_public_wrapper_never_the_private_snapsho
         "ops/health.py must read the credential through the public wrapper"
     )
     assert "_snapshot" not in imported
-    assert "_snapshot" not in source, "no reach into the private name, in any form"
+
+    # Word-boundaried on the LEFT as well, or the assertion matches the tail of
+    # `credential_snapshot` and fails on the very code it is supposed to bless.
+    bare = re.findall(r"(?<![A-Za-z0-9_])_snapshot\b", source)
+    assert not bare, "no reach into the private name, in any form"
 
 
 def test_stale_token_the_public_wrapper_exposes_no_more_than_the_private_one(
