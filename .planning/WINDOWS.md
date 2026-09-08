@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 31
+open_count: 32
 waived_count: 0
 fixed_count: 19
-total_count: 50
-last_updated: 2026-09-08T15:33:26.873Z
+total_count: 51
+last_updated: 2026-09-08T17:46:01.813Z
 ---
 
 # Broken Windows Ledger
@@ -65,6 +65,7 @@ last_updated: 2026-09-08T15:33:26.873Z
 | 48 | 07 | stub | dashboard/static/icons.svg |  | Icons are referenced as EXTERNAL sprite fragments per 07-UI-SPEC's literal instruction. KNOWN CAVEAT, unmeasured on the operator's actual device: currentColor inside an externally-referenced sprite does not inherit the referencing document's colour in every browser, so severity glyphs may render monochrome -- most plausibly on iOS Safari, the operator's primary surface. Degrades SAFELY because colour is the redundant channel and never the carrying one: the tier's word is printed beside every glyph and Critical sorts to the top, so no information is lost. Inlining the sprite would fix it and was REJECTED: injecting raw SVG into base.html needs a safe filter, which the autoescape scan forbids on the page that renders model-written captions. A monochrome icon is a far smaller cost than an escaping bypass. Settles the moment anyone opens the dashboard on the phone. | open |  | 2026-09-08T15:25:46.273Z |  |
 | 49 | 07 | unmet-truth | dashboard/routes/backups.py |  | POST /backups/verify runs a FULL restore synchronously inside the request. It is correct, guarded and non-destructive (07-04's scratch-target refusal runs before any SQL and the schema is dropped in a finally on every path), but it blocks a uvicorn worker for minutes and there is no cancel. Acceptable today: the dashboard is single-operator over Tailscale and the button's own copy says it takes a few minutes. Becomes a real problem the first time the operator taps it twice, or taps it and then loads another page. A background job with a polled status fragment is the fix; not built here because it needs a job table and a lifecycle nothing else in this phase has. | open |  | 2026-09-08T15:25:55.831Z |  |
 | 50 | 07 | unmet-truth | tests/conftest.py |  | The full pytest suite does NOT run in the 14 minutes the executor briefing claims. Measured 2026-09-08 by 07-06: ~9 percent complete after 70 minutes on this machine, projecting to roughly thirteen hours. Every test green up to that point (all dots, no failures) so this is a SPEED finding, not a correctness one. Plausible causes, none isolated: nearly every test round-trips to Supabase over the network, the suite serialises on a shared advisory DB lock, and the orchestrator service is running concurrently on the same box. The consequence is what matters -- any plan that budgets 14 minutes for a full regression will either block or quietly skip it, and 'the full suite was green' becomes a claim nobody can afford to make. Needs either a measurement to correct the briefing or a fast lane that excludes the network-bound tests. | open |  | 2026-09-08T15:33:26.873Z |  |
+| 51 | 08 | unmet-truth | ops/reporting.py | 173 | PRE-EXISTING, not introduced by 08-02: tests/test_scorecard_writer.py::test_only_one_production_module_writes_the_guarded_tables is RED on ops/reporting.py. Its module-level _SPEND_SQL constant contains 'LEFT JOIN post_scores ps' (line 110) and three conn.execute(NAME, ...) call sites (173, 202, 251) pass a Name rather than a literal, which is exactly Rule D -- composed SQL in a module that mentions a guarded table. Landed with 07-06 (f6506c8) when ops/ gained the spend report; ops/ is unmodified at HEAD (git diff HEAD -- ops/ is empty), so the red predates this plan and 08-02 changed nothing in it. REQ-007's clause-1 scan is therefore currently failing project-wide and cannot be cited as green by any phase until ops/reporting.py either inlines those literals or is given a deliberate, argued exemption. | open |  | 2026-09-08T17:46:01.813Z |  |
 
 ````json
 [
@@ -666,6 +667,18 @@ last_updated: 2026-09-08T15:33:26.873Z
     "status": "open",
     "reason": "",
     "recorded_at": "2026-09-08T15:33:26.873Z",
+    "resolved_at": null
+  },
+  {
+    "id": 51,
+    "kind": "unmet-truth",
+    "phase": "08",
+    "file": "ops/reporting.py",
+    "line": 173,
+    "description": "PRE-EXISTING, not introduced by 08-02: tests/test_scorecard_writer.py::test_only_one_production_module_writes_the_guarded_tables is RED on ops/reporting.py. Its module-level _SPEND_SQL constant contains 'LEFT JOIN post_scores ps' (line 110) and three conn.execute(NAME, ...) call sites (173, 202, 251) pass a Name rather than a literal, which is exactly Rule D -- composed SQL in a module that mentions a guarded table. Landed with 07-06 (f6506c8) when ops/ gained the spend report; ops/ is unmodified at HEAD (git diff HEAD -- ops/ is empty), so the red predates this plan and 08-02 changed nothing in it. REQ-007's clause-1 scan is therefore currently failing project-wide and cannot be cited as green by any phase until ops/reporting.py either inlines those literals or is given a deliberate, argued exemption.",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-09-08T17:46:01.813Z",
     "resolved_at": null
   }
 ]
