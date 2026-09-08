@@ -447,7 +447,7 @@ into a plan's `must_haves`.
   > ≤10 per app `[V]`. An `http://localhost` callback is rejected, so there is no purely-local
   > OAuth path. This moves the site from parallel-track to a Phase 2 blocking dependency.
 
-- [ ] **REQ-033**: Synthetic signal is structurally distinguishable from measured evidence, and can
+- [x] **REQ-033**: Synthetic signal is structurally distinguishable from measured evidence, and can
   never become evidence. **Written 2026-09-08** — Phase 8's ROADMAP entry promised "a new provenance
   requirement" and none was ever written, so the phase had no requirement ID to trace to. This is it.
 
@@ -463,11 +463,14 @@ into a plan's `must_haves`.
      shape `tests/test_scorecard_writer.py` already proves for REQ-007's writer chokepoint — Rule W
      over string-literal writes and Rule D refusing composed SQL near a guarded table, since Rule W
      is structurally blind to it.
+
   2. **REQ-005's evidence threshold counts own-observations ONLY.** A synthetic verdict must not
      advance any counter that gates a strategy change. Passing the threshold on imagined data is the
      precise failure this forecloses.
+
   3. **REQ-006's posteriors never blend synthetic and measured** into one number. A credible interval
      over a mixture of the two describes nothing real, and would read as ordinary evidence.
+
   4. **Provenance is recorded at WRITE time by the schema**, not asserted at read time by a caller.
      A reader must not need to know which writer produced a row in order to trust it.
 
@@ -495,8 +498,10 @@ into a plan's `must_haves`.
 
   - **measured** — the world did it. Ordinary observed evidence: `post_scores`, `posteriors` fed
     from real published performance.
+
   - **synthetic** — the system imagined it. `sandbox_verdicts.provenance CHECK (provenance IN
     ('sandbox'))`, migration 018.
+
   - **human-directed** — an operator decided it directly. `frequency_overrides.provenance CHECK
     (provenance IN ('human-directed'))`, migration 019.
 
