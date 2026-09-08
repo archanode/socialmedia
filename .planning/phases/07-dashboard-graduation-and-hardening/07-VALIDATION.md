@@ -59,6 +59,20 @@ anyway would be exactly the laundering CLAUDE.md exists to prevent.
 **Worth a future phase:** a 13-hour suite is itself a defect. Most of the cost is per-test round
 trips to a network-backed Supabase test project. Nothing in this phase addresses it.
 
+### Result — measured 2026-09-08, at the end of Wave 3
+
+```
+444 passed, 0 failed, 92 warnings in 482.10s (0:08:02)
+```
+
+**Blast radius GREEN.** Eighteen modules in one process, no lock contention. The only warnings are a
+`DeprecationWarning` from `supabase`'s own sync client about a `verify` parameter — third-party, not
+ours, and not introduced by this phase.
+
+**State the result as "blast radius green", never "suite green".** 444 of 3,513 tests ran. The
+remaining 3,069 were not executed and nothing here licenses a claim about them. The distinction is
+the whole point of the correction above.
+
 **⚠ The suite serialises on a shared database lock.** `conftest.py` takes an advisory lock and a
 second run *waits up to 30 minutes* rather than corrupting both. Measured 2026-09-08: a 7-minute
 run was almost entirely lock-wait, not execution. **Never start two pytest runs at once**, and do
