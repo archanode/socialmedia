@@ -1,28 +1,35 @@
 """
 The daily backup job: one CSV per table, plus a schema snapshot.
 
-    .venv\\Scripts\\python.exe -m ops.backup            # take one now
-    .venv\\Scripts\\python.exe -m ops.backup --list     # show what exists
+    .venv\\Scripts\\python.exe -m ops.backup                   # take one now
+    .venv\\Scripts\\python.exe -m ops.backup --list            # show what exists
+    .venv\\Scripts\\python.exe -m ops.backup --verify-restore  # rebuild the newest
 
-WHAT THIS DOES NOT DO -- read this before trusting it
-------------------------------------------------------
-It does not verify that anything here can be RESTORED. Restore-and-verify is
-Phase 7 (ROADMAP; CONTEXT "Deferred Ideas" defers it explicitly). Writing files
-and being able to rebuild a database from them are different claims, and the
-gap between them is where organisations discover at recovery time that years of
-backups were unusable. The manifest in every snapshot directory therefore
-carries `restore_verified: false` as a literal field, so a future reader who
-finds these directories cannot mistake "a backup exists" for "a backup works".
+WHAT "VERIFIED" MEANS HERE -- read this before trusting it
+-----------------------------------------------------------
+Writing files and being able to rebuild a database from them are different
+claims, and the gap between them is where organisations discover at recovery
+time that years of backups were unusable. Every manifest still carries
+`restore_verified` as a literal field, and it is written FALSE by the backup and
+flipped to true only by `verify_restore`, which rebuilds the snapshot into an
+isolated scratch schema and then checks the RESULT: every table's row count
+against the manifest, plus a JOIN across every foreign key in the restored
+schema, plus a refusal if none of those JOINs ran over a single row. An exit
+status proves none of that, which is why none of it is inferred from one.
+
+A snapshot whose manifest still says `restore_verified: false` has not been
+tested. That is a statement of fact about that directory, not a disclaimer.
 
 Why COPY and not pg_dump
 ------------------------
 `pg_dump` is not installed on this machine and installing it adds a versioned
 client-tools dependency that has to track the server (17.6). `COPY ... TO
 STDOUT` needs nothing beyond the psycopg connection this system already has, and
-works unchanged over the Supabase Session Pooler. The cost is real and is
-accepted here: CSV carries no constraints, no indexes, no sequence positions,
-and no foreign-key ordering. That is a Phase 7 problem, and Phase 7 is where a
-pg_dump-based snapshot belongs -- next to the restore test that would prove it.
+works unchanged over the Supabase Session Pooler. The cost is real: CSV carries
+no constraints, no indexes, no sequence positions and no foreign-key ordering.
+The restore path below therefore DERIVES each of those rather than pretending
+the file carried it -- see `restore_backup` for where each missing piece is
+recovered from.
 
 Why the table list is discovered, never written down
 -----------------------------------------------------
@@ -59,9 +66,13 @@ import psycopg
 from psycopg import sql
 
 from config import settings
-from db.client import KEYRING_DB_URL_ENTRY, log_event
+from db.client import (
+    IsolatedTargetUnsafe,
+    assert_entry_is_not_production,
+    connect_isolated,
+    log_event,
+)
 from db.migrate import MIGRATIONS_DIR
-from ops import secrets as ops_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -77,8 +88,13 @@ __all__ = [
     "RestoreSchemaDrift",
     "RestoreVerificationFailed",
     "ScratchTargetUnsafe",
+    "compare_restored_counts",
+    "connect_scratch",
+    "drop_scratch_schema",
+    "latest_snapshot",
     "list_tables",
     "restore_backup",
+    "restore_verify_job",
     "run_backup",
     "sweep_retention",
     "verify_restore",
@@ -398,44 +414,22 @@ class RestoreVerificationFailed(RestoreError):
     """The restore ran, and what came back does not match what was backed up."""
 
 
-def _dsn_identity(dsn: str) -> tuple | None:
+def _assert_scratch_target_is_safe(schema: str) -> None:
     """
-    The (host, port, database, user) a DSN actually names, or None if unparsable.
+    Refuse, before any SQL, if the restore target could destroy something.
 
-    Raw string equality -- `tests/conftest.py`'s check -- is necessary and not
-    sufficient. Two spellings of one database compare unequal as text: the
-    default port omitted, the host cased differently, the scheme written as
-    `postgres` rather than `postgresql`. A `DROP SCHEMA` would then land on the
-    database the comparison had just reported clean.
-    """
-    try:
-        parts = urllib.parse.urlsplit(dsn)
-    except ValueError:
-        return None
-    if not parts.hostname:
-        return None
-    return (
-        parts.hostname.lower(),
-        parts.port or 5432,
-        (parts.path or "/").lstrip("/").lower(),
-        (parts.username or "").lower(),
-    )
+    Two separate dangers, and both are checked here because both are decided
+    before a connection exists:
 
-
-def _assert_scratch_target_is_safe(scratch_dsn: str | None, schema: str) -> None:
-    """
-    Refuse, before any SQL, if the restore target could be production.
-
-    This is `tests/conftest.py:308-385`'s fail-closed G-02-1 guard promoted to
-    PRODUCTION code. That incident is this project's own: the suite and the live
-    orchestrator shared one Supabase project, and the cleanup fixtures TRUNCATE
-    REQ-001's anti-double-post ledger. A restore is strictly worse than a
-    truncate -- it DROPs a schema and then repopulates it from a file -- so the
-    same comparison is made here, on resolved DSNs rather than on entry names,
-    because two entries can hold the same connection string and it is the string
-    that decides which database gets dropped.
-
-    Never includes a DSN in its message: the value carries the database password.
+    * **The DATABASE.** Delegated to `db.client.assert_entry_is_not_production`,
+      which is `tests/conftest.py`'s fail-closed G-02-1 guard living where D-05
+      says such guarantees have to live -- next to the only place a connection
+      is constructed. This module never sees or handles a DSN at all, which is
+      also why it cannot leak one into a log.
+    * **The SCHEMA.** The first thing a restore does to its target is DROP it,
+      so the schema name is exactly as dangerous as the DSN, and pointing a
+      correctly-isolated restore at the wrong schema on the right database still
+      destroys whatever was there.
     """
     name = (schema or "").strip()
     lowered = name.lower()
@@ -448,48 +442,13 @@ def _assert_scratch_target_is_safe(scratch_dsn: str | None, schema: str) -> None
             f"Use {SCRATCH_SCHEMA!r}, or another schema owned by nothing else."
         )
 
-    if not scratch_dsn:
+    try:
+        assert_entry_is_not_production(SCRATCH_DB_SECRET_ENTRY)
+    except IsolatedTargetUnsafe as exc:
         raise ScratchTargetUnsafe(
-            f"REFUSING TO RESTORE: no {SCRATCH_DB_SECRET_ENTRY!r} in the "
-            f"machine-scoped secret store ({ops_secrets.store_location()}).\n"
-            f"An unresolvable scratch target is not a reason to fall back to the "
-            f"default entry -- the default entry is production. Store the scratch "
-            f"project's SESSION POOLER URI (port 5432) with:\n"
-            f"    .venv\\Scripts\\python.exe ops/store_secret.py "
-            f"{SCRATCH_DB_SECRET_ENTRY}"
-        )
-
-    production_dsn = ops_secrets.get_secret(KEYRING_DB_URL_ENTRY)
-    if not production_dsn:
-        # Nothing to compare against means there is no production DSN on this
-        # machine to hit, so proceeding is safe -- but say so, because the
-        # comparison below is the whole safety argument and a silently skipped
-        # check reads exactly like a passed one.
-        logger.warning(
-            "no %r in the secret store, so the restore target could not be "
-            "compared against production; proceeding because there is no "
-            "production connection string here to collide with",
-            KEYRING_DB_URL_ENTRY,
-        )
-        return
-
-    same_text = scratch_dsn == production_dsn
-    scratch_identity = _dsn_identity(scratch_dsn)
-    production_identity = _dsn_identity(production_dsn)
-    same_server = (
-        scratch_identity is not None and scratch_identity == production_identity
-    )
-    if same_text or same_server:
-        raise ScratchTargetUnsafe(
-            f"REFUSING TO RESTORE: {SCRATCH_DB_SECRET_ENTRY!r} resolves to the "
-            f"SAME database as {KEYRING_DB_URL_ENTRY!r} "
-            f"({'identical connection string' if same_text else 'same host, port, database and user'}).\n"
-            f"A restore DROPs schema {schema!r} and rebuilds it from a CSV "
-            f"snapshot. Against production that destroys live data and REQ-001's "
-            f"record of what has already been published, after which a resubmit "
-            f"has nothing telling it to refuse.\n"
-            f"Point {SCRATCH_DB_SECRET_ENTRY!r} at a separate Supabase project."
-        )
+            f"{exc}\n"
+            f"(refused while preparing to DROP and rebuild schema {schema!r})"
+        ) from exc
 
 
 #: `CREATE TABLE [IF NOT EXISTS] [schema.]name` -- the statement whose ORDER in
@@ -587,18 +546,17 @@ def _migration_table_order(
     return order
 
 
-def _open_scratch_connection(dsn: str) -> psycopg.Connection:
+def _open_scratch_connection() -> psycopg.Connection:
     """
     A connection to the scratch target, owned by the caller and never cached.
 
-    Deliberately NOT `db.client.get_conn()`. That pool is constructed once per
-    process from whatever `MEDIA_DB_SECRET_ENTRY` resolved to at first use and
-    is then pinned for the process's whole life -- so borrowing from it would
-    hand a restore a connection to the database it is supposed to stay away
-    from. Restore-and-verify needs its own connection to a DIFFERENT database,
-    opened and closed inside the function that uses it.
+    Constructed by `db.client`, never here: D-05 makes that module the only
+    legal place a connection is built, precisely so a guard deciding WHICH
+    database is about to be dropped cannot be one refactor away from being
+    skipped. `connect_isolated` re-runs the production check itself, so even a
+    direct call to this function cannot reach production.
     """
-    return psycopg.connect(dsn, connect_timeout=15, autocommit=True)
+    return connect_isolated(SCRATCH_DB_SECRET_ENTRY)
 
 
 def _load_manifest(manifest_dir: pathlib.Path) -> dict:
@@ -622,9 +580,8 @@ def connect_scratch(*, schema: str = SCRATCH_SCHEMA):
     connection that skips the production check -- including future call sites
     nobody has written yet.
     """
-    dsn = ops_secrets.get_secret(SCRATCH_DB_SECRET_ENTRY)
-    _assert_scratch_target_is_safe(dsn, schema)
-    conn = _open_scratch_connection(dsn)
+    _assert_scratch_target_is_safe(schema)
+    conn = _open_scratch_connection()
     try:
         yield conn
     finally:
@@ -864,8 +821,7 @@ def restore_backup(
     together fails there, loudly, rather than arriving as a database that looks
     fine until something follows a dangling reference.
     """
-    scratch_dsn = ops_secrets.get_secret(SCRATCH_DB_SECRET_ENTRY)
-    _assert_scratch_target_is_safe(scratch_dsn, schema)
+    _assert_scratch_target_is_safe(schema)
 
     manifest_dir = pathlib.Path(manifest_dir)
     manifest = _load_manifest(manifest_dir)
@@ -963,13 +919,285 @@ def restore_backup(
     return restored
 
 
+def compare_restored_counts(
+    expected: dict[str, int], restored: dict[str, int]
+) -> list[str]:
+    """
+    Every table whose restored count disagrees with the manifest, named.
+
+    Pure, so the comparison can be tested without a database and so a caller
+    cannot get a bare True back from it. One mismatched table fails the whole
+    verification -- a partially correct restore is not a restore, and reporting
+    "failed" without naming the table sends the operator into a 40-table diff at
+    the exact moment they are recovering from something.
+    """
+    problems: list[str] = []
+    for table in sorted(set(expected) | set(restored)):
+        want = expected.get(table)
+        got = restored.get(table)
+        if want == got:
+            continue
+        if want is None:
+            problems.append(f"{table}: restored {got} rows, but the manifest does "
+                            f"not list it")
+        elif got is None:
+            problems.append(f"{table}: the manifest lists {want} rows, and it was "
+                            f"not restored at all")
+        else:
+            problems.append(f"{table}: backed up {want} rows, restored {got}")
+    return problems
+
+
+def _qualified(alias: str, column: str):
+    return sql.SQL("{}.{}").format(sql.Identifier(alias), sql.Identifier(column))
+
+
+def _referential_checks(
+    conn: psycopg.Connection, schema: str, tables: set[str]
+) -> list[dict]:
+    """
+    Follow every foreign key in the restored schema with an actual JOIN.
+
+    This is D-60's floor and the reason "the command returned 0" does not meet
+    it. Row counts alone cannot see a restore that loaded the right NUMBER of
+    rows into every table while breaking what points at what -- which is the
+    exact failure a CSV snapshot invites, since CSV carries no foreign-key
+    ordering at all.
+
+    `checked_rows` is reported per relationship on purpose. A LEFT JOIN over an
+    empty table finds zero orphans, so an unreported zero here would be a pass
+    that asserted nothing; the caller refuses on it.
+    """
+    relationships = [
+        (child, parent, name, child_cols, parent_cols)
+        for child, parent, name, child_cols, parent_cols in _foreign_keys(conn, schema)
+        if child in tables and parent in tables
+    ]
+    if not relationships:
+        return []
+
+    parts = []
+    for child, parent, name, child_cols, parent_cols in relationships:
+        present = sql.SQL(" AND ").join(
+            sql.SQL("{} IS NOT NULL").format(_qualified("c", column))
+            for column in child_cols
+        )
+        joined = sql.SQL(" AND ").join(
+            sql.SQL("{} = {}").format(_qualified("c", child_col), _qualified("p", parent_col))
+            for child_col, parent_col in zip(child_cols, parent_cols)
+        )
+        dangling = sql.SQL("{} IS NULL").format(_qualified("p", parent_cols[0]))
+        parts.append(
+            sql.SQL(
+                "SELECT {name} AS fk, "
+                "count(*) FILTER (WHERE {present}) AS checked, "
+                "count(*) FILTER (WHERE {present} AND {dangling}) AS orphans "
+                "FROM {sch}.{child} AS c "
+                "LEFT JOIN {sch}.{parent} AS p ON {joined}"
+            ).format(
+                name=sql.Literal(name),
+                present=present,
+                dangling=dangling,
+                sch=sql.Identifier(schema),
+                child=sql.Identifier(child),
+                parent=sql.Identifier(parent),
+                joined=joined,
+            )
+        )
+
+    measured = {
+        name: (checked, orphans)
+        for name, checked, orphans in conn.execute(
+            sql.SQL(" UNION ALL ").join(parts)
+        ).fetchall()
+    }
+    return [
+        {
+            "constraint": name,
+            "child": child,
+            "parent": parent,
+            "columns": list(child_cols),
+            "checked_rows": measured[name][0],
+            "orphans": measured[name][1],
+        }
+        for child, parent, name, child_cols, _ in relationships
+    ]
+
+
 def verify_restore(
     manifest_dir: pathlib.Path | str, *, schema: str = SCRATCH_SCHEMA
 ) -> dict:
-    """Restore, then check the result on content. Task 3 fills this in."""
-    scratch_dsn = ops_secrets.get_secret(SCRATCH_DB_SECRET_ENTRY)
-    _assert_scratch_target_is_safe(scratch_dsn, schema)
-    return restore_backup(manifest_dir, schema=schema)
+    """
+    Restore a snapshot and check the RESULT, then record the check on the
+    manifest that was checked.
+
+    What "verified" means here, and what it deliberately does not
+    -------------------------------------------------------------
+    D-60 names the floor: row counts per table against the manifest, plus at
+    least one referential spot-check. Exit status is explicitly insufficient --
+    a restore command that returns 0 is roughly what `restore_verified: false`
+    already meant, so flipping the flag on one would be theatre.
+
+    Three things must therefore all hold, and any one of them failing leaves the
+    flag false:
+
+      1. Every table the manifest names came back at exactly the count the
+         manifest recorded -- counted from the database, against a number
+         counted from the files.
+      2. Every foreign key in the restored schema resolves. Checked by JOIN, in
+         the restored schema, against the data that was actually loaded.
+      3. At least one of those JOINs ran over rows that exist. A referential
+         check over an empty table finds nothing wrong and proves nothing; a
+         `restore_verified: true` earned that way is worse than a false one,
+         because somebody will believe it.
+
+    The flag lands on the snapshot's own manifest.json rather than in a log,
+    because the directory is what an operator will be looking at during a
+    recovery, and it is the thing that outlives this process.
+
+    The scratch schema is dropped in a `finally` on every path (T-07-13): it
+    holds a second copy of the real data and nothing needs it after this
+    returns, including -- especially -- after a failure.
+    """
+    _assert_scratch_target_is_safe(schema)
+
+    manifest_dir = pathlib.Path(manifest_dir)
+    manifest = _load_manifest(manifest_dir)
+    manifest_path = manifest_dir / MANIFEST_NAME
+
+    try:
+        restored = restore_backup(manifest_dir, schema=schema)
+
+        mismatched = compare_restored_counts(manifest.get("rows") or {}, restored)
+        if mismatched:
+            raise RestoreVerificationFailed(
+                f"{manifest_dir.name} restored with the wrong contents:\n  "
+                + "\n  ".join(mismatched)
+            )
+
+        with connect_scratch(schema=schema) as conn:
+            checks = _referential_checks(conn, schema, set(restored))
+
+        broken = [
+            f"{check['child']}.{'/'.join(check['columns'])} -> {check['parent']}: "
+            f"{check['orphans']} of {check['checked_rows']} rows point at nothing"
+            for check in checks
+            if check["orphans"]
+        ]
+        if broken:
+            raise RestoreVerificationFailed(
+                f"{manifest_dir.name} restored with broken referential "
+                f"integrity:\n  " + "\n  ".join(broken)
+            )
+
+        checked_rows = sum(check["checked_rows"] for check in checks)
+        if checked_rows == 0:
+            raise RestoreVerificationFailed(
+                f"{manifest_dir.name} restored, but not one referential check "
+                f"ran over a single row, so nothing about its integrity was "
+                f"actually tested ({len(checks)} relationships followed, all of "
+                f"them empty).\n"
+                f"A JOIN over an empty table finds no orphans and means nothing. "
+                f"D-60 requires a referential spot-check that actually checks, "
+                f"so this snapshot does not meet the bar -- verify one taken "
+                f"against a database with data in it."
+            )
+
+        verified_at = datetime.datetime.now(datetime.UTC).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
+        manifest["restore_verified"] = True
+        manifest["restore_verified_at"] = verified_at
+        manifest["restore_verified_rows"] = restored
+        manifest["restore_referential_checks"] = checks
+        manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+        logger.info(
+            "restore verified %s: %d tables, %d rows, %d referential "
+            "relationships over %d rows",
+            manifest_dir.name,
+            len(restored),
+            sum(restored.values()),
+            len(checks),
+            checked_rows,
+        )
+        return {
+            "directory": str(manifest_dir),
+            "verified": True,
+            "verified_at": verified_at,
+            "rows": restored,
+            "referential_checks": checks,
+            "checked_rows": checked_rows,
+        }
+    finally:
+        try:
+            drop_scratch_schema(schema)
+        except Exception:
+            # Never mask the real failure with a cleanup failure. The schema
+            # surviving is a disclosure problem worth logging; it is not worth
+            # replacing the diagnosis of why verification failed.
+            logger.exception("could not drop the scratch schema %r", schema)
+
+
+def latest_snapshot(root: pathlib.Path | str | None = None) -> pathlib.Path | None:
+    """The newest snapshot directory, or None. Matches DIRECTORY_PATTERN strictly."""
+    root = pathlib.Path(root) if root is not None else BACKUP_ROOT
+    if not root.exists():
+        return None
+    snapshots = sorted(
+        (p for p in root.iterdir() if p.is_dir() and DIRECTORY_PATTERN.match(p.name)),
+        key=lambda p: p.name,
+    )
+    return snapshots[-1] if snapshots else None
+
+
+def restore_verify_job(root: pathlib.Path | str | None = None) -> dict | None:
+    """
+    Scheduler entrypoint for restore-and-verify. Never raises into APScheduler.
+
+    Same swallow-and-log shape as `backup_job`, for the same reason: a job that
+    raises into the scheduler kills itself and every later run of itself, which
+    converts one failed verification into no verifications at all. The failure
+    is logged AND written to the event stream, so a verification that quietly
+    stopped happening shows up as a gap the health job can see rather than as
+    silence.
+
+    NOT wired into the scheduler by this plan -- that is an operator decision
+    about how often to spend a full restore. This only makes it callable the
+    same way `backup_job` already is.
+    """
+    from db.client import get_conn
+
+    try:
+        directory = latest_snapshot(root)
+        if directory is None:
+            raise MissingSnapshot(
+                f"no snapshot to verify under "
+                f"{pathlib.Path(root) if root is not None else BACKUP_ROOT}"
+            )
+        result = verify_restore(directory)
+        with get_conn() as conn:
+            log_event(
+                conn,
+                "restore.verified",
+                directory=directory.name,
+                tables=len(result["rows"]),
+                total_rows=sum(result["rows"].values()),
+                referential_rows_checked=result["checked_rows"],
+            )
+        return result
+    except Exception as exc:
+        logger.exception("restore verification failed")
+        try:
+            with get_conn() as conn:
+                log_event(
+                    conn,
+                    "restore.verify_failed",
+                    error=f"{type(exc).__name__}: {exc}",
+                )
+        except Exception:
+            logger.exception("could not record the restore-verification failure")
+        return None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -977,6 +1205,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--list", action="store_true", help="show existing snapshots")
     parser.add_argument(
         "--keep", type=int, default=RETENTION_DIRECTORIES, help="snapshots to retain"
+    )
+    parser.add_argument(
+        "--verify-restore",
+        action="store_true",
+        help="rebuild the newest snapshot into the scratch schema and check it",
     )
     args = parser.parse_args(argv)
 
@@ -1000,12 +1233,33 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"{directory.name}  (no manifest)")
         return 0
 
+    if args.verify_restore:
+        directory = latest_snapshot()
+        if directory is None:
+            print(f"No snapshot to verify ({BACKUP_ROOT}).")
+            return 1
+        try:
+            result = verify_restore(directory)
+        except RestoreError as exc:
+            print(f"NOT VERIFIED: {directory.name}\n{exc}")
+            return 1
+        print(
+            f"Verified {directory.name}: {len(result['rows'])} tables, "
+            f"{sum(result['rows'].values())} rows, "
+            f"{len(result['referential_checks'])} referential relationships "
+            f"followed over {result['checked_rows']} rows."
+        )
+        return 0
+
     from db.client import get_conn
 
     with get_conn() as conn:
         result = run_backup(conn, keep=args.keep)
     print(f"Wrote {result['directory']}")
-    print("NOTE: this snapshot has NOT been restore-tested. That is Phase 7.")
+    print(
+        "NOTE: this snapshot has NOT been restore-tested yet. Prove it with:\n"
+        "    .venv\\Scripts\\python.exe -m ops.backup --verify-restore"
+    )
     return 0
 
 

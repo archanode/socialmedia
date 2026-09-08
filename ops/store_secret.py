@@ -62,6 +62,18 @@ KNOWN = {
         "and NOT the Transaction Pooler (breaks prepared statements and "
         "advisory locks, which the outbox and reaper depend on)."
     ),
+    "supabase_db_url_test": (
+        "Session Pooler URI of a SEPARATE Supabase project -- the one the test "
+        "suite owns and the one a backup is restore-verified into "
+        "(ops/backup.py's restore_scratch schema). It must NOT resolve to the "
+        "same database as supabase_db_url: both callers destroy what they point "
+        "at (the suite TRUNCATEs REQ-001's anti-double-post ledger, the restore "
+        "DROPs a schema before rebuilding it), and db.client."
+        "assert_entry_is_not_production refuses if the two resolve alike. "
+        "Reported MISSING here is the honest state on a machine that has not "
+        "provisioned one: `-m ops.backup --verify-restore` cannot run without "
+        "it, and a backup nobody has restored is an unverified belief about one."
+    ),
     "supabase_url": (
         "Supabase project API URL, https://<ref>.supabase.co -- the STORAGE "
         "endpoint (D-34). NOT the database path: supabase_db_url above is the "
