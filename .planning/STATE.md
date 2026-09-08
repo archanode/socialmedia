@@ -24,7 +24,23 @@ See: .planning/PROJECT.md (updated 2026-08-24)
 
 **Core value:** The system produces honest, evidence-gated learning about what actually works for
 each brand, and acts on it.
-**Current focus:** Phase 7 — Dashboard, graduation and hardening. **BUILT, TESTED, VERIFIED,
+**Current focus:** **THE ROADMAP IS STRUCTURALLY COMPLETE — and that is not the same as running.**
+All eight phases are planned, built, verified and code-reviewed as of 2026-09-08. Phase 8 (Sandbox)
+is the only one to verify **6/6**; its two review Criticals are fixed. Phase 7 verified 4/5.
+Phases 3, 4, 5 and 6 remain `gaps_found` and are correctly unticked.
+
+**What still stands between this and a working system is NOT code.** It is: the brand spec and
+Singular per-post links (operator deliverables), ~10 null governance keys, migrations 014–018 unrun
+in production, and a first real generated post. `pipeline_runs` still holds only tracer rows;
+production has zero `post_scores`, zero `strategies`, zero generation jobs. Every learning and
+sandbox mechanism in this repo is proven on constructed fixtures and has never seen real data —
+which each phase's artifacts state plainly rather than imply.
+
+**Read before citing any containment guarantee:** `WINDOWS.md`'s REQ-007 entry. That scan stops SQL,
+not a Python call to a guarded writer, and Phases 5–8 each claimed more than it delivers. Phase 8's
+copy is fixed; the original is not.
+
+*Previously:* Phase 7 — Dashboard, graduation and hardening. **BUILT, TESTED, VERIFIED,
 REVIEWED, and its 4 Criticals fixed, all on 2026-09-08.** `gaps_found`, **4 of 5 criteria MET** —
 the strongest verification any phase in this project has produced (3 was 3/5, 4 was 1/5, 5 was 3/6,
 6 was 2/7). The one PARTIAL is criterion 3: the graduation state machine is correct and test-proven,
