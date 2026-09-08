@@ -222,6 +222,34 @@ h4 {
   border: 1px solid var(--border);
 }
 
+/*
+ * D-66's project selector. A GET form, not a nav link, so it sits beside
+ * `.site-nav` rather than inside it -- the `<select>` and its submit button
+ * both clear the same 44px floor every other control does, via the shared
+ * selector list above.
+ */
+.asset-selector {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: var(--space-sm) var(--space-md);
+  border-bottom: 1px solid var(--border);
+}
+
+.asset-selector label {
+  font-size: var(--text-label);
+  font-weight: var(--weight-semibold);
+  color: var(--ink-soft);
+}
+
+.asset-selector select {
+  padding: 0 var(--space-md);
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  font: inherit;
+}
+
 section {
   /* xl between major sections -- the one place the scale's largest ordinary
    * step is load-bearing, because the five sections must not read as one list. */
@@ -262,6 +290,7 @@ tbody tr:nth-child(even) {
  */
 button,
 summary,
+select,
 .danger-summary,
 .cancel-link,
 input[type="checkbox"] + label,

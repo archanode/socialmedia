@@ -75,6 +75,47 @@
       <a href="/backups" {% if nav == 'backups' %}aria-current="page"{% endif %}>Backups</a>
     </nav>
 
+    {#
+      The project selector (D-66). Only pages that pass BOTH `assets` and
+      `selected_asset` into their context render this -- `/`, `/health` and
+      `/backups` do not (yet; Health and Backups are portfolio-wide by design,
+      see Plan 09-03), so an unscoped page never grows a selector that
+      silently does nothing.
+
+      A real `<form method="get">`, not htmx: choosing a project is a
+      NAVIGATION, changing what the current page means, not a partial-swap
+      state change. `action` is left empty so it resubmits to the current
+      path with `?asset_id=` set (or cleared, for "All assets").
+    #}
+    {% if assets is defined and assets %}
+    <form method="get" class="asset-selector" aria-label="Project selector">
+      <label for="asset-selector-select">Project</label>
+      <select
+        id="asset-selector-select"
+        name="asset_id"
+        onchange="this.form.submit()"
+      >
+        <option value="" {% if not selected_asset %}selected{% endif %}>
+          All assets
+        </option>
+        {% for asset in assets %}
+        <option
+          value="{{ asset.asset_id }}"
+          {% if selected_asset and selected_asset.asset_id == asset.asset_id %}selected{% endif %}
+        >
+          {{ asset.name }}
+        </option>
+        {% endfor %}
+      </select>
+      {#
+        A real submit control so the form works with scripting off (the
+        `onchange` auto-submit above is a progressive enhancement, not the
+        only way to submit). 44x44px per 07-UI-SPEC's universal touch target.
+      #}
+      <button type="submit" class="asset-selector-submit">Go</button>
+    </form>
+    {% endif %}
+
     <main>
       {% block content %}{% endblock %}
     </main>

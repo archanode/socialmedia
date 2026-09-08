@@ -68,9 +68,10 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse
 
 from config import settings
+from dashboard.asset_scope import resolve_selected_asset, scope_by_asset
 from dashboard.auth import csrf_token
 from db.client import get_conn
-from ops.reporting import asset_spend_rows, channel_performance_rows
+from ops.reporting import asset_spend_rows, channel_performance_rows, list_assets
 
 __all__ = ["performance_view", "router"]
 
@@ -91,7 +92,7 @@ def _pct_of_cap(spend: Decimal, cap: Decimal) -> float:
     return float(spend / cap * 100)
 
 
-def performance_rows(conn) -> dict:
+def performance_rows(conn, *, asset_id: int | None = None) -> dict:
     """
     Everything the Cost & Performance panel renders, in two round trips.
 
@@ -104,6 +105,17 @@ def performance_rows(conn) -> dict:
     put binary rounding error into the one number that decides whether this
     system is allowed to keep spending money.
 
+    `asset_id`, keyword-only, defaults to `None` -- the whole-portfolio render
+    that `dashboard/routes/home.py`'s existing `performance_context(conn)` call
+    keeps getting with zero edits to that module. When given, the two queries
+    still run unscoped (D-66: scoping the SQL itself would change the composed
+    home page's "two queries, whole portfolio" contract) and
+    `dashboard.asset_scope.scope_by_asset` filters the ALREADY-FETCHED rows
+    before this function sums or groups anything -- so `portfolio_spend` and
+    `portfolio_pct`, despite the name, become that one asset's totals when
+    scoped. The template distinguishes scope via `selected_asset`, not via
+    renamed keys.
+
     Raises:
         settings.InvariantNotSet: no cap is configured. Deliberately NOT caught
             here. An unset cap is not an unlimited cap, and a panel that
@@ -113,9 +125,9 @@ def performance_rows(conn) -> dict:
     """
     cap_usd, window_days = settings.get_spend_cap()
 
-    spend_rows = asset_spend_rows(conn, window_days)
+    spend_rows = scope_by_asset(asset_spend_rows(conn, window_days), asset_id)
     by_asset: dict[int, list[dict]] = {}
-    for row in channel_performance_rows(conn):
+    for row in scope_by_asset(channel_performance_rows(conn), asset_id):
         by_asset.setdefault(row["asset_id"], []).append(row)
 
     assets = []
@@ -171,7 +183,7 @@ def _soonest_window(channels: list[dict]) -> dict | None:
     return min(channels, key=lambda c: (c["maturation_days"], c["platform"]))
 
 
-def performance_context(conn) -> dict:
+def performance_context(conn, *, asset_id: int | None = None) -> dict:
     """
     `performance_rows`, with an unset spend cap turned into something renderable.
 
@@ -187,7 +199,7 @@ def performance_context(conn) -> dict:
     like on a screen.
     """
     try:
-        return performance_rows(conn)
+        return performance_rows(conn, asset_id=asset_id)
     except settings.InvariantNotSet as exc:
         return {
             "assets": [],
@@ -201,13 +213,33 @@ def performance_context(conn) -> dict:
 
 @router.get("/performance", response_class=HTMLResponse)
 def performance_view(request: Request) -> HTMLResponse:
-    """The panel on its own page. Composed into `/` by `templates/index.html`."""
+    """
+    The panel on its own page. Composed into `/` by `templates/index.html`.
+
+    `asset_id` is resolved from `?asset_id=` via `dashboard.asset_scope`, which
+    degrades any stale, non-numeric or unknown value to `None` -- the whole-
+    portfolio render this page has ALWAYS produced before this phase. `assets`
+    (the full roster, for the selector control) and `selected_asset` (the
+    resolved dict or `None`) are passed alongside the existing context keys so
+    `base.html`'s nav can render the selector and `performance.html`'s heading
+    can name what is currently scoped.
+    """
     from dashboard.app import templates
 
     with get_conn() as conn:
-        context = performance_context(conn)
+        assets = list_assets(conn)
+        selected_asset = resolve_selected_asset(request, assets)
+        context = performance_context(
+            conn, asset_id=selected_asset["asset_id"] if selected_asset else None
+        )
     return templates.TemplateResponse(
         request=request,
         name="performance.html",
-        context={"csrf_token": csrf_token(), "nav": "performance", **context},
+        context={
+            "csrf_token": csrf_token(),
+            "nav": "performance",
+            "assets": assets,
+            "selected_asset": selected_asset,
+            **context,
+        },
     )

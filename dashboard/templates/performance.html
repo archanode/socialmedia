@@ -9,6 +9,9 @@
 {% block title %}Cost &amp; Performance — Media System{% endblock %}
 
 {% block content %}
-<h1>Cost &amp; Performance</h1>
+<h1>
+  Cost &amp; Performance —
+  {{ selected_asset.name if selected_asset else "Whole portfolio" }}
+</h1>
 {% include "performance_section.html" %}
 {% endblock %}

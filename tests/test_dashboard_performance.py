@@ -71,16 +71,24 @@ def _asset_card(html: str, asset_name: str) -> str:
     Raises rather than returning "" when the card is absent -- a missing card
     returning an empty string would make every `in` assertion below fail for the
     right reason but every `not in` assertion pass for the wrong one.
+
+    Matched against the card's OWN `<h3 id="asset-...-name">` heading, not
+    against the first raw occurrence of `asset_name` anywhere on the page.
+    Phase 9's project selector (D-66) added a `<select>` to the nav, before
+    `<main>`, listing every asset's name in an `<option>` -- so a bare
+    `collapsed.find(asset_name)` now finds the dropdown, not the card, on
+    every page that renders the selector. Anchoring on the heading tag is the
+    fix that survives text appearing anywhere else on the page, the same
+    argument this helper's own docstring makes about substring matching.
     """
     collapsed = _text(html)
-    marker = '<h3 id="asset-'
-    start = collapsed.find(asset_name)
-    assert start != -1, f"no asset named {asset_name!r} on the page"
+    heading_suffix = f">{asset_name}</h3>"
+    start = collapsed.find(heading_suffix)
+    assert start != -1, f"no asset card heading named {asset_name!r} on the page"
     # Walk back to this card's opening <article>, forward to the next one.
     open_at = collapsed.rfind("<article class=\"asset-card\"", 0, start)
-    assert open_at != -1, f"{asset_name!r} is not inside an asset card"
+    assert open_at != -1, f"{asset_name!r} heading is not inside an asset card"
     next_at = collapsed.find("<article class=\"asset-card\"", start)
-    assert marker in collapsed, "no asset card heading rendered at all"
     return collapsed[open_at : next_at if next_at != -1 else len(collapsed)]
 
 

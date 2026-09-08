@@ -65,7 +65,29 @@ __all__ = [
     "asset_spend_rows",
     "channel_performance_rows",
     "latest_health_run",
+    "list_assets",
 ]
+
+
+def list_assets(conn: psycopg.Connection) -> list[dict]:
+    """
+    Every asset's id, slug and name -- for the project-selector nav control.
+
+    ONE statement, whole portfolio, on the same "two queries, never a per-asset
+    loop" discipline the rest of this module states and tests
+    (`test_the_whole_portfolio_costs_two_queries_regardless_of_asset_count`).
+    Callers scope what THIS returns via `dashboard.asset_scope.scope_by_asset`
+    and `resolve_selected_asset` -- this function itself never filters, because
+    the selector control needs every asset listed regardless of which one, if
+    any, is currently selected.
+    """
+    rows = conn.execute(
+        "SELECT id, slug, name FROM assets ORDER BY name, id"
+    ).fetchall()
+    return [
+        {"asset_id": int(asset_id), "slug": slug, "name": name}
+        for asset_id, slug, name in rows
+    ]
 
 
 def asset_spend_rows(conn: psycopg.Connection, window_days: int) -> list[dict]:
