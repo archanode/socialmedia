@@ -38,6 +38,20 @@ pipeline at the canary for the duration of the run, which is the one thing not t
 .\ops\install_service.ps1 -ServiceName MediaSystemDashboard -EntryModule dashboard.main -VerifyOnly
 ```
 
+> **This check was MEANINGLESS until 2026-09-08 and is now trustworthy — CR-01, fixed in `fd74eaf`.**
+> As originally written it scanned the last 20 `service.secret_check` events for one that ran under a
+> service and could read secrets, but the event never recorded **which** service, and there was no
+> time bound. So a dashboard `-VerifyOnly` printed **PASS on the orchestrator's August canary** and
+> exited 0, having proven nothing. Demonstrated behaviourally: with a single 15-day-old orchestrator
+> event as the only row, the pre-fix command reported *"PASS: a SERVICE-context run read the secret"*.
+> Compounding it, the canary's `nssm start` was the one bare nssm call in a script that otherwise
+> routes every invocation through `Invoke-Nssm` — so a service that never started produced a 12-second
+> sleep and a pass on history.
+>
+> Now the event records `service_name`, the check requires a matching name **or nothing** within a
+> 30-minute window, and the start goes through `Invoke-Nssm` and fails loudly. If you ran this before
+> 2026-09-08, whatever it told you was not evidence. Run it again.
+
 **After installing, verify BOTH services return after a reboot**, not just that the new one starts.
 The orchestrator's service has failed to come back before (the 2026-08 logon failures, deviation 3),
 and a dashboard that survives reboot while the pipeline does not is the worst of both worlds.

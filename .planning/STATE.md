@@ -24,7 +24,15 @@ See: .planning/PROJECT.md (updated 2026-08-24)
 
 **Core value:** The system produces honest, evidence-gated learning about what actually works for
 each brand, and acts on it.
-**Current focus:** Phase 6.1 — Attribute-scoped promotion evidence (planning started 2026-09-08).
+**Current focus:** Phase 7 — Dashboard, graduation and hardening. **BUILT, TESTED, VERIFIED,
+REVIEWED, and its 4 Criticals fixed, all on 2026-09-08.** `gaps_found`, **4 of 5 criteria MET** —
+the strongest verification any phase in this project has produced (3 was 3/5, 4 was 1/5, 5 was 3/6,
+6 was 2/7). The one PARTIAL is criterion 3: the graduation state machine is correct and test-proven,
+but graduating a channel has no functional effect yet — `_approval_states` filters an `unattended`
+channel out of the queue and nothing auto-finalises, so "Unattended" behaves like "Gated" on the
+publish path. Fail-closed, disclosed in WINDOWS #45/#46, in REQUIREMENTS, and on the Autonomy panel
+itself. 07-06 declined to wire unattended publishing with no operator to review it. Phase 6.1 is
+planned but NOT executed — its research and scope-widening are committed, its plans are not written.
 Phases 1 and 2 are shipped. Phases 3, 4, 5 and 6 are **built, reviewed, security-audited and
 verified, every one `gaps_found`** — none shipped, none ticked in ROADMAP.md, and that is correct:
 their unmet criteria are overwhelmingly null operator governance numbers and absent real post
