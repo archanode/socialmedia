@@ -44,6 +44,7 @@ wearing a housekeeping costume.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import datetime
 import json
@@ -59,6 +60,7 @@ from psycopg import sql
 
 from config import settings
 from db.client import KEYRING_DB_URL_ENTRY, log_event
+from db.migrate import MIGRATIONS_DIR
 from ops import secrets as ops_secrets
 
 logger = logging.getLogger(__name__)
@@ -490,6 +492,101 @@ def _assert_scratch_target_is_safe(scratch_dsn: str | None, schema: str) -> None
         )
 
 
+#: `CREATE TABLE [IF NOT EXISTS] [schema.]name` -- the statement whose ORDER in
+#: the migration files is the dependency-safe order to rebuild in. Line comments
+#: are stripped before this runs, so a table named only inside a `--` comment
+#: cannot enter the order.
+_CREATE_TABLE_PATTERN = re.compile(
+    r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:\"?public\"?\.)?\"?"
+    r"([A-Za-z_][A-Za-z0-9_]*)\"?",
+    re.IGNORECASE,
+)
+_LINE_COMMENT = re.compile(r"--[^\n]*")
+
+#: Every foreign key inside one schema, decomposed into the column lists needed
+#: to reattach it somewhere else. Read from the catalog rather than parsed out
+#: of `pg_get_constraintdef`'s rendered text: string surgery on a definition is
+#: how a restore ends up attaching a constraint it did not mean to.
+_FOREIGN_KEY_QUERY = """
+SELECT child.relname,
+       parent.relname,
+       c.conname,
+       (SELECT array_agg(a.attname ORDER BY k.ord)
+          FROM unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord)
+          JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum),
+       (SELECT array_agg(a.attname ORDER BY k.ord)
+          FROM unnest(c.confkey) WITH ORDINALITY AS k(attnum, ord)
+          JOIN pg_attribute a ON a.attrelid = c.confrelid AND a.attnum = k.attnum)
+  FROM pg_constraint c
+  JOIN pg_class child ON child.oid = c.conrelid
+  JOIN pg_class parent ON parent.oid = c.confrelid
+  JOIN pg_namespace cn ON cn.oid = child.relnamespace
+  JOIN pg_namespace pn ON pn.oid = parent.relnamespace
+ WHERE c.contype = 'f' AND cn.nspname = %s AND pn.nspname = %s
+ ORDER BY child.relname, c.conname
+"""
+
+#: Which columns in a schema are fed by a sequence, and which sequence. Covers
+#: identity columns and old-style serial defaults in one shot by asking the
+#: server rather than by pattern-matching a default expression.
+_SEQUENCE_QUERY = """
+SELECT s.tbl, s.col, s.seq
+  FROM (
+    SELECT c.table_name AS tbl,
+           c.column_name AS col,
+           pg_get_serial_sequence(
+               quote_ident(c.table_schema) || '.' || quote_ident(c.table_name),
+               c.column_name
+           ) AS seq
+      FROM information_schema.columns c
+     WHERE c.table_schema = %s
+  ) s
+ WHERE s.seq IS NOT NULL
+ ORDER BY s.tbl, s.col
+"""
+
+
+def _migration_table_order(
+    migrations: list[str], migrations_dir: pathlib.Path | str | None = None
+) -> list[str]:
+    """
+    The order to rebuild tables in, READ from the migration files, never listed.
+
+    Migration 002's own comment states that its table-creation order is
+    dependency-safe and that the three backwards-pointing foreign keys are
+    attached in one marked section at the end. That property is already
+    maintained -- by the migrator, which would fail to apply if it broke -- so
+    reusing it costs nothing and re-deriving a topological sort at restore time
+    would be a second, unmaintained implementation of a fact the tree already
+    holds.
+
+    A hand-written order would be correct on the day it was written and would
+    silently stop covering every table added afterwards, which is the same
+    failure `list_tables` already refuses for the backup half.
+    """
+    directory = (
+        pathlib.Path(migrations_dir) if migrations_dir is not None else MIGRATIONS_DIR
+    )
+    order: list[str] = []
+    for filename in migrations:
+        path = directory / filename
+        if not path.exists():
+            raise RestoreSchemaDrift(
+                f"the snapshot records migration {filename!r}, which is not in "
+                f"{directory}.\n"
+                f"A migration that has been deleted or renamed since the backup "
+                f"was taken means the tree can no longer rebuild the schema this "
+                f"snapshot came from. Restoring anyway would produce a DIFFERENT "
+                f"database than the one backed up, and report success."
+            )
+        body = _LINE_COMMENT.sub("", path.read_text(encoding="utf-8"))
+        for match in _CREATE_TABLE_PATTERN.finditer(body):
+            name = match.group(1)
+            if name not in order:
+                order.append(name)
+    return order
+
+
 def _open_scratch_connection(dsn: str) -> psycopg.Connection:
     """
     A connection to the scratch target, owned by the caller and never cached.
@@ -516,6 +613,228 @@ def _load_manifest(manifest_dir: pathlib.Path) -> dict:
     return json.loads(manifest_path.read_text(encoding="utf-8"))
 
 
+@contextlib.contextmanager
+def connect_scratch(*, schema: str = SCRATCH_SCHEMA):
+    """
+    A guarded connection to the scratch target, closed on the way out.
+
+    The guard is INSIDE this, not next to it, so there is no path to a scratch
+    connection that skips the production check -- including future call sites
+    nobody has written yet.
+    """
+    dsn = ops_secrets.get_secret(SCRATCH_DB_SECRET_ENTRY)
+    _assert_scratch_target_is_safe(dsn, schema)
+    conn = _open_scratch_connection(dsn)
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+def drop_scratch_schema(schema: str = SCRATCH_SCHEMA) -> None:
+    """
+    Remove the scratch schema and everything in it.
+
+    T-07-13: a restored schema holds the real contents of the database in a
+    second place. Verification needs it for the length of one run and nothing
+    needs it afterwards, so leaving it behind widens that data's exposure
+    surface for no benefit at all.
+    """
+    with connect_scratch(schema=schema) as conn:
+        conn.execute(
+            sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema))
+        )
+
+
+def _read_schema_snapshot(manifest_dir: pathlib.Path) -> dict[str, dict[str, str]]:
+    """{table: {column: data_type}} as recorded AT BACKUP TIME."""
+    path = manifest_dir / SCHEMA_SNAPSHOT_NAME
+    if not path.exists():
+        raise MissingSnapshot(
+            f"{manifest_dir} has no {SCHEMA_SNAPSHOT_NAME}. Column types are not "
+            f"recoverable from a CSV of rendered values, so a restore without it "
+            f"would be guessing at every column."
+        )
+    snapshot: dict[str, dict[str, str]] = {}
+    with path.open("r", encoding="utf-8", newline="") as handle:
+        for row in csv.DictReader(handle):
+            snapshot.setdefault(row["table_name"], {})[row["column_name"]] = row[
+                "data_type"
+            ]
+    return snapshot
+
+
+def _csv_header(manifest_dir: pathlib.Path, table: str) -> list[str]:
+    """
+    The column list the snapshot actually holds, in the order it holds them.
+
+    Read from the file rather than from the current table, so a column added
+    since the backup does not shift every value one place to the left on load.
+    """
+    path = manifest_dir / _filename_for(table)
+    if not path.exists():
+        raise MissingSnapshot(
+            f"{path.name} is missing from {manifest_dir}, but the manifest lists "
+            f"{table!r} as backed up. A partial snapshot restored as if it were "
+            f"whole is worse than one that refuses."
+        )
+    with path.open("r", encoding="utf-8", newline="") as handle:
+        header = next(csv.reader(handle), None)
+    if not header:
+        raise MissingSnapshot(f"{path.name} is empty -- not even a header row.")
+    return header
+
+
+def _current_columns(conn: psycopg.Connection, schema: str) -> dict[str, dict[str, str]]:
+    rows = conn.execute(
+        """
+        SELECT table_name, column_name, data_type
+          FROM information_schema.columns
+         WHERE table_schema = %s
+        """,
+        (schema,),
+    ).fetchall()
+    current: dict[str, dict[str, str]] = {}
+    for table, column, data_type in rows:
+        current.setdefault(table, {})[column] = data_type
+    return current
+
+
+def _assert_no_column_drift(
+    schema: str,
+    headers: dict[str, list[str]],
+    snapshot: dict[str, dict[str, str]],
+    current: dict[str, dict[str, str]],
+) -> None:
+    """
+    Every column the snapshot holds must still exist, at the same type.
+
+    Two separate failures, both silent without this. A column DROPPED since the
+    backup makes the load fail with a message about a column that "does not
+    exist", naming the target rather than the drift. A column RETYPED loads
+    without complaint and produces a restored database whose values mean
+    something different from the ones backed up.
+    """
+    problems: list[str] = []
+    for table, header in headers.items():
+        live = current.get(table, {})
+        for column in header:
+            if column not in live:
+                problems.append(f"{table}.{column} is in the snapshot but not the schema")
+        for column, data_type in snapshot.get(table, {}).items():
+            if column in live and live[column] != data_type:
+                problems.append(
+                    f"{table}.{column} was {data_type!r} at backup time and is "
+                    f"{live[column]!r} now"
+                )
+    if problems:
+        raise RestoreSchemaDrift(
+            "the snapshot does not match the current schema, so what came back "
+            "would not be what was backed up:\n  " + "\n  ".join(sorted(problems))
+        )
+
+
+def _foreign_keys(conn: psycopg.Connection, schema: str) -> list[tuple]:
+    return conn.execute(_FOREIGN_KEY_QUERY, (schema, schema)).fetchall()
+
+
+def _copy_table_in(
+    conn: psycopg.Connection,
+    schema: str,
+    table: str,
+    header: list[str],
+    manifest_dir: pathlib.Path,
+) -> int:
+    """
+    Load one table's CSV. Returns the row count the server reports, or -1.
+
+    Columns are named explicitly from the file's own header, so a column added
+    to the table since the backup is left at its default instead of silently
+    absorbing the value of the column next to it.
+    """
+    statement = sql.SQL(
+        "COPY {}.{} ({}) FROM STDIN WITH (FORMAT CSV, HEADER)"
+    ).format(
+        sql.Identifier(schema),
+        sql.Identifier(table),
+        sql.SQL(", ").join(sql.Identifier(column) for column in header),
+    )
+    path = manifest_dir / _filename_for(table)
+    with conn.cursor() as cur:
+        with path.open("rb") as raw, cur.copy(statement) as copy:
+            while chunk := raw.read(1 << 16):
+                copy.write(chunk)
+        return cur.rowcount
+
+
+def _table_counts(
+    conn: psycopg.Connection, schema: str, tables: list[str]
+) -> dict[str, int]:
+    """
+    COUNT(*) per table, in one round trip.
+
+    Counted from the DATABASE, deliberately, while the manifest's numbers were
+    counted from the FILES. That makes the comparison in `verify_restore` a
+    statement about a round trip through both, rather than two readings of the
+    same source agreeing with themselves.
+    """
+    if not tables:
+        return {}
+    parts = [
+        sql.SQL("SELECT {name} AS t, count(*) AS n FROM {sch}.{tbl}").format(
+            name=sql.Literal(table),
+            sch=sql.Identifier(schema),
+            tbl=sql.Identifier(table),
+        )
+        for table in tables
+    ]
+    rows = conn.execute(sql.SQL(" UNION ALL ").join(parts)).fetchall()
+    return {table: count for table, count in rows}
+
+
+def _advance_sequences(conn: psycopg.Connection, schema: str) -> dict[str, int]:
+    """
+    Point every sequence past the largest value restored into its column.
+
+    CSV carries no sequence positions, so without this every generator in the
+    restored database still points at 1 and the first insert after a recovery
+    collides with a row that came out of the backup. Derived from the loaded
+    data itself, which is the only place the information survives.
+    """
+    sequences = conn.execute(_SEQUENCE_QUERY, (schema,)).fetchall()
+    if not sequences:
+        return {}
+
+    parts = [
+        sql.SQL(
+            "SELECT {seq} AS s, max({col}) AS m FROM {sch}.{tbl}"
+        ).format(
+            seq=sql.Literal(sequence),
+            col=sql.Identifier(column),
+            sch=sql.Identifier(schema),
+            tbl=sql.Identifier(table),
+        )
+        for table, column, sequence in sequences
+    ]
+    maxima = conn.execute(sql.SQL(" UNION ALL ").join(parts)).fetchall()
+
+    advanced = {
+        sequence: int(highest) for sequence, highest in maxima if highest is not None
+    }
+    if advanced:
+        conn.execute(
+            sql.SQL("SELECT {}").format(
+                sql.SQL(", ").join(
+                    sql.SQL("setval({seq}, {val}, true)").format(
+                        seq=sql.Literal(sequence), val=sql.Literal(highest)
+                    )
+                    for sequence, highest in advanced.items()
+                )
+            )
+        )
+    return advanced
+
+
 def restore_backup(
     manifest_dir: pathlib.Path | str, *, schema: str = SCRATCH_SCHEMA
 ) -> dict[str, int]:
@@ -524,16 +843,124 @@ def restore_backup(
 
     The guard runs FIRST, before the manifest is even read: refusing after work
     has begun is a different and much weaker property than refusing before it.
+
+    What CSV does not carry, and where each missing piece comes from
+    ----------------------------------------------------------------
+    * **Table structure** -- from the live schema, via `LIKE ... INCLUDING ALL`.
+      Not hand-generated from the snapshot's column list: `data_type` in
+      `information_schema` is a rendered summary, not a DDL fragment, and a
+      generator built on it gets identity columns, arrays and user-defined types
+      wrong -- which is to say, it gets exactly the interesting columns wrong.
+      The snapshot's column list is used as the DRIFT CHECK against that
+      structure instead, which is a claim it can actually support.
+    * **Dependency order** -- from the order tables are declared across the
+      migration files the manifest names. Derived, never listed.
+    * **Foreign keys** -- from the catalog, reattached DEFERRABLE and checked at
+      COMMIT. `LIKE` deliberately does not copy them, so this is explicit.
+    * **Sequence positions** -- from the maximum value actually loaded.
+
+    The load runs in ONE transaction with constraints deferred, so the COMMIT is
+    where referential integrity is decided. A snapshot whose rows do not hang
+    together fails there, loudly, rather than arriving as a database that looks
+    fine until something follows a dangling reference.
     """
     scratch_dsn = ops_secrets.get_secret(SCRATCH_DB_SECRET_ENTRY)
     _assert_scratch_target_is_safe(scratch_dsn, schema)
 
     manifest_dir = pathlib.Path(manifest_dir)
     manifest = _load_manifest(manifest_dir)
-    raise NotImplementedError(  # replaced by this plan's next commit
-        f"the load path lands in task 2; manifest for "
-        f"{manifest.get('taken_at')} read but not restored"
-    )
+    expected: dict[str, int] = manifest.get("rows") or {}
+    snapshot_columns = _read_schema_snapshot(manifest_dir)
+
+    with connect_scratch(schema=schema) as conn:
+        live = set(list_tables(conn))
+        vanished = sorted(set(expected) - live)
+        if vanished:
+            raise RestoreSchemaDrift(
+                f"the snapshot holds tables the current schema does not: "
+                f"{', '.join(vanished)}.\n"
+                f"Skipping them would restore a database missing whatever they "
+                f"held, and report success for it. Either restore against a tree "
+                f"whose migrations still create them, or accept that this "
+                f"snapshot is no longer restorable and say so."
+            )
+
+        declared = _migration_table_order(manifest.get("migrations") or [])
+        ordered = [table for table in declared if table in expected]
+        ordered += sorted(set(expected) - set(ordered))
+
+        headers = {table: _csv_header(manifest_dir, table) for table in ordered}
+
+        conn.execute(
+            sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema))
+        )
+        conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+
+        for table in ordered:
+            conn.execute(
+                sql.SQL("CREATE TABLE {}.{} (LIKE {}.{} INCLUDING ALL)").format(
+                    sql.Identifier(schema),
+                    sql.Identifier(table),
+                    sql.Identifier(SOURCE_SCHEMA),
+                    sql.Identifier(table),
+                )
+            )
+
+        restorable = set(ordered)
+        for child, parent, name, child_cols, parent_cols in _foreign_keys(
+            conn, SOURCE_SCHEMA
+        ):
+            if child not in restorable or parent not in restorable:
+                continue
+            conn.execute(
+                sql.SQL(
+                    "ALTER TABLE {sch}.{child} ADD CONSTRAINT {name} "
+                    "FOREIGN KEY ({ccols}) REFERENCES {sch}.{parent} ({pcols}) "
+                    "DEFERRABLE INITIALLY DEFERRED"
+                ).format(
+                    sch=sql.Identifier(schema),
+                    child=sql.Identifier(child),
+                    name=sql.Identifier(name),
+                    ccols=sql.SQL(", ").join(sql.Identifier(c) for c in child_cols),
+                    parent=sql.Identifier(parent),
+                    pcols=sql.SQL(", ").join(sql.Identifier(c) for c in parent_cols),
+                )
+            )
+
+        _assert_no_column_drift(
+            schema, headers, snapshot_columns, _current_columns(conn, schema)
+        )
+
+        copied: dict[str, int] = {}
+        with conn.transaction():
+            conn.execute("SET CONSTRAINTS ALL DEFERRED")
+            for table in ordered:
+                copied[table] = _copy_table_in(
+                    conn, schema, table, headers[table], manifest_dir
+                )
+        # Leaving that block is the COMMIT, and the COMMIT is where every
+        # deferred foreign key is validated at once.
+
+        restored = _table_counts(conn, schema, ordered)
+
+        # What the server said it loaded, against what is actually sitting in
+        # the table. These agree trivially on a healthy load; they diverge on a
+        # partial one, and a partial load that reported a full count is the
+        # failure this whole module exists to make impossible.
+        disagreed = [
+            f"{table}: server reported {copied[table]} copied, "
+            f"{restored[table]} present"
+            for table in ordered
+            if copied[table] >= 0 and copied[table] != restored[table]
+        ]
+        if disagreed:
+            raise RestoreVerificationFailed(
+                "the load did not land intact:\n  " + "\n  ".join(disagreed)
+            )
+
+        _advance_sequences(conn, schema)
+
+    return restored
 
 
 def verify_restore(
