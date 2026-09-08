@@ -43,6 +43,56 @@ SAME_ORIGIN = "http://testserver"
 EVIL_ORIGIN = "http://evil.example"
 
 
+def api_routes(application):
+    """
+    Every real `APIRoute` an app serves, however deeply the framework nests it.
+
+    THIS FUNCTION EXISTS BECAUSE THE OBVIOUS VERSION WAS VACUOUS. Until 07-02,
+    `test_every_state_changing_route_carries_the_csrf_dependency` iterated
+    `app.routes` directly and read each entry's `.methods`. Under fastapi
+    0.141.1 -- the version this project pinned in 07-01, the same commit that
+    wrote the test -- `include_router` does not splice the child routes into
+    `app.routes`. It appends ONE opaque `fastapi.routing._IncludedRouter` per
+    call, which exposes neither `.path`, nor `.methods`, nor `.routes`; the real
+    `APIRoute` objects hang off `.original_router.routes`.
+
+    So the walk saw a `Mount` and two wrappers, matched nothing against
+    `{"POST", ...}`, collected no offenders, and passed. A test written
+    specifically so that "a new unprotected POST fails on the day it is added"
+    would have reported a completely unprotected app as compliant -- the same
+    shape as this phase's `pytest tests/test_outbox.py -k approve` gate, which
+    deselected all 17 tests and exited 0. Both are green commands that assert
+    nothing, and neither announces itself.
+
+    The `original_router` traversal is version-specific by nature, so callers
+    pair it with a non-vacuity assertion (a known-nonzero route count) and
+    `test_the_route_walker_would_catch_an_unprotected_post`. The traversal may
+    break again on a future FastAPI; the point is that it must break LOUDLY.
+    """
+    from fastapi.routing import APIRoute
+
+    found = []
+    seen: set[int] = set()
+
+    def walk(routes):
+        for route in routes or ():
+            if id(route) in seen:
+                continue
+            seen.add(id(route))
+            if isinstance(route, APIRoute):
+                found.append(route)
+                continue
+            nested = getattr(route, "routes", None)
+            if nested is None:
+                original = getattr(route, "original_router", None)
+                nested = getattr(original, "routes", None)
+            if nested:
+                walk(nested)
+
+    walk(getattr(application, "routes", None))
+    return found
+
+
 @pytest.fixture()
 def queued(clean_b5_tables, tmp_path):
     """
@@ -260,19 +310,72 @@ def test_every_state_changing_route_carries_the_csrf_dependency():
     from dashboard.auth import require_csrf
 
     unsafe = {"POST", "PUT", "PATCH", "DELETE"}
+    state_changing = [
+        route
+        for route in api_routes(app)
+        if (getattr(route, "methods", None) or set()) & unsafe
+    ]
+
+    # NON-VACUITY FIRST, and it is not decoration -- see `api_routes`. This
+    # walker previously found ZERO routes and passed, for months, while
+    # asserting nothing about the threat this whole file is named after. Any
+    # future change that hides the route table again fails HERE, with a message
+    # that says the walker broke rather than that the app is clean.
+    assert len(state_changing) >= 2, (
+        f"the route walker found {len(state_changing)} state-changing route(s); "
+        f"this app has at least two (approve, force-gate). A walker that sees "
+        f"no routes reports every unprotected POST as compliant."
+    )
+
     offenders = []
-    for route in app.routes:
-        methods = getattr(route, "methods", None) or set()
-        if not (methods & unsafe):
-            continue
+    for route in state_changing:
         deps = getattr(getattr(route, "dependant", None), "dependencies", [])
         calls = {getattr(d, "call", None) for d in deps}
         if require_csrf not in calls:
-            offenders.append(f"{sorted(methods & unsafe)} {route.path}")
+            offenders.append(
+                f"{sorted((route.methods or set()) & unsafe)} {route.path}"
+            )
     assert not offenders, (
         f"state-changing routes missing the shared CSRF dependency: {offenders}. "
         f"Add `dependencies=[Depends(require_csrf)]` -- never a per-route variant."
     )
+
+
+def test_the_route_walker_would_catch_an_unprotected_post():
+    """
+    Negative control for the test above. A scanner that never fires is
+    indistinguishable from a codebase that is clean, and only one of those is
+    worth trusting -- `test_permission_discipline.py` carries the same pairing
+    for its SQL scanner, and this walker is the one that turned out to need it.
+
+    Builds a throwaway app with a deliberately unprotected POST, runs the same
+    walk over it, and asserts the route is found and flagged.
+    """
+    from fastapi import APIRouter, FastAPI
+
+    from dashboard.auth import require_csrf
+
+    router = APIRouter()
+
+    @router.post("/unprotected")
+    def _unprotected():  # pragma: no cover - never called
+        return {}
+
+    sample = FastAPI()
+    sample.include_router(router)
+
+    found = [
+        route
+        for route in api_routes(sample)
+        if (getattr(route, "methods", None) or set()) & {"POST"}
+    ]
+    assert [r.path for r in found] == ["/unprotected"], (
+        "the walker cannot see a route it was pointed straight at"
+    )
+    deps = {
+        getattr(d, "call", None) for d in found[0].dependant.dependencies
+    }
+    assert require_csrf not in deps
 
 
 def test_the_app_never_disables_jinja_autoescaping():

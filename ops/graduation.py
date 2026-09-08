@@ -59,6 +59,8 @@ __all__ = [
     "DEMOTED_BY_REJECTION",
     "DEMOTED_BY_OPERATOR",
     "autonomy_level_for",
+    "canonical_level",
+    "channel_autonomy_rows",
     "channel_cycle_history",
     "demote",
     "evaluate_promotion",
@@ -105,6 +107,25 @@ UNATTENDED = "unattended"
 LEVELS = (GATED, UNATTENDED)
 
 
+def canonical_level(stored: Any) -> str:
+    """
+    The stored value, resolved to one of `LEVELS`. The rule, in ONE place.
+
+    Extracted so `autonomy_level_for` and `channel_autonomy_rows` cannot drift.
+    That drift is the specific failure worth preventing here: a dashboard that
+    canonicalised the level a second time, slightly differently, would show the
+    operator "Unattended" for a row the publish path treats as gated -- and the
+    operator would then be looking at a screen that disagrees with the system
+    while both are behaving exactly as written.
+
+    NO CASE FOLDING AND NO STRIPPING. See `autonomy_level_for`'s docstring for
+    why the asymmetry is deliberate; this function is that rule and nothing
+    else, deliberately without the logging, so a bulk read of every channel
+    cannot write one event row per malformed value.
+    """
+    return UNATTENDED if stored == UNATTENDED else GATED
+
+
 def autonomy_level_for(conn: Any, channel_id: int) -> str:
     """
     The channel's autonomy level, canonicalized, defaulting to `GATED`.
@@ -142,7 +163,8 @@ def autonomy_level_for(conn: Any, channel_id: int) -> str:
         return GATED
 
     stored = row[0]
-    if stored == UNATTENDED:
+    level = canonical_level(stored)
+    if level == UNATTENDED:
         return UNATTENDED
 
     if stored is not None and stored != GATED:
@@ -360,6 +382,88 @@ def promote(conn: Any, channel_id: int) -> None:
             from_level=before[0] if before[0] in LEVELS else GATED,
             to_level=UNATTENDED,
         )
+
+
+# ---------------------------------------------------------------------------
+# What the operator sees
+# ---------------------------------------------------------------------------
+
+#: Every channel's level plus its last transition, in ONE query.
+#:
+#: A `LATERAL` subquery rather than one lookup per channel: Supabase is across
+#: the network and the autonomy panel renders every channel in the portfolio, so
+#: a per-row event lookup is exactly the chatter CLAUDE.md's deviation 1 says to
+#: design around. `idx_events_category_ts` serves the inner scan.
+#:
+#: The channel id is compared as TEXT (`detail->>'channel_id' = c.id::text`)
+#: rather than cast to bigint. A cast would raise on the first event row whose
+#: `channel_id` is not numeric -- and `events.detail` is free-form JSONB written
+#: by every module in this system, so "no writer does that today" is a fact with
+#: an expiry date. A panel that 500s because some unrelated event logged a
+#: string is a bad trade for a marginally tidier comparison.
+_AUTONOMY_PANEL_SQL = """
+    SELECT c.id, c.platform, c.handle, c.autonomy_level, c.status,
+           e.category, e.ts, e.detail
+      FROM channels c
+      LEFT JOIN LATERAL (
+           SELECT ev.category, ev.ts, ev.detail
+             FROM events ev
+            WHERE ev.category IN ('graduation.promoted', 'graduation.demoted')
+              AND ev.detail->>'channel_id' = c.id::text
+            ORDER BY ev.id DESC
+            LIMIT 1
+      ) e ON TRUE
+     ORDER BY c.platform, c.handle, c.id
+"""
+
+
+def channel_autonomy_rows(conn: Any) -> list[dict]:
+    """
+    Every channel's EFFECTIVE autonomy level and last transition. One query.
+
+    "Effective", not stored, and the distinction is the reason this returns both.
+    A row holding `'UNATTENDED'` is treated as GATED by every code path in this
+    system, so a panel that rendered the raw column would tell the operator a
+    channel is unattended while the publish path keeps asking them to approve
+    every post -- a screen and a system that disagree while both behave exactly
+    as written. `level` is what the system does; `stored` is what the column
+    says; `mismatched` is true when they differ, which is a row worth repairing.
+
+    `can_force_gate` is computed here rather than in a template so the "is there
+    an action to offer" question has one answer in one place. It is false for a
+    row already storing exactly `'gated'` and for a NULL row -- NULL is the
+    honest, correct, universal starting state, not a defect, and offering an
+    action that would change nothing observable is the dead control 07-UI-SPEC
+    forbids. It is TRUE for a mismatched row, because force-gating is the repair.
+    """
+    rows = []
+    for (
+        channel_id,
+        platform,
+        handle,
+        stored,
+        status,
+        category,
+        ts,
+        detail,
+    ) in conn.execute(_AUTONOMY_PANEL_SQL).fetchall():
+        level = canonical_level(stored)
+        rows.append(
+            {
+                "channel_id": channel_id,
+                "platform": platform,
+                "handle": handle,
+                "status": status,
+                "level": level,
+                "stored": stored,
+                "mismatched": stored is not None and stored not in LEVELS,
+                "can_force_gate": stored is not None and stored != GATED,
+                "last_transition": category,
+                "last_transition_at": ts,
+                "last_transition_reason": (detail or {}).get("reason"),
+            }
+        )
+    return rows
 
 
 # ---------------------------------------------------------------------------

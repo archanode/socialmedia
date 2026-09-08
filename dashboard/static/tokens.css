@@ -29,6 +29,21 @@
   --success-fg: #15803d;
   --success-bg: #eafaf0;
 
+  /*
+   * Warning. Added by 07-02 for the autonomy panel's demotion styling, which is
+   * the first role in this sheet that needed it.
+   *
+   * A demotion is Warning-amber and NOT Critical-red, per 07-UI-SPEC's Color
+   * table, and the restraint is the point: Critical-red is reserved to health
+   * findings at Critical severity and to the one button whose click cannot be
+   * taken back. If red appeared on ordinary demotions, an operator scanning
+   * fast would stop trusting it as a stop signal. A demotion is also the SAFE
+   * direction -- the system asking a human more often -- so red would be
+   * shouting about a thing going right.
+   */
+  --warning-fg: #92400e;
+  --warning-bg: #fff6dd;
+
   /* Spacing scale */
   --space-1: 4px;
   --space-2: 8px;
@@ -190,4 +205,124 @@ button[disabled] {
 
 .htmx-request .idle-label {
   display: none;
+}
+
+/* ---------------------------------------------------------------------------
+ * Autonomy panel (07-02). Still only the roles one more view renders, per the
+ * convention at the top of this file -- 07-06 completes the sheet.
+ * ------------------------------------------------------------------------ */
+
+.panel-lede {
+  color: var(--ink-soft);
+  margin: calc(-1 * var(--space-4)) 0 var(--space-6);
+  max-width: 60ch;
+}
+
+/*
+ * Both badges print their own word, so the distinction survives greyscale, a
+ * screen reader, and the ~8% of male operators with a colour-vision deficiency.
+ * Colour is the redundant channel here, never the carrying one.
+ */
+.badge-gated,
+.badge-unattended,
+.badge-demoted {
+  display: inline-block;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* Info / neutral. Gated is not a demotion and not a warning -- it is the
+ * honest starting state every channel ships in, so it gets the neutral role. */
+.badge-gated {
+  color: var(--ink-soft);
+  background: var(--secondary);
+}
+
+.badge-unattended {
+  color: var(--success-fg);
+  background: var(--success-bg);
+}
+
+.badge-demoted {
+  color: var(--warning-fg);
+  background: var(--warning-bg);
+}
+
+.warning-line {
+  color: var(--warning-fg);
+  background: var(--warning-bg);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius);
+  margin-top: var(--space-2);
+}
+
+.notice-line {
+  color: var(--ink-soft);
+  margin: var(--space-2) 0 0;
+}
+
+/*
+ * The confirmation step, built on <details> so it needs no JavaScript. The
+ * summary IS the trigger control, so it carries the same 44px floor every
+ * button does -- 07-UI-SPEC's touch-target rule is written about tappable
+ * controls, not about <button> elements, and the operator confirms this phase
+ * on a phone.
+ */
+.danger-summary,
+.cancel-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  min-width: 44px;
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.danger-summary {
+  color: var(--warning-fg);
+  background: var(--warning-bg);
+  border-color: var(--warning-fg);
+  list-style: none;
+}
+
+.cancel-link {
+  color: var(--ink);
+  background: var(--dominant);
+  text-decoration: none;
+  margin-top: var(--space-2);
+}
+
+.confirm-body {
+  margin-top: var(--space-3);
+  padding: var(--space-3);
+  background: var(--secondary);
+  border-radius: var(--radius);
+  max-width: 42ch;
+}
+
+.confirm-body h3 {
+  margin: 0 0 var(--space-2);
+  font-size: 16px;
+}
+
+.confirm-body p {
+  margin: 0 0 var(--space-3);
+  color: var(--ink-soft);
+}
+
+/*
+ * Warning-amber, not Critical-red: force-gating is the SAFE direction (the
+ * system asking a human more often), and 07-UI-SPEC says so explicitly for
+ * this exact button.
+ */
+button.warning {
+  background: var(--warning-bg);
+  color: var(--warning-fg);
+  border-color: var(--warning-fg);
 }

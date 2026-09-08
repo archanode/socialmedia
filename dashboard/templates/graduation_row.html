@@ -1,0 +1,116 @@
+{#
+  ONE autonomy row. Rendered inside the panel on first paint, and returned on
+  its own as the swap response after a force-gate.
+
+  The same template in both cases, on `approvals_row.html`'s precedent: the
+  post-swap row and a freshly-loaded row cannot drift apart, so a reload never
+  shows the operator something different from what the swap just showed them.
+
+  SEVERITY IS NEVER COLOUR ALONE (07-UI-SPEC accessibility requirement). Every
+  badge and every transition line below prints its own word as well as carrying
+  its colour, so the panel is readable in greyscale and to a screen reader.
+#}
+{% if row %}
+<tr id="channel-{{ row.channel_id }}">
+  <td>
+    <span class="label">{{ row.platform }}</span>
+    {{ row.handle }}
+    {% if row.status != 'active' %}
+    <div class="label">{{ row.status }}</div>
+    {% endif %}
+  </td>
+  <td>
+    {#
+      The EFFECTIVE level, not the stored column. A row holding 'UNATTENDED'
+      is treated as gated by every code path in this system, and a panel that
+      rendered the raw value would disagree with the software it is reporting
+      on. See ops.graduation.channel_autonomy_rows.
+    #}
+    {% if row.level == 'unattended' %}
+    <span class="badge-unattended">Unattended</span>
+    {% else %}
+    <span class="badge-gated">Gated</span>
+    {% endif %}
+
+    {% if row.mismatched %}
+    {#
+      The stored value is not one this system recognises, so it resolves to
+      gated. Surfaced rather than hidden: fail-closed reading means a typo
+      here produces no error and no publish, and an operator who believes the
+      channel is unattended would otherwise conclude the machinery is broken.
+    #}
+    <p class="warning-line" role="alert">
+      WARNING — this channel stores <code>{{ row.stored }}</code>, which is not
+      a level this system recognises, so it is treated as Gated. Force it to
+      Gated to record that explicitly.
+    </p>
+    {% endif %}
+  </td>
+  <td>
+    {% if row.last_transition == 'graduation.promoted' %}
+    <span class="status-published">Promoted</span>
+    <span class="label">{{ row.last_transition_at }}</span>
+    {% elif row.last_transition == 'graduation.demoted' %}
+    {#
+      Warning-amber, per the Color table: an automatic demotion is a warning,
+      never a Critical. Critical-red is reserved to health findings and the one
+      irreversible publish button -- if red appeared on ordinary demotions an
+      operator scanning fast would stop trusting it as a stop signal.
+    #}
+    <span class="badge-demoted">Demoted</span>
+    <span class="label">
+      {{ row.last_transition_reason or 'reason not recorded' }} ·
+      {{ row.last_transition_at }}
+    </span>
+    {% else %}
+    <span class="label">No transition on record</span>
+    {% endif %}
+
+    {% if forced %}
+    <p class="notice-line" role="status">
+      Gated by you. Every future post on {{ row.handle }} will wait for your
+      approval.
+    </p>
+    {% endif %}
+  </td>
+  <td>
+    {% if row.can_force_gate %}
+    {#
+      A two-step confirmation with no JavaScript. `<details>` is a real
+      disclosure widget: the destructive-confirmation copy 07-UI-SPEC specifies
+      is rendered verbatim inside it, and Cancel is a link back to the panel
+      rather than a script call, so the whole flow works with scripting off.
+      07-06 owns the final layout and vendors htmx; promoting this to a
+      `<dialog>` there is a markup change that leaves this copy and this route
+      untouched.
+    #}
+    <details class="confirm">
+      <summary class="danger-summary">Force to Gated</summary>
+      <div class="confirm-body">
+        <h3>Gate {{ row.handle }} now?</h3>
+        <p>
+          Every future post on {{ row.handle }} will require manual approval
+          until it earns autonomy back.
+        </p>
+        <form
+          method="post"
+          action="/graduation/{{ row.channel_id }}/gate"
+          hx-post="/graduation/{{ row.channel_id }}/gate"
+          hx-target="closest tr"
+          hx-swap="outerHTML"
+        >
+          <button type="submit" class="warning">Gate this channel</button>
+        </form>
+        <a class="cancel-link" href="/graduation">Cancel</a>
+      </div>
+    </details>
+    {% endif %}
+  </td>
+</tr>
+{% else %}
+<tr>
+  <td colspan="4">
+    <p class="error-line" role="alert">{{ error }}</p>
+  </td>
+</tr>
+{% endif %}

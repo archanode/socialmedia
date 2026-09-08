@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}Autonomy — Media System{% endblock %}
+
+{% block content %}
+<h1>Autonomy</h1>
+
+<p class="panel-lede">
+  Which channels publish without asking. A channel earns Unattended by clearing
+  the graduation thresholds across a window of cycles; a safety-gate failure or
+  a rejection pulls it back immediately.
+</p>
+
+{#
+  Its own page for now. 07-06 assembles the single-page layout that composes
+  Approvals, Cost &amp; Performance, Autonomy, Health and Backups into sections;
+  this route and this row template drop into it unchanged, because the row is
+  already the swap unit.
+
+  The empty state is the honest default (D-54), same as the approval queue: a
+  bare table with no rows is indistinguishable from a page that failed to load.
+#}
+{% if not rows %}
+<div class="empty-state">
+  <h2>No channels configured yet</h2>
+  <p>
+    Autonomy is tracked per channel. Once the asset roster is loaded, every
+    channel appears here starting at Gated.
+  </p>
+</div>
+{% else %}
+<table>
+  <thead>
+    <tr>
+      <th scope="col">Channel</th>
+      <th scope="col">Level</th>
+      <th scope="col">Last transition</th>
+      <th scope="col">Action</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for row in rows %}
+      {% include "graduation_row.html" %}
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endblock %}
