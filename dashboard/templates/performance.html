@@ -1,0 +1,14 @@
+{#
+  Cost & Performance on its own page.
+
+  A thin wrapper around `performance_section.html` and nothing else -- the
+  section markup exists once, so the composed home page at `/` and this page
+  cannot drift. That is the same rule `approvals_row.html` follows for a row.
+#}
+{% extends "base.html" %}
+{% block title %}Cost &amp; Performance — Media System{% endblock %}
+
+{% block content %}
+<h1>Cost &amp; Performance</h1>
+{% include "performance_section.html" %}
+{% endblock %}
