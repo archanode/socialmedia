@@ -121,6 +121,7 @@ __all__ = [
     "TunedPersonaVersion",
     "apply_persona_tuning",
     "calibration_evidence",
+    "panel_mean_by_publication",
 ]
 
 
@@ -316,9 +317,17 @@ def _calibration_set_ref(
     return f"asset={asset_id};n={len(publication_ids)};sha256={digest[:16]}"
 
 
-def _mean_rank_by_publication(conn, *, asset_id: int, persona_version: str):
+def panel_mean_by_publication(conn, *, asset_id: int, persona_version: str):
     """
     One version's panel opinion per publication, in ONE round trip.
+
+    PUBLIC, and the only reader of `sandbox_verdicts` in this package outside the
+    writer. `sandbox/validity_report.py` calls this rather than composing its own
+    near-identical query, because the NULL-ordinal exclusion below is a rule that
+    must hold everywhere and a second copy of it is a second place to get it
+    wrong -- silently, since the wrong answer is still a plausible mean.
+    `test_sandbox_validity_report.py` asserts over the AST that the report module
+    contains no SQL of its own.
 
     `persona_ordinal IS NOT NULL` excludes the AGGREGATE row migration 018
     reserves a NULL ordinal for (plan 08-05's panel summary). Including it would
@@ -405,10 +414,10 @@ def calibration_evidence(
         for score in read_matured_post_scores(conn, asset_id=asset_id)
         if score.composite_score is not None
     }
-    baseline = _mean_rank_by_publication(
+    baseline = panel_mean_by_publication(
         conn, asset_id=asset_id, persona_version=baseline_version
     )
-    candidate = _mean_rank_by_publication(
+    candidate = panel_mean_by_publication(
         conn, asset_id=asset_id, persona_version=candidate_version
     )
 
