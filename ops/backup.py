@@ -58,7 +58,8 @@ import psycopg
 from psycopg import sql
 
 from config import settings
-from db.client import log_event
+from db.client import KEYRING_DB_URL_ENTRY, log_event
+from ops import secrets as ops_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -67,9 +68,18 @@ __all__ = [
     "MANIFEST_NAME",
     "RETENTION_DIRECTORIES",
     "SCHEMA_SNAPSHOT_NAME",
+    "SCRATCH_DB_SECRET_ENTRY",
+    "SCRATCH_SCHEMA",
+    "MissingSnapshot",
+    "RestoreError",
+    "RestoreSchemaDrift",
+    "RestoreVerificationFailed",
+    "ScratchTargetUnsafe",
     "list_tables",
+    "restore_backup",
     "run_backup",
     "sweep_retention",
+    "verify_restore",
 ]
 
 BACKUP_ROOT = settings.REPO_ROOT / "backups"
@@ -331,6 +341,208 @@ def backup_job() -> dict | None:
         except Exception:
             logger.exception("could not record the backup failure")
         return None
+
+
+# ---------------------------------------------------------------------------
+# Restore and verify -- ROADMAP criterion 4, D-60
+# ---------------------------------------------------------------------------
+#
+# A backup nobody has ever restored is not a backup, it is an unverified belief
+# about one. Everything below exists to turn `restore_verified: false` into a
+# claim somebody actually checked, and the check is on CONTENT: row counts per
+# table against the manifest, plus a JOIN-based referential check. An exit
+# status is roughly what `restore_verified: false` already meant.
+
+#: Where a snapshot was taken FROM. Named rather than spelled inline so the
+#: source and the target can never be confused for one another at a call site.
+SOURCE_SCHEMA = "public"
+
+#: Where a snapshot is rebuilt INTO. A schema, not a database: it is dropped
+#: and recreated on every run, which is what makes a previous failed run's
+#: leftovers impossible to mistake for this run's result.
+SCRATCH_SCHEMA = "restore_scratch"
+
+#: WHICH secret entry names the scratch database -- deliberately the same entry
+#: `tests/conftest.py` already uses for the suite's own project. A third
+#: Supabase project would be a recurring cost for isolation that a schema
+#: already provides, and one more credential nobody rotates.
+SCRATCH_DB_SECRET_ENTRY = "supabase_db_url_test"
+
+#: Schemas a restore may never target. The FIRST thing a restore does to its
+#: target is DROP it, so the schema name is exactly as dangerous as the DSN and
+#: is checked in the same breath.
+FORBIDDEN_SCHEMAS = frozenset(
+    {"public", "information_schema", "pg_catalog", "pg_toast"}
+)
+
+
+class RestoreError(Exception):
+    """Base for everything the restore path refuses to do."""
+
+
+class ScratchTargetUnsafe(RestoreError):
+    """The restore target could be production, or a schema that must not be dropped."""
+
+
+class MissingSnapshot(RestoreError):
+    """The directory named does not hold a snapshot this module wrote."""
+
+
+class RestoreSchemaDrift(RestoreError):
+    """The snapshot describes a table or column the current schema no longer has."""
+
+
+class RestoreVerificationFailed(RestoreError):
+    """The restore ran, and what came back does not match what was backed up."""
+
+
+def _dsn_identity(dsn: str) -> tuple | None:
+    """
+    The (host, port, database, user) a DSN actually names, or None if unparsable.
+
+    Raw string equality -- `tests/conftest.py`'s check -- is necessary and not
+    sufficient. Two spellings of one database compare unequal as text: the
+    default port omitted, the host cased differently, the scheme written as
+    `postgres` rather than `postgresql`. A `DROP SCHEMA` would then land on the
+    database the comparison had just reported clean.
+    """
+    try:
+        parts = urllib.parse.urlsplit(dsn)
+    except ValueError:
+        return None
+    if not parts.hostname:
+        return None
+    return (
+        parts.hostname.lower(),
+        parts.port or 5432,
+        (parts.path or "/").lstrip("/").lower(),
+        (parts.username or "").lower(),
+    )
+
+
+def _assert_scratch_target_is_safe(scratch_dsn: str | None, schema: str) -> None:
+    """
+    Refuse, before any SQL, if the restore target could be production.
+
+    This is `tests/conftest.py:308-385`'s fail-closed G-02-1 guard promoted to
+    PRODUCTION code. That incident is this project's own: the suite and the live
+    orchestrator shared one Supabase project, and the cleanup fixtures TRUNCATE
+    REQ-001's anti-double-post ledger. A restore is strictly worse than a
+    truncate -- it DROPs a schema and then repopulates it from a file -- so the
+    same comparison is made here, on resolved DSNs rather than on entry names,
+    because two entries can hold the same connection string and it is the string
+    that decides which database gets dropped.
+
+    Never includes a DSN in its message: the value carries the database password.
+    """
+    name = (schema or "").strip()
+    lowered = name.lower()
+    if not name or lowered in FORBIDDEN_SCHEMAS or lowered.startswith("pg_"):
+        raise ScratchTargetUnsafe(
+            f"REFUSING TO RESTORE: {name!r} is not a scratch schema.\n"
+            f"The restore path DROPs its target schema before rebuilding it. "
+            f"Pointed at {SOURCE_SCHEMA!r} that erases the live database; "
+            f"pointed at a catalog schema it breaks the server.\n"
+            f"Use {SCRATCH_SCHEMA!r}, or another schema owned by nothing else."
+        )
+
+    if not scratch_dsn:
+        raise ScratchTargetUnsafe(
+            f"REFUSING TO RESTORE: no {SCRATCH_DB_SECRET_ENTRY!r} in the "
+            f"machine-scoped secret store ({ops_secrets.store_location()}).\n"
+            f"An unresolvable scratch target is not a reason to fall back to the "
+            f"default entry -- the default entry is production. Store the scratch "
+            f"project's SESSION POOLER URI (port 5432) with:\n"
+            f"    .venv\\Scripts\\python.exe ops/store_secret.py "
+            f"{SCRATCH_DB_SECRET_ENTRY}"
+        )
+
+    production_dsn = ops_secrets.get_secret(KEYRING_DB_URL_ENTRY)
+    if not production_dsn:
+        # Nothing to compare against means there is no production DSN on this
+        # machine to hit, so proceeding is safe -- but say so, because the
+        # comparison below is the whole safety argument and a silently skipped
+        # check reads exactly like a passed one.
+        logger.warning(
+            "no %r in the secret store, so the restore target could not be "
+            "compared against production; proceeding because there is no "
+            "production connection string here to collide with",
+            KEYRING_DB_URL_ENTRY,
+        )
+        return
+
+    same_text = scratch_dsn == production_dsn
+    scratch_identity = _dsn_identity(scratch_dsn)
+    production_identity = _dsn_identity(production_dsn)
+    same_server = (
+        scratch_identity is not None and scratch_identity == production_identity
+    )
+    if same_text or same_server:
+        raise ScratchTargetUnsafe(
+            f"REFUSING TO RESTORE: {SCRATCH_DB_SECRET_ENTRY!r} resolves to the "
+            f"SAME database as {KEYRING_DB_URL_ENTRY!r} "
+            f"({'identical connection string' if same_text else 'same host, port, database and user'}).\n"
+            f"A restore DROPs schema {schema!r} and rebuilds it from a CSV "
+            f"snapshot. Against production that destroys live data and REQ-001's "
+            f"record of what has already been published, after which a resubmit "
+            f"has nothing telling it to refuse.\n"
+            f"Point {SCRATCH_DB_SECRET_ENTRY!r} at a separate Supabase project."
+        )
+
+
+def _open_scratch_connection(dsn: str) -> psycopg.Connection:
+    """
+    A connection to the scratch target, owned by the caller and never cached.
+
+    Deliberately NOT `db.client.get_conn()`. That pool is constructed once per
+    process from whatever `MEDIA_DB_SECRET_ENTRY` resolved to at first use and
+    is then pinned for the process's whole life -- so borrowing from it would
+    hand a restore a connection to the database it is supposed to stay away
+    from. Restore-and-verify needs its own connection to a DIFFERENT database,
+    opened and closed inside the function that uses it.
+    """
+    return psycopg.connect(dsn, connect_timeout=15, autocommit=True)
+
+
+def _load_manifest(manifest_dir: pathlib.Path) -> dict:
+    manifest_path = manifest_dir / MANIFEST_NAME
+    if not manifest_path.exists():
+        raise MissingSnapshot(
+            f"{manifest_dir} holds no {MANIFEST_NAME}. A snapshot directory "
+            f"without one is not a snapshot this module wrote, and guessing at "
+            f"its contents is how a restore quietly succeeds against the wrong "
+            f"set of files."
+        )
+    return json.loads(manifest_path.read_text(encoding="utf-8"))
+
+
+def restore_backup(
+    manifest_dir: pathlib.Path | str, *, schema: str = SCRATCH_SCHEMA
+) -> dict[str, int]:
+    """
+    Rebuild a snapshot into `schema` on the scratch target. Returns {table: rows}.
+
+    The guard runs FIRST, before the manifest is even read: refusing after work
+    has begun is a different and much weaker property than refusing before it.
+    """
+    scratch_dsn = ops_secrets.get_secret(SCRATCH_DB_SECRET_ENTRY)
+    _assert_scratch_target_is_safe(scratch_dsn, schema)
+
+    manifest_dir = pathlib.Path(manifest_dir)
+    manifest = _load_manifest(manifest_dir)
+    raise NotImplementedError(  # replaced by this plan's next commit
+        f"the load path lands in task 2; manifest for "
+        f"{manifest.get('taken_at')} read but not restored"
+    )
+
+
+def verify_restore(
+    manifest_dir: pathlib.Path | str, *, schema: str = SCRATCH_SCHEMA
+) -> dict:
+    """Restore, then check the result on content. Task 3 fills this in."""
+    scratch_dsn = ops_secrets.get_secret(SCRATCH_DB_SECRET_ENTRY)
+    _assert_scratch_target_is_safe(scratch_dsn, schema)
+    return restore_backup(manifest_dir, schema=schema)
 
 
 def main(argv: list[str] | None = None) -> int:
