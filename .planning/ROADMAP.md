@@ -571,11 +571,24 @@ there is no UI before this point. Stack is FastAPI + HTMX + Jinja2: a small conv
 AI agent maintains well. Streamlit's rerun model is wrong for transactional approvals; React adds an
 API boundary an approve/reject queue does not need.
 
-**Plans**: TBD
+**Plans**: 6 plans
 
 Plans:
 
-- [ ] 07-01: TBD at `/gsd:plan-phase 7`
+- [ ] 07-01-PLAN.md — Tracer: dashboard boots as its own FastAPI/uvicorn process, renders one real
+  queue row, bulk-approve reaches the unmodified publish/orchestrator.py chokepoint; CSRF gate and
+  Tailscale-only bind proven from the start (Wave 1)
+- [ ] 07-02-PLAN.md — REQ-028 graduation state machine (migration, rolling-window promotion,
+  immediate channel-scoped demotion, REQ-008-reused unreachable-by-any-agent thresholds) + dashboard
+  Autonomy view (Wave 2)
+- [ ] 07-03-PLAN.md — Parameterize ops/install_service.ps1 for a second NSSM service (authoring
+  only, per D-56; installation is an operator action) (Wave 2)
+- [ ] 07-04-PLAN.md — Backup restore-and-verify into an isolated scratch schema, content-verified
+  per D-60 (Wave 2)
+- [ ] 07-05-PLAN.md — Health checks: stale token, real scraper block-rate signal (D-59),
+  orchestrator build-identity (D-56) (Wave 2)
+- [ ] 07-06-PLAN.md — Cost & Performance, Health, and Backups dashboard views; composed home page;
+  full UI-SPEC token sheet, vendored htmx + icon sprite, accessibility pass (Wave 3)
 
 ---
 
