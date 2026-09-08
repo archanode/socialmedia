@@ -59,10 +59,45 @@ and a dashboard that survives reboot while the pipeline does not is the worst of
 **Expected result:** two services — `MediaSystemOrchestrator` and `MediaSystemDashboard` — both
 Running, both `Automatic`.
 
-## 2. Apply migration 017 — READ THIS BEFORE RUNNING IT
+## 2. ~~Apply migration 017~~ — ✅ DONE 2026-09-08. Production is at 018.
 
-Migration 017 adds the `channels.autonomy_level` CHECK constraint and its vocabulary. It is written
-and tested **against the test database only**.
+**Applied 2026-09-08** by `python -m db.migrate`: `017_autonomy_level.sql` and
+`018_sandbox_verdicts.sql`, each in its own transaction. Nothing pending.
+
+**⚠ AND THE WARNING BELOW WAS ALREADY STALE WHEN IT WAS WRITTEN — read this before trusting any
+migration claim in these documents.** Every artifact in this repository, including the original of
+this section, said *"production sits at 013 with 014–016 pending"*. A read-only probe on 2026-09-08
+found **014, 015 and 016 had been applied at 07:02 that morning**, before the session that kept
+repeating the claim. Production was at 016, not 013, and only two migrations were ever pending.
+
+The consequence: the alarming coupling the section below describes — learning-loop bodies running
+against schema 013 with four threats opening at once — **was already resolved before anyone acted on
+the warning.** The warning was correct when authored and false when quoted, and it was quoted into
+this runbook, into `STATE.md`, into `REQUIREMENTS.md`, into `HANDOFF.md` and into migration 017's own
+header comment. **Verify migration state against the database, never against a document.**
+
+What actually landed, and why neither was dangerous:
+
+- **017** backfills every NULL `channels.autonomy_level` to `'gated'` — the safe value the reader
+  already treated NULL as — sets that as the column default, and adds a CHECK that **permits NULL by
+  design** (a CHECK is not violated by NULL, and `NOT NULL` is deliberately omitted so the
+  fail-closed reader branch stays testable). No behaviour change; the data now says what the code did.
+- **018** is purely additive: one `CREATE TABLE IF NOT EXISTS sandbox_verdicts` and one index.
+
+No orchestrator restart was needed — 018's table is read by nothing yet, and 017 changed no behaviour.
+
+**Independent re-verification was NOT performed**: the follow-up read-only probe was blocked by a
+permission classifier, so the evidence is the migration runner's own report rather than a second
+observation. To confirm independently:
+`C:\Users\dangh\Projects\media\.venv\Scripts\python.exe C:\Users\dangh\.claude\jobs\9077d702\tmp\migration_status.py`
+— expect `PENDING (0)` and every `channels` row at `'gated'`.
+
+---
+
+### The original warning, retained for its reasoning about `learning_trigger_enabled`
+
+The ordering rule below still binds — it is about the TRIGGER, not about 017/018, and
+`learning_trigger_enabled` is still `false`.
 
 **⚠ Production is at migration 013. Migrations 014, 015 and 016 are ALREADY PENDING.** Running
 `db.migrate` applies all four — 014 through 017 — not just this phase's one.
