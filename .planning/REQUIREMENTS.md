@@ -481,6 +481,35 @@ into a plan's `must_haves`.
   Constrains **REQ-005**, **REQ-006**, **REQ-007**. Introduced by Phase 8; binding on every later
   phase that reads a playbook entry or a posterior.
 
+  **EXTENDED TO THREE PROVENANCE CLASSES — amended 2026-09-08 (D-65, Phase 9).** The text above was
+  written distinguishing two classes — *synthetic* versus *measured* — because the sandbox was, at
+  the time, the only component manufacturing a judgement nobody observed. Phase 9's frequency
+  override (D-64) introduces a third: an **operator** decides a channel's posting cadence directly,
+  which is neither the system imagining something (*synthetic*) nor the world producing a result
+  (*measured*). That decision needs its own name rather than being folded into either existing one,
+  because folding it in would be the exact laundering this requirement exists to forbid — an
+  operator's own call, on a row a later reader has no way to tell apart from data the world
+  produced.
+
+  The three classes, each with a real table instance:
+
+  - **measured** — the world did it. Ordinary observed evidence: `post_scores`, `posteriors` fed
+    from real published performance.
+  - **synthetic** — the system imagined it. `sandbox_verdicts.provenance CHECK (provenance IN
+    ('sandbox'))`, migration 018.
+  - **human-directed** — an operator decided it directly. `frequency_overrides.provenance CHECK
+    (provenance IN ('human-directed'))`, migration 019.
+
+  This was Phase 9's addition, not a re-litigation of Phase 8's design: D-65 explicitly chose to
+  extend REQ-033's existing vocabulary rather than mint a REQ-034, so that "how do we know where a
+  judgement came from" stays one requirement a reader has to know, not two. Each table's provenance
+  column keeps its **own narrowly-scoped `CHECK`** — a closed, per-table vocabulary, never one shared
+  enum column spanning tables with different meanings for the same value. `sandbox_verdicts`'s and
+  `frequency_overrides`'s `CHECK` constraints above are two instances of the same now-three-class
+  principle, not two different mechanisms, and neither is a template for a fourth table to reuse
+  verbatim — a fourth table's own provenance vocabulary, if one is ever needed, gets its own `CHECK`
+  naming its own closed set.
+
   Additionally pinned by SPIKE-002: `creator_info` (`POST /v2/post/publish/creator_info/query/`)
   must be queried before **every** direct post — TikTok mandates it for UX-guideline compliance.
   It is a required step in the publish path, not an optimization.
