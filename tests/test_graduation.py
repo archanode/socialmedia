@@ -32,11 +32,14 @@ from config.settings import (
     get_autonomy_graduation_thresholds,
 )
 from ops.graduation import (
+    DEMOTED_BY_REJECTION,
+    DEMOTED_BY_SAFETY_GATE,
     GATED,
     LEVELS,
     UNATTENDED,
     autonomy_level_for,
     channel_cycle_history,
+    demote,
     evaluate_promotion,
     promote,
     review_channel,
@@ -844,4 +847,349 @@ def test_review_channel_promotes_nothing_while_the_bar_is_unset(channel, monkeyp
             "SELECT count(*) FROM events WHERE category = 'graduation.promoted'"
         ).fetchone()[0]
         == 0
+    )
+
+
+# ---------------------------------------------------------------------------
+# REQ-028's fast direction -- a channel losing autonomy
+# ---------------------------------------------------------------------------
+
+
+def _last_demotion(conn, channel_id):
+    """The most recent `graduation.demoted` detail for one channel, or None."""
+    row = conn.execute(
+        "SELECT detail FROM events WHERE category = 'graduation.demoted' "
+        "AND (detail->>'channel_id')::bigint = %s ORDER BY id DESC LIMIT 1",
+        (channel_id,),
+    ).fetchone()
+    return None if row is None else row[0]
+
+
+def test_demote_pulls_an_unattended_channel_back_and_records_why(clean_b5_tables):
+    """The transition REQ-028 exists to make possible."""
+    conn = clean_b5_tables
+    channel_id = _seed_channel(conn, UNATTENDED)
+
+    demote(conn, channel_id, reason=DEMOTED_BY_SAFETY_GATE)
+
+    assert autonomy_level_for(conn, channel_id) == GATED
+    detail = _last_demotion(conn, channel_id)
+    assert detail["from_level"] == UNATTENDED
+    assert detail["to_level"] == GATED
+    assert detail["reason"] == DEMOTED_BY_SAFETY_GATE
+    assert detail["changed"] is True
+
+
+def test_demote_is_idempotent_from_an_already_gated_channel(clean_b5_tables):
+    """
+    Callers demote whole channel SETS on a refusal path and must not have to
+    check first. The event is written anyway: "the safety gate refused a post
+    for this channel" is worth recording whether or not the level moved, and
+    `changed` is what tells a reader which of the two happened.
+    """
+    conn = clean_b5_tables
+    channel_id = _seed_channel(conn, GATED)
+
+    demote(conn, channel_id, reason=DEMOTED_BY_REJECTION)
+    demote(conn, channel_id, reason=DEMOTED_BY_REJECTION)
+
+    assert autonomy_level_for(conn, channel_id) == GATED
+    assert _last_demotion(conn, channel_id)["changed"] is False
+    assert (
+        conn.execute(
+            "SELECT count(*) FROM events WHERE category = 'graduation.demoted'"
+        ).fetchone()[0]
+        == 2
+    )
+
+
+def test_demote_does_not_consult_the_threshold_bar(clean_b5_tables, monkeypatch):
+    """
+    The asymmetry, pinned.
+
+    `evaluate_promotion` refuses to act when the operator has not set a bar --
+    which is every day today. If demotion read the same config it would inherit
+    that refusal, and a safety-gate failure would leave an unattended channel
+    unattended for exactly as long as the thresholds stayed null. Fail-closed
+    for promotion means "do nothing"; for demotion it means "do it anyway".
+    """
+    conn = clean_b5_tables
+    parsed = dict(settings.load_invariants())
+    parsed["autonomy_graduation"] = None
+    monkeypatch.setattr(settings, "_cache", parsed)
+    channel_id = _seed_channel(conn, UNATTENDED)
+
+    demote(conn, channel_id, reason=DEMOTED_BY_SAFETY_GATE)
+    assert autonomy_level_for(conn, channel_id) == GATED
+
+
+@pytest.mark.parametrize("reason", ["", "   ", None])
+def test_demote_refuses_an_unexplained_demotion(clean_b5_tables, reason):
+    """
+    The one input worth refusing. An operator who finds a channel gated with no
+    account of why cannot act on it, and automated governance nobody can audit
+    is the kind that gets switched off.
+    """
+    conn = clean_b5_tables
+    channel_id = _seed_channel(conn, UNATTENDED)
+    with pytest.raises(ValueError):
+        demote(conn, channel_id, reason=reason)
+    assert autonomy_level_for(conn, channel_id) == UNATTENDED
+
+
+def test_demote_against_an_unknown_channel_logs_and_does_not_raise(clean_b5_tables):
+    """
+    Every caller is already on a path that is refusing something. A bookkeeping
+    miss must not replace a clear refusal with a stack trace.
+    """
+    conn = clean_b5_tables
+    demote(conn, 987654321, reason=DEMOTED_BY_SAFETY_GATE)
+    row = conn.execute(
+        "SELECT detail FROM events WHERE category = 'graduation.unknown_channel' "
+        "ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    assert row is not None
+    assert row[0]["attempted"] == "demote"
+
+
+# --- the safety gate, through the real submit path --------------------------
+
+
+def _failing_safety_verdicts():
+    """`safety` ran and refused. Every other gate passed."""
+    from tests.conftest import passing_qa_verdicts
+
+    return passing_qa_verdicts(
+        safety={"passed": False, "skipped": False, "reason": "unsafe content"}
+    )
+
+
+def _failing_aesthetic_verdicts():
+    """
+    An AESTHETIC failure, with `safety` recorded exactly as `run_gates` leaves
+    it when an earlier gate stops the chain: `passed: False, skipped: True`.
+
+    This shape is the whole reason `_safety_gate_refused` checks `skipped`. Read
+    on `passed` alone it is indistinguishable from a real safety refusal.
+    """
+    from tests.conftest import passing_qa_verdicts
+
+    return passing_qa_verdicts(
+        aesthetic={"passed": False, "skipped": False, "reason": "off-brand"},
+        safety={
+            "passed": False,
+            "skipped": True,
+            "reason": "not run: gate 'aesthetic' already failed",
+        },
+    )
+
+
+@pytest.fixture()
+def two_unattended_channels(clean_b5_tables, tmp_path):
+    """
+    One asset, TWO unattended channels, and a generated item on it.
+
+    Both channels start unattended so the test can prove BOTH come back down.
+    Demoting only the first would leave the second publishing without asking on
+    the strength of a post that just failed safety.
+    """
+    from tests.conftest import seed_generated_item
+
+    conn = clean_b5_tables
+    asset_id = _seed_asset(conn)
+    channel_ids = []
+    for platform, handle in (("instagram", "@one"), ("facebook", "@two")):
+        channel_id = conn.execute(
+            "INSERT INTO channels (asset_id, platform, handle, status, "
+            "autonomy_level) VALUES (%s, %s, %s, %s, %s) RETURNING id",
+            (asset_id, platform, handle, "active", UNATTENDED),
+        ).fetchone()[0]
+        conn.execute(
+            "INSERT INTO accounts (channel_id, credential_ref, status) "
+            "VALUES (%s, %s, %s)",
+            (channel_id, "zernio-acct", "active"),
+        )
+        channel_ids.append(channel_id)
+
+    asset_path = tmp_path / "variant.jpg"
+    asset_path.write_bytes(b"\xff\xd8\xff\xe0not-really-a-jpeg")
+
+    def _item(qa_json):
+        item_id, _variant_id = seed_generated_item(
+            conn, asset_id, asset_path=str(asset_path), qa_json=qa_json
+        )
+        return item_id
+
+    return conn, asset_id, channel_ids, _item
+
+
+def test_a_safety_gate_failure_demotes_every_targeted_channel(two_unattended_channels):
+    """
+    REQ-028's criterion-3 demotion direction, driven through the REAL submit
+    path rather than by calling `demote` directly.
+
+    Calling `demote` in a test proves the function works; driving
+    `submit_variant` proves it is WIRED, which is the half a graduation
+    implementation actually loses. The refusal is asserted in the same breath:
+    demotion is an added side effect, never a replacement for the refusal.
+    """
+    from ops.submit import VariantGateFailed, submit_variant
+
+    conn, _asset_id, channel_ids, item = two_unattended_channels
+    content_item_id = item(_failing_safety_verdicts())
+
+    with pytest.raises(VariantGateFailed):
+        submit_variant(
+            conn,
+            content_item_id=content_item_id,
+            channel_handles=["instagram:@one", "facebook:@two"],
+            notifier=None,
+        )
+
+    for channel_id in channel_ids:
+        assert autonomy_level_for(conn, channel_id) == GATED
+        assert _last_demotion(conn, channel_id)["reason"] == DEMOTED_BY_SAFETY_GATE
+
+    # And nothing published, which is the property that was already true and
+    # must stay true -- a demotion that came at the cost of the refusal would be
+    # a catastrophic trade.
+    assert conn.execute("SELECT count(*) FROM publications").fetchone()[0] == 0
+
+
+def test_a_non_safety_gate_failure_refuses_without_costing_autonomy(
+    two_unattended_channels,
+):
+    """
+    REQ-028 names ONE of the five gates. This is what that distinction buys.
+
+    An aesthetic failure still refuses the publish -- `VariantGateFailed`, same
+    as always -- but it does not pull the channel back. Counting the
+    `skipped: True` safety verdict `run_gates` leaves behind would make every
+    gate failure a safety failure and erase the distinction REQ-028 draws, and
+    nothing publishes either way, so the cost of reading it narrowly is a
+    demotion rather than a post.
+    """
+    from ops.submit import VariantGateFailed, submit_variant
+
+    conn, _asset_id, channel_ids, item = two_unattended_channels
+    content_item_id = item(_failing_aesthetic_verdicts())
+
+    with pytest.raises(VariantGateFailed):
+        submit_variant(
+            conn,
+            content_item_id=content_item_id,
+            channel_handles=["instagram:@one", "facebook:@two"],
+            notifier=None,
+        )
+
+    for channel_id in channel_ids:
+        assert autonomy_level_for(conn, channel_id) == UNATTENDED
+        assert _last_demotion(conn, channel_id) is None
+
+
+def test_a_missing_gate_verdict_refuses_without_demoting(two_unattended_channels):
+    """
+    `VariantNotGated`, not `VariantGateFailed`: the gate never ran at all.
+
+    "We did not get around to checking" is not a safety refusal, and the
+    demotion hook must not fire on an exception it was never wired to. This is
+    the negative control on the `except VariantGateFailed` clause specifically.
+    """
+    from ops.submit import VariantNotGated, submit_variant
+
+    conn, _asset_id, channel_ids, item = two_unattended_channels
+    verdicts = _failing_safety_verdicts()
+    del verdicts["safety"]
+    content_item_id = item(verdicts)
+
+    with pytest.raises(VariantNotGated):
+        submit_variant(
+            conn,
+            content_item_id=content_item_id,
+            channel_handles=["instagram:@one"],
+            notifier=None,
+        )
+
+    for channel_id in channel_ids:
+        assert autonomy_level_for(conn, channel_id) == UNATTENDED
+
+
+# --- the manual rejection, through the real approval path -------------------
+
+
+def test_a_manual_rejection_demotes_every_channel_it_was_asked_about(
+    two_unattended_channels,
+):
+    """
+    REQ-028's other demotion trigger, driven through `approve_and_begin`.
+
+    The operator rejected the ITEM, and they were being asked about both
+    channels at once -- so both come down. A rejection is the strongest signal
+    there is that a channel is not ready to publish unattended, because it is
+    the human saying so directly rather than a gate inferring it.
+    """
+    from publish.orchestrator import ChannelTarget, NotApproved, approve_and_begin
+    from tests.test_publish_idempotency import ApprovalNotifier
+
+    conn, _asset_id, channel_ids, item = two_unattended_channels
+    from tests.conftest import passing_qa_verdicts
+
+    content_item_id = item(passing_qa_verdicts())
+    channels = [
+        ChannelTarget(channel_id=cid, platform=p, post_info={})
+        for cid, p in zip(channel_ids, ("instagram", "facebook"))
+    ]
+
+    with pytest.raises(NotApproved):
+        approve_and_begin(
+            conn,
+            content_item_id,
+            channels,
+            ApprovalNotifier(decision="reject"),
+            max_polls=2,
+        )
+
+    for channel_id in channel_ids:
+        assert autonomy_level_for(conn, channel_id) == GATED
+        assert _last_demotion(conn, channel_id)["reason"] == DEMOTED_BY_REJECTION
+
+
+def test_silence_is_not_a_rejection_and_demotes_nothing(two_unattended_channels):
+    """
+    The branch that must NOT demote, and the reason it is a separate test.
+
+    An unanswered page leaves the approvals row PENDING rather than inventing a
+    rejection -- that is `approve_and_begin`'s existing rule. Demoting on a
+    timeout would let an operator's flat phone battery quietly gate the whole
+    portfolio, and it would do so silently, since nothing about a timeout looks
+    like a governance decision.
+    """
+    from publish.orchestrator import ChannelTarget, NotApproved, approve_and_begin
+    from tests.conftest import passing_qa_verdicts
+    from tests.test_publish_idempotency import ApprovalNotifier
+
+    conn, _asset_id, channel_ids, item = two_unattended_channels
+    content_item_id = item(passing_qa_verdicts())
+    channels = [
+        ChannelTarget(channel_id=cid, platform=p, post_info={})
+        for cid, p in zip(channel_ids, ("instagram", "facebook"))
+    ]
+
+    with pytest.raises(NotApproved):
+        approve_and_begin(
+            conn,
+            content_item_id,
+            channels,
+            ApprovalNotifier(decision=None),
+            max_polls=1,
+        )
+
+    for channel_id in channel_ids:
+        assert autonomy_level_for(conn, channel_id) == UNATTENDED
+        assert _last_demotion(conn, channel_id) is None
+    assert (
+        conn.execute(
+            "SELECT decision FROM approvals ORDER BY id DESC LIMIT 1"
+        ).fetchone()[0]
+        is None
     )

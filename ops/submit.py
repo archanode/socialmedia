@@ -106,7 +106,12 @@ from publish.guard import (  # noqa: E402
     capability_probe_passed,
     facebook_media_types_of,
 )
-from ops.graduation import UNATTENDED, autonomy_level_for  # noqa: E402
+from ops.graduation import (  # noqa: E402
+    DEMOTED_BY_SAFETY_GATE,
+    UNATTENDED,
+    autonomy_level_for,
+    demote,
+)
 from publish.orchestrator import (  # noqa: E402
     ApprovalOutcome,
     ChannelResult,
@@ -834,6 +839,89 @@ def run_submit(
     )
 
 
+def _safety_gate_refused(verdicts: Mapping[str, Any]) -> bool:
+    """
+    Did the SAFETY gate itself run and refuse? REQ-028's trigger, read narrowly.
+
+    REQ-028 names one of the five REQ-018 gates by name -- "any safety-gate
+    failure ... demotes it back" -- so this reads `qa_json['safety']` and
+    nothing else. A spec, phash, vision_qa or aesthetic failure still refuses
+    the publish (`_publishable_variant` is unchanged); it just does not cost the
+    channel its autonomy.
+
+    THE SUBTLE CASE, AND WHY `skipped` IS EXCLUDED. `qa_gates.run_gates` records
+    the gates it never reached as `{"passed": False, "skipped": True, "reason":
+    "not run: gate 'aesthetic' already failed"}` -- so `passed is False` cannot
+    on its own distinguish "safety refused this image" from "safety never ran
+    because an earlier gate stopped the chain". Counting the skipped form would
+    make EVERY gate failure a safety failure and erase the distinction REQ-028
+    draws, which is the only reason it names one gate rather than five.
+
+    The direction of that choice is defensible because nothing publishes either
+    way: `VariantGateFailed` is raised regardless, so excluding the skipped form
+    costs a demotion, never a post. If the safety gate is to cost a channel its
+    autonomy, it should be because the safety gate looked and said no.
+
+    A missing `safety` key is not a failure here either -- that is
+    `VariantNotGated`'s case (the gate never ran at all), which raises a
+    different exception and never reaches this function.
+    """
+    verdict = verdicts.get("safety")
+    if not isinstance(verdict, Mapping):
+        return False
+    return verdict.get("passed") is not True and not verdict.get("skipped")
+
+
+def _demote_on_safety_gate_failure(
+    conn: Any, content_item_id: int, channel_handles: Sequence[str]
+) -> None:
+    """
+    REQ-028's demotion, fired on the refusal path and changing nothing about it.
+
+    An ADDED SIDE EFFECT, never a replacement for the refusal. The caller
+    catches `VariantGateFailed`, calls this, and re-raises the identical
+    exception -- so every existing contract about what `submit_variant` does
+    with an unpublishable variant is untouched, and a reader checking whether
+    the refusal still happens does not have to reason about this function at
+    all.
+
+    EVERY targeted channel, not one. The gate judged the ITEM, and the item was
+    aimed at all of these; demoting only the first would leave the others
+    unattended on the strength of a post that just failed safety.
+
+    Swallows its own failures. This runs inside an `except` block on a path that
+    is already refusing to publish, so an error here must not replace
+    `VariantGateFailed` -- an operator debugging a refused post would get a
+    traceback about channel resolution and never learn the gate refused it.
+    """
+    try:
+        row = conn.execute(
+            "SELECT ci.asset_id, cv.qa_json FROM content_items ci "
+            "LEFT JOIN content_variants cv "
+            "  ON cv.content_item_id = ci.id AND cv.is_selected "
+            "WHERE ci.id = %s",
+            (content_item_id,),
+        ).fetchone()
+        if row is None:
+            return
+        asset_id, qa_json = row
+        verdicts = qa_json if isinstance(qa_json, dict) else {}
+        if not _safety_gate_refused(verdicts):
+            return
+
+        resolved = _resolve_channels(conn, int(asset_id), list(channel_handles))
+        for channel_id, _platform, _credential_ref in resolved:
+            demote(conn, channel_id, reason=DEMOTED_BY_SAFETY_GATE)
+    except Exception as exc:  # noqa: BLE001 -- see the docstring
+        log_event(
+            conn,
+            "graduation.demotion_failed",
+            content_item_id=content_item_id,
+            trigger=DEMOTED_BY_SAFETY_GATE,
+            error=f"{type(exc).__name__}: {exc}",
+        )
+
+
 def submit_variant(
     conn: Any,
     *,
@@ -877,7 +965,16 @@ def submit_variant(
     if not channel_handles:
         raise ValueError("at least one channel handle is required")
 
-    item = _publishable_variant(conn, content_item_id)
+    # REQ-028's demotion trigger. The refusal below is UNCHANGED -- same
+    # exception, same message, same callers -- and the demotion is an added side
+    # effect on the way past. This is the only place in the codebase where a
+    # safety-gate refusal is detected, which is why it is also the only place it
+    # can cost a channel its autonomy.
+    try:
+        item = _publishable_variant(conn, content_item_id)
+    except VariantGateFailed:
+        _demote_on_safety_gate_failure(conn, content_item_id, channel_handles)
+        raise
 
     resolved = _resolve_channels(conn, item["asset_id"], channel_handles)
 
@@ -1330,13 +1427,25 @@ def resolve_pending_approval(
             f"Nothing was published. Re-read the row and approve it again."
         )
 
-    item = _publishable_variant(conn, content_item_id)
-
     # Platform-qualified so `_resolve_channels` can never be ambiguous: one
     # brand legitimately uses the same @name on several platforms, and the
     # unqualified form is exactly what sent a post to the wrong channel on
-    # 2026-08-31.
+    # 2026-08-31. Built BEFORE the gate check so the demotion below has the
+    # channel set even when the item never becomes publishable.
     handles = [f"{c['platform']}:{c['handle']}" for c in state["channels"]]
+
+    # Same REQ-028 trigger as `submit_variant`, at the dashboard's own entry
+    # point. Both approval origins reach the gate through
+    # `_publishable_variant`, so both must reach the demotion through it too --
+    # a safety failure that costs a channel its autonomy on the CLI path and not
+    # on the dashboard path would make the governance rule depend on which
+    # button the operator pressed.
+    try:
+        item = _publishable_variant(conn, content_item_id)
+    except VariantGateFailed:
+        _demote_on_safety_gate_failure(conn, content_item_id, handles)
+        raise
+
     if not handles:
         raise VariantNotPublishable(
             f"approval {approval_id} has no gated channel left to publish to. "

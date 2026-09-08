@@ -57,6 +57,7 @@ import psycopg
 from connectors.ports import AccountStatusUnavailable, extract_post_id
 from db.client import log_event
 from db.outbox import CrashInjected, begin_intent, clear_intent, pending_intents
+from ops.graduation import DEMOTED_BY_REJECTION, demote
 from publish.guard import (
     PublishRefused,
     enforce_attributes_present,
@@ -523,6 +524,20 @@ def approve_and_begin(
                 "decided_via = %s WHERE id = %s",
                 ("rejected", "telegram", approval_id),
             )
+            # REQ-028: "any safety-gate failure or MANUAL REJECTION demotes it
+            # back." Every channel this post was aimed at, not one -- the
+            # operator rejected the ITEM, and they were being asked about all of
+            # these at once. A rejection is the strongest signal there is that a
+            # channel is not ready to publish without asking, because it is the
+            # human saying so directly rather than a gate inferring it.
+            #
+            # Deliberately NOT applied to the no-answer branch below. Silence is
+            # not a rejection -- the operator was asleep, or the poll window
+            # expired -- and the row stays PENDING for exactly that reason.
+            # Demoting on a timeout would let an unreachable phone quietly gate
+            # the whole portfolio.
+            for target in channels:
+                demote(conn, target.channel_id, reason=DEMOTED_BY_REJECTION)
         # No decision at all leaves the row PENDING (decision NULL, decided_at
         # NULL) rather than inventing a rejection the operator never made.
         log_event(

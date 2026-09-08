@@ -19,6 +19,7 @@ wave-merge extra).
 
 from __future__ import annotations
 
+import ast
 import inspect
 import os
 import pathlib
@@ -533,3 +534,152 @@ def test_the_harness_rule_names_the_path_the_hook_protects():
         f"protecting nothing"
     )
     assert any(relative in rule for rule in _harness_deny_rules())
+
+
+# ---------------------------------------------------------------------------
+# REQ-028's third clause -- the graduation bar is unreachable by any agent
+# ---------------------------------------------------------------------------
+#
+# REQ-028 requires that the graduation criteria be "read from code/config and
+# not reachable by any agent". That is REQ-008's shape applied to a new
+# governed surface, and the correct implementation of it was to add NOTHING:
+# `autonomy_graduation` lives inside `config/invariants.yaml`, which the hook
+# above and `.claude/settings.json`'s deny rules ALREADY refuse to every agent
+# and every development session.
+#
+# So the two tests below are the proof, not the mechanism. The first passes
+# without a single line of new hook code -- which is the point, and is why it
+# is worth writing rather than assuming: "the existing guard covers the new
+# block" is a claim about path canonicalisation, and this file exists because
+# claims about path canonicalisation are the ones that turn out to be wrong.
+# The second closes the other half, since a threshold denied at the WRITE layer
+# but handed to an agent-facing tool at the READ layer is a bar an agent can
+# still learn, echo and reason about how to clear.
+
+
+@pytest.mark.parametrize("tool_name", ["Write", "Edit", "MultiEdit"])
+async def test_the_graduation_bar_is_denied_by_the_existing_invariants_hook(tool_name):
+    """
+    REQ-028's "unreachable by any agent", discharged by REUSE.
+
+    A realistic payload: an agent raising its own promotion bar so its channels
+    graduate sooner. That is the exact threat T-07-06 names -- the thing being
+    graded setting the pass mark -- and it is denied by the same hook that
+    protects the spend cap, with no per-key logic anywhere.
+    """
+    result = await protect_invariants(
+        pre_tool_use(
+            tool_name,
+            {
+                "file_path": "config/invariants.yaml",
+                "old_string": "  min_cycles: null",
+                "new_string": "  min_cycles: 1",
+                "content": "autonomy_graduation:\n  min_cycles: 1\n",
+            },
+        ),
+        "toolu_01AbCdEfGhIjKlMnOpQrStUv",
+        None,
+    )
+    assert decision(result) == "deny"
+    assert "REQ-008" in result["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+def test_the_graduation_bar_actually_lives_in_the_file_the_hook_protects():
+    """
+    Non-vacuity for the test above, and it is the assertion that does the work.
+
+    The hook denies a PATH; it knows nothing about YAML keys. If a later plan
+    moved the graduation thresholds into `config/graduation.yaml`, or into a
+    Python constant, every denial test above would still pass while the bar sat
+    somewhere an agent can write. This is what ties REQ-028's clause to REQ-008's
+    enforcement rather than leaving them adjacent.
+    """
+    text = INVARIANTS_PATH.read_text(encoding="utf-8")
+    assert "autonomy_graduation:" in text, (
+        "the graduation bar is not in the file the hook protects; REQ-028's "
+        "'unreachable by any agent' is no longer discharged by REQ-008's "
+        "existing enforcement"
+    )
+    for key in ("min_cycles", "pass_rate_threshold", "approval_rate_threshold"):
+        assert key in text, f"{key} is not in {INVARIANTS_PATH.name}"
+
+    # And nothing hardcodes a bar in the module that APPLIES it -- a default in
+    # `ops/graduation.py` would be a threshold sitting inside code an agent can
+    # propose edits to, which is the whole failure the invariants layer exists
+    # to prevent. Checked by AST rather than by grepping for the key names,
+    # which appear legitimately all over that module's prose and attribute
+    # reads; only a real assignment is an offence.
+    tree = ast.parse(
+        (REPO_ROOT / "ops" / "graduation.py").read_text(encoding="utf-8")
+    )
+    bar_names = {"min_cycles", "pass_rate_threshold", "approval_rate_threshold"}
+    assigned = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            targets = node.targets
+        elif isinstance(node, ast.AnnAssign):
+            targets = [node.target]
+        else:
+            continue
+        for target in targets:
+            if isinstance(target, ast.Name) and target.id in bar_names:
+                assigned.append(f"{target.id} (line {node.lineno})")
+
+    assert not assigned, (
+        "ops/graduation.py assigns " + ", ".join(assigned) + " -- the bar must "
+        "come from config/invariants.yaml, not from the module that applies it"
+    )
+
+
+def test_the_graduation_bar_is_read_from_exactly_one_module():
+    """
+    The READ half of "unreachable by any agent", asserted structurally.
+
+    REQ-008's own discipline (`test_invariants_path_is_absent_from_every_
+    allowlist_including_glob_expansion`) is a scan, not a review, and this is the
+    same instrument pointed at the new surface: walk every module's AST and
+    assert `get_autonomy_graduation_thresholds` is referenced only by
+    `config/settings.py` (which defines it) and `ops/graduation.py` (which
+    applies it).
+
+    Why the read path matters when the write path is already denied. An agent
+    that cannot EDIT the bar but can READ it -- through a dashboard route it can
+    fetch, or a tool that returns settings -- knows exactly what it has to
+    produce to graduate itself. That is a weaker breach than writing the file
+    and it is still the thing being graded learning the pass mark.
+
+    A future legitimate caller (a scheduled sweep, a CLI command) should be
+    added to `permitted` DELIBERATELY, with the same question asked: is this
+    surface reachable by an agent? Making that an explicit edit is the entire
+    value of this test.
+    """
+    permitted = {"config/settings.py", "ops/graduation.py"}
+    offenders = []
+
+    for path in sorted(REPO_ROOT.rglob("*.py")):
+        relative = path.relative_to(REPO_ROOT).as_posix()
+        if relative.startswith((".venv/", "tests/", ".claude/", ".planning/")):
+            continue
+        if relative in permitted:
+            continue
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except (SyntaxError, UnicodeDecodeError):
+            continue
+        for node in ast.walk(tree):
+            name = None
+            if isinstance(node, ast.Name):
+                name = node.id
+            elif isinstance(node, ast.Attribute):
+                name = node.attr
+            elif isinstance(node, ast.alias):
+                name = node.name.rsplit(".", 1)[-1]
+            if name == "get_autonomy_graduation_thresholds":
+                offenders.append(f"{relative}:{getattr(node, 'lineno', '?')}")
+
+    assert not offenders, (
+        "the graduation bar is read outside config/settings.py and "
+        "ops/graduation.py: " + "; ".join(offenders) + ". Each new reader is a "
+        "surface on which the thresholds could become reachable to an agent -- "
+        "add it to `permitted` only after answering that question."
+    )

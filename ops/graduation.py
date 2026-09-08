@@ -55,12 +55,37 @@ __all__ = [
     "GATED",
     "UNATTENDED",
     "LEVELS",
+    "DEMOTED_BY_SAFETY_GATE",
+    "DEMOTED_BY_REJECTION",
+    "DEMOTED_BY_OPERATOR",
     "autonomy_level_for",
     "channel_cycle_history",
+    "demote",
     "evaluate_promotion",
     "promote",
     "review_channel",
 ]
+
+# --- Why a channel was pulled back ------------------------------------------
+#
+# Named constants rather than string literals at three call sites, so the
+# forensic query "how often does the safety gate cost a channel its autonomy"
+# has one spelling to match on. Deliberately NOT a closed vocabulary and
+# deliberately NOT validated against: `demote` accepts any non-empty reason,
+# because the failure mode of a closed list here is a caller with a reason that
+# does not fit silently passing an approximation -- and a demotion recorded
+# under the wrong cause is worse than one recorded under a new one.
+
+#: `qa_json['safety']` ran and refused. REQ-028 names this gate specifically.
+DEMOTED_BY_SAFETY_GATE = "safety_gate_failed"
+
+#: The operator said no -- Telegram, or any later reject surface.
+DEMOTED_BY_REJECTION = "operator_rejected"
+
+#: The operator pressed Force-to-Gated on the dashboard. Distinct from the two
+#: automatic causes above so the UI can style an operator's own action
+#: differently from a demotion the system decided on.
+DEMOTED_BY_OPERATOR = "operator_forced"
 
 #: Every post waits for a human. The state every channel ships in, and the
 #: state any unrecognised value resolves to.
@@ -334,6 +359,89 @@ def promote(conn: Any, channel_id: int) -> None:
             # event records it as.
             from_level=before[0] if before[0] in LEVELS else GATED,
             to_level=UNATTENDED,
+        )
+
+
+# ---------------------------------------------------------------------------
+# REQ-028's fast direction -- losing autonomy
+# ---------------------------------------------------------------------------
+
+
+def demote(conn: Any, channel_id: int, *, reason: str) -> None:
+    """
+    Pull this channel back to `gated`. Immediately, unconditionally, always.
+
+    REQ-028: "any safety-gate failure or manual rejection demotes it back." The
+    three words that shape this function are ANY, IMMEDIATELY and BACK:
+
+      * NO WINDOW AND NO AVERAGING. A demotion that had to clear a rate floor
+        would let a channel keep publishing unattended through the very incident
+        that proved it should not. One event is the whole evidence requirement.
+      * NO THRESHOLD READ. `evaluate_promotion` refuses to act when the operator
+        has not set a bar; this one does not consult the bar at all, so an unset
+        `autonomy_graduation` block cannot stop a demotion. The fail-closed
+        direction for promotion is "do nothing"; for demotion it is "do it
+        anyway", and wiring both through the same config read would have made
+        the second inherit the first's refusal.
+      * IDEMPOTENT. Demoting an already-gated channel is a no-op on the level
+        and still writes the event. Callers demote whole channel SETS on a
+        refusal path and must not have to check first -- and the event is the
+        point anyway: "the safety gate refused a post for this channel" is a
+        fact worth recording whether or not the level moved.
+
+    NEVER RAISES for an unknown channel, for the same reason `autonomy_level_for`
+    does not: every caller is on a path that is already refusing something, and
+    a bookkeeping miss must not replace a clear refusal with a stack trace.
+
+    `reason` is required and keyword-only so no caller can pass one positionally
+    by accident and end up recording a channel id as a cause.
+    """
+    if not isinstance(reason, str) or not reason.strip():
+        # An empty reason is the one input worth refusing: a demotion nobody can
+        # explain afterwards is a channel the operator finds gated with no
+        # account of why, which is how automated governance loses trust.
+        #
+        # `isinstance` rather than `str(reason).strip()`, and the difference is
+        # not pedantry: `str(None)` is `'None'`, which is non-empty, so the
+        # tempting one-liner would have recorded `reason: "None"` in the event
+        # log and called it an explanation.
+        raise ValueError(
+            f"demote() requires a non-empty reason, got {reason!r} -- an "
+            f"unexplained demotion is the one an operator cannot act on."
+        )
+
+    with conn.transaction():
+        before = conn.execute(
+            "SELECT autonomy_level FROM channels WHERE id = %s FOR UPDATE",
+            (channel_id,),
+        ).fetchone()
+
+        if before is None:
+            log_event(
+                conn,
+                "graduation.unknown_channel",
+                channel_id=channel_id,
+                attempted="demote",
+                reason=reason,
+            )
+            return
+
+        conn.execute(
+            "UPDATE channels SET autonomy_level = %s WHERE id = %s",
+            (GATED, channel_id),
+        )
+        from_level = before[0] if before[0] in LEVELS else GATED
+        log_event(
+            conn,
+            "graduation.demoted",
+            channel_id=channel_id,
+            from_level=from_level,
+            to_level=GATED,
+            reason=reason,
+            # Whether the level actually MOVED, recorded rather than inferred
+            # from `from_level`. A dashboard listing "last transition" needs to
+            # tell a real pull-back from the fifth idempotent no-op in a row.
+            changed=from_level != GATED,
         )
 
 
