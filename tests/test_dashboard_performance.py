@@ -386,6 +386,107 @@ def test_one_asset_scored_and_one_cold_render_side_by_side(client, db):
 
 
 # ---------------------------------------------------------------------------
+# D-66: the project selector scopes to ONE asset -- proven with TWO assets
+# ---------------------------------------------------------------------------
+
+
+def _no_asset_card(html: str, asset_name: str) -> None:
+    """
+    The mirror of `_asset_card`: proves NO card renders for `asset_name`.
+
+    Anchored on the same `<h3 id="asset-...-name">...</h3>` heading
+    `_asset_card` matches on, for the identical reason -- the nav selector this
+    plan adds (D-66) lists every asset's NAME in a `<select>`'s `<option>`,
+    before `<main>`, so a bare "name not in body" check would be false by
+    construction on a page that renders the selector correctly. What must be
+    absent is the DATA CARD -- the actual leak T-09-01 names -- not the
+    navigation option that lets an operator switch to it.
+    """
+    collapsed = _text(html)
+    assert f">{asset_name}</h3>" not in collapsed, (
+        f"{asset_name!r} has a card heading rendered on a page scoped to a "
+        "different asset"
+    )
+
+
+def test_asset_selector_two_asset_containment_html(client, db):
+    """
+    Criterion 1's control, and the whole reason this plan exists.
+
+    Production has exactly ONE asset (D-63.3), so a one-asset test
+    STRUCTURALLY CANNOT detect cross-asset leakage -- it would pass against
+    completely broken scoping just as readily as against correct scoping.
+    Two seeded, distinguishable assets are the only fixture that can tell
+    "correctly scoped" from "coincidentally correct".
+
+    Checked against the DATA -- each asset's own card, its spend figure, its
+    channel handle -- never against a bare "name not in body". The nav
+    selector legitimately lists every asset's name so the operator can switch
+    projects; asserting a name is absent from the WHOLE page would be false by
+    design on a correctly-rendered selector, not evidence of a leak. See
+    `_no_asset_card`.
+    """
+    asset_a = _seed_asset(db, "containment-alpha", "Containment Alpha")
+    asset_b = _seed_asset(db, "containment-beta", "Containment Beta")
+    _seed_channel(db, asset_a, "tiktok", "@alpha_tt")
+    _seed_channel(db, asset_b, "instagram", "@beta_ig")
+    _seed_spend(db, asset_a, "11.11")
+    _seed_spend(db, asset_b, "22.22")
+
+    # NON-VACUITY FLOOR. The seeded fixture must actually be two DIFFERENT
+    # assets with two DIFFERENT spend amounts, or every containment assertion
+    # below could hold vacuously against a fixture bug rather than against
+    # working scoping.
+    assert "Containment Alpha" != "Containment Beta"
+    assert Decimal("11.11") != Decimal("22.22")
+
+    scoped_to_a = client.get(f"/performance?asset_id={asset_a}").text
+    card_a = _asset_card(scoped_to_a, "Containment Alpha")
+    assert "$11.11" in card_a, "asset A's own spend did not render in its card"
+    _no_asset_card(scoped_to_a, "Containment Beta")
+    assert "$22.22" not in _text(scoped_to_a), (
+        "asset B's spend figure leaked into a response scoped to asset A"
+    )
+    assert "@beta_ig" not in _text(scoped_to_a), (
+        "asset B's channel handle leaked into a response scoped to asset A"
+    )
+
+    scoped_to_b = client.get(f"/performance?asset_id={asset_b}").text
+    card_b = _asset_card(scoped_to_b, "Containment Beta")
+    assert "$22.22" in card_b, "asset B's own spend did not render in its card"
+    _no_asset_card(scoped_to_b, "Containment Alpha")
+    assert "$11.11" not in _text(scoped_to_b), (
+        "asset A's spend figure leaked into a response scoped to asset B"
+    )
+    assert "@alpha_tt" not in _text(scoped_to_b), (
+        "asset A's channel handle leaked into a response scoped to asset B"
+    )
+
+
+def test_asset_selector_two_asset_containment_rows(db):
+    """
+    The unit-level companion, direct on `performance_rows` -- no HTTP, no
+    template, so a template-layer coincidence (this file's own fourth-vacuous-
+    check story, in `_asset_card`'s docstring) cannot produce a false pass
+    here. Also the regression proof for the unscoped default: `asset_id=None`
+    (or omitted) must still return both assets, unchanged from before this
+    plan.
+    """
+    asset_a = _seed_asset(db, "rows-alpha", "Rows Alpha")
+    asset_b = _seed_asset(db, "rows-beta", "Rows Beta")
+    _seed_spend(db, asset_a, "5.00")
+    _seed_spend(db, asset_b, "9.00")
+
+    scoped = performance.performance_rows(db, asset_id=asset_a)
+    assert len(scoped["assets"]) == 1, scoped["assets"]
+    assert scoped["assets"][0]["asset_id"] == asset_a
+
+    both = performance.performance_rows(db)
+    assert len(both["assets"]) == 2, both["assets"]
+    assert {a["asset_id"] for a in both["assets"]} == {asset_a, asset_b}
+
+
+# ---------------------------------------------------------------------------
 # The batching discipline, counted
 # ---------------------------------------------------------------------------
 
