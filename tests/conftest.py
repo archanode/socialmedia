@@ -129,6 +129,15 @@ B5_TABLES = (
     # somebody else's variant in the next, which reads as real data rather than
     # as residue.
     "sandbox_verdicts",
+    # Phase 9's operator frequency override (migration 019, D-64). Listed in
+    # the same commit that creates the table, for the same reason
+    # `sandbox_verdicts` above gives: it is FK-attached to `channels` so
+    # CASCADE reaches it anyway, and naming it is what stops "nobody
+    # truncates this" from arriving silently if that FK is ever changed. A
+    # leftover row here is an override that outlives the test that wrote it
+    # and would read, in the next test, as a real operator decision on a
+    # channel that never had one.
+    "frequency_overrides",
     "metrics_timeseries",
     "publications",
     "approvals",

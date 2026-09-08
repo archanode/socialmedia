@@ -47,8 +47,17 @@
 -- D-64: "an override with no reason is refused." Plan 09-05 builds the
 -- application-layer refusal for this, but a table that ALLOWS a reasonless row
 -- is one bad script -- a direct psql session, a one-off backfill -- away from
--- having one anyway. `CHECK (btrim(reason) <> '')` is the belt-and-suspenders
--- floor under that control, not a replacement for it.
+-- having one anyway. `CHECK (reason ~ '\S')` is the belt-and-suspenders floor
+-- under that control, not a replacement for it.
+--
+-- [DEVIATION -- Rule 1, auto-fixed] the first draft of this CHECK was
+-- `btrim(reason) <> ''`. That does not do what D-64 asks: Postgres's `btrim`
+-- with no explicit character set trims ASCII SPACE only, so a reason of a
+-- lone tab or newline survives it non-empty -- exactly the reasonless row
+-- this CHECK exists to refuse. `reason ~ '\S'` ("at least one non-whitespace
+-- character") catches every whitespace variant, verified directly against
+-- this database (empty, spaces-only and tab/newline-only all correctly
+-- evaluate false) before landing.
 --
 -- ON DELETE RESTRICT, not CASCADE
 -- ---------------------------------------------------------------------------
@@ -68,7 +77,7 @@ CREATE TABLE IF NOT EXISTS frequency_overrides (
     -- literal -- named in this comment so the two are visibly the same number,
     -- and `tests/test_frequency_override_migration.py` is what keeps them so.
     posts_per_week  INT NOT NULL CHECK (posts_per_week BETWEEN 1 AND 21),
-    reason          TEXT NOT NULL CHECK (btrim(reason) <> ''),
+    reason          TEXT NOT NULL CHECK (reason ~ '\S'),
     author          TEXT NOT NULL,
     -- No DEFAULT. See the header comment above.
     provenance      TEXT NOT NULL,
