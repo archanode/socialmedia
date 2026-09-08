@@ -132,6 +132,34 @@ class AutonomyGraduationThresholdsNotSet(InvariantNotSet):
     """
 
 
+class PersonaTuningNotPermitted(InvariantNotSet):
+    """
+    `persona_tuning_requires_calibration` is unset or false, so no persona
+    version may change.
+
+    D-53.3: until real KPIs exist, personas cannot be tuned at all. Production
+    holds zero matured `post_scores` rows, so the fail-closed state is also the
+    factually correct one -- there is nothing a persona could be calibrated
+    against. A NAMED subclass, on `PlaybookRuleThresholdNotSet`'s pattern, so
+    `sandbox.calibration` can say "nobody has authorised persona tuning"
+    distinctly from "nobody has set the improvement bar" without matching on
+    message text, while every `except InvariantNotSet` handler keeps catching it.
+    """
+
+
+class CalibrationImprovementThresholdNotSet(InvariantNotSet):
+    """
+    `persona_calibration_improvement_threshold` is null, so no persona change
+    can be judged legitimate.
+
+    Left null deliberately, matching `pooling_shrinkage_k` and
+    `pairwise_correlation_ceiling`'s precedent of shipping an unset number rather
+    than inventing one. How much prediction error a persona change must remove
+    before it is worth making is a question about a sandbox nobody has yet
+    measured; answering it now would be picking a bar to clear.
+    """
+
+
 _cache: dict[str, Any] | None = None
 
 
@@ -718,6 +746,83 @@ def get_playbook_rule_threshold() -> float:
         raise PlaybookRuleThresholdNotSet(
             f"playbook_rule_threshold is {value!r}. A posterior probability is "
             f"bounded [0, 1], so a threshold outside (0, 1] is either a bar "
+            f"nothing can fail or one nothing can pass."
+        )
+    return threshold
+
+
+def get_persona_tuning_permission() -> bool:
+    """
+    Whether ANY persona parameter may change at all (D-53.3, Phase 8).
+
+    Returns `True`, or RAISES. It never returns `False`, and that asymmetry is
+    the point rather than an oddity: a boolean getter invites
+    `if get_persona_tuning_permission():` with no `else`, and the branch nobody
+    wrote is the branch that tunes anyway. A caller that wants to proceed must
+    survive the call.
+
+    Fail-closed on the same pattern as `get_playbook_rule_threshold`, and here
+    the null is also the factually correct state. D-53.3 permits a persona change
+    on ONE justification -- a measured reduction in prediction error against real
+    published-post KPIs -- and production holds zero matured `post_scores` rows,
+    so there is nothing any persona could be calibrated against today. Tuning
+    against sandbox scores instead is the Goodhart loop the decision exists to
+    forbid: scores rise, the personas look more realistic, and the system has
+    manufactured an audience that likes whatever it already makes.
+
+    NOT the whole gate. `sandbox.calibration.apply_persona_tuning` additionally
+    requires a measured improvement clearing
+    `get_persona_calibration_improvement_threshold`, which is a separate check
+    against a separate number. This one answers "may personas be tuned", never
+    "did this change earn it".
+    """
+    value = load_invariants().get("persona_tuning_requires_calibration")
+    if value is not True:
+        raise PersonaTuningNotPermitted(
+            f"persona_tuning_requires_calibration is {value!r} in "
+            f"config/invariants.yaml, so no persona version may change. D-53.3: "
+            f"until real KPIs exist, personas cannot be tuned at all. Only the "
+            f"literal `true` opens this gate -- a truthy string or a nonzero "
+            f"number is somebody's YAML accident, and a governance key must not "
+            f"be openable by accident."
+        )
+    return True
+
+
+def get_persona_calibration_improvement_threshold() -> float:
+    """
+    How much mean absolute prediction error a persona change must REMOVE (D-53.3).
+
+    Fail-closed, and the null is deliberate rather than an oversight -- the same
+    argument `pooling_shrinkage_k` and `pairwise_correlation_ceiling` make. How
+    much better a persona set must predict reality before the change is worth
+    making is a question about a sandbox nobody has yet measured, and answering
+    it today would be inventing a bar in order to clear it.
+
+    Bounded (0, 1]. Both sides of the comparison are mean absolute errors between
+    two quantities in [0, 1] -- `sandbox_verdicts.rank_score` and
+    `post_scores.composite_score` -- so an improvement can never exceed 1.0, and
+    a bar above that is one nothing can pass.
+
+    ZERO IS REFUSED, and not as input validation. An unset threshold is not a
+    threshold of zero: a bar of exactly 0.0 admits any change whose error did not
+    get strictly worse, which over a small calibration set is noise. That is the
+    Goodhart loop again, arriving through a number that looks conservative.
+    """
+    value = load_invariants().get("persona_calibration_improvement_threshold")
+    if value is None:
+        raise CalibrationImprovementThresholdNotSet(
+            "persona_calibration_improvement_threshold is null in "
+            "config/invariants.yaml. No persona change can be judged legitimate "
+            "until an operator sets the bar, and a tuning run that cannot be "
+            "judged must not be applied. D-53.3."
+        )
+    threshold = float(value)
+    if not math.isfinite(threshold) or not (0.0 < threshold <= 1.0):
+        raise CalibrationImprovementThresholdNotSet(
+            f"persona_calibration_improvement_threshold is {value!r}. The "
+            f"improvement it bounds is a difference of two mean absolute errors "
+            f"over quantities in [0, 1], so a bar outside (0, 1] is either one "
             f"nothing can fail or one nothing can pass."
         )
     return threshold

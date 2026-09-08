@@ -359,6 +359,69 @@ account_tier_boundaries: null
 # one answers "is the belief strong", never "is there enough evidence to act".
 playbook_rule_threshold: null
 
+# --- Persona tuning permission (Phase 8, D-53.3) ----------------------------
+# Whether ANY persona parameter in the synthetic-audience sandbox may change.
+#
+# What it gates: `config.settings.get_persona_tuning_permission`, which is the
+# first of two checks inside `sandbox.calibration.apply_persona_tuning` -- the
+# only function in this system that may promote a persona version.
+#
+# Why it exists: D-53.3 permits a persona change on ONE justification, a
+# measured reduction in prediction error against real published-post KPIs. The
+# failure it forecloses is the one where you tune the personas, the sandbox
+# scores rise, you conclude the personas got more realistic, and you repeat --
+# after which the system has manufactured an audience that likes whatever it
+# already makes, and every step looked like improvement. Goodhart's law with the
+# measuring instrument inside the loop.
+#
+#   null is FAIL-CLOSED. `get_persona_tuning_permission` raises
+#   `PersonaTuningNotPermitted` (an `InvariantNotSet` subclass), so every tuning
+#   attempt refuses BY NAME today. Only the literal `true` opens it: a truthy
+#   string or a nonzero number is somebody's YAML accident, and a governance key
+#   must not be openable by accident.
+#
+# NULL IS ALSO THE FACTUALLY CORRECT STATE. Production holds zero matured
+# `post_scores` rows, so there is nothing any persona could be calibrated
+# against. What an operator trades by setting `true`: personas become mutable,
+# and from that moment the ONLY thing standing between a tuning run and a
+# self-flattering audience is the improvement threshold below -- so setting this
+# without setting that one buys nothing, and this file will not infer one from
+# the other.
+persona_tuning_requires_calibration: null
+
+# --- Persona calibration improvement bar (Phase 8, D-53.3) ------------------
+# How much MEAN ABSOLUTE PREDICTION ERROR a candidate persona version must
+# remove, versus the incumbent, over the same set of matured publications,
+# before the change may be applied.
+#
+# What it gates: `config.settings.get_persona_calibration_improvement_threshold`,
+# the second check inside `sandbox.calibration.apply_persona_tuning`. A candidate
+# that clears it returns a `TunedPersonaVersion`; one that does not raises
+# `CalibrationDidNotImprove` -- which is deliberately NOT an `InvariantNotSet`,
+# because a rejected tuning run is a finding about the sandbox rather than a
+# missing setting, and the repair for a missing setting is always to supply one.
+#
+# Shape when set: a float in (0, 1]. Both sides of the comparison are mean
+# absolute errors between `sandbox_verdicts.rank_score` and
+# `post_scores.composite_score`, each bounded [0, 1], so an improvement can never
+# exceed 1.0.
+#
+#   null is FAIL-CLOSED. `get_persona_calibration_improvement_threshold` raises
+#   `CalibrationImprovementThresholdNotSet` until an operator sets the bar, and a
+#   tuning run that cannot be judged must not be applied.
+#
+# DELIBERATELY LEFT NULL, on `pooling_shrinkage_k` and
+# `pairwise_correlation_ceiling`'s precedent of shipping an unset number rather
+# than inventing one. How much better a persona set must predict reality is a
+# question about a sandbox nobody has yet measured; answering it now would be
+# picking a bar in order to clear it. What an operator trades by setting a value:
+# a LOW bar (near zero) admits changes whose error merely failed to get worse,
+# which over a small calibration set is noise promoted to progress -- zero itself
+# is refused for that reason. A HIGH bar keeps a genuinely better persona set
+# out. Neither error is recoverable from the sandbox's own scores, which is why
+# a human sets this and no code path may default it.
+persona_calibration_improvement_threshold: null
+
 # --- Learning pipeline trigger (Phase 6) ------------------------------------
 # Whether the scheduler registers a recurring `learning` trigger.
 #
