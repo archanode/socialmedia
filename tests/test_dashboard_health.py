@@ -81,6 +81,32 @@ def client(db, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# D-66: Health and Backups are legitimately portfolio-wide, and SAY SO
+# ---------------------------------------------------------------------------
+
+
+def test_the_standalone_health_page_carries_the_portfolio_wide_label(client, db):
+    """
+    T-09-09. `ops.health.Finding` has no asset field -- a stalled pipeline is a
+    system fact, not one project's -- so this panel is never scoped by the
+    project selector. Rendered under a selector with no label, a portfolio-wide
+    number reads as the selected project's own; the label is the whole fix.
+    """
+    body = _text(client.get("/health").text)
+    assert "Portfolio-wide" in body
+    assert "not scoped to a selected project" in body
+
+
+def test_the_standalone_backups_page_carries_the_portfolio_wide_label(
+    client, backup_root
+):
+    """The same label, on the other legitimately portfolio-wide section."""
+    body = _text(client.get("/backups").text)
+    assert "Portfolio-wide" in body
+    assert "not scoped to a selected project" in body
+
+
+# ---------------------------------------------------------------------------
 # The distinction the whole panel exists for
 # ---------------------------------------------------------------------------
 

@@ -10,6 +10,17 @@
 #}
 <section id="backups" aria-labelledby="backups-heading">
   <h2 id="backups-heading">Backups</h2>
+  {#
+    D-66: legitimately portfolio-wide, not scoped by the project selector. A
+    backup is one whole-database snapshot -- there is no per-asset backup to
+    scope to. Rendered on EVERY surface this section appears on (composed home
+    page, the standalone /backups page, and the swap response after
+    Verify-now), same reasoning `health_section.html` states: an unlabelled
+    whole-system fact under a project selector reads as that project's own.
+    Info/neutral (`.label`), never a semantic-severity colour -- this is a
+    scope statement, not an alert.
+  #}
+  <p class="label">Portfolio-wide — not scoped to a selected project</p>
 
   {% if backup_error %}
   <p class="error-line" role="alert">{{ backup_error }}</p>

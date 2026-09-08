@@ -188,6 +188,22 @@ def test_the_queue_is_the_first_section_on_the_page(client):
     assert first.group(1) == "approvals"
 
 
+def test_the_health_and_backups_sections_carry_the_portfolio_wide_label_here_too(
+    client,
+):
+    """
+    D-66/T-09-09. The label is required on EVERY surface a portfolio-wide
+    section renders, not only its standalone page -- an unlabelled whole-system
+    number sitting under the composed page's own project selector reads as
+    that project's number, which is the leak the selector introduces even
+    where the query is correct.
+    """
+    body = client.get("/").text
+    # NON-VACUITY FLOOR: two sections legitimately carry this label; a
+    # count-of-one here would mean only one of them actually renders it.
+    assert body.count("Portfolio-wide") == 2, body
+
+
 def test_each_section_still_has_its_own_page(client):
     """
     The composed page did not replace the individual surfaces; it composes them.

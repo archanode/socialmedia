@@ -15,6 +15,19 @@
 #}
 <section id="health" aria-labelledby="health-heading">
   <h2 id="health-heading">Health</h2>
+  {#
+    D-66: legitimately portfolio-wide, not scoped by the project selector.
+    `ops.health.Finding` carries no asset field -- a stalled pipeline is a
+    system fact -- so there is no per-asset reading this label could stand in
+    for. Rendered on EVERY surface this section appears on (composed home page
+    and the standalone /health page both), because an unlabelled whole-system
+    number sitting under a project selector reads as that project's own,
+    which is the leak the selector introduces even where the query is
+    correct. Info/neutral (`.label`), never Warning-amber or Critical-red --
+    this is a factual scope statement, not an alert, and borrowing a
+    semantic-severity colour here would teach the operator to distrust it.
+  #}
+  <p class="label">Portfolio-wide — not scoped to a selected project</p>
 
   {% if not checked %}
   {#
