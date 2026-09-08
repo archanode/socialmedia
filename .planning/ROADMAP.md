@@ -609,7 +609,8 @@ Plans:
 predictive validity is *measured* rather than assumed.
 **Depends on**: Phase 3 (generation produces the artifacts under test). Buildable before Phase 6,
 because unlike the learning loop it needs no accumulated real KPI data to be useful.
-**Requirements**: REQ-006, REQ-007 (both constraining), plus a new provenance requirement.
+**Requirements**: REQ-033 (new — written 2026-09-08, see REQUIREMENTS.md), plus REQ-005, REQ-006,
+REQ-007 (all three constraining), REQ-009, REQ-013, REQ-018.
 
 **D-53 — the two decisions that define this phase, operator 2026-09-06:**
 
@@ -712,11 +713,23 @@ to exhibit low variance, reproduce training-data stereotypes, and shift with pro
 phase is built so that claim can be *tested* — criterion 3 exists for exactly that — and so that the
 system loses nothing if the answer turns out to be no.
 
-**Plans**: TBD
+**Plans**: 5 plans, 3 waves
 
 Plans:
 
-- [ ] 08-01: TBD at `/gsd:plan-phase 8`
+- [ ] 08-01-PLAN.md — Tracer: one persona/one variant wired end-to-end into generate_variant, plus
+  criterion 2's containment AST scan (both directions, both non-vacuity floors) (Wave 1)
+- [ ] 08-02-PLAN.md — Prerequisite: a typed, maturation-aware single-ACCESSOR reader for
+  `post_scores`, so the calibration job has something legal to read (Wave 1)
+- [ ] 08-03-PLAN.md — Full 15-20-persona construction from fixture aggregate data (D-62), the
+  criterion-1 GDPR type-shape proof, and migration 018's provenance three-way-agreement test
+  (Wave 2)
+- [ ] 08-04-PLAN.md — The calibration gate: construction-token `CalibrationEvidence`, two new
+  fail-closed governance keys, mutation-tested anti-gaming proof (criterion 6), and the
+  predictive-validity-UNKNOWN report (criterion 5) (Wave 2)
+- [ ] 08-05-PLAN.md — Full N-persona loop with REJECT/RANK aggregation and the `SANDBOX_KEY`
+  companion verdict, read-only approval-queue surfacing (D-61), and the real per-post cost
+  measurement (D-62) (Wave 3)
 
 ---
 
