@@ -32,6 +32,7 @@ from PIL import Image
 from generation import pipeline, qa_gates
 from generation.compositing import BrandKit
 from generation.qa_gates import COMPLIANCE_KEY, GATE_ORDER, SafetyResult, VisionQAResult
+from tests.conftest import NO_SANDBOX_PANEL
 
 FIXTURES = pathlib.Path(__file__).parent / "fixtures" / "generation"
 
@@ -174,6 +175,11 @@ def run(db_conn, item_id, image, tmp_path, classifier=None, **kwargs):
         cta="Play free today",
         port=FakePort(image_path=image),
         classifier=classifier or CountingClassifier(),
+        # Not about the sandbox. `CountingClassifier` answers the five gates'
+        # schemas and would be handed `PersonaJudgment` too if the sandbox ran
+        # on the shared seam -- which is exactly why the sandbox has its OWN
+        # classifier parameter. See `tests.conftest.NO_SANDBOX_PANEL`.
+        sandbox_personas=NO_SANDBOX_PANEL,
         work_dir=tmp_path / "work",
         poll_interval_s=0,
         **kwargs,

@@ -61,6 +61,7 @@ from generation import higgsfield_cli, pipeline
 from generation.compositing import BrandKit
 from generation.higgsfield_cli import HiggsfieldCLI, HiggsfieldCLIError
 from generation.qa_gates import SafetyResult, VisionQAResult
+from tests.conftest import NO_SANDBOX_PANEL
 
 FIXTURES = pathlib.Path(__file__).parent / "fixtures" / "generation"
 
@@ -431,6 +432,7 @@ def run_pipeline(conn, item_id, tmp_path, port):
         cta="Free on the App Store",
         port=port,
         classifier=passing_classifier,
+        sandbox_personas=NO_SANDBOX_PANEL,  # tests.conftest explains why
         work_dir=tmp_path / "work",
         poll_interval_s=0,
     )

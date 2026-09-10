@@ -45,6 +45,7 @@ from generation.qa_gates import SafetyResult, VisionQAResult
 from orchestrator import state_machine
 from orchestrator.stages import generation_stage
 from orchestrator.stages.generation_stage import ItemBrief, run_generation_stage
+from tests.conftest import NO_SANDBOX_PANEL
 
 ASSET = "ginrummysuper"
 JOB_TYPE = "text2image_soul_v2"
@@ -219,6 +220,11 @@ def tick(db_conn, seeded, port, tmp_path, *, n=0, **kwargs):
     """One stage tick, with the seams the stage does not own supplied."""
     kwargs.setdefault("brief_for", lambda conn, item: BRIEF)
     kwargs.setdefault("classifier", passing_classifier)
+    # This module drives the REAL `generate_variant` through the stage, so the
+    # sandbox's production default (D-62's fifteen personas, judged by a live
+    # bounded Haiku call each) would fire on every tick here. Not about the
+    # sandbox; see `tests.conftest.NO_SANDBOX_PANEL`.
+    kwargs.setdefault("sandbox_personas", NO_SANDBOX_PANEL)
     kwargs.setdefault("copywriter", fake_copywriter)
     kwargs.setdefault("brand_kit", BrandKit(palette={"headline": "#FFFFFF"}))
     kwargs.setdefault("balance_reader", lambda: Decimal("912.84"))

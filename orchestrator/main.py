@@ -55,6 +55,38 @@ logger = logging.getLogger(__name__)
 
 TRACER_PIPELINE_TYPE = "tracer"
 
+
+def record_build_identity(conn) -> str | None:
+    """
+    Write which build THIS process is running. Returns the SHA, or None.
+
+    D-56 split the dashboard into a second Windows service, and its
+    non-obvious consequence is that "what version is running" stops having one
+    answer. The health panel must report the ORCHESTRATOR's build; on
+    2026-09-08 it ran an 80-minute-old build while everything looked green.
+    `ops/health._build_identity` is what notices, and this is the only place
+    the fact it needs can be produced -- the SHA is read HERE, inside the
+    process being described, at the moment it starts.
+
+    Never raises into startup. A missing build marker degrades one health check
+    to silence; an exception here would stop the scheduler from starting at
+    all, which trades a reporting gap for the outage it was meant to report.
+    """
+    from ops.health import ORCHESTRATOR_STARTED_CATEGORY, _current_git_sha
+
+    try:
+        git_sha = _current_git_sha()
+        log_event(
+            conn,
+            ORCHESTRATOR_STARTED_CATEGORY,
+            git_sha=git_sha,
+            pid=os.getpid(),
+        )
+        return git_sha
+    except Exception:  # noqa: BLE001 - never break startup over a marker
+        logger.exception("could not record the build identity")
+        return None
+
 # The tracer has no real asset. NULL rather than a sentinel integer like 0:
 # migration 002 (plan 01-03) adds `pipeline_runs.asset_id REFERENCES assets(id)`,
 # and a literal 0 would fail that constraint the moment it lands, whereas NULL
@@ -368,6 +400,15 @@ def main(argv: list[str] | None = None) -> int:
     # was needed. `build_notifier` fails closed; see notify/__init__.py.
     notifier = build_notifier()
     logger.info("notifier: %s", type(notifier).__name__)
+
+    # Immediately after the notifier, before any work: the marker that lets the
+    # health check tell a running orchestrator from a running orchestrator on
+    # last week's code (D-56).
+    try:
+        with get_conn() as conn:
+            logger.info("build: %s", record_build_identity(conn))
+    except Exception:
+        logger.exception("could not record the build identity at startup")
 
     try:
         return _run_once(notifier) if args.run_once else _serve(notifier)

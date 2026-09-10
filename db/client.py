@@ -160,6 +160,130 @@ def _fetch_db_url() -> str:
     return url
 
 
+class IsolatedTargetUnsafe(Exception):
+    """A secret entry that must name a SEPARATE database resolves to production."""
+
+
+def _dsn_identity(dsn: str) -> tuple | None:
+    """
+    The (host, port, database, user) a DSN actually names, or None if unparsable.
+
+    Raw string equality is necessary and not sufficient. Two spellings of one
+    database compare unequal as text -- the default port omitted, the host cased
+    differently, the scheme written as `postgres` rather than `postgresql` --
+    while naming the same server. A caller about to TRUNCATE or DROP would then
+    do it to the database the comparison had just reported clean.
+    """
+    import urllib.parse
+
+    try:
+        parts = urllib.parse.urlsplit(dsn)
+    except ValueError:
+        return None
+    if not parts.hostname:
+        return None
+    return (
+        parts.hostname.lower(),
+        parts.port or 5432,
+        (parts.path or "/").lstrip("/").lower(),
+        (parts.username or "").lower(),
+    )
+
+
+def assert_entry_is_not_production(entry: str) -> None:
+    """
+    Refuse, WITHOUT connecting, if `entry` resolves to the production database.
+
+    `tests/conftest.py`'s fail-closed G-02-1 guard, promoted out of the test
+    tree. That incident is this project's own: the suite and the live
+    orchestrator shared one Supabase project, and the cleanup fixtures TRUNCATE
+    REQ-001's anti-double-post ledger. Anything that rebuilds a database from a
+    file is strictly worse, because it DROPs before it writes.
+
+    The comparison is on RESOLVED connection strings, never on entry names: two
+    entries can hold the same string, and it is the string that decides which
+    database gets destroyed. Separated from `connect_isolated` so a caller can
+    refuse before it has done anything at all -- refusing after work has begun
+    is a much weaker property.
+
+    Never puts a DSN in its message: the value carries the database password.
+    """
+    from ops import secrets as _ops_secrets
+
+    target = _ops_secrets.get_secret(entry)
+    if not target:
+        raise IsolatedTargetUnsafe(
+            f"REFUSING: no {entry!r} in the machine-scoped secret store "
+            f"(service {KEYRING_SERVICE!r}, {store_location()}).\n"
+            f"An unresolvable target is not a reason to fall back to the default "
+            f"entry -- the default entry is production. Store the separate "
+            f"project's SESSION POOLER URI (port 5432) with:\n"
+            f"    .venv\\Scripts\\python.exe ops/store_secret.py {entry}"
+        )
+
+    production = _ops_secrets.get_secret(KEYRING_DB_URL_ENTRY)
+    if not production:
+        # Nothing to compare against means there is no production connection
+        # string on this machine to collide with, so proceeding is safe -- but
+        # say so, because a silently skipped check reads exactly like a passed
+        # one and this check is the whole safety argument.
+        import logging as _logging
+
+        _logging.getLogger(__name__).warning(
+            "no %r in the secret store, so %r could not be compared against "
+            "production; proceeding because there is no production connection "
+            "string here to collide with",
+            KEYRING_DB_URL_ENTRY,
+            entry,
+        )
+        return
+
+    same_text = target == production
+    target_identity = _dsn_identity(target)
+    same_server = (
+        target_identity is not None and target_identity == _dsn_identity(production)
+    )
+    if same_text or same_server:
+        raise IsolatedTargetUnsafe(
+            f"REFUSING: {entry!r} resolves to the SAME database as "
+            f"{KEYRING_DB_URL_ENTRY!r} "
+            f"({'identical connection string' if same_text else 'same host, port, database and user'}).\n"
+            f"This entry exists to name a database that is NOT production, "
+            f"because its callers truncate, drop and rebuild. Against production "
+            f"that destroys live data and REQ-001's record of what has already "
+            f"been published, after which a resubmit has nothing telling it to "
+            f"refuse.\n"
+            f"Point {entry!r} at a separate Supabase project."
+        )
+
+
+def connect_isolated(entry: str, *, connect_timeout: int = 15) -> psycopg.Connection:
+    """
+    A standalone connection to a NON-PRODUCTION database named by `entry`.
+
+    Here rather than at the call site because of what this module's own
+    docstring says: this is the only legal place a connection is constructed,
+    and the reason is that Supabase's service-role credential carries BYPASSRLS,
+    so the database enforces nothing for this system's own code. A guard that
+    decides WHICH database gets dropped has to live where connections are made,
+    or it is one refactor away from being skipped.
+
+    Deliberately NOT pooled and NOT `get_conn()`. That pool is built once per
+    process from whatever `MEDIA_DB_SECRET_ENTRY` resolved to at first use and
+    is pinned for the process's whole life, so borrowing from it would hand the
+    caller a connection to the database it is specifically trying to stay away
+    from. The caller owns this one and closes it.
+    """
+    from ops import secrets as _ops_secrets
+
+    assert_entry_is_not_production(entry)
+    return psycopg.connect(
+        _ops_secrets.get_secret(entry),
+        connect_timeout=connect_timeout,
+        autocommit=True,
+    )
+
+
 def _configure(conn: psycopg.Connection) -> None:
     """Per-connection setup applied by the pool to every new connection."""
     # set_config(), not `SET ... = %s`. Postgres's SET statement takes a literal

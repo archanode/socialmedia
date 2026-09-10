@@ -83,7 +83,14 @@ higgsfield_credit_usd_rate: 0.033
 #     what the vendor actually meters, since the pool is not divided by asset.
 # The second matches how Higgsfield bills; the first matches how this system
 # attributes. They are not the same control and picking one is governance.
-higgsfield_credit_reserve_floor: null
+# SET 2026-09-08 by the operator, on a recommendation tagged `[ASSUMED]` -- see
+# `.planning/GOVERNANCE-KEYS.md`. Framed as a PORTFOLIO reserve against the Ultra
+# tier's 3,000 credits/month (SPIKE-001 verified a PLUS-tier floor this project is
+# NOT on; the asset record observed 1,163 remaining on 2026-09-01). Generation
+# refuses when remaining credits fall below this, so the error direction is a
+# visible refusal the operator can relax -- not silent overspend.
+# NOT a measurement. Revisit against a real burn rate once generation has run.
+higgsfield_credit_reserve_floor: 300
 
 # --- Generation trigger cadence (REQ-009, T-03-22) --------------------------
 # Whether the scheduler registers a recurring `generation` trigger at all.
@@ -359,6 +366,69 @@ account_tier_boundaries: null
 # one answers "is the belief strong", never "is there enough evidence to act".
 playbook_rule_threshold: null
 
+# --- Persona tuning permission (Phase 8, D-53.3) ----------------------------
+# Whether ANY persona parameter in the synthetic-audience sandbox may change.
+#
+# What it gates: `config.settings.get_persona_tuning_permission`, which is the
+# first of two checks inside `sandbox.calibration.apply_persona_tuning` -- the
+# only function in this system that may promote a persona version.
+#
+# Why it exists: D-53.3 permits a persona change on ONE justification, a
+# measured reduction in prediction error against real published-post KPIs. The
+# failure it forecloses is the one where you tune the personas, the sandbox
+# scores rise, you conclude the personas got more realistic, and you repeat --
+# after which the system has manufactured an audience that likes whatever it
+# already makes, and every step looked like improvement. Goodhart's law with the
+# measuring instrument inside the loop.
+#
+#   null is FAIL-CLOSED. `get_persona_tuning_permission` raises
+#   `PersonaTuningNotPermitted` (an `InvariantNotSet` subclass), so every tuning
+#   attempt refuses BY NAME today. Only the literal `true` opens it: a truthy
+#   string or a nonzero number is somebody's YAML accident, and a governance key
+#   must not be openable by accident.
+#
+# NULL IS ALSO THE FACTUALLY CORRECT STATE. Production holds zero matured
+# `post_scores` rows, so there is nothing any persona could be calibrated
+# against. What an operator trades by setting `true`: personas become mutable,
+# and from that moment the ONLY thing standing between a tuning run and a
+# self-flattering audience is the improvement threshold below -- so setting this
+# without setting that one buys nothing, and this file will not infer one from
+# the other.
+persona_tuning_requires_calibration: null
+
+# --- Persona calibration improvement bar (Phase 8, D-53.3) ------------------
+# How much MEAN ABSOLUTE PREDICTION ERROR a candidate persona version must
+# remove, versus the incumbent, over the same set of matured publications,
+# before the change may be applied.
+#
+# What it gates: `config.settings.get_persona_calibration_improvement_threshold`,
+# the second check inside `sandbox.calibration.apply_persona_tuning`. A candidate
+# that clears it returns a `TunedPersonaVersion`; one that does not raises
+# `CalibrationDidNotImprove` -- which is deliberately NOT an `InvariantNotSet`,
+# because a rejected tuning run is a finding about the sandbox rather than a
+# missing setting, and the repair for a missing setting is always to supply one.
+#
+# Shape when set: a float in (0, 1]. Both sides of the comparison are mean
+# absolute errors between `sandbox_verdicts.rank_score` and
+# `post_scores.composite_score`, each bounded [0, 1], so an improvement can never
+# exceed 1.0.
+#
+#   null is FAIL-CLOSED. `get_persona_calibration_improvement_threshold` raises
+#   `CalibrationImprovementThresholdNotSet` until an operator sets the bar, and a
+#   tuning run that cannot be judged must not be applied.
+#
+# DELIBERATELY LEFT NULL, on `pooling_shrinkage_k` and
+# `pairwise_correlation_ceiling`'s precedent of shipping an unset number rather
+# than inventing one. How much better a persona set must predict reality is a
+# question about a sandbox nobody has yet measured; answering it now would be
+# picking a bar in order to clear it. What an operator trades by setting a value:
+# a LOW bar (near zero) admits changes whose error merely failed to get worse,
+# which over a small calibration set is noise promoted to progress -- zero itself
+# is refused for that reason. A HIGH bar keeps a genuinely better persona set
+# out. Neither error is recoverable from the sandbox's own scores, which is why
+# a human sets this and no code path may default it.
+persona_calibration_improvement_threshold: null
+
 # --- Learning pipeline trigger (Phase 6) ------------------------------------
 # Whether the scheduler registers a recurring `learning` trigger.
 #
@@ -377,7 +447,33 @@ learning_trigger_enabled: false
 # --- Exploration floor -------------------------------------------------------
 # Minimum share of output reserved for exploration, so the loop cannot collapse
 # onto whatever is currently winning. null = not yet set by the operator.
-exploration_floor: null
+# SET 2026-09-08 by the operator. `[V]` -- 0.15 is the bottom of REQ-012's own
+# 15-25% band, taken from the requirement rather than invented. The conservative
+# end deliberately: fewer exploration slots means less spend on attribute
+# combinations nothing has evidence for, and it can be raised once there is any.
+#
+# ⚠ REQ-012's BAND IS ARITHMETICALLY UNREACHABLE AT 1, 2, 3 AND 7 POSTS/WEEK.
+# CORRECTED 2026-09-08 -- an earlier version of this comment, and two statements
+# to the operator, called this "a rounding fix in the allocator". **That was
+# wrong.** It is not a defect and changing `math.ceil` cannot fix it.
+#
+# Computed against the live formula at floor 0.15 (all 21 legal volumes):
+#
+#   slots=7  -> reachable shares are 1/7 = 14.3% or 2/7 = 28.6%. NEITHER is in
+#              [15%, 25%]. The band contains no multiple of 1/7.
+#   slots=1,2,3 -> same shape: 100%, 50%, 33% are the only options.
+#   slots=4-6 and 8-21 -> satisfiable.
+#
+# So `share_above_band` at those volumes is arithmetic, not a bug. Better
+# rounding would only trade "above the ceiling" for "below the floor".
+#
+# THE CONSEQUENCE THAT MATTERS: **7 posts/week is DAILY POSTING**, and at that
+# cadence REQ-012's 15-25% band cannot be honoured as written. Choosing between
+# 28.6% (over-explore) and 14.3% (under the floor) is a REQ-012 decision for the
+# operator, not something to resolve in code. Phase 9 refuses those volumes at
+# the frequency-override entry point with this reason named, rather than
+# accepting them and mis-allocating silently.
+exploration_floor: 0.15
 
 # --- Pairwise attribute-correlation ceiling (Phase 5, REQ-021) --------------
 # The highest pairwise association the calendar's attribute design may show
@@ -422,6 +518,74 @@ exploration_floor: null
 # statement about how much DRIFT to tolerate, not about whether the current
 # design is acceptable.
 pairwise_correlation_ceiling: null
+
+# --- Autonomy graduation (Phase 7, REQ-028) ---------------------------------
+# When a CHANNEL stops needing a human before every post.
+#
+# REQ-028: "auto-graduates to unattended once its rolling quality-gate pass rate
+# and human-approval rate both hold above threshold for a defined number of
+# cycles". D-58 amends the grain from per-asset to per-channel, because Facebook
+# holds 35,000 followers against Instagram's 1,885 for the same brand and a
+# single asset-level level would promote the weak channel on the strong one's
+# record. The level itself lives in `channels.autonomy_level`; these three
+# numbers are the bar it has to clear, and they live HERE rather than in
+# `ops/graduation.py` for one reason: REQ-008. A threshold an agent can reach is
+# a threshold an agent optimizing for throughput can lower, and the whole point
+# of a graduation gate is that the thing being graded does not set the pass mark.
+#
+#   min_cycles              How many trailing cycles must be on record before a
+#                           promotion may even be considered. A cycle is one
+#                           approval decision that reached this channel -- see
+#                           `ops.graduation.channel_cycle_history` for the exact
+#                           definition and its limits. Fewer cycles than this on
+#                           record is NOT a pass; it is not enough evidence to
+#                           have an opinion, which is REQ-005's discipline
+#                           applied to a governance decision instead of a
+#                           strategy one.
+#
+#   pass_rate_threshold     Minimum share of those cycles whose selected variant
+#                           cleared every REQ-018 quality gate. Protects against
+#                           promoting a channel whose posts keep needing rework.
+#
+#   approval_rate_threshold Minimum share of those cycles the operator actually
+#                           approved. This is the half that matters most: it is
+#                           the direct measurement of "would the human have said
+#                           yes anyway", which is exactly the question
+#                           unattended publishing is betting on.
+#
+#   BOTH floors must clear. Either one alone is a different and weaker claim --
+#   a channel whose gates always pass but whose operator keeps rejecting it is
+#   producing technically-valid posts nobody wants, and a channel the operator
+#   approves on sight but whose gates keep failing is one the operator has
+#   stopped reading.
+#
+#   null is FAIL-CLOSED, and all three are null on purpose.
+#   `config.settings.get_autonomy_graduation_thresholds` raises
+#   `AutonomyGraduationThresholdsNotSet`, so `ops.graduation.evaluate_promotion`
+#   REFUSES to promote anything and every channel stays gated -- every post
+#   keeps waiting for a human. That is the safe direction and it is also the
+#   honest one: D-54 says learning starts cold, this system has published ONE
+#   real post (2026-08-31), and there is no cohort to calibrate a pass rate
+#   against. Writing a plausible 0.9/0.9/10 here would be inventing a governance
+#   constant from nothing and letting later work cite it as settled -- the
+#   [M]-into-fact failure CLAUDE.md names as this project's most likely cause of
+#   death, arriving through a YAML key.
+#
+#   An unset threshold is not a threshold of zero, and it is not "promote when
+#   it feels ready". Nothing promotes until an operator writes three numbers.
+#
+# What the operator is actually trading when they do. Tighter (say 30 cycles at
+# 0.95/0.95) means a channel takes months to earn autonomy and the operator
+# keeps approving posts by hand in the meantime; looser (say 5 at 0.6/0.6) means
+# a channel can go unattended on a handful of observations, which is below
+# REQ-005's own evidence bar for a far less consequential decision. The
+# asymmetry to weigh: a channel promoted too early publishes to a live brand
+# page without asking, and the only thing that pulls it back is a safety-gate
+# failure or a rejection that has ALREADY reached an audience.
+autonomy_graduation:
+  min_cycles: null
+  pass_rate_threshold: null
+  approval_rate_threshold: null
 
 # --- Brand voice constraints -------------------------------------------------
 # Portfolio-level voice rules that no per-asset strategy may override.

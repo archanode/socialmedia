@@ -1,0 +1,15 @@
+{#
+  Autonomy on its own page. A thin wrapper around `graduation_section.html`,
+  which the composed home page at `/` also includes -- one piece of markup, two
+  surfaces, no drift. The row template is unchanged and is still the swap unit.
+#}
+{% extends "base.html" %}
+{% block title %}Autonomy — Media System{% endblock %}
+
+{% block content %}
+<h1>
+  Autonomy —
+  {{ selected_asset.name if selected_asset else "Whole portfolio" }}
+</h1>
+{% include "graduation_section.html" %}
+{% endblock %}

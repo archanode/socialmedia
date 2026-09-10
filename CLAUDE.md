@@ -240,9 +240,20 @@ deviate.**
 - **Desktop-only vs a $6–12/month VPS control plane** — operator's call, not yet made. Affects
   Phase 1 directly. If desktop-only, state-machine resume is mandatory rather than nice-to-have,
   because Windows Update will reboot the machine without asking.
-- **Per-asset budget allocation** — blocked on the asset roster existing.
-- **The asset roster itself** (Brief §B8 schema) — blocks the first real cycle, not the build. The
-  competitor list per asset is the highest-leverage input in the whole system.
+- ~~**Per-asset budget allocation** — blocked on the asset roster existing.~~ **RESOLVED for the
+  first asset 2026-09-01:** `monthly_budget_cap: 500 EUR` in `config/assets/ginrummysuper.yaml`.
+  Still open for every asset added later.
+- ~~**The asset roster itself** (Brief §B8 schema) — blocks the first real cycle.~~ **BUILT
+  2026-09-01 — this line was stale for a week and actively misled a session on 2026-09-08 into
+  reporting that no roster existed. Corrected then.** The first asset is fully specified at
+  `config/assets/ginrummysuper.yaml` (839 lines, §B8 schema) and seeded: `assets.id=6`,
+  `channels.id=4` Instagram, `channels.id=5` Facebook. Competitors are researched and
+  handle-verified against publishers' own pages, never guessed — §B8 rightly calls that the
+  highest-leverage input in the system. **What is still missing is narrow and named in the file
+  itself:** the brand SPEC (`visual_identity.still_needed` — logo lockups, full palette with usage
+  rules, type stack with social licence scope), which blocks Phase 3 compositing; and the per-post
+  Singular links (`north_star_metric.status: SOURCE_IDENTIFIED_NOT_YET_WIRED`), which sit on the
+  critical path to TikTok via D-51. Adding a SECOND asset is still real work and still unstarted.
 - **The TikTok audit** — 3–6 weeks, needs a public site with linked Privacy Policy and ToS on the
   exact registered domain. Since D-29 it **no longer gates first publish** — the bridge provider's
   audited app does — but it still gates owning our own publishing path, so it runs in parallel from

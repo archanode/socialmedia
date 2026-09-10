@@ -2,7 +2,13 @@
 The DPAPI canary. Answers one question: can THIS security context read a secret?
 
     .venv\\Scripts\\python.exe -m ops.verify_service_secret            # run the canary here
-    .venv\\Scripts\\python.exe -m ops.verify_service_secret --report   # show what every context found
+    .venv\\Scripts\\python.exe -m ops.verify_service_secret --report   # what every context found
+    .venv\\Scripts\\python.exe -m ops.verify_service_secret --report --service MediaSystemDashboard
+
+The third form is the one the installer runs, and the `--service` argument is
+not decoration: without it the report answers "has ANY service ever read the
+secret", which is a different question from the one a per-service install gate
+is asking. See `report()` and CR-01.
 
 Why this exists
 ---------------
@@ -69,10 +75,13 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "CANARY_ENTRY",
+    "DEFAULT_MAX_AGE_MINUTES",
     "KEYRING_SERVICE",
     "RESULT_FILE",
     "SERVICE_CONTEXT_ENV",
+    "SERVICE_NAME_ENV",
     "context_report",
+    "report",
     "run_canary",
 ]
 
@@ -88,6 +97,30 @@ CANARY_ENTRY = "supabase_db_url"
 # than inferred, which matters for the one measurement the whole exercise turns
 # on.
 SERVICE_CONTEXT_ENV = "MEDIA_SERVICE_CONTEXT"
+
+#: WHICH service invoked this canary. Also set by install_service.ps1, on the
+#: same `AppEnvironmentExtra` line as the flag above.
+#:
+#: CR-01 (2026-09-08 review). Until D-56 there was exactly one service, so
+#: `ran_under_service` was a complete answer. With two, it is not: the event
+#: recorded username, session id, pid and executable, and never which service --
+#: so `--report` returned PASS for a brand-new MediaSystemDashboard on the
+#: strength of the ORCHESTRATOR's canary run from August. That is a gate in the
+#: operator's own instructions announcing that it verified something it is
+#: structurally incapable of observing.
+SERVICE_NAME_ENV = "MEDIA_SERVICE_NAME"
+
+#: How recent a canary run has to be to count as evidence about the deployment
+#: happening NOW. The installer starts the service, sleeps 12s and reports, so
+#: 30 minutes is enormously generous for the intended flow while still refusing
+#: last month's run.
+#:
+#: A window is required, not optional. Without one, "has this service EVER read
+#: the secret" answers a different question from "can it read the secret after
+#: the change I just made" -- and the second is the only one worth gating on,
+#: because the first stays true after the ACL, the account or the store has
+#: changed underneath it.
+DEFAULT_MAX_AGE_MINUTES = 30
 
 RESULT_FILE = settings.REPO_ROOT / "logs" / "service_secret_check.json"
 
@@ -140,6 +173,13 @@ def context_report() -> dict:
     return {
         "username": username,
         "userdomain": os.environ.get("USERDOMAIN"),
+        # WHICH service, or None from a terminal. `None` is the honest answer
+        # for an interactive run and must stay one: `report()` requires an
+        # EQUAL match against the name it was asked about, so a missing name
+        # never satisfies a named request. That asymmetry is the finding -- an
+        # event that cannot say which service it came from is not evidence
+        # about any particular service.
+        "service_name": os.environ.get(SERVICE_NAME_ENV) or None,
         # Reported because it is useful context, NOT because it decides anything.
         # See the note on `ran_under_service` below.
         "session_name": session_name,
@@ -224,48 +264,108 @@ def run_canary(entry: str = CANARY_ENTRY) -> dict:
     return result
 
 
-def report() -> int:
-    """Print every recorded canary run, so both contexts can be compared."""
+def report(
+    service_name: str | None = None,
+    max_age_minutes: int = DEFAULT_MAX_AGE_MINUTES,
+) -> int:
+    """
+    Print the RECENT canary runs and say whether THIS service proved anything.
+
+    CR-01. This used to select the last 20 `service.secret_check` events with no
+    time bound and return PASS if ANY of them had `ran_under_service AND
+    readable`. Two things were wrong with that and each is sufficient on its own:
+
+      * the event carried no service name, so a `-VerifyOnly` run against the
+        brand-new MediaSystemDashboard printed "PASS: a SERVICE-context run read
+        the secret" on the strength of the ORCHESTRATOR's run from 2026-08-24;
+      * there was no freshness bound, so a run from any point in history counted
+        -- including one from before the ACL, the account or the store changed.
+
+    The report is the script's exit code and the script is item 1 of
+    07-OPERATOR-ACTIONS, so a green that means nothing is not merely useless
+    here: it is the thing that tells the operator to proceed to the full install.
+
+    Both bounds are ANDed with the existing `ran_under_service AND readable`,
+    and the match on `service_name` is EQUALITY, never "or the event did not
+    say". An event that does not record which service it came from is not
+    evidence about the service being asked about -- the same asymmetry as
+    `ran_under_service` itself, which was rewritten in August precisely because
+    it inferred a service context from an absence.
+
+    `service_name=None` keeps the old meaning ("any service context"), for the
+    bare `--report` an operator runs to look around. The INSTALLER always passes
+    a name.
+    """
     from db.client import get_conn
 
     with get_conn() as conn:
         rows = conn.execute(
             "SELECT ts, detail FROM events WHERE category = 'service.secret_check' "
-            "ORDER BY id DESC LIMIT 20"
+            "  AND ts > now() - make_interval(mins => %s) "
+            "ORDER BY id DESC LIMIT 20",
+            (max_age_minutes,),
         ).fetchall()
 
+    scope = f"service {service_name!r}" if service_name else "any service context"
     if not rows:
-        print("No service.secret_check events recorded yet.")
+        print(
+            f"No service.secret_check events in the last {max_age_minutes} minutes."
+        )
         print("Run this module interactively, then run")
         print("  ops\\install_service.ps1 -VerifyOnly   (elevated)")
         print("to produce the SERVICE-context half, which is the one that matters.")
+        print()
+        print("An OLDER run does not count and is not shown. This gate answers")
+        print("'can this service read the secret NOW', not 'did something once'.")
         return 1
 
-    print(f"{'when':20}  {'ctx':9}  {'user':16}  {'read':5}  fingerprint")
-    print("-" * 76)
+    print(f"Looking for: a SERVICE-context run that read the secret, from {scope},")
+    print(f"within the last {max_age_minutes} minutes.")
+    print()
+    print(f"{'when':20}  {'ctx':9}  {'service':22}  {'user':16}  {'read':5}  fingerprint")
+    print("-" * 100)
     service_seen = False
     for ts, detail in rows:
         if isinstance(detail, str):
             detail = json.loads(detail)
         context = "SERVICE" if detail.get("ran_under_service") else "interactive"
-        service_seen = service_seen or (
-            detail.get("ran_under_service") and detail.get("readable")
+        recorded_service = detail.get("service_name")
+        service_seen = service_seen or bool(
+            detail.get("ran_under_service")
+            and detail.get("readable")
+            # Equality, or nothing. `recorded_service` is None for every event
+            # written before this field existed and for every interactive run,
+            # and None must never satisfy a named request.
+            and (service_name is None or recorded_service == service_name)
         )
         print(
-            f"{str(ts)[:19]:20}  {context:9}  {str(detail.get('username')):16}  "
+            f"{str(ts)[:19]:20}  {context:9}  {str(recorded_service):22}  "
+            f"{str(detail.get('username')):16}  "
             f"{str(detail.get('readable')):5}  {detail.get('fingerprint')}"
         )
 
     print()
     if service_seen:
-        print("PASS: a SERVICE-context run read the secret. The DPAPI/LocalSystem")
+        print(f"PASS: a SERVICE-context run from {scope} read the secret, within")
+        print(f"      the last {max_age_minutes} minutes. The DPAPI/LocalSystem")
         print("      trap (D-19 x D-22) is closed, verified rather than assumed.")
         return 0
 
-    print("NOT YET PROVEN: no service-context run has read the secret.")
+    print(f"NOT PROVEN: no recent service-context run from {scope} read the secret.")
+    if service_name is not None and any(
+        (json.loads(d) if isinstance(d, str) else d).get("ran_under_service")
+        for _ts, d in rows
+    ):
+        # The specific confusion this finding is about, named rather than left
+        # for the operator to work out from a table.
+        print("      There IS a recent service-context run in the table above, but")
+        print(f"      not from {service_name}. Another service proving it can read")
+        print("      the secret says nothing about this one -- different service,")
+        print("      possibly different account, definitely different install.")
     print("An interactive success says nothing about the service account --")
     print("that is the entire point of this check. Run, elevated:")
-    print("      ops\\install_service.ps1 -VerifyOnly")
+    print(f"      ops\\install_service.ps1 -ServiceName {service_name or '<name>'} "
+          f"-EntryModule <module> -VerifyOnly")
     return 1
 
 
@@ -275,17 +375,36 @@ def main(argv: list[str] | None = None) -> int:
         "--report", action="store_true", help="compare the recorded runs; sends no probe"
     )
     parser.add_argument("--entry", default=CANARY_ENTRY, help="which secret to probe")
+    parser.add_argument(
+        "--service",
+        default=None,
+        help=(
+            "with --report: require the proving run to have come from THIS "
+            "service. install_service.ps1 always passes it; without it the "
+            "report answers about any service, which is not what a per-service "
+            "install gate is asking (CR-01)"
+        ),
+    )
+    parser.add_argument(
+        "--max-age-minutes",
+        type=int,
+        default=DEFAULT_MAX_AGE_MINUTES,
+        help="with --report: how recent the proving run must be",
+    )
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
     if args.report:
-        return report()
+        return report(
+            service_name=args.service, max_age_minutes=args.max_age_minutes
+        )
 
     result = run_canary(args.entry)
     context = "SERVICE" if result["ran_under_service"] else "interactive"
     print(
-        f"context={context} user={result['userdomain']}\\{result['username']} "
+        f"context={context} service={result['service_name']!r} "
+        f"user={result['userdomain']}\\{result['username']} "
         f"session={result['session_name']!r} backend={result['keyring_backend']}"
     )
     print(

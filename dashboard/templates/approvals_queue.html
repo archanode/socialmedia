@@ -1,0 +1,17 @@
+{#
+  The Approval Queue on its own page, at /approvals.
+
+  A thin wrapper around `approvals_section.html`, which the composed home page
+  at `/` also includes -- the section markup exists once, so the two surfaces
+  cannot drift. Same rule `approvals_row.html` already follows for a row.
+#}
+{% extends "base.html" %}
+{% block title %}Approvals — Media System{% endblock %}
+
+{% block content %}
+<h1>
+  Approvals —
+  {{ selected_asset.name if selected_asset else "Whole portfolio" }}
+</h1>
+{% include "approvals_section.html" %}
+{% endblock %}

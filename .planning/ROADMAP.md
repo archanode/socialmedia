@@ -39,7 +39,7 @@ before replanning. See §"Spikes" below.
 Decimal phases appear between their surrounding integers in numeric order.
 
 - [x] **Phase 1: Foundations and ops skeleton** - Repo, schema, state machine, scheduler, cost ledger, Telegram, service wrapper (completed 2026-08-25; checkbox ticked 2026-08-31 — it had been left unticked while the phase was sealed, which is what made `phase.complete 2` "advance" backwards into Phase 1)
-- [x] **Phase 2: Publish path** - Instagram publishing, idempotency, disclosure, metrics (TikTok descoped to 2.1 by D-48; Facebook structurally unpublishable through the provider, WINDOWS #17) (completed 2026-08-31)
+- [x] **Phase 2: Publish path** - Instagram publishing, idempotency, disclosure, metrics (TikTok descoped to 2.1 by D-48; **Facebook UNBLOCKED 2026-09-01 by D-49** — disclosure moved into the caption and enforced at both REQ-002 points, WINDOWS #17 `fixed`. This line previously read "Facebook structurally unpublishable through the provider" and was stale for a week; corrected 2026-09-08) (completed 2026-08-31)
 - [ ] **Phase 2.1: TikTok publishing and live token rotation** - OPERATOR-GATED on a TikTok developer app and a brand account. Carries what D-48 descoped from Phase 2
 - [ ] **Phase 3: Generation pipeline** - Higgsfield, images, compositing, shot assembly, five QA gates, C2PA
 - [ ] **Phase 4: Research engine** - Creative Center, YouTube, Trends, nodriver scrapers, identity isolation, outlier scoring
@@ -48,6 +48,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [ ] **Phase 6.1: Attribute-scoped promotion evidence** - INSERTED 2026-09-08 to hold T-06-15's upstream half. Phase 6 closed the gate side: a challenger without a `content_attributes` predicate is refused and the holdout is filtered by the predicate when there is one. What is left is upstream — the Phase-5 cascade does not EMIT the key, so every challenger is refused today
 - [ ] **Phase 7: Dashboard, graduation and hardening** - FastAPI/HTMX dashboard, autonomy graduation, health monitoring, backup verification
 - [ ] **Phase 8: Sandbox — synthetic audience pre-testing** - INSERTED 2026-09-06 at operator request. Aggregate audience personas modelled from public competitor-channel data; posts pre-tested against them before publish. **Pre-filter and prior only, never a KPI (D-53)**
+- [ ] **Phase 9: Multi-project selector, the Team view, and frequency override** - INSERTED 2026-09-08 at operator request. A project selector for a system about to hold more than one asset; a READ-ONLY view of the seven agents' decisions and the feedback acting on them; and per-channel posting frequency the cascade still decides but the operator can override, with the override recorded as a deviation
 
 ## Phase Details
 
@@ -492,24 +493,50 @@ So the gate side was closed in code instead, on 2026-09-08:
     CATEGORICAL_COLUMNS`, and **refuses by name when there is none.** There is no permissive
     default: "no predicate" and "every post on the channel" select the same rows, and those rows
     were the defect.
+
   - `_temporal_split` puts the predicate in the `WHERE` clause for the **holdout** — so the verdict
     `attribute="strategy"` now describes rows a filter selected. The **motivating** side stays
     unfiltered on purpose: it exists to be excluded, and a broader exclusion set is the safer one.
 
-**Goal**: The cascade emits what the gate requires, so promotion can run on evidence about the
-attributes a challenger actually claims.
-**Depends on**: Phase 5 (the cascade that populates it), Phase 6 (the gate that consumes it).
-**Requirements**: REQ-011 (schema extension), REQ-005, REQ-023.
+**SCOPE WIDENED 2026-09-08, BY OPERATOR DECISION, ON A FALSE PREMISE FOUND IN RESEARCH.** The
+`Depends on` line below originally read *"Phase 5 (the cascade that populates it)"*, which implied
+Phase 5 already produces challengers that merely need a new field. **It does not produce
+challengers at all.** `06.1-RESEARCH.md` established by full-repo grep that **no code outside test
+fixtures ever writes `strategies.status = 'challenger'`** — `strategy/cascade.py::activate_strategy`
+explicitly *refuses* to, with a comment calling it *"Phase 6's policy… nobody has written."* A draft
+that finds an incumbent already active stays `draft` forever.
+
+So criteria 1 and 2 were never one gap; they are two. Adding the predicate alone would leave
+promotion exactly as unreachable as it is today — the reason merely changing from *"no predicate"*
+to *"no challenger exists"*. The operator was given the three-way choice (predicate only with
+criterion 2 descoped / predicate now and the transition as a 6.2 / both here) and **chose both
+here**, because that is the only scoping under which this phase's own Goal is actually achieved.
+
+**Goal**: The cascade emits what the gate requires **and can produce a challenger to emit it for**,
+so promotion can run on evidence about the attributes a challenger actually claims.
+**Depends on**: Phase 6 (the gate that consumes it). **NOT** Phase 5 in the sense originally
+written — Phase 5 supplies the cascade this phase extends, but the draft→challenger transition it
+was assumed to provide does not exist and is built HERE.
+**Requirements**: REQ-011 (Pydantic validation, **not** DDL — `constraints_json` is unconstrained
+JSONB and no migration is needed), REQ-005, REQ-023.
 
 **Success Criteria** (what must be TRUE):
 
   1. A strategy produced by the real CMO/SMM cascade carries a `content_attributes` predicate in
      `constraints_json`, validated by schema rather than by review, and a strategy without one
      fails validation at the cascade rather than at the promotion gate.
-  2. A challenger promoted end to end was judged on a holdout selected BY its own predicate, and a
+
+  2. **The draft→challenger transition exists and has a stated policy.** A draft that finds an
+     incumbent active becomes a `challenger` by a rule written down here, rather than staying
+     `draft` forever. `activate_strategy`'s current refusal is replaced by that rule, not bypassed.
+
+  3. A challenger promoted end to end was judged on a holdout selected BY its own predicate, and a
      test proves the predicate can exclude — an incumbent-attribute predicate selects none of it.
-  3. Every challenger that predates the schema change has a recorded disposition. A strategy with
+
+  4. Every challenger that predates the schema change has a recorded disposition. A strategy with
      no predicate is refused, not defaulted, and the refusal is visible in `output_json`.
+     **Note:** production holds zero `strategies` rows, so this may already be satisfied by Phase
+     6's shipped refusal — confirm against production rather than assuming, and record which.
 
 **WHAT THIS PHASE CANNOT CLOSE, AND SHOULD NOT CLAIM TO.** The held-out posts were made under the
 INCUMBENT. A challenger is by definition not active, so nothing was ever published under it; what
@@ -549,11 +576,29 @@ there is no UI before this point. Stack is FastAPI + HTMX + Jinja2: a small conv
 AI agent maintains well. Streamlit's rerun model is wrong for transactional approvals; React adds an
 API boundary an approve/reject queue does not need.
 
-**Plans**: TBD
+**Plans**: 6/6 plans executed
 
 Plans:
 
-- [ ] 07-01: TBD at `/gsd:plan-phase 7`
+- [x] 07-01-PLAN.md — Tracer: dashboard boots as its own FastAPI/uvicorn process, renders one real
+  queue row, bulk-approve reaches the unmodified publish/orchestrator.py chokepoint; CSRF gate and
+  Tailscale-only bind proven from the start (Wave 1)
+
+- [x] 07-02-PLAN.md — REQ-028 graduation state machine (migration, rolling-window promotion,
+  immediate channel-scoped demotion, REQ-008-reused unreachable-by-any-agent thresholds) + dashboard
+  Autonomy view (Wave 2)
+
+- [x] 07-03-PLAN.md — Parameterize ops/install_service.ps1 for a second NSSM service (authoring
+  only, per D-56; installation is an operator action) (Wave 2)
+
+- [x] 07-04-PLAN.md — Backup restore-and-verify into an isolated scratch schema, content-verified
+  per D-60 (Wave 2)
+
+- [x] 07-05-PLAN.md — Health checks: stale token, real scraper block-rate signal (D-59),
+  orchestrator build-identity (D-56) (Wave 2)
+
+- [x] 07-06-PLAN.md — Cost & Performance, Health, and Backups dashboard views; composed home page;
+  full UI-SPEC token sheet, vendored htmx + icon sprite, accessibility pass (Wave 3)
 
 ---
 
@@ -565,7 +610,8 @@ Plans:
 predictive validity is *measured* rather than assumed.
 **Depends on**: Phase 3 (generation produces the artifacts under test). Buildable before Phase 6,
 because unlike the learning loop it needs no accumulated real KPI data to be useful.
-**Requirements**: REQ-006, REQ-007 (both constraining), plus a new provenance requirement.
+**Requirements**: REQ-033 (new — written 2026-09-08, see REQUIREMENTS.md), plus REQ-005, REQ-006,
+REQ-007 (all three constraining), REQ-009, REQ-013, REQ-018.
 
 **D-53 — the two decisions that define this phase, operator 2026-09-06:**
 
@@ -616,9 +662,28 @@ because unlike the learning loop it needs no accumulated real KPI data to be use
   1. Personas are built from public aggregate data only, and a test proves no identifiable individual
      attribute can enter a persona record — enforced structurally, not by convention.
 
-  2. The sandbox can REJECT a post and can RANK a set, and there is no code path by which its output
-     reaches `post_scores`, `posteriors`, `playbook` or a strategy activation. Asserted the way
-     REQ-007's writer chokepoint is: an AST scan with a derived scope, plus a planted violation.
+  2. The sandbox can return a REJECTING VERDICT and can RANK a set, and there is no code path by
+     which its output reaches `post_scores`, `posteriors`, `playbook` or a strategy activation.
+     Asserted the way REQ-007's writer chokepoint is: an AST scan with a derived scope, plus a
+     planted violation.
+
+     > **AMENDED 2026-09-08 by D-61 (operator).** This clause originally read *"The sandbox can
+     > REJECT a post"*. Under D-61 the sandbox is **advisory and never blocks a publish** — it
+     > produces a `reject` verdict that is persisted and surfaced on the approval queue, but the
+     > operator decides. So "can reject" now means "can return a rejecting verdict", NOT "can
+     > prevent a publish". That is a genuine narrowing and it is recorded here rather than absorbed
+     > silently, so verification judges the amended reading rather than scoring the original text.
+     >
+     > **Rationale:** the phase's own caveat says LLM-simulated audience response is `[M]` at best,
+     > and criterion 5 requires reporting predictive validity as UNKNOWN until real KPIs exist.
+     > Giving an unvalidated signal veto power over a live brand page would make its errors
+     > invisible — you never see the posts it killed.
+     >
+     > **The second half of this criterion is UNCHANGED and is the harder half:** no code path from
+     > sandbox output to `post_scores` / `posteriors` / `playbook` / strategy activation. D-61
+     > weakens the sandbox's authority; it does not weaken REQ-007's containment. Calibration is
+     > also unaffected — criterion 3's verdicts are written before publish whether or not they
+     > block, so correlation data accumulates from day one either way.
 
   3. Every sandbox verdict is persisted with the post it judged, so that when real KPIs exist the two
      can be correlated. **The sandbox writes its prediction before the post is published**, or the
@@ -649,11 +714,27 @@ to exhibit low variance, reproduce training-data stereotypes, and shift with pro
 phase is built so that claim can be *tested* — criterion 3 exists for exactly that — and so that the
 system loses nothing if the answer turns out to be no.
 
-**Plans**: TBD
+**Plans**: 5/5 plans executed, 3 waves
 
 Plans:
 
-- [ ] 08-01: TBD at `/gsd:plan-phase 8`
+- [x] 08-01-PLAN.md — Tracer: one persona/one variant wired end-to-end into generate_variant, plus
+  criterion 2's containment AST scan (both directions, both non-vacuity floors) (Wave 1)
+
+- [x] 08-02-PLAN.md — Prerequisite: a typed, maturation-aware single-ACCESSOR reader for
+  `post_scores`, so the calibration job has something legal to read (Wave 1)
+
+- [x] 08-03-PLAN.md — Full 15-20-persona construction from fixture aggregate data (D-62), the
+  criterion-1 GDPR type-shape proof, and migration 018's provenance three-way-agreement test
+  (Wave 2)
+
+- [x] 08-04-PLAN.md — The calibration gate: construction-token `CalibrationEvidence`, two new
+  fail-closed governance keys, mutation-tested anti-gaming proof (criterion 6), and the
+  predictive-validity-UNKNOWN report (criterion 5) (Wave 2)
+
+- [x] 08-05-PLAN.md — Full N-persona loop with REJECT/RANK aggregation and the `SANDBOX_KEY`
+  companion verdict, read-only approval-queue surfacing (D-61), and the real per-post cost
+  measurement (D-62) (Wave 3)
 
 ---
 
@@ -694,7 +775,119 @@ verified, and what to change in the roadmap.
 | 4. Research engine | 5/6 | In Progress | Criterion 2 is **MET** (04-04) — a deliberately broken selector heals to a replacement proven working by re-running it, and a malformed-but-non-empty extraction (including the HTTP-200-with-refusal-body shape) heals rather than being ingested; three controls each mutation-verified. REQ-017 itself stays **PARTIAL**: no selector has seen a live page, no frontier model has generated one, and the weekly canary is 04-06's. Criterion 3 is **PARTIAL, 2 of 3 clauses** (04-03) — the egress clause needs a residential proxy purchase and refuses fail-closed until then; it is not counted as met. 04-05 adds a SECOND fail-closed egress refusal (Google Trends) rather than a second proof, and its YouTube live path is **UNVERIFIED** pending an operator-created `youtube_api_key`; both skip with asserted reasons |
 | 5. Agent team and strategy cascade | 5/5 | In Progress|  |
 | 6. Learning loop | 5/5 | In Progress|  |
-| 7. Dashboard, graduation and hardening | 0/TBD | Not started | - |
+| 7. Dashboard, graduation and hardening | 6/6 | In Progress|  |
 
 ---
-*Roadmap created: 2026-08-24. Phase structure taken verbatim from `GSD_KICKOFF.md` §4.*
+
+### Phase 9: Multi-project selector, the Team view, and frequency override
+
+**INSERTED 2026-09-08**, operator request. Not in Brief §B and not in `GSD_KICKOFF.md` §4 — new
+scope, recorded as such.
+
+**Goal**: The operator can work in a system that holds more than one project, see what the seven
+agents actually decided and what feedback moved them, and override a channel's posting frequency
+without silently taking that decision away from the cascade.
+
+**Depends on**: Phase 7 (the dashboard this extends), Phase 5 (the cascade and the critique
+machinery the Team view reads), Phase 6 (`agent_scorecards`, which Growth & Analytics alone writes).
+**Requirements**: REQ-007 (constraining), REQ-008, REQ-028, plus a provenance requirement for
+operator overrides — see the open question below.
+
+**D-63 — the three decisions that define this phase, operator 2026-09-08:**
+
+1. **The Team view is READ-ONLY.** It shows each agent's decisions, its scorecard, and the critique
+   it received. **It writes nothing.** REQ-007 makes Growth & Analytics the single writer of agent
+   assessments through `learning/scorecards.py`; a dashboard that could write there would put a
+   second writer behind the very chokepoint whose scan was just found to have a Python-shaped blind
+   spot (`WINDOWS`, REQ-007 entry). The view must also show Growth's own exclusion from its rollup
+   (`AgentKPIRollup.unassessable`) rather than quietly omitting the row — an oversight mechanism
+   that cannot assess itself is a fact the operator should see, not a gap in a table.
+
+2. **Frequency stays a CASCADE decision; the operator may override per channel, and the override is
+   recorded as an explicit DEVIATION.** `posts_per_week` is produced by the CMO/SMM cascade and read
+   by `run_calendar` as `slots` (`strategy_stage.py:882-902`). The operator was offered three
+   models — bounds-only, operator-sets-exactly, and override-with-deviation — and chose the third,
+   which keeps the agent decision intact and visible while allowing intervention.
+
+   **The named cost, which this phase must design AGAINST rather than accept:** two sources of truth
+   for one number, and **a stale override outliving the reason it was set**. So an override is not
+   just a value. It carries a reason, an author, a timestamp, and its age is visible wherever the
+   number is shown. A frequency the operator set three months ago for a reason nobody remembers is
+   the failure mode; a number that displays its own provenance is the defence.
+
+3. **A project selector, for a system that currently holds one project.** The schema is already
+   multi-asset (`assets`, per-asset cost, per-asset KPI reads scoped by REQ-013), so this is
+   scoping and UI rather than new modelling. **The risk is the opposite of the obvious one:** not
+   that a view fails for a second asset, but that a view silently AGGREGATES across assets and looks
+   correct while one project's numbers contaminate another's.
+
+**Success Criteria** (what must be TRUE):
+
+  1. Every dashboard view is scoped to the selected project, and a test proves a second asset's rows
+     cannot appear in the first's numbers — asserted with two seeded assets, not one.
+
+  2. The Team view renders all seven agents (`cmo`, `smm`, `copywriter`, `art_director`,
+     `video_producer`, `growth_analytics`, `community_manager`), each showing decisions taken,
+     the scorecard Growth wrote, and critique received from peers — and **Growth's unassessable
+     status is displayed, not omitted**.
+
+  3. **No code path exists by which the dashboard writes `agent_scorecards`, `post_scores`,
+     `posteriors` or `playbook`.** Asserted the way REQ-007's chokepoint is — an AST scan with a
+     derived scope and a planted violation — and, learning from the REQ-007 blind spot found on
+     2026-09-08, **the scan must also refuse a NAMED CALL to a guarded writer, not only raw SQL.**
+
+  4. A per-channel frequency override is recorded with value, reason, author and timestamp; the
+     cascade's own `posts_per_week` remains visible alongside it; and the override's AGE is surfaced
+     wherever the effective number is used. An override with no reason is refused.
+
+  5. The calendar honours an active override, and a test proves the cascade's value is used when no
+     override exists — so the override path cannot silently become the only path.
+
+  6. Frequency values the exploration band cannot satisfy are REFUSED AT ENTRY with the reason
+     named, not accepted and silently mis-allocated.
+
+     > **CORRECTED 2026-09-08 — this is NOT a rounding defect, and "fix the allocator" is not an
+     > available option.** An earlier draft of this criterion offered the planner a choice between
+     > fixing `math.ceil` and refusing the bad values. Computed against the live formula at
+     > `exploration_floor = 0.15`: at **7 slots the only reachable shares are 1/7 = 14.3% and
+     > 2/7 = 28.6%**, and neither is inside REQ-012's [15%, 25%] band — the band contains no
+     > multiple of 1/7. Same shape at 1, 2 and 3 slots (100%, 50%, 33%). Volumes 4–6 and 8–21 are
+     > satisfiable. Better rounding would only trade "above the ceiling" for "below the floor".
+     >
+     > **So the unsatisfiable set is {1, 2, 3, 7} and it is arithmetic, not a bug.** The planner has
+     > no choice to make here: refuse those volumes at the override entry point, naming the
+     > arithmetic in the refusal.
+     >
+     > **⚠ 7 posts/week is DAILY POSTING**, and this is the operator-facing consequence: at daily
+     > cadence REQ-012's exploration band cannot be honoured as written. Choosing between 28.6%
+     > (over-explore) and 14.3% (below the floor) is a REQ-012 amendment for the operator to make
+     > deliberately. **Surface that as an operator decision in this phase's artifacts — do not
+     > resolve it in code, and do not let a refusal read as "daily posting is unsupported" when the
+     > truth is "daily posting needs a band decision nobody has made."**
+
+**THE COLD-START CAVEAT, stated here rather than discovered in the UI.** Production holds zero
+`strategies`, zero `post_scores` and 970 `pipeline_runs` all of type `tracer`. **The Team view will
+be empty for weeks**, and the Frequency tab will have no cascade value to override until a strategy
+exists. Empty states are the default condition of this phase exactly as they were for Phase 7 —
+build them first, and make "no agent has run yet" read differently from "this agent did nothing".
+
+**Open question for the planner:** does an operator override need its own provenance requirement, or
+does REQ-033 cover it? REQ-033 separates *synthetic* from *measured*. An operator override is
+neither — it is **human-directed**, a third class. Decide explicitly and record it; do not let a
+human decision get stored in a column whose vocabulary was designed for a different distinction.
+
+**Plans**: 2/7 plans executed
+
+Plans:
+
+- [x] 09-01-PLAN.md — TRACER: project-selector seam (`dashboard/asset_scope.py`), `list_assets`, `/performance` scoped end to end, two-asset containment test
+- [x] 09-02-PLAN.md — Migration 019 (`frequency_overrides` table, D-64), `strategy/frequency.py` provenance constants + three-way agreement test, REQ-033 amended to three provenance classes (D-65)
+- [ ] 09-03-PLAN.md — Remaining leakage-audit reads scoped: `channel_autonomy_rows` (SQL fix + `/graduation`), `pending_approval_rows` (`/approvals`); Health/Backups labelled portfolio-wide (D-66)
+- [ ] 09-04-PLAN.md — Team view: `learning/team_view.py` (seven-role reader), `dashboard/routes/team.py` (read-only), F-1 asymmetry framing, Growth's `unassessable` shown
+- [ ] 09-05-PLAN.md — Frequency override business logic: `strategy/frequency.py` (`set_frequency_override`, `resolve_effective_frequency`), Criterion 6 refusal at `{1,2,3,7}` posts/week
+- [ ] 09-06-PLAN.md — Frequency dashboard route (CSRF-protected) + `run_calendar` override seam (Criterion 5) + age surfaced
+- [ ] 09-07-PLAN.md — Containment scan (Criterion 3): name-based AST scan over `dashboard/` copying `tests/test_sandbox_writer.py`'s fixed pattern (D-67), both non-vacuity floors
+
+---
+*Roadmap created: 2026-08-24. Phase structure taken verbatim from `GSD_KICKOFF.md` §4, with Phases
+2.1, 6.1, 8 and 9 inserted later at operator request and marked INSERTED where they appear.*

@@ -73,12 +73,18 @@ def scrape_posts(
     target before fetching any -- see `tiktok.scrape_profile` for why."""
     urls = _targets(spec)
 
+    # D-59's block counter, carried out in the envelope. Same reason as
+    # `tiktok.scrape_profile`: no database privilege lives in this package.
+    blocked: list[dict] = []
+
     pages: list[dict[str, str]] = []
     for index, url in enumerate(urls):
         if index:
             pace()
         log.info("research.scrape_started platform=%s target=%s", PLATFORM, url)
-        html = fetch_page(url, spec=spec, profile=profile, fetch=fetch)
+        html = fetch_page(
+            url, spec=spec, profile=profile, fetch=fetch, on_blocked=blocked.append
+        )
         pages.append(
             {
                 "url": url,
@@ -97,4 +103,5 @@ def scrape_posts(
         "template_id": TEMPLATE_ID,
         "platform": PLATFORM,
         "pages": pages,
+        "blocked": blocked,
     }

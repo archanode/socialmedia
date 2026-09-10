@@ -62,6 +62,8 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import hashlib
+import json
 import pathlib
 import sys
 from typing import Any, Callable, Mapping, Sequence
@@ -104,11 +106,19 @@ from publish.guard import (  # noqa: E402
     capability_probe_passed,
     facebook_media_types_of,
 )
+from ops.graduation import (  # noqa: E402
+    DEMOTED_BY_SAFETY_GATE,
+    UNATTENDED,
+    autonomy_level_for,
+    demote,
+)
 from publish.orchestrator import (  # noqa: E402
+    ApprovalAlreadyDecided,
     ApprovalOutcome,
     ChannelResult,
     ChannelTarget,
     approve_and_begin,
+    approve_and_begin_now,
     publish_item,
 )
 from publish.upload import public_url_for, upload_asset  # noqa: E402
@@ -117,8 +127,13 @@ from strategy.correlation import CATEGORICAL_COLUMNS  # noqa: E402
 __all__ = [
     "AccountNotConfigured",
     "AmbiguousChannel",
+    # Re-exported so the dashboard route and 07-02's auto-publish path can catch
+    # the decision refusal by name from the same module they call, rather than
+    # reaching past `ops.submit` into `publish.orchestrator` for one exception.
+    "ApprovalAlreadyDecided",
     "AttributesIncomplete",
     "NoSelectedVariant",
+    "PayloadChanged",
     "SubmitResult",
     "UnconfiguredAccount",
     "UnknownChannel",
@@ -127,13 +142,16 @@ __all__ = [
     "VariantNotGated",
     "VariantNotGenerated",
     "VariantNotPublishable",
+    "approval_payload_fingerprint",
     "build_post_info",
     "cmd_submit",
     "cmd_submit_variant",
     "main",
     "parse_attr_flags",
+    "pending_approval_rows",
     "post_info_for",
     "production_adapters",
+    "resolve_pending_approval",
     "run_submit",
     "submit_variant",
 ]
@@ -826,6 +844,89 @@ def run_submit(
     )
 
 
+def _safety_gate_refused(verdicts: Mapping[str, Any]) -> bool:
+    """
+    Did the SAFETY gate itself run and refuse? REQ-028's trigger, read narrowly.
+
+    REQ-028 names one of the five REQ-018 gates by name -- "any safety-gate
+    failure ... demotes it back" -- so this reads `qa_json['safety']` and
+    nothing else. A spec, phash, vision_qa or aesthetic failure still refuses
+    the publish (`_publishable_variant` is unchanged); it just does not cost the
+    channel its autonomy.
+
+    THE SUBTLE CASE, AND WHY `skipped` IS EXCLUDED. `qa_gates.run_gates` records
+    the gates it never reached as `{"passed": False, "skipped": True, "reason":
+    "not run: gate 'aesthetic' already failed"}` -- so `passed is False` cannot
+    on its own distinguish "safety refused this image" from "safety never ran
+    because an earlier gate stopped the chain". Counting the skipped form would
+    make EVERY gate failure a safety failure and erase the distinction REQ-028
+    draws, which is the only reason it names one gate rather than five.
+
+    The direction of that choice is defensible because nothing publishes either
+    way: `VariantGateFailed` is raised regardless, so excluding the skipped form
+    costs a demotion, never a post. If the safety gate is to cost a channel its
+    autonomy, it should be because the safety gate looked and said no.
+
+    A missing `safety` key is not a failure here either -- that is
+    `VariantNotGated`'s case (the gate never ran at all), which raises a
+    different exception and never reaches this function.
+    """
+    verdict = verdicts.get("safety")
+    if not isinstance(verdict, Mapping):
+        return False
+    return verdict.get("passed") is not True and not verdict.get("skipped")
+
+
+def _demote_on_safety_gate_failure(
+    conn: Any, content_item_id: int, channel_handles: Sequence[str]
+) -> None:
+    """
+    REQ-028's demotion, fired on the refusal path and changing nothing about it.
+
+    An ADDED SIDE EFFECT, never a replacement for the refusal. The caller
+    catches `VariantGateFailed`, calls this, and re-raises the identical
+    exception -- so every existing contract about what `submit_variant` does
+    with an unpublishable variant is untouched, and a reader checking whether
+    the refusal still happens does not have to reason about this function at
+    all.
+
+    EVERY targeted channel, not one. The gate judged the ITEM, and the item was
+    aimed at all of these; demoting only the first would leave the others
+    unattended on the strength of a post that just failed safety.
+
+    Swallows its own failures. This runs inside an `except` block on a path that
+    is already refusing to publish, so an error here must not replace
+    `VariantGateFailed` -- an operator debugging a refused post would get a
+    traceback about channel resolution and never learn the gate refused it.
+    """
+    try:
+        row = conn.execute(
+            "SELECT ci.asset_id, cv.qa_json FROM content_items ci "
+            "LEFT JOIN content_variants cv "
+            "  ON cv.content_item_id = ci.id AND cv.is_selected "
+            "WHERE ci.id = %s",
+            (content_item_id,),
+        ).fetchone()
+        if row is None:
+            return
+        asset_id, qa_json = row
+        verdicts = qa_json if isinstance(qa_json, dict) else {}
+        if not _safety_gate_refused(verdicts):
+            return
+
+        resolved = _resolve_channels(conn, int(asset_id), list(channel_handles))
+        for channel_id, _platform, _credential_ref in resolved:
+            demote(conn, channel_id, reason=DEMOTED_BY_SAFETY_GATE)
+    except Exception as exc:  # noqa: BLE001 -- see the docstring
+        log_event(
+            conn,
+            "graduation.demotion_failed",
+            content_item_id=content_item_id,
+            trigger=DEMOTED_BY_SAFETY_GATE,
+            error=f"{type(exc).__name__}: {exc}",
+        )
+
+
 def submit_variant(
     conn: Any,
     *,
@@ -869,7 +970,16 @@ def submit_variant(
     if not channel_handles:
         raise ValueError("at least one channel handle is required")
 
-    item = _publishable_variant(conn, content_item_id)
+    # REQ-028's demotion trigger. The refusal below is UNCHANGED -- same
+    # exception, same message, same callers -- and the demotion is an added side
+    # effect on the way past. This is the only place in the codebase where a
+    # safety-gate refusal is detected, which is why it is also the only place it
+    # can cost a channel its autonomy.
+    try:
+        item = _publishable_variant(conn, content_item_id)
+    except VariantGateFailed:
+        _demote_on_safety_gate_failure(conn, content_item_id, channel_handles)
+        raise
 
     resolved = _resolve_channels(conn, item["asset_id"], channel_handles)
 
@@ -1089,6 +1199,440 @@ def _publishable_variant(conn: Any, content_item_id: int) -> dict:
         "asset_path": asset_path,
         "caption": caption_text,
     }
+
+
+# ---------------------------------------------------------------------------
+# Phase 7 -- resolving an approval a human gave somewhere other than Telegram
+# ---------------------------------------------------------------------------
+
+
+class PayloadChanged(RuntimeError):
+    """
+    What was approved is not what would publish. Nothing was published.
+
+    APPROVE WHAT WAS SHOWN. The Telegram path publishes the exact `publishable`
+    list captured at submit time; the dashboard re-derives it at click time,
+    which is a WEAKER consistency guarantee unless something closes the gap.
+    This is that something.
+
+    The failure it prevents is NOT a double publish -- REQ-001's chokepoint is
+    untouched and still runs. It is the other one, and it is worse because it is
+    invisible afterwards: a single, correct, idempotent publish of something the
+    operator never saw. If the caption, the selected variant or the active
+    channel set changes between the queue row being RENDERED and the operator
+    CLICKING approve, they authorised one post and a different one goes out. On
+    a live brand channel that is worse than a refusal, and every record left
+    behind looks clean.
+
+    Raised, not returned, so 07-02's auto-publish path -- which calls
+    `resolve_pending_approval` with no HTML anywhere -- can catch it by name.
+    """
+
+
+#: `approvals.decision` while a human has not answered. NULL is the schema's own
+#: "pending" sentinel (`idx_approvals_pending` is a partial index on exactly
+#: `decided_at IS NULL`), and it is the ONLY value `resolve_pending_approval`
+#: lets through.
+_PENDING_DECISION = None
+
+class _UnreadableDecision:
+    """
+    What a decision that could not be read at all resolves to.
+
+    A distinct object rather than `None`, so "the column was missing from the
+    row" can never be mistaken for "the operator has not answered yet" -- the
+    two look identical under a `.get(key)` with no default, and only one of them
+    is safe to publish. It names itself in the refusal message rather than
+    printing an object address, because the operator reading that sentence needs
+    to know the row could not be read, not where it lived in memory.
+    """
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:  # pragma: no cover -- trivial
+        return "unreadable"
+
+    __str__ = __repr__
+
+
+_UNREADABLE_DECISION = _UnreadableDecision()
+
+
+def _fingerprint(state: Mapping[str, Any]) -> str:
+    """
+    A stable hash over everything that decides WHAT publishes.
+
+    Stability is a correctness property here, not tidiness. A hash incorporating
+    a timestamp, dict iteration order or an object id would differ between
+    render and submit for an UNCHANGED payload, so every honest click would be
+    told the content changed -- and the tempting fix for an unusable dashboard
+    is to weaken the check. Hence `sort_keys`, an explicit separator, and only
+    values read from columns.
+
+    The material is the resolved payload identity: the item and its UUID, the
+    selected variant, the bytes, the caption, and the channel set with each
+    channel's platform and autonomy level. Autonomy is in here deliberately -- a
+    channel promoted to `unattended` between render and click DROPS OUT of the
+    publishable set, so the operator's "approve these two" would silently become
+    "publish one", which is exactly the class of surprise this guards.
+    """
+    material = {
+        "content_item_id": state["content_item_id"],
+        "content_uuid": state["content_uuid"],
+        "kind": state["kind"],
+        "variant_id": state["variant_id"],
+        "caption": state["caption_text"],
+        "asset_path": state["asset_path"],
+        "channels": [
+            [int(c["channel_id"]), str(c["platform"]), str(c["autonomy_level"])]
+            for c in state["channels"]
+        ],
+    }
+    encoded = json.dumps(material, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+#: ONE query for a whole page of pending approvals, channels aggregated in the
+#: database rather than fetched per row.
+#:
+#: Supabase is across the network and per-row chatter is the cost model this
+#: project was told to design around -- and the queue is the worst place to get
+#: that wrong, because it is the page the operator loads most. `json_agg` over a
+#: correlated subquery keeps it at one round trip regardless of how many
+#: channels each asset has. `idx_approvals_pending` (a partial index on exactly
+#: `decided_at IS NULL`) serves the WHERE clause.
+_APPROVAL_STATE_SQL = """
+    SELECT a.id, a.requested_at, ci.id, ci.uuid::text, ci.kind, ci.asset_id,
+           cv.id, cv.caption_text, cv.asset_path, a.decision,
+           COALESCE((
+             SELECT json_agg(
+                      json_build_object(
+                        'channel_id', c.id,
+                        'platform', c.platform,
+                        'handle', c.handle,
+                        'autonomy_level', c.autonomy_level
+                      ) ORDER BY c.id
+                    )
+               FROM channels c
+              WHERE c.asset_id = ci.asset_id AND c.status = 'active'
+           ), '[]'::json)
+      FROM approvals a
+      JOIN content_items ci ON ci.id = a.content_item_id
+      LEFT JOIN content_variants cv
+        ON cv.content_item_id = ci.id AND cv.is_selected
+"""
+
+
+def _approval_states(
+    conn: Any, *, approval_id: int | None = None, pending_only: bool = True
+) -> list[dict]:
+    """Rows of approval payload state. One query, whatever the row count."""
+    sql = _APPROVAL_STATE_SQL
+    params: list[Any] = []
+    clauses = []
+    if pending_only:
+        clauses.append("a.decided_at IS NULL")
+    if approval_id is not None:
+        clauses.append("a.id = %s")
+        params.append(approval_id)
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
+    sql += " ORDER BY a.requested_at, a.id"
+
+    states = []
+    for row in conn.execute(sql, tuple(params)).fetchall():
+        channels = row[10] or []
+        states.append(
+            {
+                "approval_id": row[0],
+                "requested_at": row[1],
+                "content_item_id": row[2],
+                "content_uuid": row[3],
+                "kind": row[4],
+                "asset_id": row[5],
+                "variant_id": row[6],
+                "caption_text": row[7],
+                "asset_path": row[8],
+                # The half of an approval the HUMAN made. Selected in the same
+                # statement rather than fetched again at click time -- Supabase
+                # is across the network, and a guard that costs a second round
+                # trip is a guard somebody eventually moves for latency.
+                # Deliberately NOT part of `_fingerprint`: the fingerprint
+                # answers "is this still the post they read?", the decision
+                # answers "did they say yes?", and conflating them would make a
+                # rejection look like a payload change. See CR-02.
+                "decision": row[9],
+                # The channels the operator is being asked about. An
+                # `unattended` channel published at submit time without asking,
+                # so re-offering it here would invite the operator to approve
+                # something already live -- and the click would come back
+                # "refused: already published", an answer to a question they
+                # were invited to ask.
+                "channels": [
+                    c for c in channels if c.get("autonomy_level") != UNATTENDED
+                ],
+            }
+        )
+    return states
+
+
+def pending_approval_rows(conn: Any) -> list[dict]:
+    """
+    Every approval awaiting a human, with its payload fingerprint. One query.
+
+    The fingerprint is computed here, at RENDER time, from the same state the
+    row displays -- which is what makes it a real optimistic-concurrency check
+    rather than a hash of whatever is true at click time.
+    """
+    rows = []
+    for state in _approval_states(conn, pending_only=True):
+        if not state["channels"]:
+            # Nothing left to publish to. Not shown, for the same reason an
+            # unattended channel is not shown: there is no action to offer.
+            continue
+        rows.append({**state, "fingerprint": _fingerprint(state)})
+    return rows
+
+
+def approval_payload_fingerprint(conn: Any, approval_id: int) -> str:
+    """The fingerprint for one approval. Raises `LookupError` if it has none."""
+    states = _approval_states(conn, approval_id=approval_id, pending_only=False)
+    if not states:
+        raise LookupError(f"no approvals row with id={approval_id}")
+    return _fingerprint(states[0])
+
+
+def resolve_pending_approval(
+    conn: Any,
+    approval_id: int,
+    *,
+    decided_via: str,
+    expected_fingerprint: str | None,
+    adapter_for: Callable[[ChannelTarget, str | None], Any] | None = None,
+    upload: Callable[[str, str | None], str] | None = None,
+    privacy_level: str = SELF_ONLY,
+    crash_at: str | None = None,
+) -> SubmitResult:
+    """
+    Publish an approval a human has already given, through the existing path.
+
+    This is the ONE function the dashboard's approve route may call for the
+    write path. It must not -- and does not -- reach into `db/outbox.py` or
+    write `publications` itself: the tail below is the identical
+    `approve_and_begin_now` -> `publish_item` pair that `submit_variant` uses,
+    so the dashboard is a second CALLER of REQ-001's chokepoint rather than a
+    second implementation of it.
+
+    The approval row is looked up WITHOUT requiring `decided_at IS NULL` in the
+    SQL, and that is still deliberate -- but it is no longer unguarded. The
+    original reasoning was that a dashboard-side "already decided?" check would
+    reimplement REQ-001 in the layer least able to get it right, and that a
+    replayed click travelling the real path meets `publish.guard`'s
+    `AlreadyPublished`. That covers exactly one case: an approval that already
+    PUBLISHED. It never covered a REJECTED one, which leaves no `publications`
+    row and no marker, so nothing downstream had anything to refuse against
+    (CR-02, 2026-09-08). The row is therefore still fetched in one query, and
+    the DECISION is checked here -- at the chokepoint every approval origin
+    reaches, not in a route.
+
+    Raises:
+        LookupError: no such approval row.
+        ApprovalAlreadyDecided: the row is not pending. `decision IS NULL` is
+            the only state that proceeds; rejected, approved, an unrecognised
+            value and an unreadable one all take the SAME branch, for the reason
+            absence and mismatch share the fingerprint's branch.
+        PayloadChanged: the fingerprint is absent or does not match what would
+            publish now. See that class -- absence and mismatch take the SAME
+            branch on purpose.
+        VariantNotPublishable and subclasses: as `submit_variant`, unchanged.
+    """
+    states = _approval_states(conn, approval_id=approval_id, pending_only=False)
+    if not states:
+        raise LookupError(f"no approvals row with id={approval_id}")
+    state = states[0]
+    content_item_id = int(state["content_item_id"])
+
+    # -- APPROVE WHAT THEY DECIDED ------------------------------------------
+    # Checked BEFORE the fingerprint, because it is the more fundamental
+    # refusal and because in the case that motivated it the fingerprint passes:
+    # `_fingerprint` hashes the payload and the channels' autonomy levels, not
+    # the decision, and after migration 017 a rejection's demotion is a no-op on
+    # an already-gated channel -- so the hash of a rejected approval is
+    # byte-identical to the one the operator was shown. "Approve what was shown"
+    # guarded the payload; this guards the half a human actually made.
+    #
+    # An ALLOWLIST. `_PENDING_DECISION` (NULL) is the only value that proceeds,
+    # and a decision this code cannot read at all resolves to
+    # `_UNREADABLE_DECISION`, which is not pending and so takes the identical
+    # refusal. Written the other way round -- `if decision == "rejected"` -- a
+    # future vocabulary, a casing difference or a query that stopped selecting
+    # the column would each restore the permissive default this project already
+    # paid for once (T-06-15).
+    decision = state.get("decision", _UNREADABLE_DECISION)
+    if decision is not _PENDING_DECISION:
+        log_event(
+            conn,
+            "publish.refused",
+            reason="already_decided",
+            approval_id=approval_id,
+            content_item_id=content_item_id,
+            decided_via=decided_via,
+            decision=str(decision),
+        )
+        raise ApprovalAlreadyDecided(
+            f"already_decided: approval {approval_id} is not pending -- it "
+            f"already carries the decision {str(decision)!r}. Nothing was "
+            f"published. A decision is not a stale row: if this item should go "
+            f"out, submit it again and let a human be asked once more.",
+            decision=decision,
+        )
+
+    # -- APPROVE WHAT WAS SHOWN ---------------------------------------------
+    # Absence first, and it is not a shortcut: "no fingerprint supplied" and
+    # "fingerprint mismatch" select the same rows and must take the same
+    # branch. If absence were allowed through, a forged or hand-built request
+    # would simply omit the field, and the check would protect only the
+    # well-behaved caller that did not need protecting. This project has
+    # already paid once for a permissive default that read a missing key as a
+    # pass (T-06-15).
+    actual = _fingerprint(state)
+    if not expected_fingerprint or expected_fingerprint != actual:
+        log_event(
+            conn,
+            "publish.payload_changed",
+            approval_id=approval_id,
+            content_item_id=content_item_id,
+            decided_via=decided_via,
+            supplied=expected_fingerprint or None,
+            actual=actual,
+        )
+        raise PayloadChanged(
+            f"payload_changed: approval {approval_id} was rendered against a "
+            f"different payload than the one that would publish now "
+            f"(supplied={expected_fingerprint or 'none'}, actual={actual}). "
+            f"Nothing was published. Re-read the row and approve it again."
+        )
+
+    # Platform-qualified so `_resolve_channels` can never be ambiguous: one
+    # brand legitimately uses the same @name on several platforms, and the
+    # unqualified form is exactly what sent a post to the wrong channel on
+    # 2026-08-31. Built BEFORE the gate check so the demotion below has the
+    # channel set even when the item never becomes publishable.
+    handles = [f"{c['platform']}:{c['handle']}" for c in state["channels"]]
+
+    # Same REQ-028 trigger as `submit_variant`, at the dashboard's own entry
+    # point. Both approval origins reach the gate through
+    # `_publishable_variant`, so both must reach the demotion through it too --
+    # a safety failure that costs a channel its autonomy on the CLI path and not
+    # on the dashboard path would make the governance rule depend on which
+    # button the operator pressed.
+    try:
+        item = _publishable_variant(conn, content_item_id)
+    except VariantGateFailed:
+        _demote_on_safety_gate_failure(conn, content_item_id, handles)
+        raise
+
+    if not handles:
+        raise VariantNotPublishable(
+            f"approval {approval_id} has no gated channel left to publish to. "
+            f"Every active channel on this asset is `unattended`, so the post "
+            f"was published at submit time without asking."
+        )
+    resolved = _resolve_channels(conn, int(state["asset_id"]), handles)
+
+    # -- refusal pass 1: the payload -----------------------------------------
+    # `post_info_for` is the ONLY construction site, and REQ-002/REQ-029 are
+    # enforced there and nowhere else on the publish path. Building a payload
+    # any other way here would be a second place for the AI-disclosure flag to
+    # be got wrong -- and the one whose tests nobody has written.
+    targets: list[ChannelTarget] = []
+    refusals: dict[int, ChannelResult] = {}
+    for channel_id, platform, _credential_ref in resolved:
+        # REQ-028's gate, re-read at the moment of publishing rather than
+        # trusted from the render. It is in the fingerprint too, so a change
+        # since render has already refused above; this is the belt to that
+        # braces, and it is cheap.
+        if autonomy_level_for(conn, channel_id) == UNATTENDED:
+            continue
+        try:
+            post_info = post_info_for(
+                conn,
+                platform=platform,
+                caption=item["caption"],
+                kind=item["kind"],
+                privacy_level=privacy_level,
+                content_uuid=item["content_uuid"],
+            )
+        except PlatformError as exc:
+            refusals[channel_id] = _refuse_channel(
+                conn,
+                content_item_id=content_item_id,
+                channel_id=channel_id,
+                platform=platform,
+                reason="payload_refused",
+                error=str(exc),
+            )
+            continue
+        targets.append(
+            ChannelTarget(channel_id=channel_id, platform=platform, post_info=post_info)
+        )
+
+    # -- refusal pass 2: the adapter -----------------------------------------
+    adapters = _adapters_for(conn, targets, resolved, adapter_for)
+    publishable: list[ChannelTarget] = []
+    for target in targets:
+        adapter = adapters.get(target.channel_id)
+        if isinstance(adapter, UnconfiguredAccount):
+            refusals[target.channel_id] = _refuse_channel(
+                conn,
+                content_item_id=content_item_id,
+                channel_id=target.channel_id,
+                platform=target.platform,
+                reason="account_not_configured",
+                error=adapter.reason,
+            )
+            continue
+        publishable.append(target)
+
+    if not publishable:
+        conn.execute(
+            "UPDATE content_items SET status = %s WHERE id = %s",
+            ("refused", content_item_id),
+        )
+        return SubmitResult(
+            content_item_id=content_item_id,
+            content_uuid=item["content_uuid"],
+            approval=None,
+            results=_in_request_order(resolved, refusals, []),
+        )
+
+    # The identical two-function tail the CLI path uses. Nothing between them.
+    approval = approve_and_begin_now(
+        conn,
+        approval_id,
+        content_item_id,
+        publishable,
+        decided_via=decided_via,
+    )
+    conn.execute(
+        "UPDATE content_items SET status = %s WHERE id = %s",
+        ("approved", content_item_id),
+    )
+    results = publish_item(
+        conn,
+        content_item_id,
+        publishable,
+        adapters,
+        upload if upload is not None else upload_asset,
+        crash_at=crash_at,
+        attempts=approval.attempts,
+    )
+    return SubmitResult(
+        content_item_id=content_item_id,
+        content_uuid=item["content_uuid"],
+        approval=approval,
+        results=_in_request_order(resolved, refusals, results),
+    )
 
 
 def _refuse_channel(

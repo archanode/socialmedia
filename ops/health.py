@@ -61,6 +61,7 @@ import argparse
 import dataclasses
 import logging
 import pathlib
+import subprocess
 import sys
 from typing import Any
 
@@ -72,14 +73,22 @@ from orchestrator.reaper import DEFAULT_STALE_AFTER_MINUTES
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "ACCOUNT_TOKEN_LAPSED_GRACE_HOURS",
+    "BLOCK_EVENT_CATEGORY",
+    "BLOCK_RATE_THRESHOLD",
+    "BLOCK_RATE_WINDOW_HOURS",
     "COOLDOWN_MINUTES",
     "DEAD_LETTER_AGE_HOURS",
     "Finding",
+    "HIGGSFIELD_SUBJECT",
     "INTENT_STALE_HOURS",
+    "ORCHESTRATOR_STARTED_CATEGORY",
+    "SEVERITY_BY_KIND",
     "SILENT_STOP_HOURS",
     "STALL_MULTIPLIER",
     "check_health",
     "health_job",
+    "severity_for",
 ]
 
 # Three reaper thresholds, not one. At one threshold a stale run is NORMAL --
@@ -106,6 +115,43 @@ DEAD_LETTER_AGE_HOURS = 24
 
 # Per-finding page suppression window.
 COOLDOWN_MINUTES = 60
+
+# D-59's block counter. The category is spelled in
+# `worker_scraper/browser.BLOCK_EVENT_CATEGORY` too -- deliberately, since this
+# module must not import the scraper worker package -- and
+# `tests/test_health.py::test_block_rate_the_ingest_seam_...` asserts the two
+# spellings and the ingest seam's spelling are one string.
+BLOCK_EVENT_CATEGORY = "scrape.blocked"
+
+# The trailing window and the count that crosses from "the internet" into "we
+# are being blocked".
+#
+# NOT CALIBRATED against any measured block rate, and labelled rather than
+# quietly chosen: no live block has ever been observed by this project, so
+# there is no distribution to set a threshold against. SPIKE-003's "90%" is a
+# SUCCESS RATE across 31 heterogeneous targets and is not a block-rate
+# projection for TikTok or Instagram -- `worker_scraper/browser.py` already
+# refuses to carry that number forward and neither does this.
+#
+# What the numbers ARE: the scrape lane runs weekly against a handful of
+# competitor targets, so five refusals inside six hours cannot be ordinary
+# noise at that volume. Both are module constants precisely so the first real
+# observation can move them without re-instrumenting anything.
+BLOCK_RATE_WINDOW_HOURS = 6
+BLOCK_RATE_THRESHOLD = 5
+
+# How long an ACTIVE account's access token may sit lapsed before the lapse
+# stops meaning "between posts" and starts meaning "nothing is renewing this".
+#
+# This is deliberately NOT a short lookahead window, and the reason is measured
+# rather than assumed. A TikTok access token lives 24h
+# (`connectors/tiktok_oauth.ACCESS_TTL_SECONDS`) and `TokenLifecycle.preflight`
+# renews it LAZILY -- at publish time, with a 5-minute skew -- so between two
+# posts a perfectly healthy account's token is expired by design. A check that
+# fired on "expires_at is in the past" would fire on the ordinary resting state
+# of a working system, every sweep, forever. One publishing cadence is the
+# shortest window in which a lapse is evidence of anything.
+ACCOUNT_TOKEN_LAPSED_GRACE_HOURS = 7 * 24
 
 
 @dataclasses.dataclass(frozen=True)
@@ -520,6 +566,402 @@ def _ffmpeg_toolchain(conn: psycopg.Connection) -> list[Finding]:
     ]
 
 
+#: Constant subject for the file-based Higgsfield credential: there is one
+#: credential file, so every sweep that finds it broken is the SAME alert.
+HIGGSFIELD_SUBJECT = "higgsfield"
+
+
+def _higgsfield_credential() -> list[Finding]:
+    """
+    Is the Higgsfield credential file in a state a human has to fix?
+
+    WHAT IS REPORTED, and what deliberately is not
+    -----------------------------------------------
+    Reported: the file is absent, or unreadable, or has no refresh token behind
+    the access token. Every one of those is unrecoverable by any code path in
+    this system -- the only fix is `higgsfield auth login` in a browser.
+
+    NOT reported: an access token whose `expires_at` has passed while a refresh
+    token is still there. CLAUDE.md deviation 5 records the measurement: that
+    token lives 24 HOURS and the CLI rotates it on use, silently, on a
+    read-only call (`[V, 2026-09-03]`). Paging on a lapsed access token would
+    page every single day on a healthy machine, and this module's whole
+    docstring is an argument that an alert firing on healthy behaviour is how a
+    working pager becomes a muted one.
+
+    The state that actually costs the account is the one CLAUDE.md flags as
+    still open: a crash inside the CLI's in-place rewrite losing the refresh
+    token. That is the third clause here.
+
+    Never raises, and never touches a token value: everything below reads the
+    fingerprinted snapshot, never the file.
+    """
+    try:
+        from generation.higgsfield_cli import CRED_PATH, credential_snapshot
+
+        snapshot = credential_snapshot()
+        cred_path = str(CRED_PATH)
+    except Exception as exc:  # noqa: BLE001
+        return [
+            Finding(
+                kind="credential.stale",
+                subject=HIGGSFIELD_SUBJECT,
+                title="The Higgsfield credential check could not run",
+                body=f"generation.higgsfield_cli was unusable: {exc!s}",
+            )
+        ]
+
+    reauth = (
+        "Re-authenticate with `higgsfield auth login` as the operator account. "
+        "Generation is blocked until the file is back."
+    )
+
+    if not snapshot.get("present"):
+        return [
+            Finding(
+                kind="credential.stale",
+                subject=HIGGSFIELD_SUBJECT,
+                title="There is no Higgsfield credential",
+                body=(
+                    f"No credential file at {cred_path}. Every image and video "
+                    f"generation call goes through the CLI and the CLI cannot "
+                    f"authenticate without it. {reauth}"
+                ),
+                detail={"present": False, "path": cred_path},
+            )
+        ]
+
+    if snapshot.get("unreadable"):
+        return [
+            Finding(
+                kind="credential.stale",
+                subject=HIGGSFIELD_SUBJECT,
+                title="The Higgsfield credential file is unreadable",
+                body=(
+                    f"{cred_path} exists but does not parse. The CLI rewrites "
+                    f"this file IN PLACE with no transactional guarantee, so an "
+                    f"unparseable read is the signature of a crash inside a "
+                    f"token rotation (T-03-01), not a formatting quirk. Do not "
+                    f"retry against it. {reauth}"
+                ),
+                detail={"present": True, "unreadable": True, "path": cred_path},
+            )
+        ]
+
+    if snapshot.get("refresh_fp") is None:
+        return [
+            Finding(
+                kind="credential.stale",
+                subject=HIGGSFIELD_SUBJECT,
+                title="The Higgsfield credential has no refresh token",
+                body=(
+                    f"{cred_path} holds an access token with nothing behind it. "
+                    f"That token lives 24 hours and there is now no way to renew "
+                    f"it, so generation stops working within the day and stays "
+                    f"broken. {reauth}"
+                ),
+                detail={
+                    "present": True,
+                    "has_refresh": False,
+                    "expires_at": snapshot.get("expires_at"),
+                    "path": cred_path,
+                },
+            )
+        ]
+
+    return []
+
+
+def _account_tokens(conn: psycopg.Connection) -> list[Finding]:
+    """
+    The SECOND credential source: `accounts.token_expires_at` (REQ-015).
+
+    One batched query, not one per account -- CLAUDE.md's Supabase-latency
+    constraint, and there is no reason to chatter for a table this small.
+
+    Scoped to `status = 'active'` on purpose. The only writer of
+    `token_expires_at` is `connectors/tiktok_oauth.py`'s refresh, which sets
+    `status = 'active'` in the same statement; a `pending` row is an OAuth flow
+    nobody has completed, which is a setup step rather than a credential that
+    went stale, and it would page forever without anything having broken.
+    """
+    rows = conn.execute(
+        """
+        SELECT a.id, a.credential_ref, a.token_expires_at, c.platform, c.handle,
+               EXTRACT(EPOCH FROM (now() - a.token_expires_at)) / 3600
+          FROM accounts a
+          JOIN channels c ON c.id = a.channel_id
+         WHERE a.status = 'active'
+           AND a.token_expires_at IS NOT NULL
+           AND a.token_expires_at < now() - make_interval(hours => %s)
+         ORDER BY a.id
+        """,
+        (ACCOUNT_TOKEN_LAPSED_GRACE_HOURS,),
+    ).fetchall()
+
+    findings = []
+    for account_id, credential_ref, expires_at, platform, handle, hours in rows:
+        findings.append(
+            Finding(
+                kind="credential.stale",
+                # Disjoint from HIGGSFIELD_SUBJECT by construction, so the two
+                # sources page independently instead of one suppressing the
+                # other for an hour on a shared key.
+                subject=f"account:{account_id}",
+                title=f"{platform} account {handle} has a stale token",
+                body=(
+                    f"Account {account_id} ({credential_ref}) has had an expired "
+                    f"access token for {int(hours)} hours -- past the "
+                    f"{ACCOUNT_TOKEN_LAPSED_GRACE_HOURS}h grace, which is longer "
+                    f"than one publishing cadence. Renewal happens lazily at "
+                    f"publish pre-flight (REQ-015), so a lapse this long means "
+                    f"either nothing has tried to publish or the refresh is "
+                    f"failing. The next scheduled post will abort before the "
+                    f"platform call rather than half-publish."
+                ),
+                detail={
+                    "account_id": account_id,
+                    "credential_ref": credential_ref,
+                    "platform": platform,
+                    "token_expires_at": expires_at,
+                    "lapsed_hours": int(hours),
+                },
+            )
+        )
+    return findings
+
+
+def _stale_credentials(conn: psycopg.Connection) -> list[Finding]:
+    """
+    ROADMAP criterion 5's "a stale token", across BOTH credential stores.
+
+    Two sources, one `kind`, disjoint `subject`s. They are checked together
+    because "can this system still authenticate to the things it needs" is one
+    question, and split into two kinds it would be two dashboard rows saying
+    half of it each.
+    """
+    return _higgsfield_credential() + _account_tokens(conn)
+
+
+def _block_rate(conn: psycopg.Connection) -> list[Finding]:
+    """
+    Is a platform refusing our scraper? ROADMAP criterion 5's third signal.
+
+    WHAT THIS COUNTS, AND WHAT IT REFUSES TO COUNT
+    -----------------------------------------------
+    It counts `scrape.blocked` only: HTTP 403/429 and challenge interstitials,
+    classified at the fetch boundary in `worker_scraper/browser.py` and written
+    by `research/scrape_ingest.py`.
+
+    It does NOT count `research.heal_rejected` or `research.canary_failed`.
+    Those measure selector drift -- a page that LOADED FINE and parsed wrong --
+    and D-59 rejected shipping them as a block-rate proxy. The two failures
+    look similar on a dashboard and want opposite responses: drift wants a
+    selector repair, blocking wants a slower cadence or a different browser.
+    Conflating them would send an operator to fix the wrong one at 3am, and
+    presenting a drift number AS a blocking number is the [M]-into-fact
+    laundering CLAUDE.md's evidence discipline exists to prevent.
+
+    Per-platform subject: TikTok blocking us and Instagram blocking us are two
+    incidents. A shared subject would suppress the second behind the first for
+    an hour.
+    """
+    rows = conn.execute(
+        """
+        SELECT COALESCE(detail->>'platform', 'unknown') AS platform,
+               count(*),
+               count(*) FILTER (WHERE detail->>'reason' = 'http_status'),
+               count(*) FILTER (WHERE detail->>'reason' = 'challenge_page'),
+               max(ts)
+          FROM events
+         WHERE category = %s
+           AND ts > now() - make_interval(hours => %s)
+         GROUP BY 1
+        HAVING count(*) >= %s
+         ORDER BY 1
+        """,
+        (BLOCK_EVENT_CATEGORY, BLOCK_RATE_WINDOW_HOURS, BLOCK_RATE_THRESHOLD),
+    ).fetchall()
+
+    findings = []
+    for platform, total, by_status, by_challenge, latest in rows:
+        findings.append(
+            Finding(
+                kind="scrape.block_rate",
+                subject=platform,
+                title=f"{platform} is blocking the scraper",
+                body=(
+                    f"{total} blocked fetch(es) on {platform} in the last "
+                    f"{BLOCK_RATE_WINDOW_HOURS}h -- {by_status} refused by HTTP "
+                    f"status (403/429) and {by_challenge} served a challenge or "
+                    f"captcha page. Most recent {latest}.\n\n"
+                    f"This is a BLOCK RATE, counted from refusals at the fetch "
+                    f"boundary. It is NOT the selector-drift signal: "
+                    f"research.heal_rejected and research.canary_failed measure "
+                    f"pages that loaded fine and parsed wrong, and they are not "
+                    f"counted here. A drift repair will not fix this one -- the "
+                    f"levers are pacing, the proxy, and the browser spec field."
+                ),
+                detail={
+                    "platform": platform,
+                    "blocked": total,
+                    "http_status": by_status,
+                    "challenge_page": by_challenge,
+                    "window_hours": BLOCK_RATE_WINDOW_HOURS,
+                    "threshold": BLOCK_RATE_THRESHOLD,
+                    "latest": latest,
+                },
+            )
+        )
+    return findings
+
+
+#: Constant subject: there is one orchestrator, so every sweep that finds it on
+#: an old build is the SAME alert.
+ORCHESTRATOR_SUBJECT = "orchestrator"
+
+#: The startup marker the orchestrator writes. Spelled here and in
+#: `orchestrator/main.py`; `tests/test_health.py` asserts the round trip.
+ORCHESTRATOR_STARTED_CATEGORY = "orchestrator.started"
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+
+def _current_git_sha() -> str | None:
+    """
+    The SHA on disk RIGHT NOW. `None` when git cannot answer.
+
+    None is the safe answer and is treated as "no evidence" by the caller, not
+    as a mismatch. `git` may be absent from the machine PATH under LocalSystem,
+    the deployment may not be a checkout at all, and neither is evidence that
+    the orchestrator is running stale code -- it is evidence about this
+    function's environment. A check that pages about its own environment is the
+    kind that gets muted.
+
+    Separated from `_build_identity` so tests can control it: the alternative
+    is a test that only passes on a machine whose git history happens to
+    cooperate, which is a test that measures the checkout.
+    """
+    try:
+        completed = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except Exception:  # noqa: BLE001 - git being unusable is not this job's problem
+        logger.info("git rev-parse was unusable; skipping the build-identity check")
+        return None
+    if completed.returncode != 0:
+        return None
+    sha = completed.stdout.strip()
+    return sha or None
+
+
+def _build_identity(conn: psycopg.Connection) -> list[Finding]:
+    """
+    Is the running orchestrator on the code that is currently checked out?
+
+    D-56 SPLIT THE DASHBOARD INTO ITS OWN SERVICE, WHICH IS WHY THIS EXISTS.
+    On 2026-09-08 the orchestrator ran an 80-minute-old build while everything
+    looked green, and two services on one machine makes that confusion easier
+    rather than harder. A health panel that reported ITS OWN version would have
+    shown green throughout.
+
+    This check cannot make that mistake, and the reason is worth being precise
+    about: it compares a SHA the ORCHESTRATOR wrote at its own startup against
+    a fresh read of the checkout on disk. The identity of whatever process is
+    running the check never enters the comparison, so the answer is the same
+    whoever asks. Do not "improve" this by falling back to the calling
+    process's own SHA when there is no marker -- that one line is exactly the
+    2026-09-08 failure, wearing the clothes of a robustness fix.
+
+    Silent in two cases, both deliberate:
+      * no startup marker -- the orchestrator has not run since this shipped,
+        or is not running at all. The second is `events.silent`'s job and it
+        does it better; double-paging one condition under two names is how a
+        pager loses its meaning.
+      * git cannot answer -- see `_current_git_sha`.
+    """
+    row = conn.execute(
+        "SELECT detail->>'git_sha', ts FROM events WHERE category = %s "
+        # The LATEST, never the first. Reading the earliest marker would leave
+        # this firing forever after an operator restarted onto the new build --
+        # i.e. after they did exactly what the page asked.
+        "ORDER BY id DESC LIMIT 1",
+        (ORCHESTRATOR_STARTED_CATEGORY,),
+    ).fetchone()
+    if row is None or not row[0]:
+        return []
+    running_sha, started_at = row[0], row[1]
+
+    checkout_sha = _current_git_sha()
+    if checkout_sha is None or checkout_sha == running_sha:
+        return []
+
+    return [
+        Finding(
+            kind="orchestrator.stale_build",
+            subject=ORCHESTRATOR_SUBJECT,
+            title="The orchestrator is running older code than the checkout",
+            body=(
+                f"The orchestrator started at {started_at} on {running_sha[:12]}; "
+                f"the working tree is now at {checkout_sha[:12]}. Every change "
+                f"committed since is on disk and NOT running, which is the "
+                f"2026-09-08 failure: an 80-minute-old build behind panels that "
+                f"all showed green.\n\n"
+                f"Restart the service to pick it up:\n"
+                f"    nssm restart MediaSystemOrchestrator\n"
+                f"Restarting the dashboard does not help -- since D-56 they are "
+                f"two services and this finding is about the other one."
+            ),
+            detail={
+                "running_sha": running_sha,
+                "checkout_sha": checkout_sha,
+                "started_at": started_at,
+            },
+        )
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Severity
+# ---------------------------------------------------------------------------
+
+#: What 07-06's health view reads to render the Critical / Warning tiering.
+#:
+#: `warning` is reserved for the two findings that describe a MISSING
+#: PRECONDITION rather than a system that has stopped: nothing is failing yet
+#: and nothing has been lost, but the next run of the affected lane will fail.
+#: Everything else is a system that is already not doing its job.
+SEVERITY_BY_KIND: dict[str, str] = {
+    "pipeline.stalled": "critical",
+    "spend.refused": "critical",
+    "events.silent": "critical",
+    "dead_letter.unresolved": "critical",
+    "intent.stale": "critical",
+    "asset_bucket": "warning",
+    "ffmpeg_toolchain": "warning",
+    "credential.stale": "critical",
+    "scrape.block_rate": "warning",
+    "orchestrator.stale_build": "critical",
+}
+
+
+def severity_for(kind: str) -> str:
+    """
+    The severity of a finding kind. Unmapped kinds are `critical`.
+
+    Loud by default, never silently downgraded. A check added later without an
+    entry here should shout rather than whisper -- if the fallback were
+    `warning`, forgetting the map entry would quietly demote a real alert and
+    nothing would notice.
+    """
+    return SEVERITY_BY_KIND.get(kind, "critical")
+
+
 CHECKS = (
     _stalled_runs,
     _spend_refusals,
@@ -528,6 +970,9 @@ CHECKS = (
     _stale_intents,
     _asset_bucket,
     _ffmpeg_toolchain,
+    _stale_credentials,
+    _block_rate,
+    _build_identity,
 )
 
 
@@ -578,11 +1023,29 @@ def check_health(
         # intent kind), and splatting collides with this event's own `kind`
         # with a TypeError from inside the failure-reporting path -- i.e. the
         # health check would crash on precisely the condition it was reporting.
+        #
+        # `severity`, `title` and `body` are recorded HERE, by the process that
+        # ran the check, and that is a D-56 requirement rather than a
+        # convenience. The dashboard is a separate service and
+        # `tests/test_health.py::test_build_identity_is_not_reachable_from_the_
+        # dashboard_process` forbids it from importing this module at all -- so
+        # a health panel that wanted to tier findings would otherwise have to
+        # keep its own copy of `SEVERITY_BY_KIND`, which is a second severity
+        # policy that can disagree with this one about how loud a real problem
+        # is. Writing the severity into the event means the operator reads the
+        # tier the CHECK assigned, not one a reader re-derived later.
+        #
+        # `severity_for`, not a `.get`: an unmapped kind must come out
+        # `critical`, and going through the function is what keeps that
+        # loud-by-default rule in one place.
         log_event(
             conn,
             "health.finding",
             kind=finding.kind,
             subject=finding.subject,
+            severity=severity_for(finding.kind),
+            title=finding.title,
+            body=finding.body,
             detail=finding.detail,
         )
         if finding.key in suppressed:

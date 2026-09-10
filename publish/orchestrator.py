@@ -57,6 +57,7 @@ import psycopg
 from connectors.ports import AccountStatusUnavailable, extract_post_id
 from db.client import log_event
 from db.outbox import CrashInjected, begin_intent, clear_intent, pending_intents
+from ops.graduation import DEMOTED_BY_REJECTION, demote
 from publish.guard import (
     PublishRefused,
     enforce_attributes_present,
@@ -65,6 +66,7 @@ from publish.guard import (
 )
 
 __all__ = [
+    "ApprovalAlreadyDecided",
     "ApprovalOutcome",
     "ChannelResult",
     "ChannelTarget",
@@ -72,7 +74,9 @@ __all__ = [
     "NotApproved",
     "ProvenanceLost",
     "approve_and_begin",
+    "approve_and_begin_now",
     "publish_item",
+    "request_approval",
 ]
 
 #: The outbox `kind` for this path. Joins `token_refresh` as a second kind; the
@@ -98,6 +102,38 @@ class NeedsOperator(Exception):
 
 class NotApproved(Exception):
     """The operator did not approve, or never answered. Nothing was published."""
+
+
+class ApprovalAlreadyDecided(Exception):
+    """
+    This approval already carries a human decision. Nothing was published.
+
+    CR-02 (2026-09-08 review). `approvals.decision` is the half of an approval a
+    HUMAN actually made, and until this existed nothing on the publish path ever
+    read it. The payload fingerprint guards WHAT publishes -- item, variant,
+    caption, bytes, channel set, autonomy -- and deliberately not the decision,
+    so a rejected approval re-approved from a stale dashboard tab produced a
+    byte-identical hash, sailed through every check, published to a live brand
+    channel, and then overwrote `decision='rejected'` with `'approved'`. The
+    operator's "no" was gone from the record, which is worse than the publish.
+
+    `AlreadyPublished` does not cover it. That guard needs a `publications` row,
+    and a rejection leaves none -- no row, no marker, nothing to refuse against.
+
+    The refusal is an ALLOWLIST, not a denylist of bad decisions: `decision IS
+    NULL` is the only state that means "still awaiting a human", and every other
+    value -- `rejected`, `approved`, a vocabulary this code has not been taught,
+    or a decision that could not be read at all -- takes this same branch. A
+    check written as `if decision == "rejected"` would be the permissive default
+    T-06-15 already cost this project once, and the fingerprint refusal's own
+    "absence and mismatch take the SAME branch" note says why.
+
+    Carries `.decision` so a caller can say WHICH decision without re-querying.
+    """
+
+    def __init__(self, message: str, *, decision: object = None) -> None:
+        super().__init__(message)
+        self.decision = decision
 
 
 class ProvenanceLost(Exception):
@@ -323,6 +359,184 @@ def _await_operator_decision(
     return None, None
 
 
+#: The `approvals.decided_via` vocabulary, from the column's own CHECK in
+#: migration 002. The schema anticipated all three origins before any of them
+#: existed; Phase 7 is what makes the second one real.
+DECIDED_VIA = ("telegram", "dashboard", "auto")
+
+
+def request_approval(
+    conn: psycopg.Connection,
+    content_item_id: int,
+    notifier: Any = None,
+    *,
+    text: str | None = None,
+    channel_count: int | None = None,
+) -> int:
+    """
+    Open a PENDING approval, and page the operator only if there is one to page.
+
+    Returns the new `approvals.id`. The row is INSERTed with `decision` NULL
+    because the schema's own comment says a row exists from the moment approval
+    is REQUESTED -- `idx_approvals_pending` is built for exactly that read, and
+    it is what the dashboard's queue selects on.
+
+    `notifier=None` is a first-class silent mode, not a convenience. Both new
+    callers need the row without the Telegram round trip: the dashboard, where
+    the operator is already looking at the page, and 07-02's auto-publish, where
+    there is no operator by definition. Making silence an explicit argument is
+    what stops a future caller from discovering that loading a web page sends a
+    push notification to somebody's phone.
+    """
+    approval_id = conn.execute(
+        "INSERT INTO approvals (content_item_id) VALUES (%s) RETURNING id",
+        (content_item_id,),
+    ).fetchone()[0]
+
+    if notifier is not None:
+        notifier.request_approval(
+            text
+            or (
+                f"Publish content item {content_item_id} to "
+                f"{channel_count} channel(s)?"
+            ),
+            content_item_id,
+        )
+    return int(approval_id)
+
+
+def _finalize_decision(
+    conn: psycopg.Connection,
+    approval_id: int,
+    content_item_id: int,
+    channels: Sequence[ChannelTarget],
+    *,
+    decided_via: str,
+) -> ApprovalOutcome:
+    """
+    D-39's transaction, extracted so there is exactly ONE of it.
+
+    This is the block REQ-001's *same-transaction* wording is about: the
+    approvals DECISION write and every per-channel `begin_intent` marker commit
+    together or not at all. It was lifted verbatim out of `approve_and_begin`
+    when the dashboard became a second approval origin -- parameterized on
+    `decided_via` and on an EXISTING `approval_id`, and otherwise unchanged.
+
+    Extracting it was the whole point of that refactor. The alternative was a
+    dashboard path with its own copy of this transaction, which is how two
+    publish implementations start: not by anyone deciding to write a second one,
+    but by a second caller needing four of these five lines.
+
+    `tests/test_publish_idempotency.py::test_the_approval_decision_and_every_
+    intent_share_one_transaction` asserts the structure of this function, and
+    that BOTH entry points reach it.
+
+    Raises:
+        ApprovalAlreadyDecided: the row already carries a human decision. The
+            transaction rolls back, so no intent marker is left behind either.
+    """
+    if decided_via not in DECIDED_VIA:
+        # Refused here rather than left to the CHECK constraint. The constraint
+        # would raise mid-transaction, after `begin_intent` markers had been
+        # created in the same block -- correct, but a rollback diagnosed from a
+        # constraint name instead of from the caller's own bad argument.
+        raise ValueError(
+            f"decided_via must be one of {DECIDED_VIA}, got {decided_via!r}"
+        )
+
+    attempts: dict[int, str] = {}
+    # ONE transaction: the decision and every per-channel marker. psycopg nests
+    # begin_intent's own transaction as a SAVEPOINT, so this commits as a unit --
+    # REQ-001's "written in the same transaction as approval", literally.
+    with conn.transaction():
+        # `AND decision IS NULL` -- CR-02/WR-10 (2026-09-08 review).
+        #
+        # Without it this UPDATE is a blind overwrite of whatever a human
+        # already decided. Two distinct harms came through the same missing
+        # clause: a REJECTED approval re-approved from a stale tab published and
+        # then recorded itself as approved (CR-02), and a replayed approve of an
+        # already-published Telegram decision moved `decided_at` to now() and
+        # rewrote `decided_via` to say the dashboard did it (WR-10). The first
+        # is a live post nobody authorised; the second silently destroys the
+        # audit answer to "who approved this, and how", which
+        # `approve_and_begin_now`'s own docstring names as the property worth
+        # protecting.
+        #
+        # Refused HERE as well as in `ops.submit.resolve_pending_approval`, and
+        # that is not redundancy for its own sake: this is the single write, in
+        # the single transaction, that every approval origin passes through. A
+        # guard only at the caller protects the callers that exist today.
+        decided = conn.execute(
+            "UPDATE approvals SET decision = %s, decided_at = now(), "
+            "decided_via = %s WHERE id = %s AND decision IS NULL",
+            ("approved", decided_via, approval_id),
+        ).rowcount
+        if decided != 1:
+            # Raised inside the block, so the transaction rolls back and no
+            # intent marker survives -- the decision and the markers commit
+            # together or not at all, in both directions.
+            raise ApprovalAlreadyDecided(
+                f"approval {approval_id} is not pending: nothing was updated, so "
+                f"a human decision already exists on that row and this call "
+                f"would have overwritten it. Nothing was published. Re-submit "
+                f"the item if it genuinely should go out.",
+            )
+        for target in channels:
+            key = idempotency_key_for(content_item_id, target.channel_id)
+            attempts[target.channel_id] = begin_intent(
+                conn,
+                KIND,
+                key,
+                payload={
+                    # REFERENCES only. Never a credential, never a payload, never
+                    # a URL that could expire -- recovery resolves what it needs
+                    # from these three.
+                    "content_item_id": content_item_id,
+                    "channel_id": target.channel_id,
+                    "platform": target.platform,
+                },
+            )
+
+    return ApprovalOutcome(
+        approval_id=approval_id, decision="approved", attempts=attempts
+    )
+
+
+def approve_and_begin_now(
+    conn: psycopg.Connection,
+    approval_id: int,
+    content_item_id: int,
+    channels: Sequence[ChannelTarget],
+    *,
+    decided_via: str,
+) -> ApprovalOutcome:
+    """
+    Finalize an approval a human has ALREADY given, against an existing row.
+
+    The dashboard's entry point, and 07-02's. No notifier, no poll: by the time
+    this is called the decision has been made -- on a web page the operator is
+    looking at, or by an autonomy level the operator set deliberately.
+
+    It takes an EXISTING `approval_id` rather than inserting one, and that is
+    the property worth protecting. Inserting a second `approvals` row for a
+    decision that already has one would leave the queue showing a pending row
+    forever after the post went out, and would break the audit answer to "who
+    approved this, and how" by having two candidate rows.
+
+    REQ-002 is preserved BY CONSTRUCTION rather than by a parallel check here:
+    every `ChannelTarget` reaching this function was built by
+    `ops.submit.post_info_for`, the single payload construction site where the
+    AI-disclosure flag is set, and `publish.guard` re-checks it below.
+    """
+    return _finalize_decision(
+        conn,
+        approval_id,
+        content_item_id,
+        channels,
+        decided_via=decided_via,
+    )
+
+
 def approve_and_begin(
     conn: psycopg.Connection,
     content_item_id: int,
@@ -343,19 +557,17 @@ def approve_and_begin(
 
     Raises `NotApproved` if the operator rejected or never answered. Nothing is
     published and no marker exists in that case, so a later re-submit is clean.
-    """
-    approval_id = conn.execute(
-        "INSERT INTO approvals (content_item_id) VALUES (%s) RETURNING id",
-        (content_item_id,),
-    ).fetchone()[0]
 
-    notifier.request_approval(
-        text
-        or (
-            f"Publish content item {content_item_id} to "
-            f"{len(channels)} channel(s)?"
-        ),
-        content_item_id,
+    UNCHANGED EXTERNALLY as of Phase 7. Same signature, same raises, same return
+    type, same `decided_via='telegram'`. Its body is now three calls
+    (`request_approval` -> `_await_operator_decision` -> `_finalize_decision`)
+    instead of three inline blocks, because the dashboard needed the first and
+    third without the second. `ops/submit.py`'s two call sites did not change,
+    and `tests/test_outbox.py -k approve` plus `tests/test_publish_idempotency.py`
+    are the gate on that claim.
+    """
+    approval_id = request_approval(
+        conn, content_item_id, notifier, text=text, channel_count=len(channels)
     )
 
     decision, callback_id = _await_operator_decision(
@@ -376,6 +588,20 @@ def approve_and_begin(
                 "decided_via = %s WHERE id = %s",
                 ("rejected", "telegram", approval_id),
             )
+            # REQ-028: "any safety-gate failure or MANUAL REJECTION demotes it
+            # back." Every channel this post was aimed at, not one -- the
+            # operator rejected the ITEM, and they were being asked about all of
+            # these at once. A rejection is the strongest signal there is that a
+            # channel is not ready to publish without asking, because it is the
+            # human saying so directly rather than a gate inferring it.
+            #
+            # Deliberately NOT applied to the no-answer branch below. Silence is
+            # not a rejection -- the operator was asleep, or the poll window
+            # expired -- and the row stays PENDING for exactly that reason.
+            # Demoting on a timeout would let an unreachable phone quietly gate
+            # the whole portfolio.
+            for target in channels:
+                demote(conn, target.channel_id, reason=DEMOTED_BY_REJECTION)
         # No decision at all leaves the row PENDING (decision NULL, decided_at
         # NULL) rather than inventing a rejection the operator never made.
         log_event(
@@ -390,33 +616,9 @@ def approve_and_begin(
             f"(decision={decision!r}); nothing published"
         )
 
-    attempts: dict[int, str] = {}
-    # ONE transaction: the decision and every per-channel marker. psycopg nests
-    # begin_intent's own transaction as a SAVEPOINT, so this commits as a unit --
-    # REQ-001's "written in the same transaction as approval", literally.
-    with conn.transaction():
-        conn.execute(
-            "UPDATE approvals SET decision = %s, decided_at = now(), "
-            "decided_via = %s WHERE id = %s",
-            ("approved", "telegram", approval_id),
-        )
-        for target in channels:
-            key = idempotency_key_for(content_item_id, target.channel_id)
-            attempts[target.channel_id] = begin_intent(
-                conn,
-                KIND,
-                key,
-                payload={
-                    # REFERENCES only. Never a credential, never a payload, never
-                    # a URL that could expire -- recovery resolves what it needs
-                    # from these three.
-                    "content_item_id": content_item_id,
-                    "channel_id": target.channel_id,
-                    "platform": target.platform,
-                },
-            )
-
-    return ApprovalOutcome(approval_id=approval_id, decision="approved", attempts=attempts)
+    return _finalize_decision(
+        conn, approval_id, content_item_id, channels, decided_via="telegram"
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -1,0 +1,378 @@
+"""
+Read-only reporting queries: spend, performance, and the last health run.
+
+WHY THESE LIVE HERE AND NOT IN `dashboard/`. `dashboard/__init__.py` states the
+rule and 07-02 made it a test: "This package is a CALLER of the business logic,
+never a home for it. Anything that decides something belongs below both surfaces
+-- in `ops/` or `publish/` -- so the scheduled pipeline and the dashboard reach
+the same code, not two copies of it."
+`tests/test_dashboard_graduation.py::test_the_route_never_writes_the_autonomy_
+column_itself` walks the whole `dashboard/` package and fails on ANY `execute`
+call, reads included. That looks strict for a SELECT and is not: the functions
+below DECIDE things. Which publications count as matured is REQ-004. Which spend
+counts toward the cap is REQ-009's window. What "the last health run" means is
+the `health.checked` marker's semantics. A decision made inside a route is a
+decision only the web surface obeys, and the next caller -- a CLI report, a
+Telegram digest, a weekly summary agent -- would arrive at its own answer.
+
+EVERYTHING HERE IS A PURE READ. No function in this module writes a row, and
+none should. The dashboard's one state-changing path goes through
+`ops.backup.verify_restore`; its other two go through `ops.submit` and
+`ops.graduation`.
+
+CONNECTIONS ARE PASSED IN, never opened. `db/client.py::get_conn` is the D-05
+chokepoint and `tests/test_permission_discipline.py` enforces that nothing else
+constructs one -- but the stronger reason here is composition: the dashboard's
+home page renders five sections on ONE checkout, and a function that opened its
+own would make that page cost five.
+
+EVERY `execute` BELOW TAKES ONE PLAIN STRING LITERAL, and that is a rule rather
+than a style (WINDOWS #51). This module names `post_scores` in prose, so
+`tests/test_scorecard_writer.py`'s Rule D applies to every `execute` here: SQL
+passed as a NAME cannot be read by the scanner at all, and "cannot be scanned"
+lands in the same branch as "violates". The module-level SQL constants this file
+shipped with in 07-06 were exactly that shape, and the scan was red on them from
+`f6506c8` until this was fixed -- REQ-007's clause-1 scan failing project-wide
+because a REPORT held its SELECTs in a variable. `learning/scorecards.py` and
+`sandbox/calibration.py` already write their SQL this way for the same reason.
+The explanatory prose the constants carried is kept, in the comments above each
+literal; a scan whose only fix is "stop explaining the rule" would be a scan
+that deletes the rule.
+
+THE SCORE TABLE IS NOT READ HERE AT ALL. `channel_performance_rows` used to
+`LEFT JOIN post_scores` and aggregate it in SQL; it now asks
+`learning.scorecards.read_matured_post_scores` -- plan 08-02's single ACCESSOR,
+the one legal route to that table from outside `learning/` -- and aggregates the
+typed records it returns in Python. Inlining the literal alone would have turned
+the scan green while leaving a second, independent reading of REQ-004's
+maturation rule sitting in this file: the maturity filter now lives in exactly
+one place, and this module cannot disagree with it because it no longer states
+it.
+"""
+
+from __future__ import annotations
+
+import json
+from decimal import Decimal
+
+import psycopg
+
+from learning.scorecards import read_matured_post_scores
+from learning.scoring import CENTRAL_METRIC_BY_PLATFORM
+from metrics.collector import DEFAULT_MATURATION_DAYS, MATURATION_DAYS
+
+__all__ = [
+    "asset_spend_rows",
+    "channel_performance_rows",
+    "latest_health_run",
+    "list_assets",
+]
+
+
+def list_assets(conn: psycopg.Connection) -> list[dict]:
+    """
+    Every asset's id, slug and name -- for the project-selector nav control.
+
+    ONE statement, whole portfolio, on the same "two queries, never a per-asset
+    loop" discipline the rest of this module states and tests
+    (`test_the_whole_portfolio_costs_two_queries_regardless_of_asset_count`).
+    Callers scope what THIS returns via `dashboard.asset_scope.scope_by_asset`
+    and `resolve_selected_asset` -- this function itself never filters, because
+    the selector control needs every asset listed regardless of which one, if
+    any, is currently selected.
+    """
+    rows = conn.execute(
+        "SELECT id, slug, name FROM assets ORDER BY name, id"
+    ).fetchall()
+    return [
+        {"asset_id": int(asset_id), "slug": slug, "name": name}
+        for asset_id, slug, name in rows
+    ]
+
+
+def asset_spend_rows(conn: psycopg.Connection, window_days: int) -> list[dict]:
+    """
+    Rolling spend per asset over `window_days`. ONE statement, whole portfolio.
+
+    `window_days` is REQUIRED with no default, on `db.spend_guard.check_spend_cap`'s
+    precedent and for its reason: $300 per 7 days and $300 per 30 days are
+    different circuit breakers wearing the same number, so a caller that knows
+    only half the answer must be impossible to write.
+
+    Decimal, not float. This column is summed and compared against the threshold
+    that decides whether the system may keep spending money, and binary floating
+    point accumulates error in exactly that operation.
+    """
+    # LEFT JOIN so an asset that has spent nothing still appears -- an asset
+    # missing from this list would read as "not configured" when it means "has
+    # not cost anything yet", and those are opposite pieces of news.
+    #
+    # The window predicate is `recorded_at > now() - interval`, matching
+    # `db.spend_guard.rolling_spend` EXACTLY. A `>=` here would report a spend
+    # the breaker does not count, so the percentage on screen would stop being
+    # the percentage the breaker sees.
+    rows = conn.execute(
+        """
+        SELECT a.id,
+               a.slug,
+               a.name,
+               a.status,
+               COALESCE(SUM(c.amount_usd), 0) AS spend
+          FROM assets a
+          LEFT JOIN cost_ledger c
+            ON c.asset_id = a.id
+           AND c.recorded_at > now() - make_interval(days => %s)
+         GROUP BY a.id, a.slug, a.name, a.status
+         ORDER BY a.name, a.id
+        """,
+        (window_days,),
+    ).fetchall()
+    return [
+        {
+            "asset_id": int(asset_id),
+            "slug": slug,
+            "name": name,
+            "status": status,
+            "spend": Decimal(spend),
+        }
+        for asset_id, slug, name, status, spend in rows
+    ]
+
+
+def channel_performance_rows(conn: psycopg.Connection) -> list[dict]:
+    """
+    Per-channel publish and score counts, for the whole portfolio.
+
+    `matured` is computed against `metrics.collector.MATURATION_DAYS` -- REQ-004's
+    numbers, IMPORTED rather than restated. A second copy anywhere could drift
+    from the one the collector obeys, and a reader would then be told a post was
+    ready to judge before the collector agreed.
+
+    `reach` is read through `learning.scoring.CENTRAL_METRIC_BY_PLATFORM`, the
+    one documented place the cross-platform "views" mapping lives (D-44). This
+    module does not decide that TikTok views and Instagram reach are the same
+    thing; it asks the module that already owns the question.
+
+    THE FOUR SCORE COLUMNS COME FROM THE ACCESSOR, NOT FROM SQL. `scored`,
+    `avg_score`, `best_percentile` and `breakouts` are aggregated in Python over
+    what `learning.scorecards.read_matured_post_scores` returns. That reader is
+    scoped to ONE asset by construction (REQ-013: an unscoped read of every
+    matured score in the system has no legitimate caller), so the cost of this
+    report is ONE statement plus ONE call per asset THAT HAS PUBLISHED SOMETHING
+    -- never one per channel, never one per publication, and never one for an
+    asset whose channels hold no publications, because a publication that does
+    not exist cannot have been scored. That is the batching CLAUDE.md's D-01
+    demands: Supabase is across the network and this page is refreshed on a
+    phone over Tailscale.
+
+    TWO BEHAVIOURS CHANGED WITH THE ROUTE, both narrowly and both deliberately:
+
+    * `breakouts` counts breakouts among MATURED scores only. The old SQL
+      counted `FILTER (WHERE ps.breakout)` with no maturity predicate beside the
+      three filters that had one -- so an unmatured breakout would have been
+      counted on a panel whose every other score number excluded it. REQ-004
+      forbids scoring before the window closes, so such a row is a violation
+      rather than a case; counting it was the inconsistency, not this.
+    * `learning.scorecards.PublicationAssetAmbiguous` propagates. It is raised
+      when a publication's content item and channel name different assets, and
+      it is not caught here on purpose: the panel attributes spend and
+      performance PER BRAND, and a row belonging to no asset in particular is
+      exactly what REQ-013 says must not be resolved quietly. No path in this
+      system produces one today.
+    """
+    maturation = json.dumps(MATURATION_DAYS)
+    central_metric = json.dumps(CENTRAL_METRIC_BY_PLATFORM)
+
+    # Driven FROM `channels` rather than from `publications`, which is
+    # load-bearing for the cold start: driving from `publications` would make a
+    # channel that has never published invisible, and an invisible channel
+    # cannot appear in the empty-state copy naming which platform's maturation
+    # window the operator is waiting on -- the entire content of that copy.
+    #
+    # The maturation map and the central-metric map arrive as JSONB PARAMETERS
+    # rather than being interpolated, so this stays one literal string with
+    # bound parameters and adding a platform to either dict changes no SQL.
+    #
+    # `publication_ids` is what replaces the score join: the ids of this
+    # channel's published posts, so the accessor's per-asset records can be
+    # attributed back to a channel WITHOUT this query naming the score table.
+    # It is aggregated in the same statement rather than fetched in a second
+    # one, so the round-trip count did not change.
+    rows = conn.execute(
+        """
+        SELECT ch.asset_id,
+               ch.id                                        AS channel_id,
+               ch.platform,
+               ch.handle,
+               COALESCE((%s::jsonb ->> ch.platform)::int, %s) AS maturation_days,
+               count(p.id)                                  AS published,
+               count(p.id) FILTER (
+                   WHERE p.published_at IS NOT NULL
+                     AND p.published_at
+                         <= now() - make_interval(
+                                days => COALESCE(
+                                    (%s::jsonb ->> ch.platform)::int, %s))
+               )                                            AS matured,
+               array_agg(p.id) FILTER (
+                   WHERE p.id IS NOT NULL
+               )                                            AS publication_ids,
+               sum(reading.value)                           AS reach
+          FROM channels ch
+          LEFT JOIN publications p
+            ON p.channel_id = ch.id
+           AND p.status = 'published'
+          LEFT JOIN LATERAL (
+              SELECT max(m.value) AS value
+                FROM metrics_timeseries m
+               WHERE m.publication_id = p.id
+                 AND m.metric_name = (%s::jsonb ->> ch.platform)
+          ) reading ON true
+         GROUP BY ch.asset_id, ch.id, ch.platform, ch.handle
+         ORDER BY ch.platform, ch.handle, ch.id
+        """,
+        (
+            maturation,
+            DEFAULT_MATURATION_DAYS,
+            maturation,
+            DEFAULT_MATURATION_DAYS,
+            central_metric,
+        ),
+    ).fetchall()
+
+    #: One asset's matured scores, keyed by publication, fetched at most once
+    #: however many channels that asset owns.
+    by_asset: dict[int, dict[int, object]] = {}
+    out: list[dict] = []
+
+    for row in rows:
+        asset_id = int(row[0])
+        # NULL, not an empty array, when the FILTER matched nothing -- a channel
+        # that has published nothing at all.
+        publication_ids = [int(pid) for pid in (row[7] or ())]
+
+        if publication_ids and asset_id not in by_asset:
+            by_asset[asset_id] = {
+                record.publication_id: record
+                for record in read_matured_post_scores(conn, asset_id=asset_id)
+            }
+        scored_by_publication = by_asset.get(asset_id, {})
+
+        # Only this channel's published posts. The old `LEFT JOIN post_scores`
+        # hung off a `publications` join already narrowed to `status =
+        # 'published'`, so a score on a publication in any other state was never
+        # counted, and is not counted now either.
+        scores = [
+            scored_by_publication[pid]
+            for pid in publication_ids
+            if pid in scored_by_publication
+        ]
+
+        # `is not None`, never `or 0` and never truthiness. A composite of 0.0
+        # is a post that was measured and scored zero; a composite of NULL is a
+        # post nothing has scored. `avg()` in SQL skipped the NULLs and kept the
+        # zeros, and so does this -- see `MaturedPostScore`'s docstring, where
+        # collapsing the two is named as the defect these fields exist to
+        # prevent.
+        composites = [
+            s.composite_score for s in scores if s.composite_score is not None
+        ]
+        percentiles = [
+            s.percentile_rank for s in scores if s.percentile_rank is not None
+        ]
+
+        out.append(
+            {
+                "asset_id": asset_id,
+                "channel_id": int(row[1]),
+                "platform": row[2],
+                "handle": row[3],
+                "maturation_days": int(row[4]),
+                "published": int(row[5]),
+                "matured": int(row[6]),
+                "scored": len(scores),
+                # None, not 0.0, when nothing measurable is in there. "Scored
+                # zero" and "nothing scored" are opposite pieces of news and the
+                # panel renders them differently.
+                "avg_score": (
+                    (sum(composites) / len(composites)) if composites else None
+                ),
+                "best_percentile": max(percentiles) if percentiles else None,
+                "breakouts": sum(1 for s in scores if s.breakout),
+                "reach": row[8],
+            }
+        )
+
+    return out
+
+
+def latest_health_run(conn: psycopg.Connection) -> dict:
+    """
+    The last completed health check, or the fact that none has run.
+
+    Returns `{"checked": False, "checked_at": None, "findings": []}` when no
+    `health.checked` marker exists at all, and `checked=True` with an empty
+    `findings` list when a run completed and found nothing.
+
+    THOSE TWO ARE NOT THE SAME STATE and this function's whole job is to keep
+    them distinguishable. Both produce an absence of `health.finding` rows;
+    conflating them lets a dashboard report green for a system nobody has ever
+    looked at, which is worse than reporting nothing.
+
+    Does NOT import `ops.health`, deliberately even though it sits beside it:
+    the dashboard is forbidden from reaching that module (D-56, enforced by
+    `tests/test_health.py`), so keeping this reader import-free of it means the
+    dashboard can call this without the ban becoming a technicality about which
+    file the import is written in. The severity is read from the event, where
+    `check_health` recorded it.
+    """
+    # "Belongs to it" is an id RANGE, not a timestamp window, and that is the
+    # only correct reading. `ops.health.check_health` writes its findings FIRST
+    # and its `health.checked` marker LAST, so a run's findings are exactly the
+    # `health.finding` rows between the previous marker and the latest one.
+    #
+    # A `ts > now() - interval` window would be wrong twice: it would sweep in
+    # the previous run's findings on a fast cadence, and it would return NOTHING
+    # for a system whose last check was yesterday -- which a panel renders as
+    # all-clear, the precise failure the health view exists to prevent.
+    #
+    # ZERO ROWS MEANS NEVER CHECKED. One row with a NULL finding means checked
+    # with nothing wrong. Both states come back from the same statement, so a
+    # reader cannot get one of them from a stale connection and disagree with
+    # itself.
+    rows = conn.execute(
+        """
+        WITH checks AS (
+            SELECT id, ts, detail,
+                   lag(id) OVER (ORDER BY id) AS prev_id
+              FROM events
+             WHERE category = 'health.checked'
+        ),
+        latest AS (
+            SELECT * FROM checks ORDER BY id DESC LIMIT 1
+        )
+        SELECT latest.id       AS checked_id,
+               latest.ts       AS checked_at,
+               f.id            AS finding_id,
+               f.detail        AS finding_detail
+          FROM latest
+          LEFT JOIN events f
+            ON f.category = 'health.finding'
+           AND f.id > COALESCE(latest.prev_id, 0)
+           AND f.id < latest.id
+         ORDER BY f.id
+        """
+    ).fetchall()
+    if not rows:
+        return {"checked": False, "checked_at": None, "findings": []}
+
+    findings = []
+    for _checked_id, _checked_at, finding_id, finding_detail in rows:
+        if finding_id is None:
+            # The LEFT JOIN's "checked, nothing wrong" row. Not a finding.
+            continue
+        detail = finding_detail
+        if isinstance(detail, str):
+            detail = json.loads(detail)
+        findings.append({"event_id": int(finding_id), **(detail or {})})
+
+    return {"checked": True, "checked_at": rows[0][1], "findings": findings}

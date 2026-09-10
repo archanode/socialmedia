@@ -1,0 +1,73 @@
+{#
+  Autonomy, as a SECTION -- included by index.html and by the standalone
+  graduation.html.
+
+  The empty state is the honest default (D-54), same as the approval queue: a
+  bare table with no rows is indistinguishable from a page that failed to load.
+#}
+<section id="graduation" aria-labelledby="graduation-heading">
+  <h2 id="graduation-heading">Autonomy</h2>
+
+  <p class="panel-lede">
+    Which channels publish without asking. A channel earns Unattended by
+    clearing the graduation thresholds across a window of cycles; a safety-gate
+    failure or a rejection pulls it back immediately.
+  </p>
+
+  {#
+    DISCLOSED, not hidden -- WINDOWS #45 and #46, rendered rather than left in a
+    ledger nobody opens mid-incident.
+
+    The badge below says "Unattended" and today that is a STORED LEVEL with no
+    behaviour behind it: `ops.submit.submit_variant` routes every channel
+    through `approve_and_begin`, so an unattended channel still waits for a
+    human, and `ops.graduation.review_channel` has no scheduled caller, so
+    nothing promotes a channel that has earned it.
+
+    Both are fail-CLOSED (nothing publishes without asking; nothing is promoted
+    automatically), so neither is dangerous -- and both are invisible from this
+    panel unless it says so. A badge reading "Unattended" beside a system that
+    keeps asking is the screen-and-system disagreement `channel_autonomy_rows`
+    already refuses to produce for the STORED-vs-EFFECTIVE case; this is the
+    same disagreement one level up, between the effective level and the publish
+    path's behaviour.
+
+    Shown ONLY when a channel is actually at Unattended: a portfolio where every
+    channel is Gated is not affected by either gap, and a permanent caveat
+    nobody is affected by is a caveat everybody learns to skip.
+  #}
+  {% if channel_rows | selectattr('level', 'equalto', 'unattended') | list %}
+  <p class="warning-line" role="status">
+    WARNING — a channel below is marked Unattended, but unattended publishing is
+    not wired yet: every post still waits for your approval, and nothing
+    promotes a channel automatically. The level is recorded and enforced
+    fail-closed; the behaviour behind it lands in a later phase.
+  </p>
+  {% endif %}
+
+  {% if not channel_rows %}
+  <div class="empty-state">
+    <h3>No channels configured yet</h3>
+    <p>
+      Autonomy is tracked per channel. Once the asset roster is loaded, every
+      channel appears here starting at Gated.
+    </p>
+  </div>
+  {% else %}
+  <table>
+    <thead>
+      <tr>
+        <th scope="col">Channel</th>
+        <th scope="col">Level</th>
+        <th scope="col">Last transition</th>
+        <th scope="col">Action</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in channel_rows %}
+        {% include "graduation_row.html" %}
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>

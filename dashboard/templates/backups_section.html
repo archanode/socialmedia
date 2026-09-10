@@ -1,0 +1,112 @@
+{#
+  Backups, as a SECTION. Included by index.html and by the standalone
+  backups.html, AND returned on its own as the swap response after a Verify-now
+  -- the same template in all three cases, so a reload never shows the operator
+  something different from what the swap just showed them.
+
+  `restore_verified: false` is the default on every manifest this system has
+  written (D-60) and it renders Warning-amber. That is the honest state, not a
+  bug: a backup nobody has restored is a backup nobody knows about.
+#}
+<section id="backups" aria-labelledby="backups-heading">
+  <h2 id="backups-heading">Backups</h2>
+  {#
+    D-66: legitimately portfolio-wide, not scoped by the project selector. A
+    backup is one whole-database snapshot -- there is no per-asset backup to
+    scope to. Rendered on EVERY surface this section appears on (composed home
+    page, the standalone /backups page, and the swap response after
+    Verify-now), same reasoning `health_section.html` states: an unlabelled
+    whole-system fact under a project selector reads as that project's own.
+    Info/neutral (`.label`), never a semantic-severity colour -- this is a
+    scope statement, not an alert.
+  #}
+  <p class="label">Portfolio-wide — not scoped to a selected project</p>
+
+  {% if backup_error %}
+  <p class="error-line" role="alert">{{ backup_error }}</p>
+  {% endif %}
+
+  {% if not snapshot %}
+  <div class="empty-state">
+    <h3>No backup on record</h3>
+    <p>
+      A backup has not run yet. Once one does, its restore-verification status
+      appears here.
+    </p>
+  </div>
+
+  {% elif snapshot.unreadable %}
+  {#
+    A snapshot directory with no readable manifest is a BROKEN backup, not an
+    absent one, and gets Critical rather than the empty state -- describing a
+    corrupted snapshot as an empty shelf would send the operator looking for a
+    scheduling problem that does not exist.
+  #}
+  <p class="error-line" role="alert">
+    Snapshot {{ snapshot.name }} has no readable manifest
+    ({{ snapshot.unreadable }}). Treat it as unusable until that is explained.
+  </p>
+
+  {% else %}
+  <dl class="backup-facts">
+    <dt class="label">Last snapshot</dt>
+    <dd>{{ snapshot.name }} — taken {{ snapshot.taken_at }}</dd>
+    <dt class="label">Contents</dt>
+    <dd>{{ snapshot.tables }} tables, {{ snapshot.total_rows }} rows</dd>
+    <dt class="label">Restore verified</dt>
+    <dd>
+      {#
+        Icon shape + printed word + colour, the same three redundant channels
+        the health panel uses. A bare coloured dot here would be the one fact on
+        this page that a greyscale screenshot could not carry.
+      #}
+      {% if snapshot.restore_verified %}
+      <span class="tier-badge tier-success">
+        <svg class="icon" aria-hidden="true" focusable="false">
+          <use href="/static/icons.svg#check-circle"></use>
+        </svg>
+        VERIFIED
+      </span>
+      <span class="label">{{ snapshot.restore_verified_at }}</span>
+      {% else %}
+      <span class="tier-badge tier-warning">
+        <svg class="icon" aria-hidden="true" focusable="false">
+          <use href="/static/icons.svg#alert-triangle"></use>
+        </svg>
+        NOT VERIFIED
+      </span>
+      <span class="label">
+        No restore of this snapshot has been checked. Exit status is not
+        verification.
+      </span>
+      {% endif %}
+    </dd>
+  </dl>
+
+  {% if verified %}
+  <p class="notice-line" role="status">
+    Restore verified just now — the snapshot rebuilt into the scratch schema
+    with matching row counts and intact foreign keys.
+  </p>
+  {% endif %}
+
+  <form
+    method="post"
+    action="/backups/verify"
+    hx-post="/backups/verify"
+    hx-target="#backups"
+    hx-swap="outerHTML"
+    hx-indicator="this"
+    hx-on::before-request="this.closest('section').setAttribute('aria-busy','true')"
+  >
+    <button type="submit" class="secondary">
+      <span class="idle-label">Verify now</span>
+      <span class="htmx-indicator">Verifying…</span>
+    </button>
+    <span class="label">
+      Restores this snapshot into a scratch schema and checks it. Never touches
+      production. Takes a few minutes.
+    </span>
+  </form>
+  {% endif %}
+</section>

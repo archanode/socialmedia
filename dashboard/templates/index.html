@@ -1,0 +1,41 @@
+{#
+  The composed home page. ROADMAP criterion 2's actual surface: approve from a
+  phone, over Tailscale, without opening a terminal.
+
+  SECTION ORDER IS FIXED BY 07-UI-SPEC AND IS NOT A LAYOUT PREFERENCE. The
+  Approval Queue is first because it is the one section that BLOCKS the pipeline
+  when it has unreviewed content; the other four are diagnostic context, ordered
+  by how often the operator acts on them:
+
+    1. Approval Queue      -- blocks the pipeline; the primary visual anchor
+    2. Cost & Performance  -- the money, and whether it bought anything
+    3. Autonomy            -- which channels publish without asking
+    4. Health              -- what the last check found, or that none ran
+    5. Backups             -- the slowest-moving fact on the page
+
+  Every section is an `{% include %}` of the SAME partial its standalone page
+  uses, so a fix on one surface lands on both. No section markup is duplicated
+  here.
+#}
+{% extends "base.html" %}
+{% block title %}Media System{% endblock %}
+
+{% block content %}
+<h1>Media System</h1>
+
+{#
+  One section failing must not blank the other four. The queue is the reason the
+  operator opened this page, so a Backups reader that raised gets an error line
+  of its own here and the queue below still renders -- the same instinct that
+  makes `health_job` swallow rather than kill its own scheduler.
+#}
+{% for message in section_errors %}
+<p class="error-line" role="alert">{{ message }}</p>
+{% endfor %}
+
+{% include "approvals_section.html" %}
+{% include "performance_section.html" %}
+{% include "graduation_section.html" %}
+{% include "health_section.html" %}
+{% include "backups_section.html" %}
+{% endblock %}

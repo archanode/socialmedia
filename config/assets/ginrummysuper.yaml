@@ -84,13 +84,66 @@ attribution:
   per_post_param: pcrid
 
   unverified: |
-    [M] — that Singular's reporting for THIS account exposes `creative_id` as a
-    groupable dimension on organic (non-network) link traffic. The PARAMETER is
-    [V] from vendor docs; that this specific plan and link type surface it in
-    the Reporting API is a claim about this account's configuration. It can only
-    be settled by building a link, clicking it, and reading the report back —
-    a live check with a real install in it, which belongs to the plan that wires
-    Stage 6. Do not present the read path as proven.
+    ~~[M] — that Singular's reporting for THIS account exposes `creative_id` as
+    a groupable dimension on organic (non-network) link traffic.~~
+    **MEASURED 2026-09-10 against the live account through the Singular MCP
+    connector. The answer splits in two, and the half that matters is
+    NEGATIVE.**
+
+  measured_2026_09_10: |
+    ✅ THE DIMENSION EXISTS. `creative_id` ("The unique identifier of the
+    creative") and `tracker_creative_id` are both in this account's supported
+    dimensions, alongside `tracker_installs`, `custom_installs` and
+    `tracker_clicks`. The mechanism the `attribution:` block above was built
+    against is real and groupable. That half of the [M] is now [V].
+
+    ❌ NOTHING ORGANIC POPULATES IT, AND THE BIO LINK PRODUCES NO ATTRIBUTED
+    TRAFFIC AT ALL. Two reports, both against the live account:
+
+      - 90 days by source × creative_id: `Organic` carries **7,565 installs
+        with Creative ID = N/A**. Every populated creative_id belongs to a paid
+        ad network (JOYWE, 4 creatives, 351/306/29/7 installs). Total tracker
+        clicks across the whole window: **3**.
+      - 180 days, every distinct source with tracker source/campaign/creative:
+        **every single attributed row is paid Facebook** — campaign names like
+        `FB_US_Purchase_IOS_ROAS` and `FB_CANADA_VOLUME_AND_45+Women only_CPA`,
+        with Meta ad IDs (`120…473`) in `tracker_creative_id`. 2,363 tracker
+        installs, 1,424 tracker clicks, **not one row corresponding to
+        `gin.sng.link/D2ghj/1517/2ixb`.**
+
+    WHAT THAT MEANS, STATED PRECISELY. `creative_id` is populated by ad
+    NETWORKS pushing creative metadata into Singular, not by a `pcrid` on a
+    link. And Singular's `Organic` bucket is not "our social traffic" — it is
+    the UNATTRIBUTED bucket, people who arrived at the store with no touchpoint
+    Singular could see. A working bio link would appear as its own tracker
+    source. There is no such source in 180 days.
+
+    So `north_star_metric.status: SOURCE_IDENTIFIED_NOT_YET_WIRED` was
+    optimistic in a way worth naming: the source was identified, but on this
+    evidence the link it rests on has **never measured a single install**. The
+    per-post `pcrid` design is not merely unverified — it would append a
+    parameter to a link that currently attributes nothing, and the resulting
+    per-post breakdown would read as an honest zero for every post forever.
+
+    ⚠ DO NOT LET STAGE 6 SCORE AGAINST THIS. A metric that always returns zero
+    is indistinguishable from content that never works, and REQ-005/REQ-006
+    would dutifully accumulate evidence that nothing helps.
+
+    THE ONE THING THAT WOULD SETTLE IT, and it is a five-minute operator task:
+    click `gin.sng.link/D2ghj/1517/2ixb` on a phone that does not have the app,
+    install, open it, then re-run a tracker-source report the next day. If a
+    row appears, the link works and the question becomes whether the free tier
+    permits per-post parameters. If no row appears, the link is decorative and
+    the north-star metric needs a different mechanism before anything is built
+    on it — Play Console `utm_campaign` and App Store Connect `ct` are the free
+    store-native alternatives, both unverified here and both measuring the
+    right event.
+
+    NOTE THE ASYMMETRY THIS EXPOSED, because it is the useful part: paid
+    Facebook attributes at CREATIVE level today, cleanly, with 2,363 installs
+    behind it. The infrastructure works. What has never been wired is the
+    ORGANIC social path — which is precisely the path this whole system
+    publishes on.
 
 meta:
   asset_id: grs
@@ -616,14 +669,118 @@ visual_identity:
     background: "#160B33"
     cta_gradient: ["#7AE830", "#2EA313"]
 
+  # ------------------------------------------------- OPERATOR DELIVERY 2026-09-10
+  # The operator delivered brand graphics to `GRS/` in the repo root: logos, the
+  # app icon set, and a font pack with a written licence guide. Three
+  # deliverables were requested (`.planning/ginrummysuper-brand-kit-request.html`);
+  # ONE arrived complete, one partial, one not at all. `still_needed` below is
+  # rewritten against what actually landed rather than left describing a state
+  # that ended today.
+  delivered_2026_09_10:
+    location: "GRS/ (repo root, 59 files)"
+    logos: |
+      `Gin_Rummy_Super @{400,800,1600}.png` — the primary stacked lockup, RGBA
+      with a real alpha channel, at exactly the three widths requested.
+      `Gin_Rummy_Super_Alternative @{400,800,1600}.png` — a horizontal wordmark
+      banner, 3.66:1. Layered PSDs for both. Plus
+      `Gin_Rummy_Super_Logo_Misuse & Restrictions.txt`, which is a GOOD
+      document: eight explicit prohibitions, written as rules rather than as
+      taste. Two of them need numbers before code can hold them — see
+      `open_rules` below.
+    fonts: |
+      Lilita One (1 weight) and Montserrat (7 static weights + a variable
+      font), both SIL OFL 1.1. Verdana Bold, proprietary Monotype — DROPPED,
+      see `type_stack` below. A written licence guide accompanies them, which
+      is the part most often missing and the reason the Verdana problem was
+      visible at all rather than discovered on a VPS six months from now.
+    app_icon: |
+      37 sizes, 16px to 1024px, plus `icon-1024-noalpha.{png,jpg}` for the
+      App Store's no-alpha requirement. Not a Phase 3 input; recorded so
+      nobody re-requests it.
+
+  type_stack:
+    # RESOLVED 2026-09-10 (operator). This closes the third still_needed item.
+    headline: "Lilita One — SIL OFL 1.1"
+    body: "Montserrat — SIL OFL 1.1 (7 static weights + variable)"
+    dropped:
+      font: "Verdana Bold"
+      reason: |
+        [V] Proprietary Microsoft/Monotype EULA. The delivered licence guide
+        scopes it to "personal/business desktop use via Windows and macOS
+        system installs" and its next sentence — "If you plan to embed it in
+        apps, host it as a webfont (@font-face)" — stops without stating what
+        licence that requires.
+
+        It would run legally TODAY: the service is LocalSystem on a licensed
+        Windows box, and rendering text to a raster with a system-installed
+        font is ordinary desktop use. THE REASON TO DROP IT IS THE DECISION IT
+        WOULD QUIETLY CONSTRAIN. CLAUDE.md still lists "desktop-only vs a
+        $6–12/month VPS control plane" as the operator's call, not yet made. A
+        Linux VPS has neither the font nor the licence, so keeping Verdana
+        attaches a font-licensing cost to one side of a decision that has not
+        been taken yet — and does so invisibly, in a config nobody would think
+        to check when pricing hosting.
+
+        Nothing is lost by dropping it. `generation.brand_kit` has exactly two
+        font slots, headline and body; Lilita One and Montserrat fill both.
+        The stack is now 100% OFL and runs anywhere with no licence question.
+
   # --------------------------------------------------------------- still missing
   still_needed:
     # The board is an approved-OUTPUT library, not a brand SPEC. It shows what
     # good looks like; it does not state the rules. Phase 3's compositing needs
     # the rules, because it generates new artwork rather than re-posting old.
-    - "logo lockups (light/dark, horizontal/stacked), SVG + PNG — not on the board"
-    - "full palette with hex + usage rules — only the two email-spec fragments above"
-    - "type stack + licence scope for social use — licence matters, the system will set type programmatically"
+    #
+    # ✅ RESOLVED 2026-09-10: "type stack + licence scope" — see `type_stack`.
+    # ✅ RESOLVED 2026-09-10: "full palette with hex + usage rules". Signed off
+    #    by the operator and live at
+    #    `config/assets/brand/ginrummysuper/brand.yaml`. THE BRAND KIT NOW
+    #    LOADS — `load_brand_kit("ginrummysuper")` returns all four entries and
+    #    11 palette colours instead of refusing. Phase 3's compositing gate is
+    #    open. The palette was derived by sampling the delivered artwork and
+    #    then CONFIRMED by a human; the proposal it came from is kept at
+    #    `.planning/brand-palette-PROPOSED.yaml` as the record of what was
+    #    proposed versus what was signed. The CTA is the one value that departs
+    #    from what was proposed — see that file's own note.
+    - |
+      LOGO — PARTIAL. The PNG fallback tier arrived exactly as specified. What
+      did not: SVG (the request called it the primary format, "outline the
+      type, don't rely on a font being installed"), and light/dark variants —
+      two lockups delivered against four requested. The light/dark gap may be
+      unclosable BY RULE rather than by omission: the restrictions document
+      forbids recolouring the mark at all, so there is no dark variant to
+      make. If so the answer is the scrim rule in `open_rules`, not a fifth
+      file.
+  open_rules:
+    # Rules the delivered document states in prose that a renderer cannot act
+    # on. Each one is cheap to answer now and expensive to guess.
+    aspect_ratio_wording: |
+      ⚠ THE RESTRICTIONS DOCUMENT SAYS "Aspect ratio must remain locked at
+      1:1". The primary lockup is 1578×1600 — 0.986:1, NOT square. A
+      compositor that reads that sentence literally and fits the mark to a 1:1
+      box stretches it 1.4% horizontally, which is the exact distortion the
+      same sentence forbids in its previous clause. The intent is plainly
+      "scale uniformly, never disproportionately". Restate it that way, and
+      record the intrinsic ratio as 1578:1600, before any code reads it.
+    clear_space: "[?] Not supplied. Requested as a RATIO of part of the mark, never fixed pixels — the system renders at sizes it picks at runtime."
+    minimum_legible_size: "[?] Not supplied. Requested in pixels, for a phone screen."
+    scrim_threshold: |
+      [?] "Never place over busy, high-contrast or similarly-hued backgrounds
+      without a dedicated scrim or contrast backing" is the right rule and
+      needs a number. Under D-50 every image is NEWLY GENERATED, so the mark
+      lands on unpredictable art on every single post — this rule fires every
+      time and cannot stay prose. Needs a measurable trigger (background
+      luminance variance, or contrast against the mark's own bounding box) and
+      a scrim spec (colour, opacity, corner radius, padding).
+    alternative_lockup_threshold: |
+      [?] The alternative banner is, by the document's own definition, a
+      DECONSTRUCTION — no cards, no marquee frame — which the same document
+      forbids ("never separate the elements"). It is sanctioned only "for
+      wide, height-restricted formats … unless explicitly approved", with no
+      threshold given. No social format is wide: 1:1, 4:5 and 9:16 are square
+      or tall. So the working rule is PRIMARY EVERYWHERE IN SOCIAL, and the
+      alternative is for web and video-platform headers. Confirm, or give an
+      aspect-ratio threshold, or the generator picks.
   note: |
     The board DOES answer the old "canonical file location" question for
     REFERENCE imagery, which was the ask. It does not answer it for BUILD-TIME

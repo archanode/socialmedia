@@ -1,0 +1,147 @@
+{#
+  Team, as a SECTION.
+
+  F-1's asymmetry is the whole reason this template has more than one empty
+  state. Only `cmo` and `smm` are ever critiqued in this cascade -- the other
+  five roles REVIEW others and are never themselves reviewed, by design, not
+  by accident. An empty "critique received" panel reads as "no feedback yet"
+  to an operator; the truth for those five is "no such feedback exists by
+  design", and those two facts must never render as the same shape. So every
+  card below picks ONE of four states for `critique_status`
+  (`learning.team_view.CRITIQUE_STATUSES`) and renders each differently:
+
+    not_critiqued_by_design -> explicit Info-styled copy, never an empty panel
+    no_strategy_yet         -> the ordinary cold-start empty state
+    awaiting_critique       -> a strategy exists; no round has completed yet
+    critiqued               -> the verdicts table
+
+  Growth's OWN exclusion from `agent_scorecards` (REQ-007: it cannot grade
+  itself) is shown on Growth's own card as `unassessable_reason`, never
+  omitted -- an oversight mechanism that cannot assess itself is a fact the
+  operator should see, not a gap in a table.
+#}
+<section id="team" aria-labelledby="team-heading">
+  <h2 id="team-heading">Team</h2>
+
+  <p class="panel-lede">
+    What each agent decided this cycle, the scorecard Growth &amp; Analytics
+    wrote for it, and the critique it received. Read-only: nothing on this
+    page changes any of that state.
+  </p>
+
+  <div class="team-grid">
+    {% for member in members %}
+    <article class="team-card" aria-labelledby="team-{{ member.agent_role }}-name">
+      <h3 id="team-{{ member.agent_role }}-name">{{ member.agent_role }}</h3>
+
+      {# --- Decisions --------------------------------------------------- #}
+      <div class="team-card-section">
+        <h4>Decisions</h4>
+        {% if member.decisions %}
+        <p>{{ member.decisions | length }} on record.</p>
+        <ul>
+          {% for decision in member.decisions[:5] %}
+          <li>
+            {{ decision.kind }} #{{ decision.id }}
+            {% if decision.kind == "strategy" %}
+              (level: {{ decision.level }})
+            {% elif decision.kind == "tactic" and decision.target_kpi %}
+              (target: {{ decision.target_kpi }})
+            {% endif %}
+          </li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <p class="notice-line">No decisions on record yet.</p>
+        {% endif %}
+      </div>
+
+      {# --- Scorecard ----------------------------------------------------- #}
+      <div class="team-card-section">
+        <h4>Scorecard</h4>
+        {% if member.scorecard %}
+        <p>
+          Period {{ member.scorecard.period }} —
+          {{ member.scorecard.verdict or "no verdict recorded" }}
+        </p>
+        {% else %}
+        <p class="notice-line">No scorecard on record yet.</p>
+        {% endif %}
+
+        {% if member.unassessable_reason %}
+        {#
+          Growth's own row, and ONLY Growth's -- `unassessable_reason` is
+          populated exclusively for `growth_analytics`
+          (`learning.agent_kpis.UNASSESSABLE_ROLES`). Rendered even though a
+          scorecard could never exist for this role, per the module's own
+          argument: the ABSENCE is the fact the operator needs to see.
+        #}
+        <div class="empty-state-info" role="status">
+          <h4>Growth is not assessed by this path</h4>
+          <p>{{ member.unassessable_reason }}</p>
+        </div>
+        {% endif %}
+      </div>
+
+      {# --- Critique -------------------------------------------------- #}
+      <div class="team-card-section">
+        <h4>Critique received</h4>
+
+        {% if member.critique_status == "not_critiqued_by_design" %}
+        <div class="empty-state-info" role="status">
+          <h4>Reviews others, is not itself critiqued</h4>
+          <p>
+            This role reviews other agents' draft strategy every cascade run.
+            Its own work is not critiqued by peers in the current cascade --
+            that is the design (05-04's single-round, portfolio-level
+            critique), not a gap in the data.
+          </p>
+        </div>
+
+        {% elif member.critique_status == "no_strategy_yet" %}
+        <div class="empty-state" role="status">
+          <h3>No strategy authored yet</h3>
+          <p>
+            This role has not authored a strategy for this scope. There is
+            nothing for a critique round to have reviewed.
+          </p>
+        </div>
+
+        {% elif member.critique_status == "awaiting_critique" %}
+        <div class="empty-state" role="status">
+          <h3>Awaiting critique</h3>
+          <p>
+            A strategy has been authored, but no critique round has completed
+            for it yet.
+          </p>
+        </div>
+
+        {% else %}
+        {# critique_status == "critiqued" #}
+        {% if member.critique_verdicts %}
+        <ul class="critique-verdicts">
+          {% for verdict in member.critique_verdicts %}
+          <li>
+            <strong>{{ verdict.agent_role }}:</strong>
+            {% if verdict.approves %}
+            Approved
+            {% else %}
+            Objected
+            {% if verdict.conflicts %}
+            — {{ verdict.conflicts | join("; ") }}
+            {% endif %}
+            {% endif %}
+          </li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <p class="notice-line">
+          A critique round completed with no verdicts recorded.
+        </p>
+        {% endif %}
+        {% endif %}
+      </div>
+    </article>
+    {% endfor %}
+  </div>
+</section>

@@ -37,6 +37,7 @@ from generation import pipeline
 from generation.briefs import GenerationBriefRefused
 from generation.compositing import BrandKit
 from generation.qa_gates import SafetyResult, VisionQAResult
+from tests.conftest import NO_SANDBOX_PANEL
 
 FIXTURES = pathlib.Path(__file__).parent / "fixtures" / "generation"
 
@@ -180,6 +181,13 @@ def run_pipeline(conn, item_id, generated_image, tmp_path, port, **kwargs):
         cta="Free on the App Store",
         port=port,
         classifier=passing_classifier,
+        # This module counts LEDGER ROWS. The sandbox writes one per persona, so
+        # a real panel here would add fifteen `llm` rows to every assertion in
+        # the file about generation spend -- and make fifteen live calls doing
+        # it. The sandbox's own ledger discipline is proven in
+        # `tests/test_sandbox_gates.py` and measured in
+        # `tests/test_sandbox_cost_ledger.py`.
+        sandbox_personas=NO_SANDBOX_PANEL,
         work_dir=tmp_path / "work",
         poll_interval_s=0,
         **kwargs,
@@ -364,6 +372,7 @@ def test_a_gate_call_that_crashes_still_leaves_its_ledger_row(
             cta="Free on the App Store",
             port=port,
             classifier=exploding,
+            sandbox_personas=NO_SANDBOX_PANEL,
             work_dir=tmp_path / "work",
             poll_interval_s=0,
         )
@@ -442,6 +451,7 @@ def test_a_refused_brief_spends_nothing_at_all(
             cta="c",
             port=port,
             classifier=passing_classifier,
+            sandbox_personas=NO_SANDBOX_PANEL,
             work_dir=tmp_path / "work",
         )
 
@@ -519,6 +529,7 @@ def test_a_failing_gate_leaves_the_variant_unselected(
         cta="Free on the App Store",
         port=port,
         classifier=unsafe,
+        sandbox_personas=NO_SANDBOX_PANEL,
         work_dir=tmp_path / "work",
         poll_interval_s=0,
     )

@@ -168,6 +168,16 @@ def run_generation_stage(
     generator: Callable[..., dict[str, Any]] | None = None,
     port: Any = None,
     classifier: Callable[..., Any] | None = None,
+    # The sandbox's two seams (Plan 08-05), threaded for the same reason
+    # `classifier` is: this is the composition root, and a seam that stops here
+    # is a seam a caller cannot reach. `sandbox_personas=None` means D-62's real
+    # 15-20 persona panel and `sandbox_classifier=None` means the live bounded
+    # Haiku call -- the production defaults, unchanged from `generate_variant`'s
+    # own. A caller that means "no panel" passes `()`, which is what the stage's
+    # own tests do; without this seam they could not, and every stage test would
+    # make fifteen live model calls per variant.
+    sandbox_personas: Any = None,
+    sandbox_classifier: Callable[..., Any] | None = None,
     work_dir: pathlib.Path | None = None,
 ) -> dict[str, Any]:
     """
@@ -303,6 +313,8 @@ def run_generation_stage(
                 brand_kit=kit,
                 port=port,
                 classifier=classifier,
+                sandbox_personas=sandbox_personas,
+                sandbox_classifier=sandbox_classifier,
                 work_dir=work_dir,
                 **context,
             )
@@ -423,6 +435,8 @@ def run_generation_stage(
                 brand_kit=kit,
                 port=port,
                 classifier=classifier,
+                sandbox_personas=sandbox_personas,
+                sandbox_classifier=sandbox_classifier,
                 work_dir=work_dir,
                 **brief.params,
             )

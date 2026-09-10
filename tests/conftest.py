@@ -117,6 +117,27 @@ B5_TABLES = (
     # belief that did not move rather than as an error.
     "posterior_folds",
     "post_scores",
+    # Phase 8's synthetic verdicts (migration 018). Listed in the same commit
+    # that creates the table, for the reason `strategy_freezes` and
+    # `posterior_folds` above give: it is FK-attached to `content_variants` so
+    # CASCADE reaches it anyway, and naming it is what stops "nobody truncates
+    # this" from arriving silently if that FK is ever changed.
+    #
+    # The leftover-row failure is worse for this table than for most. Its rows
+    # are PREDICTIONS keyed to a variant id, and ids restart with each
+    # truncation -- so a verdict left behind by one test is a prediction about
+    # somebody else's variant in the next, which reads as real data rather than
+    # as residue.
+    "sandbox_verdicts",
+    # Phase 9's operator frequency override (migration 019, D-64). Listed in
+    # the same commit that creates the table, for the same reason
+    # `sandbox_verdicts` above gives: it is FK-attached to `channels` so
+    # CASCADE reaches it anyway, and naming it is what stops "nobody
+    # truncates this" from arriving silently if that FK is ever changed. A
+    # leftover row here is an override that outlives the test that wrote it
+    # and would read, in the next test, as a real operator decision on a
+    # channel that never had one.
+    "frequency_overrides",
     "metrics_timeseries",
     "publications",
     "approvals",
@@ -673,3 +694,124 @@ def child_env():
     env.pop("PIPELINE_TEST_PAUSE_AT_STAGE", None)
     env.pop("PIPELINE_TEST_PAUSE_MARKER", None)
     return env
+
+
+# ---------------------------------------------------------------------------
+# Phase 7 -- the dashboard's approval queue
+# ---------------------------------------------------------------------------
+#
+# These live here rather than in one dashboard test module because BOTH
+# `test_dashboard_approvals.py` and `test_dashboard_csrf.py` seed the same
+# shape: a generated item with a pending `approvals` row. The CSRF module needs
+# it for a genuinely load-bearing reason -- its assertions are "403 AND NO WRITE
+# HAPPENED", and "no write happened" is only meaningful against a row that a
+# correctly-tokened request WOULD have written.
+
+
+#: What a pipeline test passes when it is NOT about the sandbox.
+#:
+#: `generate_variant`'s `sandbox_personas` defaults to `None`, meaning D-62's
+#: real 15-20 persona panel, and a real panel with no `sandbox_classifier` makes
+#: fifteen LIVE Haiku calls -- per variant, in the test suite. Plans 08-01 and
+#: 08-03 avoided that by defaulting the panel to `()`, which had the far worse
+#: property that PRODUCTION judged nothing while every test stayed green. Plan
+#: 08-05 moved the default to the real panel and moved the emptiness HERE, where
+#: it is stated per call site instead of inherited.
+#:
+#: Passing this is a positive statement -- "this test does not exercise the
+#: sandbox" -- not an omission. The tests that DO exercise it are
+#: `tests/test_sandbox_gates.py`, `tests/test_sandbox_pipeline.py` and
+#: `tests/test_sandbox_cost_ledger.py`, and they pass a real panel with a stub
+#: judge (or, in the cost test, a real one on purpose).
+NO_SANDBOX_PANEL: tuple = ()
+
+
+def passing_qa_verdicts(**overrides) -> dict:
+    """
+    All five REQ-018 gates passing, plus a passing caption verdict.
+
+    Deliberately the same SHAPE as `test_submit_variant.py::passing_verdicts`,
+    but read from the same source of truth (`generation.qa_gates.GATE_ORDER`),
+    so a sixth gate added to REQ-018 makes both files fail rather than letting
+    this one quietly seed an item that skips it.
+    """
+    from generation.qa_gates import COMPLIANCE_KEY, GATE_ORDER
+
+    verdicts = {
+        gate: {"passed": True, "skipped": False, "detail": {}} for gate in GATE_ORDER
+    }
+    verdicts[COMPLIANCE_KEY] = {"passed": True, "verdict": "allow"}
+    verdicts.update(overrides)
+    return verdicts
+
+
+def seed_generated_item(
+    conn,
+    asset_id,
+    *,
+    asset_path,
+    caption="A quiet table, three cards down. AI-generated.",
+    kind="image",
+    qa_json=None,
+    is_selected=True,
+    with_lineage=True,
+):
+    """
+    A content item as the GENERATION STAGE leaves it. Returns (item_id, variant_id).
+
+    `asset_path` is REQUIRED with no default, unlike its `test_submit_variant.py`
+    sibling. That file can default because a module-scoped autouse fixture
+    guarantees a signed artifact exists; there is no such guarantee here, and a
+    default pointing at a path that may not exist would fail inside
+    `publish.upload.upload_asset`'s `is_file()` refusal with an error about
+    bytes rather than about the fixture -- CR-01's exact shape.
+    """
+    item_id = conn.execute(
+        "INSERT INTO content_items (asset_id, kind, status) "
+        "VALUES (%s, %s, 'generated') RETURNING id",
+        (asset_id, kind),
+    ).fetchone()[0]
+    # REQ-021 (plan 05-03): the publish guard refuses an item with no attributes
+    # row before any of the variant refusals can run.
+    seed_content_attributes(conn, item_id)
+    variant_id = conn.execute(
+        "INSERT INTO content_variants "
+        "(content_item_id, label, asset_path, caption_text, qa_json, is_selected) "
+        "VALUES (%s, 'v1', %s, %s, %s, %s) RETURNING id",
+        (
+            item_id,
+            asset_path,
+            caption,
+            json.dumps(passing_qa_verdicts() if qa_json is None else qa_json),
+            is_selected,
+        ),
+    ).fetchone()[0]
+    if with_lineage:
+        # D-50's lineage fact. `_publishable_variant` refuses a variant without
+        # it, so an item seeded with `with_lineage=False` is testing the refusal.
+        job_id = conn.execute(
+            "INSERT INTO generation_jobs (variant_id, provider, model, status) "
+            "VALUES (%s, 'higgsfield', 'text2image_soul_v2', 'completed') RETURNING id",
+            (variant_id,),
+        ).fetchone()[0]
+        conn.execute(
+            "UPDATE content_variants SET generation_job_id = %s WHERE id = %s",
+            (job_id, variant_id),
+        )
+    return item_id, variant_id
+
+
+def seed_pending_approval(conn, content_item_id: int) -> int:
+    """
+    An `approvals` row as `request_approval` leaves it: pending, undecided.
+
+    Raw SQL rather than calling `publish.orchestrator.request_approval`, because
+    a test that seeds through the function under test cannot distinguish "the
+    queue reads pending rows" from "the queue reads rows this helper wrote".
+    The shape is pinned against the real writer by a dedicated test in
+    `test_dashboard_approvals.py`.
+    """
+    return conn.execute(
+        "INSERT INTO approvals (content_item_id) VALUES (%s) RETURNING id",
+        (content_item_id,),
+    ).fetchone()[0]

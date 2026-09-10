@@ -1,19 +1,19 @@
 ---
 gsd_state_version: 1.0
+status: verified
+stopped_at: "Phase 9 wave 2 complete -- 09-03, 09-04 and 09-05 all landed. 09-04 was left uncommitted with one red test and is now committed with its SUMMARY. Next: 09-06 (wave 3), then 09-07 (wave 4). 09-03 and 09-05 are still missing SUMMARYs."
+last_updated: "2026-09-10T00:00:00.000Z"
+last_activity: 2026-09-10
+last_activity_desc: "PHASE 9 WAVE 2 CLOSED. Plan 09-04 (the Team view) had been left uncommitted with its Task 3 verify red at 14/15, and this STATE file said stopped_at 09-02 -- two plans behind what was already committed on the branch. Both corrected. THE RED TEST WAS THE READ-ONLY PROOF FOR /team, WRITTEN AS A GREP: assert '@router.post' not in source, against a module whose own docstring says in prose that there is no @router.post in the file. A text scan cannot tell a decorator from a sentence about a decorator. That is the harmless direction; the harmful one was there too -- @router.api_route(methods=['POST']) declares a POST route and contains none of the four strings, so a real write surface would have landed clean on the exact boundary D-63.1 exists to hold. Replaced with an ast.parse decorator scan reading methods= as the literal list it is, plus a non-vacuity floor asserting the walker can see @router.get at all; mutation-proved on three legs, each red at a different assertion. A SECOND, OLDER DISPLACEMENT was found by the post-plan dashboard sweep and is NOT from 09-04: tests/test_dashboard_sandbox_surface.py::_approve_form took 'the first <form> on the page', which stopped being the approve form the moment Plan 09-01 put the project selector into base.html's shared nav. The vacuity floor DID its job -- assert 'Approve' in clean went red immediately, so it never became a test that passed while proving nothing. What it became is a test red for a reason with no bearing on its subject: it could no longer tell 'the sandbox vetoed the button' from 'the helper grabbed the wrong form', so D-61 had quietly stopped being under test while the file still looked like it was testing it. Now selected by action=/approvals/<id>/approve with a count floor, mutation-proved against the veto D-61 forbids. THE SHARED PATTERN, which is the thing to carry into 09-06 and 09-07: both proofs were anchored to POSITION -- 'the first form', 'the string is absent from the file' -- and Phase 9 is the phase that adds shared surfaces to every page. Anchor on identity (an action, a route, a syntax node), never on order or raw text. 300 passed across every tests/test_dashboard_*.py. THE FULL SUITE WAS NOT RUN: it is network-bound against Supabase and had not finished after 74 minutes (71s CPU), which is why this project runs it in chunks -- the dashboard sweep is the honest scope for this change and the full suite is still owed. OPERATOR ITEM CARRIED FORWARD from WINDOWS #42: the machine clock is ~0.39s BEHIND the Supabase server, measured; it already caused one real defect and is unaddressed. w32tm /resync."
+state_head: 28d25cd
+progress:
+  total_phases: 11
+  completed_phases: 3
+  total_plans: 53
+  completed_plans: 48
+  percent: 27
 current_phase: 6
 current_phase_name: Learning loop
-status: verified
-stopped_at: "Phase 6 built, reviewed, audited and verified; all findings dispositioned 2026-09-08. SECURITY is SECURED (23/24). VERIFICATION stays gaps_found: 2/7 criteria MET, and five of the seven shortfalls trace to the phase contract's own Depends-on clause, which is not satisfied. Next: /gsd:plan-phase 6.1 (T-06-15 upstream half) or /gsd:plan-phase 7."
-last_updated: "2026-09-08T08:00:00.000Z"
-last_activity: 2026-09-08
-last_activity_desc: "PHASE 6 FINDINGS DISPOSITIONED. T-06-15 was closed in CODE rather than accepted on paper: the audit offered accepted-risk-with-follow-on or leave-blocking, and neither was right, because DV-8 already said the register goes live the day an operator writes the governance numbers -- an accepted risk would have sat silently in that gap. The threat was never a bypassed gate but a gate FED THE WRONG POPULATION: _temporal_split took every scored post under the asset while evidence_for stamped attribute=strategy, a LABEL not a filter. Now _attribute_predicate reads a content_attributes predicate off the challenger's own constraints_json, validates it against CATEGORICAL_COLUMNS, and REFUSES BY NAME when absent -- no permissive default, because no-predicate and every-post-on-the-channel select the same rows and those rows were the defect. _temporal_split filters the HOLDOUT by it; the motivating side stays unfiltered on purpose, since it exists to be excluded and a broader exclusion set is safer. CONSEQUENCE TO EXPECT: every challenger in production is refused today because the Phase-5 cascade does not emit the key -- intended, recorded in WINDOWS, and now Phase 6.1. NF-1 closed: the minority guard counted ALL-TIME ALL-KIND posts while the ranks came from a trailing-90d same-kind window, so it reduced to post<=pre and was SILENT on any channel with more history behind the challenger than ahead -- quietest in exactly the steady state its own docstring names; now counted with the ranks' own predicates, per kind. NF-3 closed and CORRECTED: its header said six and its body listed seven, and REQ-004's row reads Met, not Partial -- the six are REQ-005/006/019/022/023/024, all now [~], and the root cause was that [x]/[~]/[ ] had NO LEGEND anywhere, so a private convention let six requirements read as complete to a milestone audit. REQ-008 amended to name BOTH agent populations with the build harness now witnessed by tests. WARN-2: the derivation mattered less than the correction -- the docstring claimed an IMPORT-GRAPH check, the true closure is 38 modules and DOES reach agent_stage/roster/tagging through the state-machine registry, so a transitive scan would go red for a true fact stated wrongly; reachability is not a call. STILL OPEN AND FILED: criterion 2's negative result does not survive a change of noise model (i.i.d. 0/6, AR(1) 0/6, random walk 2/6), and the composition behind it -- the step-change detector saw the drift and called it a rise, CR-03 reports a rise, and under T-06-15 an exogenous lift and a challenger's success were the same observation, so the one control that noticed was the one told not to act. T-06-15's closure NARROWS that and does not close it. Production is at migration 013 with 014-016 pending; pipeline_runs holds 890 rows ALL of type tracer -- no learning or strategy run has ever existed."
-state_head: c7631539fb80c0ed4a70b8bfe68c249ee41cfe0c
-progress:
-  total_phases: 9
-  completed_phases: 2
-  total_plans: 36
-  completed_plans: 34
-  percent: 22
 ---
 
 # Project State
@@ -24,7 +24,35 @@ See: .planning/PROJECT.md (updated 2026-08-24)
 
 **Core value:** The system produces honest, evidence-gated learning about what actually works for
 each brand, and acts on it.
-**Current focus:** Phase 03 — Generation pipeline (Phase 02 shipped 2026-08-31)
+**Current focus:** **THE ROADMAP IS STRUCTURALLY COMPLETE — and that is not the same as running.**
+All eight phases are planned, built, verified and code-reviewed as of 2026-09-08. Phase 8 (Sandbox)
+is the only one to verify **6/6**; its two review Criticals are fixed. Phase 7 verified 4/5.
+Phases 3, 4, 5 and 6 remain `gaps_found` and are correctly unticked.
+
+**What still stands between this and a working system is NOT code.** It is: the brand spec and
+Singular per-post links (operator deliverables), ~10 null governance keys, migrations 014–018 unrun
+in production, and a first real generated post. `pipeline_runs` still holds only tracer rows;
+production has zero `post_scores`, zero `strategies`, zero generation jobs. Every learning and
+sandbox mechanism in this repo is proven on constructed fixtures and has never seen real data —
+which each phase's artifacts state plainly rather than imply.
+
+**Read before citing any containment guarantee:** `WINDOWS.md`'s REQ-007 entry. That scan stops SQL,
+not a Python call to a guarded writer, and Phases 5–8 each claimed more than it delivers. Phase 8's
+copy is fixed; the original is not.
+
+*Previously:* Phase 7 — Dashboard, graduation and hardening. **BUILT, TESTED, VERIFIED,
+REVIEWED, and its 4 Criticals fixed, all on 2026-09-08.** `gaps_found`, **4 of 5 criteria MET** —
+the strongest verification any phase in this project has produced (3 was 3/5, 4 was 1/5, 5 was 3/6,
+6 was 2/7). The one PARTIAL is criterion 3: the graduation state machine is correct and test-proven,
+but graduating a channel has no functional effect yet — `_approval_states` filters an `unattended`
+channel out of the queue and nothing auto-finalises, so "Unattended" behaves like "Gated" on the
+publish path. Fail-closed, disclosed in WINDOWS #45/#46, in REQUIREMENTS, and on the Autonomy panel
+itself. 07-06 declined to wire unattended publishing with no operator to review it. Phase 6.1 is
+planned but NOT executed — its research and scope-widening are committed, its plans are not written.
+Phases 1 and 2 are shipped. Phases 3, 4, 5 and 6 are **built, reviewed, security-audited and
+verified, every one `gaps_found`** — none shipped, none ticked in ROADMAP.md, and that is correct:
+their unmet criteria are overwhelmingly null operator governance numbers and absent real post
+data, not defective code. See the table at the top of `HANDOFF.md`.
 
 ## Current Position
 
@@ -846,7 +874,7 @@ failure is the ledger working. Keep `research_trigger_enabled` false until both 
 | SPIKE-002 TikTok round trip | Phase 2 | PARTIAL — half A validated, half B blocked |
 | SPIKE-003 Scraper viability | Phase 4 | Not run |
 
-Progress: [██░░░░░░░░] 22%
+Progress: [███░░░░░░░] 27%
 
 ## Performance Metrics
 
@@ -906,6 +934,14 @@ Progress: [██░░░░░░░░] 22%
 | Phase 6 P02 | 3h | 3 tasks | 5 files |
 | Phase 06 P04 | ~5h | 3 tasks | 5 files |
 | Phase 06 P05 | ~7h | 3 tasks | 10 files |
+| Phase 07 P04 | 2h | 3 tasks | 4 files |
+| Phase 07 P02 | 2h15m | 3 tasks | 16 files |
+| Phase 07 P06 | 3h | 3 tasks | 31 files |
+| Phase 08 P02 | 40m | 2 tasks | 2 files |
+| Phase 08 P01 | ~95 min | 2 tasks | 9 files |
+| Phase 08 P03 | ~70 min | 2 tasks | 3 files |
+| Phase 08 P05 | ~3h | 3 tasks | 18 files |
+| Phase 09 P02 | 45min | 3 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -1036,9 +1072,82 @@ Decisions are logged in PROJECT.md Key Decisions table. Locked at initialization
 - [Phase 6]: 06-05: resolve_promotion_governance reads NOTHING and returns (None, None) -- 06-02's single-caller scan on get_evidence_precision caught the first draft's try/except, and the fix went in the code rather than the scan
 - [Phase 6]: 06-05: Growth is excluded from the scorecard rollup and its absence is RETURNED in AgentKPIRollup.unassessable -- Growth's own oversight needs a mechanism that is not Growth, and this system has none
 
+- **[D-54] LEARNING STARTS FROM A COLD START. No historical baseline.** Operator, 2026-09-08,
+  after considering and REJECTING the alternative. The system will learn ONLY from posts it
+  generates itself; the existing Gin Rummy Super Facebook and Instagram history is **not** ingested
+  as a prior. The idea was raised, scoped, and withdrawn on second thought — recorded because
+  "why didn't we just use the posts we already have?" is a question that will recur.
+  What the rejected path would have cost: a Meta Graph API connector (none exists —
+  `connectors/` holds only `zernio_client.py` and `tiktok_oauth.py`), a retroactive tagging pass,
+  and a scoring backfill. What it would have bought was capped anyway: **Instagram retains Insights
+  for 90 days `[V]`** (REQ-016's whole reason for existing), so anything older is gone from the
+  platform and unrecoverable by anyone. And the evidence would have been OBSERVATIONAL — human-made
+  posts under varying strategy, confounded by timing, spend and seasonality — usable only as a
+  prior under REQ-006, never as proof, and silent on every attribute combination nobody tried.
+  CONSEQUENCE, stated plainly so it is not a surprise later: the learning loop does nothing useful
+  until roughly 20–30 matured posts per attribute exist (REQ-005), and maturation is 10 days TikTok
+  / 3 days Instagram (REQ-004). **Weeks, not days, after first publish.** This is the accepted cost
+  of clean experimental evidence over fast confounded evidence.
+
+- **[D-55] TikTok publishes through the Zernio bridge; no TikTok developer app is needed** for the
+  publishing path. Operator buying the Zernio paid plan 2026-09-08. Note this does NOT retire
+  REQ-032's audit track, which gates owning our own publishing path. **D-51 still stands
+  unoverridden** — TikTok is not CONNECTED until the system has run on Facebook and Instagram and
+  produced good results. Buying the plan early is not connecting the channel.
+
+- **[Phase 2] Facebook is NOT unpublishable — that line is stale wherever it still appears.**
+  D-49 (2026-09-01) unblocked it: AI disclosure lives in the CAPTION and is enforced at both
+  REQ-002 points — the guard refuses a publish whose caption lacks "made with ai", and the builder
+  refuses to construct one. WINDOWS #17 is `fixed`. ROADMAP's Phase 2 line still said
+  "structurally unpublishable" as of 2026-09-08 and was corrected then.
+
+- **[Ops] Higgsfield plan is ULTRA, not Plus.** Operator confirmed 2026-09-08; already recorded in
+  `config/assets/ginrummysuper.yaml` on 2026-09-01 (`plan: ultra`, 1,163 credits observed, Ultra
+  being 3,000/6,000/9,000 per month). SPIKE-001 verified the Plus-tier floor — that floor is not
+  what we are on, and cost models must use the Ultra table.
+
+- **[Ops] Machine clock FIXED 2026-09-08.** The Windows Time service was Stopped with StartType
+  Manual, which is why it drifted 0.39s and surfaced the `rollback_rate` two-clock defect. Now
+  Running / Automatic, last successful sync 12:09:34 against `time.windows.com`. Automatic is the
+  part that matters on an unattended box — a one-off resync would have drifted again.
+
+- [Phase 6]: 07-04: restore_verified flips only on content -- per-table row counts plus JOIN-based referential checks; a check that ran over zero rows is a failure, not a pass (D-60)
+- [Phase 6]: 07-04: connection construction stays inside db/client.py (D-05) -- connect_isolated/assert_entry_is_not_production; the chokepoint tripwire was honoured, not allowlisted
+- [Phase 6]: D-58 amendment landed: REQ-028 is per-CHANNEL in REQUIREMENTS.md, not just in code
+- [Phase 6]: Graduation thresholds ship null in invariants.yaml (D-54): nothing promotes until an operator writes three numbers
+- [Phase 6]: Demotion reads no config, so an unset bar cannot block a safety-gate pull-back
+- [Phase 6]: 07-06: dashboard reads live in ops/reporting.py, not in routes -- a query that decides something (REQ-004's window, REQ-009's cap window) is business logic wherever it is written
+- [Phase 6]: 07-06: health severity travels IN the health.finding event, written by the process that ran the check -- the dashboard is banned from importing ops.health (D-56) and a reader-side copy of SEVERITY_BY_KIND would be a second severity policy
+- [Phase 6]: 08-01: the sandbox call sits AFTER selected=all_passed(verdicts) -- still before the only selectable write, and D-61's advisory status is visible in the code's own order
+- [Phase 6]: 08-01: the forward containment scan has NO exemption, so its non-vacuity floor is a different shape -- the real accessors must show ALL FOUR guarded tables, not a subset
+- [Phase 6]: 08-01: SANDBOX_KEY deferred to 08-05 -- COMPLIANCE_KEY is an imprecise analogy because qa_gates.all_passed DOES consult it; the sandbox verdict lives in its own table and qa_json never sees it
+- [Phase 6]: 08-05: PERSONA_SET_VERSION bumped to 08-05-panel-fixture-cohort in the SAME commit that wired the real panel; a test ties the two facts together so splitting them is RED.
+- [Phase 6]: 08-05: the sandbox REJECT rule is a STRICT majority and RANK is the mean; both are Claude's discretion with no codebase precedent, and both ship rank min/max/spread so a low-variance collapse is visible. Flagged for operator review, not settled.
+- [Phase 6]: D-64/D-65: frequency_overrides is its own table (migration 019); REQ-033 extended to three provenance classes (measured, synthetic, human-directed), no REQ-034 minted
+
 ### Pending Todos
 
-None yet.
+**BLOCKED ON THE OPERATOR — to be supplied after Phases 7 and 8 land (agreed 2026-09-08):**
+
+1. **Brand specification for Gin Rummy Super**, going to the operator's design team. Blocks Phase 3
+   generation, which composites NEW artwork and therefore needs rules rather than examples — the
+   existing board is an approved-OUTPUT library. Needs: logo lockups (light/dark,
+   horizontal/stacked) as SVG **and** PNG; the full palette with hex values and usage rules (only
+   two email-spec fragments exist today — background `#160B33`, CTA gradient `#7AE830`→`#2EA313`);
+   and the type stack **with licence scope explicitly covering social use**, because the system
+   sets type programmatically and licence scope is what makes that legal.
+
+2. **Singular access** for per-post tracking links. The north-star metric
+   (`installs_attributed_to_social`) is `SOURCE_IDENTIFIED_NOT_YET_WIRED`; the base link exists
+   (`gin.sng.link/D2ghj/1517/2ixb`, `pcrid` as the per-post parameter) but nothing generates
+   per-post links. Operator has a FREE Singular account — whether that tier permits programmatic
+   link creation is UNVERIFIED and is the first thing to check. Note a Singular **reporting** MCP
+   connector is available in the operator's environment; reporting is not link creation, so it does
+   not by itself close this.
+   **This sits on the critical path to TikTok** — D-51 pins "good results" to the north-star metric,
+   which cannot be measured without these links.
+
+3. **`existing_following.other`** — TikTok / YouTube / Pinterest handles, if any exist. Low urgency.
 
 ### Blockers/Concerns
 
@@ -1146,6 +1255,7 @@ URI. Checklist at `.planning/spikes/002-tiktok-round-trip/CHECKLIST-human-steps.
 - `learning_trigger_enabled` ships FALSE and the learning pipeline is DARK. Fourth application of T-03-22, and this one has a reason beyond caution: the loop has nothing to learn from. Zero rows in `metrics_timeseries`, `post_scores`, `posteriors` and `playbook`, and six of its governing numbers null — a recurring trigger would run a pipeline that correctly refuses, on a cadence, forever.
 - MUTATION SURVIVOR CLOSED, but the class it belongs to is worth watching: discarding a CAS rowcount (UF-2 verbatim, threat T-06-19) left ALL 59 tests of 06-04 green. The route test asserted the CAS PREDICATE was in the SQL; nothing asserted the ROWCOUNT was CONSULTED. Any future writer copying this discipline needs a LosesTheRace-style test, not just a predicate assertion.
 - Phase 6 ships DARK behind ten operator decisions. Eight null governance keys refuse today (evidence_thresholds ships {} not null, so a null-value scan cannot see it) plus learning_trigger_enabled and strategy_trigger_enabled, both false. Executable inventory: tests/test_learning_cycle.py::PHASE_6_REFUSALS -- setting any one turns exactly one row red.
+- 08-05: the sandbox per-post cost is still [ASSUMED] ($0.030 = $0.0020 x 15). The live measurement test SKIPS: no model credential in this environment, and a credential-less call was measured HANGING rather than failing (twice). One operator command retires it -- procedure in 08-MEASURED-COSTS.md. D-62 instructed this be measured on the first run.
 
 ## Deferred Items
 
@@ -1160,8 +1270,8 @@ URI. Checklist at `.planning/spikes/002-tiktok-round-trip/CHECKLIST-human-steps.
 
 ## Session
 
-**Last session:** 2026-09-07T20:36:15.975Z
-**Stopped at:** Completed 06-05-PLAN.md -- Phase 6 fully executed (5/5 plans). Next: /gsd:verify-work 6
+**Last session:** 2026-09-08T22:01:36.998Z
+**Stopped at:** Completed 09-02-PLAN.md
 
 PRIOR SESSION — Completed 06-02-PLAN.md — REQ-005's evidence gate, REQ-019's two total exclusions, REQ-020's remaining breadth. THE DESIGN CHANGE THE OPERATOR DIRECTED MID-PLAN: the gate does not accept a PosteriorRecord at all. It takes OwnEvidence — a type carrying no blended alpha/beta in any form, constructible only by own_evidence() behind a construction token — so 'read the own-evidence interval, never the blended one' is a TypeError at the call rather than a rule a caller must remember. Four controls in this project have already failed the remembering way. The subtraction and its provenance audit live in the SAME function, so removing the subtraction breaks the audit: mutation (b1) produced EvidenceProvenanceBroken naming the 18.0 own-evidence mass against n_obs=0, not a plausible wrong number. THE THRESHOLD IS A STOPPING RULE, NOT A COUNT: the operator sets a per-KPI precision target and n* is whatever n the data needs. Measured on constructed series at (0.9, 0.15): a zero-variance series crosses at n=8, a coin-flip series at n=28 — which is the derived-from-variance property asserted as an inequality, and lands the brief's '~20-30' without 20, 25 or 30 existing in the module. An AST scan forbids every non-structural numeric literal in learning/evidence.py (0/1/2 whitelisted BY VALUE, module level included, which is why the audit uses math.isclose rather than a tolerance constant) with a teeth test and a planted-function test proving the scope comes from the parsed file. MUTATION (a) IS THE ARGUMENT FOR THE SCAN: replacing the rule with n_obs >= 8 left 28 of 30 tests GREEN and was caught by the scan alone. FIVE MUTATIONS, FIVE KILLED, ZERO SURVIVORS — each read for its failure message, not its colour. One deliberate omission worth carrying: threshold_met carries NO n_obs > 0 conjunct, because it would be redundant AND would MASK mutation (b) — the redundant safety check would have made the suite worse. REQ-019 SHIPS THE MECHANISM REAL AND THE SIGNAL ABSENT: safety-failed posts leave the pool before any metric is read (no post_scores row afterwards, not a smaller one), flagged posts contribute ZERO observations proven on posterior deltas (a 0.5 down-weight turns two tests red at alpha 4→5, n_obs 3→4), winsorization runs before the update with the ORDER recorded via injectable seams — 5 spikes at 0.99 in a body of 0.10 stop counting as successes and alpha stays at 1.0. But negative_signal_flag has NO SOURCE: Zernio carries no unfollow, see-less, sentiment or report field, so the typed absence ships with NO PROXY and a regression test that fails if a negative-signal field ever appears. REQ-020 IS NOW COMPLETE (all three clauses). THE FULL SUITE CAUGHT WHAT THE PLAN'S CHUNK COULD NOT: importing generation.qa_gates into learning/scoring.py turned test_a_phase_five_package_cannot_reach_a_renderer[learning] red — that import graph is the checkable ground for excluding learning/ from REQ-025's SCANNED_PACKAGES. Fixed by reading the gate names off the stored qa_json row, which is strictly better than the import. Suite 3,011 non-slow, 0 failing (baseline re-established at 2,951 first). $0.00 spent. FOR THE OPERATOR, THREE ITEMS, NONE MINE TO DECIDE: confirm RESEARCH A1's CI-half-width formulation ([ASSUMED], the brief gives the property and no method) and write the per-KPI precision targets; decide the negative-signal proxy or land a real source; and the winsorized-reward reading of REQ-019 is [ASSUMED] too.
 

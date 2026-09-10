@@ -1,0 +1,48 @@
+{#
+  The Approval Queue, as a SECTION.
+
+  THE PRIMARY VISUAL ANCHOR. 07-UI-SPEC puts this first on the home page and is
+  explicit that it does not share billing with the other four: it is the one
+  section that BLOCKS the pipeline when it has unreviewed content, so it gets
+  the top position and first-read priority. Everything below it on that page is
+  diagnostic context.
+
+  D-54: the empty state is the DEFAULT, not an edge case. This system has
+  published one real post, so for most of this phase's life the honest render IS
+  this one -- and a bare table with zero rows would be indistinguishable from a
+  page that failed to load. The copy is fixed by 07-UI-SPEC's Copywriting
+  Contract and asserted verbatim in tests/test_dashboard_approvals.py.
+
+  The table is not rendered at all when empty. An empty <table> with headers
+  reads as "a list that happens to have nothing in it today", which is a
+  different and less honest statement than "nothing is waiting for you".
+#}
+<section id="approvals" aria-labelledby="approvals-heading">
+  <h2 id="approvals-heading">Approval Queue</h2>
+
+  {% if not queue_rows %}
+  <div class="empty-state">
+    <h3>Nothing to review</h3>
+    <p>
+      The pipeline hasn't queued a post for approval yet. Check back after the
+      next scheduled run.
+    </p>
+  </div>
+  {% else %}
+  <table>
+    <thead>
+      <tr>
+        <th scope="col">Post</th>
+        <th scope="col">Channels</th>
+        <th scope="col">Queued</th>
+        <th scope="col">Action</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in queue_rows %}
+        {% include "approvals_row.html" %}
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>

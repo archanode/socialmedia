@@ -40,6 +40,7 @@ from generation import assembly, c2pa_embed, compositing, pipeline, qa_gates, vo
 from generation.compositing import BrandKit
 from generation.qa_gates import SafetyResult, VisionQAResult
 from ops.install_ffmpeg import FFMPEG, require_toolchain
+from tests.conftest import NO_SANDBOX_PANEL
 
 ASSET = "ginrummysuper"
 
@@ -166,6 +167,8 @@ def asset_and_item(clean_b5_tables, db_conn):
 def run_video(db_conn, item_id, port, tmp_path, **kwargs):
     kwargs.setdefault("classifier", passing_classifier)
     kwargs.setdefault("clip_prompts", CLIP_PROMPTS)
+    # Not about the sandbox; see `tests.conftest.NO_SANDBOX_PANEL`.
+    kwargs.setdefault("sandbox_personas", NO_SANDBOX_PANEL)
     result = pipeline.generate_variant(
         db_conn,
         content_item_id=item_id,
@@ -317,6 +320,7 @@ def test_a_voiceover_row_never_stands_in_for_a_clip_on_RESUME(
         db_conn,
         resume_variant_id=variant_id,
         classifier=passing_classifier,
+        sandbox_personas=NO_SANDBOX_PANEL,
         brand_kit=BrandKit(palette={"headline": "#FFFFFF", "cta": "#F5C542"}),
         port=resume_port,
         work_dir=tmp_path / "resume",
@@ -553,6 +557,7 @@ def test_the_call_order_across_the_seams(
         headline="Deal yourself in",
         cta="Play free today",
         classifier=passing_classifier,
+        sandbox_personas=NO_SANDBOX_PANEL,
         port=port,
         work_dir=tmp_path / "work",
         poll_interval_s=0,
@@ -882,6 +887,7 @@ def test_the_image_lane_still_composites_and_never_assembles(
         headline="Deal yourself in",
         cta="Play free today",
         classifier=passing_classifier,
+        sandbox_personas=NO_SANDBOX_PANEL,
         port=port,
         work_dir=tmp_path / "work",
         poll_interval_s=0,

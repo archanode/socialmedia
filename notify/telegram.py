@@ -36,15 +36,30 @@ constructor argument is an invitation for a caller to source the token from an
 env var or a config file, which is exactly what D-22 forbids. The cost is one
 Credential Manager read per call, which is microseconds and local.
 
-Approvals are SCAFFOLDING here
-------------------------------
-Phase 1 ships the alert path only (D-21, D-28). `request_approval`,
-`poll_updates`, `answer_callback_query` and `from_operator` exist so Phase 7
-inherits a proven request shape rather than inventing one, and so the fake and
-the live adapter encode `callback_data` identically. Nothing in Phase 1 consumes
-a callback. `from_operator` is the T-01-23 spoofing control: Telegram will
-deliver an update from ANY chat the bot is in, so a future consumer must check
-the chat id against the stored operator chat before acting on a button press.
+Approvals are LIVE -- this section used to say they were scaffolding
+--------------------------------------------------------------------
+These four methods were written in Phase 1 as scaffolding (D-21, D-28), and this
+docstring said so, including the sentence "Nothing in Phase 1 consumes a
+callback." That sentence was true when written and stopped being true on
+2026-08-27, when commit `7ada896` wired `publish/orchestrator.py::approve_and_
+begin` to consume exactly these callbacks. On 2026-08-31 that path published
+this system's first and so far only real post. The claim survived four months
+of reading because it was specific, confident, and nobody re-checked it --
+which is the same failure mode `requirements.txt` records for the
+`claude-agent-sdk` pin.
+
+Current fact: `request_approval`, `poll_updates`, `answer_callback_query` and
+`from_operator` are all consumed in production by `publish/orchestrator.py`'s
+approval flow. Phase 7 adds a SECOND consumer -- the dashboard -- which reaches
+the same finalization transaction through `approve_and_begin_now` rather than
+through this module; `notifier=None` is a supported silent mode there precisely
+so loading a web page does not page the operator's phone.
+
+`from_operator` is the T-01-23 spoofing control and it is load-bearing, not
+advisory: Telegram delivers updates from ANY chat the bot is in, so a consumer
+that parses `callback_data` without this check lets anyone who finds the bot
+approve this system's publications. `_await_operator_decision` calls it on every
+update it acts on.
 """
 
 from __future__ import annotations

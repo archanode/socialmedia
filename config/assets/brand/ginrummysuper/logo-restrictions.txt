@@ -1,0 +1,19 @@
+Gin Rummy Super Logo Misuse & Restrictions
+
+What must never happen:
+
+Distortion & Scaling: Never stretch, squeeze, skew, or scale disproportionately. Aspect ratio must remain locked at 1:1.
+
+Rotation: Never tilt or rotate the lockup at an angle; the baseline must always stay horizontal.
+
+Recoloring & Overlays: Never recolor the gold 3D extrusion, tint the purple marquees/ribbons, or adjust the card suits (spade, heart, club). Do not apply global color filters or hue shifts.
+
+Layer Style Alterations: Never add colored outer glows other than the one provided in the PSD file (color #ffffff), harsh black dropshadows, extra strokes, bevels, or unapproved lighting gradients beyond the native 2.5D render.
+
+Deconstruction & Rearrangement: Never separate the elements (e.g., removing the cards, using the marquee without text, detaching the "Super" ribbon, or rearranging the word order).
+
+Substitution: Never replace the primary lockup with the secondary horizontal banner unless explicitly approved for wide, height-restricted formats.
+
+Background & Contrast Issues: Never place directly over busy, high-contrast gameplay scenes, competing neon signage, or similarly hued bright yellow/purple backgrounds without a dedicated scrim or contrast backing.
+
+Cropping: Never crop any portion of the outer card tops, ribbon tips, or neon border frame.

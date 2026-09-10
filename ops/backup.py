@@ -1,28 +1,35 @@
 """
 The daily backup job: one CSV per table, plus a schema snapshot.
 
-    .venv\\Scripts\\python.exe -m ops.backup            # take one now
-    .venv\\Scripts\\python.exe -m ops.backup --list     # show what exists
+    .venv\\Scripts\\python.exe -m ops.backup                   # take one now
+    .venv\\Scripts\\python.exe -m ops.backup --list            # show what exists
+    .venv\\Scripts\\python.exe -m ops.backup --verify-restore  # rebuild the newest
 
-WHAT THIS DOES NOT DO -- read this before trusting it
-------------------------------------------------------
-It does not verify that anything here can be RESTORED. Restore-and-verify is
-Phase 7 (ROADMAP; CONTEXT "Deferred Ideas" defers it explicitly). Writing files
-and being able to rebuild a database from them are different claims, and the
-gap between them is where organisations discover at recovery time that years of
-backups were unusable. The manifest in every snapshot directory therefore
-carries `restore_verified: false` as a literal field, so a future reader who
-finds these directories cannot mistake "a backup exists" for "a backup works".
+WHAT "VERIFIED" MEANS HERE -- read this before trusting it
+-----------------------------------------------------------
+Writing files and being able to rebuild a database from them are different
+claims, and the gap between them is where organisations discover at recovery
+time that years of backups were unusable. Every manifest still carries
+`restore_verified` as a literal field, and it is written FALSE by the backup and
+flipped to true only by `verify_restore`, which rebuilds the snapshot into an
+isolated scratch schema and then checks the RESULT: every table's row count
+against the manifest, plus a JOIN across every foreign key in the restored
+schema, plus a refusal if none of those JOINs ran over a single row. An exit
+status proves none of that, which is why none of it is inferred from one.
+
+A snapshot whose manifest still says `restore_verified: false` has not been
+tested. That is a statement of fact about that directory, not a disclaimer.
 
 Why COPY and not pg_dump
 ------------------------
 `pg_dump` is not installed on this machine and installing it adds a versioned
 client-tools dependency that has to track the server (17.6). `COPY ... TO
 STDOUT` needs nothing beyond the psycopg connection this system already has, and
-works unchanged over the Supabase Session Pooler. The cost is real and is
-accepted here: CSV carries no constraints, no indexes, no sequence positions,
-and no foreign-key ordering. That is a Phase 7 problem, and Phase 7 is where a
-pg_dump-based snapshot belongs -- next to the restore test that would prove it.
+works unchanged over the Supabase Session Pooler. The cost is real: CSV carries
+no constraints, no indexes, no sequence positions and no foreign-key ordering.
+The restore path below therefore DERIVES each of those rather than pretending
+the file carried it -- see `restore_backup` for where each missing piece is
+recovered from.
 
 Why the table list is discovered, never written down
 -----------------------------------------------------
@@ -44,6 +51,7 @@ wearing a housekeeping costume.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import datetime
 import json
@@ -58,7 +66,13 @@ import psycopg
 from psycopg import sql
 
 from config import settings
-from db.client import log_event
+from db.client import (
+    IsolatedTargetUnsafe,
+    assert_entry_is_not_production,
+    connect_isolated,
+    log_event,
+)
+from db.migrate import MIGRATIONS_DIR
 
 logger = logging.getLogger(__name__)
 
@@ -67,9 +81,23 @@ __all__ = [
     "MANIFEST_NAME",
     "RETENTION_DIRECTORIES",
     "SCHEMA_SNAPSHOT_NAME",
+    "SCRATCH_DB_SECRET_ENTRY",
+    "SCRATCH_SCHEMA",
+    "MissingSnapshot",
+    "RestoreError",
+    "RestoreSchemaDrift",
+    "RestoreVerificationFailed",
+    "ScratchTargetUnsafe",
+    "compare_restored_counts",
+    "connect_scratch",
+    "drop_scratch_schema",
+    "latest_snapshot",
     "list_tables",
+    "restore_backup",
+    "restore_verify_job",
     "run_backup",
     "sweep_retention",
+    "verify_restore",
 ]
 
 BACKUP_ROOT = settings.REPO_ROOT / "backups"
@@ -333,11 +361,855 @@ def backup_job() -> dict | None:
         return None
 
 
+# ---------------------------------------------------------------------------
+# Restore and verify -- ROADMAP criterion 4, D-60
+# ---------------------------------------------------------------------------
+#
+# A backup nobody has ever restored is not a backup, it is an unverified belief
+# about one. Everything below exists to turn `restore_verified: false` into a
+# claim somebody actually checked, and the check is on CONTENT: row counts per
+# table against the manifest, plus a JOIN-based referential check. An exit
+# status is roughly what `restore_verified: false` already meant.
+
+#: Where a snapshot was taken FROM. Named rather than spelled inline so the
+#: source and the target can never be confused for one another at a call site.
+SOURCE_SCHEMA = "public"
+
+#: Where a snapshot is rebuilt INTO. A schema, not a database: it is dropped
+#: and recreated on every run, which is what makes a previous failed run's
+#: leftovers impossible to mistake for this run's result.
+SCRATCH_SCHEMA = "restore_scratch"
+
+#: WHICH secret entry names the scratch database -- deliberately the same entry
+#: `tests/conftest.py` already uses for the suite's own project. A third
+#: Supabase project would be a recurring cost for isolation that a schema
+#: already provides, and one more credential nobody rotates.
+SCRATCH_DB_SECRET_ENTRY = "supabase_db_url_test"
+
+#: Schemas a restore may never target. The FIRST thing a restore does to its
+#: target is DROP it, so the schema name is exactly as dangerous as the DSN and
+#: is checked in the same breath.
+FORBIDDEN_SCHEMAS = frozenset(
+    {"public", "information_schema", "pg_catalog", "pg_toast"}
+)
+
+
+class RestoreError(Exception):
+    """Base for everything the restore path refuses to do."""
+
+
+class ScratchTargetUnsafe(RestoreError):
+    """The restore target could be production, or a schema that must not be dropped."""
+
+
+class MissingSnapshot(RestoreError):
+    """The directory named does not hold a snapshot this module wrote."""
+
+
+class RestoreSchemaDrift(RestoreError):
+    """The snapshot describes a table or column the current schema no longer has."""
+
+
+class RestoreVerificationFailed(RestoreError):
+    """The restore ran, and what came back does not match what was backed up."""
+
+
+def _assert_scratch_target_is_safe(schema: str) -> None:
+    """
+    Refuse, before any SQL, if the restore target could destroy something.
+
+    Two separate dangers, and both are checked here because both are decided
+    before a connection exists:
+
+    * **The DATABASE.** Delegated to `db.client.assert_entry_is_not_production`,
+      which is `tests/conftest.py`'s fail-closed G-02-1 guard living where D-05
+      says such guarantees have to live -- next to the only place a connection
+      is constructed. This module never sees or handles a DSN at all, which is
+      also why it cannot leak one into a log.
+    * **The SCHEMA.** The first thing a restore does to its target is DROP it,
+      so the schema name is exactly as dangerous as the DSN, and pointing a
+      correctly-isolated restore at the wrong schema on the right database still
+      destroys whatever was there.
+    """
+    name = (schema or "").strip()
+    lowered = name.lower()
+    if not name or lowered in FORBIDDEN_SCHEMAS or lowered.startswith("pg_"):
+        raise ScratchTargetUnsafe(
+            f"REFUSING TO RESTORE: {name!r} is not a scratch schema.\n"
+            f"The restore path DROPs its target schema before rebuilding it. "
+            f"Pointed at {SOURCE_SCHEMA!r} that erases the live database; "
+            f"pointed at a catalog schema it breaks the server.\n"
+            f"Use {SCRATCH_SCHEMA!r}, or another schema owned by nothing else."
+        )
+
+    try:
+        assert_entry_is_not_production(SCRATCH_DB_SECRET_ENTRY)
+    except IsolatedTargetUnsafe as exc:
+        raise ScratchTargetUnsafe(
+            f"{exc}\n"
+            f"(refused while preparing to DROP and rebuild schema {schema!r})"
+        ) from exc
+
+
+#: `CREATE TABLE [IF NOT EXISTS] [schema.]name` -- the statement whose ORDER in
+#: the migration files is the dependency-safe order to rebuild in. Line comments
+#: are stripped before this runs, so a table named only inside a `--` comment
+#: cannot enter the order.
+_CREATE_TABLE_PATTERN = re.compile(
+    r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:\"?public\"?\.)?\"?"
+    r"([A-Za-z_][A-Za-z0-9_]*)\"?",
+    re.IGNORECASE,
+)
+_LINE_COMMENT = re.compile(r"--[^\n]*")
+
+#: Every foreign key inside one schema, decomposed into the column lists needed
+#: to reattach it somewhere else. Read from the catalog rather than parsed out
+#: of `pg_get_constraintdef`'s rendered text: string surgery on a definition is
+#: how a restore ends up attaching a constraint it did not mean to.
+_FOREIGN_KEY_QUERY = """
+SELECT child.relname,
+       parent.relname,
+       c.conname,
+       (SELECT array_agg(a.attname ORDER BY k.ord)
+          FROM unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord)
+          JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum),
+       (SELECT array_agg(a.attname ORDER BY k.ord)
+          FROM unnest(c.confkey) WITH ORDINALITY AS k(attnum, ord)
+          JOIN pg_attribute a ON a.attrelid = c.confrelid AND a.attnum = k.attnum)
+  FROM pg_constraint c
+  JOIN pg_class child ON child.oid = c.conrelid
+  JOIN pg_class parent ON parent.oid = c.confrelid
+  JOIN pg_namespace cn ON cn.oid = child.relnamespace
+  JOIN pg_namespace pn ON pn.oid = parent.relnamespace
+ WHERE c.contype = 'f' AND cn.nspname = %s AND pn.nspname = %s
+ ORDER BY child.relname, c.conname
+"""
+
+#: Which columns in a schema are fed by a sequence, and which sequence. Covers
+#: identity columns and old-style serial defaults in one shot by asking the
+#: server rather than by pattern-matching a default expression.
+_SEQUENCE_QUERY = """
+SELECT s.tbl, s.col, s.seq
+  FROM (
+    SELECT c.table_name AS tbl,
+           c.column_name AS col,
+           pg_get_serial_sequence(
+               quote_ident(c.table_schema) || '.' || quote_ident(c.table_name),
+               c.column_name
+           ) AS seq
+      FROM information_schema.columns c
+     WHERE c.table_schema = %s
+  ) s
+ WHERE s.seq IS NOT NULL
+ ORDER BY s.tbl, s.col
+"""
+
+
+def _migration_table_order(
+    migrations: list[str], migrations_dir: pathlib.Path | str | None = None
+) -> list[str]:
+    """
+    The order to rebuild tables in, READ from the migration files, never listed.
+
+    Migration 002's own comment states that its table-creation order is
+    dependency-safe and that the three backwards-pointing foreign keys are
+    attached in one marked section at the end. That property is already
+    maintained -- by the migrator, which would fail to apply if it broke -- so
+    reusing it costs nothing and re-deriving a topological sort at restore time
+    would be a second, unmaintained implementation of a fact the tree already
+    holds.
+
+    A hand-written order would be correct on the day it was written and would
+    silently stop covering every table added afterwards, which is the same
+    failure `list_tables` already refuses for the backup half.
+    """
+    directory = (
+        pathlib.Path(migrations_dir) if migrations_dir is not None else MIGRATIONS_DIR
+    )
+    order: list[str] = []
+    for filename in migrations:
+        path = directory / filename
+        if not path.exists():
+            raise RestoreSchemaDrift(
+                f"the snapshot records migration {filename!r}, which is not in "
+                f"{directory}.\n"
+                f"A migration that has been deleted or renamed since the backup "
+                f"was taken means the tree can no longer rebuild the schema this "
+                f"snapshot came from. Restoring anyway would produce a DIFFERENT "
+                f"database than the one backed up, and report success."
+            )
+        body = _LINE_COMMENT.sub("", path.read_text(encoding="utf-8"))
+        for match in _CREATE_TABLE_PATTERN.finditer(body):
+            name = match.group(1)
+            if name not in order:
+                order.append(name)
+    return order
+
+
+def _open_scratch_connection() -> psycopg.Connection:
+    """
+    A connection to the scratch target, owned by the caller and never cached.
+
+    Constructed by `db.client`, never here: D-05 makes that module the only
+    legal place a connection is built, precisely so a guard deciding WHICH
+    database is about to be dropped cannot be one refactor away from being
+    skipped. `connect_isolated` re-runs the production check itself, so even a
+    direct call to this function cannot reach production.
+    """
+    return connect_isolated(SCRATCH_DB_SECRET_ENTRY)
+
+
+def _load_manifest(manifest_dir: pathlib.Path) -> dict:
+    manifest_path = manifest_dir / MANIFEST_NAME
+    if not manifest_path.exists():
+        raise MissingSnapshot(
+            f"{manifest_dir} holds no {MANIFEST_NAME}. A snapshot directory "
+            f"without one is not a snapshot this module wrote, and guessing at "
+            f"its contents is how a restore quietly succeeds against the wrong "
+            f"set of files."
+        )
+    return json.loads(manifest_path.read_text(encoding="utf-8"))
+
+
+@contextlib.contextmanager
+def connect_scratch(*, schema: str = SCRATCH_SCHEMA):
+    """
+    A guarded connection to the scratch target, closed on the way out.
+
+    The guard is INSIDE this, not next to it, so there is no path to a scratch
+    connection that skips the production check -- including future call sites
+    nobody has written yet.
+    """
+    _assert_scratch_target_is_safe(schema)
+    conn = _open_scratch_connection()
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+def drop_scratch_schema(schema: str = SCRATCH_SCHEMA) -> None:
+    """
+    Remove the scratch schema and everything in it.
+
+    T-07-13: a restored schema holds the real contents of the database in a
+    second place. Verification needs it for the length of one run and nothing
+    needs it afterwards, so leaving it behind widens that data's exposure
+    surface for no benefit at all.
+    """
+    with connect_scratch(schema=schema) as conn:
+        conn.execute(
+            sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema))
+        )
+
+
+def _read_schema_snapshot(manifest_dir: pathlib.Path) -> dict[str, dict[str, str]]:
+    """{table: {column: data_type}} as recorded AT BACKUP TIME."""
+    path = manifest_dir / SCHEMA_SNAPSHOT_NAME
+    if not path.exists():
+        raise MissingSnapshot(
+            f"{manifest_dir} has no {SCHEMA_SNAPSHOT_NAME}. Column types are not "
+            f"recoverable from a CSV of rendered values, so a restore without it "
+            f"would be guessing at every column."
+        )
+    snapshot: dict[str, dict[str, str]] = {}
+    with path.open("r", encoding="utf-8", newline="") as handle:
+        for row in csv.DictReader(handle):
+            snapshot.setdefault(row["table_name"], {})[row["column_name"]] = row[
+                "data_type"
+            ]
+    return snapshot
+
+
+def _csv_header(manifest_dir: pathlib.Path, table: str) -> list[str]:
+    """
+    The column list the snapshot actually holds, in the order it holds them.
+
+    Read from the file rather than from the current table, so a column added
+    since the backup does not shift every value one place to the left on load.
+    """
+    path = manifest_dir / _filename_for(table)
+    if not path.exists():
+        raise MissingSnapshot(
+            f"{path.name} is missing from {manifest_dir}, but the manifest lists "
+            f"{table!r} as backed up. A partial snapshot restored as if it were "
+            f"whole is worse than one that refuses."
+        )
+    with path.open("r", encoding="utf-8", newline="") as handle:
+        header = next(csv.reader(handle), None)
+    if not header:
+        raise MissingSnapshot(f"{path.name} is empty -- not even a header row.")
+    return header
+
+
+def _current_columns(conn: psycopg.Connection, schema: str) -> dict[str, dict[str, str]]:
+    rows = conn.execute(
+        """
+        SELECT table_name, column_name, data_type
+          FROM information_schema.columns
+         WHERE table_schema = %s
+        """,
+        (schema,),
+    ).fetchall()
+    current: dict[str, dict[str, str]] = {}
+    for table, column, data_type in rows:
+        current.setdefault(table, {})[column] = data_type
+    return current
+
+
+def _assert_no_column_drift(
+    schema: str,
+    headers: dict[str, list[str]],
+    snapshot: dict[str, dict[str, str]],
+    current: dict[str, dict[str, str]],
+) -> None:
+    """
+    Every column the snapshot holds must still exist, at the same type.
+
+    Two separate failures, both silent without this. A column DROPPED since the
+    backup makes the load fail with a message about a column that "does not
+    exist", naming the target rather than the drift. A column RETYPED loads
+    without complaint and produces a restored database whose values mean
+    something different from the ones backed up.
+    """
+    problems: list[str] = []
+    for table, header in headers.items():
+        live = current.get(table, {})
+        for column in header:
+            if column not in live:
+                problems.append(f"{table}.{column} is in the snapshot but not the schema")
+        for column, data_type in snapshot.get(table, {}).items():
+            if column in live and live[column] != data_type:
+                problems.append(
+                    f"{table}.{column} was {data_type!r} at backup time and is "
+                    f"{live[column]!r} now"
+                )
+    if problems:
+        raise RestoreSchemaDrift(
+            "the snapshot does not match the current schema, so what came back "
+            "would not be what was backed up:\n  " + "\n  ".join(sorted(problems))
+        )
+
+
+def _foreign_keys(conn: psycopg.Connection, schema: str) -> list[tuple]:
+    return conn.execute(_FOREIGN_KEY_QUERY, (schema, schema)).fetchall()
+
+
+def _copy_table_in(
+    conn: psycopg.Connection,
+    schema: str,
+    table: str,
+    header: list[str],
+    manifest_dir: pathlib.Path,
+) -> int:
+    """
+    Load one table's CSV. Returns the row count the server reports, or -1.
+
+    Columns are named explicitly from the file's own header, so a column added
+    to the table since the backup is left at its default instead of silently
+    absorbing the value of the column next to it.
+    """
+    statement = sql.SQL(
+        "COPY {}.{} ({}) FROM STDIN WITH (FORMAT CSV, HEADER)"
+    ).format(
+        sql.Identifier(schema),
+        sql.Identifier(table),
+        sql.SQL(", ").join(sql.Identifier(column) for column in header),
+    )
+    path = manifest_dir / _filename_for(table)
+    with conn.cursor() as cur:
+        with path.open("rb") as raw, cur.copy(statement) as copy:
+            while chunk := raw.read(1 << 16):
+                copy.write(chunk)
+        return cur.rowcount
+
+
+def _table_counts(
+    conn: psycopg.Connection, schema: str, tables: list[str]
+) -> dict[str, int]:
+    """
+    COUNT(*) per table, in one round trip.
+
+    Counted from the DATABASE, deliberately, while the manifest's numbers were
+    counted from the FILES. That makes the comparison in `verify_restore` a
+    statement about a round trip through both, rather than two readings of the
+    same source agreeing with themselves.
+    """
+    if not tables:
+        return {}
+    parts = [
+        sql.SQL("SELECT {name} AS t, count(*) AS n FROM {sch}.{tbl}").format(
+            name=sql.Literal(table),
+            sch=sql.Identifier(schema),
+            tbl=sql.Identifier(table),
+        )
+        for table in tables
+    ]
+    rows = conn.execute(sql.SQL(" UNION ALL ").join(parts)).fetchall()
+    return {table: count for table, count in rows}
+
+
+def _advance_sequences(conn: psycopg.Connection, schema: str) -> dict[str, int]:
+    """
+    Point every sequence past the largest value restored into its column.
+
+    CSV carries no sequence positions, so without this every generator in the
+    restored database still points at 1 and the first insert after a recovery
+    collides with a row that came out of the backup. Derived from the loaded
+    data itself, which is the only place the information survives.
+    """
+    sequences = conn.execute(_SEQUENCE_QUERY, (schema,)).fetchall()
+    if not sequences:
+        return {}
+
+    parts = [
+        sql.SQL(
+            "SELECT {seq} AS s, max({col}) AS m FROM {sch}.{tbl}"
+        ).format(
+            seq=sql.Literal(sequence),
+            col=sql.Identifier(column),
+            sch=sql.Identifier(schema),
+            tbl=sql.Identifier(table),
+        )
+        for table, column, sequence in sequences
+    ]
+    maxima = conn.execute(sql.SQL(" UNION ALL ").join(parts)).fetchall()
+
+    advanced = {
+        sequence: int(highest) for sequence, highest in maxima if highest is not None
+    }
+    if advanced:
+        conn.execute(
+            sql.SQL("SELECT {}").format(
+                sql.SQL(", ").join(
+                    sql.SQL("setval({seq}, {val}, true)").format(
+                        seq=sql.Literal(sequence), val=sql.Literal(highest)
+                    )
+                    for sequence, highest in advanced.items()
+                )
+            )
+        )
+    return advanced
+
+
+def restore_backup(
+    manifest_dir: pathlib.Path | str, *, schema: str = SCRATCH_SCHEMA
+) -> dict[str, int]:
+    """
+    Rebuild a snapshot into `schema` on the scratch target. Returns {table: rows}.
+
+    The guard runs FIRST, before the manifest is even read: refusing after work
+    has begun is a different and much weaker property than refusing before it.
+
+    What CSV does not carry, and where each missing piece comes from
+    ----------------------------------------------------------------
+    * **Table structure** -- from the live schema, via `LIKE ... INCLUDING ALL`.
+      Not hand-generated from the snapshot's column list: `data_type` in
+      `information_schema` is a rendered summary, not a DDL fragment, and a
+      generator built on it gets identity columns, arrays and user-defined types
+      wrong -- which is to say, it gets exactly the interesting columns wrong.
+      The snapshot's column list is used as the DRIFT CHECK against that
+      structure instead, which is a claim it can actually support.
+    * **Dependency order** -- from the order tables are declared across the
+      migration files the manifest names. Derived, never listed.
+    * **Foreign keys** -- from the catalog, reattached DEFERRABLE and checked at
+      COMMIT. `LIKE` deliberately does not copy them, so this is explicit.
+    * **Sequence positions** -- from the maximum value actually loaded.
+
+    The load runs in ONE transaction with constraints deferred, so the COMMIT is
+    where referential integrity is decided. A snapshot whose rows do not hang
+    together fails there, loudly, rather than arriving as a database that looks
+    fine until something follows a dangling reference.
+    """
+    _assert_scratch_target_is_safe(schema)
+
+    manifest_dir = pathlib.Path(manifest_dir)
+    manifest = _load_manifest(manifest_dir)
+    expected: dict[str, int] = manifest.get("rows") or {}
+    snapshot_columns = _read_schema_snapshot(manifest_dir)
+
+    with connect_scratch(schema=schema) as conn:
+        live = set(list_tables(conn))
+        vanished = sorted(set(expected) - live)
+        if vanished:
+            raise RestoreSchemaDrift(
+                f"the snapshot holds tables the current schema does not: "
+                f"{', '.join(vanished)}.\n"
+                f"Skipping them would restore a database missing whatever they "
+                f"held, and report success for it. Either restore against a tree "
+                f"whose migrations still create them, or accept that this "
+                f"snapshot is no longer restorable and say so."
+            )
+
+        declared = _migration_table_order(manifest.get("migrations") or [])
+        ordered = [table for table in declared if table in expected]
+        ordered += sorted(set(expected) - set(ordered))
+
+        headers = {table: _csv_header(manifest_dir, table) for table in ordered}
+
+        conn.execute(
+            sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema))
+        )
+        conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+
+        for table in ordered:
+            conn.execute(
+                sql.SQL("CREATE TABLE {}.{} (LIKE {}.{} INCLUDING ALL)").format(
+                    sql.Identifier(schema),
+                    sql.Identifier(table),
+                    sql.Identifier(SOURCE_SCHEMA),
+                    sql.Identifier(table),
+                )
+            )
+
+        restorable = set(ordered)
+        for child, parent, name, child_cols, parent_cols in _foreign_keys(
+            conn, SOURCE_SCHEMA
+        ):
+            if child not in restorable or parent not in restorable:
+                continue
+            conn.execute(
+                sql.SQL(
+                    "ALTER TABLE {sch}.{child} ADD CONSTRAINT {name} "
+                    "FOREIGN KEY ({ccols}) REFERENCES {sch}.{parent} ({pcols}) "
+                    "DEFERRABLE INITIALLY DEFERRED"
+                ).format(
+                    sch=sql.Identifier(schema),
+                    child=sql.Identifier(child),
+                    name=sql.Identifier(name),
+                    ccols=sql.SQL(", ").join(sql.Identifier(c) for c in child_cols),
+                    parent=sql.Identifier(parent),
+                    pcols=sql.SQL(", ").join(sql.Identifier(c) for c in parent_cols),
+                )
+            )
+
+        _assert_no_column_drift(
+            schema, headers, snapshot_columns, _current_columns(conn, schema)
+        )
+
+        copied: dict[str, int] = {}
+        with conn.transaction():
+            conn.execute("SET CONSTRAINTS ALL DEFERRED")
+            for table in ordered:
+                copied[table] = _copy_table_in(
+                    conn, schema, table, headers[table], manifest_dir
+                )
+        # Leaving that block is the COMMIT, and the COMMIT is where every
+        # deferred foreign key is validated at once.
+
+        restored = _table_counts(conn, schema, ordered)
+
+        # What the server said it loaded, against what is actually sitting in
+        # the table. These agree trivially on a healthy load; they diverge on a
+        # partial one, and a partial load that reported a full count is the
+        # failure this whole module exists to make impossible.
+        disagreed = [
+            f"{table}: server reported {copied[table]} copied, "
+            f"{restored[table]} present"
+            for table in ordered
+            if copied[table] >= 0 and copied[table] != restored[table]
+        ]
+        if disagreed:
+            raise RestoreVerificationFailed(
+                "the load did not land intact:\n  " + "\n  ".join(disagreed)
+            )
+
+        _advance_sequences(conn, schema)
+
+    return restored
+
+
+def compare_restored_counts(
+    expected: dict[str, int], restored: dict[str, int]
+) -> list[str]:
+    """
+    Every table whose restored count disagrees with the manifest, named.
+
+    Pure, so the comparison can be tested without a database and so a caller
+    cannot get a bare True back from it. One mismatched table fails the whole
+    verification -- a partially correct restore is not a restore, and reporting
+    "failed" without naming the table sends the operator into a 40-table diff at
+    the exact moment they are recovering from something.
+    """
+    problems: list[str] = []
+    for table in sorted(set(expected) | set(restored)):
+        want = expected.get(table)
+        got = restored.get(table)
+        if want == got:
+            continue
+        if want is None:
+            problems.append(f"{table}: restored {got} rows, but the manifest does "
+                            f"not list it")
+        elif got is None:
+            problems.append(f"{table}: the manifest lists {want} rows, and it was "
+                            f"not restored at all")
+        else:
+            problems.append(f"{table}: backed up {want} rows, restored {got}")
+    return problems
+
+
+def _qualified(alias: str, column: str):
+    return sql.SQL("{}.{}").format(sql.Identifier(alias), sql.Identifier(column))
+
+
+def _referential_checks(
+    conn: psycopg.Connection, schema: str, tables: set[str]
+) -> list[dict]:
+    """
+    Follow every foreign key in the restored schema with an actual JOIN.
+
+    This is D-60's floor and the reason "the command returned 0" does not meet
+    it. Row counts alone cannot see a restore that loaded the right NUMBER of
+    rows into every table while breaking what points at what -- which is the
+    exact failure a CSV snapshot invites, since CSV carries no foreign-key
+    ordering at all.
+
+    `checked_rows` is reported per relationship on purpose. A LEFT JOIN over an
+    empty table finds zero orphans, so an unreported zero here would be a pass
+    that asserted nothing; the caller refuses on it.
+    """
+    relationships = [
+        (child, parent, name, child_cols, parent_cols)
+        for child, parent, name, child_cols, parent_cols in _foreign_keys(conn, schema)
+        if child in tables and parent in tables
+    ]
+    if not relationships:
+        return []
+
+    parts = []
+    for child, parent, name, child_cols, parent_cols in relationships:
+        present = sql.SQL(" AND ").join(
+            sql.SQL("{} IS NOT NULL").format(_qualified("c", column))
+            for column in child_cols
+        )
+        joined = sql.SQL(" AND ").join(
+            sql.SQL("{} = {}").format(_qualified("c", child_col), _qualified("p", parent_col))
+            for child_col, parent_col in zip(child_cols, parent_cols)
+        )
+        dangling = sql.SQL("{} IS NULL").format(_qualified("p", parent_cols[0]))
+        parts.append(
+            sql.SQL(
+                "SELECT {name} AS fk, "
+                "count(*) FILTER (WHERE {present}) AS checked, "
+                "count(*) FILTER (WHERE {present} AND {dangling}) AS orphans "
+                "FROM {sch}.{child} AS c "
+                "LEFT JOIN {sch}.{parent} AS p ON {joined}"
+            ).format(
+                name=sql.Literal(name),
+                present=present,
+                dangling=dangling,
+                sch=sql.Identifier(schema),
+                child=sql.Identifier(child),
+                parent=sql.Identifier(parent),
+                joined=joined,
+            )
+        )
+
+    measured = {
+        name: (checked, orphans)
+        for name, checked, orphans in conn.execute(
+            sql.SQL(" UNION ALL ").join(parts)
+        ).fetchall()
+    }
+    return [
+        {
+            "constraint": name,
+            "child": child,
+            "parent": parent,
+            "columns": list(child_cols),
+            "checked_rows": measured[name][0],
+            "orphans": measured[name][1],
+        }
+        for child, parent, name, child_cols, _ in relationships
+    ]
+
+
+def verify_restore(
+    manifest_dir: pathlib.Path | str, *, schema: str = SCRATCH_SCHEMA
+) -> dict:
+    """
+    Restore a snapshot and check the RESULT, then record the check on the
+    manifest that was checked.
+
+    What "verified" means here, and what it deliberately does not
+    -------------------------------------------------------------
+    D-60 names the floor: row counts per table against the manifest, plus at
+    least one referential spot-check. Exit status is explicitly insufficient --
+    a restore command that returns 0 is roughly what `restore_verified: false`
+    already meant, so flipping the flag on one would be theatre.
+
+    Three things must therefore all hold, and any one of them failing leaves the
+    flag false:
+
+      1. Every table the manifest names came back at exactly the count the
+         manifest recorded -- counted from the database, against a number
+         counted from the files.
+      2. Every foreign key in the restored schema resolves. Checked by JOIN, in
+         the restored schema, against the data that was actually loaded.
+      3. At least one of those JOINs ran over rows that exist. A referential
+         check over an empty table finds nothing wrong and proves nothing; a
+         `restore_verified: true` earned that way is worse than a false one,
+         because somebody will believe it.
+
+    The flag lands on the snapshot's own manifest.json rather than in a log,
+    because the directory is what an operator will be looking at during a
+    recovery, and it is the thing that outlives this process.
+
+    The scratch schema is dropped in a `finally` on every path (T-07-13): it
+    holds a second copy of the real data and nothing needs it after this
+    returns, including -- especially -- after a failure.
+    """
+    _assert_scratch_target_is_safe(schema)
+
+    manifest_dir = pathlib.Path(manifest_dir)
+    manifest = _load_manifest(manifest_dir)
+    manifest_path = manifest_dir / MANIFEST_NAME
+
+    try:
+        restored = restore_backup(manifest_dir, schema=schema)
+
+        mismatched = compare_restored_counts(manifest.get("rows") or {}, restored)
+        if mismatched:
+            raise RestoreVerificationFailed(
+                f"{manifest_dir.name} restored with the wrong contents:\n  "
+                + "\n  ".join(mismatched)
+            )
+
+        with connect_scratch(schema=schema) as conn:
+            checks = _referential_checks(conn, schema, set(restored))
+
+        broken = [
+            f"{check['child']}.{'/'.join(check['columns'])} -> {check['parent']}: "
+            f"{check['orphans']} of {check['checked_rows']} rows point at nothing"
+            for check in checks
+            if check["orphans"]
+        ]
+        if broken:
+            raise RestoreVerificationFailed(
+                f"{manifest_dir.name} restored with broken referential "
+                f"integrity:\n  " + "\n  ".join(broken)
+            )
+
+        checked_rows = sum(check["checked_rows"] for check in checks)
+        if checked_rows == 0:
+            raise RestoreVerificationFailed(
+                f"{manifest_dir.name} restored, but not one referential check "
+                f"ran over a single row, so nothing about its integrity was "
+                f"actually tested ({len(checks)} relationships followed, all of "
+                f"them empty).\n"
+                f"A JOIN over an empty table finds no orphans and means nothing. "
+                f"D-60 requires a referential spot-check that actually checks, "
+                f"so this snapshot does not meet the bar -- verify one taken "
+                f"against a database with data in it."
+            )
+
+        verified_at = datetime.datetime.now(datetime.UTC).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
+        manifest["restore_verified"] = True
+        manifest["restore_verified_at"] = verified_at
+        manifest["restore_verified_rows"] = restored
+        manifest["restore_referential_checks"] = checks
+        manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+        logger.info(
+            "restore verified %s: %d tables, %d rows, %d referential "
+            "relationships over %d rows",
+            manifest_dir.name,
+            len(restored),
+            sum(restored.values()),
+            len(checks),
+            checked_rows,
+        )
+        return {
+            "directory": str(manifest_dir),
+            "verified": True,
+            "verified_at": verified_at,
+            "rows": restored,
+            "referential_checks": checks,
+            "checked_rows": checked_rows,
+        }
+    finally:
+        try:
+            drop_scratch_schema(schema)
+        except Exception:
+            # Never mask the real failure with a cleanup failure. The schema
+            # surviving is a disclosure problem worth logging; it is not worth
+            # replacing the diagnosis of why verification failed.
+            logger.exception("could not drop the scratch schema %r", schema)
+
+
+def latest_snapshot(root: pathlib.Path | str | None = None) -> pathlib.Path | None:
+    """The newest snapshot directory, or None. Matches DIRECTORY_PATTERN strictly."""
+    root = pathlib.Path(root) if root is not None else BACKUP_ROOT
+    if not root.exists():
+        return None
+    snapshots = sorted(
+        (p for p in root.iterdir() if p.is_dir() and DIRECTORY_PATTERN.match(p.name)),
+        key=lambda p: p.name,
+    )
+    return snapshots[-1] if snapshots else None
+
+
+def restore_verify_job(root: pathlib.Path | str | None = None) -> dict | None:
+    """
+    Scheduler entrypoint for restore-and-verify. Never raises into APScheduler.
+
+    Same swallow-and-log shape as `backup_job`, for the same reason: a job that
+    raises into the scheduler kills itself and every later run of itself, which
+    converts one failed verification into no verifications at all. The failure
+    is logged AND written to the event stream, so a verification that quietly
+    stopped happening shows up as a gap the health job can see rather than as
+    silence.
+
+    NOT wired into the scheduler by this plan -- that is an operator decision
+    about how often to spend a full restore. This only makes it callable the
+    same way `backup_job` already is.
+    """
+    from db.client import get_conn
+
+    try:
+        directory = latest_snapshot(root)
+        if directory is None:
+            raise MissingSnapshot(
+                f"no snapshot to verify under "
+                f"{pathlib.Path(root) if root is not None else BACKUP_ROOT}"
+            )
+        result = verify_restore(directory)
+        with get_conn() as conn:
+            log_event(
+                conn,
+                "restore.verified",
+                directory=directory.name,
+                tables=len(result["rows"]),
+                total_rows=sum(result["rows"].values()),
+                referential_rows_checked=result["checked_rows"],
+            )
+        return result
+    except Exception as exc:
+        logger.exception("restore verification failed")
+        try:
+            with get_conn() as conn:
+                log_event(
+                    conn,
+                    "restore.verify_failed",
+                    error=f"{type(exc).__name__}: {exc}",
+                )
+        except Exception:
+            logger.exception("could not record the restore-verification failure")
+        return None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ops.backup")
     parser.add_argument("--list", action="store_true", help="show existing snapshots")
     parser.add_argument(
         "--keep", type=int, default=RETENTION_DIRECTORIES, help="snapshots to retain"
+    )
+    parser.add_argument(
+        "--verify-restore",
+        action="store_true",
+        help="rebuild the newest snapshot into the scratch schema and check it",
     )
     args = parser.parse_args(argv)
 
@@ -361,12 +1233,33 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"{directory.name}  (no manifest)")
         return 0
 
+    if args.verify_restore:
+        directory = latest_snapshot()
+        if directory is None:
+            print(f"No snapshot to verify ({BACKUP_ROOT}).")
+            return 1
+        try:
+            result = verify_restore(directory)
+        except RestoreError as exc:
+            print(f"NOT VERIFIED: {directory.name}\n{exc}")
+            return 1
+        print(
+            f"Verified {directory.name}: {len(result['rows'])} tables, "
+            f"{sum(result['rows'].values())} rows, "
+            f"{len(result['referential_checks'])} referential relationships "
+            f"followed over {result['checked_rows']} rows."
+        )
+        return 0
+
     from db.client import get_conn
 
     with get_conn() as conn:
         result = run_backup(conn, keep=args.keep)
     print(f"Wrote {result['directory']}")
-    print("NOTE: this snapshot has NOT been restore-tested. That is Phase 7.")
+    print(
+        "NOTE: this snapshot has NOT been restore-tested yet. Prove it with:\n"
+        "    .venv\\Scripts\\python.exe -m ops.backup --verify-restore"
+    )
     return 0
 
 

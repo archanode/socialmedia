@@ -102,6 +102,72 @@ SUPPORTED_BROWSERS = ("nodriver", "camoufox")
 SPEC_BROWSER_KEY = "browser"
 DEFAULT_BROWSER = "nodriver"
 
+# ---------------------------------------------------------------------------
+# The block counter (D-59)
+# ---------------------------------------------------------------------------
+#
+# ROADMAP criterion 5 wants "a scraper block-rate spike" surfaced. The nearest
+# events that already exist -- `research.heal_rejected`, `research.canary_failed`
+# -- measure SELECTOR DRIFT and in-band refusals: a page that loaded fine and
+# parsed wrong. D-59 rejected shipping those as a block-rate proxy, and the
+# reason is CLAUDE.md's evidence discipline rather than tidiness: reading a
+# drift number as a blocking number is an [M] laundered into a fact, with a
+# graph attached to make it look measured.
+#
+# So this is a real counter. What it counts is named here and nowhere else.
+#
+# WHY THE NAME IS `scrape.blocked` AND NOT `blocked`
+# ---------------------------------------------------
+# `set_blocked_ur_ls` fifty lines up already means something completely
+# different in this file -- ad and media request filtering, to keep bytes off a
+# metered proxy. A bare `blocked` would collide with it for every future reader
+# and every grep, and the two meanings are not even in the same direction: one
+# is us blocking bytes, the other is a platform blocking us.
+BLOCK_EVENT_CATEGORY = "scrape.blocked"
+
+#: HTTP statuses that mean the platform refused us rather than the page being
+#: missing. 404 is deliberately absent: a deleted profile is not a block, and
+#: counting it as one would let ordinary competitor churn look like an incident.
+BLOCK_STATUSES = frozenset({403, 429})
+
+#: `[ASSUMED]`, and the label is load-bearing.
+#:
+#: NO LIVE BLOCK PAGE HAS EVER BEEN CAPTURED BY THIS PROJECT. Nobody has bought
+#: the residential proxy REQ-013 requires, so every path below `_fetch_with_*`
+#: is unexercised and this list was written from the generic interstitial
+#: vocabulary, not from a page TikTok or Instagram actually served us. It is
+#: the same open-unmeasured-clause posture REQ-013/REQ-017 already carry.
+#:
+#: The consequence to hold on to: a FALSE NEGATIVE here is silent. If the real
+#: interstitial says something this list does not contain, the counter reads
+#: zero and the health check reports green while the scraper is fully blocked.
+#: The first live block is the measurement that fixes this -- read the page and
+#: add what it actually says, rather than trusting the list because it is here.
+CHALLENGE_MARKERS = (
+    "just a moment",
+    "verify you are human",
+    "checking your browser",
+    "unusual traffic",
+    "captcha",
+    "are you a robot",
+    "access denied",
+    "rate limit",
+)
+
+#: The same truncation discipline `connectors/zernio_client.py` applies to any
+#: response body it logs. An excerpt is enough to tell a Cloudflare page from a
+#: rate limit; a whole page body in `events` is a different thing entirely.
+BLOCK_EXCERPT_CHARS = 500
+
+#: Where a classified block goes. A CALLBACK, not a `log_event`, and that is a
+#: structural constraint rather than a preference: `worker_scraper/__init__.py`
+#: forbids a database connection anywhere in this package and
+#: `tests/test_worker_launch.py` enforces it with an AST scan over every import
+#: at any nesting depth. The worker classifies; the signal rides out in the
+#: result envelope; `research/scrape_ingest.py` writes the event on the
+#: orchestrator side where the privilege lives.
+BlockSink = Callable[[dict], None]
+
 #: How long a single navigation may take before the fetch gives up. Well under
 #: `research/worker_launch.DEFAULT_TIMEOUT_S`, so a hung page produces a named
 #: error from here rather than the launcher killing the whole batch and
@@ -140,12 +206,65 @@ def select_browser(spec: Mapping[str, Any]) -> str:
     return requested
 
 
+def classify_block(html: str, *, status: int | None = None) -> dict[str, Any] | None:
+    """
+    Did the platform refuse this fetch? `None` means no, which is the usual answer.
+
+    Pure, and separated from every driver on purpose: it is the only part of the
+    block counter that can be tested without a browser, a proxy or a network,
+    and it is the part that decides what the number means.
+
+    Status is checked first because it is unambiguous when we have it. We often
+    do not: `nodriver`'s `get_content()` returns rendered HTML and no status at
+    all, so on the primary driver the content markers are not a fallback, they
+    are the whole signal. That asymmetry is why both clauses exist.
+    """
+    excerpt = (html or "")[:BLOCK_EXCERPT_CHARS]
+
+    if status is not None and status in BLOCK_STATUSES:
+        return {
+            "reason": "http_status",
+            "status": status,
+            "marker": None,
+            "excerpt": excerpt,
+        }
+
+    haystack = (html or "").lower()
+    for marker in CHALLENGE_MARKERS:
+        if marker in haystack:
+            return {
+                "reason": "challenge_page",
+                "status": status,
+                "marker": marker,
+                "excerpt": excerpt,
+            }
+    return None
+
+
+def _platform_of(url: str, spec: Mapping[str, Any]) -> str:
+    """
+    Which platform refused us. The spec's own value wins; the host is a fallback.
+
+    `unknown` rather than a guess when neither answers: a block counted against
+    the wrong platform is worse than one counted against no platform, because it
+    would send an operator to look at a surface that is working.
+    """
+    declared = spec.get("platform")
+    if isinstance(declared, str) and declared.strip():
+        return declared.strip()
+    for name in ("tiktok", "instagram"):
+        if f"{name}." in url:
+            return name
+    return "unknown"
+
+
 def fetch_page(
     url: str,
     *,
     spec: Mapping[str, Any],
     profile: Path,
     fetch: Fetcher | None = None,
+    on_blocked: BlockSink | None = None,
 ) -> str:
     """
     Return the raw HTML at `url`. Nothing is parsed and nothing is decided here.
@@ -156,16 +275,37 @@ def fetch_page(
 
     `fetch` is injectable for tests only. Production always takes the dispatch
     below, and there is deliberately no way to ask for an unproxied fetch.
+
+    `on_blocked`, when given, receives one dict per classified block (D-59).
+    That is ADDITIVE: the return value, the retry behaviour and every existing
+    caller are unchanged, and a caller that passes nothing gets exactly what it
+    got before. A block is still a page -- often a very short one -- and this
+    function does not decide what the stage does about it.
     """
     proxy_url = browser_proxy_for(url, spec=spec)
     browser = select_browser(spec)
 
     if fetch is not None:
-        return fetch(url, spec=spec, profile=profile)
+        html, status = fetch(url, spec=spec, profile=profile), None
+    elif browser == "nodriver":
+        html, status = _fetch_with_nodriver(url, proxy_url=proxy_url, profile=profile)
+    else:
+        html, status = _fetch_with_camoufox(url, proxy_url=proxy_url, profile=profile)
 
-    if browser == "nodriver":
-        return _fetch_with_nodriver(url, proxy_url=proxy_url, profile=profile)
-    return _fetch_with_camoufox(url, proxy_url=proxy_url, profile=profile)
+    if on_blocked is not None:
+        signal = classify_block(html, status=status)
+        if signal is not None:
+            platform = _platform_of(url, spec)
+            log.warning(
+                "%s platform=%s reason=%s status=%s",
+                BLOCK_EVENT_CATEGORY,
+                platform,
+                signal["reason"],
+                signal["status"],
+            )
+            on_blocked({"platform": platform, "url": url, **signal})
+
+    return html
 
 
 def pace() -> None:
@@ -181,9 +321,20 @@ def pace() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _fetch_with_nodriver(url: str, *, proxy_url: str, profile: Path) -> str:
+def _fetch_with_nodriver(
+    url: str, *, proxy_url: str, profile: Path
+) -> tuple[str, int | None]:
     """
     Drive nodriver. Function-level import, per 04-03's AST tripwire.
+
+    Returns `(html, status)`, and the status is ALWAYS `None` here. That is a
+    statement about the driver, not a placeholder to be filled in casually:
+    `tab.get_content()` returns rendered HTML with no response attached, and
+    recovering the status would mean holding a CDP `Network.responseReceived`
+    handler across the navigation. Adding that to code no live page has ever
+    run would be inventing a mechanism to satisfy a symmetry. The content
+    markers in `classify_block` carry this driver, and `CHALLENGE_MARKERS`
+    says plainly what that costs.
 
     A module-level `import nodriver` would execute before `__main__` could call
     `ensure_nodriver_importable()`, which is exactly the situation the repair
@@ -261,7 +412,7 @@ def _fetch_with_nodriver(url: str, *, proxy_url: str, profile: Path) -> str:
                 browser.stop()
 
     try:
-        return asyncio.run(asyncio.wait_for(_drive(), NAVIGATION_TIMEOUT_S))
+        return asyncio.run(asyncio.wait_for(_drive(), NAVIGATION_TIMEOUT_S)), None
     except Exception as exc:  # noqa: BLE001 - the driver's last line
         raise BrowserUnavailable(
             f"nodriver failed to fetch a page ({type(exc).__name__}: {exc}). "
@@ -318,13 +469,20 @@ async def _install_proxy_auth(tab: Any, endpoint: ProxyEndpoint) -> None:
     )
 
 
-def _fetch_with_camoufox(url: str, *, proxy_url: str, profile: Path) -> str:
+def _fetch_with_camoufox(
+    url: str, *, proxy_url: str, profile: Path
+) -> tuple[str, int | None]:
     """
     Drive camoufox. Function-level import, same reason.
 
     The binary is a patched Firefox that this project downloaded and confirmed
     EXECUTES (`--version`, exit 0) -- and that is the entirety of what has been
     checked. See the module docstring.
+
+    Returns `(html, status)` with a REAL status, unlike the nodriver path:
+    Playwright's `page.goto()` hands back the response object, so the status is
+    already there and reading it costs nothing. `None` when `goto` returns no
+    response, which Playwright documents for a same-document navigation.
     """
     from camoufox.sync_api import Camoufox
 
@@ -356,8 +514,9 @@ def _fetch_with_camoufox(url: str, *, proxy_url: str, profile: Path) -> str:
                     else route.continue_()
                 ),
             )
-            page.goto(url, timeout=NAVIGATION_TIMEOUT_S * 1000)
-            return page.content()
+            response = page.goto(url, timeout=NAVIGATION_TIMEOUT_S * 1000)
+            status = getattr(response, "status", None) if response else None
+            return page.content(), status
     except Exception as exc:  # noqa: BLE001 - the driver's last line
         raise BrowserUnavailable(
             f"camoufox failed to fetch a page ({type(exc).__name__}: {exc}). "

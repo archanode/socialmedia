@@ -73,6 +73,35 @@ is refused BEFORE any SQL runs. T-05-11: a scorecard filed under a role nobody
 registered is an unmeasured verdict wearing a name that will never be
 reconciled against a real agent -- it reads as measured forever.
 
+The single ACCESSOR, and why it lives in the writer's module
+--------------------------------------------------------------
+`read_matured_post_scores` (Phase 8) is the typed reader `post_scores` never
+had. `playbook` and `posteriors` each have one; this table did not, so Phase 8's
+calibration job had nothing legal to call and the next hand at that seam would
+have written a raw `SELECT ... FROM post_scores` inside `sandbox/`.
+
+It lives HERE, in the module every AST scan already excludes by name, rather
+than in a new module or in `sandbox/`. A second privileged module would be a
+second exclusion to keep honest, and an exclusion is the one line of a scan that
+nothing else checks. Reading these tables is legal everywhere -- see above -- so
+a read-only function in the exempt module widens no permission that was not
+already open. What it does buy is a NAMED path a later caller can be pointed at
+instead of composing its own query.
+
+The reader's contract is deliberately narrow, because a reader wide enough to be
+convenient is a raw SELECT with a nicer import path:
+
+  * `asset_id` is REQUIRED and keyword-only. There is no whole-table dump, and
+    no positional call that could pass a publication id where an asset id goes.
+  * `matured_at IS NOT NULL` is not optional and takes no parameter (REQ-004).
+  * One statement, one `fetchall` -- Supabase is over the network and CLAUDE.md
+    forbids chattering per row.
+  * REQ-033: it supplies the MEASURED half of a calibration comparison and
+    nothing else. It names no sandbox table, joins to none, and `MaturedPostScore`
+    has no field a synthetic verdict could occupy. The defence is that there is
+    nowhere to put one, not that something filters it out --
+    `learning/evidence.py`'s field-absence pattern.
+
 The re-scoring boundary, deferred to Phase 6
 ----------------------------------------------
 `write_post_score` refuses a `publication_id` that already carries a score row.
@@ -88,6 +117,8 @@ second write a decision somebody has to come back and make.
 
 from __future__ import annotations
 
+import dataclasses
+import datetime as dt
 import json
 from typing import Any
 
@@ -98,10 +129,13 @@ from agents.roster import AGENT_ROLES, GROWTH_AGENT_ROLE
 __all__ = [
     "AlreadyScored",
     "GROWTH_AGENT_ROLE",
+    "MaturedPostScore",
     "NotTheScoringRole",
+    "PublicationAssetAmbiguous",
     "ScorecardRefused",
     "SelfAssessmentRefused",
     "UnregisteredAgentRole",
+    "read_matured_post_scores",
     "write_post_score",
     "write_scorecard",
 ]
@@ -327,3 +361,182 @@ def write_post_score(
         ),
     ).fetchone()
     return int(row[0])
+
+
+# ---------------------------------------------------------------------------
+# The single ACCESSOR (Phase 8, REQ-033 / REQ-004)
+# ---------------------------------------------------------------------------
+
+
+class PublicationAssetAmbiguous(Exception):
+    """
+    A publication whose content item and whose channel belong to DIFFERENT
+    assets.
+
+    Deliberately NOT a `ScorecardRefused`. Every refusal above is a caller
+    passing an argument this module will not accept, which is what `ValueError`
+    means and what `except ScorecardRefused` is written to catch. This one is
+    not the caller's fault at all: the arguments were fine and the ROWS
+    disagree. Folding it into that hierarchy would let a caller's existing
+    `except ScorecardRefused` swallow a data-integrity fault as a bad parameter,
+    and the repair for a bad parameter is always to pass a different one.
+
+    Raised rather than filtered. There are two columns in this schema that could
+    answer "which asset is this score for" -- `content_items.asset_id` and
+    `channels.asset_id` -- and `learning/agent_kpis.py` scopes by the channel
+    while this reader scopes by the content item, per plan 08-02. They agree on
+    every row this system can currently produce. If they ever stop agreeing, the
+    row belongs to no asset in particular, and a calibration job comparing a
+    per-asset prediction against it would be attributing a measured outcome to
+    the wrong brand. Dropping such a row silently would hide that from both
+    assets; REQ-013's identity isolation is exactly the thing that must not fail
+    quietly.
+    """
+
+    reason = "publication_asset_ambiguous"
+
+
+@dataclasses.dataclass(frozen=True)
+class MaturedPostScore:
+    """
+    One MATURED `post_scores` row. Measured, never synthetic (REQ-033).
+
+    Frozen, and with NEITHER `__bool__` NOR `__len__` -- the prohibition
+    `learning.playbook.PlaybookEntry` carries, for its reason. Python's default
+    makes every instance truthy, so `if record:` is uninformative rather than
+    wrong, and nothing on this object can be mistaken for a yes/no verdict about
+    a post. A `__bool__` reading `composite_score` would silently turn the
+    measured zero below back into a falsy nothing.
+
+    `matured_at` is non-optional and the annotation is honest: the only reader
+    that constructs this type filters on maturity, so a row that reached here
+    HAS matured. `percentile_rank` and `composite_score` ARE optional, because
+    their columns are nullable and the difference matters more here than
+    anywhere else in this module:
+
+        composite_score = 0.0   a post that was measured and scored zero
+        composite_score = None  a post nothing has scored
+
+    Those are not the same fact and nothing in this file may collapse them. The
+    zero is the most informative row a calibration job can hold -- it is the
+    sandbox's worst miss on a post the sandbox liked -- and every idiom that
+    loses it (`score or 0.0`, `if score:`, a `composite_score > 0` predicate)
+    reads as defensive rather than as the deletion it is. This is REQ-006's "a
+    belief must not be misreadable" discipline applied to a table that sits under
+    REQ-007's looser standard, applied now because this reader is the FIRST
+    caller and the cost of building it in is one conditional per field.
+
+    `negative_signal_flag` and `negative_signal_unmeasurable` travel TOGETHER and
+    the pairing is not optional. `negative_signal_flag` is `BOOLEAN NOT NULL
+    DEFAULT false`, so "there was no negative signal" and "nothing in this system
+    can measure one" are the same stored value -- and today it is always the
+    second (REQ-019, migration 014; no negative signal is retrievable through the
+    bridge provider at all). A reader that returned the flag alone would hand its
+    caller a `false` that reads as a measurement nobody took, which is CLAUDE.md's
+    central failure mode in miniature. Same argument `PlaybookEntry` makes for
+    keeping `n_obs` beside `posterior_prob`.
+
+    There is no field here for a sandbox verdict, a persona score or a predicted
+    rank, and the absence is the defence (REQ-033) -- `learning/evidence.py`'s
+    `OwnEvidence` establishes the pattern: the blended numbers are ABSENT, not
+    merely unused. A caller wanting to compare a prediction against this record
+    has to hold the prediction in its own object.
+    """
+
+    publication_id: int
+    matured_at: dt.datetime
+    percentile_rank: float | None
+    composite_score: float | None
+    breakout: bool
+    negative_signal_flag: bool
+    negative_signal_unmeasurable: bool
+
+
+def _row_to_matured_post_score(row: Any) -> MaturedPostScore:
+    """
+    Explicit `None if x is None else float(x)` on both nullable columns.
+
+    Not `float(x or 0)` and not `x and float(x)`: the first turns a measured 0.0
+    into a fabricated one and the second turns it into `0.0`'s own falsy self,
+    so the defect survives a spot check that only ever looks at nonzero rows.
+    """
+    return MaturedPostScore(
+        publication_id=int(row[0]),
+        matured_at=row[1],
+        percentile_rank=None if row[2] is None else float(row[2]),
+        composite_score=None if row[3] is None else float(row[3]),
+        breakout=bool(row[4]),
+        negative_signal_flag=bool(row[5]),
+        negative_signal_unmeasurable=bool(row[6]),
+    )
+
+
+def read_matured_post_scores(
+    conn: psycopg.Connection, *, asset_id: int
+) -> tuple[MaturedPostScore, ...]:
+    """
+    Every MATURED score for one asset, typed, in one round trip.
+
+    The single ACCESSOR for `post_scores`. See the module docstring for why it
+    lives in the writer's module and why its contract is this narrow.
+
+    Returns a tuple rather than a list, for `read_playbook_entries`' reason: a
+    caller that can mutate the result can build a "simplified" view of it, and
+    the simplification that gets built is always the one that drops the fields
+    that had to travel together.
+
+    An asset with no matured scores returns `()`. That is the honest answer, and
+    it is what every real call returns today -- production holds zero score rows.
+
+    Raises
+    ------
+    TypeError                   -- `asset_id` is not an int. There is no
+                                   `None`-means-every-asset spelling, because a
+                                   whole-table read is the shape a later caller
+                                   would reach for instead of narrowing.
+    PublicationAssetAmbiguous   -- a returned row's content item and channel
+                                   name different assets.
+    """
+    if isinstance(asset_id, bool) or not isinstance(asset_id, int):
+        raise TypeError(
+            f"asset_id={asset_id!r} is not an int. This reader is scoped to ONE "
+            f"asset by construction: an unscoped read of every matured score in "
+            f"the system has no legitimate caller, and REQ-013's identity "
+            f"isolation is not something a default should be able to widen."
+        )
+
+    # ONE plain string literal and ONE round trip. Composed SQL near this table
+    # is a Rule D violation in `tests/test_scorecard_writer.py`, and the rule is
+    # right even though this module is excluded from it -- SQL a scanner cannot
+    # read has to land in the same branch as SQL that violates. `fetchall`
+    # rather than a query per row because Supabase is over the network (D-01):
+    # chattering per row is the latency mistake CLAUDE.md names outright.
+    #
+    # `c.asset_id` is selected only to be COMPARED, never to scope: the scope is
+    # the content item's asset, and the channel's is read so a disagreement
+    # between them is raised instead of hidden. See `PublicationAssetAmbiguous`.
+    rows = conn.execute(
+        "SELECT s.publication_id, s.matured_at, s.percentile_rank, "
+        "       s.composite_score, s.breakout, s.negative_signal_flag, "
+        "       s.negative_signal_unmeasurable, c.asset_id "
+        "  FROM post_scores s "
+        "  JOIN publications p ON p.id = s.publication_id "
+        "  JOIN content_items i ON i.id = p.content_item_id "
+        "  JOIN channels c ON c.id = p.channel_id "
+        " WHERE s.matured_at IS NOT NULL "
+        "   AND i.asset_id = %s "
+        " ORDER BY s.publication_id",
+        (asset_id,),
+    ).fetchall()
+
+    ambiguous = [int(row[0]) for row in rows if int(row[7]) != asset_id]
+    if ambiguous:
+        raise PublicationAssetAmbiguous(
+            f"publication(s) {ambiguous} have a content item under asset "
+            f"{asset_id} and a channel under a different asset. A measured "
+            f"outcome that belongs to no asset in particular cannot be "
+            f"attributed to one, and returning it scoped to either would hand a "
+            f"per-asset comparison the wrong brand's result."
+        )
+
+    return tuple(_row_to_matured_post_score(row) for row in rows)

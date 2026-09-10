@@ -76,12 +76,21 @@ def scrape_profile(
     """
     urls = _targets(spec)
 
+    # D-59's block counter rides OUT in the envelope rather than being written
+    # here. This package holds no database privilege (see the package
+    # docstring, enforced by an AST scan in tests/test_worker_launch.py), so
+    # `research/scrape_ingest.py` turns these into `scrape.blocked` events on
+    # the orchestrator side where the connection lives.
+    blocked: list[dict] = []
+
     pages: list[dict[str, str]] = []
     for index, url in enumerate(urls):
         if index:
             pace()
         log.info("research.scrape_started platform=%s target=%s", PLATFORM, url)
-        html = fetch_page(url, spec=spec, profile=profile, fetch=fetch)
+        html = fetch_page(
+            url, spec=spec, profile=profile, fetch=fetch, on_blocked=blocked.append
+        )
         pages.append(
             {
                 "url": url,
@@ -100,4 +109,5 @@ def scrape_profile(
         "template_id": TEMPLATE_ID,
         "platform": PLATFORM,
         "pages": pages,
+        "blocked": blocked,
     }

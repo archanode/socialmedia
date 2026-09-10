@@ -13,6 +13,7 @@ returning None or infinity, so a missing value can never be mistaken for
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import pathlib
 from decimal import Decimal
@@ -118,6 +119,45 @@ class TierBoundariesNotSet(InvariantNotSet):
 
 class PlaybookRuleThresholdNotSet(InvariantNotSet):
     """`playbook_rule_threshold` is null, so no belief may be 'in force'."""
+
+
+class AutonomyGraduationThresholdsNotSet(InvariantNotSet):
+    """
+    `autonomy_graduation` is unset or incomplete, so no channel may be promoted.
+
+    Phase 7's REQ-028 number, and a NAMED subclass for the same reason
+    `PlaybookRuleThresholdNotSet` is one: a caller that wants to say "we cannot
+    grade this channel yet" distinctly from "the spend cap is missing" can catch
+    this by name, while every `except InvariantNotSet` handler keeps working.
+    """
+
+
+class PersonaTuningNotPermitted(InvariantNotSet):
+    """
+    `persona_tuning_requires_calibration` is unset or false, so no persona
+    version may change.
+
+    D-53.3: until real KPIs exist, personas cannot be tuned at all. Production
+    holds zero matured `post_scores` rows, so the fail-closed state is also the
+    factually correct one -- there is nothing a persona could be calibrated
+    against. A NAMED subclass, on `PlaybookRuleThresholdNotSet`'s pattern, so
+    `sandbox.calibration` can say "nobody has authorised persona tuning"
+    distinctly from "nobody has set the improvement bar" without matching on
+    message text, while every `except InvariantNotSet` handler keeps catching it.
+    """
+
+
+class CalibrationImprovementThresholdNotSet(InvariantNotSet):
+    """
+    `persona_calibration_improvement_threshold` is null, so no persona change
+    can be judged legitimate.
+
+    Left null deliberately, matching `pooling_shrinkage_k` and
+    `pairwise_correlation_ceiling`'s precedent of shipping an unset number rather
+    than inventing one. How much prediction error a persona change must remove
+    before it is worth making is a question about a sandbox nobody has yet
+    measured; answering it now would be picking a bar to clear.
+    """
 
 
 _cache: dict[str, Any] | None = None
@@ -709,6 +749,184 @@ def get_playbook_rule_threshold() -> float:
             f"nothing can fail or one nothing can pass."
         )
     return threshold
+
+
+def get_persona_tuning_permission() -> bool:
+    """
+    Whether ANY persona parameter may change at all (D-53.3, Phase 8).
+
+    Returns `True`, or RAISES. It never returns `False`, and that asymmetry is
+    the point rather than an oddity: a boolean getter invites
+    `if get_persona_tuning_permission():` with no `else`, and the branch nobody
+    wrote is the branch that tunes anyway. A caller that wants to proceed must
+    survive the call.
+
+    Fail-closed on the same pattern as `get_playbook_rule_threshold`, and here
+    the null is also the factually correct state. D-53.3 permits a persona change
+    on ONE justification -- a measured reduction in prediction error against real
+    published-post KPIs -- and production holds zero matured `post_scores` rows,
+    so there is nothing any persona could be calibrated against today. Tuning
+    against sandbox scores instead is the Goodhart loop the decision exists to
+    forbid: scores rise, the personas look more realistic, and the system has
+    manufactured an audience that likes whatever it already makes.
+
+    NOT the whole gate. `sandbox.calibration.apply_persona_tuning` additionally
+    requires a measured improvement clearing
+    `get_persona_calibration_improvement_threshold`, which is a separate check
+    against a separate number. This one answers "may personas be tuned", never
+    "did this change earn it".
+    """
+    value = load_invariants().get("persona_tuning_requires_calibration")
+    if value is not True:
+        raise PersonaTuningNotPermitted(
+            f"persona_tuning_requires_calibration is {value!r} in "
+            f"config/invariants.yaml, so no persona version may change. D-53.3: "
+            f"until real KPIs exist, personas cannot be tuned at all. Only the "
+            f"literal `true` opens this gate -- a truthy string or a nonzero "
+            f"number is somebody's YAML accident, and a governance key must not "
+            f"be openable by accident."
+        )
+    return True
+
+
+def get_persona_calibration_improvement_threshold() -> float:
+    """
+    How much mean absolute prediction error a persona change must REMOVE (D-53.3).
+
+    Fail-closed, and the null is deliberate rather than an oversight -- the same
+    argument `pooling_shrinkage_k` and `pairwise_correlation_ceiling` make. How
+    much better a persona set must predict reality before the change is worth
+    making is a question about a sandbox nobody has yet measured, and answering
+    it today would be inventing a bar in order to clear it.
+
+    Bounded (0, 1]. Both sides of the comparison are mean absolute errors between
+    two quantities in [0, 1] -- `sandbox_verdicts.rank_score` and
+    `post_scores.composite_score` -- so an improvement can never exceed 1.0, and
+    a bar above that is one nothing can pass.
+
+    ZERO IS REFUSED, and not as input validation. An unset threshold is not a
+    threshold of zero: a bar of exactly 0.0 admits any change whose error did not
+    get strictly worse, which over a small calibration set is noise. That is the
+    Goodhart loop again, arriving through a number that looks conservative.
+    """
+    value = load_invariants().get("persona_calibration_improvement_threshold")
+    if value is None:
+        raise CalibrationImprovementThresholdNotSet(
+            "persona_calibration_improvement_threshold is null in "
+            "config/invariants.yaml. No persona change can be judged legitimate "
+            "until an operator sets the bar, and a tuning run that cannot be "
+            "judged must not be applied. D-53.3."
+        )
+    threshold = float(value)
+    if not math.isfinite(threshold) or not (0.0 < threshold <= 1.0):
+        raise CalibrationImprovementThresholdNotSet(
+            f"persona_calibration_improvement_threshold is {value!r}. The "
+            f"improvement it bounds is a difference of two mean absolute errors "
+            f"over quantities in [0, 1], so a bar outside (0, 1] is either one "
+            f"nothing can fail or one nothing can pass."
+        )
+    return threshold
+
+
+@dataclasses.dataclass(frozen=True)
+class AutonomyGraduationThresholds:
+    """
+    The three numbers that decide when a channel stops needing a human (REQ-028).
+
+    Returned as ONE frozen object rather than three getters, for the reason
+    `get_spend_cap` returns its amount and window together: they are only
+    meaningful read as a set. A caller that read the pass-rate floor and picked
+    its own window has silently changed the bar, and a caller that checked one
+    rate and not the other has replaced REQ-028's conjunction with a weaker
+    claim. Frozen so nothing downstream can adjust a governance number in place
+    on its way to the comparison.
+    """
+
+    min_cycles: int
+    pass_rate_threshold: float
+    approval_rate_threshold: float
+
+
+#: The keys `autonomy_graduation` must carry, in the order they are reported.
+_AUTONOMY_GRADUATION_KEYS = (
+    "min_cycles",
+    "pass_rate_threshold",
+    "approval_rate_threshold",
+)
+
+
+def get_autonomy_graduation_thresholds() -> AutonomyGraduationThresholds:
+    """
+    The bar a channel must clear to go unattended (REQ-028, D-58's per-channel grain).
+
+    Fail-closed, on the same pattern as `get_spend_cap` and
+    `get_playbook_rule_threshold`: a missing block, a missing key or a null
+    value RAISES `AutonomyGraduationThresholdsNotSet` rather than returning a
+    default. All three ship null, and that is the designed state rather than an
+    oversight -- this system has published one real post, so there is no cohort
+    to calibrate a pass rate against, and inventing three plausible numbers here
+    would hand later work a governance constant sourced from nobody.
+
+    The refusal has teeth in the right direction: `ops.graduation` cannot
+    promote anything while this raises, so every channel stays gated and every
+    post keeps waiting for a human. An unset bar is not a bar of zero.
+
+    ONE CALLER, ON PURPOSE. `ops/graduation.py` is the only module that calls
+    this, and `tests/test_invariants_guard.py` asserts it stays that way. The
+    thresholds are unreachable to agents because they live in
+    `config/invariants.yaml` (REQ-008's hook + allowlist denial, both already in
+    force); keeping the READ path narrow is what stops a dashboard route or an
+    agent-facing tool from becoming a second, unguarded way to learn or echo
+    them.
+    """
+    block = load_invariants().get("autonomy_graduation")
+    if block is None:
+        raise AutonomyGraduationThresholdsNotSet(
+            "autonomy_graduation is null in config/invariants.yaml. No channel "
+            "may be promoted to unattended until an operator sets min_cycles, "
+            "pass_rate_threshold and approval_rate_threshold. This is "
+            "fail-closed on purpose: an unset bar is not a bar of zero, and "
+            "REQ-028's 'above threshold for a defined number of cycles' has no "
+            "defined number yet -- see the comment on the key."
+        )
+    if not isinstance(block, dict):
+        raise AutonomyGraduationThresholdsNotSet(
+            f"autonomy_graduation is {block!r}, not a mapping of "
+            f"{list(_AUTONOMY_GRADUATION_KEYS)} to numbers."
+        )
+
+    # Reported TOGETHER rather than one at a time. An operator filling this in
+    # gets the whole remaining list in one refusal instead of discovering the
+    # third missing key on the third attempt.
+    missing = [k for k in _AUTONOMY_GRADUATION_KEYS if block.get(k) is None]
+    if missing:
+        raise AutonomyGraduationThresholdsNotSet(
+            f"autonomy_graduation is missing or null for {missing} in "
+            f"config/invariants.yaml. All three are required together: a cycle "
+            f"count without rate floors promotes on volume alone, and a rate "
+            f"floor without a cycle count promotes on a single lucky post."
+        )
+
+    cycles = int(block["min_cycles"])
+    if cycles < 1:
+        raise AutonomyGraduationThresholdsNotSet(
+            f"autonomy_graduation.min_cycles is {block['min_cycles']!r}. A "
+            f"window of zero cycles is a promotion on no evidence at all, which "
+            f"is the opposite of what a graduation gate is for."
+        )
+
+    rates: dict[str, float] = {}
+    for key in ("pass_rate_threshold", "approval_rate_threshold"):
+        rate = float(block[key])
+        if not math.isfinite(rate) or not (0.0 < rate <= 1.0):
+            raise AutonomyGraduationThresholdsNotSet(
+                f"autonomy_graduation.{key} is {block[key]!r}. A rate is bounded "
+                f"[0, 1], so a floor outside (0, 1] is either a bar nothing can "
+                f"fail or one nothing can pass."
+            )
+        rates[key] = rate
+
+    return AutonomyGraduationThresholds(min_cycles=cycles, **rates)
 
 
 def get_brand_voice() -> dict[str, Any]:

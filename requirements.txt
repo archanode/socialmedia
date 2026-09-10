@@ -215,3 +215,70 @@ camoufox==0.5.5
 # REDUNDANCY: nodriver (patched) plus camoufox already provide two independent
 # detection surfaces -- Chrome-over-CDP and Gecko -- and a third would be
 # maintained for nothing.
+
+# --- Phase 7, the dashboard --------------------------------------------------
+#
+# The first web framework this repository has ever depended on. All four were
+# flagged [ASSUMED] by 07-RESEARCH.md's Package Legitimacy Audit and cleared by
+# a blocking-human checkpoint (plan 07-01 Task 1) on 2026-09-08.
+#
+# Same tooling absence as Phase 3 and 4, recorded so nobody re-litigates it from
+# the table alone: the automated `gsd-tools package-legitimacy check` seam was
+# NOT PRESENT in the research environment, so every verdict was manually
+# reasoned rather than tool-produced. One tooling outage, not four independent
+# findings -- but a reasoned verdict is not a checked one, which is why the
+# checkpoint was mandatory and not auto-approvable even on an unattended run.
+#
+# Operator verification, 2026-09-08. NONE of these four carries a PyPI publish
+# attestation, so provenance rests on release history plus declared repository
+# -- the same footing 04-01 accepted for lxml, nodriver and camoufox, and weaker
+# than the attestations that settled c2pa-python (03-01) and
+# google-api-python-client (04-01). Checked live against the index:
+#   fastapi          0.141.1  317 releases  github.com/fastapi/fastapi
+#   uvicorn          0.52.4   202 releases  github.com/Kludex/uvicorn
+#   jinja2           3.1.6     52 releases  github.com/pallets/jinja
+#   python-multipart 0.0.32    32 releases  github.com/Kludex/python-multipart
+# All four are the current latest on the index.
+#
+# TWO CORRECTIONS THE CHECKPOINT CAUGHT, both load-bearing:
+#
+# 1. UVICORN IS NOW MAINTAINED AT github.com/Kludex/uvicorn, NOT encode/uvicorn.
+#    07-RESEARCH.md and 07-01-PLAN.md both told the operator to verify "Encode
+#    org". PyPI declares Kludex. This is a genuine maintainership move --
+#    Marcelo Trylesinski, who also maintains python-multipart, hence the same
+#    org on both lines above -- not a compromise. It is recorded here because an
+#    operator following the old instruction literally would have seen a mismatch
+#    and reasonably halted the phase. Verify against Kludex.
+#
+# 2. fastapi 0.141.1 PULLS A NEW TRANSITIVE, `annotated-doc` 0.0.5 -- five
+#    releases, no attestation, `license: None` in its metadata, declaring
+#    github.com/fastapi/annotated-doc (tiangolo's own org; it is the `Doc()`
+#    helper extracted into its own package). It appeared in NO audit table. A
+#    0.0.x dependency with no attestation is exactly what a legitimacy gate
+#    exists to surface, so it was put to the operator explicitly rather than
+#    arriving silently. APPROVED 2026-09-08 as an ordinary transitive; the
+#    operator deliberately did NOT ask for it to be pinned here, so it is not.
+#    Recorded, not pinned -- if it ever needs pinning, this is the reason it
+#    would.
+#
+# SHARED-VENV SAFETY, MEASURED NOT ASSUMED. This venv backs the RUNNING
+# MediaSystemOrchestrator service, and fastapi depends on pydantic + starlette,
+# which every agent and connector in this tree also depends on. A resolver-driven
+# pydantic bump would have broken a live service. `pip install --dry-run` was run
+# FIRST and predicted four additions and zero moves; the real install was then
+# diffed against a pre-install `pip freeze` and matched that prediction exactly:
+#   ADDED:   fastapi 0.141.1, Jinja2 3.1.6, MarkupSafe 3.0.3, annotated-doc 0.0.5
+#   MOVED:   nothing. pydantic stayed 2.13.4, pydantic_core 2.46.4,
+#            starlette 1.6.0, anyio 4.14.2, httpx 0.28.1.
+# fastapi 0.141.1's floors (pydantic>=2.9.0, starlette>=0.46.0) were already
+# cleared by what was installed. Do a dry-run before touching this block again.
+#
+# uvicorn and python-multipart were ALREADY RESOLVABLE in this venv at exactly
+# these versions -- but only as transitive dependencies of `mcp`. That is not a
+# reason to leave them unpinned: pinning them here is what makes a clean
+# `pip install -r requirements.txt` work on a machine without `mcp`, and what
+# stops an `mcp` upgrade from silently moving the dashboard's HTTP server.
+fastapi==0.141.1
+uvicorn==0.52.4
+jinja2==3.1.6
+python-multipart==0.0.32

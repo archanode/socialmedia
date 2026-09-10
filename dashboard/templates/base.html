@@ -1,0 +1,126 @@
+{#
+  The page shell: the ONE place the CSRF token is attached, the ONE place htmx
+  is loaded, and the ONE place a 5xx surfaces.
+
+  `hx-headers` sits on <body> rather than on each button, per 07-UI-SPEC's
+  Interaction Contract. That is a security property, not a tidiness one: one
+  source of truth means a button added by a later plan cannot forget the token,
+  because it inherits it. A per-button scheme is a scheme each new button can
+  omit.
+
+  htmx is a VENDORED file at /static/htmx.min.js -- never a CDN, per the locked
+  stack. Every form below is also a real <form> with a real action, so the whole
+  dashboard works with scripting off; htmx upgrades it to partial swaps rather
+  than being what makes it function.
+#}
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{% block title %}Media System{% endblock %}</title>
+    <link rel="stylesheet" href="/static/tokens.css" />
+    {# `defer` so parsing is never blocked; htmx binds on DOMContentLoaded. #}
+    <script src="/static/htmx.min.js" defer></script>
+  </head>
+  <body hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'>
+    {#
+      07-UI-SPEC's ONE acceptable generic message, and the only place a generic
+      message is allowed: a route that crashed OUTSIDE the success/failure
+      fragment path it controls returned nothing specific to render, so there is
+      nothing more specific to say.
+
+      THE 403 CASE IS CALLED OUT SEPARATELY, and that is a fix for a real
+      inherited defect rather than politeness. The CSRF token is per-PROCESS and
+      never rotates (07-01, correct under D-57 -- a dashboard restart invalidates
+      any page left open, which is the right direction to fail). But this
+      dashboard is a page an operator leaves open on a phone for days, and after
+      a service restart their next tap would 403 with no swap and no explanation:
+      a button that used to work, silently doing nothing. Naming the reload here
+      is what turns that into an instruction.
+    #}
+    <div
+      id="page-banner"
+      class="page-banner"
+      role="alert"
+      aria-live="assertive"
+      hidden
+    >
+      <svg class="icon" aria-hidden="true" focusable="false">
+        <use href="/static/icons.svg#alert-octagon"></use>
+      </svg>
+      <span id="page-banner-text"></span>
+      {#
+        Icon-only control, so it carries an accessible name -- 07-UI-SPEC's open
+        checker recommendation, which is not optional on a console operated at
+        speed on a phone. `aria-label` rather than visually-hidden text because
+        "Dismiss" is a label for the control, not content of the page.
+      #}
+      <button type="button" id="page-banner-dismiss" aria-label="Dismiss this message">
+        <svg class="icon" aria-hidden="true" focusable="false">
+          <use href="/static/icons.svg#x"></use>
+        </svg>
+      </button>
+    </div>
+
+    <nav class="site-nav" aria-label="Sections">
+      <a href="/" {% if nav == 'home' %}aria-current="page"{% endif %}>Home</a>
+      <a href="/performance" {% if nav == 'performance' %}aria-current="page"{% endif %}>
+        Cost &amp; Performance
+      </a>
+      <a href="/graduation" {% if nav == 'graduation' %}aria-current="page"{% endif %}>
+        Autonomy
+      </a>
+      <a href="/team" {% if nav == 'team' %}aria-current="page"{% endif %}>Team</a>
+      <a href="/health" {% if nav == 'health' %}aria-current="page"{% endif %}>Health</a>
+      <a href="/backups" {% if nav == 'backups' %}aria-current="page"{% endif %}>Backups</a>
+    </nav>
+
+    {#
+      The project selector (D-66). Only pages that pass BOTH `assets` and
+      `selected_asset` into their context render this -- `/`, `/health` and
+      `/backups` do not (yet; Health and Backups are portfolio-wide by design,
+      see Plan 09-03), so an unscoped page never grows a selector that
+      silently does nothing.
+
+      A real `<form method="get">`, not htmx: choosing a project is a
+      NAVIGATION, changing what the current page means, not a partial-swap
+      state change. `action` is left empty so it resubmits to the current
+      path with `?asset_id=` set (or cleared, for "All assets").
+    #}
+    {% if assets is defined and assets %}
+    <form method="get" class="asset-selector" aria-label="Project selector">
+      <label for="asset-selector-select">Project</label>
+      <select
+        id="asset-selector-select"
+        name="asset_id"
+        onchange="this.form.submit()"
+      >
+        <option value="" {% if not selected_asset %}selected{% endif %}>
+          All assets
+        </option>
+        {% for asset in assets %}
+        <option
+          value="{{ asset.asset_id }}"
+          {% if selected_asset and selected_asset.asset_id == asset.asset_id %}selected{% endif %}
+        >
+          {{ asset.name }}
+        </option>
+        {% endfor %}
+      </select>
+      {#
+        A real submit control so the form works with scripting off (the
+        `onchange` auto-submit above is a progressive enhancement, not the
+        only way to submit). 44x44px per 07-UI-SPEC's universal touch target.
+      #}
+      <button type="submit" class="asset-selector-submit">Go</button>
+    </form>
+    {% endif %}
+
+    <main>
+      {% block content %}{% endblock %}
+    </main>
+
+    <script src="/static/dashboard.js" defer></script>
+  </body>
+</html>

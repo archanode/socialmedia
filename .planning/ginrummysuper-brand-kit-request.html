@@ -1,0 +1,468 @@
+<title>Gin Rummy Super Brand Kit</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,600;9..144,700&family=Public+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+
+<style>
+  :root {
+    --ground: #FAF8FC;
+    --surface: #FFFFFF;
+    --surface-2: #F2EEF8;
+    --ink: #1A1229;
+    --ink-2: #4A4060;
+    --muted: #6B6280;
+    --rule: #E2DCEE;
+    --accent: #2EA313;
+    --accent-ink: #1F7A0C;
+    --accent-soft: #EAF7E4;
+    --brand-deep: #160B33;
+    --warn: #A85A00;
+    --warn-soft: #FDF2E2;
+    --shadow: 0 1px 2px rgba(22, 11, 51, .06), 0 8px 24px rgba(22, 11, 51, .06);
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --ground: #160B33;
+      --surface: #1E1140;
+      --surface-2: #261650;
+      --ink: #EDE9F5;
+      --ink-2: #C4BBDD;
+      --muted: #9E95B8;
+      --rule: #33235C;
+      --accent: #7AE830;
+      --accent-ink: #9CF25C;
+      --accent-soft: #1C2E14;
+      --brand-deep: #0D0620;
+      --warn: #EFB157;
+      --warn-soft: #33240F;
+      --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 24px rgba(0, 0, 0, .3);
+    }
+  }
+
+  :root[data-theme="dark"] {
+    --ground: #160B33;
+    --surface: #1E1140;
+    --surface-2: #261650;
+    --ink: #EDE9F5;
+    --ink-2: #C4BBDD;
+    --muted: #9E95B8;
+    --rule: #33235C;
+    --accent: #7AE830;
+    --accent-ink: #9CF25C;
+    --accent-soft: #1C2E14;
+    --brand-deep: #0D0620;
+    --warn: #EFB157;
+    --warn-soft: #33240F;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 24px rgba(0, 0, 0, .3);
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    background: var(--ground);
+    color: var(--ink);
+    font-family: "Public Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-size: 16.5px;
+    line-height: 1.6;
+    margin: 0;
+    padding: 0 1.5rem 6rem;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .wrap { max-width: 50rem; margin: 0 auto; }
+
+  /* ---------------------------------------------------------- masthead */
+
+  .masthead {
+    padding: 4.5rem 0 2.5rem;
+    border-bottom: 1px solid var(--rule);
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+  }
+
+  .eyebrow {
+    font-family: "IBM Plex Mono", ui-monospace, monospace;
+    font-size: .72rem;
+    letter-spacing: .14em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin: 0;
+  }
+
+  h1 {
+    font-family: "Fraunces", Georgia, "Times New Roman", serif;
+    font-optical-sizing: auto;
+    font-weight: 600;
+    font-size: clamp(2.1rem, 5.5vw, 3rem);
+    line-height: 1.08;
+    letter-spacing: -.015em;
+    text-wrap: balance;
+    margin: 0;
+    color: var(--ink);
+  }
+
+  .standfirst {
+    font-size: 1.1rem;
+    line-height: 1.55;
+    color: var(--ink-2);
+    max-width: 34em;
+    margin: 0;
+  }
+
+  /* ---------------------------------------------------------- sections */
+
+  section { padding-top: 3.25rem; }
+
+  h2 {
+    font-family: "Fraunces", Georgia, serif;
+    font-optical-sizing: auto;
+    font-weight: 600;
+    font-size: 1.5rem;
+    line-height: 1.2;
+    letter-spacing: -.01em;
+    text-wrap: balance;
+    margin: 0 0 .6rem;
+  }
+
+  h3 {
+    font-family: "Public Sans", sans-serif;
+    font-weight: 600;
+    font-size: 1rem;
+    margin: 1.6rem 0 .5rem;
+    color: var(--ink);
+  }
+
+  p { margin: 0 0 1rem; max-width: 65ch; }
+  p:last-child { margin-bottom: 0; }
+
+  a { color: var(--accent-ink); text-underline-offset: .18em; }
+  a:focus-visible, summary:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 3px;
+    border-radius: 3px;
+  }
+
+  code, .mono {
+    font-family: "IBM Plex Mono", ui-monospace, monospace;
+    font-size: .88em;
+  }
+
+  code {
+    background: var(--surface-2);
+    padding: .12em .38em;
+    border-radius: 4px;
+    color: var(--ink);
+  }
+
+  strong { font-weight: 600; color: var(--ink); }
+
+  /* ---------------------------------------------------------- callout */
+
+  .why {
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    border-left: 3px solid var(--accent);
+    border-radius: 6px;
+    padding: 1.4rem 1.5rem;
+    box-shadow: var(--shadow);
+  }
+
+  .why p { font-size: 1.02rem; }
+
+  /* ---------------------------------------------------------- deliverable */
+
+  .deliverables {
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+    margin-top: 1.75rem;
+  }
+
+  .item {
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    border-radius: 8px;
+    padding: 1.75rem;
+    box-shadow: var(--shadow);
+  }
+
+  .item-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: .75rem;
+    margin-bottom: .35rem;
+  }
+
+  .item-head h2 { margin: 0; font-size: 1.32rem; }
+
+  .tag {
+    font-family: "IBM Plex Mono", monospace;
+    font-size: .68rem;
+    letter-spacing: .09em;
+    text-transform: uppercase;
+    padding: .25em .6em;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent-ink);
+    border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+    white-space: nowrap;
+  }
+
+  .lede { color: var(--ink-2); margin-bottom: 1.1rem; }
+
+  ul.spec {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: .55rem;
+  }
+
+  ul.spec li {
+    padding-left: 1.4rem;
+    position: relative;
+    max-width: 62ch;
+  }
+
+  ul.spec li::before {
+    content: "";
+    position: absolute;
+    left: .3rem;
+    top: .62em;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+
+  .note {
+    margin-top: 1.2rem;
+    padding: .9rem 1.1rem;
+    background: var(--warn-soft);
+    border: 1px solid color-mix(in srgb, var(--warn) 34%, transparent);
+    border-radius: 6px;
+    font-size: .95rem;
+    color: var(--ink);
+  }
+
+  .note strong { color: var(--warn); }
+
+  /* ---------------------------------------------------------- swatches */
+
+  .swatches {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+    gap: .9rem;
+    margin: 1.25rem 0 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .swatch {
+    border: 1px solid var(--rule);
+    border-radius: 6px;
+    overflow: hidden;
+    background: var(--surface);
+  }
+
+  .chip { height: 4.25rem; }
+
+  .swatch-meta {
+    padding: .6rem .75rem .7rem;
+    display: flex;
+    flex-direction: column;
+    gap: .1rem;
+  }
+
+  .swatch-meta .name { font-size: .86rem; font-weight: 500; }
+  .swatch-meta .hex {
+    font-family: "IBM Plex Mono", monospace;
+    font-size: .78rem;
+    color: var(--muted);
+  }
+
+  /* ---------------------------------------------------------- table */
+
+  .table-scroll { overflow-x: auto; margin-top: 1.1rem; }
+
+  table {
+    border-collapse: collapse;
+    width: 100%;
+    min-width: 32rem;
+    font-size: .93rem;
+  }
+
+  th, td {
+    text-align: left;
+    padding: .65rem .8rem;
+    border-bottom: 1px solid var(--rule);
+    vertical-align: top;
+  }
+
+  th {
+    font-size: .72rem;
+    letter-spacing: .1em;
+    text-transform: uppercase;
+    color: var(--muted);
+    font-weight: 600;
+    border-bottom-color: var(--ink-2);
+  }
+
+  td.mono { font-family: "IBM Plex Mono", monospace; font-size: .84rem; }
+
+  /* ---------------------------------------------------------- footer */
+
+  footer {
+    margin-top: 4rem;
+    padding-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    color: var(--muted);
+    font-size: .9rem;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    a { transition: color .15s ease; }
+  }
+</style>
+
+<div class="wrap">
+
+  <header class="masthead">
+    <p class="eyebrow">Asset request &middot; Gin Rummy Super</p>
+    <h1>What we need from you to generate artwork</h1>
+    <p class="standfirst">Three deliverables. Everything here exists because the system <em>draws new artwork</em> rather than reposting approved files &mdash; so it needs rules it can follow, not examples it can copy.</p>
+  </header>
+
+  <section>
+    <div class="why">
+      <p style="margin-bottom:.7rem"><strong>The one thing worth understanding first.</strong></p>
+      <p>We already have a board of approved past artwork. It is genuinely useful &mdash; it shows what good looks like. But it is an <em>output</em> library, and an automated system cannot infer a rule from a finished picture. It can't tell whether the logo sits 40px from the edge because that's the rule or because it looked right that once.</p>
+      <p style="margin-bottom:0">So every item below asks for the <strong>rule</strong>, not the artifact. Where you'd normally hand a human designer a reference and trust their judgement, assume there is no judgement in the loop &mdash; only what's written down.</p>
+    </div>
+  </section>
+
+  <section>
+    <h2>What we already have &mdash; please don't redo these</h2>
+    <p>Two colour values were recovered from the Gin Rummy Super email spec. They're the closest thing to a codified palette that exists today, and they're what this page is designed in. Confirm they're right, or correct them.</p>
+
+    <ul class="swatches">
+      <li class="swatch">
+        <div class="chip" style="background:#160B33"></div>
+        <div class="swatch-meta"><span class="name">Background</span><span class="hex">#160B33</span></div>
+      </li>
+      <li class="swatch">
+        <div class="chip" style="background:linear-gradient(90deg,#7AE830,#2EA313)"></div>
+        <div class="swatch-meta"><span class="name">CTA gradient</span><span class="hex">#7AE830 &rarr; #2EA313</span></div>
+      </li>
+    </ul>
+
+    <p style="margin-top:1.25rem">We also have the app icon, store screenshots (iOS <code>id1485220209</code>, Play <code>com.zarzilla.GinRummy</code>) and the key art on zarzilla.com. Reference material is covered. It's the build-time rules that are missing.</p>
+  </section>
+
+  <section>
+    <h2>The three deliverables</h2>
+
+    <div class="deliverables">
+
+      <article class="item">
+        <div class="item-head">
+          <h2>Logo lockups</h2>
+          <span class="tag">SVG + PNG</span>
+        </div>
+        <p class="lede">The system places the logo programmatically on every image, at sizes it decides at runtime.</p>
+        <ul class="spec">
+          <li><strong>Four variants:</strong> light background and dark background, each in horizontal and stacked form.</li>
+          <li><strong>SVG is the primary format</strong> &mdash; it's what lets us scale without softening. Outline the type; don't rely on a font being installed.</li>
+          <li><strong>PNG fallbacks</strong> at 3 widths (roughly 400 / 800 / 1600px), transparent background.</li>
+          <li><strong>Clear-space rule</strong>, expressed as a ratio of some part of the mark (&ldquo;half the cap-height of the G on all sides&rdquo;), never in fixed pixels &mdash; we render at many sizes.</li>
+          <li><strong>Minimum legible size</strong>, in pixels, for a phone screen.</li>
+          <li><strong>What must never happen</strong> &mdash; recolouring, stretching, rotation, drop shadows, placement on a busy photo. If it's forbidden, write it down; nothing is obvious to a renderer.</li>
+        </ul>
+      </article>
+
+      <article class="item">
+        <div class="item-head">
+          <h2>Full palette with usage rules</h2>
+          <span class="tag">Hex + rules</span>
+        </div>
+        <p class="lede">Two fragments isn't a palette. We need the whole set, and &mdash; more importantly &mdash; what each colour is <em>for</em>.</p>
+        <ul class="spec">
+          <li><strong>Every brand colour as a hex value</strong>, with a name we can use in code.</li>
+          <li><strong>A role for each one:</strong> page background, card/surface, primary text, secondary text, CTA, accent, and any semantic colours (success, warning) if the brand has them.</li>
+          <li><strong>Approved text-on-background pairs.</strong> This is the one we most need and least often get. The system composites text over colour and over imagery; tell us which combinations are allowed so it never renders low-contrast text.</li>
+          <li><strong>Minimum contrast standard</strong> you want held to &mdash; we'd suggest WCAG AA (4.5:1 for body) unless the brand has its own bar.</li>
+          <li><strong>Gradient rules</strong> if the CTA gradient is used elsewhere: direction, stops, and where it's not allowed.</li>
+        </ul>
+      </article>
+
+      <article class="item">
+        <div class="item-head">
+          <h2>Type stack &amp; licence scope</h2>
+          <span class="tag">Files + licence</span>
+        </div>
+        <p class="lede">The system sets type itself, in software, on images it publishes to social platforms. That makes the licence a functional requirement, not paperwork.</p>
+        <ul class="spec">
+          <li><strong>Families and the weights actually used</strong> &mdash; display, body, and anything for numerals or captions. Please list only weights the brand really uses; every extra one is a file we ship and a decision we might make wrongly.</li>
+          <li><strong>The font files themselves</strong>, static and variable if both exist.</li>
+          <li><strong>A fallback stack</strong> for each, so nothing renders in a default serif if a file is missing.</li>
+          <li><strong>Type rules:</strong> sizes or a scale, line-height, letter-spacing, and casing conventions for headlines versus body.</li>
+        </ul>
+        <div class="note">
+          <p style="margin:0"><strong>Licence &mdash; please check this specifically.</strong> We need a licence that permits <em>automated, programmatic</em> typesetting, with the result <em>rasterised into images published on social media</em>. A standard desktop licence often doesn't cover software setting type unattended, and a webfont licence usually covers serving a font to a browser &mdash; which is not what we're doing. If the current licence doesn't clearly allow it, tell us and we'll pick fonts that do rather than proceed on a maybe.</p>
+        </div>
+      </article>
+
+    </div>
+  </section>
+
+  <section>
+    <h2>Context that may change your choices</h2>
+    <p>None of this is a request &mdash; it's what the artwork has to survive once it leaves your hands.</p>
+
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Constraint</th><th>What it means for the design</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Output is social formats</td>
+            <td>Portrait <span class="mono">1080&times;1350</span>, square <span class="mono">1080&times;1080</span>, and vertical video <span class="mono">1080&times;1920</span>. Lockups need to work in all three aspect ratios.</td>
+          </tr>
+          <tr>
+            <td>Every post carries an AI disclosure</td>
+            <td>A short line of required text appears with the artwork. Leave room for it; don't design a layout that breaks when it's added.</td>
+          </tr>
+          <tr>
+            <td>Type is set by software</td>
+            <td>No manual kerning pass, no optical adjustment. Rules have to hold without a designer present.</td>
+          </tr>
+          <tr>
+            <td>Audience is women 45+ in the US</td>
+            <td>The brand voice is warm, plainspoken, unhurried &mdash; explicitly not hype or slang. Small type and low contrast are the two things most likely to fail this audience.</td>
+          </tr>
+          <tr>
+            <td>Age rating is 18+</td>
+            <td>Simulated gambling descriptors apply. Artwork must never imply real-money winnings.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <h2>How to send it</h2>
+    <p>A single folder or archive is ideal, structured however you like, as long as file names say what things are. Two asks that save a round trip:</p>
+    <ul class="spec">
+      <li>Put the <strong>rules in writing</strong> &mdash; a PDF, a doc, or even a plain text file. The rules matter more than the files, and they're the part that usually arrives only verbally.</li>
+      <li>Flag anything you're <strong>unsure about or don't have</strong>. A known gap is easy to work around; a gap we discover mid-build is not.</li>
+    </ul>
+  </section>
+
+  <footer>
+    <p style="margin:0">Gin Rummy Super &middot; Medialogix Limited (t/a Zarzilla Games) &middot; Asset request for automated content generation</p>
+  </footer>
+
+</div>

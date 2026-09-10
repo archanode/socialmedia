@@ -1,0 +1,171 @@
+{#
+  Cost & Performance, as a SECTION -- included by index.html and by the
+  standalone performance.html, never duplicated between them.
+
+  THE TWO HALVES OF AN ASSET ARE INDEPENDENT (07-UI-SPEC's `partial` row). The
+  spend tile renders from `asset.spend` unconditionally; the performance table
+  renders only when something has actually been scored. An asset that has spent
+  money and published nothing -- the normal state of this system today -- shows
+  a real number beside an honest explanation, never a single blanket "no data"
+  that hides the number the operator is paying for.
+
+  Every figure below is escaped by Jinja2's autoescaping, which dashboard/app.py
+  does not disable. `| safe` appears nowhere in this file and must not (T-07-19):
+  asset names and channel handles are operator-supplied text.
+#}
+<section id="performance" aria-labelledby="performance-heading">
+  <h2 id="performance-heading">Cost &amp; Performance</h2>
+
+  {% if cap_unset %}
+  {#
+    REQ-009 fail-closed, surfaced rather than smoothed. Every stage launch is
+    ALREADY being refused by the time this renders, so a blank tile here would
+    describe a stopped system as a quiet one.
+  #}
+  <p class="warning-line" role="alert">
+    WARNING — no spend cap is configured, so every pipeline stage is being
+    refused. Set <code>spend_cap_usd</code> and
+    <code>spend_cap_window_days</code> in <code>config/invariants.yaml</code>.
+  </p>
+  {% elif not assets %}
+  {#
+    D-54. No assets at all is not the same news as an asset with no data, so it
+    gets its own sentence rather than borrowing the per-asset one below.
+  #}
+  <div class="empty-state">
+    <h3>No assets yet</h3>
+    <p>
+      Spend and performance are tracked per asset. Once the asset roster is
+      loaded, every asset appears here with its own spend against the
+      {{ window_days }}-day cap.
+    </p>
+  </div>
+  {% else %}
+
+  <p class="panel-lede">
+    Rolling {{ window_days }}-day spend against the ${{ cap_usd }} cap in
+    <code>config/invariants.yaml</code> — the same amount and the same window
+    the spend breaker refuses on. Portfolio total
+    <strong>${{ '%.2f' | format(portfolio_spend) }}</strong>
+    ({{ '%.0f' | format(portfolio_pct) }}% of cap), which is what an
+    unattributed run is held to.
+  </p>
+
+  {% for asset in assets %}
+  <article class="asset-card" aria-labelledby="asset-{{ asset.asset_id }}-name">
+    <h3 id="asset-{{ asset.asset_id }}-name">{{ asset.name }}</h3>
+
+    {# --- HALF ONE: spend. Always rendered. --- #}
+    <div class="stat-tile">
+      <span class="label">Spend, last {{ window_days }} days</span>
+      <span class="display">${{ '%.2f' | format(asset.spend) }}</span>
+      <span class="label">
+        {{ '%.0f' | format(asset.pct_of_cap) }}% of the ${{ cap_usd }} cap
+      </span>
+      {#
+        The bar is REDUNDANT with the percentage beside it, never a replacement
+        for it: a bar alone is unreadable to a screen reader and unmeasurable in
+        poor light. `aria-hidden` because the number above already says it.
+      #}
+      <div
+        class="cap-bar {% if asset.pct_of_cap >= 100 %}cap-bar-over{% endif %}"
+        aria-hidden="true"
+      >
+        <div
+          class="cap-bar-fill"
+          style="width: {{ [asset.pct_of_cap, 100] | min }}%"
+        ></div>
+      </div>
+    </div>
+
+    {# --- HALF TWO: performance. Independent of the above. --- #}
+    {% if asset.has_performance %}
+    <table>
+      <thead>
+        <tr>
+          <th scope="col">Channel</th>
+          <th scope="col">Published</th>
+          <th scope="col">Scored</th>
+          <th scope="col">Avg score</th>
+          <th scope="col">Best percentile</th>
+          <th scope="col">Reach</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for channel in asset.channels %}
+        <tr>
+          <td>
+            <span class="label">{{ channel.platform }}</span>
+            {{ channel.handle }}
+          </td>
+          <td>{{ channel.published }}</td>
+          <td>
+            {{ channel.scored }}
+            {% if channel.matured > channel.scored %}
+            <span class="label">
+              {{ channel.matured - channel.scored }} matured, not yet scored
+            </span>
+            {% endif %}
+          </td>
+          <td>
+            {% if channel.avg_score is not none %}
+            {{ '%.2f' | format(channel.avg_score) }}
+            {% else %}
+            <span class="label">—</span>
+            {% endif %}
+          </td>
+          <td>
+            {% if channel.best_percentile is not none %}
+            {{ '%.0f' | format(channel.best_percentile * 100) }}
+            {% else %}
+            <span class="label">—</span>
+            {% endif %}
+          </td>
+          <td>
+            {% if channel.reach is not none %}
+            {{ '%.0f' | format(channel.reach) }}
+            {% else %}
+            <span class="label">—</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    {#
+      The D-54 cold-start empty state, PER ASSET, with REQ-004's window named.
+
+      The copy is fixed by 07-UI-SPEC's Copywriting Contract and asserted
+      verbatim in tests/test_dashboard_performance.py. Naming the window is what
+      turns "this panel is broken" into "this panel is waiting", which is the
+      whole reason the sentence exists.
+    #}
+    <div class="empty-state">
+      <h4>No performance data yet</h4>
+      {% if asset.soonest %}
+      <p>
+        {{ asset.name }} has published {{ asset.published }} post(s). Metrics
+        mature {{ asset.soonest.maturation_days }} days after a
+        {{ asset.soonest.platform }} post — nothing is scored before its window
+        closes.
+      </p>
+      {% else %}
+      {#
+        No channels at all, so there is no platform to name and no window to
+        quote. 07-UI-SPEC's copy assumes at least one channel exists; saying
+        "3 days after an instagram post" for an asset with no Instagram channel
+        would be an invented fact. Recorded as a deviation in 07-06-SUMMARY.md.
+      #}
+      <p>
+        {{ asset.name }} has no channels yet, so nothing has been published and
+        nothing can be scored. Add a channel and metrics begin maturing after
+        its platform's window closes.
+      </p>
+      {% endif %}
+    </div>
+    {% endif %}
+  </article>
+  {% endfor %}
+  {% endif %}
+</section>
