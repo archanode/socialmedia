@@ -410,8 +410,21 @@ button[disabled] {
   color: var(--warning-fg);
 }
 
+/*
+ * Info/neutral (09-04). RESERVED, same role as the "Gated" badge and
+ * unknown-state text: a state that is neither good news nor bad news, but a
+ * structural fact worth stating explicitly rather than leaving as a silent
+ * absence -- the Team view's "reviews others, is not itself critiqued"
+ * copy (F-1) and Growth's own scorecard exclusion both use it.
+ */
+.empty-state-info {
+  background: var(--secondary);
+  color: var(--ink-soft);
+}
+
 .empty-state-success p,
-.empty-state-warning p {
+.empty-state-warning p,
+.empty-state-info p {
   color: inherit;
 }
 
@@ -731,4 +744,36 @@ details[open] .chevron {
   clip: rect(0, 0, 0, 0);
   white-space: nowrap;
   border: 0;
+}
+
+/* --- Team (09-04) ------------------------------------------------------ */
+
+.team-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: var(--space-lg);
+}
+
+.team-card {
+  padding: var(--space-lg);
+  background: var(--secondary);
+  border-radius: var(--radius);
+}
+
+.team-card-section {
+  margin-top: var(--space-md);
+}
+
+.team-card-section h4 {
+  margin: 0 0 var(--space-xs);
+  font-size: var(--text-label);
+  font-weight: var(--weight-semibold);
+  color: var(--ink-soft);
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+.critique-verdicts {
+  margin: 0;
+  padding-left: var(--space-md);
 }

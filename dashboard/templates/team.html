@@ -1,0 +1,15 @@
+{#
+  Team on its own page. A thin wrapper around `team_section.html` -- the
+  section markup exists once, so a future composed home page and this page
+  cannot drift, matching `performance.html`/`graduation.html`'s pattern.
+#}
+{% extends "base.html" %}
+{% block title %}Team — Media System{% endblock %}
+
+{% block content %}
+<h1>
+  Team —
+  {{ selected_asset.name if selected_asset else "Whole portfolio" }}
+</h1>
+{% include "team_section.html" %}
+{% endblock %}
