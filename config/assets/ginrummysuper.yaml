@@ -616,14 +616,117 @@ visual_identity:
     background: "#160B33"
     cta_gradient: ["#7AE830", "#2EA313"]
 
+  # ------------------------------------------------- OPERATOR DELIVERY 2026-09-10
+  # The operator delivered brand graphics to `GRS/` in the repo root: logos, the
+  # app icon set, and a font pack with a written licence guide. Three
+  # deliverables were requested (`.planning/ginrummysuper-brand-kit-request.html`);
+  # ONE arrived complete, one partial, one not at all. `still_needed` below is
+  # rewritten against what actually landed rather than left describing a state
+  # that ended today.
+  delivered_2026_09_10:
+    location: "GRS/ (repo root, 59 files)"
+    logos: |
+      `Gin_Rummy_Super @{400,800,1600}.png` — the primary stacked lockup, RGBA
+      with a real alpha channel, at exactly the three widths requested.
+      `Gin_Rummy_Super_Alternative @{400,800,1600}.png` — a horizontal wordmark
+      banner, 3.66:1. Layered PSDs for both. Plus
+      `Gin_Rummy_Super_Logo_Misuse & Restrictions.txt`, which is a GOOD
+      document: eight explicit prohibitions, written as rules rather than as
+      taste. Two of them need numbers before code can hold them — see
+      `open_rules` below.
+    fonts: |
+      Lilita One (1 weight) and Montserrat (7 static weights + a variable
+      font), both SIL OFL 1.1. Verdana Bold, proprietary Monotype — DROPPED,
+      see `type_stack` below. A written licence guide accompanies them, which
+      is the part most often missing and the reason the Verdana problem was
+      visible at all rather than discovered on a VPS six months from now.
+    app_icon: |
+      37 sizes, 16px to 1024px, plus `icon-1024-noalpha.{png,jpg}` for the
+      App Store's no-alpha requirement. Not a Phase 3 input; recorded so
+      nobody re-requests it.
+
+  type_stack:
+    # RESOLVED 2026-09-10 (operator). This closes the third still_needed item.
+    headline: "Lilita One — SIL OFL 1.1"
+    body: "Montserrat — SIL OFL 1.1 (7 static weights + variable)"
+    dropped:
+      font: "Verdana Bold"
+      reason: |
+        [V] Proprietary Microsoft/Monotype EULA. The delivered licence guide
+        scopes it to "personal/business desktop use via Windows and macOS
+        system installs" and its next sentence — "If you plan to embed it in
+        apps, host it as a webfont (@font-face)" — stops without stating what
+        licence that requires.
+
+        It would run legally TODAY: the service is LocalSystem on a licensed
+        Windows box, and rendering text to a raster with a system-installed
+        font is ordinary desktop use. THE REASON TO DROP IT IS THE DECISION IT
+        WOULD QUIETLY CONSTRAIN. CLAUDE.md still lists "desktop-only vs a
+        $6–12/month VPS control plane" as the operator's call, not yet made. A
+        Linux VPS has neither the font nor the licence, so keeping Verdana
+        attaches a font-licensing cost to one side of a decision that has not
+        been taken yet — and does so invisibly, in a config nobody would think
+        to check when pricing hosting.
+
+        Nothing is lost by dropping it. `generation.brand_kit` has exactly two
+        font slots, headline and body; Lilita One and Montserrat fill both.
+        The stack is now 100% OFL and runs anywhere with no licence question.
+
   # --------------------------------------------------------------- still missing
   still_needed:
     # The board is an approved-OUTPUT library, not a brand SPEC. It shows what
     # good looks like; it does not state the rules. Phase 3's compositing needs
     # the rules, because it generates new artwork rather than re-posting old.
-    - "logo lockups (light/dark, horizontal/stacked), SVG + PNG — not on the board"
-    - "full palette with hex + usage rules — only the two email-spec fragments above"
-    - "type stack + licence scope for social use — licence matters, the system will set type programmatically"
+    #
+    # ✅ RESOLVED 2026-09-10: "type stack + licence scope" — see `type_stack`.
+    - |
+      PALETTE — still the blocker, and it is the ONE thing that keeps
+      `BrandKitIncomplete` naming `palette`. Nothing colour-related was
+      delivered. A PROPOSED palette derived by sampling the delivered artwork
+      is at `.planning/brand-palette-PROPOSED.yaml`, awaiting operator
+      sign-off; it is deliberately not named `brand.yaml` and deliberately not
+      in a kit directory, so `load_brand_kit` cannot find it and the gate
+      keeps refusing until a human confirms the values. Derived-from-artwork
+      is evidence about the artwork, never about what the brand permits.
+    - |
+      LOGO — PARTIAL. The PNG fallback tier arrived exactly as specified. What
+      did not: SVG (the request called it the primary format, "outline the
+      type, don't rely on a font being installed"), and light/dark variants —
+      two lockups delivered against four requested. The light/dark gap may be
+      unclosable BY RULE rather than by omission: the restrictions document
+      forbids recolouring the mark at all, so there is no dark variant to
+      make. If so the answer is the scrim rule in `open_rules`, not a fifth
+      file.
+  open_rules:
+    # Rules the delivered document states in prose that a renderer cannot act
+    # on. Each one is cheap to answer now and expensive to guess.
+    aspect_ratio_wording: |
+      ⚠ THE RESTRICTIONS DOCUMENT SAYS "Aspect ratio must remain locked at
+      1:1". The primary lockup is 1578×1600 — 0.986:1, NOT square. A
+      compositor that reads that sentence literally and fits the mark to a 1:1
+      box stretches it 1.4% horizontally, which is the exact distortion the
+      same sentence forbids in its previous clause. The intent is plainly
+      "scale uniformly, never disproportionately". Restate it that way, and
+      record the intrinsic ratio as 1578:1600, before any code reads it.
+    clear_space: "[?] Not supplied. Requested as a RATIO of part of the mark, never fixed pixels — the system renders at sizes it picks at runtime."
+    minimum_legible_size: "[?] Not supplied. Requested in pixels, for a phone screen."
+    scrim_threshold: |
+      [?] "Never place over busy, high-contrast or similarly-hued backgrounds
+      without a dedicated scrim or contrast backing" is the right rule and
+      needs a number. Under D-50 every image is NEWLY GENERATED, so the mark
+      lands on unpredictable art on every single post — this rule fires every
+      time and cannot stay prose. Needs a measurable trigger (background
+      luminance variance, or contrast against the mark's own bounding box) and
+      a scrim spec (colour, opacity, corner radius, padding).
+    alternative_lockup_threshold: |
+      [?] The alternative banner is, by the document's own definition, a
+      DECONSTRUCTION — no cards, no marquee frame — which the same document
+      forbids ("never separate the elements"). It is sanctioned only "for
+      wide, height-restricted formats … unless explicitly approved", with no
+      threshold given. No social format is wide: 1:1, 4:5 and 9:16 are square
+      or tall. So the working rule is PRIMARY EVERYWHERE IN SOCIAL, and the
+      alternative is for web and video-platform headers. Confirm, or give an
+      aspect-ratio threshold, or the generator picks.
   note: |
     The board DOES answer the old "canonical file location" question for
     REFERENCE imagery, which was the ask. It does not answer it for BUILD-TIME

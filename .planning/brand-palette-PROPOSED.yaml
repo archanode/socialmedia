@@ -1,0 +1,193 @@
+# =============================================================================
+#  PROPOSED PALETTE — Gin Rummy Super.  NOT THE BRAND SPEC.  NOT A BRAND KIT.
+# =============================================================================
+#
+# This file is DELIBERATELY not named `brand.yaml` and DELIBERATELY not sitting
+# in a brand-kit directory, so `generation.brand_kit.load_brand_kit` cannot find
+# it and `BrandKitIncomplete` keeps naming `palette` until an operator signs
+# these values off. Renaming it is the sign-off.
+#
+# WHY THAT MATTERS MORE THAN THE CONVENIENCE OF SKIPPING IT. Every hex below
+# except two was DERIVED by sampling the delivered artwork -- counting pixels in
+# `GRS/Gin_Rummy_Super_Logos/Gin_Rummy_Super @1600.png` and
+# `GRS/Gin_Rummy_Super_App_icon/icon-1024-noalpha.png`. That is evidence about
+# what the artwork CONTAINS. It is not evidence about what the brand PERMITS.
+# A colour can be all over a logo and still be forbidden as a text colour; a
+# colour the brand requires for CTAs can be absent from every logo, which is
+# exactly the situation the `cta` role is in below. Promoting "I measured it in
+# the PNG" to "this is the rule" is this project's documented failure mode
+# arriving through a config file, so each entry carries its own provenance tag
+# and the weak ones say so.
+#
+# TAGS, matching CLAUDE.md's evidence discipline:
+#   [V] verified   -- measured directly from the delivered assets, or arithmetic
+#   [M] mixed      -- plausible, sourced, unconfirmed. A prior, never a fact.
+#   [?] open       -- no evidence either way. Needs an operator answer.
+#
+# Sampling method, so it can be re-run rather than trusted: every pixel with
+# alpha > 250 was bucketed by colour family; the value recorded is the modal
+# member of that family, with its share of opaque pixels. Both source files
+# agree to within one 8-bit step on every shared family, which is why these are
+# [V] as measurements -- the logo and the icon were not sampled as one blob.
+#
+# Contrast ratios are WCAG 2.1 relative luminance, computed, not estimated.
+# =============================================================================
+
+palette:
+  # ---------------------------------------------------------------- core brand
+  gold: "#FFB100"
+  # [V] 10.24% of the logo's opaque pixels, 4.85% of the icon's. The wordmark
+  # fill. THE BRAND'S PRIMARY COLOUR, and see `forbidden_pairs` -- it is also
+  # the one most likely to be used illegally.
+
+  gold_deep: "#E06D00"
+  # [V] 1.07% / 0.53%. The 3D extrusion under the wordmark. Present so the
+  # renderer has a legal darker gold for text on light grounds; gold itself
+  # cannot do that job (1.82:1 on white).
+
+  purple: "#7402A7"
+  # [V] 7.34% / 3.31%. The marquee frame and the "Super" ribbon.
+
+  purple_deep: "#3E007F"
+  # [V] 9.69% / 4.43%. The darker purple of the marquee's inner field.
+
+  ink: "#160B33"
+  # [M] NOT sampled from the artwork -- carried over from
+  # `visual_identity.known_palette_fragment`, recovered from the GRS email HTML
+  # spec and hedged there as "likely the closest thing to a codified palette".
+  # PROMOTED FROM DOUBTFUL TO PLAUSIBLE by this exercise rather than assumed:
+  # it is a deep purple-navy, consistent with the sampled purple family, and it
+  # is the best-performing background in the whole set (white 18.59:1, gold
+  # 10.22:1, gold_deep 5.63:1 -- every brand foreground is legal on it). Still
+  # [M]: "works well" is not "the brand says so".
+
+  white: "#FFFFFF"
+  # [V] 16.53% / 12.31%. Also the ONLY outer glow the logo restrictions
+  # document permits ("#ffffff", named explicitly).
+
+  black: "#000000"
+  # [V] 10.14% / 5.67%. The keyline around every letterform.
+
+  # ------------------------------------------------- icon-only, NOT logo colours
+  suit_red: "#730609"
+  suit_blue: "#002997"
+  # [V] 11.12% and 7.79% of the ICON; effectively absent from the logo
+  # (suit_red 1.17% and at a different value, suit_blue 0.00%). The card suits.
+  # RECORDED BUT NOT GIVEN A ROLE: they belong to the icon's composition, and
+  # the logo restrictions document forbids adjusting the card suits at all.
+  # Treat as reference, not as a palette the renderer may draw from.
+
+# ------------------------------------------------------------------- roles
+# The request page asked for a ROLE per colour, and said the text-on-background
+# pairs were "the one we most need and least often get". These are the roles;
+# `approved_pairs` below is that answer, with the arithmetic attached.
+roles:
+  background: ink            # [M] inherits ink's tag
+  surface: purple_deep       # [V] as a colour, [?] as a role -- see open_questions
+  primary_text: white        # [V] 18.59:1 on ink
+  secondary_text: gold       # [V] 10.22:1 on ink
+  accent: purple             # [V]
+  cta: UNRESOLVED            # [?] see open_questions.cta -- do not fill this in
+  success: null              # [?] brand has no evidenced semantic colours
+  warning: null              # [?] same
+
+# --------------------------------------------------------------- contrast bar
+contrast_standard:
+  bar: "WCAG 2.1 AA"
+  body_min: 4.5
+  large_min: 3.0
+  # The request page proposed AA "unless the brand has its own bar". No brand
+  # bar is evidenced, so AA stands. [?] until an operator says otherwise.
+
+# ------------------------------------------------------- approved text pairs
+# [V] every ratio below is computed, not judged.
+approved_pairs:
+  - { text: white,     on: ink,         ratio: 18.59, use: "body and headline" }
+  - { text: gold,      on: ink,         ratio: 10.22, use: "headline, emphasis" }
+  - { text: gold_deep, on: ink,         ratio: 5.63,  use: "body, if gold reads too bright" }
+  - { text: white,     on: purple_deep, ratio: 13.90, use: "body and headline" }
+  - { text: gold,      on: purple_deep, ratio: 7.64,  use: "headline, emphasis" }
+  - { text: white,     on: purple,      ratio: 9.09,  use: "body and headline" }
+  - { text: gold,      on: purple,      ratio: 5.00,  use: "headline only -- thin margin over 4.5" }
+  - { text: black,     on: white,       ratio: 21.00, use: "body and headline" }
+  - { text: purple_deep, on: white,     ratio: 13.90, use: "body and headline" }
+  - { text: white,     on: black,       ratio: 21.00, use: "body and headline" }
+  - { text: gold,      on: black,       ratio: 11.54, use: "headline, emphasis" }
+
+# ------------------------------------------------------------ forbidden pairs
+# THE MOST IMPORTANT BLOCK IN THIS FILE. These are not stylistic preferences --
+# each one fails the stated bar, by arithmetic.
+forbidden_pairs:
+  - text: gold
+    on: white
+    ratio: 1.82
+    note: |
+      THE ONE TO GUARD HARDEST. Gold is the brand's primary colour and white is
+      what a generated background drifts toward, so "gold headline on a light
+      image" is simultaneously the most obvious thing for a generator to do and
+      the worst-performing pair in the entire set -- 1.82:1 against a 4.5 bar,
+      failing even the 3.0 large-text allowance. It will look on-brand in a
+      thumbnail and be unreadable on a phone. Use gold_deep (3.30:1, large text
+      only) or purple_deep (13.90:1) on light grounds.
+  - { text: gold_deep, on: white,       ratio: 3.30, note: "large text only; fails body" }
+  - { text: gold_deep, on: purple,      ratio: 2.75 }
+  - { text: gold_deep, on: purple_deep, ratio: 4.21, note: "large text only; just under the body bar" }
+  - { text: black,     on: purple,      ratio: 2.31 }
+  - { text: black,     on: purple_deep, ratio: 1.51 }
+  - { text: black,     on: ink,         ratio: 1.13 }
+  - { text: purple_deep, on: ink,       ratio: 1.34, note: "two darks; near-invisible" }
+  - { text: purple_deep, on: purple,    ratio: 1.53 }
+  - { text: purple_deep, on: black,     ratio: 1.51 }
+
+# ------------------------------------------------------------ open questions
+open_questions:
+  cta: |
+    [?] THE ONE THING SAMPLING CANNOT ANSWER, and it must not be guessed.
+
+    `known_palette_fragment` carries a CTA gradient of #7AE830 -> #2EA313 from
+    the email spec. I sampled every opaque pixel of both the logo and the app
+    icon for any green-dominant colour: ZERO in each. Not "a little" -- none.
+
+    That does NOT make the green wrong. A CTA is meant to contrast with the
+    brand, and a green action button against purple and gold is an ordinary,
+    defensible choice; the logo is the last place it would appear. So the green
+    stays [M] -- unconfirmed, not refuted -- and the honest move is to ask
+    rather than to substitute a colour I can measure for one I cannot.
+
+    The arithmetic, if it helps the decision:
+      #7AE830 green : black label 13.41:1, white label 1.57:1, and 11.87:1
+                      against the ink background -- a strong, legible button
+                      that must carry BLACK text, never white.
+      #FFB100 gold  : black label 11.54:1, 10.22:1 against ink -- also strong,
+                      but it makes the CTA the same colour as the wordmark, so
+                      the button competes with the logo for the same attention.
+      #7402A7 purple: 2.04:1 against ink. Fails as a button on the brand
+                      background regardless of its label. Not a candidate.
+
+    CHEAPEST WAY TO SETTLE IT: open the App Store or Play listing screenshots
+    (iOS id1485220209, Play com.zarzilla.GinRummy) and look at what colour the
+    in-game primary buttons actually are. That is the brand's own answer and it
+    costs thirty seconds.
+
+  surface: |
+    [?] `purple_deep` is proposed as the card/surface colour because it is the
+    only mid-dark brand colour that is not the background. Nothing in the
+    delivered assets establishes a surface colour -- there are no cards or
+    panels in a logo. Low confidence; correct it freely.
+
+  semantic: |
+    [?] No success/warning colours are evidenced anywhere. Left null rather
+    than invented. If the game has them, they are in the app, not in these
+    files.
+
+# ---------------------------------------------------------------- provenance
+provenance:
+  derived_by: "pixel sampling of the delivered GRS assets, 2026-09-10"
+  sources:
+    - "GRS/Gin_Rummy_Super_Logos/Gin_Rummy_Super @1600.png (1578x1600, RGBA)"
+    - "GRS/Gin_Rummy_Super_App_icon/icon-1024-noalpha.png (1024x1024, RGB)"
+    - "config/assets/ginrummysuper.yaml :: visual_identity.known_palette_fragment (ink only)"
+  not_sourced_from:
+    - "any brand style guide -- none was delivered"
+    - "the approved_creative_library board -- an output library, not a spec"
+  status: AWAITING_OPERATOR_SIGNOFF
