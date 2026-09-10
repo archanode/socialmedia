@@ -2,6 +2,15 @@
 
 **Written:** 2026-08-25 16:05 · **Updated:** 2026-09-10 · **Commits:** 528
 
+**⚡ 2026-09-10, LATER: THE THREE BLOCKERS ARE CLEARED.** The two critic objections are fixed
+in the CMO/SMM charter and the fix is proven on a live model; the cascade re-ran (17 calls,
+$2.8600) and `format_lanes` produced correctly MIXED image/video items; and the brief source
+is BUILT and wired. The critics blocked again on three DIFFERENT and equally good objections,
+which is the governance layer working, not a stuck cascade. **A first generated post is now
+gated on ONE operator decision: which video model.** Read
+`## 2026-09-10, LATER THE SAME DAY` below — it corrects the morning section, which claimed a
+plain re-run would fix `kind` and it would not have.
+
 **⚡ 2026-09-10: THE SYSTEM RAN FOR THE FIRST TIME.** One strategy cascade against live
 models — 4 strategies, 8 tactics, 7 planned posts, **$2.3748** of real spend, the first
 this system has ever made. The critics **blocked** the strategy and were right to. Four
@@ -300,20 +309,247 @@ hypotheses in it, or the critics' verdicts — `/team` shows agents, not strateg
 
 ### Do this first, in this order
 
-1. **Re-run the cascade.** ~$2.40. The 7 planned items carry the old `kind='video'` and descend from
-   a strategy the critics blocked. `trigger_emergency_strategy_rerun(6)` — operator-initiated, not
-   gated by `strategy_trigger_enabled`. **This also validates the new `format_lanes` prompt against
-   a live model**, which no test currently does without spending money.
-2. **Fix the two critic objections** in how the CMO writes constraints, or the re-run blocks again
-   for the same reasons — which would at least prove the critics are consistent.
-3. **Build the brief source.** Nothing generates until it exists.
-4. Strategy view, then 09-06, then 09-07.
+~~1. Re-run the cascade. 2. Fix the two critic objections. 3. Build the brief source.~~
+**All three are DONE — 2026-09-10, later the same day. See the section directly below.**
+
+4. **Strategy view, then 09-06, then 09-07** — still outstanding, and now the top of the list.
+5. **Decide the video model.** `LANE_JOB_TYPES` has no video entry, so a `reel` item refuses rather
+   than rendering. Measured options below.
+6. **Three more red tests on `main`,** found today and NOT caused by today's work. Detail below.
 
 **A second `topic_priorities` defect, noticed and not chased:** channel 5 (Facebook) came back with
 three entries whose `topic_cluster` and `target_mix` are both `None`, while channel 4 (Instagram)
 got properly structured entries. The SMM agent emitted a different shape for the second channel, and
 the allocator assigned clusters to Facebook's posts anyway — from somewhere other than that
-strategy. Worth finding out from where.
+strategy. Worth finding out from where. **UPDATE: it did NOT recur on the 17:02 re-run** — both
+channels returned proper list-shaped `topic_priorities`. So it is shape variance in one SMM answer,
+not a systematic defect, and it is still unexplained. Do not treat one clean run as a fix.
+
+---
+
+## 2026-09-10, LATER THE SAME DAY — THE THREE BLOCKERS ARE CLEARED, AND THE FIRST POST IS NOW GATED ON ONE OPERATOR DECISION
+
+Everything in this section was done after the section above was written. Read it in this order,
+because the second item corrects the first.
+
+### 1. The two critic objections are fixed in the CHARTER, and it worked on a live model
+
+`agents/roster.py` gains two clauses, quoted into **both** `AUTHORING_ROLES` (`cmo` and `smm`) —
+the SMM narrows the CMO's constraints at two more levels and inherits nothing from the CMO's system
+prompt, so a clause carried by the CMO alone would leave the same defect reachable at the asset and
+channel levels, which is where three of the four blocked strategies were written.
+
+- **`_GOVERNED_NUMBERS_CHARTER`** — the observation count, the exploration floor and the maturation
+  window are the system's and the operator's, not the strategy's. It names where each lives and
+  **states no number itself**; `test_the_governed_numbers_clause_states_no_governed_number` asserts
+  the clause contains no digit, because a fix for laundering a constant that quotes one is the same
+  defect one layer down.
+- **`_EXECUTABLE_CONSTRAINT_CHARTER`** — a constraint must name a mechanism and a moment (a gate
+  before publish, or an audit of a trail after), and must not assert a human control it was not told
+  exists.
+
+**A schema refusal was the tempting alternative and is worse.** `StrategyOutput` failing raises
+`AgentStageFailed`, which dead-letters the MONTHLY cascade — so a name-matching blocklist would
+trade a reviewable draft for an outage, and could only ever match the spellings we thought of. The
+critic is the real control; the clause is what keeps it from having to fire.
+
+**Measured, not assumed.** The new portfolio strategy (`strategies.id=5`) carries no
+`min_observations_for_strategy_change`, no `exploration_floor_pct`, and no maturation-window
+literal. `reply_scope` now reads *"through the existing reply workflow"* and the channel level
+narrows it to a query condition. **The Community Manager APPROVED.**
+
+**A third laundering nobody had caught:** the first run also wrote `exploration_floor_pct: 0.2` into
+every level while `config/invariants.yaml` holds **0.15**. No critic blocked it, because the
+exploration floor is no critic's domain — which makes it the more instructive of the two: a shadow
+copy of a governed number that no code reads and no reviewer owns stays invisible until a human
+believes it. The clause covers it.
+
+### 2. A PLAIN RE-RUN WOULD NOT HAVE FIXED `kind`. The handoff above was wrong about this
+
+`run_calendar` **reuses a week that already exists** — its own docstring says so — and `kind` is
+written inside `build_week_calendar`, which the reuse branch skips. `_next_week_start()` returns
+Monday 2026-09-14 for every day of this week, so a re-run today planned the same week, found 4 + 3
+intact items with matching `strategy.calendar_built` events, and would have reported `reused: true`
+with all seven still `kind='video'`.
+
+Cleared the week first, and **whole rather than partially** — `_week_already_planned` refuses a
+torn week (`count != planned`) and returns 0 only on an empty one. 7 `content_items` and 7
+`content_attributes` deleted, all `status='planned'`, backed up to JSON first, with a
+`strategy.calendar_week_cleared` event recording why.
+
+### 3. The re-run: `format_lanes` is proven against a live model
+
+Run **1149**, `completed`. **17 model calls, $2.8600** — the same seventeen
+`strategy.cascade.expected_model_calls` predicts. 4 strategies, 8 tactics, **4** planned items
+(`posts_per_week` came back 3 Instagram + 1 Facebook, down from 4 + 3, because this run had **zero
+research findings** and the CMO said so and set conservative constraints — which is the correct
+behaviour, not a regression).
+
+**The lane fix works end to end.** The SMM emitted `format_lanes` covering its `format` vocabulary
+exactly on both channels, and the four items came out **mixed**:
+
+| item | format | lane | topic cluster |
+|---|---|---|---|
+| 12 | `single_image` | image | feature_highlight |
+| 13 | `carousel` | **image** | community_moment |
+| 14 | `reel` | **video** | game_trivia |
+| 15 | `single_image` | image | feature_highlight |
+
+Before 22d14cb every one of those would have been `video`. Item 13 alone is a carousel that would
+have gone to a video model.
+
+### 4. The critics blocked again — on three DIFFERENT objections, and all three are good
+
+`approved: false`, all four strategies stay `draft`. **Neither original objection recurred.**
+Dissenting: `growth_analytics`, `art_director`, `video_producer`. Approving: `copywriter`,
+`community_manager`.
+
+- **Growth & Analytics** — REQ-011, not REQ-005 this time. The hypothesis sets `threshold=0.5` (a
+  fixed absolute) while its `baseline_ref` defines success relative to the asset's own trailing
+  distribution, and nothing says which governs pass/fail; and `predicted_direction: increase`
+  contradicts a claim whose actual bar is "at or above… rather than letting it regress", where flat
+  is a pass. *"As written the hypothesis cannot be scored unambiguously."*
+- **Art Director** — REQ-010. The CMO wrote *"hold the generation task and flag it"*, and "hold" does
+  not say whether it means graceful abort with state persistence or pause-and-wait, which in an
+  unattended system is the difference between a refusal and a stall. And the flag has no routing:
+  no destination, no channel, no handler action. *"In an unattended pipeline, an unrouted flag is
+  lost."*
+- **Video Producer** — an internal contradiction in one constraints object: `format_scope` forbids
+  introducing any new format this cycle while `novelty_logging` presupposes format variations
+  produced under exploration, and forbidding new formats starves REQ-012's exploration floor of its
+  primary test vector for video.
+
+**This is the governance layer working three times in a row, not a stuck cascade.** The pattern is
+now clear enough to name: a CMO with no research findings writes cautious prose, and cautious prose
+is where unexecutable constraints come from. **The next fix is upstream of the critics — the CMO
+needs findings.** Do not relax the critiques.
+
+### 5. The brief source is BUILT. `generation/art_direction.py`
+
+The thing the section above called *"the one thing standing between this system and its first
+generated post"*. Built to the design agreed with the operator: one bounded per-post Art Director
+call, Haiku off the roster, `occasion_brief` + `scene_prompt` + `aspect_ratio` out.
+
+- It goes through **`strategy.cascade.bounded_specialist_call`**, not a second call to
+  `run_structured_call` — the reserve-then-reconcile ORDER is the control, and 04-VERIFICATION
+  measured what a call site that re-derives it does (ledgered $0.0050 for a call refused at $0.10).
+  One copy of that order, and this uses it.
+- Same `schema` + `system_prompt` override seam `strategy/critique.py` uses, for the same reason:
+  the roster charter tells the art_director to return a `TacticOutput`, and handing it that charter
+  while caging it with `PostBrief` would instruct the model to produce an object the schema refuses.
+- **It decides nothing the allocator already decided.** `format`, `topic_cluster`, `hook_type`,
+  `cta_type`, `length_bucket` and `is_exploration` are INPUT. A brief source that re-picked them
+  would be a second allocator with no floor, quietly outvoting the first.
+- The tactic text is folded and delimiter-checked through the same `research.digest` functions the
+  CMO prompt uses — it is one more hop down the same untrusted chain — and re-checked at the sink,
+  because `ItemDirection` is a plain dataclass any caller can build by hand.
+- No second copy of REQ-025's text-render deny-list. That choke point is
+  `generation/briefs.py::build_generation_brief`, which refuses before any credit is spent, and an
+  AST test proves nothing else builds that prompt.
+- **It loads TWO tactics, and the second one is the point.** The calendar hangs every content item
+  off the channel's COPYWRITER tactic — deliberately, with a refusal rather than a fallback, because
+  `_calendar_tactic_id` exists to stop a post being filed against a specialist who never wrote a
+  line of it. So `content_items.tactic_id` is *always* the copywriter's, and a brief source that
+  followed only that foreign key would show the Art Director everybody's tactic except its own.
+  Caught by dry-running the module against live item 12 before trusting it. The `art_director`
+  tactic for the same channel strategy is pulled in the same round trip and emitted first.
+
+**Wired at the COMPOSITION ROOT, not defaulted.** `STAGE_REGISTRY[STAGE_NAME]` is now a
+`functools.partial(run_generation_stage, brief_for=art_directed_brief)`, and `brief_for` keeps its
+`None` default on the stage itself — so the documented "no brief source, start nothing" path stays
+reachable for every other caller, and the decision about where creative direction comes from lives
+where such decisions belong. Both halves are asserted.
+
+**A per-item refusal no longer takes the tick down.** `brief_for` was called outside any `try`, so
+one undirectable item would have aborted the whole tick — and with `MAX_ITEMS_PER_TICK = 1` that is
+worse than losing a batch: the item stays `planned`, the next tick claims the same item, and the
+queue never advances by one row. `DirectionInputMissing`, `GenerationLaneUndecided` and
+`CascadeFailed` are now caught per item and reported in a new `undirected` bucket.
+`SpendCapExceeded` is deliberately NOT in that tuple — a cap is a fact about the asset, every
+remaining item would trip it too, and it must end the tick.
+
+**New status `STATUS_UNDIRECTED = "undirected"`,** a fourth spelling held to the same test as the
+other three: the operator instruction is different. No gate ran, the vendor was never asked, and
+generation did not fail because it never started. It is out of `GENERATION_INPUT_STATUSES`, which is
+load-bearing rather than incidental at a per-tick limit of one.
+
+### 6. THE ONE THING NOW GATING A FIRST GENERATED POST: no video model is decided
+
+`LANE_JOB_TYPES` maps `image → nano_banana_pro` and **has no video entry**, so `job_type_for` refuses
+a `reel` by name instead of rendering it as a still. Falling back to the image model would be the
+tempting shape and is the worse one: a video item rendered as a still SUCCEEDS, spends credits, and
+produces an artifact the calendar did not ask for — while looking like a working system.
+
+`nano_banana_pro` is CLAUDE.md's stack decision, and the **job-type string is verified against the
+live model list** (`hf model list --image`, 2026-09-10) rather than recalled — the same listing
+shows `seedream_v4_5`, `seedream_v5_lite` and `seedream_v5_pro` all present at once, which is exactly
+the drift deviation 5 warns not to pin from memory.
+
+**Measured live the same day with `hf generate cost`, which is a dry run and spends nothing.** At
+`higgsfield_credit_usd_rate: 0.033`:
+
+| model | credits | ≈ USD | lane |
+|---|---|---|---|
+| `nano_banana_pro` | **2** | $0.066 | image — decided |
+| `nano_banana` | 1 | $0.033 | image |
+| `seedream_v5_lite` | 1 | $0.033 | image |
+| `text2image_soul_v2` | 0.12 | $0.004 | image |
+| `kling3_0_turbo` | **7.5** | $0.248 | video |
+| `veo3_1_lite` | 8 | $0.264 | video |
+| `kling3_0` | 8.75 | $0.289 | video |
+| `kling2_6` | 10 | $0.330 | video |
+| `seedance_2_0_mini` | 12.5 | $0.413 | video |
+
+CLAUDE.md puts per-model Higgsfield credit cost on the **ask-first** list, so this is an operator
+decision. Adding the chosen entry to `LANE_JOB_TYPES` is a one-line change; the refusal message
+quotes this table so whoever hits it does not have to find this page.
+
+**3 of the 4 planned items are on the image lane and can generate today. Item 14 (`reel`) cannot.**
+
+### 7. Three more red tests on `main`, and they are NOT from today's brief-source work
+
+Found while running the structural tripwires. Confirmed by reading what they name, not by guessing:
+
+- `test_no_subprocess_call_inherits_the_parent_environment` — `dashboard/main.py:169` and
+  `ops/health.py:846` launch children that inherit `os.environ`, which holds the Agent SDK's
+  credentials (WR-06). **The dashboard one is from today's Tailscale fix (`3229b08`)**: it added a
+  `subprocess.run([binary, "ip", "-4"])` and nothing updated the tripwire. Both are the same class
+  — a signed OS utility with a fixed argv that reads no credential — so `ops.child_env.os_utility_env`
+  is the env both should be built from.
+- `test_every_package_that_launches_a_child_is_written_down` — `dashboard` is not in
+  `ENV_SCANNED_PACKAGES`.
+- `test_the_scanned_package_list_has_not_drifted` — `dashboard` and `sandbox` exist on disk and are
+  neither scanned nor declared irrelevant. `sandbox/` arrived with the Phase 8 merge (`64d2e60`), so
+  that half has been red since before 2026-09-08.
+
+Left unfixed deliberately: the third one needs a decision about what `sandbox/` and `dashboard/` are
+to that tripwire, and a decision recorded in a list is the whole point of that test. **No WINDOWS
+ledger entry has been filed for these three — that is outstanding.** The six governance-key tests
+from this morning are still red for their own separate reason, so `main` currently carries **nine**
+known-red tests in three unrelated groups.
+
+### ⚠ THE RUNNING SERVICE DOES NOT CARRY ANY OF THIS
+
+Measured, not assumed, the same way the 2026-09-08 note did it. `MediaSystemOrchestrator` is
+**Running, PID 2736, process created 2026-09-10 15:09:00** — before the charter fix, before the
+brief source, before the per-item refusal. `generation_trigger_enabled` is **true**, so it is
+ticking generation every 15 minutes against a `run_generation_stage` whose `brief_for` is still
+`None`: it will keep completing with `started_none_because: "no_brief_source"` and starting nothing,
+however many items the calendar has.
+
+**One restart picks it up.** Per the 2026-09-01 warning further down this file: do not assume a
+restart happened because a document said it was due — this one was checked, and it has not.
+
+### What the numbers look like now
+
+| | this morning | now |
+|---|---|---|
+| `pipeline_runs` | 1133 tracer + 1 strategy | + strategy run **1149** `completed` |
+| `strategies` | 4 (all draft) | **8** (all draft) |
+| `tactics` | 8 | **16** |
+| `content_items` planned | 7, every one `kind='video'` | **4**, mixed: 3 image + 1 video |
+| `cost_ledger` | 17 rows, $2.3748 | **34 rows, $5.2348** |
+| brief source | none — `started_none_because: no_brief_source` | **built and wired** |
 
 ---
 
