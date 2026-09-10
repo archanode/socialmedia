@@ -871,6 +871,29 @@ def _claimable_items(
 #: only evidence of the choice would be the invoice.
 LANE_JOB_TYPES: dict[str, str] = {"image": "nano_banana_pro"}
 
+#: Vendor params sent with every job on a lane, beyond the per-post ones.
+#:
+#: `resolution: "2k"` is here because the FIRST live generated image failed our
+#: own spec gate. `nano_banana_pro` returned 928x1152 for a 4:5 frame and
+#: `qa_gates`' spec check requires a shortest edge of at least 1000px, so the
+#: gate refused it and correctly short-circuited the four gates behind it. The
+#: request recorded in `generation_jobs.request_json` carried only
+#: `aspect_ratio`; no resolution was asked for.
+#:
+#: `hf model get nano_banana_pro` documents `resolution` as `1k,2k,4k` with a
+#: DEFAULT OF 2k -- and we observed 928px without asking, so the vendor's actual
+#: default is not the documented one. That is the whole argument for stating it:
+#: an unspecified param is the vendor's choice to change without telling us, and
+#: it changes whether our own gate passes. Measured with `hf generate cost`
+#: (a dry run, spends nothing): 1k and 2k both cost 2 credits, 4k costs 4. So 2k
+#: is free relative to what we were already paying and 4k buys nothing the gate
+#: asks for.
+#:
+#: Per-lane rather than global: the video lane's params are a different set on a
+#: model nobody has chosen yet, and a shared dict would invite sending an image
+#: param to a video model.
+LANE_PARAMS: dict[str, dict[str, str]] = {"image": {"resolution": "2k"}}
+
 
 class GenerationLaneUndecided(RuntimeError):
     """No model is decided for this item's lane, so nothing may be submitted."""
@@ -931,7 +954,10 @@ def art_directed_brief(conn: Any, item: dict[str, Any]) -> ItemBrief:
         platform=direction.platform,
         job_type=job_type,
         kind=item["kind"],
-        params={"aspect_ratio": brief.aspect_ratio},
+        params={
+            "aspect_ratio": brief.aspect_ratio,
+            **LANE_PARAMS.get(item["kind"], {}),
+        },
     )
 
 
