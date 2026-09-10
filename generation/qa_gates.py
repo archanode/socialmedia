@@ -77,28 +77,37 @@ COMPLIANCE_KEY = "compliance"
 #: Present-and-failing is a failure; absent means no text was requested.
 TEXT_FIDELITY_KEY = "text_fidelity"
 
-#: Longest edge of the copy handed to the TEXT gate. Full native resolution.
+#: Byte budget for the copy handed to the TEXT gate, and why it is a byte
+#: budget rather than an edge length.
 #:
-#: Deliberately NOT `QA_INSPECTION_MAX_EDGE`. That bound exists so a vision
-#: model can see a warped hand without the transport choking, and its own
-#: docstring names the cost it accepts: "these gates judge a faithful DOWNSCALE
-#: of the published bytes... A defect visible only at full resolution could
-#: pass." For THIS gate that cost is the entire failure mode. A transposed
-#: letter or a broken ligature is precisely the defect that survives a 1024px
-#: downscale, and REQ-025 was amended on the promise that rendered text is
-#: verified rather than trusted.
+#: This gate wants MORE detail than `QA_INSPECTION_MAX_EDGE` allows, because a
+#: transposed letter or a broken ligature is exactly the defect that survives a
+#: 1024px downscale -- and REQ-025 was amended on the promise that rendered text
+#: is verified rather than trusted. But "full native resolution" is not a bound,
+#: and shipping it as one cost a live run within the hour.
 #:
-#: Affordable, and MEASURED 2026-09-10 rather than assumed -- twice today a
-#: guess about this transport cost a live run. Re-encoding the native
-#: 1856x2304 frame as JPEG q85 is 376KB on disk and 501KB base64, against the
-#: Agent SDK's 1MB per-message ceiling: half the budget, at full detail. The
-#: 1MB failures earlier that day came from handing the model a raw 5.9MB PNG,
-#: not from resolution.
-TEXT_FIDELITY_MAX_EDGE = 0
+#: MEASURED, and the first measurement was wrong because it was one sample. The
+#: A/B frame re-encoded at native size, q85, was 376KB on disk / 501KB base64 --
+#: comfortably inside the Agent SDK's 1MB per-message ceiling, which is what
+#: "full resolution is affordable" rested on. The very next production frame,
+#: identical 1856x2304 dimensions and identical quality, was 663KB / 864KB, and
+#: the gate died with `CLIJSONDecodeError: JSON message exceeded maximum buffer
+#: size of 1048576 bytes`. JPEG size tracks how BUSY a picture is, not how big
+#: it is, so no dimension bound predicts it and a quality constant does not
+#: either.
+#:
+#: So the copy is shrunk until it fits a budget -- quality first, then scale --
+#: and the gate RECORDS what it actually judged. 350KB sits well under the 663KB
+#: that failed rather than just under it: the failing message also carried the
+#: prompt and the JSON envelope, and the third guess about this transport in one
+#: day should have room in it.
+TEXT_FIDELITY_MAX_BYTES = 350_000
 
-#: JPEG quality for that copy. Higher than the inspection copy's, because this
-#: gate hunts for exactly the artifacts compression manufactures around type.
-TEXT_FIDELITY_QUALITY = 85
+#: Quality ladder for that copy, tried in order before any downscaling. Higher
+#: than the inspection copy's, because this gate hunts for exactly the artifacts
+#: compression manufactures around type -- so detail is given up reluctantly,
+#: and in the order that costs the letters least.
+TEXT_FIDELITY_QUALITIES = (85, 75, 65)
 
 
 #: Accepted image container formats. Pillow's own format names.
@@ -756,27 +765,66 @@ def inspection_copy(image_path: pathlib.Path) -> pathlib.Path:
     return out
 
 
-def full_resolution_copy(image_path: pathlib.Path) -> pathlib.Path:
+def text_inspection_copy(
+    image_path: pathlib.Path, *, max_bytes: int = TEXT_FIDELITY_MAX_BYTES
+) -> tuple[pathlib.Path, dict[str, Any]]:
     """
-    A full-resolution JPEG of the image, for the text gate. See
-    `TEXT_FIDELITY_MAX_EDGE`.
+    The most readable JPEG of this image that fits the budget, and what it cost.
 
-    Re-encoded rather than passed through, and that is the whole trick: the
-    model reads the FILE, so what matters to the transport is the file's size,
-    not the pixel count. A native-resolution JPEG at q85 is a third of the raw
-    PNG and well inside the SDK's per-message ceiling, while keeping every pixel
-    the type was drawn with.
+    Returns the path AND a record of what was given up, because a gate that
+    quietly judged a quarter-size copy while reporting on spelling is the exact
+    failure this whole exercise is about. That record goes into the verdict, so
+    a reader is never told more than was actually verified.
+
+    Quality first, then scale. Compression artifacts around type are ugly but
+    they do not move letters; downscaling is what destroys the evidence of a
+    transposition, so it is the last resort rather than the first.
+
+    Re-encoded in every case: the model reads the FILE, so the file's size is
+    what the transport sees. Handing over a raw multi-megabyte PNG is what
+    killed the sandbox panel earlier the same day.
     """
     import tempfile
 
+    out_dir = pathlib.Path(tempfile.mkdtemp(prefix="qa-text-"))
+    out = out_dir / f"text-{image_path.stem}.jpg"
+
     with Image.open(image_path) as im:
-        copy = im.convert("RGB")
-        out = (
-            pathlib.Path(tempfile.mkdtemp(prefix="qa-text-"))
-            / f"text-{image_path.stem}.jpg"
-        )
-        copy.save(out, format="JPEG", quality=TEXT_FIDELITY_QUALITY)
-    return out
+        source = im.convert("RGB")
+    native = source.size
+    candidate = source
+
+    for scale in (1.0, 0.85, 0.7, 0.55, 0.4):
+        candidate = source
+        if scale < 1.0:
+            candidate = source.resize(
+                (max(1, int(native[0] * scale)), max(1, int(native[1] * scale))),
+                Image.LANCZOS,
+            )
+        for quality in TEXT_FIDELITY_QUALITIES:
+            candidate.save(out, format="JPEG", quality=quality)
+            size = out.stat().st_size
+            if size <= max_bytes:
+                return out, {
+                    "judged_size_bytes": size,
+                    "judged_dimensions": list(candidate.size),
+                    "native_dimensions": list(native),
+                    "judged_quality": quality,
+                    "downscaled": scale < 1.0,
+                }
+
+    # Every rung exhausted. The smallest candidate is on disk and is what gets
+    # judged: refusing here would fail a variant for being a BUSY PICTURE, which
+    # is not a text defect and not this gate's business. The record says plainly
+    # that the check ran degraded.
+    return out, {
+        "judged_size_bytes": out.stat().st_size,
+        "judged_dimensions": list(candidate.size),
+        "native_dimensions": list(native),
+        "judged_quality": TEXT_FIDELITY_QUALITIES[-1],
+        "downscaled": True,
+        "budget_exhausted": True,
+    }
 
 
 def normalise_for_comparison(text: str) -> str:
@@ -838,6 +886,7 @@ def _gate_text_fidelity(
     expected: Sequence[str],
     *,
     classifier: Callable[..., BaseModel] | None = None,
+    judged: dict[str, Any] | None = None,
 ) -> GateResult:
     """
     Does the image actually say what we asked it to say? (D-64)
@@ -876,7 +925,7 @@ def _gate_text_fidelity(
             "missing": missing,
             "transcription": result.transcription[:1000],
             "model": GATE_MODEL,
-            "judged_at": "full_resolution",
+            **(judged or {}),
         },
     )
 
@@ -1136,11 +1185,13 @@ def run_gates(
         _record_llm_cost(
             conn, asset_id, agent_role, llm_cost_usd, TEXT_FIDELITY_KEY
         )
+        text_path, fidelity = text_inspection_copy(judged)
         record(
             _gate_text_fidelity(
-                full_resolution_copy(judged),
+                text_path,
                 tuple(expected_text),
                 classifier=classifier,
+                judged=fidelity,
             )
         )
     return verdicts
