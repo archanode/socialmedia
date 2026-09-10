@@ -172,6 +172,14 @@ class ItemBrief:
     platform: str
     job_type: str
     kind: str = "image"
+    #: D-64. Ask the image model to draw the headline and CTA into the frame
+    #: rather than compositing them afterwards. Still lane only; the logo is
+    #: composited either way.
+    text_in_image: bool = False
+    #: The Designer's standing typographic direction for this channel, passed
+    #: through to the model when `text_in_image`. `None` means no standing
+    #: direction exists yet, not "no direction wanted".
+    text_treatment: str | None = None
     clip_prompts: Sequence[str] | None = None
     hook_clip_index: int = 0
     caption_lines: Sequence[str] = ()
@@ -531,6 +539,8 @@ def run_generation_stage(
                 job_type=brief.job_type,
                 scene_prompt=brief.scene_prompt,
                 kind=brief.kind,
+                text_in_image=brief.text_in_image,
+                text_treatment=brief.text_treatment,
                 clip_prompts=brief.clip_prompts,
                 hook_clip_index=brief.hook_clip_index,
                 caption_lines=brief.caption_lines,
@@ -954,6 +964,11 @@ def art_directed_brief(conn: Any, item: dict[str, Any]) -> ItemBrief:
         platform=direction.platform,
         job_type=job_type,
         kind=item["kind"],
+        # D-64, confirmed by the operator against a measured A/B on this
+        # asset's own brand: the image model draws the copy block whenever a
+        # still carries text. The logo is composited either way.
+        text_in_image=item["kind"] == "image",
+        text_treatment=direction.layout_tactic or None,
         params={
             "aspect_ratio": brief.aspect_ratio,
             **LANE_PARAMS.get(item["kind"], {}),

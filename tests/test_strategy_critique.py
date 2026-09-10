@@ -1,16 +1,18 @@
 """
-Five critics, five slices, five bounded calls -- each property proved apart.
+One critic per domain, one slice each, one bounded call each -- every
+property proved apart. Six of them since `designer` joined on 2026-09-10; the
+count is stated in exactly one test and derived everywhere else.
 
 What each group is for, in one sentence
 -----------------------------------------
 * SLICING: every role sees exactly the domain keys it owns, and a key nobody
-  owns reaches NOBODY. Asserted for all five roles against one fixture carrying
+  owns reaches NOBODY. Asserted for every role against one fixture carrying
   every domain, so a slicer that leaked would leak visibly rather than in the
   one role somebody remembered to check.
 * PROMPTS: the leak is asserted with a SENTINEL planted in another domain's
   slice, and asserted against the DELIMITED region rather than the whole
   string -- never search a region you did not delimit.
-* THE ROUND: five calls, sequentially, no shared history, and every verdict
+* THE ROUND: one call per critic, sequentially, no shared history, and every verdict
   collected even after one blocks. A blocking verdict that short-circuited
   would save one call and lose four pieces of evidence.
 * FAILURE: a critic whose call raised is a BLOCK, never an approval. This is
@@ -68,11 +70,21 @@ from tests.seeded_strategy import hypothesis, seed_strategy_inputs
 SENTINELS = {
     "copy": "SENTINEL-COPY-8f21",
     "visual": "SENTINEL-VISUAL-3b7d",
+    "layout": "SENTINEL-LAYOUT-7c53",
     "video": "SENTINEL-VIDEO-c04a",
     "kpi": "SENTINEL-KPI-19ee",
     "measurement": "SENTINEL-MEASUREMENT-5a6c",
     "community": "SENTINEL-COMMUNITY-d2f0",
 }
+
+# Every domain in the production mapping must have a sentinel, or the leak test
+# silently stops covering whichever one was added last -- which is exactly the
+# hole `designer`/`layout` would have opened on 2026-09-10. A missing key here
+# makes the fixture incomplete, not the slicer wrong, and the two look identical
+# from a failing assertion.
+assert set(SENTINELS) == set(CONSTRAINT_DOMAINS), (
+    f"SENTINELS is missing {sorted(set(CONSTRAINT_DOMAINS) - set(SENTINELS))}"
+)
 
 
 def all_domain_constraints(extra: dict | None = None) -> dict:
@@ -224,7 +236,7 @@ def test_a_key_nobody_owns_goes_to_no_critic_at_all():
     """
     Fail-closed slicing. The instinct to broadcast an unknown key IS the
     smuggling channel -- a drafting model that invents one would get it in
-    front of all five.
+    front of every one of them.
     """
     constraints = all_domain_constraints({"ops_override": {"note": "SENTINEL-ROGUE"}})
     for role in critic_roles():
@@ -264,15 +276,20 @@ def test_the_critic_roster_is_derived_from_the_roster_and_not_restated(monkeypat
     Non-vacuity for every count built on `critic_roles()`.
 
     Substituting the roster must change the answer. If it does not, the
-    "five critics" constant asserted downstream is a number checking itself.
+    critic count asserted downstream is a number checking itself.
+
+    SIX since 2026-09-10: `designer` joined the roster owning the new `layout`
+    domain. This is the one place the figure is stated -- every count below
+    derives from `critic_roles()`, which is what makes adding a role a one-line
+    change here instead of a hunt through the file.
     """
-    assert len(critic_roles()) == 5
+    assert len(critic_roles()) == 6
     trimmed = tuple(
         spec for spec in roster_module.ROSTER if spec.agent_role != "video_producer"
     )
     monkeypatch.setattr(roster_module, "ROSTER", trimmed)
     assert "video_producer" not in roster_module.critic_roles()
-    assert len(roster_module.critic_roles()) == 4
+    assert len(roster_module.critic_roles()) == 5
 
 
 def test_a_round_with_no_critics_refuses_instead_of_approving(db_conn, monkeypatch):
@@ -553,7 +570,7 @@ def test_an_empty_domain_slice_still_produces_a_prompt_and_a_call(db_conn):
 
 
 # ---------------------------------------------------------------------------
-# 3. The round: five bounded calls, no shared state
+# 3. The round: one bounded call per critic, no shared state
 # ---------------------------------------------------------------------------
 
 
@@ -561,7 +578,7 @@ def test_exactly_one_bounded_call_per_critic_in_roster_order(db_conn):
     critic = RecordingCritic()
     critique_draft(db_conn, strategy=draft_row(), asset_id=1, call_fn=critic)
     assert critic.roles_called == list(critic_roles())
-    assert len(critic.calls) == 5
+    assert len(critic.calls) == len(critic_roles())
 
 
 def test_every_call_is_caged_by_the_verdict_schema_and_the_derived_ceiling(db_conn):
@@ -600,8 +617,8 @@ def test_a_blocking_verdict_does_not_short_circuit_the_other_four(db_conn):
     )
     outcome = critique_draft(db_conn, strategy=draft_row(), asset_id=1, call_fn=critic)
 
-    assert len(critic.calls) == 5, "a block stopped the round"
-    assert len(outcome.verdicts) == 5
+    assert len(critic.calls) == len(critic_roles()), "a block stopped the round"
+    assert len(outcome.verdicts) == len(critic_roles())
     assert not outcome.approved
     assert outcome.blocked.conflicts_by_role == {
         "copywriter": ("the caption ceiling is below the disclosure line",)
@@ -610,7 +627,7 @@ def test_a_blocking_verdict_does_not_short_circuit_the_other_four(db_conn):
     assert "copywriter did not approve" in outcome.blocked.reasons()[0]
 
 
-def test_a_unanimous_round_approves_and_records_five_verdicts(db_conn):
+def test_a_unanimous_round_approves_and_records_every_verdict(db_conn):
     outcome = critique_draft(
         db_conn, strategy=draft_row(), asset_id=1, call_fn=RecordingCritic()
     )
@@ -627,7 +644,7 @@ def test_the_output_json_carries_every_verdict_not_just_the_blocking_one(db_conn
     outcome = critique_draft(db_conn, strategy=draft_row(), asset_id=1, call_fn=critic)
     output = outcome.as_output()
     assert output["approved"] is False
-    assert len(output["verdicts"]) == 5
+    assert len(output["verdicts"]) == len(critic_roles())
     assert output["blocked_by"]["conflicts"] == {"video_producer": ["no motion budget"]}
     # Round-trips as JSON: it is written into `pipeline_stages.output_json`.
     assert json.loads(json.dumps(output))["approved"] is False
@@ -697,7 +714,7 @@ def test_every_critic_failing_is_a_block_with_no_verdicts_at_all(db_conn):
     outcome = critique_draft(db_conn, strategy=draft_row(), asset_id=1, call_fn=critic)
     assert outcome.verdicts == ()
     assert not outcome.approved
-    assert len(outcome.blocked.failures_by_role) == 5
+    assert len(outcome.blocked.failures_by_role) == len(critic_roles())
 
 
 # ---------------------------------------------------------------------------
@@ -755,7 +772,7 @@ def test_the_reservation_is_written_before_the_call_and_reconciled(clean_b5_tabl
     critique_draft(
         conn, strategy=row, asset_id=asset_id, call_fn=OrderWatchingCritic()
     )
-    assert seen == [1, 2, 3, 4, 5], (
+    assert seen == list(range(1, len(critic_roles()) + 1)), (
         "the Nth critic's call ran with fewer than N ledger rows on disk"
     )
     amounts = {

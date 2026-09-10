@@ -423,6 +423,39 @@ def composite_image(
     return dest
 
 
+def composite_logo_only(
+    background_path: str | pathlib.Path,
+    out_path: str | pathlib.Path,
+    *,
+    brand_kit: BrandKit,
+) -> pathlib.Path:
+    """
+    Place the brand mark and nothing else. The D-64 companion to model-rendered text.
+
+    When the image model draws the headline and CTA, compositing them again
+    would print them twice. But the LOGO never moves to the model: REQ-025's
+    amendment covers the caption-side copy block only, because the lockup is an
+    exact artifact with a misuse policy behind it and a model asked for a
+    wordmark draws something wordmark-shaped. So this path exists to keep the
+    one guaranteed-exact element guaranteed and exact.
+
+    It reuses `_paste_logo` and the same margin arithmetic `_render` uses, so
+    the mark lands in the same place whichever path produced the frame -- a
+    logo that drifts between the two would be visible in a feed as an
+    inconsistency long before anyone thought to look for it in the code.
+    """
+    source = pathlib.Path(background_path)
+    dest = pathlib.Path(out_path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+
+    canvas = Image.open(source).convert("RGB")
+    width, height = canvas.size
+    margin = int(min(width, height) * SAFE_MARGIN_RATIO)
+    _paste_logo(canvas, brand_kit, margin=margin, width_ratio=0.18)
+    canvas.save(dest, format="JPEG", quality=JPEG_QUALITY)
+    return dest
+
+
 def composite_layout(
     background_path: str | pathlib.Path,
     out_path: str | pathlib.Path,

@@ -523,7 +523,14 @@ def test_the_formula_is_arithmetic_over_the_roster_and_the_channel_count():
             + len(critic_roles())
             + channels * len(tactic_roles())
         )
-    assert expected_model_calls(2) == 17
+    # The one place the figure is STATED rather than derived, so the arithmetic
+    # above cannot be a number checking itself. 20 since 2026-09-10: `designer`
+    # joined the roster as a sixth critic and a fifth tactic-writer, so a
+    # two-channel asset went 17 -> 20 -- one more critique call and one more
+    # tactic per channel. That is a ~18% rise on a MONTHLY cascade and nothing
+    # per post, which is the whole reason the role writes a standing tactic
+    # instead of being called per item.
+    assert expected_model_calls(2) == 20
 
 
 def test_the_formula_moves_when_the_roster_does(monkeypatch):

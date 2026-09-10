@@ -46,14 +46,20 @@ ROSTER_PATH = settings.REPO_ROOT / "agents" / "roster.py"
 CLAUDE_MD_SONNET_ROLES = ("cmo", "smm", "copywriter", "growth_analytics")
 CLAUDE_MD_HAIKU_ROLES = ("art_director", "video_producer")
 
-#: The role CLAUDE.md's table does not assign. Its tier is Claude's discretion
-#: and the record has to say so.
-UNASSIGNED_BY_CLAUDE_MD = "community_manager"
+#: The roles CLAUDE.md's table does not assign. Their tier is Claude's
+#: discretion and the record has to say so, per role.
+#:
+#: `designer` joined 2026-09-10, when the operator saw a composited
+#: call-to-action they judged extremely bad and asked for a role that would own
+#: that decision better than they could. The ROLE is the operator's decision;
+#: its model TIER is not one they made, so it carries a note like the Community
+#: Manager's rather than being presented as locked.
+UNASSIGNED_BY_CLAUDE_MD: tuple[str, ...] = ("community_manager", "designer")
 
 
-def test_the_roster_has_exactly_seven_agents():
-    assert len(ROSTER) == 7
-    assert len({spec.agent_role for spec in ROSTER}) == 7
+def test_the_roster_has_exactly_eight_agents():
+    assert len(ROSTER) == 8
+    assert len({spec.agent_role for spec in ROSTER}) == 8
 
 
 def test_the_roster_roles_are_the_closed_literal():
@@ -94,19 +100,30 @@ def test_opus_has_no_call_site_anywhere_in_the_roster():
         )
 
 
-def test_the_community_manager_tier_is_flagged_as_discretion():
-    spec = spec_for(UNASSIGNED_BY_CLAUDE_MD)
+@pytest.mark.parametrize("role", UNASSIGNED_BY_CLAUDE_MD)
+def test_an_unassigned_tier_is_flagged_as_discretion(role):
+    spec = spec_for(role)
     assert spec.model == HAIKU_MODEL
     # Asserted non-empty, not for its wording: the note's job is to exist and be
     # found, and pinning its prose would make a clarification a test failure.
     assert spec.discretion_note.strip()
 
 
-def test_only_the_community_manager_carries_a_discretion_note():
+def test_exactly_the_unassigned_roles_carry_a_discretion_note():
+    """
+    A note means CLAUDE.md's table did not make this assignment.
+
+    Both directions matter. An EXTRA note is a model tier chosen without the
+    table saying so, which is the operator's decision and not Claude's. A
+    MISSING one is worse: a role the table never assigned, presented as though
+    it had been, with nothing recording that somebody still has to rule on it.
+    """
     noted = {s.agent_role for s in ROSTER if s.discretion_note.strip()}
-    assert noted == {UNASSIGNED_BY_CLAUDE_MD}, (
-        "a second discretion note means a second model assignment was made "
-        "without CLAUDE.md saying so, and that is a decision for the operator"
+    assert noted == set(UNASSIGNED_BY_CLAUDE_MD), (
+        "a discretion note that is not in UNASSIGNED_BY_CLAUDE_MD means a model "
+        "assignment was made without CLAUDE.md saying so, and that is a "
+        "decision for the operator; a missing one means a role is presenting an "
+        "unmade decision as settled"
     )
 
 

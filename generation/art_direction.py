@@ -224,6 +224,7 @@ class ItemDirection:
     tactic_description: str
     tactic_mechanism: str
     visual_tactic: str
+    layout_tactic: str
     visual_constraints: str
 
 
@@ -272,6 +273,9 @@ def load_direction(conn: Any, content_item_id: int) -> ItemDirection:
                (SELECT t2.mechanism FROM tactics t2
                  WHERE t2.strategy_id = s.id AND t2.owner_agent = 'art_director'
                  ORDER BY t2.id DESC LIMIT 1),
+               (SELECT t3.mechanism FROM tactics t3
+                 WHERE t3.strategy_id = s.id AND t3.owner_agent = 'designer'
+                 ORDER BY t3.id DESC LIMIT 1),
                s.constraints_json -> 'visual'
           FROM content_items i
           JOIN assets a ON a.id = i.asset_id
@@ -319,8 +323,11 @@ def load_direction(conn: Any, content_item_id: int) -> ItemDirection:
         visual_tactic=_fold(
             row[13], where=f"the visual tactic for item {content_item_id}"
         ),
+        layout_tactic=_fold(
+            row[14], where=f"the layout tactic for item {content_item_id}"
+        ),
         visual_constraints=_fold(
-            "" if row[14] is None else row[14],
+            "" if row[15] is None else row[15],
             where=f"the visual constraints for item {content_item_id}",
         ),
     )
@@ -409,6 +416,8 @@ def build_direction_prompt(direction: ItemDirection) -> str:
             DIRECTION_OPEN,
             f"- YOUR tactic for this channel this cycle: "
             f"{direction.visual_tactic or 'none stated'}",
+            f"- the Designer's layout direction, which the copy will be set "
+            f"in: {direction.layout_tactic or 'none stated'}",
             f"- the copy tactic this post is filed against: "
             f"{direction.tactic_description}",
             f"- its mechanism: {direction.tactic_mechanism}",

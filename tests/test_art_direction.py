@@ -87,6 +87,7 @@ DIRECTION = ItemDirection(
     tactic_description="a two-layer caption template",
     tactic_mechanism="hook line then one supporting sentence",
     visual_tactic="one hero object, no hands, natural light only",
+    layout_tactic="headline upper third, all caps, cream on a darkened plate",
     visual_constraints="no money or slot-machine iconography",
 )
 
@@ -213,6 +214,21 @@ def test_the_art_director_is_shown_its_own_tactic_not_only_the_copywriters():
     region = _delimited_region(prompt)
     assert DIRECTION.visual_tactic in region
     assert DIRECTION.tactic_mechanism in region
+
+
+def test_the_designers_layout_direction_reaches_the_art_director():
+    """
+    The Art Director must compose FOR the type, not around it.
+
+    D-64 moved the copy block into the image, so the frame and the words are now
+    one decision made by one call. If the Designer's standing direction did not
+    reach this prompt, the Art Director would light and fill the frame without
+    knowing a headline was going into it -- which is how you get a beautiful
+    plate with nowhere for the words to sit, and it is what version A of the
+    2026-09-10 A/B actually looked like.
+    """
+    region = _delimited_region(build_direction_prompt(DIRECTION))
+    assert DIRECTION.layout_tactic in region
 
 
 def test_a_channel_with_no_art_director_tactic_says_so_rather_than_going_quiet():

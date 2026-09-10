@@ -160,6 +160,7 @@ AgentRole = Literal[
     "smm",
     "copywriter",
     "art_director",
+    "designer",
     "video_producer",
     "growth_analytics",
     "community_manager",
@@ -190,6 +191,14 @@ AGENT_ROLE_VOCABULARY: tuple[str, ...] = get_args(AgentRole)
 CONSTRAINT_DOMAINS: dict[str, str] = {
     "copy": "copywriter",
     "visual": "art_director",
+    # Added 2026-09-10 with the `designer` role. The split against `visual` is
+    # the one the CMO drew when the operator asked what the team was missing:
+    # `visual` is what the picture SHOWS and is decided before generation;
+    # `layout` is how the copy block and the brand mark SIT on it. Compositing
+    # ran off fixed templates with no reviewer, which is why a call-to-action
+    # shipped in green over a busy photograph and the operator noticed before
+    # any agent did.
+    "layout": "designer",
     "video": "video_producer",
     "kpi": "growth_analytics",
     "measurement": "growth_analytics",

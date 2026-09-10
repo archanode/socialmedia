@@ -93,6 +93,7 @@ import httpx
 from config import settings
 from db.spend_guard import check_spend_cap
 from generation import assembly, c2pa_embed, compositing, qa_gates
+from generation import briefs as briefs_module
 from generation.briefs import build_generation_brief
 from generation.compositing import BrandKit
 from generation.higgsfield_cli import (
@@ -466,6 +467,8 @@ def generate_variant(
     brand_kit: BrandKit,
     headline: str,
     cta: str,
+    text_in_image: bool = False,
+    text_treatment: str | None = None,
     kind: str = "image",
     clip_prompts: Sequence[str] | None = None,
     hook_clip_index: int = 0,
@@ -562,7 +565,21 @@ def generate_variant(
     else:
         prompts = [scene_prompt]
 
-    briefs = [build_generation_brief(job_type, prompt, **params) for prompt in prompts]
+    # D-64. `render_text` reaches the model on the STILL lane only, and only
+    # for the first prompt. A video is a sequence of clips whose text belongs to
+    # the assembly step's caption windows, not burned into every shot -- and
+    # `assembly.py` already owns that.
+    render_text = (
+        briefs_module.RenderText(
+            headline=headline, cta=cta or None, treatment=text_treatment
+        )
+        if text_in_image and kind != "video"
+        else None
+    )
+    briefs = [
+        build_generation_brief(job_type, prompt, render_text=render_text, **params)
+        for prompt in prompts
+    ]
 
     asset_id = _asset_id_for_item(conn, content_item_id)
     port = port if port is not None else HiggsfieldCLI(conn=conn)
@@ -685,6 +702,8 @@ def generate_variant(
                     scene_prompt=scene_prompt,
                     headline=headline,
                     cta=cta,
+                    text_in_image=text_in_image,
+                    text_treatment=text_treatment,
                     kind=kind,
                     clip_prompts=clip_prompts,
                     hook_clip_index=hook_clip_index,
@@ -789,6 +808,15 @@ def generate_variant(
         rendered = assembled.video
         cover_path = assembled.cover
         duration_s = assembled.duration_s
+    elif text_in_image:
+        # The model drew the copy block; compositing it again would print it
+        # twice. The LOGO is still ours -- REQ-025's amendment covers the
+        # caption-side text and explicitly not the mark (D-64).
+        rendered = compositing.composite_logo_only(
+            downloaded[0],
+            work / f"composite-{job_id}.jpg",
+            brand_kit=brand_kit,
+        )
     else:
         rendered = compositing.composite_image(
             downloaded[0],
@@ -819,6 +847,11 @@ def generate_variant(
         ),
         classifier=classifier,
         brand_colors=", ".join(f"{k}={v}" for k, v in brand_kit.palette.items()),
+        # D-64. The exact strings the model was ASKED for, so the gate compares
+        # pixels against the request rather than judging whether the text "looks
+        # fine" -- which is the judgement a confident misspelling passes. Empty
+        # when the copy was composited, and the gate then does not run at all.
+        expected_text=render_text.expected_strings() if render_text else None,
     )
     selected = qa_gates.all_passed(verdicts)
 

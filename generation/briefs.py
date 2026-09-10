@@ -44,6 +44,8 @@ RUMMY SUPER") contains no marker phrase at all.
 
 from __future__ import annotations
 
+import dataclasses
+
 import re
 from typing import Any
 
@@ -139,6 +141,98 @@ _TEXT_PARAM_WORDS: frozenset[str] = frozenset(
 # gate protects nothing.
 
 
+#: Words that may never be asked of the image model, even through the ONE
+#: structured path REQ-025 was amended to allow (D-64).
+#:
+#: The amendment covers the caption-side COPY BLOCK -- headline and CTA -- and
+#: nothing else. The logo lockup stays composited, because it is the element a
+#: viewer recognises instantly and the one whose corruption is unmistakable:
+#: `config/assets/brand/ginrummysuper/logo.png` is an exact artifact with a
+#: misuse-and-restrictions document behind it, and "close enough" is not a state
+#: a brand mark has. A model asked for a wordmark will draw something
+#: wordmark-SHAPED, which is worse than drawing nothing.
+_LOGO_WORDS: frozenset[str] = frozenset(
+    {"logo", "logos", "lockup", "wordmark", "watermark", "brandmark", "emblem"}
+)
+
+
+@dataclasses.dataclass(frozen=True)
+class RenderText:
+    """
+    The copy block the image model is permitted to draw, and nothing else.
+
+    A TYPED request rather than free prose, and that distinction is the whole
+    reason REQ-025 could be amended without becoming "anything goes". The
+    instruction sent to the model is built HERE, from these fields, by
+    `_render_text_instruction`. A caller cannot phrase it, so a caller cannot
+    phrase it into asking for a logo, a watermark, or a second sentence nobody
+    reviewed -- and because the exact strings are known, they can be checked
+    against the rendered pixels afterwards, which free prose could never be.
+
+    `treatment` is the Designer's standing typographic direction for the channel
+    (weight, case, placement, contrast). It is DIRECTION, not content: it is
+    scanned for the same forbidden words as everything else, and it cannot
+    introduce text of its own because only `headline` and `cta` are quoted.
+    """
+
+    headline: str
+    cta: str | None = None
+    treatment: str | None = None
+
+    def expected_strings(self) -> tuple[str, ...]:
+        """Exactly what must appear in the image, for the fidelity gate."""
+        return tuple(t for t in (self.headline, self.cta) if t and t.strip())
+
+
+def _refuse_logo_request(text: str, *, where: str) -> None:
+    """The one thing the amendment does not cover, refused wherever it appears."""
+    words = set(re.findall(r"[a-z]+", str(text).casefold()))
+    hit = sorted(words & _LOGO_WORDS)
+    if hit:
+        raise GenerationBriefRefused(
+            f"{where} asks the image model for {hit[0]!r}. REQ-025 was amended "
+            f"(D-64) for the caption-side copy block ONLY -- headline and CTA. "
+            f"The logo lockup is composited after generation and always will "
+            f"be: it is an exact artifact with a misuse policy behind it, and a "
+            f"model asked for a wordmark draws something wordmark-SHAPED, which "
+            f"is worse than drawing nothing. Describe the copy; "
+            f"generation/compositing.py places the mark.",
+            marker=hit[0],
+        )
+
+
+def _render_text_instruction(render_text: RenderText) -> str:
+    """
+    The ONE place a text-render instruction is phrased. Built, never accepted.
+
+    Every string it interpolates has been through `_refuse_logo_request`, and
+    the quoted content is exactly `headline` and `cta` -- so what the model is
+    asked to draw is what the fidelity gate will look for, character for
+    character. That correspondence is the amendment's safety property: it is not
+    "the model is good at text now", it is "we know exactly what should be
+    there, so we can tell when it is not".
+    """
+    parts = [
+        "Render the following text INTO the image, spelled exactly as written, "
+        "correctly kerned and clearly legible against whatever sits behind it. "
+        "Compose the scene so the text has room: leave clean, uncluttered space "
+        "for it and light that area so the type reads at a glance.",
+        f'Headline, exactly: "{render_text.headline}"',
+    ]
+    if render_text.cta:
+        parts.append(
+            f'Call to action, smaller, beneath the headline, exactly: '
+            f'"{render_text.cta}"'
+        )
+    if render_text.treatment:
+        parts.append(f"Typographic direction: {render_text.treatment}")
+    parts.append(
+        "Render no other words of any kind. No logo, no wordmark, no watermark, "
+        "no signature, no UI, no captions beyond the lines quoted above."
+    )
+    return " ".join(parts)
+
+
 class GenerationBriefRefused(ValueError):
     """
     A brief was constructed that REQ-025 forbids. Never caught-and-continued.
@@ -232,7 +326,11 @@ def _refuse_text_render_params(params: dict[str, Any]) -> None:
 
 
 def build_generation_brief(
-    job_type: str, scene_prompt: str, **params: Any
+    job_type: str,
+    scene_prompt: str,
+    *,
+    render_text: RenderText | None = None,
+    **params: Any,
 ) -> dict[str, Any]:
     """
     Build the one legal shape of a generation request. Raises, or returns a dict.
@@ -242,9 +340,41 @@ def build_generation_brief(
     what was asked for is the same object that was asked with -- there is no
     second, prettier copy that could drift from the request actually sent.
 
+    `render_text`, and why this is not a hole in REQ-025 (D-64)
+    ------------------------------------------------------------
+    The invariant originally read: text, logo and CTA are composited after
+    generation, never requested from the model, because "even the best
+    text-rendering model is probabilistic". It was amended on 2026-09-10 against
+    a measured A/B on this asset's own brand -- same scene, same copy, one
+    composited and one model-rendered, both at 1856x2304 and judged by the
+    operator at full resolution. The model-rendered version spelled the headline
+    and CTA correctly with clean kerning and lit the scene FOR the type; the
+    composited one painted white type onto a near-white plate and overflowed its
+    band. The operator's ruling: use the model "whenever doing images with text
+    overlay".
+
+    What keeps the amendment narrow is that the free-form path is UNCHANGED.
+    `scene_prompt` is still refused if it contains a text-render marker, and the
+    vendor params are still refused, exactly as before -- so an agent still
+    cannot talk its way into rendered text. The only way to get text into an
+    image is this typed argument, whose instruction is BUILT here from named
+    fields rather than accepted as prose. Two things follow, and both are the
+    point:
+
+      * a caller cannot phrase the request, so it cannot phrase it into a logo,
+        a watermark, or a line nobody reviewed; and
+      * the exact strings are known, so `qa_gates` can check the rendered pixels
+        against them at full resolution and refuse a mismatch. The old rule
+        prevented garbled text by never asking for text. This one asks, then
+        verifies -- which is a weaker guarantee only if the verification is
+        weaker than "never", and a full-resolution string comparison is not.
+
+    The LOGO is excluded and stays composited. See `_LOGO_WORDS`.
+
     Raises:
         GenerationBriefRefused: the scene prompt, or any vendor param name or
-            value, asks the model to render text.
+            value, asks the model to render text; or `render_text` asks for a
+            logo.
         ValueError: an empty job type or scene prompt.
     """
     if not job_type or not job_type.strip():
@@ -255,7 +385,28 @@ def build_generation_brief(
             "generation, it is an unpredictable one that still costs credits."
         )
 
+    # UNCHANGED, and deliberately checked before the amendment is applied: the
+    # SCENE must remain a scene. A prompt that describes lettering is refused
+    # whether or not this call also carries a legal `render_text`, so the typed
+    # path adds a capability without widening the free-form one.
     _refuse_text_render(scene_prompt)
     _refuse_text_render_params(params)
 
-    return {"job_type": job_type, "prompt": scene_prompt, **params}
+    prompt = scene_prompt
+    if render_text is not None:
+        if not render_text.headline or not render_text.headline.strip():
+            raise ValueError(
+                "render_text requires a headline. An empty one asks the model "
+                "to render nothing in particular, which is how a caption-shaped "
+                "smudge gets into a frame."
+            )
+        for field, value in (
+            ("headline", render_text.headline),
+            ("cta", render_text.cta),
+            ("treatment", render_text.treatment),
+        ):
+            if value:
+                _refuse_logo_request(value, where=f"render_text.{field}")
+        prompt = f"{scene_prompt} {_render_text_instruction(render_text)}"
+
+    return {"job_type": job_type, "prompt": prompt, **params}

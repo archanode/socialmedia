@@ -42,11 +42,12 @@ from __future__ import annotations
 import dataclasses
 import pathlib
 from decimal import Decimal
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
+import unicodedata
 import imagehash
 from PIL import Image
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from generation import compliance
 
@@ -65,6 +66,40 @@ GATE_ORDER: tuple[str, ...] = ("spec", "phash", "vision_qa", "aesthetic", "safet
 #: rots. So compliance is recorded UNDER ITS OWN KEY, present only when a
 #: caption was supplied, and `all_passed` fails on it whenever it IS present.
 COMPLIANCE_KEY = "compliance"
+
+#: Where the rendered-text fidelity verdict lands. D-64.
+#:
+#: NOT a sixth member of `GATE_ORDER`, for exactly the reason `COMPLIANCE_KEY`
+#: gives: it judges something that is not always there. Most posts ask the model
+#: for no text at all, and padding the order with a gate that legitimately does
+#: not apply makes `all_passed` fail every text-less run -- whose only repair is
+#: to make a missing gate count as a pass, which is how a gate list rots.
+#: Present-and-failing is a failure; absent means no text was requested.
+TEXT_FIDELITY_KEY = "text_fidelity"
+
+#: Longest edge of the copy handed to the TEXT gate. Full native resolution.
+#:
+#: Deliberately NOT `QA_INSPECTION_MAX_EDGE`. That bound exists so a vision
+#: model can see a warped hand without the transport choking, and its own
+#: docstring names the cost it accepts: "these gates judge a faithful DOWNSCALE
+#: of the published bytes... A defect visible only at full resolution could
+#: pass." For THIS gate that cost is the entire failure mode. A transposed
+#: letter or a broken ligature is precisely the defect that survives a 1024px
+#: downscale, and REQ-025 was amended on the promise that rendered text is
+#: verified rather than trusted.
+#:
+#: Affordable, and MEASURED 2026-09-10 rather than assumed -- twice today a
+#: guess about this transport cost a live run. Re-encoding the native
+#: 1856x2304 frame as JPEG q85 is 376KB on disk and 501KB base64, against the
+#: Agent SDK's 1MB per-message ceiling: half the budget, at full detail. The
+#: 1MB failures earlier that day came from handing the model a raw 5.9MB PNG,
+#: not from resolution.
+TEXT_FIDELITY_MAX_EDGE = 0
+
+#: JPEG quality for that copy. Higher than the inspection copy's, because this
+#: gate hunts for exactly the artifacts compression manufactures around type.
+TEXT_FIDELITY_QUALITY = 85
+
 
 #: Accepted image container formats. Pillow's own format names.
 ALLOWED_FORMATS = frozenset({"JPEG", "PNG"})
@@ -721,6 +756,131 @@ def inspection_copy(image_path: pathlib.Path) -> pathlib.Path:
     return out
 
 
+def full_resolution_copy(image_path: pathlib.Path) -> pathlib.Path:
+    """
+    A full-resolution JPEG of the image, for the text gate. See
+    `TEXT_FIDELITY_MAX_EDGE`.
+
+    Re-encoded rather than passed through, and that is the whole trick: the
+    model reads the FILE, so what matters to the transport is the file's size,
+    not the pixel count. A native-resolution JPEG at q85 is a third of the raw
+    PNG and well inside the SDK's per-message ceiling, while keeping every pixel
+    the type was drawn with.
+    """
+    import tempfile
+
+    with Image.open(image_path) as im:
+        copy = im.convert("RGB")
+        out = (
+            pathlib.Path(tempfile.mkdtemp(prefix="qa-text-"))
+            / f"text-{image_path.stem}.jpg"
+        )
+        copy.save(out, format="JPEG", quality=TEXT_FIDELITY_QUALITY)
+    return out
+
+
+def normalise_for_comparison(text: str) -> str:
+    """
+    Fold the differences that are RENDERING, not spelling.
+
+    Case is folded because a typographic treatment legitimately sets a headline
+    in capitals -- the measured A/B did exactly that -- and refusing it would
+    fail every well-set post. Curly quotes, apostrophes and dashes are folded to
+    their ASCII forms because a model that renders a typographer's apostrophe
+    where we wrote a straight one has spelled the word correctly. Whitespace is
+    collapsed because a line break is layout.
+
+    What is deliberately NOT folded: letters. A transposition, a doubled letter
+    or an invented glyph survives every rule above and is what this gate exists
+    to catch.
+    """
+    folded = unicodedata.normalize("NFKC", str(text))
+    for fancy, plain in (
+        ("‘", "'"), ("’", "'"), ("‚", "'"), ("‛", "'"),
+        ("“", '"'), ("”", '"'), ("„", '"'),
+        ("–", "-"), ("—", "-"), ("−", "-"),
+        ("…", "..."),
+    ):
+        folded = folded.replace(fancy, plain)
+    return " ".join(folded.casefold().split())
+
+
+class RenderedTextResult(BaseModel):
+    """What the model reports seeing, transcribed rather than judged."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    transcription: str = Field(
+        max_length=2000,
+        description=(
+            "Every word of text visible in the image, transcribed EXACTLY as "
+            "rendered including any misspelling. Do not correct anything."
+        ),
+    )
+
+
+TEXT_FIDELITY_PROMPT = (
+    "Transcribe every word of text that appears IN this image, exactly as it is "
+    "rendered.\n\n"
+    "Copy what is there, character for character. If a word is misspelled, "
+    "transcribe the misspelling. If a letter is malformed, missing or doubled, "
+    "reproduce what you actually see rather than what you think was intended. "
+    "You are a witness, not an editor -- a corrected transcription would hide "
+    "the exact defect this check exists to find.\n\n"
+    "Ignore text printed on physical objects within the scene (playing cards, "
+    "packaging, signage that is part of the setting). Transcribe only text laid "
+    "over or into the image as a caption or headline."
+)
+
+
+def _gate_text_fidelity(
+    image_path: pathlib.Path,
+    expected: Sequence[str],
+    *,
+    classifier: Callable[..., BaseModel] | None = None,
+) -> GateResult:
+    """
+    Does the image actually say what we asked it to say? (D-64)
+
+    The amendment to REQ-025 rests on this gate. The old rule prevented garbled
+    brand text by never asking for text; the new one asks and then checks, and
+    that trade is only sound while the check is real. So it compares against the
+    EXACT strings `briefs.RenderText` sent -- not a similarity score, not a
+    judgement of whether the text "looks fine", both of which pass a confident
+    misspelling.
+
+    Substring containment after normalisation, rather than equality: the model
+    also transcribes whatever else is legitimately in frame, and requiring an
+    exact whole-image match would fail on a stray word printed on a playing
+    card. Every expected string must be present; anything extra is not this
+    gate's business.
+    """
+    call = classifier or _default_classifier
+    result = call(
+        image_path, prompt=TEXT_FIDELITY_PROMPT, schema=RenderedTextResult
+    )
+    if not isinstance(result, RenderedTextResult):
+        result = RenderedTextResult.model_validate(
+            result if isinstance(result, dict) else result.model_dump()
+        )
+
+    seen = normalise_for_comparison(result.transcription)
+    missing = [
+        want for want in expected if normalise_for_comparison(want) not in seen
+    ]
+    return GateResult(
+        gate=TEXT_FIDELITY_KEY,
+        passed=not missing,
+        detail={
+            "expected": list(expected),
+            "missing": missing,
+            "transcription": result.transcription[:1000],
+            "model": GATE_MODEL,
+            "judged_at": "full_resolution",
+        },
+    )
+
+
 def video_still(video_path: pathlib.Path, *, at_s: float = VIDEO_STILL_TS) -> pathlib.Path:
     """
     One frame of a cut, as a JPEG, for the gates that can only read a picture.
@@ -846,6 +1006,7 @@ def run_gates(
     brand_colors: str = "",
     agent_role: str = "art_director",
     llm_cost_usd: Decimal | str = "0.0100",
+    expected_text: Sequence[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """
     Run all five gates in `GATE_ORDER`, short-circuiting on the first failure.
@@ -963,6 +1124,25 @@ def run_gates(
     _record_llm_cost(conn, asset_id, agent_role, llm_cost_usd, "safety")
     safety = _gate_safety(inspect_path, classifier=classifier, rules=rules)
     record(safety)
+    if not safety.passed:
+        return verdicts
+
+    # D-64, and LAST on purpose. It is the only gate that pays for a
+    # full-resolution copy and a second transcription call, so every cheap
+    # structural refusal above gets to short-circuit before it. Absent
+    # `expected_text` it does not run at all and its key is absent -- see
+    # `TEXT_FIDELITY_KEY` for why that is not the same as a pass.
+    if expected_text:
+        _record_llm_cost(
+            conn, asset_id, agent_role, llm_cost_usd, TEXT_FIDELITY_KEY
+        )
+        record(
+            _gate_text_fidelity(
+                full_resolution_copy(judged),
+                tuple(expected_text),
+                classifier=classifier,
+            )
+        )
     return verdicts
 
 
@@ -982,6 +1162,12 @@ def all_passed(verdicts: dict[str, dict[str, Any]]) -> bool:
     to clear `publish/guard.py` before it reaches a platform.
     """
     if verdicts.get(COMPLIANCE_KEY, {}).get("passed") is False:
+        return False
+    # D-64. Same present-or-absent rule, same reason: text fidelity judges
+    # something most posts do not have. When the model WAS asked for text, a
+    # mismatch is the failure REQ-025's amendment is conditional on catching,
+    # so it is fatal here rather than advisory.
+    if verdicts.get(TEXT_FIDELITY_KEY, {}).get("passed") is False:
         return False
     return all(
         name in verdicts

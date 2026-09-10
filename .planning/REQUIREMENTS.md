@@ -525,14 +525,45 @@ into a plan's `must_haves`.
 
 ### Generation
 
-- [x] **REQ-025**: Text, logo and CTA composited programmatically, never baked in by the image
-  model. Even the best text-rendering model is probabilistic; misspellings and kerning artifacts
-  recur at scale, and an unattended pipeline cannot tolerate a non-zero per-post chance of garbled
-  text reaching a feed (Brief §A4). Compositing gives 100% brand-font fidelity, is nearly free, and
-  versions cleanly.
-  **Verification:** test asserts every generation brief sent to an image model contains no
-  render-this-text instruction, and that final artifacts' text layers originate from the compositing
-  step.
+- [x] **REQ-025 - AMENDED 2026-09-10 (D-64). The LOGO is composited, always. The caption-side copy
+  block may be rendered by the image model through ONE typed path, and is then verified against the
+  exact strings at full resolution.**
+
+  The original rule: text, logo and CTA composited programmatically, never baked in by the image
+  model, because "even the best text-rendering model is probabilistic; misspellings and kerning
+  artifacts recur at scale, and an unattended pipeline cannot tolerate a non-zero per-post chance of
+  garbled text reaching a feed (Brief SS-A4). Compositing gives 100% brand-font fidelity, is nearly
+  free, and versions cleanly."
+
+  **What changed it: a measured A/B on this asset own brand, not an opinion.** Same scene, same
+  headline and CTA, both 1856x2304, one composited and one model-rendered by `nano_banana_pro`,
+  judged by the operator at full resolution. The model-rendered frame spelled both lines correctly
+  with clean kerning and typographic apostrophes, and lit the scene FOR the type. The composited one
+  painted white type onto a near-white plate and overflowed its band - a contrast defect, not a
+  typographic one, but the published result is what counts. Operator ruling: use the model "whenever
+  doing images with text overlay".
+
+  **What keeps the amendment narrow, because "the model got better" is not a control:**
+  - The free-form path is UNCHANGED. `_refuse_text_render` still refuses a scene prompt containing a
+    text-render marker and `_refuse_text_render_params` still refuses the vendor passthrough, so no
+    agent can talk its way into rendered text.
+  - The ONLY way text reaches the model is `briefs.RenderText`, a typed argument whose instruction is
+    BUILT from named fields rather than accepted as prose. A caller cannot phrase the request, so it
+    cannot phrase it into a logo, a watermark, or a line nobody reviewed.
+  - Because the exact strings are known, they are checked against the rendered pixels. The old rule
+    prevented garbled text by never asking; this one asks and then verifies, and that trade is sound
+    only while the verification is real.
+  - **The logo is excluded and stays composited.** It is an exact artifact with a misuse-and-
+    restrictions document behind it, and a model asked for a wordmark draws something
+    wordmark-SHAPED, which is worse than drawing nothing.
+
+  **Verification:** the AST tripwire is unchanged and still proves `build_generation_brief` is the
+  only constructor of a generation prompt. Added: `qa_gates` `text_fidelity` runs at FULL native
+  resolution (not the 1024px inspection copy, whose own docstring concedes "a defect visible only at
+  full resolution could pass" - precisely this defect), transcribes what is rendered without
+  correcting it, and fails the variant on any expected string that is missing after folding case,
+  curly quotes and whitespace but never letters. `all_passed` treats it as fatal when present and
+  absent when no text was requested.
 
 - [x] **REQ-026**: Audio rights we control. Platform-native music libraries are structurally
   unusable here: TikTok's Commercial Music Library is cleared for TikTok only and clearance is lost

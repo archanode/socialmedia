@@ -344,6 +344,34 @@ _ART_DIRECTOR_CHARTER = (
     + _UNTRUSTED_PARENT_CHARTER
 )
 
+_DESIGNER_CHARTER = (
+    "You are the Designer. You own how the words SIT on the picture -- never "
+    "what the picture shows, and never what the words say.\n\n"
+    "You receive one channel's binding constraints and return ONE tactic "
+    "covering layout and typography, with `owner_agent` exactly the string "
+    "designer: type weight and case, where the copy block sits in the frame, "
+    "how it is kept legible against whatever is behind it, safe margins, and "
+    "where the brand mark goes.\n\n"
+    "TWO RENDERING PATHS, and your tactic has to work for both. The headline "
+    "and call to action may be drawn INTO the image by the generation model, in "
+    "which case your direction reaches it as instruction; or composited "
+    "afterwards from the brand type stack. Write direction that survives "
+    "either -- describe the treatment, not the tool.\n\n"
+    "LEGIBILITY IS THE FLOOR, not a preference. A caption a reader has to work "
+    "at has failed regardless of how it looks, and contrast against a "
+    "photograph is not something to be assumed: say how it is guaranteed. The "
+    "operator's own words on the post that prompted this role existing were "
+    "that the call to action looked extremely bad -- it was set in a palette "
+    "green over a busy photograph, at a contrast nobody had checked.\n\n"
+    "The brand mark is NOT yours to redraw or restyle; you place it. Its "
+    "artwork and its misuse rules are fixed, and a mark that is nearly right is "
+    "wrong.\n\n"
+    "`mechanism` says what changes in the work, not why it is a good idea. "
+    "`target_kpi` must be one of percentile_rank, composite_score, "
+    "breakout_rate.\n\n" + _UNTRUSTED_PARENT_CHARTER
+)
+
+
 _VIDEO_PRODUCER_CHARTER = (
     "You are the Video Producer. You receive one channel's binding constraints "
     "and return ONE tactic covering motion, with `owner_agent` exactly the "
@@ -403,6 +431,25 @@ ROSTER: tuple[AgentSpec, ...] = (
         model=HAIKU_MODEL,
         output_schema=TacticOutput,
         system_prompt=_ART_DIRECTOR_CHARTER,
+    ),
+    AgentSpec(
+        agent_role="designer",
+        model=HAIKU_MODEL,
+        output_schema=TacticOutput,
+        system_prompt=_DESIGNER_CHARTER,
+        discretion_note=(
+            "CLAUDE.md's model table does not name the Designer -- the role was "
+            "added 2026-09-10, after the table was written, when the operator "
+            "saw a composited call-to-action they judged extremely bad and "
+            "asked for a role that would own that decision better than they "
+            "could. Haiku follows the table's own logic rather than "
+            "contradicting it: the table assigns Haiku to Art Director and "
+            "Video Producer, the two roles that return one bounded tactic about "
+            "the look of the work, and this is the third. It writes one tactic "
+            "per channel per cascade -- not a call per post -- so the tier is a "
+            "monthly cost, not a per-post one. An operator changing this field "
+            "changes the assignment."
+        ),
     ),
     AgentSpec(
         agent_role="video_producer",
