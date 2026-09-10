@@ -22,11 +22,14 @@ from agents.hypotheses import AgentRole, CritiqueVerdict, StrategyOutput, Tactic
 from agents.options import AllowlistViolation, _validate_extra, build_agent_options
 from agents.roster import (
     AGENT_ROLES,
+    AUTHORING_ROLES,
     GROWTH_AGENT_ROLE,
     HAIKU_MODEL,
     ROSTER,
     SONNET_MODEL,
     AgentSpec,
+    _EXECUTABLE_CONSTRAINT_CHARTER,
+    _GOVERNED_NUMBERS_CHARTER,
     spec_for,
 )
 from config import settings
@@ -265,3 +268,54 @@ def test_the_charters_are_static_with_no_interpolation():
                         isinstance(sub, ast.JoinedStr)
                         for sub in ast.walk(node.value)
                     ), f"{name} interpolates; a charter must be constant"
+
+
+@pytest.mark.parametrize("role", AUTHORING_ROLES)
+def test_both_charters_the_first_live_critique_asked_for_reach_every_author(role):
+    """
+    The two clauses the 2026-09-10 cascade was blocked over bind both authors.
+
+    Growth blocked the CMO for writing a flat observation count; the Community
+    Manager blocked it for a `reply_scope` with no operational definition. Only
+    the CMO wrote that strategy, but the SMM narrows it at two more levels and
+    inherits nothing from the CMO's system prompt -- so a clause carried by the
+    CMO alone would leave the same two defects reachable at the asset and
+    channel levels, which is exactly where three of the four blocked strategies
+    were written.
+    """
+    prompt = spec_for(role).system_prompt
+    assert _GOVERNED_NUMBERS_CHARTER in prompt
+    assert _EXECUTABLE_CONSTRAINT_CHARTER in prompt
+
+
+@pytest.mark.parametrize("role", sorted(set(AGENT_ROLES) - set(AUTHORING_ROLES)))
+def test_the_authoring_clauses_do_not_reach_a_role_that_writes_no_constraints(role):
+    """
+    Tactic-writers and critics are not told how to write a constraints object.
+
+    Not tidiness: both clauses instruct an author about `constraints`, a key
+    only `StrategyOutput` has. A specialist returning a `TacticOutput` handed
+    rules for a field it cannot emit is being told to do something impossible,
+    and the cheapest form of that mistake is a charter that grew by copy-paste.
+    """
+    prompt = spec_for(role).system_prompt
+    assert _GOVERNED_NUMBERS_CHARTER not in prompt
+    assert _EXECUTABLE_CONSTRAINT_CHARTER not in prompt
+
+
+def test_the_governed_numbers_clause_states_no_governed_number():
+    """
+    The fix for laundering a constant must not launder one itself.
+
+    The clause names the exploration floor and the maturation window as things
+    the operator owns. If it also QUOTED them, every strategy prompt would
+    carry a second copy of the number it exists to stop being copied -- and it
+    would be the copy that drifts silently, because a prompt is not a place
+    anybody looks for a governance value. The clause therefore points at where
+    the numbers live and never says what they are.
+    """
+    numerals = [ch for ch in _GOVERNED_NUMBERS_CHARTER if ch.isdigit()]
+    assert numerals == [], (
+        "the governed-numbers clause contains a digit: "
+        + _GOVERNED_NUMBERS_CHARTER
+    )
