@@ -266,6 +266,7 @@ class TelegramNotifier:
         *,
         json_body: dict[str, Any] | None = None,
         params: dict[str, Any] | None = None,
+        files: dict[str, Any] | None = None,
         timeout: float = TIMEOUT_SECONDS,
     ) -> dict[str, Any]:
         # Fetched OUTSIDE the try: a missing secret is a configuration error and
@@ -277,7 +278,17 @@ class TelegramNotifier:
         url = f"{API_BASE}/bot{token}/{method}"
         try:
             with httpx.Client(transport=self._transport) as client:
-                if json_body is not None:
+                if files is not None:
+                    # MULTIPART, for sendPhoto. `params` carries the form fields
+                    # beside the file rather than going on the query string:
+                    # a caption is arbitrary operator-facing text and a URL is
+                    # the wrong place for it. Checked before `json_body` because
+                    # the two are mutually exclusive and a file upload cannot be
+                    # expressed as a JSON body.
+                    response = client.post(
+                        url, data=params or {}, files=files, timeout=timeout
+                    )
+                elif json_body is not None:
                     response = client.post(url, json=json_body, timeout=timeout)
                 else:
                     response = client.get(url, params=params or {}, timeout=timeout)
@@ -306,7 +317,12 @@ class TelegramNotifier:
 
         # Length and method only. Never the text (it can quote a payload), never
         # the chat id, never the token.
-        logger.info("telegram %s ok (%d bytes sent)", method, len(str(json_body or params)))
+        logger.info(
+            "telegram %s ok (%d bytes sent%s)",
+            method,
+            len(str(json_body or params)),
+            f", {sorted(files)} uploaded" if files else "",
+        )
         return payload
 
     # -- NotificationPort ----------------------------------------------------
@@ -325,30 +341,104 @@ class TelegramNotifier:
             },
         )
 
-    def request_approval(self, text: str, content_item_id: int) -> dict:
+    def request_approval(
+        self, text: str, content_item_id: int, *, media_path: str | None = None
+    ) -> dict:
+        """
+        Ask the operator, showing them the thing they are being asked about.
+
+        WHY THE IMAGE IS SENT. Before this, the approval was a single line --
+        "Publish content item 15 to 1 channel(s)?" -- with Approve and Reject
+        under it. The operator's words on 2026-09-10, after approving the first
+        fully generated post: "I want to see the post itself (text and image) on
+        the telegram request, otherwise what am I even approving?" They are
+        right, and it is not a cosmetic point: REQ-001 makes this human decision
+        the transaction boundary for publishing, and D-39 rejected auto-approval
+        precisely so the approval row encodes a real decision. An approval given
+        without sight of the content is the same empty row by another route.
+
+        TWO MESSAGES, and the split is deliberate. Telegram caps a photo CAPTION
+        at 1024 characters and a message at 4096, and the caption under review
+        is routinely longer than 1024 -- the first Facebook post's ran to ~700
+        and Instagram carousels run longer. Truncating the very text being
+        approved is the one thing this must not do. So the photo goes first with
+        a short header, and the FULL text follows in its own message carrying
+        the buttons.
+
+        The buttons live on exactly ONE message. Two sets would give the
+        operator two callback_data payloads for one decision, and
+        `_await_operator_decision` would answer whichever arrived first while
+        the other spun in the client.
+
+        A missing or unreadable file does NOT block the approval. The operator
+        still needs to be asked; they simply get the text-only form, which is
+        what every caller got before this existed. Failing here would convert a
+        preview problem into an unpublishable post.
+        """
         chat_id = self._secret(CHAT_ID_ENTRY)
+        keyboard = {
+            "inline_keyboard": [
+                [
+                    {
+                        "text": "Approve",
+                        "callback_data": f"approve:{content_item_id}",
+                    },
+                    {
+                        "text": "Reject",
+                        "callback_data": f"reject:{content_item_id}",
+                    },
+                ]
+            ]
+        }
+
+        if media_path:
+            try:
+                self._send_preview_photo(chat_id, media_path, content_item_id)
+            except Exception as exc:  # noqa: BLE001 - see the docstring
+                logger.warning(
+                    "approval preview photo not sent for item %s (%s); asking "
+                    "with text only",
+                    content_item_id,
+                    type(exc).__name__,
+                )
+
         return self._call(
             "sendMessage",
             json_body={
                 "chat_id": chat_id,
                 "text": html.escape(str(text)),
                 "parse_mode": "HTML",
-                "reply_markup": {
-                    "inline_keyboard": [
-                        [
-                            {
-                                "text": "Approve",
-                                "callback_data": f"approve:{content_item_id}",
-                            },
-                            {
-                                "text": "Reject",
-                                "callback_data": f"reject:{content_item_id}",
-                            },
-                        ]
-                    ]
-                },
+                "reply_markup": keyboard,
+                # The caption under review frequently contains the attribution
+                # link. An unfurled preview of the store page under it is noise
+                # over the text the operator is trying to read.
+                "disable_web_page_preview": True,
             },
         )
+
+    def _send_preview_photo(
+        self, chat_id: str, media_path: str, content_item_id: int
+    ) -> dict:
+        """
+        Upload the actual bytes, not a URL.
+
+        A URL would need the asset to be publicly reachable before the operator
+        has approved publishing it, which inverts the gate. `sendPhoto` with a
+        multipart file has no such requirement, and the bytes are the ones on
+        disk about to be published.
+        """
+        import pathlib as _pathlib
+
+        path = _pathlib.Path(media_path)
+        with path.open("rb") as handle:
+            return self._call(
+                "sendPhoto",
+                params={
+                    "chat_id": chat_id,
+                    "caption": f"Item {content_item_id} - review the caption below",
+                },
+                files={"photo": (path.name, handle)},
+            )
 
     # -- Phase 7 scaffolding -------------------------------------------------
 

@@ -70,8 +70,19 @@ class FakeNotificationPort(FakeAdapterBase):
         self.pages.append({"title": title, "body": body, "meta": dict(meta)})
         self._fail_if_configured()
 
-    def request_approval(self, text: str, content_item_id: int) -> dict:
-        self._record("request_approval", text=text, content_item_id=content_item_id)
+    def request_approval(
+        self, text: str, content_item_id: int, *, media_path: str | None = None
+    ) -> dict:
+        # `media_path` is RECORDED rather than ignored: the whole point of the
+        # preview is that the operator sees what they are approving, and a fake
+        # that dropped it would let a caller stop passing it with every test
+        # still green.
+        self._record(
+            "request_approval",
+            text=text,
+            content_item_id=content_item_id,
+            media_path=media_path,
+        )
         self._fail_if_configured()
 
         # `[E]` The sendMessage body RESEARCH §7 builds, recorded verbatim so a

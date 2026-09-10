@@ -155,7 +155,9 @@ class RecordingNotifier:
     def page(self, title: str, body: str, **meta) -> None:
         self.pages.append((title, body, meta))
 
-    def request_approval(self, text: str, content_item_id: int) -> dict:
+    def request_approval(
+        self, text: str, content_item_id: int, *, media_path: str | None = None
+    ) -> dict:
         raise AssertionError("research must never ask for an approval")
 
 

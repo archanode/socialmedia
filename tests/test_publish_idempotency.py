@@ -105,7 +105,9 @@ class ApprovalNotifier:
         self._pending: list[dict] = []
         self._next_update_id = 1
 
-    def request_approval(self, text: str, content_item_id: int) -> dict:
+    def request_approval(
+        self, text: str, content_item_id: int, *, media_path: str | None = None
+    ) -> dict:
         self.requests.append({"text": text, "content_item_id": content_item_id})
         if self.decision is not None:
             update_id = self._next_update_id

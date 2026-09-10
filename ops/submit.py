@@ -663,6 +663,50 @@ def _insert_hand_written_attributes(
     )
 
 
+def approval_preview(
+    content_item_id: int, caption: str, targets: Sequence[ChannelTarget]
+) -> str:
+    """
+    What the operator reads under the image before deciding.
+
+    The caption VERBATIM, because the caption is the thing being approved. Not
+    truncated, not summarised, not reformatted -- an operator authorising a post
+    to a live brand account is entitled to the exact words that will appear on
+    it, and a preview that paraphrases is worse than none because it still looks
+    authoritative.
+
+    WHY THIS EXISTS. Both submit paths called `approve_and_begin` without
+    `text=`, so every approval ever sent was the default line: "Publish content
+    item 15 to 1 channel(s)?" with Approve and Reject under it. The operator,
+    2026-09-10, having just approved the first fully generated post: "I want to
+    see the post itself (text and image) on the telegram request, otherwise what
+    am I even approving?" REQ-001 makes that human decision the transaction
+    boundary for publishing and D-39 rejected auto-approval so the approval row
+    would encode a real decision -- an approval given without sight of the
+    content is the same empty row reached by a different route.
+
+    The channel list goes ABOVE the caption: the first Facebook publish went to
+    a 35K-follower page and the first Instagram one to 1,885, and which account
+    it is changes how carefully the rest gets read.
+
+    PLATFORM AND CHANNEL ID, not the handle, and `ChannelTarget` not carrying a
+    handle is the reason it reads better that way. This asset uses
+    @ginrummysuper on both platforms, and on 2026-08-31 that ambiguity sent a
+    post intended for Instagram to Facebook -- so a preview naming only the
+    handle would be least informative in exactly the case that has already gone
+    wrong. `(platform, channel_id)` is what `_resolve_channels` disambiguates TO.
+    """
+    where = (
+        ", ".join(f"{t.platform} (channel {t.channel_id})" for t in targets)
+        or "no channel"
+    )
+    return (
+        f"Publish item {content_item_id} to {where}?\n\n"
+        f"--- caption as it will be posted ---\n"
+        f"{caption}"
+    )
+
+
 def run_submit(
     conn: Any,
     *,
@@ -826,7 +870,16 @@ def run_submit(
     # D-39: the operator's reply is what opens the transaction that writes the
     # approval decision and every per-channel intent marker together.
     approval = approve_and_begin(
-        conn, content_item_id, publishable, notifier, max_polls=max_polls
+        conn,
+        content_item_id,
+        publishable,
+        notifier,
+        # The hand-written path already holds both: `file_path` is the file
+        # `upload_asset` is about to send, so the preview shows the artifact
+        # rather than a render of it.
+        text=approval_preview(content_item_id, caption, publishable),
+        media_path=file_path,
+        max_polls=max_polls,
     )
 
     conn.execute(
@@ -1056,7 +1109,16 @@ def submit_variant(
         )
 
     approval = approve_and_begin(
-        conn, content_item_id, publishable, notifier, max_polls=max_polls
+        conn,
+        content_item_id,
+        publishable,
+        notifier,
+        # `item['asset_path']` is the SELECTED variant's file -- the same one
+        # `publish.upload.upload_asset` is about to send -- so the operator
+        # approves the bytes, not a description of them.
+        text=approval_preview(content_item_id, item["caption"], publishable),
+        media_path=item["asset_path"],
+        max_polls=max_polls,
     )
 
     conn.execute(

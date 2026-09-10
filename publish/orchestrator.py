@@ -372,6 +372,7 @@ def request_approval(
     *,
     text: str | None = None,
     channel_count: int | None = None,
+    media_path: str | None = None,
 ) -> int:
     """
     Open a PENDING approval, and page the operator only if there is one to page.
@@ -394,6 +395,11 @@ def request_approval(
     ).fetchone()[0]
 
     if notifier is not None:
+        # `media_path` is forwarded, not interpreted. What the operator should
+        # SEE is the caller's knowledge -- only `ops/submit.py` knows which
+        # variant's bytes are about to go out -- and this function's job is to
+        # open the approvals row and page. A notifier that does not accept the
+        # argument is a notifier this call refuses to guess for.
         notifier.request_approval(
             text
             or (
@@ -401,6 +407,7 @@ def request_approval(
                 f"{channel_count} channel(s)?"
             ),
             content_item_id,
+            media_path=media_path,
         )
     return int(approval_id)
 
@@ -544,6 +551,7 @@ def approve_and_begin(
     notifier: Any,
     *,
     text: str | None = None,
+    media_path: str | None = None,
     max_polls: int = 10,
 ) -> ApprovalOutcome:
     """
@@ -567,7 +575,12 @@ def approve_and_begin(
     are the gate on that claim.
     """
     approval_id = request_approval(
-        conn, content_item_id, notifier, text=text, channel_count=len(channels)
+        conn,
+        content_item_id,
+        notifier,
+        text=text,
+        channel_count=len(channels),
+        media_path=media_path,
     )
 
     decision, callback_id = _await_operator_decision(

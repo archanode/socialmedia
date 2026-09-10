@@ -69,7 +69,9 @@ class NullNotifier:
     def page(self, title: str, body: str, **meta: Any) -> None:
         logger.warning("page suppressed (no notifier configured): %s", title)
 
-    def request_approval(self, text: str, content_item_id: int) -> dict:
+    def request_approval(
+        self, text: str, content_item_id: int, *, media_path: str | None = None
+    ) -> dict:
         raise NotifierNotConfigured(
             "request_approval was called on the null notifier. An approval "
             "cannot be faked -- configure Telegram or do not ask."
