@@ -129,7 +129,7 @@ generation_trigger_enabled: true
 # actually making: too low a floor produces confident nonsense for small
 # competitors; too high a floor starves the exact new and small accounts the
 # outlier metric exists to surface.
-competitor_median_min_n: null
+competitor_median_min_n: 10
 
 # --- Research trigger cadence (Phase 4, T-03-22 precedent) ------------------
 # Whether the scheduler registers a recurring `research` trigger at all.
