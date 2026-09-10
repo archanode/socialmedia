@@ -421,3 +421,46 @@ async def test_result_message_shape_is_the_real_sdk_type():
     message = result_message(structured_output=VALID_PAYLOAD)
     assert isinstance(message, ResultMessage)
     assert message.structured_output == VALID_PAYLOAD
+
+
+def test_a_budget_refusal_becomes_a_failed_call_not_a_raw_sdk_error():
+    """
+    The SDK raises ResultError out of its ITERATOR, so it never reached the
+    subtype branch that normalises every other unusable outcome.
+
+    Measured 2026-09-10, in production. The first live per-post Art Director
+    brief exceeded its ceiling. `run_structured_call`'s docstring had always
+    said a budget refusal "surfaces as ResultError", and nothing converted it --
+    so it flew past `strategy.cascade.bounded_specialist_call`'s
+    `except StructuredCallFailed`, past the generation stage's per-item
+    handler, and dead-lettered the whole stage with `category=ResultError`.
+    With MAX_ITEMS_PER_TICK = 1 the item stayed claimable, so every later tick
+    would have picked the same item and died identically: a permanently wedged
+    queue caused by a fact about one item.
+
+    Every caller already handles StructuredCallFailed. The conversion belongs
+    at this seam and not in each of them -- the call sites that forgot would be
+    exactly the ones never tested against a real budget refusal.
+    """
+    from claude_agent_sdk import ResultError
+
+    from orchestrator.agent_stage import StructuredCallFailed, run_structured_call
+
+    def refusing_query(*, prompt, options=None, **kwargs):
+        async def _iter():
+            raise ResultError("Reached maximum budget ($0.05)")
+            yield  # pragma: no cover -- makes this an async generator
+
+        return _iter()
+
+    with pytest.raises(StructuredCallFailed) as refusal:
+        run_structured_call(
+            "direct one post",
+            TracerReport,
+            max_budget_usd=0.05,
+            query_fn=refusing_query,
+        )
+    # The operator reading a dead letter needs the ceiling that refused it,
+    # not just that something was refused.
+    assert "0.05" in str(refusal.value)
+    assert isinstance(refusal.value.__cause__, ResultError)

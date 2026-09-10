@@ -272,6 +272,28 @@ def test_the_call_is_caged_by_the_brief_schema_on_the_rosters_model(
     assert call["model"] == roster_module.spec_for(ART_DIRECTOR_ROLE).model
 
 
+def test_the_ceiling_clears_the_measured_cost_of_this_role():
+    """
+    The bound must sit above what an art_director call has actually cost.
+
+    This is a regression test for a real outage, not a tidiness check. The
+    constant shipped at 0.05 chosen as "a bound, nothing has measured one yet"
+    -- while six live art_director calls in cost_ledger had measured $0.0446 to
+    $0.1096. The first live brief hit the ceiling, dead-lettered the item and
+    paged the operator. The evidence was there and was not consulted.
+
+    The figures are restated here rather than read from the database on purpose:
+    a test that queried cost_ledger would pass on an empty table, which is
+    exactly the state a fresh install is in and exactly when a too-low ceiling
+    is cheapest to fix.
+    """
+    highest_measured_art_director_call = 0.1096
+    assert BRIEF_MAX_BUDGET_USD >= 2 * highest_measured_art_director_call, (
+        "the ceiling must clear the highest art_director call ever measured "
+        "with room for the ~3x run-to-run variance strategy/cascade.py records"
+    )
+
+
 def test_the_art_directors_tactic_charter_is_not_the_prompt_it_is_given(
     db_conn, asset_id
 ):

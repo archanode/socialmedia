@@ -116,9 +116,29 @@ ART_DIRECTOR_ROLE = "art_director"
 #: A BOUND, not an estimate. `CMO_MAX_BUDGET_USD` records the same reasoning and
 #: it applies harder here: this is the one model call in the system that runs
 #: per POST, so the figure that matters is the point past which a per-post call
-#: is a runaway rather than a brief. Nothing has measured one yet; a number
-#: invented to look like a measurement is the defect 04-VERIFICATION caught.
-BRIEF_MAX_BUDGET_USD = 0.05
+#: is a runaway rather than a brief.
+#:
+#: DERIVED FROM MEASUREMENT, after the first attempt was not. This shipped at
+#: 0.05 with a comment saying nothing had measured a call yet -- and the very
+#: first live brief hit the ceiling, dead-lettered item 12, and paged the
+#: operator: "Reached maximum budget ($0.05)". The SDK reported no cost at all
+#: on that path, so `settle_reservation` correctly logged
+#: `model_cost_unmeasured` and the ledger stayed at the reservation.
+#:
+#: The measurement existed; it was in `cost_ledger` and was not consulted. Six
+#: live `art_director` calls in the 2026-09-10 cascades measured $0.0446 to
+#: $0.1096 -- so 0.05 sat BELOW the observed range for this exact role, and the
+#: refusal was the bound working correctly against a number chosen badly. The
+#: mistake was picking a bound where evidence was available, which is the same
+#: family of error as inventing one that looks like a measurement.
+#:
+#: 0.30 is ~2.7x the highest measured art_director call. The multiple follows
+#: `CRITIQUE_MAX_BUDGET_USD`'s precedent -- it clears the highest single
+#: measured cost with room for the ~3x run-to-run variance that refused a call
+#: at $0.30 on 2026-09-05 -- and this prompt is larger than the tactic prompts
+#: those six measured, carrying two folded tactic texts plus the visual
+#: constraints. Expected cost stays ~$0.05-$0.11; this is the runaway line.
+BRIEF_MAX_BUDGET_USD = 0.30
 
 #: Markers delimiting the UNTRUSTED region of the direction prompt: the tactic
 #: and the channel's visual constraints, both written by other models.

@@ -56,7 +56,7 @@ import hashlib
 from typing import Any, Callable, Iterable
 
 import psycopg
-from claude_agent_sdk import ResultMessage, SystemMessage
+from claude_agent_sdk import ResultError, ResultMessage, SystemMessage
 from pydantic import BaseModel, ValidationError
 
 from agents.options import build_agent_options
@@ -466,4 +466,34 @@ def run_structured_call(
                 f"{exc.errors(include_url=False)}"
             ) from exc
 
-    return asyncio.run(_drive())
+    try:
+        return asyncio.run(_drive())
+    except ResultError as exc:
+        # A BUDGET REFUSAL IS A FAILED CALL, and every caller already knows how
+        # to handle one of those. The docstring above has always said a budget
+        # refusal "surfaces as ResultError" -- raised out of the SDK's own
+        # iterator, so it never reached the `subtype != "success"` branch that
+        # converts every other unusable outcome into `StructuredCallFailed`. It
+        # therefore flew past `strategy.cascade.bounded_specialist_call`'s
+        # `except StructuredCallFailed`, past every caller's handler, and out
+        # through the stage.
+        #
+        # Measured 2026-09-10, not reasoned about: the first live per-post brief
+        # exceeded its ceiling, and instead of that item being recorded
+        # undirected and the tick moving on, the whole generation stage
+        # dead-lettered with `category=ResultError`. At MAX_ITEMS_PER_TICK = 1
+        # the item stays claimable, so the next tick picks the same item and
+        # dies the same way -- a permanently wedged queue from a per-item fact.
+        #
+        # Converted HERE rather than in each caller, because the alternative is
+        # every call site growing a second except clause for the one failure
+        # mode the shared seam declined to normalise, and the callers that
+        # forgot would be exactly the ones nobody tested against a real budget
+        # refusal. `on_cost` is deliberately not invoked: no ResultMessage
+        # arrived, so there is nothing measured, and inventing a zero would be
+        # the laundering this function's own docstring refuses.
+        raise StructuredCallFailed(
+            f"the call was refused by its own budget or aborted by the SDK "
+            f"before any ResultMessage arrived: {exc}. The ceiling handed to "
+            f"this call was max_budget_usd={max_budget_usd}."
+        ) from exc
