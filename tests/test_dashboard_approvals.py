@@ -23,6 +23,7 @@ from __future__ import annotations
 import ast
 import pathlib
 import re
+import subprocess
 
 import pytest
 from fastapi.testclient import TestClient
@@ -1061,6 +1062,138 @@ def test_an_unresolvable_tailscale_ip_raises_rather_than_falling_back(monkeypatc
     monkeypatch.setattr(main, "_tailscale_ip", lambda: "")
     with pytest.raises(main.TailscaleUnavailable):
         main.resolve_host()
+
+
+# ---------------------------------------------------------------------------
+# Finding the CLI at all -- the half the stubs above cannot see
+# ---------------------------------------------------------------------------
+#
+# EVERY TEST ABOVE REPLACES `_tailscale_ip` WHOLESALE, so none of them exercises
+# the subprocess lookup -- and that is exactly how a real defect survived to
+# production. The original lookup ran `["tailscale", "ip", "-4"]`, the bare
+# name, justified by "the CLI CLAUDE.md already names as installed". Installed
+# it is; on PATH it is not. The Windows installer puts `tailscale.exe` in
+# `C:\Program Files\Tailscale\` and adds nothing to PATH, so the bare name
+# raised FileNotFoundError -> "" -> TailscaleUnavailable -> refuse to start.
+#
+# Every layer did precisely what it was designed to do, the failure was
+# fail-closed and loud, and the dashboard still could not run on the only
+# machine this project has. Measured 2026-09-10 with Tailscale up and healthy
+# on 100.81.27.81. The tests below drive the search itself.
+
+
+def test_the_cli_search_falls_back_past_a_bare_name_that_is_not_on_path(monkeypatch):
+    """
+    A PATH miss must CONTINUE the search, not end it.
+
+    This is the regression for the shipped defect. `tailscale` raises
+    FileNotFoundError exactly as it does on a stock Windows box; the Program
+    Files path answers. A resolver that gives up on the first OSError returns
+    "" here and the test goes red.
+    """
+    from dashboard import main
+
+    tried: list[str] = []
+
+    def fake_run(argv, **kwargs):
+        tried.append(argv[0])
+        if argv[0] == "tailscale":
+            raise FileNotFoundError(argv[0])
+        return subprocess.CompletedProcess(argv, 0, stdout="100.81.27.81\n", stderr="")
+
+    monkeypatch.delenv("TAILSCALE_BIN", raising=False)
+    monkeypatch.setattr(main.subprocess, "run", fake_run)
+
+    assert main._tailscale_ip() == "100.81.27.81"
+    # NON-VACUITY: the bare name really was attempted first, so this proves a
+    # fallback rather than a resolver that only ever looks in Program Files.
+    assert tried[0] == "tailscale", tried
+    assert len(tried) > 1, tried
+
+
+def test_the_cli_search_prefers_path_and_stops_on_the_first_answer(monkeypatch):
+    """
+    PATH first, and no further probing once something answers.
+
+    The order is the compatibility guarantee: a Linux box, or an operator who
+    put the CLI on PATH, must keep the behaviour it had before the fallback
+    existed -- one call, to `tailscale`.
+    """
+    from dashboard import main
+
+    tried: list[str] = []
+
+    def fake_run(argv, **kwargs):
+        tried.append(argv[0])
+        return subprocess.CompletedProcess(argv, 0, stdout="100.64.0.1\n", stderr="")
+
+    monkeypatch.delenv("TAILSCALE_BIN", raising=False)
+    monkeypatch.setattr(main.subprocess, "run", fake_run)
+
+    assert main._tailscale_ip() == "100.64.0.1"
+    assert tried == ["tailscale"], tried
+
+
+def test_the_cli_search_returns_empty_when_nothing_answers_anywhere(monkeypatch):
+    """
+    Exhausting every candidate is still "no address", which still refuses.
+
+    The fallback widened where we LOOK. It must not have widened what counts as
+    success -- `resolve_host` refusing to start is the D-57 guarantee, and a
+    search that eventually guessed an address would dismantle it.
+    """
+    from dashboard import main
+
+    def fake_run(argv, **kwargs):
+        raise FileNotFoundError(argv[0])
+
+    monkeypatch.delenv("TAILSCALE_BIN", raising=False)
+    monkeypatch.setattr(main.subprocess, "run", fake_run)
+
+    assert main._tailscale_ip() == ""
+    with pytest.raises(main.TailscaleUnavailable):
+        main.resolve_host()
+
+
+def test_tailscale_bin_overrides_the_search_entirely(monkeypatch):
+    """
+    A non-standard install is one env var, and it REPLACES the list rather than
+    prepending to it -- an operator who names a binary should not silently get
+    a different one when theirs is broken.
+    """
+    from dashboard import main
+
+    tried: list[str] = []
+
+    def fake_run(argv, **kwargs):
+        tried.append(argv[0])
+        return subprocess.CompletedProcess(argv, 0, stdout="100.99.99.99\n", stderr="")
+
+    monkeypatch.setenv("TAILSCALE_BIN", r"D:\ts\tailscale.exe")
+    monkeypatch.setattr(main.subprocess, "run", fake_run)
+
+    assert main._tailscale_ip() == "100.99.99.99"
+    assert tried == [r"D:\ts\tailscale.exe"], tried
+
+
+def test_a_nonzero_exit_continues_the_search_rather_than_accepting_stdout(monkeypatch):
+    """
+    `tailscale ip -4` exits non-zero while the daemon is still coming up, and
+    can print a diagnostic to stdout while doing it. That text is not an
+    address, and taking it would hand `resolve_host` a bind target made of an
+    error message.
+    """
+    from dashboard import main
+
+    def fake_run(argv, **kwargs):
+        if argv[0] == "tailscale":
+            return subprocess.CompletedProcess(argv, 1, stdout="not logged in\n", stderr="")
+        return subprocess.CompletedProcess(argv, 0, stdout="100.81.27.81\n", stderr="")
+
+    monkeypatch.delenv("TAILSCALE_BIN", raising=False)
+    monkeypatch.setattr(main.subprocess, "run", fake_run)
+
+    assert main._tailscale_ip() == "100.81.27.81"
 
 
 def _unspecified_spellings() -> list[str]:

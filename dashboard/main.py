@@ -116,30 +116,75 @@ class WildcardBindRefused(RuntimeError):
     """A wildcard bind was requested explicitly. Refused anyway (D-57)."""
 
 
+#: Where to look for the Tailscale CLI, in order.
+#:
+#: THE BARE NAME IS NOT ENOUGH ON WINDOWS, and assuming it was made this
+#: dashboard unstartable on the machine it was written for. The original
+#: lookup ran `["tailscale", "ip", "-4"]` and its docstring justified that with
+#: "the CLI CLAUDE.md already names as installed" -- true, and beside the
+#: point. The Windows installer puts `tailscale.exe` in
+#: `C:\Program Files\Tailscale\` and does NOT add it to PATH, so the bare name
+#: raises FileNotFoundError, which this function correctly maps to "no
+#: address", which `resolve_host` correctly maps to a refusal to start.
+#: Every layer behaved exactly as designed and the dashboard could never run.
+#:
+#: Measured 2026-09-10: Tailscale up and healthy (`100.81.27.81`, three devices
+#: on the tailnet), GUI signed in, and `tailscale ip -4` a CommandNotFound in
+#: PowerShell -- while `"C:\Program Files\Tailscale\tailscale.exe" ip -4`
+#: printed the address immediately.
+#:
+#: The order matters and is deliberate: PATH first, so a Linux box, a dev
+#: machine, or an operator who put it on PATH keeps working unchanged, and the
+#: Windows locations are a FALLBACK rather than a special case.
+TAILSCALE_CANDIDATES: tuple[str, ...] = (
+    "tailscale",
+    r"C:\Program Files\Tailscale\tailscale.exe",
+    r"C:\Program Files (x86)\Tailscale\tailscale.exe",
+)
+
+
 def _tailscale_ip() -> str:
     """
-    This machine's tailnet IPv4, via the CLI CLAUDE.md already names as installed.
+    This machine's tailnet IPv4, from the first Tailscale CLI that answers.
 
     Isolated as its own function so the tests can replace it without a
-    subprocess, and so the failure modes below are all in one place: a missing
+    subprocess, and so the failure modes are all in one place: a missing
     binary, a non-zero exit, a timeout, and an empty stdout are the SAME
     outcome -- no address -- and each is a normal thing to happen on a box that
     just rebooted.
+
+    `TAILSCALE_BIN` overrides the search entirely, for a non-standard install.
+    It is not a security control and does not need to be: the value it produces
+    still goes through `resolve_host`'s wildcard refusal, so the worst a wrong
+    path can do is fail to find an address, which fails closed.
+
+    Returns "" when nothing answers. That is what makes `resolve_host` refuse,
+    and refusing is correct -- this function must never guess an address.
     """
-    try:
-        completed = subprocess.run(
-            ["tailscale", "ip", "-4"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    if completed.returncode != 0:
-        return ""
-    # `tailscale ip -4` prints one address per line; take the first.
-    return completed.stdout.strip().splitlines()[0].strip() if completed.stdout.strip() else ""
+    override = os.environ.get("TAILSCALE_BIN", "").strip()
+    candidates = (override,) if override else TAILSCALE_CANDIDATES
+
+    for binary in candidates:
+        try:
+            completed = subprocess.run(
+                [binary, "ip", "-4"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            # Missing binary at THIS path. Try the next one -- a Windows box
+            # without it on PATH is the normal case, not an error worth
+            # abandoning the search over.
+            continue
+        if completed.returncode != 0:
+            continue
+        text = completed.stdout.strip()
+        if text:
+            # `tailscale ip -4` prints one address per line; take the first.
+            return text.splitlines()[0].strip()
+    return ""
 
 
 def resolve_host() -> str:
