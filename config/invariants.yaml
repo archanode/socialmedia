@@ -97,7 +97,7 @@ higgsfield_credit_reserve_floor: null
 #
 # Absent reads as false. That is the fail-closed direction here: the safe state
 # is "no unattended spend", and a missing key must not switch spending on.
-generation_trigger_enabled: false
+generation_trigger_enabled: true
 
 # --- Competitor outlier-score denominator floor (Phase 4, REQ-008) ----------
 # The minimum number of in-window posts a competitor must have before their
