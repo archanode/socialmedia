@@ -616,6 +616,58 @@ def read_aggregate_verdict(
     )
 
 
+def _panel_inspection_path(
+    rendered_path: pathlib.Path, personas: Sequence[PersonaRecord]
+) -> pathlib.Path:
+    """
+    ONE bounded copy for the whole panel, or the original path unchanged.
+
+    MEASURED 2026-09-10, in production: the panel died on `sandbox:7:0` with
+    `CLIJSONDecodeError: JSON message exceeded maximum buffer size of 1048576
+    bytes` -- the same transport limit `generation.qa_gates
+    .QA_INSPECTION_MAX_EDGE` was created for on 2026-09-03, hitting the one
+    vision path that had never been given the same treatment.
+
+    THE MECHANISM, and why it stayed invisible. `_default_judge` puts a FILE
+    PATH in the prompt, so the model reads the image itself and those bytes come
+    back through the same line-delimited JSON stdout stream, which caps one
+    message at 1MB. A 424KB variant was fine; an 818KB one was marginal; asking
+    `nano_banana_pro` for the 2k resolution its own spec gate requires pushed it
+    over. So this broke only once the pipeline started producing images big
+    enough to PASS its own gates, which is why three earlier live variants gave
+    no warning.
+
+    `qa_gates.inspection_copy` is reused rather than reimplemented: it already
+    carries the measurement, the 1024px bound, and the honest note that these
+    judgements are then about a faithful DOWNSCALE of the published bytes rather
+    than the bytes themselves. That note applies here too.
+
+    Hoisted out of the persona loop because fifteen personas judging fifteen
+    separate decodes of one image would differ only in price.
+
+    TWO deliberate pass-throughs, and neither is a swallowed error:
+
+    * An EMPTY panel makes no calls, so there is nothing to bound. Touching the
+      file would give `run_sandbox(personas=())` a filesystem requirement it has
+      never had -- and `()` is the documented way to say "no panel,
+      deliberately".
+    * A path that cannot be decoded as an image is returned unchanged. This
+      function is a TRANSPORT guard, not a validation step: refusing here would
+      move the failure earlier and describe it worse, and the judge's own call
+      already fails loudly and informatively on a path it cannot read. It is
+      also what keeps injected fake judges -- which never open the file -- from
+      needing a real JPEG on disk.
+    """
+    if not personas:
+        return rendered_path
+    from generation.qa_gates import inspection_copy
+
+    try:
+        return inspection_copy(pathlib.Path(rendered_path))
+    except (OSError, ValueError):
+        return rendered_path
+
+
 def run_sandbox(
     content_variant_id: int,
     rendered_path: pathlib.Path,
@@ -651,6 +703,8 @@ def run_sandbox(
     caller decides what to do about it.
     """
     judge = classifier or _default_judge
+    rendered_path = _panel_inspection_path(rendered_path, personas)
+
     produced: list[SandboxVerdict] = []
     reservations: list[LedgerReservation] = []
 

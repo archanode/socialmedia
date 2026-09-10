@@ -531,3 +531,87 @@ def test_the_verdict_record_admits_a_null_ordinal_for_the_aggregate_only():
     assert dataclasses.is_dataclass(AggregateVerdict)
     assert AggregateVerdict.__dataclass_params__.frozen
     assert SandboxVerdict.__dataclass_params__.frozen
+
+
+def test_the_panel_judges_one_bounded_copy_not_the_full_size_composite(
+    asset_and_variant, tmp_path
+):
+    """
+    The panel died in production on a full-size image. One downscale, hoisted.
+
+    `CLIJSONDecodeError: JSON message exceeded maximum buffer size of 1048576
+    bytes` on `sandbox:7:0`, 2026-09-10 -- the same transport limit
+    `qa_gates.QA_INSPECTION_MAX_EDGE` was created for on 2026-09-03, reached by
+    the one vision path that never got the same treatment. `_default_judge` puts
+    a FILE PATH in the prompt, so the model reads the bytes itself and they come
+    back over the same 1MB-capped stdout stream.
+
+    It stayed hidden because it needs a BIG image to fire: 424KB was fine, 818KB
+    was marginal, and asking `nano_banana_pro` for the 2k resolution the spec
+    gate requires pushed it over. The bug arrived with images good enough to
+    pass our own gates.
+
+    Asserted on what the personas are HANDED, and that they share ONE path:
+    fifteen personas decoding the same image fifteen times differ only in price.
+    """
+    from PIL import Image
+
+    conn, asset_id, variant_id = asset_and_variant
+    big = tmp_path / "rendered.jpg"
+    Image.new("RGB", (2048, 2560), (30, 60, 40)).save(big, quality=95)
+
+    seen: list[pathlib.Path] = []
+
+    class PathRecordingJudge(ScriptedJudge):
+        def __call__(self, rendered_path, *, prompt, schema, on_cost=None):
+            seen.append(pathlib.Path(rendered_path))
+            return super().__call__(
+                rendered_path, prompt=prompt, schema=schema, on_cost=on_cost
+            )
+
+    run_sandbox(
+        variant_id,
+        big,
+        default_panel(),
+        conn=conn,
+        asset_id=asset_id,
+        classifier=PathRecordingJudge([("accept", 0.6)]),
+    )
+
+    assert seen, "no persona was called"
+    assert len(set(seen)) == 1, "each persona decoded its own copy of one image"
+    assert seen[0] != big, "the panel was handed the full-size composite"
+    with Image.open(seen[0]) as shrunk:
+        assert max(shrunk.size) <= 1024
+
+
+def test_an_undecodable_path_reaches_the_judge_unchanged(asset_and_variant, tmp_path):
+    """
+    The downscale is a TRANSPORT guard, not a new validation step.
+
+    Refusing a path that is not an image would move the failure earlier and
+    describe it worse -- the judge's own call already fails loudly on a path it
+    cannot read. It is also what keeps every injected fake judge in this file,
+    none of which opens the file, from needing a real JPEG on disk.
+    """
+    conn, asset_id, variant_id = asset_and_variant
+    missing = tmp_path / "not-an-image.jpg"
+
+    seen: list[pathlib.Path] = []
+
+    class PathRecordingJudge(ScriptedJudge):
+        def __call__(self, rendered_path, *, prompt, schema, on_cost=None):
+            seen.append(pathlib.Path(rendered_path))
+            return super().__call__(
+                rendered_path, prompt=prompt, schema=schema, on_cost=on_cost
+            )
+
+    run_sandbox(
+        variant_id,
+        missing,
+        default_panel(),
+        conn=conn,
+        asset_id=asset_id,
+        classifier=PathRecordingJudge([("accept", 0.6)]),
+    )
+    assert set(seen) == {missing}
