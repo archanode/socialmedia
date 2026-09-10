@@ -141,14 +141,16 @@ def _text(html: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def test_reader_cold_start_returns_all_seven_roles_in_roster_order(db):
+def test_reader_cold_start_returns_every_role_in_roster_order(db):
     members = read_team(db, asset_id=None)
 
-    # NON-VACUITY FLOOR: the roster itself has seven roles, and it is what
-    # `read_team` is meant to be complete over.
-    assert len(AGENT_ROLES) == 7, AGENT_ROLES
+    # NON-VACUITY FLOOR: the roster is what `read_team` is meant to be complete
+    # over, so its size is stated here rather than derived -- otherwise a reader
+    # that returned whatever the roster happened to contain would satisfy this
+    # test by definition. EIGHT since 2026-09-10, when `designer` was added.
+    assert len(AGENT_ROLES) == 8, AGENT_ROLES
 
-    assert len(members) == 7, members
+    assert len(members) == len(AGENT_ROLES), members
     assert tuple(m.agent_role for m in members) == AGENT_ROLES
 
     for member in members:

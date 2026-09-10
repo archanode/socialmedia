@@ -66,6 +66,7 @@ __all__ = [
     "channel_performance_rows",
     "latest_health_run",
     "list_assets",
+    "published_post_rows",
 ]
 
 
@@ -303,6 +304,94 @@ def channel_performance_rows(conn: psycopg.Connection) -> list[dict]:
         )
 
     return out
+
+
+def published_post_rows(
+    conn: psycopg.Connection, *, asset_id: int | None = None, limit: int = 100
+) -> list[dict]:
+    """
+    Every post this system has PUT ON A PLATFORM, newest first. One statement.
+
+    The operator asked for a surface showing "all the posts that the system is
+    posting", and `publications` is the right spine for it rather than
+    `content_items`: an item is something the calendar planned, and most of them
+    are plans. A publication is a thing that exists in the world under the
+    brand's name, which is what somebody opening this page wants to count.
+
+    FAILED AND PENDING ROWS ARE INCLUDED, deliberately. `publications` carries a
+    `status`, and a page listing only `published` rows would report a clean feed
+    on a day when half the attempts failed -- the same class of lie
+    `dashboard/routes/health.py` exists to prevent, where an absence of findings
+    and an absence of checking render identically. The status travels with each
+    row so the template can say which is which.
+
+    LEFT JOIN on `content_variants`, because the caption and the image belong to
+    the selected variant and a hand-written submit
+    (`ops/submit.py::run_submit`) creates one while a recovered or failed
+    publication may have none. An INNER JOIN would silently drop exactly the
+    rows an operator is looking for when something has gone wrong.
+
+    `asset_id=None` is the whole portfolio, matching every other reader here.
+    One statement rather than a lookup per row: Supabase is across the network
+    and per-row chatter is the cost model this project was told to design
+    around (D-03).
+    """
+    rows = conn.execute(
+        """
+        SELECT p.id,
+               p.content_item_id,
+               p.platform_post_id,
+               p.status,
+               p.ai_disclosed,
+               p.published_at,
+               p.error,
+               p.metrics_state,
+               c.platform,
+               c.handle,
+               a.slug,
+               i.kind,
+               v.caption_text,
+               v.asset_path,
+               at.format,
+               at.topic_cluster,
+               at.hook_type,
+               i.is_exploration
+          FROM publications p
+          JOIN channels c ON c.id = p.channel_id
+          JOIN content_items i ON i.id = p.content_item_id
+          JOIN assets a ON a.id = i.asset_id
+          LEFT JOIN content_variants v
+                 ON v.content_item_id = i.id AND v.is_selected
+          LEFT JOIN content_attributes at ON at.content_item_id = i.id
+         WHERE (%s::bigint IS NULL OR i.asset_id = %s::bigint)
+         ORDER BY p.published_at DESC NULLS LAST, p.id DESC
+         LIMIT %s
+        """,
+        (asset_id, asset_id, limit),
+    ).fetchall()
+    return [
+        {
+            "id": int(r[0]),
+            "content_item_id": int(r[1]),
+            "platform_post_id": r[2],
+            "status": r[3],
+            "ai_disclosed": bool(r[4]),
+            "published_at": r[5],
+            "error": r[6],
+            "metrics_state": r[7],
+            "platform": r[8],
+            "handle": r[9],
+            "asset_slug": r[10],
+            "kind": r[11],
+            "caption": r[12],
+            "asset_path": r[13],
+            "format": r[14],
+            "topic_cluster": r[15],
+            "hook_type": r[16],
+            "is_exploration": bool(r[17]),
+        }
+        for r in rows
+    ]
 
 
 def latest_health_run(conn: psycopg.Connection) -> dict:

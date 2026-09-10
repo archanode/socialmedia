@@ -166,6 +166,27 @@ def _as_dict(value: Any) -> dict[str, Any]:
     return {}
 
 
+def _as_list(value: Any) -> list[Any]:
+    """
+    `hypotheses_json` as a list, whatever the adapter handed back.
+
+    The sibling of `_as_dict` and for the same reason: JSONB usually arrives
+    decoded, and a raw connection or a stale adapter registration can still
+    return the JSON text. A hypotheses column that silently rendered as an
+    empty list would hide REQ-011's whole point on the one surface built to
+    show it.
+    """
+    if isinstance(value, list):
+        return value
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except json.JSONDecodeError:
+            return []
+        return parsed if isinstance(parsed, list) else []
+    return []
+
+
 def _strategy_decisions(
     conn: psycopg.Connection, *, asset_id: int | None, roles: tuple[str, ...]
 ) -> dict[str, list[dict[str, Any]]]:
@@ -178,7 +199,8 @@ def _strategy_decisions(
     since neither role ever authors the other's level.
     """
     rows = conn.execute(
-        "SELECT id, level, channel_id, created_by_agent, created_at, run_id "
+        "SELECT id, level, channel_id, created_by_agent, created_at, run_id, "
+        "       status, constraints_json, hypotheses_json "
         "  FROM strategies "
         " WHERE created_by_agent = ANY(%s) "
         "   AND (%s::bigint IS NULL OR asset_id = %s::bigint) "
@@ -197,6 +219,18 @@ def _strategy_decisions(
                 "channel_id": None if row[2] is None else int(row[2]),
                 "created_at": row[4],
                 "run_id": None if row[5] is None else int(row[5]),
+                "status": str(row[6]),
+                # The strategy ITSELF, not a pointer to it. The view read
+                # "strategy #5 (level: portfolio)" until 2026-09-10, which
+                # names a row without saying anything a reader came for -- the
+                # operator's words were "instead of writing for example strategy
+                # #5 (level: portfolio), i want to see what is that actual
+                # strategy". `constraints_json` is what binds every level below;
+                # `hypotheses_json` is REQ-011's falsifiable claim, which is the
+                # part that can turn out to be WRONG and therefore the part
+                # worth reading.
+                "constraints": _as_dict(row[7]),
+                "hypotheses": _as_list(row[8]),
             }
         )
     return by_role

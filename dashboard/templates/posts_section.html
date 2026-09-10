@@ -1,0 +1,94 @@
+{#
+  Every post this system has put on a platform.
+
+  Built on `publications`, not `content_items`: an item is something the
+  calendar PLANNED and most of them are plans, so a page titled Posts that
+  counted items would read several times more active than the brand is.
+
+  FAILED ROWS RENDER, and render differently. A list of successes only would
+  report a clean feed on a day when half the attempts failed -- the same lie
+  `health_section.html` exists to prevent, where nothing-found and
+  nothing-checked look identical unless something makes them differ.
+#}
+<section class="panel" aria-labelledby="posts-heading">
+  <h2 id="posts-heading">Posts</h2>
+
+  {% if posts %}
+  <p>
+    {{ published_count }} live
+    {%- if failed_count %}, <strong>{{ failed_count }} failed</strong>{% endif %}.
+    {%- if posts | length >= posts_limit %}
+    Showing the most recent {{ posts_limit }}.
+    {% endif %}
+  </p>
+
+  {#
+    REQ-002 is the one thing on this page worth shouting about. A published post
+    with `ai_disclosed` false is a compliance problem, not a display detail, so
+    it gets its own line rather than a quiet cell somebody has to scan for.
+  #}
+  {% if undisclosed_count %}
+  <p class="warning-line">
+    {{ undisclosed_count }} published post(s) carry no AI disclosure. REQ-002
+    requires one on every published item — check these before posting again.
+  </p>
+  {% endif %}
+
+  <ul class="post-list">
+    {% for post in posts %}
+    <li class="post-row post-row--{{ post.status }}">
+      <div class="post-row-head">
+        <span class="post-channel">{{ post.platform }} · {{ post.handle }}</span>
+        <span class="post-status post-status--{{ post.status }}">{{ post.status }}</span>
+        {% if post.is_exploration %}
+        {# REQ-012's quota is only meaningful if you can see it being spent. #}
+        <span class="post-badge">exploration</span>
+        {% endif %}
+      </div>
+
+      <p class="post-meta">
+        {{ post.published_at.strftime("%Y-%m-%d %H:%M") if post.published_at else "not published" }}
+        {%- if post.format %} · {{ post.format }}{% endif %}
+        {%- if post.topic_cluster %} · {{ post.topic_cluster }}{% endif %}
+        {%- if post.hook_type %} · {{ post.hook_type }}{% endif %}
+        · item {{ post.content_item_id }}
+        {%- if post.platform_post_id %} · {{ post.platform_post_id }}{% endif %}
+      </p>
+
+      {% if post.caption %}
+      <p class="post-caption">{{ post.caption }}</p>
+      {% else %}
+      <p class="notice-line">
+        No selected variant — nothing was composed for this publication.
+      </p>
+      {% endif %}
+
+      {% if post.error %}
+      <p class="warning-line">{{ post.error }}</p>
+      {% endif %}
+
+      <p class="post-flags">
+        {% if post.ai_disclosed %}
+        AI disclosed
+        {% else %}
+        <strong>NOT AI-disclosed</strong>
+        {% endif %}
+        {%- if post.metrics_state %} · metrics: {{ post.metrics_state }}{% endif %}
+      </p>
+    </li>
+    {% endfor %}
+  </ul>
+
+  {% else %}
+  {#
+    An empty list here means the system has published NOTHING in this scope,
+    which is a real and expected state -- three of this project's phases can be
+    complete with this page empty. It is stated rather than left blank, so it
+    cannot be read as the page failing to load.
+  #}
+  <p class="notice-line">
+    Nothing published yet in this scope. The calendar may still have items
+    planned — this page shows only what reached a platform.
+  </p>
+  {% endif %}
+</section>

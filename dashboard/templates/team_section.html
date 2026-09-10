@@ -37,16 +37,85 @@
       {# --- Decisions --------------------------------------------------- #}
       <div class="team-card-section">
         <h4>Decisions</h4>
+        {#
+          Shows the DECISION, not a pointer to it. This read "strategy #5
+          (level: portfolio)" until 2026-09-10 -- a row id and a level, which
+          names a record without saying anything a reader came for. The
+          constraints are what bind every level below; the hypotheses are
+          REQ-011's falsifiable claims, and they are listed FIRST because they
+          are the part that can turn out to be wrong.
+
+          `<details>` rather than a truncation: a constraints object runs to a
+          few thousand characters and the operator reads this on a phone over
+          Tailscale, so the card stays scannable and the full text is one tap
+          away rather than cut off mid-sentence.
+        #}
         {% if member.decisions %}
         <p>{{ member.decisions | length }} on record.</p>
-        <ul>
+        <ul class="decision-list">
           {% for decision in member.decisions[:5] %}
           <li>
-            {{ decision.kind }} #{{ decision.id }}
             {% if decision.kind == "strategy" %}
-              (level: {{ decision.level }})
-            {% elif decision.kind == "tactic" and decision.target_kpi %}
-              (target: {{ decision.target_kpi }})
+            <span class="decision-head">
+              strategy #{{ decision.id }} &middot; {{ decision.level }}
+              {%- if decision.channel_id %} &middot; channel {{ decision.channel_id }}{% endif %}
+              &middot; <span class="decision-status">{{ decision.status }}</span>
+            </span>
+
+            {% if decision.hypotheses %}
+            <ul class="hypothesis-list">
+              {% for h in decision.hypotheses %}
+              <li>
+                {{ h.get("claim") or h.get("statement") or "unnamed claim" }}
+                {% if h.get("target_kpi") %}
+                <span class="hypothesis-meta">
+                  {{ h.target_kpi }}
+                  {%- if h.get("predicted_direction") %} {{ h.predicted_direction }}{% endif %}
+                  {%- if h.get("threshold") is not none %} &ge; {{ h.threshold }}{% endif %}
+                  {%- if h.get("evaluation_window_days") %} over {{ h.evaluation_window_days }}d{% endif %}
+                </span>
+                {% endif %}
+              </li>
+              {% endfor %}
+            </ul>
+            {% else %}
+            <p class="notice-line">No hypotheses recorded on this strategy.</p>
+            {% endif %}
+
+            {% if decision.constraints %}
+            <details class="decision-detail">
+              <summary>{{ decision.constraints | length }} constraint group(s)</summary>
+              <dl>
+                {% for key, value in decision.constraints.items() %}
+                <dt>{{ key }}</dt>
+                <dd>
+                  {% if value is mapping %}
+                  <dl class="constraint-inner">
+                    {% for subkey, subvalue in value.items() %}
+                    <dt>{{ subkey }}</dt>
+                    <dd>{{ subvalue }}</dd>
+                    {% endfor %}
+                  </dl>
+                  {% elif value is string %}
+                  {{ value }}
+                  {% else %}
+                  {{ value }}
+                  {% endif %}
+                </dd>
+                {% endfor %}
+              </dl>
+            </details>
+            {% endif %}
+
+            {% else %}
+            <span class="decision-head">
+              tactic #{{ decision.id }}
+              {%- if decision.target_kpi %} &middot; {{ decision.target_kpi }}{% endif %}
+              {%- if decision.eval_window_days %} &middot; graded over {{ decision.eval_window_days }}d{% endif %}
+            </span>
+            {% if decision.mechanism %}
+            <p class="decision-mechanism">{{ decision.mechanism }}</p>
+            {% endif %}
             {% endif %}
           </li>
           {% endfor %}

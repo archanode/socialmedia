@@ -777,3 +777,146 @@ details[open] .chevron {
   margin: 0;
   padding-left: var(--space-md);
 }
+
+/* ---------------------------------------------------------------------------
+   Posts (Plan 09-08). Every post that reached a platform.
+
+   The status is carried as a MODIFIER class rather than an inline colour, so a
+   failed publication is visually distinct from a live one at a glance on a
+   phone -- the whole reason failed rows are on this page at all.
+   --------------------------------------------------------------------------- */
+
+.post-list {
+  list-style: none;
+  margin: var(--space-md) 0 0;
+  padding: 0;
+}
+
+.post-row {
+  border-left: 3px solid var(--success-fg);
+  background: var(--secondary);
+  border-radius: var(--radius);
+  padding: var(--space-3) var(--space-md);
+  margin-bottom: var(--space-md);
+}
+
+.post-row--failed {
+  border-left-color: var(--critical-fg);
+}
+
+.post-row--pending {
+  border-left-color: var(--warning-fg);
+}
+
+.post-row-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  align-items: baseline;
+}
+
+.post-channel {
+  font-weight: var(--weight-semibold);
+}
+
+.post-status {
+  font-size: var(--text-label);
+  color: var(--success-fg);
+  background: var(--success-bg);
+  padding: 0 var(--space-sm);
+  border-radius: var(--radius);
+}
+
+.post-status--failed {
+  color: var(--critical-fg);
+  background: var(--critical-bg);
+}
+
+.post-badge {
+  font-size: var(--text-label);
+  color: var(--warning-fg);
+  background: var(--warning-bg);
+  padding: 0 var(--space-sm);
+  border-radius: var(--radius);
+}
+
+.post-meta,
+.post-flags {
+  font-size: var(--text-label);
+  color: var(--ink-soft);
+  margin: var(--space-xs) 0 0;
+}
+
+/* The caption is the post. Wrapped rather than clamped: an operator checking
+   what went out under the brand's name needs all of it, and a truncated caption
+   is exactly the "what am I even approving" problem one surface over. */
+.post-caption {
+  margin: var(--space-sm) 0 0;
+  white-space: pre-wrap;
+  max-width: 70ch;
+}
+
+/* ---------------------------------------------------------------------------
+   Team decisions. The strategy ITSELF, not a pointer to it.
+
+   Read "strategy #5 (level: portfolio)" until 2026-09-10. The hypotheses come
+   first because they are the falsifiable part; the constraints sit behind a
+   <details> because they run to a few thousand characters and this is read on a
+   phone.
+   --------------------------------------------------------------------------- */
+
+.decision-list {
+  list-style: none;
+  margin: var(--space-sm) 0 0;
+  padding: 0;
+}
+
+.decision-list > li {
+  border-top: 1px solid var(--secondary);
+  padding: var(--space-sm) 0;
+}
+
+.decision-head {
+  font-size: var(--text-label);
+  color: var(--ink-soft);
+}
+
+.decision-status {
+  font-weight: var(--weight-semibold);
+}
+
+.hypothesis-list {
+  margin: var(--space-xs) 0 0;
+  padding-left: var(--space-md);
+}
+
+.hypothesis-meta {
+  display: block;
+  font-size: var(--text-label);
+  color: var(--ink-soft);
+}
+
+.decision-mechanism {
+  margin: var(--space-xs) 0 0;
+  max-width: 70ch;
+}
+
+.decision-detail {
+  margin-top: var(--space-sm);
+  font-size: var(--text-label);
+}
+
+.decision-detail dt {
+  font-weight: var(--weight-semibold);
+  margin-top: var(--space-sm);
+}
+
+.decision-detail dd {
+  margin: 0 0 0 var(--space-md);
+  color: var(--ink-soft);
+}
+
+.constraint-inner dt {
+  font-weight: var(--weight-regular);
+  font-style: italic;
+}
