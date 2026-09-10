@@ -1,6 +1,13 @@
 # HANDOFF — read this first when you come back
 
-**Written:** 2026-08-25 16:05 · **Updated:** 2026-09-08 · **Commits:** 408
+**Written:** 2026-08-25 16:05 · **Updated:** 2026-09-10 · **Commits:** 528
+
+**⚡ 2026-09-10: THE SYSTEM RAN FOR THE FIRST TIME.** One strategy cascade against live
+models — 4 strategies, 8 tactics, 7 planned posts, **$2.3748** of real spend, the first
+this system has ever made. The critics **blocked** the strategy and were right to. Four
+defects surfaced that no amount of reading the code had found, three fixed the same day.
+**Read the 2026-09-10 section below before anything else** — the table further down this
+header describes the state on 2026-09-08 and is no longer the whole picture.
 
 **WHERE THE BUILD ACTUALLY IS.** Two phases are sealed. Four more are built and
 audited but **not one of them passed verification**, and none is ticked in
@@ -86,6 +93,227 @@ anything else in `cb3ff4d`. The code on disk in the service's checkout
 the merge. **One restart picks it up.** Per the 2026-09-01 warning further down
 this file: do not assume a restart happened because a document said it was due —
 this one was checked.
+
+---
+
+## 2026-09-10 — THE SYSTEM RAN FOR THE FIRST TIME. READ THE FOUR DEFECTS IT FOUND.
+
+**This is the day the build stopped being a build.** The strategy cascade executed against live
+models, the CMO wrote a strategy, five critics reviewed it, the calendar planned seven posts, and
+the system spent its first money: **$2.3748 across 17 model calls**, exactly the seventeen
+`strategy.cascade.expected_model_calls` predicted for a two-channel asset.
+
+Everything below was found by *running* it. None of it was visible from reading the code, and that
+is the point of this section.
+
+### Where the numbers actually stand
+
+| | before today | now |
+|---|---|---|
+| `pipeline_runs` | 1123, all `tracer` | 1133 tracer + **1 strategy (completed)** + 6 generation |
+| `strategies` | 0 | **4** (portfolio, asset, 2× channel) |
+| `tactics` | 0 | **8** |
+| `content_items` | 4 | **11** (7 planned) |
+| `cost_ledger` | 0 rows, $0.00 | **17 rows, $2.3748** |
+| `post_scores` | 0 | 0 |
+| `generation_jobs` | 0 | 0 |
+| migrations | 18 applied, 019 pending | **19 applied, 0 pending** |
+
+Commits: **528**. Phases 7, 8 and 9-waves-1-2 merged to `main` in `64d2e60` (112 commits) —
+before that merge the running service had none of them.
+
+### The critics blocked the strategy, and they were right
+
+`approved: false`. All four strategies sit in `draft`;
+`activation_refusals: {"*": "critique blocked; every level stays draft and reviewable"}`.
+
+Three critics approved. Two blocked, and **both objections are good**:
+
+- **Growth & Analytics** caught the CMO setting `min_observations_for_strategy_change: 25` as a
+  flat literal and cited REQ-005's requirement that the count be *"computed from that attribute's
+  own observed variance, not a hardcoded constant"*. Its words: *"this slice encodes the exact
+  thing the invariant forbids."* **The governance layer caught its own chief strategist laundering
+  a constant into a rule, unprompted, on the first run.** That is the single most encouraging
+  result of the day and it is worth more than the strategy it blocked.
+- **Community Manager** blocked on `reply_scope: "human-reviewed"` having no operational
+  definition, and flagged that a blocking human SLA may be incompatible with unattended operation.
+
+**Do not "fix" this by relaxing the critique.** Fix the two objections in the CMO's constraint
+writing and re-run.
+
+### Four defects, all found by running, in the order they bite
+
+**1. `kind` was a constant, and it was the expensive one. FIXED — `22d14cb`.**
+All seven planned items came out `kind='video'` from `DEFAULT_KIND`, a tracer placeholder whose own
+comment promised plan 05-02 would replace it "from the channel's platform". 05-02 never landed and
+nothing ever passed `kind=`. Five of the seven carried non-video formats — two `carousel`, a
+`single_image`, a `static_image`, a `text_graphic` — and would have gone to **Kling at ~8 credits
+per 5s instead of Nano Banana at ~2 credits an image**: four times the price, to render a video for
+a post specified as a still. 05-02's own plan could not have worked either — Instagram takes both.
+
+Fixed by making the agent that invents a format declare its lane: `ChannelVocabulary.format_lanes`
+maps every `format` value to `"image"` or `"video"`, validated to cover the list **exactly**.
+Reading the lane off the format string was the tempting alternative and is worse than it looks —
+`"image" in value` works for the six values that exist today and breaks silently on `story_poll`.
+`DEFAULT_KIND` is retired to `None` and the `kind=` parameter is gone from the signature.
+**⚠ The 7 planned items still carry the old `kind='video'`. Re-run the cascade.**
+
+**2. A workless asset dead-lettered every tick. FIXED — `979bee2`.**
+`uat-brand` — zero rows in any generation-input status, and no prospect of ever having any — failed
+with `BrandKitIncomplete` and paged the operator over Telegram, while `ginrummysuper` completed in
+the same tick. 96 identical pages a day, with the one real alert arriving in the middle of them.
+The kit was loaded at step 2 and work not looked for until step 4. The check is not weakened, only
+moved behind "is there work" — an asset with a missing kit AND queued work still fails as loudly,
+and a test pins that.
+
+**3. The Tailscale lookup could never find the CLI on Windows. FIXED — `3229b08`.**
+`_tailscale_ip` ran the bare name `tailscale`, justified by "the CLI CLAUDE.md already names as
+installed". Installed it is; on PATH it is not — the Windows installer puts it in
+`C:\Program Files\Tailscale\`. FileNotFoundError → "no address" → `TailscaleUnavailable` → refuse to
+bind. **Four correct behaviours composing into a dashboard that could not start.** The operator hit
+it as "I installed Tailscale perfectly but the command is not recognised", which was the correct
+diagnosis of a defect that was ours. Search is now PATH-first with Program Files fallback and a
+`TAILSCALE_BIN` override. Every pre-existing test stubbed `_tailscale_ip` wholesale, which is
+exactly how it survived.
+
+**4. THE ONE STILL OPEN: six tests have been red on `main` since 2026-09-08.**
+WINDOWS entry filed. `test_the_inventory_lists_exactly_the_keys_that_are_null_on_disk`,
+`test_each_null_keys_getter_refuses_and_names_the_key[competitor_median_min_n | exploration_floor |
+higgsfield_credit_reserve_floor]`, `test_a_criterion_gated_on_a_null_key_names_it_and_the_key_is_
+still_null[1|3]`, and `test_the_calendar_stage_refuses_while_the_exploration_floor_is_null`.
+
+**Confirmed to predate today's work by stashing all of it and re-running from the unmodified
+checkout.** Every one asserts a *deployment state* — that a governance key is still null — and the
+operator has since set `exploration_floor` (0.15), `higgsfield_credit_reserve_floor` (300) and
+`competitor_median_min_n` (10). **They fail because the operator did the right thing.**
+
+This was the **third instance of one pattern** found today; the other two were fixed the same day
+(`test_the_generation_trigger_is_off_by_default`, and the same exploration-floor claim in
+`test_strategy_cascade.py`). Both now **force** the state under test instead of inheriting it from
+live config, which keeps the property under test forever and keeps testing it on the occasion that
+matters — a fresh install where nobody has decided yet.
+
+**The fix is not deleting the assertions.** Two of them encode a genuinely valuable inventory of
+which production symbol each null key disables. That inventory should survive, re-expressed against
+a forced null.
+
+### Why it stayed hidden for two days, which matters more than the six tests
+
+The full suite takes **75+ minutes** — it is network-bound against Supabase, not CPU-bound — and
+`pyproject.toml` declares a `slow` marker with **no `addopts` excluding it**, so
+`test_live_one_strategy_cycle_end_to_end` and the generation live tracer **run by default and spend
+real money on every full-suite run**. So nobody runs it. This project's habit of running the suite
+in chunks is a consequence of that, not a preference. Decide whether `slow` should be opt-in.
+
+**Related, now reproduced:** the captured Higgsfield fixtures
+(`tests/fixtures/generation/poll_text2image_soul_v2_{queued,in_progress}.json`) are overwritten with
+fresh UUIDs, timestamps and seeds **by the live paid test run**. That closes the open question in
+the window filed this morning. `tests/fixtures/generation/README.md` states those files are verbatim
+captures and cites WINDOWS #4 — the last time this project shipped a fake whose shape was invented,
+which cost a live incident. Reverted each time; nothing fabricated has been committed. Still open:
+nothing *stops* it, and a `git add -A` on the wrong day makes the README's central claim false.
+
+### What is live right now
+
+- **Service** `MediaSystemOrchestrator` running, restarted by the operator after the alert fix.
+  Registered jobs: `trigger:tracer`, `trigger:generation`, `job:reaper`, `job:backup`, `job:health`,
+  `job:metrics`. `research`, `strategy` and `learning` correctly absent — those flags are still
+  false.
+- **Dashboard** on the tailnet at **`http://100.81.27.81:8420`**, reachable from the operator's
+  iPhone. ⚠ **Started by hand, not a service** — it dies with the session. Install it:
+  `.\ops\install_service.ps1 -ServiceName MediaSystemDashboard -EntryModule dashboard.main -LogFile logs\dashboard.log`
+  in an elevated PowerShell.
+- **Brand kit complete.** `config/assets/brand/ginrummysuper/` loads with 11 colours. Palette signed
+  off by the operator; the CTA is `#2EA313` (the email spec's dark stop) because white on the bright
+  stop `#7AE830` is **1.57:1**, failing even the large-text bar. Verdana dropped — the stack is 100%
+  OFL and runs on any host, which keeps the desktop-vs-VPS decision unconstrained.
+- **Governance:** `generation_trigger_enabled: true`, `exploration_floor: 0.15`,
+  `higgsfield_credit_reserve_floor: 300`, `competitor_median_min_n: 10`. Ten keys still null.
+- **Channels:** all three `gated`. Nothing publishes without Telegram approval.
+
+### The north-star metric has no sensor — measured, not inferred
+
+The Singular MCP connector was authenticated and the live account queried. **`creative_id` and
+`tracker_creative_id` ARE supported groupable dimensions**, so the mechanism `attribution.
+per_post_param` was built against is real — that half of the standing `[M]` upgrades to `[V]`.
+
+The load-bearing half is refuted. Over **180 days every attributed row is paid Facebook**, carrying
+Meta ad IDs; 2,363 tracker installs, 1,424 tracker clicks, and **not one row for
+`gin.sng.link/D2ghj/1517/2ixb`**. Over 90 days `Organic` holds 7,565 installs with `Creative ID =
+N/A` and the whole window shows **3** tracker clicks. `creative_id` is populated by ad **networks**
+pushing creative metadata, not by a `pcrid` on a link, and Singular's `Organic` bucket is the
+**unattributed** bucket — not our social traffic.
+
+**Appending a per-post `pcrid` would decorate a link that attributes nothing**, and Stage 6 would
+read an honest zero for every post forever. A metric that always returns zero is indistinguishable
+from content that never works, and REQ-005/REQ-006 would faithfully accumulate evidence that nothing
+helps — the learning loop optimising against a dead sensor.
+
+**Two tests are outstanding, both operator actions:** the operator clicked the bio link on an
+**iPhone** and installed on 2026-09-10; zero tracker clicks had registered at the time of checking,
+and installs lag, so **re-check the next day**. An **Android** test was requested and is the
+decisive one, because it separates two live hypotheses the iOS test cannot: *iOS attribution gap*
+(the link works, iOS cannot be matched without IDFA — SKAN covers ad-network installs only, and this
+account's SKAN data confirms it: 563 postbacks, every one from paid Facebook or AdWords, against
+2,857 iOS organic installs in the same window) versus *the link is simply broken or unused*. Android
+is 62% of organic installs (4,701 vs 2,857), and Play's install referrer is deterministic and
+consent-free, so if it attributes there the design survives for the majority of the audience.
+
+If neither attributes, the fallback is a **first-party redirector** on the existing Vercel site —
+`/g/<post-uuid>` logs the click to Supabase and 302s to the store with `referrer=` (Play) or `ct=`
+(App Store). That gives per-post clicks for 100% of traffic with no MMP, and keeps install
+attribution wherever the platform allows it. **Clicks are not installs** — the relationship must be
+an explicit REQ-011 hypothesis the system tests, never an assumption it inherits.
+
+### What is NOT built, and what to do next
+
+**The brief source is the one thing standing between this system and its first generated post.**
+Generation ran, completed, and started nothing:
+
+```json
+{ "pending": [], "started": [], "started_none_because": "no_brief_source" }
+```
+
+`brief_for` has no production default **by design** — the stage's docstring is right that a default
+would be it inventing creative direction. Phase 3's VERIFICATION deferred it explicitly:
+`deferred: "A production brief source (what a post is ABOUT)" → addressed_in: Phase 5`. Phase 5
+delivered constraints, tactics and a calendar — but **not per-post subjects**, and that gap is only
+visible once both phases exist and you try to run them together.
+
+**The design is agreed with the operator (2026-09-10) and not yet built:** a **bounded per-post Art
+Director call** — tactic + the item's already-assigned `topic_cluster` + constraints + exploration
+flag in, `occasion_brief` and `scene_prompt` out. Haiku, one call, ~$0.01–0.03 per post, ~$1/month
+at 7 posts/week. That is CLAUDE.md's "specialists as bounded functions", not deliberation.
+`orchestrator.agent_stage.run_structured_call` is the right tool — bounded, schema-constrained,
+raises rather than returning a plausible nothing, and reports true cost via `on_cost` so REQ-009's
+ledger gets the real number.
+
+**What is already there and does NOT need building:** `content_attributes` already carries
+`topic_cluster` per item (7 rows, written by `strategy/allocator.py`), and `topic_cluster` is
+already in `strategy.correlation.CATEGORICAL_COLUMNS`, so the learning loop already expects it. An
+early assumption that topic selection was missing was **wrong** — checked and corrected.
+
+**Also not built:** the **strategy view** (there is no page showing what the CMO wrote, the
+hypotheses in it, or the critics' verdicts — `/team` shows agents, not strategy), and Phase 9
+**09-06** (frequency override wired into the calendar + its dashboard surface) and **09-07** (the
+`dashboard/` containment scan). Both plans exist and 09-06's dependencies are landed.
+
+### Do this first, in this order
+
+1. **Re-run the cascade.** ~$2.40. The 7 planned items carry the old `kind='video'` and descend from
+   a strategy the critics blocked. `trigger_emergency_strategy_rerun(6)` — operator-initiated, not
+   gated by `strategy_trigger_enabled`. **This also validates the new `format_lanes` prompt against
+   a live model**, which no test currently does without spending money.
+2. **Fix the two critic objections** in how the CMO writes constraints, or the re-run blocks again
+   for the same reasons — which would at least prove the critics are consistent.
+3. **Build the brief source.** Nothing generates until it exists.
+4. Strategy view, then 09-06, then 09-07.
+
+**A second `topic_priorities` defect, noticed and not chased:** channel 5 (Facebook) came back with
+three entries whose `topic_cluster` and `target_mix` are both `None`, while channel 4 (Instagram)
+got properly structured entries. The SMM agent emitted a different shape for the second channel, and
+the allocator assigned clusters to Facebook's posts anyway — from somewhere other than that
+strategy. Worth finding out from where.
 
 ---
 
