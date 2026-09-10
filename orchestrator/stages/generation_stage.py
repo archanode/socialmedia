@@ -879,7 +879,16 @@ def _claimable_items(
 #: measured options, which is a smaller failure than a plausible default: a
 #: guess here spends the operator's credits on a model nobody chose, and the
 #: only evidence of the choice would be the invoice.
-LANE_JOB_TYPES: dict[str, str] = {"image": "nano_banana_pro"}
+LANE_JOB_TYPES: dict[str, str] = {
+    "image": "nano_banana_pro",
+    # DECIDED by the operator 2026-09-10, after `hf generate cost` measured the
+    # five candidates as a dry run: kling3_0_turbo 7.5 credits, veo3_1_lite 8,
+    # kling3_0 8.75, kling2_6 10, seedance_2_0_mini 12.5 (5s, 9:16, 720p). The
+    # cheapest of them, chosen on price with nothing yet measured about quality
+    # -- which is a fact worth writing down rather than dressing up, because the
+    # first video post is the measurement.
+    "video": "kling3_0_turbo",
+}
 
 #: Vendor params sent with every job on a lane, beyond the per-post ones.
 #:
@@ -902,7 +911,24 @@ LANE_JOB_TYPES: dict[str, str] = {"image": "nano_banana_pro"}
 #: Per-lane rather than global: the video lane's params are a different set on a
 #: model nobody has chosen yet, and a shared dict would invite sending an image
 #: param to a video model.
-LANE_PARAMS: dict[str, dict[str, str]] = {"image": {"resolution": "2k"}}
+LANE_PARAMS: dict[str, dict[str, str]] = {
+    "image": {"resolution": "2k"},
+    # 9:16 and 1080p are MECHANICAL, not art direction, which is why they live
+    # here and override whatever aspect ratio the Art Director returns for a
+    # video item. `generation/assembly.py` composes every cut to exactly
+    # 1080x1920 (TARGET_WIDTH/TARGET_HEIGHT) and `qa_gates` requires that exact
+    # resolution -- so a clip generated at any other shape is scaled and padded,
+    # and a 720p one is UPSCALED into the gate's target. Asking Kling for
+    # 1080p 9:16 makes the source match the destination and nothing is
+    # invented on the way.
+    #
+    # It costs: `hf generate cost` measured 7.5 credits at 720p against 10 at
+    # 1080p for the same 5 seconds. At four clips that is 40 credits, ~$1.32 a
+    # video against ~$0.07 for a still -- so video is roughly twenty times the
+    # price of an image post and the calendar's format mix is a spending
+    # decision, not only a creative one.
+    "video": {"aspect_ratio": "9:16", "resolution": "1080p", "duration": "5"},
+}
 
 
 class GenerationLaneUndecided(RuntimeError):
@@ -958,17 +984,29 @@ def art_directed_brief(conn: Any, item: dict[str, Any]) -> ItemBrief:
     job_type = job_type_for(item["kind"])
     direction = art_direction.load_direction(conn, item["id"])
     brief = art_direction.direct_one_post(conn, item["id"], direction=direction)
+    if item["kind"] == "video" and not brief.clip_prompts:
+        raise DirectionInputMissing(
+            f"item {item['id']} is on the video lane and the Art Director "
+            f"returned no shot list. `generate_variant` requires one prompt per "
+            f"shot -- a single generated clip tops out around 5-10s and "
+            f"engagement peaks at 15-30s [E], so a one-clip plan cannot reach a "
+            f"publishable length."
+        )
     return ItemBrief(
         occasion_brief=brief.occasion_brief,
         scene_prompt=brief.scene_prompt,
         platform=direction.platform,
         job_type=job_type,
         kind=item["kind"],
+        clip_prompts=tuple(brief.clip_prompts) or None,
         # D-64, confirmed by the operator against a measured A/B on this
         # asset's own brand: the image model draws the copy block whenever a
         # still carries text. The logo is composited either way.
         text_in_image=item["kind"] == "image",
         text_treatment=direction.layout_tactic or None,
+        # LANE_PARAMS goes LAST so its mechanical values win: a video cut has to
+        # be 9:16 to survive the spec gate, and that is not the Art Director's
+        # call to make differently.
         params={
             "aspect_ratio": brief.aspect_ratio,
             **LANE_PARAMS.get(item["kind"], {}),

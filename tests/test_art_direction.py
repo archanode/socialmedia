@@ -371,15 +371,36 @@ def test_the_image_lane_maps_to_the_stacks_decided_model():
     assert generation_stage.job_type_for("image") == "nano_banana_pro"
 
 
+def test_the_video_lane_is_decided_now():
+    """
+    kling3_0_turbo, operator 2026-09-10, chosen on measured price.
+
+    This test read `job_type_for("video")` RAISES until the operator picked a
+    model. Kept as the positive assertion rather than deleted, because the pair
+    below it is what actually carries the property -- and because a video lane
+    that silently lost its generator again would otherwise fail only at 3am, in
+    the stage, on a real item.
+    """
+    assert generation_stage.job_type_for("video") == "kling3_0_turbo"
+
+
 def test_an_undecided_lane_refuses_and_names_it():
     """
-    Falling back to the image model would be the tempting shape and is worse:
-    a video item rendered as a still SUCCEEDS, spends credits, and produces an
-    artifact the calendar did not ask for.
+    The refusal survives its first customer being served.
+
+    Falling back to the image model would be the tempting shape and is worse: an
+    item rendered on the wrong lane SUCCEEDS, spends credits, and produces an
+    artifact the calendar did not ask for -- while looking like a working
+    system. `video` was the live example until it was decided; the control it
+    proved is not about video, so it is asserted here on a lane nothing has
+    ever decided.
     """
     with pytest.raises(generation_stage.GenerationLaneUndecided) as refusal:
-        generation_stage.job_type_for("video")
-    assert "video" in str(refusal.value)
+        generation_stage.job_type_for("audio")
+    assert "audio" in str(refusal.value)
+    assert "nano_banana_pro" not in str(refusal.value), (
+        "the refusal must not read as an offer to render it as something else"
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -122,6 +122,7 @@ from publish.orchestrator import (  # noqa: E402
     publish_item,
 )
 from publish.upload import public_url_for, upload_asset  # noqa: E402
+from agents.hypotheses import formats_for
 from strategy.correlation import CATEGORICAL_COLUMNS  # noqa: E402
 
 __all__ = [
@@ -331,6 +332,34 @@ def _media_type_for_kind(kind: str) -> str | None:
     return MEDIA_TYPE_FOR_KIND.get(str(kind).strip().lower())
 
 
+def _placement_kwargs(platform: str, content_format: str | None) -> dict[str, Any]:
+    """
+    The payload keys a format's PLACEMENT requires, or nothing at all.
+
+    Instagram takes `contentType: "story"` for Stories and omits it for feed
+    posts and reels (`connectors/payload_builders.py`), so the whole mapping is
+    "story placements get a contentType, everything else gets nothing".
+
+    An unknown format returns `{}` and the payload is byte-identical to what it
+    was before placements existed. That matters more than it looks: every post
+    this system has published so far went out with no `contentType`, and a
+    change here that started sending one for a feed post would be a silent
+    change to live behaviour on the one path that touches a real account.
+
+    NOT OBSERVED YET. `contentType` is documented and has never been exercised
+    on a live post through this bridge. The first Story published through it is
+    the measurement, and until then this is a documented shape rather than a
+    proven one -- the same standing the Facebook disclosure field had before
+    D-49 settled it, and it should be watched the same way.
+    """
+    spec = formats_for(platform).get(str(content_format or "").strip().lower())
+    if not spec:
+        return {}
+    if spec.get("placement") == "story":
+        return {"content_type": "story"}
+    return {}
+
+
 def post_info_for(
     conn: Any,
     *,
@@ -340,6 +369,7 @@ def post_info_for(
     media_items: Sequence[dict] | None = None,
     privacy_level: str = SELF_ONLY,
     content_uuid: str | None = None,
+    content_format: str | None = None,
 ) -> dict:
     """
     THE production payload construction site. Dispatch only -- it builds nothing.
@@ -370,7 +400,22 @@ def post_info_for(
         # Stories AND carousels [CITED], so there is no unobserved media type to
         # gate on. `publish/guard.py` omits Instagram from its probe list for the
         # same reason and cites the same line.
-        return build_instagram_post_info(media_items=media_items, caption=caption)
+        # PLACEMENT, from the platform catalogue rather than from the caller's
+        # opinion. `agents/hypotheses.py::PLATFORM_FORMATS` is what says a
+        # `story_image` is a Story and a `reel` is not, and `contentType` is
+        # omitted for feed and reels and sent only for Stories -- so a format
+        # the catalogue does not know contributes nothing and the payload is
+        # exactly what it was before this existed.
+        #
+        # Derived here rather than passed as a boolean by every call site: the
+        # publish path already learned once, on 2026-08-31, what happens when
+        # something about WHICH channel a post is for is decided by the caller
+        # instead of looked up.
+        return build_instagram_post_info(
+            media_items=media_items,
+            caption=caption,
+            **_placement_kwargs(platform_key, content_format),
+        )
 
     if platform_key == "tiktok":
         return build_tiktok_post_info(
@@ -1060,6 +1105,14 @@ def submit_variant(
                 platform=platform,
                 caption=item["caption"],
                 kind=item["kind"],
+                # The calendar's format decides the PLACEMENT -- a story_image
+                # is a Story and a reel is not. `None` for a hand-written item,
+                # which has no calendar row, and the payload is then exactly
+                # what it was before placements existed. Applied at BOTH
+                # variant-publishing call sites: the operator path and the
+                # dashboard's, because a placement that held on one of them
+                # would post the same item two different ways.
+                content_format=item["format"],
                 privacy_level=privacy_level,
                 content_uuid=item["content_uuid"],
             )
@@ -1169,10 +1222,12 @@ def _publishable_variant(conn: Any, content_item_id: int) -> dict:
                  SELECT 1 FROM generation_jobs gj
                   WHERE gj.id = cv.generation_job_id
                     AND gj.variant_id = cv.id
-               ) AS has_lineage
+               ) AS has_lineage,
+               at.format
           FROM content_items ci
           LEFT JOIN content_variants cv
             ON cv.content_item_id = ci.id AND cv.is_selected
+          LEFT JOIN content_attributes at ON at.content_item_id = ci.id
          WHERE ci.id = %s
          ORDER BY cv.id
          LIMIT 1
@@ -1192,6 +1247,7 @@ def _publishable_variant(conn: Any, content_item_id: int) -> dict:
         qa_json,
         generation_job_id,
         has_lineage,
+            content_format,
     ) = row
 
     if variant_id is None:
@@ -1270,6 +1326,10 @@ def _publishable_variant(conn: Any, content_item_id: int) -> dict:
         "variant_id": variant_id,
         "asset_path": asset_path,
         "caption": caption_text,
+        # The format the CALENDAR assigned, carried so the payload builder can
+        # ask the catalogue what placement it is. `None` for a hand-written
+        # item, which has no calendar row and therefore no placement to honour.
+        "format": content_format,
     }
 
 
@@ -1632,6 +1692,14 @@ def resolve_pending_approval(
                 platform=platform,
                 caption=item["caption"],
                 kind=item["kind"],
+                # The calendar's format decides the PLACEMENT -- a story_image
+                # is a Story and a reel is not. `None` for a hand-written item,
+                # which has no calendar row, and the payload is then exactly
+                # what it was before placements existed. Applied at BOTH
+                # variant-publishing call sites: the operator path and the
+                # dashboard's, because a placement that held on one of them
+                # would post the same item two different ways.
+                content_format=item["format"],
                 privacy_level=privacy_level,
                 content_uuid=item["content_uuid"],
             )

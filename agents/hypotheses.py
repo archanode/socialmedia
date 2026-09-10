@@ -100,6 +100,8 @@ __all__ = [
     "AgentRole",
     "CASCADE_MECHANICAL_KEYS",
     "CONSTRAINT_DOMAINS",
+    "PLATFORM_FORMATS",
+    "formats_for",
     "ChannelVocabulary",
     "CritiqueVerdict",
     "Hypothesis",
@@ -204,6 +206,72 @@ CONSTRAINT_DOMAINS: dict[str, str] = {
     "measurement": "growth_analytics",
     "community": "community_manager",
 }
+
+#: What each platform can actually PUBLISH, and what each format costs to make.
+#:
+#: The operator, 2026-09-10: "the system should generate all kinds of social
+#: media content, in different types relevant to the channel and not just
+#: regular posts, but also stories, reels, carousels, videos -- i want the
+#: system to use the full potential of each social channel."
+#:
+#: Before this, the SMM INVENTED its `format` vocabulary from nothing and
+#: happened to return `["single_image", "carousel", "reel"]` for Instagram and
+#: `["single_image"]` for Facebook -- so the Facebook channel, which is the
+#: larger audience by an order of magnitude, was silently limited to stills
+#: because one model call did not think of anything else. A vocabulary invented
+#: per run is also a vocabulary that drifts between runs, which is the thing
+#: REQ-021's attribute analysis cannot survive.
+#:
+#: WHY THIS IS A CATALOGUE AND NOT A PREFERENCE. Each entry says three things
+#: the rest of the system needs and cannot infer:
+#:   * `lane`      -- which generator makes it, and the two differ by ~20x in
+#:                    price (a still is ~$0.07, a four-shot video ~$1.32).
+#:   * `placement` -- what the PUBLISH payload has to say. Instagram takes
+#:                    `contentType: "story"` for Stories and omits it for feed
+#:                    and reels (`connectors/payload_builders.py`), so a format
+#:                    whose placement nobody recorded cannot be posted correctly
+#:                    however well it is generated.
+#:   * `aspect`    -- mechanical, not art direction. A Story or Reel is 9:16 or
+#:                    it is letterboxed; a feed still is 4:5.
+#:
+#: NOT A CLAIM ABOUT WHAT THE BRIDGE HAS BEEN OBSERVED DOING. `contentType` and
+#: `shareToFeed` are documented in the payload builder from Zernio's own docs
+#: and neither has been exercised on a live post. The first Story published
+#: through this is the measurement, and it should be watched rather than
+#: assumed -- the same discipline the Facebook disclosure probe is held to.
+PLATFORM_FORMATS: dict[str, dict[str, dict[str, str]]] = {
+    "instagram": {
+        "single_image": {"lane": "image", "placement": "feed", "aspect": "4:5"},
+        "carousel": {"lane": "image", "placement": "feed", "aspect": "4:5"},
+        "reel": {"lane": "video", "placement": "reel", "aspect": "9:16"},
+        "story_image": {"lane": "image", "placement": "story", "aspect": "9:16"},
+        "story_video": {"lane": "video", "placement": "story", "aspect": "9:16"},
+    },
+    "facebook": {
+        "single_image": {"lane": "image", "placement": "feed", "aspect": "4:5"},
+        "carousel": {"lane": "image", "placement": "feed", "aspect": "4:5"},
+        "native_video": {"lane": "video", "placement": "feed", "aspect": "9:16"},
+        "reel": {"lane": "video", "placement": "reel", "aspect": "9:16"},
+        "story_image": {"lane": "image", "placement": "story", "aspect": "9:16"},
+    },
+    "tiktok": {
+        "video": {"lane": "video", "placement": "feed", "aspect": "9:16"},
+        "photo_carousel": {"lane": "image", "placement": "feed", "aspect": "9:16"},
+    },
+}
+
+
+def formats_for(platform: str) -> dict[str, dict[str, str]]:
+    """
+    Every format one platform can publish, or `{}` for a platform we do not know.
+
+    `{}` rather than a raise, and the caller decides: the cascade uses this to
+    TELL the SMM what is available, and a platform with no catalogue entry
+    should degrade to the old behaviour -- the SMM choosing for itself -- rather
+    than stopping a strategy run for a channel somebody added this morning.
+    """
+    return dict(PLATFORM_FORMATS.get(str(platform or "").strip().lower(), {}))
+
 
 #: Constraint keys the cascade reads MECHANICALLY, owned by no critic.
 #:

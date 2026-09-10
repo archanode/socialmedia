@@ -41,7 +41,13 @@ import json
 from decimal import Decimal
 from typing import Any, Callable
 
-from agents.hypotheses import ChannelVocabulary, CritiqueVerdict, StrategyOutput, TacticOutput
+from agents.hypotheses import (
+    ChannelVocabulary,
+    CritiqueVerdict,
+    StrategyOutput,
+    TacticOutput,
+    formats_for,
+)
 from agents import roster as roster_module
 from agents.roster import GROWTH_AGENT_ROLE, spec_for
 from db.client import log_event
@@ -257,6 +263,48 @@ _UNTRUSTED_CONSTRAINTS_FRAMING = (
 )
 
 
+def _platform_formats_block(platform: str) -> list[str]:
+    """
+    The formats this platform can actually publish, handed to the SMM.
+
+    WHY THE SMM IS TOLD RATHER THAN TRUSTED. It used to invent the `format`
+    vocabulary from nothing, and on 2026-09-10 it returned three formats for
+    Instagram and ONE for Facebook -- so the larger audience by an order of
+    magnitude got stills only, because a single model call did not think of
+    anything else. That is not a judgement it was equipped to make: which
+    formats exist is a fact about the platform and the publish adapter, not a
+    strategy decision.
+
+    It is still a CHOICE, though -- the list is offered, not imposed. A channel
+    with no video budget this cycle should be able to leave reels out, and
+    `agents/hypotheses.py::PLATFORM_FORMATS` records the price difference
+    precisely so that choice is made with the cost visible.
+
+    An unknown platform contributes NOTHING to the prompt rather than an empty
+    list, so a channel added faster than this catalogue degrades to the old
+    behaviour instead of being told it has no formats at all.
+    """
+    catalogue = formats_for(platform)
+    if not catalogue:
+        return []
+    lines = [
+        "",
+        f"## Formats {platform} can publish",
+        "Choose `format` from these. You do not have to use them all, but you "
+        "may not invent one that is not here -- what a platform accepts is a "
+        "fact about the platform, not a strategy decision. The lane is what "
+        "the format COSTS: an image post is a few cents and a multi-shot video "
+        "is over a dollar, so a format mix is a spending decision as much as a "
+        "creative one.",
+    ]
+    for name, spec in sorted(catalogue.items()):
+        lines.append(
+            f"- `{name}`: {spec['lane']} lane, {spec['placement']} placement, "
+            f"{spec['aspect']}"
+        )
+    return lines
+
+
 def _constraints_block(title: str, constraints: dict[str, Any]) -> list[str]:
     """
     One parent-constraints section: static framing, then the delimited object.
@@ -452,9 +500,10 @@ def cascade_channel_level(
                 "either \"image\" or \"video\" -- exactly those two strings, "
                 "every format covered, nothing extra. This is which generator "
                 "makes the post, and the two cost very differently, so you "
-                "declare it for the formats you just invented rather than "
-                "leaving it to be guessed from the name. A `carousel` of "
-                "stills is \"image\"; a `reel` is \"video\".",
+                "declare it for the formats you choose rather than leaving it "
+                "to be guessed from the name. A `carousel` of stills is "
+                "\"image\"; a `reel` is \"video\".",
+                *_platform_formats_block(channel_platform),
                 *_constraints_block(
                     "Asset constraints (binding)", asset_row.constraints
                 ),
