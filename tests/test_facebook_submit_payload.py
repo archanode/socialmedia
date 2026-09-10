@@ -103,12 +103,14 @@ def test_instagram_payload_is_unchanged_by_the_facebook_fix(derived_url):
     assert post_info == {"isAiGenerated": True, "caption": "hi"}
 
 
-def test_facebook_still_refuses_without_a_disclosure_probe(derived_url):
+def test_facebook_refuses_an_undisclosed_caption(derived_url):
     """
     REQ-002 is NOT what WINDOWS #12 was about, and must survive its fix.
 
-    Making Facebook buildable by making it undisclosed would look exactly like
-    success from the CLI, which is why this is asserted rather than assumed.
+    Renamed from `..._without_a_disclosure_probe`, because the old name was a
+    lie after D-49 and the lie is why the bug below survived. It passed a
+    caption of "hi" AND an absent probe row and asserted a refusal, so it could
+    not tell which of the two did the refusing -- and the answer had changed.
     """
     with pytest.raises(PlatformError) as excinfo:
         submit.post_info_for(
@@ -121,9 +123,26 @@ def test_facebook_still_refuses_without_a_disclosure_probe(derived_url):
     assert "REQ-002" in str(excinfo.value)
 
 
-def test_facebook_builds_once_the_probe_exists(derived_url):
+def test_facebook_builds_with_a_disclosed_caption_and_NO_probe_row(derived_url):
+    """
+    The regression this file was missing, and it cost the largest channel.
+
+    `publish/guard.py` has `test_facebook_no_longer_needs_a_probe_row`, written
+    so nobody "restores" the probe gate they remember. Nobody wrote the twin for
+    the PAYLOAD CONSTRUCTION SITE, and that is precisely where the pre-D-49 half
+    survived: `ops.submit._facebook_disclosure_confirmed` went on reading
+    `capability_probes` for `provenance_info` pass-through -- a mechanism D-49
+    resolved NEGATIVE, so no probe could ever legitimately exist. Every Facebook
+    publish was therefore refused before approval, and it read as a correct
+    fail-closed default rather than as the bug it was. D-49's own summary is
+    "Facebook publishes again... this unblocked the LARGEST channel: 35K
+    followers against Instagram's 1,885."
+
+    `_FakeConn(False)` is the whole point: NO probe row of any kind, and the
+    payload must still build.
+    """
     post_info = submit.post_info_for(
-        _FakeConn(True),
+        _FakeConn(False),
         platform="facebook",
         caption="Knock at the right moment. Made with AI.",
         kind="image",
@@ -131,9 +150,30 @@ def test_facebook_builds_once_the_probe_exists(derived_url):
     )
     assert post_info["mediaItems"] == [{"type": "photo", "url": derived_url}]
     # REQ-002: both sub-fields, per WR-01 -- a half-object passes every check we
-    # own and still reaches Meta undisclosed.
+    # own and still reaches Meta undisclosed. Still sent because Meta documents
+    # it [V]; it is simply not what discloses on our path.
     assert post_info["provenance_info"]["is_gen_ai"] is True
     assert post_info["provenance_info"]["provenance_type"]
+
+
+def test_a_probe_row_does_not_rescue_an_undisclosed_facebook_caption(derived_url):
+    """
+    The other direction, and the one that would be dangerous to get wrong.
+
+    If the probe were still consulted anywhere, a recorded row could make an
+    undisclosed caption build -- publishing undisclosed AI content to a 35K
+    page while every check reported green. The caption is the only thing that
+    decides, so a probe row must change nothing at all.
+    """
+    with pytest.raises(PlatformError) as excinfo:
+        submit.post_info_for(
+            _FakeConn(True),
+            platform="facebook",
+            caption="no disclosure anywhere in this one",
+            kind="image",
+            content_uuid=UUID,
+        )
+    assert "REQ-002" in str(excinfo.value)
 
 
 def test_video_kind_derives_the_video_media_type(derived_url):

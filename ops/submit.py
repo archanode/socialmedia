@@ -100,11 +100,11 @@ from connectors.ports import PlatformError  # noqa: E402
 from connectors.zernio_client import ZernioPublisher  # noqa: E402
 from db.client import log_event  # noqa: E402
 from publish.guard import (  # noqa: E402
+    AI_DISCLOSURE_CAPTION_MARKER,
     CAPABILITY_AI_DISCLOSURE,
     CAPABILITY_PUBLIC_VISIBILITY,
     DISCLOSURE_FIELDS,
     capability_probe_passed,
-    facebook_media_types_of,
 )
 from ops.graduation import (  # noqa: E402
     DEMOTED_BY_SAFETY_GATE,
@@ -411,9 +411,7 @@ def post_info_for(
             ]
         return build_facebook_post_info(
             media_items=items,
-            disclosure_confirmed=_facebook_disclosure_confirmed(
-                conn, media_items=items, kind=kind
-            ),
+            disclosure_confirmed=_facebook_disclosure_confirmed(caption),
             caption=caption,
         )
 
@@ -424,36 +422,48 @@ def post_info_for(
     )
 
 
-def _facebook_disclosure_confirmed(
-    conn: Any, *, media_items: Sequence[dict] | None, kind: str
-) -> bool:
+def _facebook_disclosure_confirmed(caption: str) -> bool:
     """
-    Has `provenance_info` been OBSERVED forwarded, for EVERY media type in this post?
+    Does the caption about to go out carry the AI disclosure? (D-49)
 
-    The media-type set is derived by `publish.guard.facebook_media_types_of` --
-    the guard's own function, called rather than re-implemented. The guard runs
-    the identical derivation over the built payload moments later, and two
-    copies of "which media types are in here" is two chances to disagree about
-    which probe row is required. There is one copy.
+    This function used to read `capability_probes` and ask whether
+    `provenance_info` had been OBSERVED forwarded by Zernio. D-49 retired that
+    question by answering it: WINDOWS #17 / Open Question 2 resolved NEGATIVE --
+    Zernio exposes no structured AI-disclosure field for Facebook at all -- so
+    on this platform the CAPTION is the REQ-002 mechanism, and there is no flag
+    elsewhere that could be covering for it.
 
-    A mixed photo+video post needs BOTH rows. That is not extra caution: Meta
-    documents `provenance_info` on the Page `/photos` edge `[V]` and nowhere in
-    the `/videos` or Reels parameter lists `[V-negative]`, so the two are
-    genuinely different claims and observing one says nothing about the other.
+    THE BUG THIS FIXES, because it stranded the largest channel silently.
+    `publish/guard.py` and `connectors/payload_builders.py` were both moved to
+    the caption route by D-49; this call site was not, and nothing failed
+    loudly. It kept computing `disclosure_confirmed` from a probe row for a
+    mechanism D-49 had just established can never be observed -- so no probe
+    could legitimately ever exist, `build_facebook_post_info` was handed False
+    on every call, and every Facebook publish was refused before approval. The
+    decision's own summary reads "D-49 -- Facebook publishes again. This
+    unblocked the LARGEST channel: 35K followers against Instagram's 1,885",
+    and the effect of leaving this function behind was the exact opposite of
+    that, for nine days, reported as a correct fail-closed default.
+
+    `publish/guard.py`'s `test_facebook_no_longer_needs_a_probe_row` exists to
+    stop somebody "restoring" the probe gate they remember. It guards the guard;
+    nobody wrote the equivalent for this construction site, which is why the
+    stale half survived. There is one now.
+
+    WHAT THIS IS NOT. It is not a weakening of REQ-002 and not the caller
+    asserting something it has not checked. `build_facebook_post_info` checks the
+    caption for the same marker INDEPENDENTLY and refuses first with the more
+    actionable message; `publish/guard.py` checks it again against the payload
+    actually about to go out; and `generation/compliance.py` fails a
+    Facebook-destined caption that lacks it before it ever reaches publish. Three
+    independent readings of the real bytes, each on every publish. That is
+    STRICTER than the probe it replaces, which was recorded once and trusted
+    forever.
+
+    The marker is read from `publish.guard` rather than restated, so this
+    module has no fourth copy of the phrase to drift.
     """
-    if media_items:
-        media_types = facebook_media_types_of(media_items)
-    else:
-        # No media items at all. The builder is about to refuse this outright
-        # (REQ-029: a Facebook post with no media is text-only or link-only), so
-        # the value returned here never decides anything -- but it is computed
-        # honestly rather than short-circuited to True, because a future caller
-        # who loosened the builder must not inherit a silent "yes".
-        media_types = (_media_type_for_kind(kind) or "any",)
-    return all(
-        capability_probe_passed(conn, "facebook", CAPABILITY_AI_DISCLOSURE, media_type)
-        for media_type in media_types
-    )
+    return AI_DISCLOSURE_CAPTION_MARKER in str(caption or "").casefold()
 
 
 def _resolve_asset(conn: Any, slug: str) -> int:
