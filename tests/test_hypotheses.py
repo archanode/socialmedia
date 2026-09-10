@@ -96,6 +96,11 @@ def valid_vocabulary(**overrides) -> dict:
         "cta_type": ["follow", "comment"],
         "length_bucket": ["short", "medium"],
         "time_block": ["morning", "evening"],
+        # Two formats, two DIFFERENT lanes. A helper where both were "video"
+        # would let `columns()` and the allocator's derivation pass while
+        # collapsed to a constant -- the shape of the defect this field exists
+        # to stop.
+        "format_lanes": {"talking_head": "video", "b_roll": "image"},
     }
     payload.update(overrides)
     return payload
@@ -473,7 +478,16 @@ def test_a_blank_vocabulary_value_is_rejected(column):
 
 def test_the_vocabulary_columns_are_exactly_the_categorical_attribute_columns():
     vocabulary = ChannelVocabulary.model_validate(valid_vocabulary())
-    assert tuple(vocabulary.model_dump()) == ATTRIBUTE_COLUMNS
+    # `model_dump()` carries every field; `columns()` carries the ATTRIBUTE
+    # fields. They stopped being the same set when `format_lanes` was added --
+    # it is metadata ABOUT the format vocabulary, not a seventh category to
+    # decorrelate, and handing a Mapping to the pairwise design would be a
+    # category whose "levels" are its keys.
+    assert tuple(vocabulary.columns()) == ATTRIBUTE_COLUMNS
+    assert set(vocabulary.model_dump()) - set(ATTRIBUTE_COLUMNS) == {"format_lanes"}, (
+        "a NEW field reached ChannelVocabulary without a decision about "
+        "whether it is an attribute column; see columns() and _NON_COLUMN_FIELDS"
+    )
     sql = MIGRATION.read_text(encoding="utf-8")
     start = sql.index("CREATE TABLE IF NOT EXISTS content_attributes")
     body = sql[start : sql.index(");", start)]

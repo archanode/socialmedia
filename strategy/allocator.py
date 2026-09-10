@@ -215,9 +215,24 @@ DESIGN_CYCLE_WEEKS = 13
 #: and quietly re-plan a week the previous attempt had already designed.
 DESIGN_EPOCH = dt.datetime(2024, 1, 1, tzinfo=dt.timezone.utc)
 
-#: The `content_items.kind` the tracer writes. One value because the tracer is
-#: one channel; 05-02 draws it from the channel's platform.
-DEFAULT_KIND = "video"
+#: ~~The `content_items.kind` the tracer writes.~~ RETIRED 2026-09-10.
+#:
+#: This was `"video"`, described as a tracer placeholder that "05-02 draws from
+#: the channel's platform". 05-02 never landed, nothing ever passed `kind=`, and
+#: on the first real calendar this system produced ALL SEVEN planned items came
+#: out `video` -- including two `carousel`, a `single_image`, a `static_image`
+#: and a `text_graphic`. Those five would have gone to Kling at ~8 credits per
+#: 5s instead of Nano Banana at ~2 credits an image: four times the price, to
+#: render a video for a post specified as a still.
+#:
+#: `kind` is now derived PER ITEM from the format the design assigned it, via
+#: `ChannelVocabulary.lane_for`. There is no default, because the default was
+#: the defect: a fixed value cannot be right for a channel that posts more than
+#: one shape, and the platform cannot decide it either -- Instagram takes both.
+#:
+#: The agent that invents a format now declares its lane alongside it, and a
+#: format with no declared lane refuses rather than falling back.
+DEFAULT_KIND = None
 
 #: The `content_items.status` a freshly planned item starts in.
 PLANNED_STATUS = "planned"
@@ -584,7 +599,6 @@ def build_week_calendar(
     slots: int,
     vocabulary: ChannelVocabulary,
     floor: float,
-    kind: str = DEFAULT_KIND,
     status: str = PLANNED_STATUS,
     week_index: int | None = None,
     bandit: Callable[[Mapping[str, str]], Any] | None = None,
@@ -634,11 +648,17 @@ def build_week_calendar(
                 hours=index * HOURS_PER_WEEK / slots
             )
             is_exploration = index in exploring
+            # The lane is a property of THIS item's assigned format, not of the
+            # week, the channel or the platform. `lane_for` raises on a format
+            # with no declared lane, and that raise is inside the transaction
+            # on purpose: a week that plans some items and refuses others would
+            # leave a calendar whose gaps look like a smaller week.
+            item_kind = vocabulary.lane_for(combinations[index]["format"])
             content_item_id = _insert_content_item(
                 conn,
                 asset_id=asset_id,
                 tactic_id=tactic_id,
-                kind=kind,
+                kind=item_kind,
                 planned_for=planned_for,
                 is_exploration=is_exploration,
                 status=status,

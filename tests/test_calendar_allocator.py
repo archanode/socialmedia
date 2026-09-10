@@ -31,6 +31,8 @@ import pathlib
 
 import pytest
 
+from pydantic import ValidationError
+
 from agents.hypotheses import ChannelVocabulary
 from strategy import allocator as allocator_module
 from strategy.allocator import (
@@ -1253,3 +1255,141 @@ def _tactic_for(conn, seed) -> int:
             ),
         ).fetchone()[0]
     )
+
+
+# ---------------------------------------------------------------------------
+# The generation lane is a property of the item's format, not of the week
+# ---------------------------------------------------------------------------
+#
+# OBSERVED 2026-09-10 on the first real calendar this system ever produced. All
+# seven planned items came out `kind='video'` from `DEFAULT_KIND`, a tracer
+# placeholder whose own comment said plan 05-02 would replace it "from the
+# channel's platform". 05-02 never landed and nothing ever passed `kind=`. Five
+# of the seven carried non-video formats -- two `carousel`, a `single_image`, a
+# `static_image` and a `text_graphic` -- and would have gone to Kling at ~8
+# credits per 5s instead of Nano Banana at ~2 credits an image. Four times the
+# price, to render a video for a post specified as a still.
+#
+# Deriving from the platform could never have worked: Instagram takes both.
+
+
+def test_kind_is_derived_per_item_from_its_own_assigned_format(clean_b5_tables):
+    """
+    A week whose formats span both lanes must produce items in both.
+
+    The seeded vocabulary maps `screen_capture` to image and the other two
+    formats to video, so a week wide enough to use all three is the direct
+    refutation of a constant. THE NON-VACUITY FLOOR MATTERS MORE THAN THE
+    ASSERTION HERE: with a vocabulary whose formats all shared one lane, a
+    hardcoded `kind` and a correct derivation are indistinguishable, which is
+    exactly how the original defect went unnoticed for a whole phase.
+    """
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn)
+    tactic_id = _tactic_for(conn, seed)
+
+    calendar = build_week_calendar(
+        conn,
+        asset_id=seed.asset_id,
+        channel_id=seed.channel_id,
+        tactic_id=tactic_id,
+        week_start=WEEK_START,
+        slots=9,
+        vocabulary=vocabulary(),
+        floor=TEST_EXPLORATION_FLOOR,
+    )
+
+    rows = conn.execute(
+        "SELECT i.kind, a.format FROM content_items i "
+        "JOIN content_attributes a ON a.content_item_id = i.id "
+        "WHERE i.id = ANY(%s)",
+        (list(calendar.content_item_ids),),
+    ).fetchall()
+
+    lanes = vocabulary().format_lanes
+    # NON-VACUITY FLOOR: this week really did use formats from both lanes, so
+    # "kinds match formats" is a claim a constant could not satisfy.
+    assert len({lanes[fmt] for _, fmt in rows}) == 2, (
+        f"the week used only one lane {[(k, f) for k, f in rows]}; a constant "
+        f"kind would pass the assertion below and prove nothing"
+    )
+    for kind, fmt in rows:
+        assert kind == lanes[fmt], (
+            f"item with format {fmt!r} was planned as {kind!r}, but that "
+            f"format's declared lane is {lanes[fmt]!r}"
+        )
+
+
+def test_a_format_with_no_declared_lane_refuses_the_whole_week(clean_b5_tables):
+    """
+    Fail closed, and take the transaction with it.
+
+    A week that planned the items it understood and skipped the rest would
+    leave a calendar whose gaps are indistinguishable from a smaller week --
+    the same reason `build_week_calendar` is one transaction in the first
+    place. So the refusal must leave NO items behind, not merely fewer.
+    """
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn)
+    tactic_id = _tactic_for(conn, seed)
+
+    # A vocabulary assembled around the model's validator -- the shape a
+    # hand-written fixture or a future loader could still produce.
+    undeclared = vocabulary().model_copy(
+        update={"format_lanes": {"talking_head": "video"}}
+    )
+
+    before = conn.execute("SELECT count(*) FROM content_items").fetchone()[0]
+    with pytest.raises(ValueError, match="no declared lane"):
+        build_week_calendar(
+            conn,
+            asset_id=seed.asset_id,
+            channel_id=seed.channel_id,
+            tactic_id=tactic_id,
+            week_start=WEEK_START,
+            slots=6,
+            vocabulary=undeclared,
+            floor=TEST_EXPLORATION_FLOOR,
+        )
+    after = conn.execute("SELECT count(*) FROM content_items").fetchone()[0]
+    assert after == before, (
+        f"the refused week left {after - before} orphaned content_items behind; "
+        f"a partial calendar reads as a smaller week, not as a failure"
+    )
+
+
+def test_the_vocabulary_refuses_a_lane_map_that_does_not_cover_its_formats():
+    """
+    The construction-time half. `lane_for` raising is the backstop; this is the
+    gate that means a live model's vocabulary cannot reach the allocator
+    half-declared in the first place.
+    """
+    with pytest.raises(ValidationError, match="No lane declared for"):
+        ChannelVocabulary.model_validate(
+            {**VOCABULARY, "format_lanes": {"talking_head": "video"}}
+        )
+
+    with pytest.raises(ValidationError, match="Lane declared for absent"):
+        ChannelVocabulary.model_validate(
+            {
+                **VOCABULARY,
+                "format_lanes": {**VOCABULARY["format_lanes"], "ghost": "image"},
+            }
+        )
+
+
+def test_format_lanes_is_not_handed_to_the_pairwise_design_as_an_attribute():
+    """
+    `columns()` iterates `model_fields`, so a new field silently becomes a
+    seventh category to decorrelate -- and a Mapping is not a vocabulary of
+    levels. The exclusion is deliberate and this pins it.
+    """
+    assert "format_lanes" not in vocabulary().columns()
+    assert set(vocabulary().columns()) == {
+        "hook_type",
+        "format",
+        "topic_cluster",
+        "cta_type",
+        "length_bucket",
+        "time_block",
+    }

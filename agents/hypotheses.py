@@ -89,7 +89,7 @@ No DB access, no imports from `strategy/`. This is a leaf.
 from __future__ import annotations
 
 import math
-from typing import Annotated, Any, Literal, get_args
+from typing import Annotated, Any, Literal, Mapping, get_args
 
 from pydantic import Field, StringConstraints, model_validator
 
@@ -122,6 +122,13 @@ __all__ = [
 #: is not closed. The tuple is derived FROM the Literal below, so there is
 #: exactly one spelling of these three strings in the codebase.
 TargetKPI = Literal["percentile_rank", "composite_score", "breakout_rate"]
+
+#: The two generation lanes. `content_items.kind` takes one of these, and it
+#: selects WHICH GENERATOR RUNS -- Nano Banana at ~2 credits an image, or Kling
+#: at ~8 credits per 5 seconds. Written as a Literal so a vocabulary naming a
+#: third lane is refused at parse time rather than reaching the stage that
+#: would have to decide what to do with it.
+Lane = Literal["image", "video"]
 
 #: Runtime view of `TargetKPI`. Derived, never restated.
 KPI_VOCABULARY: tuple[str, ...] = get_args(TargetKPI)
@@ -416,6 +423,88 @@ class ChannelVocabulary(StageOutput):
     length_bucket: tuple[NonBlank, ...] = Field(min_length=1)
     time_block: tuple[NonBlank, ...] = Field(min_length=1)
 
+    format_lanes: Mapping[NonBlank, Lane] = Field(min_length=1)
+    """
+    Which GENERATION LANE each `format` value is made on -- image or video.
+
+    THE AGENT THAT INVENTS A FORMAT DECLARES ITS LANE. `format` is free text by
+    design: the SMM agent names the shapes a channel actually posts, and a
+    closed enum here would stop it describing a channel honestly. But `format`
+    and `content_items.kind` are different things -- one is a learnable
+    attribute, the other selects which generator runs -- and nothing connected
+    them.
+
+    OBSERVED 2026-09-10, on the first real calendar this system ever produced.
+    `strategy/allocator.py` wrote `DEFAULT_KIND = "video"` for all seven planned
+    posts, a tracer placeholder whose own comment said plan 05-02 would replace
+    it from the channel's platform. 05-02 never landed and nothing ever passed
+    `kind=`. Five of the seven carried formats that are not video --
+    `single_image`, `static_image`, `text_graphic`, and two `carousel` -- and
+    would have gone to Kling at 8 credits per 5 seconds instead of Nano Banana
+    at 2 credits an image. Four times the price, to render a video for a post
+    specified as a still.
+
+    WHY THE MAP AND NOT A DERIVATION. Reading the lane off the format string --
+    `"image" in value` -- works for exactly the six values that exist today and
+    breaks silently the first time an agent writes `story_poll`, `duet` or
+    `carousel_v2`. Guessing a lane from plausible-looking text is the shape
+    this codebase refuses everywhere else, and it would be refusing it here at
+    the one place where the wrong answer spends four times the money.
+
+    Deriving from the PLATFORM was 05-02's plan and cannot work either:
+    Instagram takes both stills and video, so the platform decides nothing.
+
+    The validator below requires this to cover `format` EXACTLY -- every value
+    mapped, nothing extra. A partial map would leave the allocator to default
+    for the remainder, which is the behaviour being removed.
+    """
+
+    @model_validator(mode="after")
+    def _lanes_cover_formats_exactly(self) -> "ChannelVocabulary":
+        declared = set(self.format_lanes)
+        formats = set(self.format)
+        missing = sorted(formats - declared)
+        extra = sorted(declared - formats)
+        if missing or extra:
+            raise ValueError(
+                "format_lanes must name a lane for every format and nothing "
+                "else. "
+                + (f"No lane declared for: {missing}. " if missing else "")
+                + (f"Lane declared for absent format(s): {extra}. " if extra else "")
+                + "A format with no lane cannot be planned -- the allocator "
+                "refuses rather than defaulting, because the default it used "
+                "to take sent stills to the video generator at 4x the cost."
+            )
+        return self
+
+    #: Fields that are NOT `content_attributes` columns. `format_lanes` is
+    #: metadata ABOUT the format vocabulary, not a seventh attribute to
+    #: decorrelate -- and `columns()` iterates `model_fields`, so without this
+    #: the map itself would be handed to the pairwise design as a category.
+    _NON_COLUMN_FIELDS = frozenset({"format_lanes"})
+
     def columns(self) -> dict[str, tuple[str, ...]]:
         """The vocabulary keyed by `content_attributes` column name."""
-        return {name: getattr(self, name) for name in type(self).model_fields}
+        return {
+            name: getattr(self, name)
+            for name in type(self).model_fields
+            if name not in self._NON_COLUMN_FIELDS
+        }
+
+    def lane_for(self, format_value: str) -> str:
+        """
+        The generation lane for one assigned format. Raises if undeclared.
+
+        The validator makes this unreachable for a vocabulary built through
+        the model, which is the point: this raise is for a vocabulary
+        assembled some other way -- a hand-written fixture, a future loader --
+        so the refusal exists at the point of USE as well as of construction.
+        """
+        try:
+            return str(self.format_lanes[format_value])
+        except KeyError:
+            raise ValueError(
+                f"format {format_value!r} has no declared lane; refusing to "
+                f"guess between image and video. Declared: "
+                f"{sorted(self.format_lanes)}"
+            ) from None

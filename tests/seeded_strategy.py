@@ -229,6 +229,16 @@ VOCABULARY = {
     "cta_type": ["follow", "comment"],
     "length_bucket": ["short", "medium"],
     "time_block": ["morning", "midday", "evening"],
+    # Every format declares its generation lane. Deliberately NOT all one
+    # value: a double where every format is `video` would let the allocator
+    # collapse back to a constant and still pass, which is the defect this
+    # field exists to stop (all seven items of the first real calendar came out
+    # `video`, five of them wrongly).
+    "format_lanes": {
+        "talking_head": "video",
+        "b_roll": "video",
+        "screen_capture": "image",
+    },
 }
 
 

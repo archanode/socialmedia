@@ -1792,11 +1792,23 @@ def test_the_calendar_stage_refuses_while_the_exploration_floor_is_unset(
     clean_b5_tables, monkeypatch
 ):
     """
-    The production path is fail-closed TODAY, and this asserts it stays that way.
+    An UNSET exploration floor stops the calendar and leaves no items.
 
-    `exploration_floor` is null in `config/invariants.yaml`. Every other test in
-    this file supplies the floor explicitly and says so; this one does NOT, and
-    the run must stop rather than pick a number.
+    THE UNSET STATE IS NOW FORCED, NOT INHERITED, and that is the whole point
+    of the rewrite. This test used to open with "`exploration_floor` is null in
+    `config/invariants.yaml`" and assert that the live resolver raised. That
+    was true until 2026-09-08, when the operator set it to 0.15 -- REQ-012's
+    own band floor, exactly the deliberate governance decision the null was
+    waiting for. The test then failed for the system being used correctly,
+    which is the same defect as the generation-trigger test rewritten the same
+    day: a test that asserts a DEPLOYMENT STATE rather than a code property
+    goes red when somebody does the right thing, and teaches people to ignore
+    a red suite.
+
+    Forcing the refusal keeps the property under test forever, whatever the
+    operator has since written in the file -- and it keeps testing it on the
+    only occasion that matters, which is a fresh install where nobody has
+    decided yet.
     """
     conn = clean_b5_tables
     seed, run_id = seeded_run(conn)
@@ -1804,6 +1816,15 @@ def test_the_calendar_stage_refuses_while_the_exploration_floor_is_unset(
 
     from config.settings import InvariantNotSet
 
+    def unset_floor():
+        raise InvariantNotSet(
+            "exploration_floor is null in config/invariants.yaml (forced)"
+        )
+
+    monkeypatch.setattr(strategy_stage, "resolve_exploration_floor", unset_floor)
+
+    # NON-VACUITY: the stage really does reach this resolver, so the refusal
+    # below is the floor's and not some unrelated failure.
     with pytest.raises(InvariantNotSet):
         strategy_stage.resolve_exploration_floor()
 

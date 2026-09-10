@@ -440,13 +440,21 @@ def cascade_channel_level(
                 "## Two constraints keys are REQUIRED and are read mechanically",
                 "`posts_per_week`: an integer from 1 to "
                 f"{MAX_POSTS_PER_WEEK}. The calendar is sized from this.",
-                "`vocabulary`: an object with exactly these six keys -- "
+                "`vocabulary`: an object with exactly these SEVEN keys -- "
                 "hook_type, format, topic_cluster, cta_type, length_bucket, "
-                "time_block -- each a non-empty list of short lowercase "
-                "identifiers. These are the ONLY attribute values this "
-                "channel's posts may use for the period. Choose them now, "
-                "before any outcome is known: an attribute vocabulary chosen "
-                "after the fact cannot support attribute-level analysis.",
+                "time_block, format_lanes. The first six are each a non-empty "
+                "list of short lowercase identifiers. These are the ONLY "
+                "attribute values this channel's posts may use for the period. "
+                "Choose them now, before any outcome is known: an attribute "
+                "vocabulary chosen after the fact cannot support "
+                "attribute-level analysis.",
+                "`format_lanes`: an object mapping EVERY value in `format` to "
+                "either \"image\" or \"video\" -- exactly those two strings, "
+                "every format covered, nothing extra. This is which generator "
+                "makes the post, and the two cost very differently, so you "
+                "declare it for the formats you just invented rather than "
+                "leaving it to be guessed from the name. A `carousel` of "
+                "stills is \"image\"; a `reel` is \"video\".",
                 *_constraints_block(
                     "Asset constraints (binding)", asset_row.constraints
                 ),
