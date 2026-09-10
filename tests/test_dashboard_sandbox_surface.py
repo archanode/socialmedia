@@ -158,9 +158,39 @@ def _text(html: str) -> str:
 
 
 def _approve_form(html: str) -> str:
-    """The approve form's markup, or "" if there is none."""
-    match = re.search(r"<form\b.*?</form>", html, flags=re.S)
-    return match.group(0) if match else ""
+    """
+    The approve form's markup, or "" if there is none.
+
+    SELECTED BY ITS ACTION, NOT BY BEING FIRST ON THE PAGE. The original
+    helper took `re.search(r"<form\\b.*?</form>")` -- the first form in the
+    document -- which was the approve form right up until Plan 09-01 put the
+    project selector's own `<form method="get">` into `base.html`'s shared
+    nav. From that commit on, every page in this dashboard opens with a form
+    that has nothing to do with approvals, and this helper returned THAT one.
+
+    THE VACUITY FLOOR DID ITS JOB, and that is the part worth keeping.
+    `assert "Approve" in clean` went red immediately -- so this never became a
+    test that passed while proving nothing, which is the failure mode the
+    floor exists to prevent. What it DID become is a test that was red for a
+    reason with no bearing on its own subject: it could no longer tell "the
+    sandbox vetoed the operator's button" from "the helper grabbed the wrong
+    form", because both arrive as the same red. A guard that catches the
+    displacement is not the same as a selector that cannot be displaced, and
+    only the second one leaves D-61 actually under test.
+
+    Matching on `action="/approvals/<id>/approve"` ties the helper to the
+    thing the test is about. The count floor below is the other half -- a
+    helper that finds two forms and returns one of them is back to guessing,
+    and `approvals_row.html` really does render a second `/approve` form in
+    its `retry` branch.
+    """
+    forms = re.findall(r"<form\b.*?</form>", html, flags=re.S)
+    approve = [f for f in forms if re.search(r'action="/approvals/\d+/approve"', f)]
+    assert len(approve) <= 1, (
+        f"{len(approve)} approve forms on the page; this helper returns one and "
+        "the comparison would silently be about whichever came first"
+    )
+    return approve[0] if approve else ""
 
 
 # ---------------------------------------------------------------------------
