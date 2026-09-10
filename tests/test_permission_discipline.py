@@ -1564,6 +1564,23 @@ CASCADE_PACKAGES = ("agents", "community", "learning", "strategy")
 CASCADE_EXTRA_MODULES = (
     "orchestrator/stages/strategy_stage.py",
     "orchestrator/stages/learning_stage.py",
+    # The production brief source. It lives under `generation/` because what it
+    # returns is a generation input, but it MAKES A CASCADE CALL -- through
+    # `strategy.cascade.bounded_specialist_call`, on a roster role, caged by a
+    # schema -- so every claim this scan makes about a cascade module is a claim
+    # about it. Listed rather than exempted for `learning_stage.py`'s reason:
+    # the exemptions below are for modules that borrow one constant and are
+    # otherwise something else, and a module whose whole body is a specialist
+    # call is not something else.
+    "generation/art_direction.py",
+    # The generation stage body, which joined the cascade the moment it grew a
+    # brief source: it imports `strategy.cascade.CascadeFailed` so that a
+    # direction call producing nothing usable is caught PER ITEM rather than
+    # aborting the tick. Listed for `strategy_stage.py`'s reason -- a
+    # stage-body module is not something else -- and not exempted for
+    # `ops/submit.py`'s, which is for modules that borrow one constant and are
+    # otherwise unrelated to the cascade's claims.
+    "orchestrator/stages/generation_stage.py",
 )
 
 #: Cascade participants deliberately OUT of the narrow scan, each with a reason.

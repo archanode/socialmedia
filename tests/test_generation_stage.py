@@ -1036,15 +1036,112 @@ def test_the_replay_record_round_trips_through_the_database(
     assert "params" not in context
 
 
+def test_one_undirectable_item_does_not_take_the_whole_tick_down_with_it(
+    seeded, db_conn, background, tmp_path
+):
+    """
+    A brief source that refuses ONE item must not stop the others.
+
+    The live case this was written for: `art_directed_brief` refuses any item
+    whose generation lane has no decided model, and Instagram's format
+    vocabulary contains `reel` while Facebook's does not.
+
+    `MAX_ITEMS_PER_TICK` is 1 today, which makes an UNCAUGHT refusal worse than
+    "the rest of the batch is lost", not better. The refused item would stay at
+    `planned`, so `_claimable_items` would hand the same item to the next tick,
+    which would abort in the same place -- every fifteen minutes, forever, with
+    the queue behind it never advancing by one row. Catching it moves the item
+    to `gate_failed`, which is BOTH the operator's record and the thing that
+    takes it out of `GENERATION_INPUT_STATUSES` so the queue moves.
+
+    `max_items=2` here so the loop's continuation is asserted directly rather
+    than inferred from a second tick. D-40's rule for channels applies to items
+    for the same reason: these are independent acts, not one transaction.
+    """
+    refused_id = db_conn.execute(
+        "INSERT INTO content_items (asset_id, kind, status) "
+        "VALUES (%s, 'video', 'planned') RETURNING id",
+        (seeded["asset_id"],),
+    ).fetchone()[0]
+    db_conn.commit()
+
+    def brief_for(conn, item):
+        if item["id"] == refused_id:
+            raise generation_stage.GenerationLaneUndecided(
+                "no generation model is decided for the 'video' lane"
+            )
+        return BRIEF
+
+    outcome = tick(
+        db_conn,
+        seeded,
+        StagePort(background),
+        tmp_path,
+        brief_for=brief_for,
+        max_items=2,
+    )
+
+    assert [entry["content_item_id"] for entry in outcome["undirected"]] == [
+        refused_id
+    ], "the refused item is not reported as undirected"
+    assert "GenerationLaneUndecided" in outcome["undirected"][0]["why"]
+    assert len(outcome["pending"]) + len(outcome["started"]) == 1, (
+        "the item that COULD be directed was not started"
+    )
+    assert (
+        db_conn.execute(
+            "SELECT status FROM content_items WHERE id = %s", (refused_id,)
+        ).fetchone()[0]
+        == generation_stage.STATUS_UNDIRECTED
+    ), "an undirectable item is not a gate failure and must not read as one"
+    assert (
+        generation_stage.STATUS_UNDIRECTED
+        not in generation_stage.GENERATION_INPUT_STATUSES
+    ), "the next tick would hand back the same item forever"
+
+
+def test_a_spend_cap_refusal_from_the_brief_source_still_ends_the_tick(
+    seeded, db_conn, background, tmp_path
+):
+    """
+    The other half, and the one that would be dangerous to get wrong.
+
+    Per-item isolation is right for facts about an item. A spend cap is a fact
+    about the ASSET: every remaining item would trip it too, so swallowing it
+    per item would turn one refusal into `max_items` refusals and report the
+    tick as ordinary work with some items skipped. It propagates.
+    """
+
+    def brief_for(conn, item):
+        raise spend_guard.SpendCapExceeded(
+            seeded["asset_id"], Decimal("312.40"), Decimal("300")
+        )
+
+    with pytest.raises(spend_guard.SpendCapExceeded):
+        tick(db_conn, seeded, StagePort(background), tmp_path, brief_for=brief_for)
+
+
 # ---------------------------------------------------------------------------
 # 7. Registration
 # ---------------------------------------------------------------------------
 
 
 def test_the_stage_is_registered_and_the_pipeline_is_declared():
-    assert state_machine.STAGE_REGISTRY[generation_stage.STAGE_NAME] is (
-        run_generation_stage
-    )
+    """
+    Registered as a PARTIAL carrying the production brief source.
+
+    It was a bare function until the brief source existed, and the difference
+    is where the decision lives rather than what runs. `resume_run` calls the
+    registered object with `(run_id, stage_id, conn)` and nothing else, so a
+    stage whose brief source is not bound at the registry has none at all --
+    and `run_generation_stage`'s `brief_for` default stays `None` on purpose,
+    which keeps the documented "no brief source, start nothing" path reachable
+    for every other caller. Asserting `.func` and the bound keyword separately
+    is what tells a future reader that both halves are deliberate.
+    """
+    registered = state_machine.STAGE_REGISTRY[generation_stage.STAGE_NAME]
+    assert registered.func is run_generation_stage
+    assert registered.keywords == {"brief_for": generation_stage.art_directed_brief}
     assert state_machine.PIPELINES[generation_stage.PIPELINE_TYPE] == [
         generation_stage.STAGE_NAME
     ]

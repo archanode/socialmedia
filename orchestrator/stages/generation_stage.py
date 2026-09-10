@@ -67,7 +67,13 @@ from typing import Any, Callable, Sequence
 from config import settings
 from db.client import log_event
 from db.spend_guard import check_credit_floor
-from generation import attribution, brand_kit as brand_kit_module, pipeline
+from generation import (
+    art_direction,
+    attribution,
+    brand_kit as brand_kit_module,
+    pipeline,
+)
+from generation.art_direction import DirectionInputMissing
 from generation.copy import CopyGenerationFailed, CopyRefused, generate_copy
 from generation.higgsfield_cli import CredentialsTorn, credit_balance
 from generation.pipeline import (
@@ -77,6 +83,7 @@ from generation.pipeline import (
     SubmitOutcomeUnknown,
 )
 from orchestrator.state_machine import PIPELINES, STAGE_REGISTRY
+from strategy.cascade import CascadeFailed
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +130,24 @@ STATUS_NEEDS_RECONCILIATION = "needs_reconciliation"
 #: there is nothing at the vendor to go looking for. Distinct from 'gate_failed'
 #: because no gate ran: there is no artifact to judge.
 STATUS_GENERATION_FAILED = "generation_failed"
+
+#: Written when the brief source could not say what this item is ABOUT.
+#:
+#: A FOURTH spelling, and it earns one on the same test the other three are held
+#: to: the operator instruction is different from all of them. No gate ran and
+#: there is no artifact to judge ('gate_failed'), the vendor was never asked so
+#: there is nothing to reconcile ('needs_reconciliation'), and generation did
+#: not fail because it never started ('generation_failed'). What happened is
+#: upstream of every one of those -- the item's lane has no decided model, its
+#: `content_attributes` row is missing, or the direction call produced nothing
+#: usable -- and the fix is upstream too.
+#:
+#: Terminal for the automatic passes, like the other three and for the same
+#: reason: it is not in `GENERATION_INPUT_STATUSES`. That is load-bearing here
+#: rather than incidental, because `MAX_ITEMS_PER_TICK` is 1 -- an item left at
+#: 'planned' would be handed to the next tick, and the next, and the queue
+#: behind it would never advance.
+STATUS_UNDIRECTED = "undirected"
 
 #: How many NEW items one tick may start. One, deliberately. A tick that starts
 #: a batch spends the whole batch's credits before any of it has been seen, and
@@ -304,6 +329,7 @@ def run_generation_stage(
             "pending": [],
             "gate_failed": [],
             "unresumable": [],
+            "undirected": [],
             "skipped_because": (
                 "no_work"
                 if brief_for is not None
@@ -329,6 +355,7 @@ def run_generation_stage(
         "pending": [],
         "gate_failed": [],
         "unresumable": [],
+        "undirected": [],
     }
 
     # -- 3. RESUME FIRST, then submit ----------------------------------------
@@ -424,7 +451,37 @@ def run_generation_stage(
         return outcome
 
     for item in _claimable_items(conn, asset_id, limit=max_items):
-        brief = brief_for(conn, item)
+        try:
+            brief = brief_for(conn, item)
+        except (DirectionInputMissing, GenerationLaneUndecided, CascadeFailed) as exc:
+            # PER ITEM, not per tick, and the distinction is the whole reason
+            # this is caught here. All three of these are facts about ONE item:
+            # its attributes row is missing, its lane has no decided model, or
+            # its direction call produced nothing usable. Letting any of them
+            # propagate would abort the tick, so one Instagram Reel with no
+            # video model decided would stop the Facebook stills in the same
+            # tick from ever being made. D-40's rule for channels, applied to
+            # items: these are independent acts, not one transaction.
+            #
+            # A spend-cap refusal is deliberately NOT in this tuple. That one is
+            # a fact about the ASSET and every remaining item would trip it too,
+            # so it propagates and ends the tick, which is what a cap is for.
+            conn.execute(
+                "UPDATE content_items SET status = %s WHERE id = %s",
+                (STATUS_UNDIRECTED, item["id"]),
+            )
+            outcome["undirected"].append(
+                {
+                    "content_item_id": item["id"],
+                    "why": f"{type(exc).__name__}: {exc}",
+                }
+            )
+            logger.warning(
+                "generation stage: item %s could not be directed: %s",
+                item["id"],
+                exc,
+            )
+            continue
         attribution_url, link_in_caption = attribution.attribution_for_post(
             asset_slug, item["uuid"], platform=brief.platform
         )
@@ -786,8 +843,103 @@ def _claimable_items(
 
 
 # ---------------------------------------------------------------------------
+# The production brief source
+# ---------------------------------------------------------------------------
+
+#: The Higgsfield job type each generation lane runs on.
+#:
+#: `content_items.kind` is the lane, written by `ChannelVocabulary.lane_for`
+#: from the format the SMM assigned (22d14cb). This maps a lane to the model
+#: that renders it, and the pair is the reason that fix mattered: the image
+#: lane costs 2 credits a frame and the video lane between 7.5 and 10, so a
+#: still routed to a video model is a 4x overpayment for the wrong artifact.
+#:
+#: `nano_banana_pro` is CLAUDE.md's stack decision ("Nano Banana Pro for
+#: images"), and the JOB TYPE string is verified against the live model list --
+#: `hf model list --image`, 2026-09-10 -- rather than recalled, because the same
+#: listing shows `seedream_v4_5`, `seedream_v5_lite` and `seedream_v5_pro` all
+#: present at once, which is precisely the version drift CLAUDE.md's deviation 5
+#: warns not to pin from memory. Measured the same day with `hf generate cost`,
+#: which is a dry run and spends nothing: 2 credits.
+#:
+#: The VIDEO lane is deliberately absent. Nothing has decided which video model
+#: this system uses -- CLAUDE.md's stack line names the vendor and not the model
+#: -- and CLAUDE.md puts per-model Higgsfield credit costs on the ask-first
+#: list. `job_type_for` therefore refuses the video lane by name and quotes the
+#: measured options, which is a smaller failure than a plausible default: a
+#: guess here spends the operator's credits on a model nobody chose, and the
+#: only evidence of the choice would be the invoice.
+LANE_JOB_TYPES: dict[str, str] = {"image": "nano_banana_pro"}
+
+
+class GenerationLaneUndecided(RuntimeError):
+    """No model is decided for this item's lane, so nothing may be submitted."""
+
+
+def job_type_for(kind: str) -> str:
+    """
+    The Higgsfield job type for one generation lane, or a refusal naming it.
+
+    Refuses rather than falling back to the image model, which would be the
+    tempting shape and is the worse one: a video item silently rendered as a
+    still succeeds, costs credits, and produces an artifact the calendar did not
+    ask for -- and it looks like a working system.
+    """
+    try:
+        return LANE_JOB_TYPES[kind]
+    except KeyError:
+        raise GenerationLaneUndecided(
+            f"no generation model is decided for the {kind!r} lane, so this "
+            f"item cannot be submitted. Decided lanes: "
+            f"{sorted(LANE_JOB_TYPES)}. For video, `hf generate cost` measured "
+            f"(2026-09-10, dry run): kling3_0_turbo 7.5 credits, veo3_1_lite "
+            f"8, kling3_0 8.75, kling2_6 10, seedance_2_0_mini 12.5. Pick one "
+            f"and add it to LANE_JOB_TYPES; CLAUDE.md puts per-model credit "
+            f"cost on the ask-first list, so this is an operator decision."
+        ) from None
+
+
+def art_directed_brief(conn: Any, item: dict[str, Any]) -> ItemBrief:
+    """
+    The production `brief_for`: one bounded Art Director call per post.
+
+    Registered below rather than defaulted onto `run_generation_stage`, and the
+    difference is the point. The stage's parameter keeps its `None` default, so
+    the documented refusal -- a stage with no brief source starts nothing --
+    stays reachable and stays the thing every test and every other caller gets.
+    What changes is that the COMPOSITION ROOT now names a source, which is where
+    a decision about where creative direction comes from belongs.
+
+    `aspect_ratio` is the one generation parameter the brief carries. It comes
+    back from the model inside a closed `Literal`, not derived here from the
+    format string: the strategy states the frame in prose ("reels published 9:16
+    vertical", "never a vertical reels-style crop" for Facebook), and a mapping
+    in this file that read that prose would be a second, unversioned copy of a
+    channel constraint. The closed set is what stops it being free-form, and
+    `build_generation_brief` refuses the param at construction either way.
+    """
+    # The lane is resolved FIRST, before the direction call, and the order is
+    # the point: an item whose lane has no decided model cannot be submitted
+    # however good its brief is, so directing it would spend money to produce
+    # creative direction for a request that is about to be refused.
+    job_type = job_type_for(item["kind"])
+    direction = art_direction.load_direction(conn, item["id"])
+    brief = art_direction.direct_one_post(conn, item["id"], direction=direction)
+    return ItemBrief(
+        occasion_brief=brief.occasion_brief,
+        scene_prompt=brief.scene_prompt,
+        platform=direction.platform,
+        job_type=job_type,
+        kind=item["kind"],
+        params={"aspect_ratio": brief.aspect_ratio},
+    )
+
+
+# ---------------------------------------------------------------------------
 # Registration
 # ---------------------------------------------------------------------------
 
 PIPELINES[PIPELINE_TYPE] = [STAGE_NAME]
-STAGE_REGISTRY[STAGE_NAME] = run_generation_stage
+STAGE_REGISTRY[STAGE_NAME] = functools.partial(
+    run_generation_stage, brief_for=art_directed_brief
+)
