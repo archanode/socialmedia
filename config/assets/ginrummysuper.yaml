@@ -84,13 +84,66 @@ attribution:
   per_post_param: pcrid
 
   unverified: |
-    [M] — that Singular's reporting for THIS account exposes `creative_id` as a
-    groupable dimension on organic (non-network) link traffic. The PARAMETER is
-    [V] from vendor docs; that this specific plan and link type surface it in
-    the Reporting API is a claim about this account's configuration. It can only
-    be settled by building a link, clicking it, and reading the report back —
-    a live check with a real install in it, which belongs to the plan that wires
-    Stage 6. Do not present the read path as proven.
+    ~~[M] — that Singular's reporting for THIS account exposes `creative_id` as
+    a groupable dimension on organic (non-network) link traffic.~~
+    **MEASURED 2026-09-10 against the live account through the Singular MCP
+    connector. The answer splits in two, and the half that matters is
+    NEGATIVE.**
+
+  measured_2026_09_10: |
+    ✅ THE DIMENSION EXISTS. `creative_id` ("The unique identifier of the
+    creative") and `tracker_creative_id` are both in this account's supported
+    dimensions, alongside `tracker_installs`, `custom_installs` and
+    `tracker_clicks`. The mechanism the `attribution:` block above was built
+    against is real and groupable. That half of the [M] is now [V].
+
+    ❌ NOTHING ORGANIC POPULATES IT, AND THE BIO LINK PRODUCES NO ATTRIBUTED
+    TRAFFIC AT ALL. Two reports, both against the live account:
+
+      - 90 days by source × creative_id: `Organic` carries **7,565 installs
+        with Creative ID = N/A**. Every populated creative_id belongs to a paid
+        ad network (JOYWE, 4 creatives, 351/306/29/7 installs). Total tracker
+        clicks across the whole window: **3**.
+      - 180 days, every distinct source with tracker source/campaign/creative:
+        **every single attributed row is paid Facebook** — campaign names like
+        `FB_US_Purchase_IOS_ROAS` and `FB_CANADA_VOLUME_AND_45+Women only_CPA`,
+        with Meta ad IDs (`120…473`) in `tracker_creative_id`. 2,363 tracker
+        installs, 1,424 tracker clicks, **not one row corresponding to
+        `gin.sng.link/D2ghj/1517/2ixb`.**
+
+    WHAT THAT MEANS, STATED PRECISELY. `creative_id` is populated by ad
+    NETWORKS pushing creative metadata into Singular, not by a `pcrid` on a
+    link. And Singular's `Organic` bucket is not "our social traffic" — it is
+    the UNATTRIBUTED bucket, people who arrived at the store with no touchpoint
+    Singular could see. A working bio link would appear as its own tracker
+    source. There is no such source in 180 days.
+
+    So `north_star_metric.status: SOURCE_IDENTIFIED_NOT_YET_WIRED` was
+    optimistic in a way worth naming: the source was identified, but on this
+    evidence the link it rests on has **never measured a single install**. The
+    per-post `pcrid` design is not merely unverified — it would append a
+    parameter to a link that currently attributes nothing, and the resulting
+    per-post breakdown would read as an honest zero for every post forever.
+
+    ⚠ DO NOT LET STAGE 6 SCORE AGAINST THIS. A metric that always returns zero
+    is indistinguishable from content that never works, and REQ-005/REQ-006
+    would dutifully accumulate evidence that nothing helps.
+
+    THE ONE THING THAT WOULD SETTLE IT, and it is a five-minute operator task:
+    click `gin.sng.link/D2ghj/1517/2ixb` on a phone that does not have the app,
+    install, open it, then re-run a tracker-source report the next day. If a
+    row appears, the link works and the question becomes whether the free tier
+    permits per-post parameters. If no row appears, the link is decorative and
+    the north-star metric needs a different mechanism before anything is built
+    on it — Play Console `utm_campaign` and App Store Connect `ct` are the free
+    store-native alternatives, both unverified here and both measuring the
+    right event.
+
+    NOTE THE ASYMMETRY THIS EXPOSED, because it is the useful part: paid
+    Facebook attributes at CREATIVE level today, cleanly, with 2,363 installs
+    behind it. The infrastructure works. What has never been wired is the
+    ORGANIC social path — which is precisely the path this whole system
+    publishes on.
 
 meta:
   asset_id: grs
@@ -679,15 +732,16 @@ visual_identity:
     # the rules, because it generates new artwork rather than re-posting old.
     #
     # ✅ RESOLVED 2026-09-10: "type stack + licence scope" — see `type_stack`.
-    - |
-      PALETTE — still the blocker, and it is the ONE thing that keeps
-      `BrandKitIncomplete` naming `palette`. Nothing colour-related was
-      delivered. A PROPOSED palette derived by sampling the delivered artwork
-      is at `.planning/brand-palette-PROPOSED.yaml`, awaiting operator
-      sign-off; it is deliberately not named `brand.yaml` and deliberately not
-      in a kit directory, so `load_brand_kit` cannot find it and the gate
-      keeps refusing until a human confirms the values. Derived-from-artwork
-      is evidence about the artwork, never about what the brand permits.
+    # ✅ RESOLVED 2026-09-10: "full palette with hex + usage rules". Signed off
+    #    by the operator and live at
+    #    `config/assets/brand/ginrummysuper/brand.yaml`. THE BRAND KIT NOW
+    #    LOADS — `load_brand_kit("ginrummysuper")` returns all four entries and
+    #    11 palette colours instead of refusing. Phase 3's compositing gate is
+    #    open. The palette was derived by sampling the delivered artwork and
+    #    then CONFIRMED by a human; the proposal it came from is kept at
+    #    `.planning/brand-palette-PROPOSED.yaml` as the record of what was
+    #    proposed versus what was signed. The CTA is the one value that departs
+    #    from what was proposed — see that file's own note.
     - |
       LOGO — PARTIAL. The PNG fallback tier arrived exactly as specified. What
       did not: SVG (the request called it the primary format, "outline the
