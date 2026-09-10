@@ -261,6 +261,56 @@ def run_generation_stage(
         stage_name=STAGE_NAME,
     )
 
+    # -- 1b. NOTHING TO DO IS NOT A FAILURE ----------------------------------
+    #
+    # An asset with no work owes no brand kit, and demanding one anyway turned a
+    # quiet no-op into a dead letter on every tick.
+    #
+    # OBSERVED IN PRODUCTION 2026-09-10, first hour after the generation trigger
+    # was switched on. `uat-brand` -- the Phase 2 UAT fixture asset, which has
+    # zero rows in any generation-input status and never will -- failed with
+    # `BrandKitIncomplete: missing ['body_font', 'headline_font', 'logo',
+    # 'palette']` and paged the operator. `ginrummysuper` completed in the same
+    # tick. At a 15-minute cadence that is 96 identical pages a day about an
+    # asset that had nothing to generate, and the one real alert would arrive in
+    # the middle of them.
+    #
+    # THE KIT CHECK IS NOT WEAKENED, ONLY MOVED BEHIND "IS THERE WORK". Every
+    # asset that actually generates still loads its kit before spending a
+    # credit, and REQ-025's refusal-over-off-brand-render is untouched: this
+    # returns before the kit is consulted only when the kit could not have been
+    # used for anything. An asset with a missing kit AND queued work fails
+    # exactly as loudly as before, which is the case the check exists for.
+    #
+    # `brief_for is None` is part of the test rather than a separate branch,
+    # because claimable items are not startable work without a brief source --
+    # step 4 refuses them regardless. Counting them as work here would mean
+    # demanding a brand kit to then decline to use it.
+    resumable = pipeline.pending_variants(conn, asset_id)
+    startable = (
+        _claimable_items(conn, asset_id, limit=max_items) if brief_for is not None else []
+    )
+    if not resumable and not startable:
+        logger.info(
+            "generation stage: asset %s has no work (nothing in flight, "
+            "nothing startable); skipping the brand kit and this tick",
+            asset_id,
+        )
+        return {
+            "asset_id": asset_id,
+            "balance_credits": str(balance),
+            "resumed": [],
+            "started": [],
+            "pending": [],
+            "gate_failed": [],
+            "unresumable": [],
+            "skipped_because": (
+                "no_work"
+                if brief_for is not None
+                else "no_work_and_no_brief_source"
+            ),
+        }
+
     # -- 2. The kit, which refuses rather than defaulting ---------------------
     kit = (
         brand_kit

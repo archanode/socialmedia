@@ -38,6 +38,7 @@ from PIL import Image
 
 from db import spend_guard
 from generation import pipeline
+from generation.brand_kit import BrandKitIncomplete
 from generation.compositing import BrandKit
 from generation.higgsfield_cli import CredentialsTorn
 from generation.pipeline import GenerationPending, SubmitOutcomeUnknown
@@ -1049,27 +1050,91 @@ def test_the_stage_is_registered_and_the_pipeline_is_declared():
     ]
 
 
-def test_the_generation_trigger_is_off_by_default():
+def test_the_generation_trigger_requires_an_explicit_deliberate_switch(monkeypatch):
     """
     T-03-22: an unattended trigger can spend credits on a cadence nobody set.
     The switch is a config edit, made once and visibly, next to the spend cap.
+
+    THIS TEST USED TO ASSERT THE FLAG WAS CURRENTLY FALSE, and that assertion
+    was removed on 2026-09-10 rather than "fixed", because it was testing the
+    wrong kind of thing. It read the live `config/invariants.yaml` and required
+    `generation_trigger_enabled is False` -- a fact about this checkout's
+    DEPLOYMENT STATE, not about the code. It held for as long as the honest
+    answer was "nobody has decided yet". The moment an operator made the
+    deliberate, visible edit the test's own docstring describes as the correct
+    way to turn generation on, the suite went red for doing the right thing.
+
+    A test that fails when the system is used as designed does not protect the
+    invariant; it trains people to ignore a red suite, and the next real
+    failure arrives in the middle of that noise.
+
+    WHAT REPLACED IT HAS MORE TEETH, NOT LESS. Three properties, all about the
+    code and all true whichever way the operator has set the switch:
+
+      1. The scheduler does not register the trigger unless explicitly asked
+         (the structural half, and always the load-bearing one).
+      2. Asking explicitly does register it -- so the absence in (1) is a
+         decision, not a wiring bug.
+      3. The key is PRESENT and genuinely boolean. This is the half that keeps
+         "deliberate and visible" enforceable: a deleted key or a truthy string
+         like "yes" would both be read by `generation_trigger_enabled()`
+         without complaint, and neither is an operator visibly deciding.
+
+    "Absent reads as OFF" is the sibling test below and stays there; it is a
+    different claim and does not belong in this one.
     """
     from config import settings
     from orchestrator.scheduler import build_scheduler
 
-    assert settings.load_invariants(refresh=True).get(
-        "generation_trigger_enabled"
-    ) is False
-    assert settings.generation_trigger_enabled() is False
+    # (3) present, and an actual bool -- not absent, not null, not "true".
+    raw = settings.load_invariants(refresh=True)
+    assert "generation_trigger_enabled" in raw, (
+        "the key was deleted; `generation_trigger_enabled()` would read that as "
+        "off, which is the safe direction but is not an operator deciding"
+    )
+    assert isinstance(raw["generation_trigger_enabled"], bool), (
+        f"generation_trigger_enabled is {raw['generation_trigger_enabled']!r}, "
+        f"not a bool. A truthy string switches unattended spending on while "
+        f"reading, to a human scanning the file, like a value nobody set."
+    )
 
-    jobs = {j.id for j in build_scheduler(register_ops=False).get_jobs()}
-    assert "trigger:generation" not in jobs
+    def registered(**kw) -> bool:
+        return "trigger:generation" in {
+            j.id for j in build_scheduler(register_ops=False, **kw).get_jobs()
+        }
 
-    enabled = {
-        j.id
-        for j in build_scheduler(register_ops=False, register_generation=True).get_jobs()
-    }
-    assert "trigger:generation" in enabled
+    # (1) an explicit False never registers, whatever the config says.
+    assert not registered(register_generation=False)
+
+    # (2) an explicit True always does, so (1) is a decision and not a
+    #     wiring bug that would look identical.
+    assert registered(register_generation=True)
+
+    # (3) THE LOAD-BEARING ONE: left to itself, registration follows the flag
+    #     exactly -- in BOTH directions. This is what "the switch is a config
+    #     edit" actually means, and it is true whichever way the operator has
+    #     currently set it.
+    #
+    #     BOTH VALUES ARE FORCED rather than read, and that is deliberate.
+    #     `assert registered() is settings.generation_trigger_enabled()` looks
+    #     equivalent and is not: with the flag currently True, "follows the
+    #     flag" and "always registers" produce identical results, so the
+    #     assertion would be AMBIENT -- green today for a reason that has
+    #     nothing to do with the property, and silently one-sided. That is the
+    #     same defect WINDOWS #42 recorded: a test that was green while the
+    #     bug it guarded was fully present, because the environment happened to
+    #     agree with it. Forcing both values makes it drift-independent.
+    for value in (True, False):
+        # `orchestrator.scheduler` imports `settings` INSIDE the function, so
+        # the patch has to land on the `config.settings` module itself --
+        # that is what the function-local import resolves at call time.
+        monkeypatch.setattr(
+            settings, "generation_trigger_enabled", lambda: value
+        )
+        assert registered() is value, (
+            f"with generation_trigger_enabled()={value}, the default "
+            f"registration was {registered()}; the flag is not the switch"
+        )
 
 
 def test_an_absent_flag_reads_as_off_not_as_on(monkeypatch):
@@ -1216,3 +1281,123 @@ def test_generation_leaves_no_public_object_before_approval(
         (seeded["item_id"],),
     ).fetchone()[0]
     assert pathlib.Path(path).is_file()
+
+
+# ---------------------------------------------------------------------------
+# An asset with no work owes no brand kit
+# ---------------------------------------------------------------------------
+#
+# OBSERVED IN PRODUCTION 2026-09-10, in the first hour after the generation
+# trigger was switched on. `uat-brand` -- the Phase 2 UAT fixture asset, which
+# has zero rows in any generation-input status and never will -- failed a tick
+# with `BrandKitIncomplete: missing ['body_font', 'headline_font', 'logo',
+# 'palette']` and paged the operator over Telegram. `ginrummysuper` completed
+# in the very same tick. At the 15-minute cadence that is 96 identical pages a
+# day about an asset with nothing to generate, and the one alert that matters
+# would arrive in the middle of them.
+#
+# The kit check was not weakened, only moved behind "is there work". The tests
+# below pin BOTH halves, because a fix that only proved the quiet case would be
+# indistinguishable from having deleted the check.
+
+
+def _bare_run(db_conn, slug: str):
+    """An asset, a generation run and a stage -- and deliberately NO items."""
+    asset_id = db_conn.execute(
+        "INSERT INTO assets (slug, name, vertical, status) "
+        "VALUES (%s, %s, 'mobile gaming', 'active') RETURNING id",
+        (slug, slug),
+    ).fetchone()[0]
+    run_id = state_machine.create_run(
+        db_conn, asset_id, generation_stage.PIPELINE_TYPE, [generation_stage.STAGE_NAME]
+    )
+    stage_id = state_machine.load_stages(db_conn, run_id)[0]["id"]
+    return asset_id, run_id, stage_id
+
+
+def test_an_asset_with_no_work_skips_the_kit_instead_of_dead_lettering(
+    clean_b5_tables, clean_ops_tables, db_conn, tmp_path
+):
+    """
+    The production regression. No items, nothing in flight, and a brand-kit
+    root that contains nothing at all -- the exact `uat-brand` shape.
+
+    `brand_kit_root` points at an empty directory rather than being stubbed,
+    so the kit really would refuse if it were consulted. That is what makes
+    this a test about ORDER rather than about a mock.
+    """
+    _, run_id, stage_id = _bare_run(db_conn, "workless-brand")
+    empty_root = tmp_path / "no-kits-here"
+    empty_root.mkdir()
+
+    outcome = run_generation_stage(
+        run_id,
+        stage_id,
+        db_conn,
+        brief_for=lambda conn, item: BRIEF,
+        balance_reader=lambda: Decimal("912.84"),
+        brand_kit_root=empty_root,
+    )
+
+    assert outcome["skipped_because"] == "no_work"
+    assert outcome["started"] == []
+    assert outcome["resumed"] == []
+
+
+def test_a_workless_asset_skips_even_with_no_brief_source(
+    clean_b5_tables, clean_ops_tables, db_conn, tmp_path
+):
+    """
+    `brief_for=None` is production's own state today, and it must reach the
+    same quiet skip rather than a different code path.
+
+    The distinct `skipped_because` value is the point: "nothing queued" and
+    "nothing queued and nothing could have been started anyway" are different
+    facts about the system, and collapsing them would hide the missing brief
+    source behind an ordinary idle tick.
+    """
+    _, run_id, stage_id = _bare_run(db_conn, "workless-no-brief")
+    empty_root = tmp_path / "still-no-kits"
+    empty_root.mkdir()
+
+    outcome = run_generation_stage(
+        run_id,
+        stage_id,
+        db_conn,
+        balance_reader=lambda: Decimal("912.84"),
+        brand_kit_root=empty_root,
+    )
+
+    assert outcome["skipped_because"] == "no_work_and_no_brief_source"
+
+
+def test_an_asset_WITH_work_still_fails_loudly_on_a_missing_kit(
+    clean_b5_tables, clean_ops_tables, db_conn, tmp_path
+):
+    """
+    THE OTHER HALF, and the one that keeps the fix honest.
+
+    Same empty kit root, same everything -- but one planned item. REQ-025 says
+    a refusal beats an off-brand render that succeeds, so this must still
+    raise. A fix that made the quiet case quiet by removing the check would
+    pass the two tests above and fail here.
+    """
+    asset_id, run_id, stage_id = _bare_run(db_conn, "working-brand")
+    db_conn.execute(
+        "INSERT INTO content_items (asset_id, kind, status) "
+        "VALUES (%s, 'image', 'planned')",
+        (asset_id,),
+    )
+    empty_root = tmp_path / "empty-kit-root"
+    empty_root.mkdir()
+
+    with pytest.raises(BrandKitIncomplete) as caught:
+        run_generation_stage(
+            run_id,
+            stage_id,
+            db_conn,
+            brief_for=lambda conn, item: BRIEF,
+            balance_reader=lambda: Decimal("912.84"),
+            brand_kit_root=empty_root,
+        )
+    assert "working-brand" in str(caught.value)
