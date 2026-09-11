@@ -152,6 +152,14 @@ B5_TABLES = (
     # Leftover rows would read in the next test as clicks on somebody else's
     # post, against the one sensor the north-star metric has.
     "link_clicks",
+    # Channel-grain follower observations (migration 025). Listed in the SAME
+    # commit that creates the table -- the habit `link_clicks` above exists to
+    # embarrass this file into keeping. FK-attached to `channels`, so CASCADE
+    # reaches it anyway; naming it keeps "nobody truncates this" impossible to
+    # arrive at by a later FK change. A leftover row would read in the next
+    # test as a follower count somebody recorded for a channel id that now
+    # belongs to a different constructed channel.
+    "follower_counts",
     # Operator regeneration lineage (migration 021). Listed in the SAME commit
     # that creates the table, which is the habit `link_clicks` above exists to
     # embarrass this file into keeping.
