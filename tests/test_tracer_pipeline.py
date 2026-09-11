@@ -197,6 +197,10 @@ def test_scheduler_registers_the_tracer_trigger_and_the_reaper():
     # monthly growth sweep) and `job:catchup` (the one-shot missed-cadence
     # check at startup) were added 2026-09-11 -- written down here, as this
     # assertion demands, before they run unattended.
+    # `job:community_ingest` (own-post comment polling, REQ-003-clean) was added
+    # the same day: it lives in the ops group, so it is on whenever register_ops
+    # is -- written down here before it runs unattended. (`trigger:weekly_calendar`
+    # is NOT here: it gates on register_strategy, which is False in this build.)
     assert job_ids == {
         "trigger:tracer",
         "job:reaper",
@@ -206,4 +210,5 @@ def test_scheduler_registers_the_tracer_trigger_and_the_reaper():
         "job:restore_verify",
         "job:retention",
         "job:catchup",
+        "job:community_ingest",
     }, job_ids

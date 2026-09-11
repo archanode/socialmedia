@@ -644,6 +644,83 @@ def trigger_emergency_strategy_rerun(asset_id: int, notifier=None) -> str:
     return status
 
 
+def trigger_weekly_calendar_tick(notifier=None) -> dict:
+    """
+    Plan the COMING week for every active channel, from the strategy in force.
+
+    The wiring the loop-closure work (2026-09-11) named as a main-session TODO
+    in `orchestrator/stages/strategy_stage.py`. This is NOT a create-or-resume
+    pipeline run: it is a single idempotent planning call
+    (`run_weekly_calendar_tick`, idempotent per-channel-week via
+    `_week_already_planned`), so it needs no run row and no preflight -- it
+    makes no model call, it reads the strategy already in force and writes
+    `content_items`. Registered only when `strategy_trigger_enabled` is true:
+    the tick executes the strategy the cascade produced, so it rides the same
+    operator switch rather than inventing a second one.
+
+    THE THROUGHPUT FIX it delivers: the monthly cascade's `run_calendar` plans
+    exactly one week, so weeks two through four of every month had no
+    `content_items` at all -- the calendar went dark ~75% of the time, which
+    quartered both output and the observation rate REQ-005's evidence threshold
+    depends on. A weekly tick keeps the coming week planned from the current
+    strategy while the monthly cascade keeps OWNING the strategy.
+    """
+    from orchestrator.stages.strategy_stage import run_weekly_calendar_tick
+
+    notifier = notifier if notifier is not None else build_notifier()
+    with get_conn() as conn:
+        try:
+            result = run_weekly_calendar_tick(conn)
+        except Exception as exc:
+            # One tick's failure is a missed week of planning, recovered by the
+            # next weekly tick -- it must not take the scheduler thread down.
+            # Page and log, same posture as the per-asset trigger except blocks.
+            logger.exception("weekly calendar tick failed")
+            _page_trigger_failure(
+                notifier, "all-assets", "weekly_calendar", None, exc
+            )
+            return {"error": "tick_failed"}
+    logger.info("weekly calendar tick: %s", result)
+    return result
+
+
+def trigger_community_ingest(notifier=None):
+    """
+    Poll our own recent publications for new comments and reply where fit.
+
+    The wiring the research/community work (2026-09-11) named as a TODO in
+    `community/ingest.py`. Constructs the ports fail-closed: no live comment
+    transport exists yet, so `NoLiveCommentsSource` makes every tick record
+    `community.comments_source_unavailable` (loud-and-empty) rather than a
+    quiet zero -- the moment a live source is wired, this one line changes.
+    The reply cadence itself lives in `poll_own_post_comments` (a property of
+    the behaviour, per its docstring), not in the trigger interval.
+
+    REQ-003 holds structurally: the port only ever lists comments on OUR
+    publications, and a reply that fails its own-post verification is refused
+    and never retried.
+    """
+    from community.ingest import poll_own_post_comments
+    from community.ports import NoLiveCommentsSource, NoLiveReplyTransport
+
+    notifier = notifier if notifier is not None else build_notifier()
+    with get_conn() as conn:
+        try:
+            result = poll_own_post_comments(
+                conn,
+                comments_port=NoLiveCommentsSource(),
+                reply_port=NoLiveReplyTransport(),
+            )
+        except Exception as exc:
+            logger.exception("community ingest tick failed")
+            _page_trigger_failure(
+                notifier, "all-assets", "community_ingest", None, exc
+            )
+            return {"error": "tick_failed"}
+    logger.info("community ingest tick: %s", result)
+    return result
+
+
 def _run_once(notifier=None) -> int:
     status = trigger_tracer_pipeline(notifier)
     # Only a completed run is a success. A run that ended 'failed' has a

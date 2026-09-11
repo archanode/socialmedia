@@ -62,6 +62,14 @@ PUBLISH_INTERVAL_MINUTES = 10
 # enough that the checks' handful of aggregate queries are free.
 HEALTH_INTERVAL_MINUTES = 10
 
+# Own-post comment ingestion (2026-09-11). Twelve minutes is inside the 10-15
+# band community/ingest.py designed its cadence around: fast enough that a
+# first-hour reply (the guide's engagement lever) lands well within the window,
+# cheap enough that an idle tick is two SELECTs and no network. The value is
+# responsiveness, never correctness -- `poll_own_post_comments` decides who is
+# due, so a different interval changes only how promptly, never whether.
+COMMUNITY_INGEST_INTERVAL_MINUTES = 12
+
 # Daily backup, at an hour with nothing else scheduled. 03:30 local rather than
 # on the hour: a snapshot that reads every table should not start in the same
 # second as whatever else the machine does on the hour.
@@ -349,6 +357,34 @@ def build_scheduler(
             kwargs={"notifier": notifier},
         )
 
+        # The WEEKLY calendar tick rides the SAME operator switch as the
+        # cascade (2026-09-11 loop-closure wiring). The monthly cascade plans
+        # only its first week; without this, weeks 2-4 of every month had no
+        # content_items and the calendar went dark ~75% of the time, which
+        # quartered the observation rate REQ-005 depends on. It executes the
+        # strategy the cascade already put in force -- it writes no governance
+        # and makes no model call -- so it needs no flag of its own and gates
+        # on strategy_trigger_enabled: no calendar to plan weekly until a
+        # cascade has run at least once. Constants live next to the tick.
+        from orchestrator.main import trigger_weekly_calendar_tick
+        from orchestrator.stages.strategy_stage import (
+            WEEKLY_CALENDAR_DAY_OF_WEEK,
+            WEEKLY_CALENDAR_HOUR,
+            WEEKLY_CALENDAR_MINUTE,
+        )
+
+        scheduler.add_job(
+            trigger_weekly_calendar_tick,
+            trigger="cron",
+            day_of_week=WEEKLY_CALENDAR_DAY_OF_WEEK,
+            hour=WEEKLY_CALENDAR_HOUR,
+            minute=WEEKLY_CALENDAR_MINUTE,
+            id="trigger:weekly_calendar",
+            replace_existing=True,
+            misfire_grace_time=CRON_MISFIRE_GRACE_SECONDS,
+            kwargs={"notifier": notifier},
+        )
+
     if register_learning is None:
         from config import settings
 
@@ -535,6 +571,28 @@ def build_scheduler(
             # A generous grace of its own: this fires once, at startup, and
             # startup is exactly when the machine is busiest.
             misfire_grace_time=CRON_MISFIRE_GRACE_SECONDS,
+        )
+
+        # Own-post comment ingestion (2026-09-11 wiring). An operational poll
+        # like metrics, so it lives in the ops group and rides no governance
+        # flag: it writes no strategy and, per REQ-003, only ever reads and
+        # replies to comments on OUR OWN publications. The reply cadence itself
+        # (who is due) lives in the function, not the interval -- the guide's
+        # "reply fast in the first hour" is a property of the behaviour. Runs
+        # loud-and-empty today: the live comment and reply transports are
+        # NoLive* placeholders, so every tick records
+        # `community.comments_source_unavailable` rather than a silent zero,
+        # until the Zernio inbox / Graph comments edge is wired (go-live TODO
+        # in community/ports.py). No `kwargs` beyond the notifier.
+        from orchestrator.main import trigger_community_ingest
+
+        scheduler.add_job(
+            trigger_community_ingest,
+            trigger="interval",
+            minutes=COMMUNITY_INGEST_INTERVAL_MINUTES,
+            id="job:community_ingest",
+            replace_existing=True,
+            kwargs={"notifier": notifier},
         )
 
     return scheduler
