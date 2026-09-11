@@ -78,23 +78,39 @@ both unchanged by this session's commits). They fired for the keys you set on
 `higgsfield_credit_reserve_floor`) and for the Phase 7/8 keys the inventory
 never learned (`autonomy_graduation.*`, `persona_*`), and were never reconciled.
 
-Applying §1 sets the remaining null keys, which will fire these same tripwires
-again — so reconcile them **in one pass with §1**, not before:
-- Remove every key you set from the `NULL_KEY_REFUSALS` dict (when §1 is fully
-  applied, the dict should be **empty** or nearly so).
-- Update `CRITERION_EVIDENCE` entries 1 and 3: they carry a `not_proven` caveat
-  saying REQ-012 is "built but not in force because exploration_floor is null" —
-  now false, since the floor is 0.15. This is a Phase 5 verification judgment
-  (does the set floor MEET the criterion?), which is why this session left it to
-  you / `/gsd:verify-work` rather than editing the assertion to force it green.
+**These eight are one interlocking knot, engineered on purpose to reject a
+silent or partial reconcile.** `test_the_two_keys_phase_5_owns_are_the_two_its_criteria_cite`
+asserts the null-key inventory and the criterion map name the *same* keys, so
+you cannot quietly fix one and not the other; and `test_every_cycle_proof…`
+counts **13 monkeypatch sites** across the test suite that stub out the calendar's
+floor-refusal, each carrying a shared marker, so removing them is "a conversation
+rather than a silent diff" (its own words). The full reconciliation, done by hand
+as the suite intends:
+- Delete the 13 `resolve_exploration_floor` monkeypatch sites (the floor is real
+  now — 0.15 — so the tests no longer need to supply it) and their markers.
+- Rewrite `CRITERION_EVIDENCE[1]` and `[3]`: their `not_proven` says REQ-012 is
+  "not in force because exploration_floor is null" and competitor scoring
+  refuses because `competitor_median_min_n` is null — **both keys are set now**,
+  so those clauses are false; set `depends_on_null_key=None` and update the text.
+- Reconcile `NULL_KEY_REFUSALS` to disk (remove the three set keys; add the
+  Phase 7/8 nulls `autonomy_graduation`, `persona_*`), and update the cross-check's
+  expected set to `{"pairwise_correlation_ceiling"}`.
 - `test_the_calendar_stage_refuses_while_the_exploration_floor_is_null` must
-  monkeypatch the floor to null (its premise — an unset floor on disk — no
-  longer holds).
+  monkeypatch the floor null (its premise — an unset floor on disk — is gone).
+
+**And criteria 1/3 cannot be marked fully proven by editing tests at all** — their
+last gap is that *no real production cycle has ever built a calendar on the
+invariant path* (every proof today supplies the floor as a test argument). Setting
+the floor made that runnable; only an actual un-monkeypatched cycle proves it,
+which needs the cadences enabled (§2) and a real run. Asserting the proof before
+that run exists is precisely the "promote an unconfirmed claim to certainty"
+failure CLAUDE.md names as this project's most likely death — so this is a
+`/gsd:verify-work` pass after the first real cycle, not a test edit.
 
 This session fixed only the two *unambiguous* stale counts these files carried
-(the roster is eight agents now, so `AgentRole` and `critic_roles()` counts were
-corrected), and left the governance-state reconciliation to travel with §1
-because that is the coherent moment for it.
+(the roster is eight agents now, so `AgentRole` and `critic_roles()` were
+corrected) and left this coordinated verification knot to the deliberate pass the
+suite is built to force.
 
 ## 2. Turn the dark cadences on (same file)
 
