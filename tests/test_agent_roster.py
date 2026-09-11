@@ -51,8 +51,13 @@ ROSTER_PATH = settings.REPO_ROOT / "agents" / "roster.py"
 #: there is nothing to migrate -- three tiers, and all eight roles are named by
 #: the instruction rather than inferred from it.
 CLAUDE_MD_FABLE_ROLES = ("cmo",)
-CLAUDE_MD_OPUS_5_ROLES = ("smm", "growth_analytics")
-CLAUDE_MD_OPUS_46_ROLES = (
+CLAUDE_MD_OPUS_5_ROLES = (
+    "smm",
+    "growth_analytics",
+    # Moved up from a short-lived Opus 4.6 tier by the operator's same-day
+    # revision. Listed individually rather than folded into a "everything else"
+    # derivation: deriving the expectation from the roster would make every
+    # assertion below true by construction.
     "copywriter",
     "art_director",
     "designer",
@@ -87,9 +92,14 @@ def test_claude_mds_opus_5_roles_are_assigned_opus_5(role):
     assert spec_for(role).model == OPUS_MODEL
 
 
-@pytest.mark.parametrize("role", CLAUDE_MD_OPUS_46_ROLES)
-def test_claude_mds_opus_46_roles_are_assigned_opus_46(role):
-    assert spec_for(role).model == OPUS_46_MODEL
+def test_no_role_is_assigned_the_retired_opus_46_tier():
+    """
+    `OPUS_46_MODEL` survives as a verified id with no call site. Asserted, so
+    "it is unused" is a fact rather than a comment -- an unused constant that
+    quietly acquires a user is how a tier nobody decided on gets into the
+    roster.
+    """
+    assert OPUS_46_MODEL not in {spec.model for spec in ROSTER}
 
 
 def test_the_table_covers_every_role_with_no_role_in_two_tiers():
@@ -100,7 +110,7 @@ def test_the_table_covers_every_role_with_no_role_in_two_tiers():
     three would be checked by none of them -- silently, with every test still
     green. That is the shape of failure this project has shipped before.
     """
-    named = CLAUDE_MD_FABLE_ROLES + CLAUDE_MD_OPUS_5_ROLES + CLAUDE_MD_OPUS_46_ROLES
+    named = CLAUDE_MD_FABLE_ROLES + CLAUDE_MD_OPUS_5_ROLES
     assert len(named) == len(set(named)), "a role appears in two tiers"
     assert set(named) == set(AGENT_ROLES)
 

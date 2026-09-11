@@ -131,18 +131,23 @@ from agents.hypotheses import (
 
 #: THREE TIERS, operator instruction 2026-09-11.
 #:
-#: Opus 5 for the two roles that decide what the system does with its money and
-#: its attention: the SMM narrows the CMO's portfolio constraints into per-asset
-#: and per-channel strategy, and Growth & Analytics scores every post and every
-#: agent (REQ-007 -- nothing else in the system is allowed to grade). Both are
-#: judgement under uncertainty against accumulating evidence.
+#: Opus 5 for EVERY agent but the CMO (operator revision, 2026-09-11). It briefly
+#: covered only SMM and Growth, with the five execution roles a tier below; the
+#: operator collapsed that the same day.
+#:
+#: Worth keeping from the discarded split, because it is the cost shape and it
+#: did not change: SMM and Growth run PER CASCADE (monthly), while copywriter,
+#: art director, designer, video producer and community manager run PER POST --
+#: and the community manager per inbound COMMENT. Those five are what makes cost
+#: scale with volume, so they are where a future tier split would go if the bill
+#: ever argues for one.
 OPUS_MODEL = "claude-opus-5"
 
-#: Opus 4.6 for the five execution roles -- copywriter, art director, designer,
-#: video producer, community manager. They work inside constraints another agent
-#: already set, which is the cheaper half of the problem, and they are also the
-#: roles that run PER POST rather than per cascade, so their tier is what makes
-#: cost scale with volume.
+#: SUPERSEDED 2026-09-11 (same day): there is no longer an Opus 4.6 tier. The
+#: operator's revision put every agent but the CMO on Opus 5, so this constant
+#: has no call site and is kept only because the id is verified and the next
+#: split-tier instruction should not have to re-derive it. `agents/roster.py`
+#: assigns it to nobody, and a test asserts that rather than trusting this note.
 #:
 #: ALL THREE IDS ARE VERIFIED BY A REAL CALL, 2026-09-11. This one needed it:
 #: `claude-opus-4-6` was inferred from the alias shape the installed SDK
@@ -163,9 +168,18 @@ OPUS_MODEL = "claude-opus-5"
 #: size. Worth remembering before anyone tightens one.
 OPUS_46_MODEL = "claude-opus-4-6"
 
-#: Fable 5, the CMO alone -- and, by the same instruction, the quarterly
-#: strategy reset when Phase 6 builds one. The reset has no call site yet; see
-#: the decision note further down, which used to say Opus and now says Fable.
+#: Fable 5, the CMO alone -- and the quarterly strategy reset when Phase 6 builds
+#: one. The reset has no call site yet; see the decision note further down.
+#:
+#: HELD PENDING AN OPERATOR DECISION. On 2026-09-11 the operator asked for the
+#: CMO to run on "openai astra". It cannot, through this stack: every model
+#: string here is handed to `ClaudeAgentOptions(model=...)`, which routes through
+#: Claude Code and serves Anthropic models only. Measured, not assumed -- "astra",
+#: "openai-astra" and "gpt-5" each came back `unrecognized_model` from a real
+#: call, the same error a deliberately fake Claude id produces. Reaching an
+#: OpenAI model would mean a second transport behind the agent port, which is a
+#: paid service outside the brief and an "ask first" item. Fable 5 stands until
+#: that is decided.
 FABLE_MODEL = "claude-fable-5"
 
 __all__ = [
@@ -498,19 +512,19 @@ ROSTER: tuple[AgentSpec, ...] = (
     ),
     AgentSpec(
         agent_role="copywriter",
-        model=OPUS_46_MODEL,
+        model=OPUS_MODEL,
         output_schema=TacticOutput,
         system_prompt=_COPYWRITER_CHARTER,
     ),
     AgentSpec(
         agent_role="art_director",
-        model=OPUS_46_MODEL,
+        model=OPUS_MODEL,
         output_schema=TacticOutput,
         system_prompt=_ART_DIRECTOR_CHARTER,
     ),
     AgentSpec(
         agent_role="designer",
-        model=OPUS_46_MODEL,
+        model=OPUS_MODEL,
         output_schema=TacticOutput,
         system_prompt=_DESIGNER_CHARTER,
         discretion_note=(
@@ -528,7 +542,7 @@ ROSTER: tuple[AgentSpec, ...] = (
     ),
     AgentSpec(
         agent_role="video_producer",
-        model=OPUS_46_MODEL,
+        model=OPUS_MODEL,
         output_schema=TacticOutput,
         system_prompt=_VIDEO_PRODUCER_CHARTER,
     ),
@@ -540,7 +554,7 @@ ROSTER: tuple[AgentSpec, ...] = (
     ),
     AgentSpec(
         agent_role="community_manager",
-        model=OPUS_46_MODEL,
+        model=OPUS_MODEL,
         output_schema=TacticOutput,
         system_prompt=_COMMUNITY_MANAGER_CHARTER,
         discretion_note=(

@@ -203,9 +203,11 @@ is a licensing decision this project has not made. Full detail and the live-meas
 Temporal, Prefect, Dagster, Redis, any vector database, React or any frontend framework,
 Docker, WSL2, LangGraph, Midjourney, message brokers.
 
-**Model assignment — reset by the operator 2026-09-11.** Fable 5 for the CMO, and for the quarterly
-strategy reset when Phase 6 builds one. Opus 5 for SMM and Growth. Opus 4.6 for every other agent —
-Copywriter, Art Director, Designer, Video Producer, Community Manager. Haiku 4.5 stays on all
+**Model assignment — reset by the operator 2026-09-11, revised the same day.** Fable 5 for the CMO,
+and for the quarterly strategy reset when Phase 6 builds one. **Opus 5 for every other agent** — SMM,
+Growth, Copywriter, Art Director, Designer, Video Producer, Community Manager. (An intermediate
+revision put the five execution roles on Opus 4.6; the operator collapsed that. `OPUS_46_MODEL`
+survives in `agents/roster.py` as a verified id with no call site, asserted unused.) Haiku 4.5 stays on all
 classification, tagging, moderation and the QA gates: those are not roster agents and keep their own
 constants (`research/tagging.py`, `generation/qa_gates.py`, `sandbox/gates.py`).
 
@@ -223,6 +225,13 @@ Opus or Fable call has been measured yet. All three model ids were then **verifi
 (with a deliberately bad id as a control, to prove the probe could tell the difference) — and that
 probe found that a trivial one-turn call costs more than $0.05 through this SDK on every one of
 them, so the ceilings are bounded from below by SDK overhead rather than by prompt size.
+
+**The CMO on a non-Anthropic model is not reachable through this stack.** The operator asked for
+"openai astra" on 2026-09-11. Every roster model string is handed to `ClaudeAgentOptions(model=...)`,
+which routes through Claude Code and serves Anthropic models only — `astra`, `openai-astra` and
+`gpt-5` each returned `unrecognized_model` from a real call, the same error a deliberately fake
+Claude id gives. Reaching one would mean a second transport behind the agent port: a paid service
+outside the brief, and an ask-first item. The CMO stays on Fable 5 until that is decided.
 
 Structure every prompt static-content-first, variable-content-last so caching actually helps.
 
