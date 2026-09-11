@@ -110,6 +110,14 @@ _TRUNCATION_SUFFIX = "\n[truncated]"
 
 _REDACTION = "<REDACTED>"
 
+#: File suffixes previewed through `sendVideo` rather than `sendPhoto`. The set
+#: is what this pipeline actually produces (ffmpeg emits .mp4; the rest are the
+#: common container spellings a hand-made `run_submit` post might carry), not an
+#: attempt at completeness -- an unknown suffix falls back to sendPhoto and, if
+#: Telegram refuses it, to the text-only ask, which is the behaviour every
+#: preview had before this existed.
+VIDEO_PREVIEW_SUFFIXES = frozenset({".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"})
+
 
 # ---------------------------------------------------------------------------
 # httpx logs the token, by default, at INFO
@@ -423,21 +431,32 @@ class TelegramNotifier:
         Upload the actual bytes, not a URL.
 
         A URL would need the asset to be publicly reachable before the operator
-        has approved publishing it, which inverts the gate. `sendPhoto` with a
-        multipart file has no such requirement, and the bytes are the ones on
-        disk about to be published.
+        has approved publishing it, which inverts the gate. `sendPhoto` /
+        `sendVideo` with a multipart file has no such requirement, and the
+        bytes are the ones on disk about to be published.
+
+        VIDEO GOES THROUGH sendVideo, and the branch is the fix, not a
+        nicety. Every preview used to go through `sendPhoto`, so an mp4 got a
+        400 from Telegram, the caller's fail-open handler downgraded the ask to
+        text-only, and the operator approved every VIDEO post blind -- on
+        exactly the media type they can least judge from a caption. The method
+        is picked from the file extension because that is what is knowable
+        here: the variant's asset_path is a local file the pipeline named, and
+        an extension this table does not know falls back to sendPhoto, which is
+        the pre-existing behaviour for exactly those files.
         """
         import pathlib as _pathlib
 
         path = _pathlib.Path(media_path)
+        is_video = path.suffix.lower() in VIDEO_PREVIEW_SUFFIXES
         with path.open("rb") as handle:
             return self._call(
-                "sendPhoto",
+                "sendVideo" if is_video else "sendPhoto",
                 params={
                     "chat_id": chat_id,
                     "caption": f"Item {content_item_id} - review the caption below",
                 },
-                files={"photo": (path.name, handle)},
+                files={("video" if is_video else "photo"): (path.name, handle)},
             )
 
     # -- Phase 7 scaffolding -------------------------------------------------
