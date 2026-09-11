@@ -165,11 +165,24 @@ def test_an_empty_content_uuid_is_refused(empty):
 
 
 def test_the_real_asset_record_is_configured():
+    """
+    D-66 moved `base_url` off Singular and onto the first-party redirector.
+
+    The Singular link attributed nothing organic -- 3 tracker clicks in 90 days,
+    measured 2026-09-10 -- so appending a per-post parameter to it decorated a
+    dead sensor. `per_post_param` is deliberately still configured: the parameter
+    is unused by the path-shaped link and is kept so that pointing `base_url`
+    back at a Singular link is a one-line change rather than a rediscovery.
+    """
     config = load_attribution_config(ASSET)
     assert config.provider == "singular"
     assert config.per_post_param == DEFAULT_PER_POST_PARAM
     assert config.base_url.startswith("https://")
-    assert "sng.link" in config.base_url
+    # A trailing slash IS the path shape -- see `build_attribution_url`.
+    assert config.base_url.endswith("/"), (
+        "the redirector's base is a prefix waiting for the post's own segment; "
+        "without the trailing slash the builder falls back to ?pcrid="
+    )
 
 
 @pytest.mark.parametrize(
@@ -246,25 +259,41 @@ def test_facebook_carries_the_link_in_the_caption():
     assert UUID in url
 
 
-def test_instagram_gets_the_link_recorded_but_not_in_the_caption():
+def test_every_channel_carries_the_link_and_every_channel_records_it():
     """
-    Instagram captions do not linkify -- a URL there is dead text. But the link
-    is still BUILT, because Stage 6 needs the identifier on the row regardless
-    of how it reaches a human. Returning no URL for Instagram would make the
-    channel unmeasurable to save a few caption characters.
+    D-66 reversed D-51 for Instagram, and the reason is NOT that Instagram
+    changed.
+
+    Instagram captions still do not linkify; a URL there is still dead text that
+    costs characters. What changed is the operator's instruction -- "every post
+    in whatever channel should always include a tracked link" -- and the link
+    itself, which is now a first-party `/g/<uuid>` a reader can type, rather
+    than a Singular link with a 36-character uuid in its query string.
+
+    The BUILD half is unchanged and was never the question: the URL is recorded
+    on the variant row for every channel because Stage 6 needs the identifier
+    however it reaches a human.
     """
-    url, in_caption = attribution_for_post(ASSET, UUID, platform="instagram")
-    assert in_caption is False
-    assert UUID in url
+    for platform in ("instagram", "facebook"):
+        url, in_caption = attribution_for_post(ASSET, UUID, platform=platform)
+        assert in_caption is True, platform
+        assert UUID in url, platform
 
 
 def test_the_caption_policy_is_read_from_the_record_not_hardcoded():
     """
     A platform the record does not mark stays out of captions by default, and
     marking one is a yaml edit rather than a code change.
+
+    That property is what made D-66 a one-line config change instead of a code
+    change, which is the whole point of reading it from the record -- so the set
+    is asserted by MEMBERSHIP rather than by equality: a third channel added to
+    the asset should not turn this red for existing somewhere.
     """
     config = load_attribution_config(ASSET)
-    assert config.caption_link_platforms == frozenset({"facebook"})
+    assert {"facebook", "instagram"} <= config.caption_link_platforms
+    # Non-vacuity: a platform nobody marked is still absent.
+    assert "tiktok" not in config.caption_link_platforms
 
 
 # ---------------------------------------------------------------------------
@@ -364,14 +393,29 @@ def test_a_facebook_caption_carries_the_per_post_link(clean_b5_tables, db_conn):
         content_uuid=UUID,
         model_call=_stub,
     )
+    from generation.copy import ATTRIBUTION_CALL_TO_ACTION
+
     assert UUID in result.caption
-    assert "pcrid=" in result.caption
+    # D-66: the post identifier is a PATH SEGMENT now, not `?pcrid=`. The
+    # first-party redirector routes on the path -- a Vercel rewrite cannot see a
+    # query parameter -- so the shape is part of the mechanism rather than a
+    # formatting preference.
+    assert f"/g/{UUID}" in result.caption
+    assert ATTRIBUTION_CALL_TO_ACTION in result.caption
     # And the disclosure is still there -- the link must not displace D-49.
     assert "made with ai" in result.caption.casefold()
 
 
-def test_an_instagram_caption_does_not_carry_a_dead_url(clean_b5_tables, db_conn):
-    from generation.copy import generate_copy
+def test_an_instagram_caption_now_carries_the_tracked_link(clean_b5_tables, db_conn):
+    """
+    D-66. This test asserted the OPPOSITE until 2026-09-11, under D-51.
+
+    Kept as a reversal rather than deleted, because the reasoning it encoded is
+    still true and still worth a reader knowing: Instagram does not linkify, so
+    these characters buy a URL somebody has to type. The operator weighed that
+    against never being able to attribute an Instagram post and chose the link.
+    """
+    from generation.copy import ATTRIBUTION_CALL_TO_ACTION, generate_copy
 
     _asset_row(db_conn)
     result = generate_copy(
@@ -382,8 +426,11 @@ def test_an_instagram_caption_does_not_carry_a_dead_url(clean_b5_tables, db_conn
         content_uuid=UUID,
         model_call=_stub,
     )
+    assert UUID in result.caption
+    assert ATTRIBUTION_CALL_TO_ACTION in result.caption
+    # The Singular link is gone from captions entirely: it is still the live
+    # bio CTA, and it is no longer what a post points at.
     assert "sng.link" not in result.caption
-    assert UUID not in result.caption
 
 
 def test_the_link_does_not_trip_the_compliance_filter(clean_b5_tables, db_conn):

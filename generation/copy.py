@@ -358,6 +358,14 @@ def _dead_letter(conn: Any, payload: dict[str, Any]) -> int | None:
         return None
 
 
+#: What precedes the tracked link in a caption. D-66.
+#:
+#: Two words, imperative, and deliberately not a sentence: it sits between the
+#: AI disclosure and the hashtags, where every extra character pushes the tags
+#: further behind the platform's "more" fold.
+ATTRIBUTION_CALL_TO_ACTION = "Play Now:"
+
+
 def assemble_caption(
     copy_set: CopySet,
     *,
@@ -387,7 +395,17 @@ def assemble_caption(
         parts.append(DISCLOSURE_SENTENCE)
 
     if attribution_url:
-        parts.append(attribution_url)
+        # "Play Now: <url>", not a bare URL. D-66, operator 2026-09-11: "for the
+        # link wrapped text use Play Now".
+        #
+        # A LEAD-IN rather than anchor text, and the difference is a platform
+        # fact rather than a choice. Neither Instagram nor Facebook renders a
+        # hyperlink with custom text in a post caption -- you get the raw URL or
+        # nothing -- so `<a href>` is not available and a caption claiming to
+        # have it would publish the markup. The one surface that DOES take
+        # custom link text is an Instagram Story link sticker, which is a
+        # separate publish path.
+        parts.append(f"{ATTRIBUTION_CALL_TO_ACTION} {attribution_url}")
 
     tags = [
         f"#{str(t).lstrip('#').strip()}"

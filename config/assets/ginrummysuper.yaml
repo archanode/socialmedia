@@ -62,7 +62,40 @@ attribution:
   # a new one created for the purpose. The value here is not invented — it is
   # the one already published in the page bio — but "already live" and
   # "deliberately chosen for this" are different claims.
-  base_url: "https://gin.sng.link/D2ghj/1517/2ixb"
+  # D-66, operator 2026-09-11. The FIRST-PARTY redirector, not the Singular
+  # link, and the reason is measured rather than aesthetic.
+  #
+  # The Singular bio link attributes nothing organic: over 180 days every
+  # attributed row is paid Facebook, and the whole 90-day window shows 3 tracker
+  # clicks. Appending `pcrid` to it decorates a dead sensor, and Stage 6 would
+  # read an honest zero for every post forever -- indistinguishable from content
+  # that never works.
+  #
+  # Singular's Dynamic Short Links were the obvious alternative and were
+  # REJECTED against their own docs: "once created, short links remain active
+  # for 30 days". A social post is evergreen; every post older than a month
+  # would carry a dead call to action. That endpoint also documents `pcn`,
+  # `referring_user_id` and `_p`, and does not document `pcrid`.
+  #
+  # `/g/<uuid>` is served by `site/api/g.js` on the domain we already ship for
+  # the TikTok audit.
+  #
+  # ⚠ THIS IS NOT YET A SHORT BRANDED LINK, and the gap is an operator item.
+  # `media-agency-ops.vercel.app/g/<uuid>` is 74 characters against the
+  # Singular link's 78 -- barely shorter -- and it is the AGENCY's ops domain
+  # appearing in a gin rummy caption, which reads wrong to a player. A custom
+  # short domain is what makes this actually short and actually branded, and
+  # the site has been on the Vercel-assigned host since Phase 1 because no
+  # registered domain was ever supplied. The MEASUREMENT works today either
+  # way; the cosmetics do not. It logs the click to `link_clicks` and
+  # 302s to the right store. Never expires, no MMP in the path, and per-post
+  # CLICKS for 100% of traffic. Clicks are NOT installs -- that relationship is
+  # an REQ-011 hypothesis the system must test, never one it inherits.
+  #
+  # The old link is kept here, commented, because it is still the live bio CTA
+  # and still the only thing Singular can attribute at all:
+  #   https://gin.sng.link/D2ghj/1517/2ixb
+  base_url: "https://media-agency-ops.vercel.app/g/"
 
   # [V] Verified 2026-09-03 against Singular's own documentation, "Tracking Link
   # Parameters" (support.singular.net article 360018879491, fetched via the
@@ -162,11 +195,23 @@ channels:
     handle: "@ginrummysuper"
     db_channel_id: 4
     status: active
-    # D-51 — Instagram captions do NOT linkify. A URL here is dead text that
-    # costs characters and reads as a mistake. The per-post link is still BUILT
-    # and stored on the variant row so Stage 6 has the identifier; surfacing it
-    # (bio rotation, story sticker) is a Stage-5/7 concern.
-    link_in_caption: false
+    # D-51 said false: Instagram captions do NOT linkify, so a URL here is dead
+    # text that costs characters and reads as a mistake. That is still TRUE of
+    # the rendering.
+    #
+    # OVERRIDDEN by the operator 2026-09-11 (D-66): "every post in whatever
+    # channel should always include a tracked link". The reasoning that changed
+    # it is not that Instagram started linkifying -- it did not -- but that the
+    # link is now a SHORT first-party one (`/g/<uuid>`, ~40 characters against
+    # the Singular link's 78 -- see the base_url note, this is barely shorter
+    # until a custom domain exists), and that a reader who wants
+    # the game can type or copy a short branded URL. The cost is real and is
+    # accepted knowingly: it is caption characters spent on unlinkified text.
+    #
+    # The stronger surface remains a Story link sticker, which takes custom
+    # text and is a real link. Stories are in the format catalogue since
+    # 2026-09-11; wiring the sticker is not done.
+    link_in_caption: true
     note: |
       [V] The proven live path. `publications` id=2,
       platform_post_id=6a958f886436ee94a86e110b, ai_disclosed=true, 2026-08-31.

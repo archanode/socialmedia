@@ -184,6 +184,16 @@ def build_attribution_url(
             "content_uuid is required. A per-post link with no post in it is "
             "the channel-level link this function exists to replace."
         )
+
+    # PATH SHAPE (D-66). A base ending in `/` is a prefix waiting for the post's
+    # own segment -- `https://host/g/` + `<uuid>` -- which is what the
+    # first-party redirector routes on. Returned before the query-parameter
+    # machinery below rather than threaded through it: the two shapes share no
+    # step, and a single function pretending they do would have a branch in
+    # every line of it.
+    if str(base_url).rstrip().endswith("/"):
+        return f"{str(base_url).rstrip()}{str(content_uuid).strip()}"
+
     key = param or DEFAULT_PER_POST_PARAM
     parsed = urlsplit(base_url)
 
