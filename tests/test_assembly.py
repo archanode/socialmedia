@@ -263,14 +263,30 @@ def test_burned_captions_change_the_caption_region_and_nothing_else(
         bottom = int(image.height * bottom_frac)
         return image.crop((0, top, image.width, bottom)).tobytes()
 
-    # The caption sits at y = h - text_h - 220, i.e. the lower band.
-    caption_band_differs = band(with_caption, 0.80, 0.95) != band(without, 0.80, 0.95)
+    # The caption block is CENTRED at CAPTION_BAND_CENTER_RATIO of the frame
+    # height -- the lower-middle third -- so the pixels differ in a band
+    # around that line and nowhere near the frame's edges.
+    center = assembly.CAPTION_BAND_CENTER_RATIO
+    caption_band_differs = band(with_caption, center - 0.08, center + 0.08) != band(
+        without, center - 0.08, center + 0.08
+    )
     assert caption_band_differs, "no burned caption found in the caption band"
 
     control = band(with_caption, 0.05, 0.20) == band(without, 0.05, 0.20)
     assert control, (
         "the top of the frame changed too -- whatever differed in the caption "
         "band was not a caption"
+    )
+
+    # The BOTTOM band belongs to the platform's UI (Reels caption, audio
+    # attribution, action rail -- `compositing.py`'s story layout models the
+    # same fact for stills). The old position, `y = h - text_h - 220`, put the
+    # burned text exactly there, where the platform covers it. Nothing we
+    # draw may live in it.
+    bottom_untouched = band(with_caption, 0.85, 0.99) == band(without, 0.85, 0.99)
+    assert bottom_untouched, (
+        "a burned caption reached the bottom UI band -- Reels chrome covers "
+        "whatever is drawn there"
     )
 
 

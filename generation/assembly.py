@@ -107,6 +107,28 @@ GENERATION_JOB_PREFIX = "generation_job:"
 _FFMPEG_TIMEOUT_S = 600
 _FFPROBE_TIMEOUT_S = 60
 
+#: Where a burned caption's block is CENTRED vertically, as a fraction of the
+#: frame height. One constant, because the number was previously an expression
+#: buried in the drawtext options and its wrongness was invisible until a
+#: phone showed it.
+#:
+#: The old position was `y = h - text_h - 220`: the caption's BOTTOM sat 220px
+#: off the bottom of a 1920px frame, i.e. the text lived around 88% of the way
+#: down -- inside the band where Reels and Stories draw their own UI (caption,
+#: audio attribution, action rail). `compositing.py` models the same fact for
+#: stills: its `story` layout insets top AND bottom because "Stories and Reels
+#: put UI over both bands", and the platform chrome at the bottom is the
+#: deeper of the two. A caption burned there is a caption the platform covers.
+#:
+#: 0.62 puts the block in the LOWER-MIDDLE THIRD: below the subject (these are
+#: card-table compositions whose action is centre-frame), comfortably above
+#: the bottom UI band, and consistent with where platform-native captions sit.
+#: An ENGINEERING DEFAULT, not an evidence-derived figure -- there is no
+#: measured safe-area contract in this project's evidence base, and the
+#: platforms publish none; when a real device screenshot shows chrome over a
+#: burned line, THAT observation is what should move this number.
+CAPTION_BAND_CENTER_RATIO = 0.62
+
 
 class AssemblyError(RuntimeError):
     """Assembly could not produce a publishable cut. Always says which rule."""
@@ -583,7 +605,10 @@ def _caption_filters(
             "borderw=4",
             "bordercolor=black@0.9",
             "x=(w-text_w)/2",
-            "y=h-text_h-220",
+            # Centred in the lower-middle third, NOT anchored to the bottom
+            # edge -- the bottom band belongs to the platform's own UI. See
+            # `CAPTION_BAND_CENTER_RATIO` for the measurement and the model.
+            f"y=h*{CAPTION_BAND_CENTER_RATIO}-text_h/2",
             f"enable='between(t,{caption.start_s:.3f},{caption.end_s:.3f})'",
         ]
         if graph_font is not None:
