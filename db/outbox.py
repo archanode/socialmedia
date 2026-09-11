@@ -223,7 +223,9 @@ def clear_intent(
 
 
 def pending_intents(
-    conn: psycopg.Connection, kind: str | None = None
+    conn: psycopg.Connection,
+    kind: str | None = None,
+    quiet_attempt_ids: Any = None,
 ) -> list[dict[str, Any]]:
     """
     The startup-detection read. A non-empty result is the D-13 contract firing.
@@ -239,6 +241,20 @@ def pending_intents(
     07:14" is then answerable by query rather than by trusting that whoever
     called this logged it. The event is only written when there is something to
     report, so a healthy poll does not fill the forensic log with silence.
+
+    `quiet_attempt_ids` narrows what counts as "something to report", not what
+    is RETURNED. D-39 commits a publish's own markers inside the approval
+    transaction, so by the time `publish_item` takes this snapshot its own
+    fresh markers exist -- and every healthy publish was logging
+    `intent.pending_on_startup` about work it started forty milliseconds
+    earlier. An alert that fires on every success is an alert the operator
+    learns to scroll past, which is D-43's fatigue failure arriving through
+    the forensic log. The rows themselves are still returned unconditionally:
+    the caller NEEDS its own markers in the snapshot to recognise them as its
+    own (`_publish_one_channel`'s fresh-attempt check), and filtering them out
+    of the return would break exactly that. Filtered in Python rather than in
+    SQL because db/ is under the AST tripwire that forbids dynamically built
+    SQL.
     """
     with conn.cursor(row_factory=dict_row) as cur:
         # Two literal queries rather than one composed with an optional WHERE
@@ -264,12 +280,14 @@ def pending_intents(
             )
         rows = [dict(r) for r in cur.fetchall()]
 
-    if rows:
+    quiet = {str(a) for a in (quiet_attempt_ids or ())}
+    reportable = [r for r in rows if r["attempt_id"] not in quiet]
+    if reportable:
         log_event(
             conn,
             "intent.pending_on_startup",
             kind=kind,
-            count=len(rows),
+            count=len(reportable),
             intents=[
                 {
                     "kind": r["kind"],
@@ -277,7 +295,7 @@ def pending_intents(
                     "attempt_id": r["attempt_id"],
                     "started_at": r["started_at"],
                 }
-                for r in rows
+                for r in reportable
             ],
         )
 

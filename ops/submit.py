@@ -119,6 +119,7 @@ from publish.orchestrator import (  # noqa: E402
     ChannelTarget,
     approve_and_begin,
     approve_and_begin_now,
+    begin_intents_for_decided,
     publish_item,
 )
 from publish.upload import public_url_for, upload_asset  # noqa: E402
@@ -152,6 +153,7 @@ __all__ = [
     "pending_approval_rows",
     "post_info_for",
     "production_adapters",
+    "publish_approved_variant",
     "resolve_pending_approval",
     "run_submit",
     "submit_variant",
@@ -370,6 +372,7 @@ def post_info_for(
     privacy_level: str = SELF_ONLY,
     content_uuid: str | None = None,
     content_format: str | None = None,
+    first_comment: str | None = None,
 ) -> dict:
     """
     THE production payload construction site. Dispatch only -- it builds nothing.
@@ -391,6 +394,15 @@ def post_info_for(
     default lives on `run_submit`'s signature. REQ-032's cap is a decision, and
     the builder deliberately refuses to make it on a caller's behalf; this
     module is the caller, so this module makes it -- visibly, in one place.
+
+    `first_comment` (D-71) carries the per-post tracked link into `firstComment`
+    for Instagram and Facebook. On FACEBOOK, and only there, the caption's own
+    link line is simultaneously replaced with a pointer at the comments -- the
+    operator's growth guide directs no outbound links in FB caption text, a
+    distribution claim that stays `[M]` (tactic under test) and never becomes a
+    rule this function asserts. The REQ-002 disclosure sentence is untouched by
+    the substitution: it is a different line, and the guard downstream checks
+    the caption that actually goes out.
     """
     platform_key = str(platform).strip().lower()
 
@@ -411,9 +423,28 @@ def post_info_for(
         # publish path already learned once, on 2026-08-31, what happens when
         # something about WHICH channel a post is for is decided by the caller
         # instead of looked up.
+        # THE MEDIA TYPE TRAVELS, OR THE BRIDGE VALIDATES A VIDEO AS A PHOTO.
+        # Commit 900cace taught `zernio_client._publish_body` to POP `mediaType`
+        # off `post_info` and put it on the single-asset media item -- and fixed
+        # only that half. This branch never SENT one, so the pop always found
+        # nothing, the item defaulted to "image", and every approved Instagram
+        # reel was refused by the bridge with "Failed to validate Instagram
+        # image: unrecognized file format" -- on the far side of the operator's
+        # yes, which is the worst place for it. The kind cannot be sniffed from
+        # the URL (D-35 makes the object key a bare uuid with no extension), so
+        # it has to be carried from `content_items.kind` through here. Sent only
+        # on the single-asset path: an explicit `media_items` list already
+        # carries a type per item, and a second signal beside it would be two
+        # answers to one question.
         return build_instagram_post_info(
             media_items=media_items,
             caption=caption,
+            first_comment=first_comment,
+            **(
+                {}
+                if media_items is not None
+                else {"mediaType": _media_type_for_kind(kind) or "image"}
+            ),
             **_placement_kwargs(platform_key, content_format),
         )
 
@@ -454,10 +485,26 @@ def post_info_for(
                     "url": public_url_for(content_uuid),
                 }
             ]
+        # D-71: with the link moving to the first comment, the CAPTION's link
+        # line becomes a pointer at the comments -- on Facebook only, and only
+        # when a first comment is actually being sent, so a caption is never
+        # left pointing at a comment that will not exist by policy. (It can
+        # still point at one the bridge then refuses to place -- `firstComment`
+        # is unverified live -- which is why the fail-soft path in the
+        # orchestrator records `publish.first_comment_not_placed` for the
+        # operator to act on.) The substitution targets the exact "Play Now:
+        # <url>" line `generation/copy.assemble_caption` writes; a caption
+        # without that line passes through byte-identical.
+        fb_caption = (
+            _caption_with_link_in_comments(caption, first_comment)
+            if first_comment
+            else caption
+        )
         return build_facebook_post_info(
             media_items=items,
-            disclosure_confirmed=_facebook_disclosure_confirmed(caption),
-            caption=caption,
+            disclosure_confirmed=_facebook_disclosure_confirmed(fb_caption),
+            caption=fb_caption,
+            first_comment=first_comment,
         )
 
     raise UnsupportedPlatform(
@@ -509,6 +556,82 @@ def _facebook_disclosure_confirmed(caption: str) -> bool:
     module has no fourth copy of the phrase to drift.
     """
     return AI_DISCLOSURE_CAPTION_MARKER in str(caption or "").casefold()
+
+
+#: What a Facebook caption says where its link used to be (D-71). The operator's
+#: guide has the caption POINT at the comments rather than carry the URL; the
+#: "Play Now" phrasing survives so the call-to-action the operator chose (D-70)
+#: reads the same either way.
+LINK_IN_COMMENTS_POINTER = "Play Now: link in the comments"
+
+
+def _caption_with_link_in_comments(caption: str, first_comment: str) -> str:
+    """
+    Replace the caption's tracked-link line with the comments pointer. D-71.
+
+    `first_comment` IS the link line: both are built as
+    `f"{ATTRIBUTION_CALL_TO_ACTION} {url}"` (the comment by
+    `generation.attribution.first_comment_for_post`, the caption line by
+    `generation.copy.assemble_caption`), so an exact substring replace of one
+    with the pointer is the whole transform. The fallback replaces a BARE
+    occurrence of the same URL -- a hand-edited caption that kept the link but
+    reworded the lead-in -- and a caption containing neither passes through
+    byte-identical, because there is nothing to move.
+
+    The REQ-002 disclosure sentence is a different line and is never touched;
+    `build_facebook_post_info` re-checks the transformed caption for the
+    marker, so this cannot silently eat the disclosure.
+    """
+    text = str(caption or "")
+    line = str(first_comment).strip()
+    if line and line in text:
+        return text.replace(line, LINK_IN_COMMENTS_POINTER)
+    url = line.rsplit(" ", 1)[-1] if line else ""
+    if url and url in text:
+        return text.replace(url, "link in the comments")
+    return text
+
+
+def _first_comment_for(
+    conn: Any, *, asset_id: int, attribution_url: str | None, platform: str
+) -> str | None:
+    """
+    The first-comment text for one channel, or None -- and None NEVER blocks.
+
+    The tracked link is read from the VARIANT ROW (`content_variants.
+    attribution_url`, stored as published, D-51), not rebuilt: rebuilding at
+    publish time could disagree with what the caption already carries and what
+    Stage 6 will read back. No stored link -- a hand-written post, an item
+    generated before D-51 -- means no comment, which is the pre-D-71 behaviour
+    for exactly those posts.
+
+    Failures resolve to None WITH an event rather than raising: a
+    misconfigured attribution block must not make an approved post
+    unpublishable over a comment. That is the same soft edge the bridge-side
+    `firstComment` rejection gets, for the same reason.
+    """
+    if not attribution_url:
+        return None
+    try:
+        row = conn.execute(
+            "SELECT slug FROM assets WHERE id = %s", (asset_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        from generation.attribution import first_comment_for_post
+
+        return first_comment_for_post(
+            str(row[0]), attribution_url, platform=platform
+        )
+    except Exception as exc:  # noqa: BLE001 -- a comment is never worth the post
+        log_event(
+            conn,
+            "publish.first_comment_unavailable",
+            asset_id=asset_id,
+            platform=platform,
+            error=f"{type(exc).__name__}: {exc}",
+        )
+        return None
 
 
 def _resolve_asset(conn: Any, slug: str) -> int:
@@ -1035,6 +1158,96 @@ def _demote_on_safety_gate_failure(
         )
 
 
+def _variant_channel_plan(
+    conn: Any,
+    *,
+    content_item_id: int,
+    item: Mapping[str, Any],
+    resolved: Sequence[tuple[int, str, str | None]],
+    privacy_level: str,
+    adapter_for: Callable[[ChannelTarget, str | None], Any] | None,
+    skip_unattended: bool = False,
+) -> tuple[dict[int, ChannelResult], dict[int, Any], list[ChannelTarget]]:
+    """
+    The two pre-approval refusal passes, once, for every variant-publishing path.
+
+    Extracted 2026-09-11 when a THIRD caller arrived (`publish_approved_variant`
+    -- the late-tap pickup and the bounded auto-retry). `submit_variant` and
+    `resolve_pending_approval` each carried a copy of this loop, and their own
+    comments already named the risk: "a second place for the AI-disclosure flag
+    to be got wrong -- and the one whose tests nobody has written". Three
+    copies would have made it true. `post_info_for` remains the ONLY payload
+    construction site; this function only walks the channels.
+
+    `skip_unattended` is `resolve_pending_approval`'s belt-to-braces re-read of
+    REQ-028's gate at the moment of publishing; the CLI path does not take it,
+    exactly as before the extraction.
+
+    D-71 rides here: the per-post first comment is derived per channel (the
+    asset record's `link_in_first_comment` switches are per-platform) and
+    handed to `post_info_for`, which is where the Facebook caption picks up
+    its link-in-comments pointer.
+    """
+    targets: list[ChannelTarget] = []
+    refusals: dict[int, ChannelResult] = {}
+    for channel_id, platform, _credential_ref in resolved:
+        if skip_unattended and autonomy_level_for(conn, channel_id) == UNATTENDED:
+            continue
+        first_comment = _first_comment_for(
+            conn,
+            asset_id=int(item["asset_id"]),
+            attribution_url=item.get("attribution_url"),
+            platform=platform,
+        )
+        try:
+            post_info = post_info_for(
+                conn,
+                platform=platform,
+                caption=item["caption"],
+                kind=item["kind"],
+                # The calendar's format decides the PLACEMENT -- a story_image
+                # is a Story and a reel is not. `None` for a hand-written item,
+                # which has no calendar row, and the payload is then exactly
+                # what it was before placements existed.
+                content_format=item["format"],
+                privacy_level=privacy_level,
+                content_uuid=item["content_uuid"],
+                first_comment=first_comment,
+            )
+        except PlatformError as exc:
+            refusals[channel_id] = _refuse_channel(
+                conn,
+                content_item_id=content_item_id,
+                channel_id=channel_id,
+                platform=platform,
+                reason="payload_refused",
+                error=str(exc),
+            )
+            continue
+        targets.append(
+            ChannelTarget(
+                channel_id=channel_id, platform=platform, post_info=post_info
+            )
+        )
+
+    adapters = _adapters_for(conn, targets, resolved, adapter_for)
+    publishable: list[ChannelTarget] = []
+    for target in targets:
+        adapter = adapters.get(target.channel_id)
+        if isinstance(adapter, UnconfiguredAccount):
+            refusals[target.channel_id] = _refuse_channel(
+                conn,
+                content_item_id=content_item_id,
+                channel_id=target.channel_id,
+                platform=target.platform,
+                reason="account_not_configured",
+                error=adapter.reason,
+            )
+            continue
+        publishable.append(target)
+    return refusals, adapters, publishable
+
+
 def submit_variant(
     conn: Any,
     *,
@@ -1091,63 +1304,19 @@ def submit_variant(
 
     resolved = _resolve_channels(conn, item["asset_id"], channel_handles)
 
-    # -- refusal pass 1: the payload ----------------------------------------
-    # Identical to `run_submit`'s, deliberately: `post_info_for` is the ONLY
-    # construction site, and REQ-029 is enforced there and nowhere else on the
-    # publish path. A variant-specific payload branch would be a second place
-    # for that to be got wrong -- and the one whose tests nobody has written.
-    targets: list[ChannelTarget] = []
-    refusals: dict[int, ChannelResult] = {}
-    for channel_id, platform, _credential_ref in resolved:
-        try:
-            post_info = post_info_for(
-                conn,
-                platform=platform,
-                caption=item["caption"],
-                kind=item["kind"],
-                # The calendar's format decides the PLACEMENT -- a story_image
-                # is a Story and a reel is not. `None` for a hand-written item,
-                # which has no calendar row, and the payload is then exactly
-                # what it was before placements existed. Applied at BOTH
-                # variant-publishing call sites: the operator path and the
-                # dashboard's, because a placement that held on one of them
-                # would post the same item two different ways.
-                content_format=item["format"],
-                privacy_level=privacy_level,
-                content_uuid=item["content_uuid"],
-            )
-        except PlatformError as exc:
-            refusals[channel_id] = _refuse_channel(
-                conn,
-                content_item_id=content_item_id,
-                channel_id=channel_id,
-                platform=platform,
-                reason="payload_refused",
-                error=str(exc),
-            )
-            continue
-        targets.append(
-            ChannelTarget(
-                channel_id=channel_id, platform=platform, post_info=post_info
-            )
-        )
-
-    # -- refusal pass 2: the adapter ----------------------------------------
-    adapters = _adapters_for(conn, targets, resolved, adapter_for)
-    publishable: list[ChannelTarget] = []
-    for target in targets:
-        adapter = adapters.get(target.channel_id)
-        if isinstance(adapter, UnconfiguredAccount):
-            refusals[target.channel_id] = _refuse_channel(
-                conn,
-                content_item_id=content_item_id,
-                channel_id=target.channel_id,
-                platform=target.platform,
-                reason="account_not_configured",
-                error=adapter.reason,
-            )
-            continue
-        publishable.append(target)
+    # -- the two pre-approval refusal passes, shared with every variant path --
+    # `post_info_for` is the ONLY construction site, and REQ-029 is enforced
+    # there and nowhere else on the publish path; `_variant_channel_plan` is
+    # the one walk over the channels, so a variant-specific payload branch
+    # cannot exist to be got wrong.
+    refusals, adapters, publishable = _variant_channel_plan(
+        conn,
+        content_item_id=content_item_id,
+        item=item,
+        resolved=resolved,
+        privacy_level=privacy_level,
+        adapter_for=adapter_for,
+    )
 
     if not publishable:
         conn.execute(
@@ -1223,7 +1392,8 @@ def _publishable_variant(conn: Any, content_item_id: int) -> dict:
                   WHERE gj.id = cv.generation_job_id
                     AND gj.variant_id = cv.id
                ) AS has_lineage,
-               at.format
+               at.format,
+               cv.attribution_url
           FROM content_items ci
           LEFT JOIN content_variants cv
             ON cv.content_item_id = ci.id AND cv.is_selected
@@ -1248,6 +1418,7 @@ def _publishable_variant(conn: Any, content_item_id: int) -> dict:
         generation_job_id,
         has_lineage,
             content_format,
+        attribution_url,
     ) = row
 
     if variant_id is None:
@@ -1330,6 +1501,10 @@ def _publishable_variant(conn: Any, content_item_id: int) -> dict:
         # ask the catalogue what placement it is. `None` for a hand-written
         # item, which has no calendar row and therefore no placement to honour.
         "format": content_format,
+        # The per-post tracked link, AS STORED at generation time (D-51). D-71
+        # reads it back here so the first comment carries the identical URL the
+        # caption was approved with -- rebuilt links can drift.
+        "attribution_url": attribution_url,
     }
 
 
@@ -1672,67 +1847,21 @@ def resolve_pending_approval(
         )
     resolved = _resolve_channels(conn, int(state["asset_id"]), handles)
 
-    # -- refusal pass 1: the payload -----------------------------------------
+    # -- the two pre-approval refusal passes, shared with every variant path --
     # `post_info_for` is the ONLY construction site, and REQ-002/REQ-029 are
-    # enforced there and nowhere else on the publish path. Building a payload
-    # any other way here would be a second place for the AI-disclosure flag to
-    # be got wrong -- and the one whose tests nobody has written.
-    targets: list[ChannelTarget] = []
-    refusals: dict[int, ChannelResult] = {}
-    for channel_id, platform, _credential_ref in resolved:
-        # REQ-028's gate, re-read at the moment of publishing rather than
-        # trusted from the render. It is in the fingerprint too, so a change
-        # since render has already refused above; this is the belt to that
-        # braces, and it is cheap.
-        if autonomy_level_for(conn, channel_id) == UNATTENDED:
-            continue
-        try:
-            post_info = post_info_for(
-                conn,
-                platform=platform,
-                caption=item["caption"],
-                kind=item["kind"],
-                # The calendar's format decides the PLACEMENT -- a story_image
-                # is a Story and a reel is not. `None` for a hand-written item,
-                # which has no calendar row, and the payload is then exactly
-                # what it was before placements existed. Applied at BOTH
-                # variant-publishing call sites: the operator path and the
-                # dashboard's, because a placement that held on one of them
-                # would post the same item two different ways.
-                content_format=item["format"],
-                privacy_level=privacy_level,
-                content_uuid=item["content_uuid"],
-            )
-        except PlatformError as exc:
-            refusals[channel_id] = _refuse_channel(
-                conn,
-                content_item_id=content_item_id,
-                channel_id=channel_id,
-                platform=platform,
-                reason="payload_refused",
-                error=str(exc),
-            )
-            continue
-        targets.append(
-            ChannelTarget(channel_id=channel_id, platform=platform, post_info=post_info)
-        )
-
-    # -- refusal pass 2: the adapter -----------------------------------------
-    adapters = _adapters_for(conn, targets, resolved, adapter_for)
-    publishable: list[ChannelTarget] = []
-    for target in targets:
-        adapter = adapters.get(target.channel_id)
-        if isinstance(adapter, UnconfiguredAccount):
-            refusals[target.channel_id] = _refuse_channel(
-                conn,
-                content_item_id=content_item_id,
-                channel_id=target.channel_id,
-                platform=target.platform,
-                reason="account_not_configured",
-                error=adapter.reason,
-            )
-            continue
-        publishable.append(target)
+    # enforced there and nowhere else on the publish path. `skip_unattended` is
+    # REQ-028's gate, re-read at the moment of publishing rather than trusted
+    # from the render: it is in the fingerprint too, so a change since render
+    # has already refused above -- this is the belt to that braces, and cheap.
+    refusals, adapters, publishable = _variant_channel_plan(
+        conn,
+        content_item_id=content_item_id,
+        item=item,
+        resolved=resolved,
+        privacy_level=privacy_level,
+        adapter_for=adapter_for,
+        skip_unattended=True,
+    )
 
     if not publishable:
         conn.execute(
@@ -1771,6 +1900,112 @@ def resolve_pending_approval(
         content_item_id=content_item_id,
         content_uuid=item["content_uuid"],
         approval=approval,
+        results=_in_request_order(resolved, refusals, results),
+    )
+
+
+def publish_approved_variant(
+    conn: Any,
+    *,
+    content_item_id: int,
+    channel_handles: Sequence[str],
+    adapter_for: Callable[[ChannelTarget, str | None], Any] | None = None,
+    upload: Callable[[str, str | None], str] | None = None,
+    privacy_level: str = SELF_ONLY,
+    crash_at: str | None = None,
+) -> SubmitResult:
+    """
+    Publish an item whose approval a human ALREADY gave -- no asking, no poll.
+
+    Two callers, both from `ops/publish_tick.py`, and neither can use the
+    existing entry points:
+
+      * the LATE-TAP pickup: `_record_stray_decision` wrote `decision =
+        'approved'` on the row after the asking process had moved on, so
+        `resolve_pending_approval` -- whose allowlist rightly refuses any row
+        that is not pending -- cannot touch it, and `submit_variant` would
+        page the operator to re-answer a question they already answered.
+      * the BOUNDED AUTO-RETRY of a provably-pre-platform failure (an upload
+        that never produced a URL cleared its own marker -- WINDOWS #20), where
+        the decision is equally already made.
+
+    The tail is `begin_intents_for_decided` -> `publish_item`: markers still
+    commit before any platform call, the guard still runs first, and a channel
+    that already published is refused by REQ-001's chokepoint (whose refusal
+    now also clears the fresh marker it was staged with). What this path lacks
+    is D-39's decision+markers single transaction -- see
+    `begin_intents_for_decided` for exactly what that does and does not cost.
+
+    Raises `LookupError` when no approved approvals row exists: this function
+    publishes decisions, it does not infer them.
+    """
+    if not channel_handles:
+        raise ValueError("at least one channel handle is required")
+
+    row = conn.execute(
+        "SELECT id FROM approvals WHERE content_item_id = %s "
+        "AND decision = 'approved' ORDER BY id DESC LIMIT 1",
+        (content_item_id,),
+    ).fetchone()
+    if row is None:
+        raise LookupError(
+            f"content item {content_item_id} has no approvals row with "
+            f"decision='approved'; nothing here may publish without one"
+        )
+    approval_id = int(row[0])
+
+    # The same four structural refusals as `submit_variant`, same REQ-028
+    # demotion trigger -- an approval does not exempt an item from the gates,
+    # it postpones the publish past them.
+    try:
+        item = _publishable_variant(conn, content_item_id)
+    except VariantGateFailed:
+        _demote_on_safety_gate_failure(conn, content_item_id, channel_handles)
+        raise
+
+    resolved = _resolve_channels(conn, item["asset_id"], channel_handles)
+
+    refusals, adapters, publishable = _variant_channel_plan(
+        conn,
+        content_item_id=content_item_id,
+        item=item,
+        resolved=resolved,
+        privacy_level=privacy_level,
+        adapter_for=adapter_for,
+    )
+
+    if not publishable:
+        conn.execute(
+            "UPDATE content_items SET status = %s WHERE id = %s",
+            ("refused", content_item_id),
+        )
+        return SubmitResult(
+            content_item_id=content_item_id,
+            content_uuid=item["content_uuid"],
+            approval=None,
+            results=_in_request_order(resolved, refusals, []),
+        )
+
+    outcome = begin_intents_for_decided(
+        conn, approval_id, content_item_id, publishable
+    )
+    conn.execute(
+        "UPDATE content_items SET status = %s WHERE id = %s",
+        ("approved", content_item_id),
+    )
+    results = publish_item(
+        conn,
+        content_item_id,
+        publishable,
+        adapters,
+        upload if upload is not None else upload_asset,
+        crash_at=crash_at,
+        attempts=outcome.attempts,
+    )
+    return SubmitResult(
+        content_item_id=content_item_id,
+        content_uuid=item["content_uuid"],
+        approval=outcome,
         results=_in_request_order(resolved, refusals, results),
     )
 

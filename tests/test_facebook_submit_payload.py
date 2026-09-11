@@ -92,6 +92,13 @@ def test_instagram_payload_is_unchanged_by_the_facebook_fix(derived_url):
     If this fails, the media-item derivation leaked out of the Facebook branch
     and Instagram's live payload changed -- on the one channel that is about to
     make a real post.
+
+    `mediaType` joined the dict on 2026-09-11 and is NOT a violation of that
+    rule: `zernio_client._publish_body` POPS it before anything reaches the
+    wire, and for an image it resolves to the same `type: "image"` the
+    single-asset fallback always sent -- asserted wire-level by
+    `test_an_instagram_image_still_goes_on_the_wire_as_image` below. What it
+    fixes is the VIDEO half, where the hardcoded fallback cost a reel.
     """
     post_info = submit.post_info_for(
         _FakeConn(False),
@@ -100,7 +107,55 @@ def test_instagram_payload_is_unchanged_by_the_facebook_fix(derived_url):
         kind="image",
         content_uuid=UUID,
     )
-    assert post_info == {"isAiGenerated": True, "caption": "hi"}
+    assert post_info == {"isAiGenerated": True, "caption": "hi", "mediaType": "photo"}
+
+
+def test_an_instagram_video_reaches_the_wire_as_video(derived_url):
+    """
+    THE REEL BUG, wire-level. Commit 900cace taught `_publish_body` to read
+    `mediaType` off `post_info`; nothing ever put it there, so every approved
+    Instagram video was validated by the bridge as an IMAGE and refused with
+    "unrecognized file format" -- after the operator's yes. The kind must
+    travel from `content_items.kind` all the way onto `mediaItems[0].type`.
+    """
+    from connectors.zernio_client import _publish_body
+
+    post_info = submit.post_info_for(
+        _FakeConn(False),
+        platform="instagram",
+        caption="a reel. Made with AI.",
+        kind="video",
+        content_uuid=UUID,
+    )
+    body = _publish_body(
+        account_id="acct-1",
+        platform="instagram",
+        asset_path=derived_url,
+        post_info=post_info,
+    )
+    assert body["mediaItems"] == [{"type": "video", "url": derived_url}]
+    # And the popped key must not leak into platform data as an invented field.
+    assert "mediaType" not in body["platforms"][0].get("platformSpecificData", {})
+
+
+def test_an_instagram_image_still_goes_on_the_wire_as_image(derived_url):
+    """The non-regression half: an image payload is byte-identical on the wire."""
+    from connectors.zernio_client import _publish_body
+
+    post_info = submit.post_info_for(
+        _FakeConn(False),
+        platform="instagram",
+        caption="hi",
+        kind="image",
+        content_uuid=UUID,
+    )
+    body = _publish_body(
+        account_id="acct-1",
+        platform="instagram",
+        asset_path=derived_url,
+        post_info=post_info,
+    )
+    assert body["mediaItems"] == [{"type": "image", "url": derived_url}]
 
 
 def test_facebook_refuses_an_undisclosed_caption(derived_url):

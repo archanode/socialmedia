@@ -56,7 +56,13 @@ import psycopg
 
 from connectors.ports import AccountStatusUnavailable, extract_post_id
 from db.client import log_event
-from db.outbox import CrashInjected, begin_intent, clear_intent, pending_intents
+from db.outbox import (
+    AlreadyInFlight,
+    CrashInjected,
+    begin_intent,
+    clear_intent,
+    pending_intents,
+)
 from ops.graduation import DEMOTED_BY_REJECTION, demote
 from publish.guard import (
     PublishRefused,
@@ -75,6 +81,8 @@ __all__ = [
     "ProvenanceLost",
     "approve_and_begin",
     "approve_and_begin_now",
+    "begin_intents_for_decided",
+    "drain_operator_decisions",
     "publish_item",
     "request_approval",
 ]
@@ -319,10 +327,18 @@ def _await_operator_decision(
     `callback_data` without this check lets anyone who finds the bot approve this
     system's publications. An ignored callback is LOGGED rather than dropped
     silently: somebody pressing a button they should not have is worth a row.
+
+    A valid callback for a DIFFERENT item is APPLIED, not discarded. This loop
+    is the only getUpdates consumer, and `offset` advances past every update it
+    reads -- so before 2026-09-11 a late tap on an EARLIER item's buttons was
+    consumed here and destroyed: the operator's decision reached a process
+    waiting on a different question, the update was acknowledged to Telegram,
+    and the earlier item's approvals row stayed pending forever while
+    `due_for_publication` politely declined to re-ask. The tap looked accepted
+    on the phone and changed nothing. `_record_stray_decision` writes it to the
+    approvals row it was aimed at, so the next publish tick acts on it.
     """
     offset: int | None = None
-    approve = f"approve:{content_item_id}"
-    reject = f"reject:{content_item_id}"
 
     for _ in range(max_polls):
         updates = notifier.poll_updates(offset)
@@ -342,21 +358,266 @@ def _await_operator_decision(
             callback = update.get("callback_query")
             if not isinstance(callback, dict):
                 continue
-            data = str(callback.get("data", ""))
-            if data not in (approve, reject):
+            parsed = _parse_decision_callback(callback.get("data"))
+            if parsed is None:
                 continue
+            verb, target_item = parsed
             if not notifier.from_operator(update):
                 log_event(
                     conn,
                     "publish.approval_ignored",
                     reason="not_from_operator",
                     content_item_id=content_item_id,
-                    callback_data=data,
+                    callback_data=str(callback.get("data", "")),
                     update_id=update_id,
                 )
                 continue
-            return data.split(":", 1)[0], callback.get("id")
+            if target_item != content_item_id:
+                # A late tap on some OTHER item's buttons. Recorded on that
+                # item's pending approvals row (and its button acknowledged)
+                # rather than dropped -- see the docstring.
+                _record_stray_decision(
+                    conn, notifier, verb, target_item, callback.get("id")
+                )
+                continue
+            return verb, callback.get("id")
     return None, None
+
+
+def _parse_decision_callback(data: Any) -> tuple[str, int] | None:
+    """
+    `"approve:17"` -> `("approve", 17)`, or None for anything else.
+
+    One parser for both consumers (`_await_operator_decision` and
+    `drain_operator_decisions`), because two hand-rolled `split(":")`s that
+    agree today is the drift this codebase keeps naming.
+    """
+    verb, sep, item_text = str(data or "").partition(":")
+    if not sep or verb not in ("approve", "reject") or not item_text.isdigit():
+        return None
+    return verb, int(item_text)
+
+
+def _record_rejection(
+    conn: psycopg.Connection, approval_id: int, content_item_id: int
+) -> int:
+    """
+    The rejection twin of `_finalize_decision`'s write, in ONE place.
+
+    One transaction for the decision AND the item's status. Until 2026-09-11 a
+    rejection wrote only the approvals row and left `content_items.status =
+    'generated'` -- and `ops/publish_tick.due_for_publication` selects on
+    exactly that status with only a PENDING-approval exclusion, so a rejected
+    item was re-offered to the operator every tick, forever. A human's "no"
+    that the system answers by asking again in ten minutes is not a decision
+    record, it is a nag loop. `'declined'` is the vocabulary
+    `ops/regenerate.py` already writes for operator-declined work.
+
+    `AND decision IS NULL` mirrors the approve write in `_finalize_decision`
+    (CR-02/WR-10): without it this is a blind overwrite of whatever a human
+    already decided -- a late reject tap replayed against an
+    already-approved-and-published row would rewrite the audit answer to "who
+    decided this, and how". Returns the rowcount, so a caller can tell "the
+    no landed" (1) from "somebody already decided" (0) -- and the status write
+    happens only in the first case, inside the same transaction.
+
+    Extracted so the in-flow reject branch and the stray-tap reject share one
+    transaction block: `test_the_approval_decision_and_every_intent_share_one_
+    transaction` enumerates this module's transactions BY NAME, and two copies
+    of this block would be exactly the second-implementation drift it exists
+    to catch.
+    """
+    with conn.transaction():
+        decided = conn.execute(
+            "UPDATE approvals SET decision = %s, decided_at = now(), "
+            "decided_via = %s WHERE id = %s AND decision IS NULL",
+            ("rejected", "telegram", approval_id),
+        ).rowcount
+        if decided == 1:
+            conn.execute(
+                "UPDATE content_items SET status = %s WHERE id = %s",
+                ("declined", content_item_id),
+            )
+    return decided
+
+
+def _record_stray_decision(
+    conn: psycopg.Connection,
+    notifier: Any,
+    verb: str,
+    content_item_id: int,
+    callback_id: Any,
+) -> str | None:
+    """
+    Apply an operator's late tap to the item it was aimed at. Returns the
+    decision recorded, or None if there was nothing pending to record it on.
+
+    The caller has ALREADY verified `from_operator` -- this function trusts
+    that, and only that, which is why it is module-private rather than public
+    API: an unverified path to it would be T-01-23 reopened.
+
+    What "apply" means differs by verb, and the asymmetry is REQ-001's:
+
+      reject  -- fully resolved here: decision + `content_items.status =
+                 'declined'` in one transaction, channels demoted (REQ-028).
+                 A rejection has no side effect to sequence, so nothing is
+                 deferred.
+      approve -- the DECISION is recorded; the publish is NOT attempted here.
+                 This runs inside another item's approval wait, and a publish
+                 fan-out from inside a poll loop would nest the entire
+                 upload-and-platform machinery where a crash is hardest to
+                 reason about. The next publish tick finds the item through
+                 `decided_awaiting_publish` and publishes it WITHOUT re-asking
+                 -- honest about which tick publishes: the next one, and the
+                 button answer says so to the operator's face.
+
+    The intent markers are therefore NOT written in the same transaction as
+    this decision -- they are written by the tick that publishes, immediately
+    before the platform call, via `begin_intents_for_decided`. REQ-001's
+    structural guarantees (guard before any platform call, marker committed
+    before the side effect, one publications row per (content, channel)) all
+    still hold on that path; what is relaxed is D-39's same-transaction
+    STAGING of decision+markers, which existed to bind the markers to the
+    moment of decision -- a moment that, for a late tap, has already passed.
+    """
+    row = conn.execute(
+        "SELECT id FROM approvals WHERE content_item_id = %s "
+        "AND decision IS NULL ORDER BY id DESC LIMIT 1",
+        (content_item_id,),
+    ).fetchone()
+    if row is None:
+        # Nothing pending: a duplicate tap, or a decision already applied by an
+        # earlier drain re-reading the same unconfirmed batch. Answering the
+        # callback anyway is what stops the button spinning on a tap that
+        # changed nothing.
+        log_event(
+            conn,
+            "publish.stray_callback_ignored",
+            reason="no_pending_approval",
+            content_item_id=content_item_id,
+            verb=verb,
+        )
+        if callback_id is not None:
+            notifier.answer_callback_query(
+                callback_id, f"No pending approval for item {content_item_id}"
+            )
+        return None
+    approval_id = int(row[0])
+
+    if verb == "reject":
+        decided = _record_rejection(conn, approval_id, content_item_id)
+        if decided == 1:
+            # REQ-028, as the in-flow reject branch does. The stray path has no
+            # captured ChannelTarget list -- the asking process's is gone --
+            # so the demotion covers every active channel on the item's asset,
+            # which is exactly the set the publish tick was offering the item
+            # to when it asked.
+            for (channel_id,) in conn.execute(
+                "SELECT c.id FROM channels c "
+                "JOIN content_items i ON i.asset_id = c.asset_id "
+                "WHERE i.id = %s AND c.status = 'active'",
+                (content_item_id,),
+            ).fetchall():
+                demote(conn, channel_id, reason=DEMOTED_BY_REJECTION)
+        decision = "rejected"
+        answer = "Rejected"
+    else:
+        decided = conn.execute(
+            "UPDATE approvals SET decision = %s, decided_at = now(), "
+            "decided_via = %s WHERE id = %s AND decision IS NULL",
+            ("approved", "telegram", approval_id),
+        ).rowcount
+        decision = "approved"
+        answer = "Approved - publishing on the next tick"
+
+    if decided != 1:
+        # Raced by another writer between the SELECT and the UPDATE. The
+        # allowlist wording holds: only NULL proceeds, so nothing was
+        # overwritten and the tap is reported as already-decided.
+        log_event(
+            conn,
+            "publish.stray_callback_ignored",
+            reason="already_decided",
+            content_item_id=content_item_id,
+            approval_id=approval_id,
+            verb=verb,
+        )
+        if callback_id is not None:
+            notifier.answer_callback_query(callback_id, "Already decided")
+        return None
+
+    log_event(
+        conn,
+        "publish.stray_decision_recorded",
+        content_item_id=content_item_id,
+        approval_id=approval_id,
+        decision=decision,
+    )
+    if callback_id is not None:
+        # Telegram spins the button until this is called -- and a stray tap is
+        # precisely the case where the operator is watching an old message.
+        notifier.answer_callback_query(callback_id, answer)
+    return decision
+
+
+def drain_operator_decisions(
+    conn: psycopg.Connection, notifier: Any, *, max_batches: int = 3
+) -> dict[str, Any]:
+    """
+    Poll once for buttoned-up decisions and apply them. The tick's first move.
+
+    `_await_operator_decision` is the only OTHER getUpdates consumer, and it
+    runs only while an approval is actively being asked -- so decisions tapped
+    between asks sat in Telegram's queue until the next ask consumed and (before
+    2026-09-11) destroyed them. Each publish tick now drains the queue BEFORE
+    asking anything new, which keeps the single-consumer discipline: the drain
+    and the wait never run concurrently, because the tick is sequential.
+
+    Bounded by `max_batches`, not by emptiness alone: in production each empty
+    `poll_updates` blocks for `POLL_SECONDS`, and a tick that long-polled until
+    silence would spend its whole budget listening. The loop stops at the first
+    empty batch or the bound, whichever is sooner. Updates left unconfirmed
+    (because the loop stopped before an empty poll acknowledged them) are
+    re-read next time and land in `_record_stray_decision`'s already-decided /
+    no-pending branches, which are idempotent by construction.
+    """
+    applied: list[dict[str, Any]] = []
+    offset: int | None = None
+    for _ in range(max_batches):
+        updates = notifier.poll_updates(offset)
+        if not updates:
+            break
+        for update in updates:
+            if not isinstance(update, dict):
+                continue
+            update_id = update.get("update_id")
+            if isinstance(update_id, int):
+                offset = update_id + 1
+            callback = update.get("callback_query")
+            if not isinstance(callback, dict):
+                continue
+            parsed = _parse_decision_callback(callback.get("data"))
+            if parsed is None:
+                continue
+            verb, target_item = parsed
+            if not notifier.from_operator(update):
+                log_event(
+                    conn,
+                    "publish.approval_ignored",
+                    reason="not_from_operator",
+                    content_item_id=target_item,
+                    callback_data=str(callback.get("data", "")),
+                    update_id=update_id,
+                )
+                continue
+            decision = _record_stray_decision(
+                conn, notifier, verb, target_item, callback.get("id")
+            )
+            if decision is not None:
+                applied.append(
+                    {"content_item_id": target_item, "decision": decision}
+                )
+    return {"applied": applied}
 
 
 #: The `approvals.decided_via` vocabulary, from the column's own CHECK in
@@ -388,11 +649,52 @@ def request_approval(
     there is no operator by definition. Making silence an explicit argument is
     what stops a future caller from discovering that loading a web page sends a
     push notification to somebody's phone.
+
+    ONE pending row per item, enforced by the database. Migration 027 puts a
+    partial unique index on `approvals(content_item_id) WHERE decision IS
+    NULL`, closing the race two concurrent askers (a publish tick and a
+    dashboard tab, say) had between "is anyone asking?" and this INSERT -- each
+    saw nothing pending, both inserted, and the operator got two buttons for
+    one decision, the loser of which could only ever answer "already decided".
+    `ON CONFLICT ... DO NOTHING` rather than letting the violation raise,
+    because a raise here poisons the caller's open transaction and the correct
+    behaviour is not an error at all: the question is ALREADY ASKED, so this
+    caller reuses that row and -- crucially -- does NOT page again. A second
+    identical push per race would be the alert-fatigue failure the publish
+    tick's whole no-re-ask design exists to avoid.
     """
-    approval_id = conn.execute(
-        "INSERT INTO approvals (content_item_id) VALUES (%s) RETURNING id",
+    row = conn.execute(
+        "INSERT INTO approvals (content_item_id) VALUES (%s) "
+        "ON CONFLICT (content_item_id) WHERE decision IS NULL DO NOTHING "
+        "RETURNING id",
         (content_item_id,),
-    ).fetchone()[0]
+    ).fetchone()
+    if row is None:
+        existing = conn.execute(
+            "SELECT id FROM approvals WHERE content_item_id = %s "
+            "AND decision IS NULL ORDER BY id DESC LIMIT 1",
+            (content_item_id,),
+        ).fetchone()
+        log_event(
+            conn,
+            "publish.approval_already_pending",
+            content_item_id=content_item_id,
+            approval_id=None if existing is None else int(existing[0]),
+        )
+        if existing is not None:
+            return int(existing[0])
+        # The pending row vanished between the refused INSERT and the SELECT --
+        # somebody decided it in that window. Ask cleanly rather than failing:
+        # the conflict target no longer exists, so this INSERT stands.
+        return int(
+            conn.execute(
+                "INSERT INTO approvals (content_item_id) VALUES (%s) "
+                "ON CONFLICT (content_item_id) WHERE decision IS NULL "
+                "DO NOTHING RETURNING id",
+                (content_item_id,),
+            ).fetchone()[0]
+        )
+    approval_id = row[0]
 
     if notifier is not None:
         # `media_path` is forwarded, not interpreted. What the operator should
@@ -544,6 +846,86 @@ def approve_and_begin_now(
     )
 
 
+def begin_intents_for_decided(
+    conn: psycopg.Connection,
+    approval_id: int,
+    content_item_id: int,
+    channels: Sequence[ChannelTarget],
+) -> ApprovalOutcome:
+    """
+    Write the per-channel intent markers for a decision ALREADY on the row.
+
+    The pickup half of the stray-tap flow (`_record_stray_decision`) and of the
+    bounded auto-retry: in both cases a human's "approved" is durably on the
+    approvals row and no publish has happened, so `_finalize_decision` -- whose
+    allowlist rightly refuses any row that is not pending -- cannot be reached.
+    This is the narrow complement: it verifies the row says exactly
+    `'approved'` (an allowlist of ONE value; rejected, pending, unrecognised
+    and unreadable all take the refusal, for `ApprovalAlreadyDecided`'s
+    reason), then commits the markers.
+
+    What REQ-001 keeps on this path, stated precisely: the guard still runs
+    before any platform call, every marker is still COMMITTED before its side
+    effect starts, and the publications UNIQUE key still makes a double post a
+    constraint violation. What it does not have is D-39's decision+markers
+    single transaction -- the decision was committed by an earlier process, at
+    the moment the operator tapped, and binding markers to a moment that has
+    passed is not possible. The markers commit together here instead.
+
+    A channel whose marker ALREADY exists is skipped rather than failed:
+    `begin_intent` raising `AlreadyInFlight` means a previous pickup died
+    between marking and publishing, and the honest treatment of that residue is
+    the probe path -- `publish_item` finds the marker, is handed no fresh
+    attempt id for the channel, and probes rather than retrying blind (D-14).
+    """
+    row = conn.execute(
+        "SELECT decision FROM approvals WHERE id = %s", (approval_id,)
+    ).fetchone()
+    if row is None:
+        raise LookupError(f"no approvals row with id={approval_id}")
+    if row[0] != "approved":
+        raise ApprovalAlreadyDecided(
+            f"approval {approval_id} carries decision {row[0]!r}, not "
+            f"'approved'. Intent markers are written only for a decision a "
+            f"human actually made in the affirmative; anything else -- pending, "
+            f"rejected, a vocabulary this code has not been taught -- is "
+            f"refused identically.",
+            decision=row[0],
+        )
+
+    attempts: dict[int, str] = {}
+    with conn.transaction():
+        for target in channels:
+            key = idempotency_key_for(content_item_id, target.channel_id)
+            try:
+                attempts[target.channel_id] = begin_intent(
+                    conn,
+                    KIND,
+                    key,
+                    payload={
+                        "content_item_id": content_item_id,
+                        "channel_id": target.channel_id,
+                        "platform": target.platform,
+                    },
+                )
+            except AlreadyInFlight:
+                # Residue of a pickup that died after marking. Left for the
+                # probe path -- see the docstring. psycopg ran begin_intent's
+                # inner transaction as a savepoint, so the refusal rolled back
+                # only this channel's INSERT and the siblings' markers stand.
+                log_event(
+                    conn,
+                    "publish.intent_already_in_flight",
+                    content_item_id=content_item_id,
+                    channel_id=target.channel_id,
+                    idempotency_key=key,
+                    approval_id=approval_id,
+                )
+    return ApprovalOutcome(
+        approval_id=approval_id, decision="approved", attempts=attempts
+    )
+
+
 def approve_and_begin(
     conn: psycopg.Connection,
     content_item_id: int,
@@ -596,11 +978,11 @@ def approve_and_begin(
 
     if decision != "approve":
         if decision == "reject":
-            conn.execute(
-                "UPDATE approvals SET decision = %s, decided_at = now(), "
-                "decided_via = %s WHERE id = %s",
-                ("rejected", "telegram", approval_id),
-            )
+            # The decision AND the item's `declined` status, in one
+            # transaction -- `_record_rejection` is the single site, shared
+            # with the stray-tap path, and its docstring carries the 2026-09-11
+            # nag-loop failure this closed.
+            _record_rejection(conn, approval_id, content_item_id)
             # REQ-028: "any safety-gate failure or MANUAL REJECTION demotes it
             # back." Every channel this post was aimed at, not one -- the
             # operator rejected the ITEM, and they were being asked about all of
@@ -761,6 +1143,38 @@ def _payload_of(exc: BaseException) -> str | None:
     it tells you to inspect, is not a diagnostic. This closes that.
     """
     return _as_log_text(getattr(exc, "payload", None))
+
+
+def _first_comment_retryable(exc: BaseException, post_info: Any) -> bool:
+    """
+    May this publish failure be retried once without `firstComment`? D-71.
+
+    THREE conditions, each load-bearing for REQ-001:
+
+      1. The payload actually carried `firstComment` -- there is nothing to
+         strip otherwise, and a blind re-call of an unchanged payload is
+         exactly the retry-after-unknown-outcome the outbox exists to prevent.
+      2. The exception carries an HTTP status at all -- a timeout or transport
+         error has NO status, and a request that may have landed must fall to
+         the leave-the-marker path, never be re-sent.
+      3. That status is a NON-429 4xx. A 4xx is the bridge ANSWERING: it
+         processed the request and refused to act on it, so no post exists --
+         the same "the platform was never handed anything" fact WINDOWS #20
+         established for upload failures, reached from the response side. 429
+         is excluded because it refuses the RATE, not the payload; stripping a
+         field would not change the answer and the Retry-After discipline
+         belongs to the caller.
+
+    What is NOT checked: whether the error text mentions the field. Zernio's
+    error envelope is [ASSUMED] (Open Question 7), so matching prose would
+    encode a guess -- and the cost of retrying a 4xx that was about something
+    else is one extra refused call, after which the original failure is
+    recorded exactly as it would have been.
+    """
+    if not isinstance(post_info, dict) or "firstComment" not in post_info:
+        return False
+    status = getattr(exc, "status", None)
+    return isinstance(status, int) and 400 <= status < 500 and status != 429
 
 
 def _as_log_text(payload: Any) -> str | None:
@@ -992,10 +1406,32 @@ def _publish_one_channel(
             idempotency_key=key,
         )
     except PublishRefused as exc:
-        # Zero external side effects: no upload, no platform call, no marker, and
-        # no publications row either -- nothing was attempted, so there is
-        # nothing to record beyond the `publish.refused` event the guard already
-        # wrote. Refusing is not failing.
+        # Zero external side effects: no upload, no platform call, and no
+        # publications row -- nothing was attempted, so there is nothing to
+        # record beyond the `publish.refused` event the guard already wrote.
+        # Refusing is not failing.
+        #
+        # ONE piece of cleanup, though, and it is this run's own: D-39 commits
+        # an intent marker per channel INSIDE the approval transaction, BEFORE
+        # the guard here has run -- so a channel the guard refuses
+        # post-approval (an already-published sibling on a D-40 partial retry
+        # is the common case) had a fresh marker committed for a publish that
+        # will never be attempted. Left in place, that marker poisoned every
+        # subsequent approval of the same pair with `AlreadyInFlight`, and
+        # `ops/health` paged `intent.stale` about it forever. Clearing it is
+        # pre-platform-safe by construction: the guard refused before any
+        # external side effect, so "nothing happened" is a fact, not a guess --
+        # the same reasoning as WINDOWS #20's upload-failure clear. Only THIS
+        # RUN's marker is touched (attempt id must match); residue from a
+        # crashed process keeps its marker and its probe.
+        refusal_key = idempotency_key_for(content_item_id, target.channel_id)
+        stranded = markers.get(refusal_key)
+        if (
+            fresh_attempt is not None
+            and stranded is not None
+            and stranded.get("attempt_id") == fresh_attempt
+        ):
+            clear_intent(conn, KIND, refusal_key, fresh_attempt, lambda _conn: None)
         return ChannelResult(
             target.channel_id, "refused", error=str(exc), reason=exc.reason
         )
@@ -1157,15 +1593,53 @@ def _publish_one_channel(
             post_info=target.post_info,
         )
     except Exception as exc:  # noqa: BLE001 -- we do NOT know whether it landed
-        return _fail_channel(
-            conn,
-            content_item_id,
-            target,
-            key,
-            str(exc),
-            ai_disclosed,
-            payload=_payload_of(exc),
-        )
+        # D-71 fail-soft: `firstComment` is [CITED] for Instagram and
+        # UNOBSERVED live on either platform, so a bridge that rejects the
+        # field must cost the comment, never the post. Retried once without it
+        # -- only under `_first_comment_retryable`'s conditions, which are what
+        # make the second call REQ-001-safe -- and the gap is recorded so the
+        # operator can place the comment by hand.
+        response = None
+        if _first_comment_retryable(exc, target.post_info):
+            log_event(
+                conn,
+                "publish.first_comment_not_placed",
+                content_item_id=content_item_id,
+                channel_id=target.channel_id,
+                platform=target.platform,
+                idempotency_key=key,
+                error=str(exc),
+                status=getattr(exc, "status", None),
+            )
+            stripped = {
+                k: v for k, v in target.post_info.items() if k != "firstComment"
+            }
+            try:
+                response = adapter.publish(
+                    content_item_id=content_item_id,
+                    channel_id=target.channel_id,
+                    asset_path=url,
+                    post_info=stripped,
+                )
+            except Exception as retry_exc:  # noqa: BLE001 -- same uncertainty rules
+                log_event(
+                    conn,
+                    "publish.first_comment_retry_failed",
+                    content_item_id=content_item_id,
+                    channel_id=target.channel_id,
+                    error=str(retry_exc),
+                )
+                response = None
+        if response is None:
+            return _fail_channel(
+                conn,
+                content_item_id,
+                target,
+                key,
+                str(exc),
+                ai_disclosed,
+                payload=_payload_of(exc),
+            )
 
     if crash_at == "after_post":
         raise CrashInjected("died after the platform accepted the post, before persist")
@@ -1252,8 +1726,19 @@ def publish_item(
     # would chatter across a networked Postgres AND write a duplicate
     # `intent.pending_on_startup` event per channel; each key is visited once, so
     # a snapshot cannot go stale in a way that matters here.
+    #
+    # This run's OWN fresh attempt ids are passed as QUIET: they were committed
+    # by the approval transaction moments ago and are working state, not crash
+    # residue -- without this, every healthy publish logged
+    # `intent.pending_on_startup` about itself, and an event that fires on
+    # every success is one the operator learns to ignore. The rows still come
+    # back (the fresh-attempt check below depends on seeing them); only the
+    # event is scoped to genuine residue.
     markers = {
-        row["intent_key"]: row for row in pending_intents(conn, KIND)
+        row["intent_key"]: row
+        for row in pending_intents(
+            conn, KIND, quiet_attempt_ids=(attempts or {}).values()
+        )
     }
 
     uploaded: dict[str, str] = {}

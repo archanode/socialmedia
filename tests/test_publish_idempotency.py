@@ -734,9 +734,57 @@ def test_the_approval_decision_and_every_intent_share_one_transaction():
             f"Both approval origins must share ONE finalization path (REQ-001)."
         )
 
-    # And nothing else in the module may open a second one. A transaction
-    # anywhere else in this file is, by construction, a second implementation of
-    # the block above -- which is the exact thing plan 07-01 refactored to avoid.
+    # And nothing else in the module may open an UNACCOUNTED-FOR one. This
+    # used to assert exactly ONE transaction block module-wide; the 2026-09-11
+    # review fixes added two more DECISION-ADJACENT writes that genuinely need
+    # their own atomicity, so the tripwire is now an allowlist BY NAME -- the
+    # point was never "one transaction", it was "no second implementation of
+    # the approval finalization", and a named enumeration still catches
+    # exactly that: a new transaction block anywhere in this module fails here
+    # until somebody argues it into the list.
+    #
+    #   _finalize_decision       -- D-39's block, asserted in detail above.
+    #                               Still the ONLY place 'approved' is written
+    #                               together with begin_intent.
+    #   _record_rejection        -- the rejection twin: decision='rejected' and
+    #                               content_items.status='declined' commit
+    #                               together or not at all, for the same
+    #                               reason the approve side does. Shared by
+    #                               the in-flow reject and the stray-tap
+    #                               reject, so it exists exactly once.
+    #   begin_intents_for_decided -- markers-only staging for a decision a
+    #                               human ALREADY made (late-tap pickup /
+    #                               bounded auto-retry). Writes NO decision;
+    #                               its own body verifies the row says
+    #                               'approved' before any marker commits.
+    allowed = {
+        "_finalize_decision": 1,
+        "_record_rejection": 1,
+        "begin_intents_for_decided": 1,
+    }
+    per_function: dict[str, int] = {}
+    for name, fn in functions.items():
+        count = sum(
+            1
+            for node in ast.walk(fn)
+            if isinstance(node, ast.With)
+            and any(
+                isinstance(item.context_expr, ast.Call)
+                and isinstance(item.context_expr.func, ast.Attribute)
+                and item.context_expr.func.attr == "transaction"
+                for item in node.items
+            )
+        )
+        if count:
+            per_function[name] = count
+    assert per_function == allowed, (
+        f"publish/orchestrator.py's transaction blocks moved: expected exactly "
+        f"{allowed}, found {per_function}. A new conn.transaction() in this "
+        f"module is, until argued otherwise, a second implementation of a "
+        f"decision write REQ-001 requires to have exactly one."
+    )
+    # Belt: the per-function walk above misses only a transaction opened at
+    # MODULE level (outside any def), which would be stranger still.
     module_transactions = [
         node
         for node in ast.walk(tree)
@@ -748,9 +796,9 @@ def test_the_approval_decision_and_every_intent_share_one_transaction():
             for item in node.items
         )
     ]
-    assert len(module_transactions) == 1, (
+    assert len(module_transactions) == sum(allowed.values()), (
         f"publish/orchestrator.py opens {len(module_transactions)} transaction "
-        f"blocks; REQ-001's approval transaction must be the only one"
+        f"blocks; only the {sum(allowed.values())} named ones are accounted for"
     )
 
 
