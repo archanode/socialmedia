@@ -106,6 +106,22 @@ higgsfield_credit_reserve_floor: 300
 # is "no unattended spend", and a missing key must not switch spending on.
 generation_trigger_enabled: true
 
+# --- Publish cadence (Phase 3/7) --------------------------------------------
+# Whether the scheduler registers a recurring `publish` trigger, which offers
+# gate-passed items to the operator for approval.
+#
+# It does NOT grant permission to post. Both live channels are `gated`, so the
+# tick inserts a pending approval, sends the post and its image to Telegram, and
+# publishes only what comes back approved. This turns on ASKING, not posting --
+# the autonomy decision lives in channels.autonomy_level, set deliberately per
+# channel, and not here.
+#
+# Absent reads as false, like the four flags around it. Off is not caution about
+# spend here -- this tick makes no model or vendor call -- it is that a cadence
+# nobody chose for approval requests is one that trains somebody to tap Approve
+# without reading.
+publish_trigger_enabled: true
+
 # --- Competitor outlier-score denominator floor (Phase 4, REQ-008) ----------
 # The minimum number of in-window posts a competitor must have before their
 # MEDIAN view count may be used as the denominator of an outlier score.
