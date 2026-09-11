@@ -67,7 +67,7 @@ GATE_ORDER: tuple[str, ...] = ("spec", "phash", "vision_qa", "aesthetic", "safet
 #: caption was supplied, and `all_passed` fails on it whenever it IS present.
 COMPLIANCE_KEY = "compliance"
 
-#: Where the rendered-text fidelity verdict lands. D-64.
+#: Where the rendered-text fidelity verdict lands. D-68.
 #:
 #: NOT a sixth member of `GATE_ORDER`, for exactly the reason `COMPLIANCE_KEY`
 #: gives: it judges something that is not always there. Most posts ask the model
@@ -902,7 +902,7 @@ def _gate_text_fidelity(
     judged: dict[str, Any] | None = None,
 ) -> GateResult:
     """
-    Does the image actually say what we asked it to say? (D-64)
+    Does the image actually say what we asked it to say? (D-68)
 
     The amendment to REQ-025 rests on this gate. The old rule prevented garbled
     brand text by never asking for text; the new one asks and then checks, and
@@ -1189,7 +1189,7 @@ def run_gates(
     if not safety.passed:
         return verdicts
 
-    # D-64, and LAST on purpose. It is the only gate that pays for a
+    # D-68, and LAST on purpose. It is the only gate that pays for a
     # full-resolution copy and a second transcription call, so every cheap
     # structural refusal above gets to short-circuit before it. Absent
     # `expected_text` it does not run at all and its key is absent -- see
@@ -1227,7 +1227,7 @@ def all_passed(verdicts: dict[str, dict[str, Any]]) -> bool:
     """
     if verdicts.get(COMPLIANCE_KEY, {}).get("passed") is False:
         return False
-    # D-64. Same present-or-absent rule, same reason: text fidelity judges
+    # D-68. Same present-or-absent rule, same reason: text fidelity judges
     # something most posts do not have. When the model WAS asked for text, a
     # mismatch is the failure REQ-025's amendment is conditional on catching,
     # so it is fatal here rather than advisory.

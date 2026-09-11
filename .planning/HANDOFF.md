@@ -5,7 +5,7 @@
 **⚡ 2026-09-11: FIVE POSTS ARE LIVE AND THE NORTH-STAR SENSOR WORKS.** Five fully
 generated posts across Facebook and Instagram, including the first Story; `/g/<uuid>`
 records per-post clicks on a sensor that is ours rather than a dead Singular link. The
-image model now draws the copy block (D-64) and the logo is still composited. **Video does
+image model now draws the copy block (D-68) and the logo is still composited. **Video does
 NOT work and is paused on purpose** — three attempts, no post. Read the blind-panel mistake
 in that section before trusting any sandbox verdict recorded for a video.
 
@@ -348,8 +348,8 @@ not work yet, deliberately left that way.**
 |---|---|---|---|
 | 5 | 15 | Facebook (35K) | `6aa2d2d67df07f38cfa171b5` |
 | 6 | 13 | Instagram (1,885) | `6aa2daa704206db221d2ecd1` |
-| 7 | 16 | Instagram — D-64 hybrid | `6aa2ecdcc98e2505e9b963c9` |
-| 8 | 17 | Facebook — D-64 hybrid | `6aa2ed13e03cf451a179b1d5` |
+| 7 | 16 | Instagram — D-68 hybrid | `6aa2ecdcc98e2505e9b963c9` |
+| 8 | 17 | Facebook — D-68 hybrid | `6aa2ed13e03cf451a179b1d5` |
 | 9 | 18 | Instagram — **first Story** | `6aa3a91bfceadabf544cb48b` |
 
 `write_ahead_intents` returned to 0 after every one, so REQ-001's outbox closed cleanly
@@ -362,16 +362,16 @@ mapping is wrong and the catalogue needs correcting.
 
 ### The decisions taken today
 
-- **D-64 — the image model draws the copy block; the logo stays composited.** Taken on a
+- **D-68 — the image model draws the copy block; the logo stays composited.** Taken on a
   measured A/B the operator judged at full resolution: the model-rendered frame spelled
   the headline and CTA correctly and lit the scene FOR the type; the composited one
   painted white on a near-white plate and overflowed its band. REQ-025 is AMENDED, not
   bypassed — free-form text is still refused, the only door is the typed `RenderText`, and
   `qa_gates.text_fidelity` compares the rendered pixels against the exact strings.
-- **D-65 — a unanimous panel reject blocks a VIDEO.** Unanimity rather than the majority
+- **D-69 — a unanimous panel reject blocks a VIDEO.** Unanimity rather than the majority
   verdict, because a majority is taste and blocking on it hands a simulated panel an
   editorial veto. **Built on a conclusion that turned out to be wrong — see below.**
-- **D-66 — a first-party redirector replaces the Singular link, on every channel.**
+- **D-70 — a first-party redirector replaces the Singular link, on every channel.**
   Singular's Dynamic Short Links were rejected against their own docs: *"once created,
   short links remain active for 30 days"*, and a social post is evergreen. `/g/<uuid>`
   logs to `link_clicks` and 302s to the store.
@@ -394,7 +394,7 @@ personas had actually written:
 
 The panel had been handed the assembled mp4 and could not open it. Every rejection was
 blindness. Two consequences: **every sandbox verdict recorded for a video before
-2026-09-11 is an artifact**, and D-65 as written would have blocked EVERY video forever,
+2026-09-11 is an artifact**, and D-69 as written would have blocked EVERY video forever,
 because the panel would have failed identically every time.
 
 Fixed — the panel now judges `qa_gates.video_still(rendered)`, the reduction four of the

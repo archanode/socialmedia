@@ -402,7 +402,7 @@ def sandbox_advisory_rows(
     What the synthetic audience said about each post, newest first.
 
     One row per VARIANT that was judged, carrying the panel's summary, whether
-    it blocked the post (D-65), and every persona's own verdict and reason.
+    it blocked the post (D-69), and every persona's own verdict and reason.
 
     DEDUPLICATED, and this is not a nicety. `run_sandbox` persists per persona
     as it goes, so a variant whose stage died mid-panel and was RESUMED gets a

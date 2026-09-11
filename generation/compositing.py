@@ -430,7 +430,7 @@ def composite_logo_only(
     brand_kit: BrandKit,
 ) -> pathlib.Path:
     """
-    Place the brand mark and nothing else. The D-64 companion to model-rendered text.
+    Place the brand mark and nothing else. The D-68 companion to model-rendered text.
 
     When the image model draws the headline and CTA, compositing them again
     would print them twice. But the LOGO never moves to the model: REQ-025's

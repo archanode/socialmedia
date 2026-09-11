@@ -249,7 +249,7 @@ def test_the_designers_layout_direction_reaches_the_art_director():
     """
     The Art Director must compose FOR the type, not around it.
 
-    D-64 moved the copy block into the image, so the frame and the words are now
+    D-68 moved the copy block into the image, so the frame and the words are now
     one decision made by one call. If the Designer's standing direction did not
     reach this prompt, the Art Director would light and fill the frame without
     knowing a headline was going into it -- which is how you get a beautiful

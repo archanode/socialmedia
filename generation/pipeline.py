@@ -572,7 +572,7 @@ def generate_variant(
     else:
         prompts = [scene_prompt]
 
-    # D-64. `render_text` reaches the model on the STILL lane only, and only
+    # D-68. `render_text` reaches the model on the STILL lane only, and only
     # for the first prompt. A video is a sequence of clips whose text belongs to
     # the assembly step's caption windows, not burned into every shot -- and
     # `assembly.py` already owns that.
@@ -818,7 +818,7 @@ def generate_variant(
     elif text_in_image:
         # The model drew the copy block; compositing it again would print it
         # twice. The LOGO is still ours -- REQ-025's amendment covers the
-        # caption-side text and explicitly not the mark (D-64).
+        # caption-side text and explicitly not the mark (D-68).
         rendered = compositing.composite_logo_only(
             downloaded[0],
             work / f"composite-{job_id}.jpg",
@@ -854,7 +854,7 @@ def generate_variant(
         ),
         classifier=classifier,
         brand_colors=", ".join(f"{k}={v}" for k, v in brand_kit.palette.items()),
-        # D-64. The exact strings the model was ASKED for, so the gate compares
+        # D-68. The exact strings the model was ASKED for, so the gate compares
         # pixels against the request rather than judging whether the text "looks
         # fine" -- which is the judgement a confident misspelling passes. Empty
         # when the copy was composited, and the gate then does not run at all.
@@ -917,7 +917,7 @@ def generate_variant(
     # so every persona rejected a file it could not open. Two consequences, and
     # the second is why this is a one-line fix at the top of a long comment:
     # every sandbox verdict ever recorded for a video is an artifact rather than
-    # a judgement, and D-65 -- which blocks a video on a unanimous reject --
+    # a judgement, and D-69 -- which blocks a video on a unanimous reject --
     # would have blocked EVERY video forever, because the panel would always
     # fail the same way.
     #
@@ -957,7 +957,7 @@ def generate_variant(
         # find nothing here to act on.
         verdicts[SANDBOX_KEY] = qa_json_entry(sandbox_run.aggregate)
 
-    # D-65. A UNANIMOUS panel reject stops a VIDEO, and nothing else stops
+    # D-69. A UNANIMOUS panel reject stops a VIDEO, and nothing else stops
     # anything. See `sandbox.gates.BLOCKING_LANES` for the measured case and for
     # why unanimity rather than the majority verdict.
     #
@@ -980,7 +980,7 @@ def generate_variant(
             "n_reject": sandbox_run.aggregate.n_reject,
             "n_personas": sandbox_run.aggregate.n_personas,
             "rank_score": sandbox_run.aggregate.rank_score,
-            "rule": "unanimous panel reject on a blocking lane (D-65)",
+            "rule": "unanimous panel reject on a blocking lane (D-69)",
         }
         log_event(
             conn,

@@ -59,7 +59,7 @@ def advisory_context(conn, *, asset_id: int | None = None) -> dict:
     Takes a connection rather than opening one, matching `team.team_context`
     and `posts.posts_context`.
 
-    `blocked_count` counts posts the panel actually STOPPED (D-65), which is a
+    `blocked_count` counts posts the panel actually STOPPED (D-69), which is a
     different and much smaller number than `rejected_count` -- the panel returns
     a rejecting verdict on a majority and blocks only on unanimity, and only on
     the video lane. Reporting one as the other would make the sandbox look far

@@ -358,7 +358,7 @@ def _dead_letter(conn: Any, payload: dict[str, Any]) -> int | None:
         return None
 
 
-#: What precedes the tracked link in a caption. D-66.
+#: What precedes the tracked link in a caption. D-70.
 #:
 #: Two words, imperative, and deliberately not a sentence: it sits between the
 #: AI disclosure and the hashtags, where every extra character pushes the tags
@@ -395,7 +395,7 @@ def assemble_caption(
         parts.append(DISCLOSURE_SENTENCE)
 
     if attribution_url:
-        # "Play Now: <url>", not a bare URL. D-66, operator 2026-09-11: "for the
+        # "Play Now: <url>", not a bare URL. D-70, operator 2026-09-11: "for the
         # link wrapped text use Play Now".
         #
         # A LEAD-IN rather than anchor text, and the difference is a platform

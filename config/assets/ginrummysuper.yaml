@@ -62,7 +62,7 @@ attribution:
   # a new one created for the purpose. The value here is not invented — it is
   # the one already published in the page bio — but "already live" and
   # "deliberately chosen for this" are different claims.
-  # D-66, operator 2026-09-11. The FIRST-PARTY redirector, not the Singular
+  # D-70, operator 2026-09-11. The FIRST-PARTY redirector, not the Singular
   # link, and the reason is measured rather than aesthetic.
   #
   # The Singular bio link attributes nothing organic: over 180 days every
@@ -199,7 +199,7 @@ channels:
     # text that costs characters and reads as a mistake. That is still TRUE of
     # the rendering.
     #
-    # OVERRIDDEN by the operator 2026-09-11 (D-66): "every post in whatever
+    # OVERRIDDEN by the operator 2026-09-11 (D-70): "every post in whatever
     # channel should always include a tracked link". The reasoning that changed
     # it is not that Instagram started linkifying -- it did not -- but that the
     # link is now a SHORT first-party one (`/g/<uuid>`, ~40 characters against

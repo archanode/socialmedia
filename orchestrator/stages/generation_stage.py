@@ -174,7 +174,7 @@ class ItemBrief:
     platform: str
     job_type: str
     kind: str = "image"
-    #: D-64. Ask the image model to draw the headline and CTA into the frame
+    #: D-68. Ask the image model to draw the headline and CTA into the frame
     #: rather than compositing them afterwards. Still lane only; the logo is
     #: composited either way.
     text_in_image: bool = False
@@ -1061,7 +1061,7 @@ def art_directed_brief(conn: Any, item: dict[str, Any]) -> ItemBrief:
         job_type=job_type,
         kind=item["kind"],
         clip_prompts=tuple(brief.clip_prompts) or None,
-        # D-64, confirmed by the operator against a measured A/B on this
+        # D-68, confirmed by the operator against a measured A/B on this
         # asset's own brand: the image model draws the copy block whenever a
         # still carries text. The logo is composited either way.
         text_in_image=item["kind"] == "image",

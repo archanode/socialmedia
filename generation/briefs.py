@@ -142,7 +142,7 @@ _TEXT_PARAM_WORDS: frozenset[str] = frozenset(
 
 
 #: Words that may never be asked of the image model, even through the ONE
-#: structured path REQ-025 was amended to allow (D-64).
+#: structured path REQ-025 was amended to allow (D-68).
 #:
 #: The amendment covers the caption-side COPY BLOCK -- headline and CTA -- and
 #: nothing else. The logo lockup stays composited, because it is the element a
@@ -191,7 +191,7 @@ def _refuse_logo_request(text: str, *, where: str) -> None:
     if hit:
         raise GenerationBriefRefused(
             f"{where} asks the image model for {hit[0]!r}. REQ-025 was amended "
-            f"(D-64) for the caption-side copy block ONLY -- headline and CTA. "
+            f"(D-68) for the caption-side copy block ONLY -- headline and CTA. "
             f"The logo lockup is composited after generation and always will "
             f"be: it is an exact artifact with a misuse policy behind it, and a "
             f"model asked for a wordmark draws something wordmark-SHAPED, which "
@@ -340,7 +340,7 @@ def build_generation_brief(
     what was asked for is the same object that was asked with -- there is no
     second, prettier copy that could drift from the request actually sent.
 
-    `render_text`, and why this is not a hole in REQ-025 (D-64)
+    `render_text`, and why this is not a hole in REQ-025 (D-68)
     ------------------------------------------------------------
     The invariant originally read: text, logo and CTA are composited after
     generation, never requested from the model, because "even the best

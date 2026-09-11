@@ -101,7 +101,7 @@ VERDICT_VOCABULARY: tuple[str, ...] = ("reject", "accept")
 #: mention when one exists.
 SANDBOX_KEY = "sandbox"
 
-#: Where the D-65 BLOCK is recorded, separate from the advisory verdict.
+#: Where the D-69 BLOCK is recorded, separate from the advisory verdict.
 #:
 #: Its own key rather than a `passed` flag on `SANDBOX_KEY`, because that
 #: entry's absence of a `passed` field is load-bearing: `qa_gates.all_passed`
@@ -301,7 +301,7 @@ def aggregate_panel(verdicts: Sequence[SandboxVerdict]) -> AggregateVerdict:
     )
 
 
-#: Lanes on which a UNANIMOUS panel reject stops the post. D-65.
+#: Lanes on which a UNANIMOUS panel reject stops the post. D-69.
 #:
 #: D-61 made the sandbox advisory: it "produces a rejecting verdict that
 #: persists and surfaces on the approval queue, and it NEVER stops a post."
@@ -341,7 +341,7 @@ BLOCKING_LANES: frozenset[str] = frozenset({"video"})
 
 def blocks_publication(aggregate: AggregateVerdict | None, *, kind: str) -> bool:
     """
-    Does this panel's verdict stop the post? D-65; see `BLOCKING_LANES`.
+    Does this panel's verdict stop the post? D-69; see `BLOCKING_LANES`.
 
     `None` is False: an empty panel judged nothing, and "nobody looked" must
     never read as "everybody objected". That is the same distinction

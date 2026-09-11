@@ -711,7 +711,7 @@ def test_a_torn_credential_reaches_the_stage_boundary_as_itself(
 
 @pytest.mark.parametrize(
     ("platform", "expect_link_in_caption"),
-    # BOTH True since D-66 (2026-09-11): the operator asked that every post on
+    # BOTH True since D-70 (2026-09-11): the operator asked that every post on
     # every channel carry a tracked link. The parametrisation is KEPT with both
     # channels rather than collapsed to one, because the property under test is
     # that the stage reads the per-channel answer from the record instead of
@@ -736,7 +736,7 @@ def test_the_caption_link_is_per_channel_but_the_column_is_not(
     a wrong implementation: "never pass it" broke Facebook, "always pass it" was
     the bug.
 
-    D-66 then made the expected answer True for both, which does NOT make this
+    D-70 then made the expected answer True for both, which does NOT make this
     test vacuous: what it checks is that the stage reads `in_caption` from
     `attribution_for_post` rather than hardcoding an answer, and the column
     assertion below is unchanged. The WR-04 history above is kept because the
@@ -781,7 +781,7 @@ def test_the_caption_link_is_per_channel_but_the_column_is_not(
         "SELECT attribution_url FROM content_variants WHERE id = %s",
         (result["started"][0],),
     ).fetchone()[0]
-    # D-66: the post identifier is a PATH SEGMENT now, not `?pcrid=`. What this
+    # D-70: the post identifier is a PATH SEGMENT now, not `?pcrid=`. What this
     # assertion is FOR is unchanged -- the column carries the per-post
     # identifier whatever route the link took to a human -- so it checks for the
     # uuid itself rather than for one provider's parameter spelling.

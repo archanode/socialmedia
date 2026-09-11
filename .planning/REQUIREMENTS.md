@@ -525,7 +525,7 @@ into a plan's `must_haves`.
 
 ### Generation
 
-- [x] **REQ-025 - AMENDED 2026-09-10 (D-64). The LOGO is composited, always. The caption-side copy
+- [x] **REQ-025 - AMENDED 2026-09-10 (D-68). The LOGO is composited, always. The caption-side copy
   block may be rendered by the image model through ONE typed path, and is then verified against the
   exact strings at full resolution.**
 

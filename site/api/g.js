@@ -1,4 +1,4 @@
-// The per-post redirector: /g/<post-uuid> -> the right app store (D-66).
+// The per-post redirector: /g/<post-uuid> -> the right app store (D-70).
 //
 // WHY THIS EXISTS
 // ---------------

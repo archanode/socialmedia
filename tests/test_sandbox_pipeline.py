@@ -464,14 +464,14 @@ def test_the_sandbox_call_sits_between_the_gates_and_the_selectable_write():
 
 def test_the_sandbox_verdict_does_not_gate_selection():
     """
-    D-61 as amended by D-65: the panel may TAKE selection away, never grant it.
+    D-61 as amended by D-69: the panel may TAKE selection away, never grant it.
 
     The sandbox is still advisory in the sense that matters -- `selected` is
     COMPUTED from `qa_gates.all_passed(verdicts)` and from nothing else, so a
     variant the five gates refused can never become selectable because a panel
     liked it. REQ-018's five-gate set stays closed.
 
-    What D-65 added, against a measured case, is a second and separately named
+    What D-69 added, against a measured case, is a second and separately named
     blocking condition on ONE lane: a UNANIMOUS panel reject stops a video. The
     first video this system made passed all five gates and was rejected by all
     fifteen personas, holding a hand of ranks that do not exist. The panel was
@@ -516,7 +516,7 @@ def test_the_sandbox_verdict_does_not_gate_selection():
 
     # Every OTHER assignment may only take selection away. A panel that could
     # set `selected = True` would be granting publication on its own opinion,
-    # which is the half of D-61 that D-65 did not amend.
+    # which is the half of D-61 that D-69 did not amend.
     for node in assignments:
         if node is derived[0]:
             continue
@@ -616,7 +616,7 @@ def test_the_sandbox_package_is_inside_the_permission_perimeter():
 
 
 # ---------------------------------------------------------------------------
-# D-65: a unanimous panel reject blocks a VIDEO, and nothing else
+# D-69: a unanimous panel reject blocks a VIDEO, and nothing else
 # ---------------------------------------------------------------------------
 
 
@@ -695,7 +695,7 @@ def test_a_video_is_judged_from_a_still_not_from_the_mp4():
     post is about."
 
     The panel was BLIND, not critical. Every sandbox verdict recorded for a
-    video before this fix is an artifact rather than a judgement -- and D-65,
+    video before this fix is an artifact rather than a judgement -- and D-69,
     which blocks a video on a unanimous reject, would have blocked EVERY video
     forever, because the panel would have failed identically every time.
 

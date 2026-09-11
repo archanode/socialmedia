@@ -185,7 +185,7 @@ def build_attribution_url(
             "the channel-level link this function exists to replace."
         )
 
-    # PATH SHAPE (D-66). A base ending in `/` is a prefix waiting for the post's
+    # PATH SHAPE (D-70). A base ending in `/` is a prefix waiting for the post's
     # own segment -- `https://host/g/` + `<uuid>` -- which is what the
     # first-party redirector routes on. Returned before the query-parameter
     # machinery below rather than threaded through it: the two shapes share no

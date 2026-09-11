@@ -1,5 +1,5 @@
 """
-The first-party per-post redirector (D-66): `/g/<uuid>` -> the right app store.
+The first-party per-post redirector (D-70): `/g/<uuid>` -> the right app store.
 
 Operator, 2026-09-11: "every post in whatever channel should always include a
 tracked link ... please don't use a regular link but use a link shortener or
@@ -81,7 +81,7 @@ def test_the_singular_query_shape_still_works_for_a_base_without_a_slash():
 
 
 def test_every_channel_gets_the_link_in_its_caption():
-    """D-66 reversed D-51 for Instagram. Both channels now carry it."""
+    """D-70 reversed D-51 for Instagram. Both channels now carry it."""
     for platform in ("instagram", "facebook"):
         url, in_caption = attribution_for_post(ASSET, UUID, platform=platform)
         assert in_caption is True, platform

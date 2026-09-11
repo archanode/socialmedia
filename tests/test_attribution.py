@@ -166,7 +166,7 @@ def test_an_empty_content_uuid_is_refused(empty):
 
 def test_the_real_asset_record_is_configured():
     """
-    D-66 moved `base_url` off Singular and onto the first-party redirector.
+    D-70 moved `base_url` off Singular and onto the first-party redirector.
 
     The Singular link attributed nothing organic -- 3 tracker clicks in 90 days,
     measured 2026-09-10 -- so appending a per-post parameter to it decorated a
@@ -261,7 +261,7 @@ def test_facebook_carries_the_link_in_the_caption():
 
 def test_every_channel_carries_the_link_and_every_channel_records_it():
     """
-    D-66 reversed D-51 for Instagram, and the reason is NOT that Instagram
+    D-70 reversed D-51 for Instagram, and the reason is NOT that Instagram
     changed.
 
     Instagram captions still do not linkify; a URL there is still dead text that
@@ -285,7 +285,7 @@ def test_the_caption_policy_is_read_from_the_record_not_hardcoded():
     A platform the record does not mark stays out of captions by default, and
     marking one is a yaml edit rather than a code change.
 
-    That property is what made D-66 a one-line config change instead of a code
+    That property is what made D-70 a one-line config change instead of a code
     change, which is the whole point of reading it from the record -- so the set
     is asserted by MEMBERSHIP rather than by equality: a third channel added to
     the asset should not turn this red for existing somewhere.
@@ -396,7 +396,7 @@ def test_a_facebook_caption_carries_the_per_post_link(clean_b5_tables, db_conn):
     from generation.copy import ATTRIBUTION_CALL_TO_ACTION
 
     assert UUID in result.caption
-    # D-66: the post identifier is a PATH SEGMENT now, not `?pcrid=`. The
+    # D-70: the post identifier is a PATH SEGMENT now, not `?pcrid=`. The
     # first-party redirector routes on the path -- a Vercel rewrite cannot see a
     # query parameter -- so the shape is part of the mechanism rather than a
     # formatting preference.
@@ -408,7 +408,7 @@ def test_a_facebook_caption_carries_the_per_post_link(clean_b5_tables, db_conn):
 
 def test_an_instagram_caption_now_carries_the_tracked_link(clean_b5_tables, db_conn):
     """
-    D-66. This test asserted the OPPOSITE until 2026-09-11, under D-51.
+    D-70. This test asserted the OPPOSITE until 2026-09-11, under D-51.
 
     Kept as a reversal rather than deleted, because the reasoning it encoded is
     still true and still worth a reader knowing: Instagram does not linkify, so

@@ -1,4 +1,4 @@
--- 020: first-party per-post click tracking (D-66).
+-- 020: first-party per-post click tracking (D-70).
 --
 -- WHY THIS TABLE EXISTS, and it is not "because clicks are nice to have".
 --
