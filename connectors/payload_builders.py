@@ -438,6 +438,7 @@ def build_instagram_post_info(
     *,
     content_type: str | None = None,
     media_items: Any = None,
+    first_comment: str | None = None,
     **overrides: Any,
 ) -> dict:
     """
@@ -449,12 +450,26 @@ def build_instagram_post_info(
     observation. That asymmetry is evidence-shaped, not preference-shaped.
 
     `contentType` is omitted for feed and reels; it is only sent for Stories.
+
+    `first_comment` lands in `firstComment` -- `[CITED]`
+    docs.zernio.com/platforms/instagram lists the field for feed posts and
+    carousels; it has NOT been observed on a live post through this bridge.
+    D-71 (operator, 2026-09-11) moves the per-post install link out of caption
+    text and into the first comment. The claim that a caption without an
+    outbound link distributes better is `[M]` -- an operator-directed tactic
+    under test, from a supplied growth guide, never a fact -- and the field
+    itself fails SOFT downstream (`publish/orchestrator.py` retries a rejected
+    payload once without it), because a comment is not worth losing a post
+    over. What may NEVER ride along in it is the REQ-002 disclosure: the
+    disclosure stays in the caption, where the guard checks it.
     """
     _reject_disclosure_override(overrides, "isAiGenerated", "instagram")
 
     post_info: dict[str, Any] = {"isAiGenerated": True}
     if content_type:
         post_info["contentType"] = str(content_type).strip().lower()
+    if first_comment and str(first_comment).strip():
+        post_info["firstComment"] = str(first_comment).strip()
     if media_items is not None:
         post_info["mediaItems"] = _validate_media_items(media_items, platform="instagram")
 
@@ -508,6 +523,7 @@ def build_facebook_post_info(
     *,
     media_items: Any = None,
     disclosure_confirmed: bool = False,
+    first_comment: str | None = None,
     **overrides: Any,
 ) -> dict:
     """
@@ -637,5 +653,21 @@ def build_facebook_post_info(
             "provenance_type": FACEBOOK_PROVENANCE_TYPE,
         },
     }
+    if first_comment and str(first_comment).strip():
+        # D-71 (operator, 2026-09-11): the per-post install link posts as the
+        # FIRST COMMENT, not in the caption -- the operator's supplied growth
+        # guide directs no outbound links in Facebook caption text, and the
+        # distribution claim behind that is `[M]`, a tactic under test, never a
+        # fact this module asserts. `firstComment` is `[CITED]` for Instagram
+        # only; for Facebook it is UNOBSERVED even in Zernio's docs, so the
+        # publish path treats a bridge rejection of this field as soft (retry
+        # once without it, record the gap) rather than fatal. NOT a link post:
+        # REQ-029 is about the post's MEDIUM, and a comment under a media post
+        # is neither a top-level link key nor a link-typed media item --
+        # `_reject_link_medium` above has already run against this payload.
+        # The REQ-002 disclosure stays in the CAPTION, checked above; a
+        # disclosure moved to a comment would be a disclosure the guard cannot
+        # see and the platform may fold away.
+        post_info["firstComment"] = str(first_comment).strip()
     post_info.update(overrides)
     return post_info

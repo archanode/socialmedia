@@ -361,6 +361,7 @@ class FakeZernioPublisher(FakeAdapterBase):
         analytics_all_failed: bool = False,
         analytics_post_unreadable: bool = False,
         analytics_endpoint_gone: bool = False,
+        reject_first_comment: bool = False,
     ) -> None:
         """
         `landed_despite_failure` models the one case the outbox exists for.
@@ -422,6 +423,16 @@ class FakeZernioPublisher(FakeAdapterBase):
         self.analytics_all_failed = analytics_all_failed
         self.analytics_post_unreadable = analytics_post_unreadable
         self.analytics_endpoint_gone = analytics_endpoint_gone
+        #: Models a bridge that refuses a payload carrying `firstComment`.
+        #: The field is [CITED] for Instagram and UNOBSERVED live on either
+        #: platform (D-71), so the publish path treats its rejection as SOFT:
+        #: the orchestrator retries once with the field stripped and records
+        #: `publish.first_comment_not_placed`. This knob is what makes that
+        #: path testable; the 400 status is asserted because a validation
+        #: refusal IS a 4xx by HTTP semantics, while the BODY stays the
+        #: placeholder envelope -- no real rejection body has been observed,
+        #: and inventing one would be D-08's fabricated evidence.
+        self.reject_first_comment = reject_first_comment
         #: Set by `creator_info()` on a TikTok instance, AFTER the raising modes.
         #: `publish()` refuses without it -- TikTok documents the query as a
         #: mandatory pre-publish step `[V]`.
@@ -658,6 +669,18 @@ class FakeZernioPublisher(FakeAdapterBase):
             )
 
         self._check_vocabulary(post_info)
+
+        if self.reject_first_comment and "firstComment" in post_info:
+            # See the constructor: a bridge refusing the D-71 field. Raised
+            # AFTER the vocabulary checks so a test driving this knob proves
+            # the payload was otherwise publishable -- the retry-without-the-
+            # field must then succeed, which is the fail-soft contract.
+            raise PlatformError(
+                "firstComment rejected by the bridge (simulated; the field is "
+                "unobserved live -- D-71)",
+                payload=self.error_payload,
+                status=400,
+            )
 
         # The mandatory pre-flight `[V]`, enforced rather than merely offered.
         # Before the simulated transport failure, because this is a rule the

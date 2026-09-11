@@ -104,6 +104,16 @@ class AttributionNotConfigured(RuntimeError):
         )
 
 
+#: Platforms whose first comment carries the tracked link when the asset record
+#: says nothing either way. D-71 (operator, 2026-09-11): the supplied Facebook
+#: growth guide directs the install link OUT of caption text and INTO the first
+#: comment, for both Meta platforms. The distribution claim behind the tactic is
+#: `[M]` -- operator-directed, under test, never encoded as a fact -- which is
+#: why this is a default a channel entry can switch off (`link_in_first_comment:
+#: false`) rather than a rule.
+DEFAULT_FIRST_COMMENT_PLATFORMS = frozenset({"facebook", "instagram"})
+
+
 @dataclasses.dataclass(frozen=True)
 class AttributionConfig:
     """One asset's attribution wiring, read from its record."""
@@ -116,6 +126,12 @@ class AttributionConfig:
     #: not hardcoded: Instagram captions do not linkify, so a URL there is dead
     #: text that costs characters and looks like a mistake.
     caption_link_platforms: frozenset[str]
+    #: Platforms whose FIRST COMMENT carries the link (D-71). Read from the
+    #: same channels block -- `link_in_first_comment`, defaulting True where
+    #: the key is absent -- so switching the tactic off is a record edit, not a
+    #: code change. Defaults to `DEFAULT_FIRST_COMMENT_PLATFORMS` when the
+    #: record lists no channels at all.
+    first_comment_platforms: frozenset[str] = DEFAULT_FIRST_COMMENT_PLATFORMS
 
 
 def load_attribution_config(asset_slug: str) -> AttributionConfig:
@@ -149,11 +165,29 @@ def load_attribution_config(asset_slug: str) -> AttributionConfig:
             f"{base_url!r} is not an absolute http(s) URL",
         )
 
+    channels = [
+        ch
+        for ch in (record.get("channels") or ())
+        if isinstance(ch, dict) and ch.get("platform")
+    ]
     caption_platforms = {
         str(ch["platform"]).strip().lower()
-        for ch in (record.get("channels") or ())
-        if isinstance(ch, dict) and ch.get("platform") and ch.get("link_in_caption")
+        for ch in channels
+        if ch.get("link_in_caption")
     }
+    # `link_in_first_comment` defaults TRUE where absent -- D-71 is the
+    # operator's standing direction, so silence in the record means "do it",
+    # and only an explicit `false` on a channel entry opts that platform out.
+    # An asset record with no channels block at all gets the Meta default.
+    first_comment_platforms = (
+        frozenset(
+            str(ch["platform"]).strip().lower()
+            for ch in channels
+            if ch.get("link_in_first_comment", True)
+        )
+        if channels
+        else DEFAULT_FIRST_COMMENT_PLATFORMS
+    )
 
     return AttributionConfig(
         asset_slug=asset_slug,
@@ -161,6 +195,7 @@ def load_attribution_config(asset_slug: str) -> AttributionConfig:
         base_url=base_url,
         per_post_param=str(block.get("per_post_param") or DEFAULT_PER_POST_PARAM),
         caption_link_platforms=frozenset(caption_platforms),
+        first_comment_platforms=first_comment_platforms,
     )
 
 
@@ -244,3 +279,35 @@ def attribution_url_for_variant(conn: Any, variant_id: int) -> str | None:
         "SELECT attribution_url FROM content_variants WHERE id = %s", (variant_id,)
     ).fetchone()
     return None if row is None else row[0]
+
+
+def first_comment_for_post(
+    asset_slug: str, attribution_url: str, *, platform: str
+) -> str | None:
+    """
+    The first-comment text for one post on one channel, or None. D-71.
+
+    Returns the STORED per-post link -- the same `/g/<uuid>` URL the variant
+    row records for Stage 6 -- wrapped in the caption's own call-to-action
+    lead-in, so the operator's "Play Now" phrasing (D-70) reads identically
+    whether the link sits in a caption or a comment. The lead-in is imported
+    lazily from `generation.copy` rather than restated: two spellings of the
+    CTA would drift the first time the operator rewords it.
+
+    None means "this channel does not put the link in a comment" -- a policy
+    answer, read from the asset record's `link_in_first_comment` switches. It
+    never means "no link exists": a caller with no URL should not be calling
+    this at all, and an empty one is refused loudly for
+    `build_attribution_url`'s reason.
+    """
+    if not attribution_url or not str(attribution_url).strip():
+        raise ValueError(
+            "attribution_url is required. A first comment with no link in it "
+            "is not the placement D-71 describes."
+        )
+    config = load_attribution_config(asset_slug)
+    if str(platform).strip().lower() not in config.first_comment_platforms:
+        return None
+    from generation.copy import ATTRIBUTION_CALL_TO_ACTION
+
+    return f"{ATTRIBUTION_CALL_TO_ACTION} {str(attribution_url).strip()}"
