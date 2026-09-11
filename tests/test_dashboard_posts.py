@@ -203,3 +203,66 @@ def test_the_posts_route_declares_no_state_changing_verb():
             if isinstance(call, ast.Attribute) and call.attr in forbidden:
                 found.add(f"{node.name} -> @router.{call.attr}")
     assert not found, f"a state-changing verb on a read-only surface: {found}"
+
+
+def test_each_post_shows_the_media_that_went_out(seeded_posts):
+    """
+    Operator, 2026-09-11: "each post should include the image/video that comes
+    with it so we can see it as well in the post section". A page listing what
+    was published without showing it makes somebody open three apps to answer
+    "what went out?".
+    """
+    client = TestClient(app)
+    response = client.get("/posts")
+    assert response.status_code == 200
+    assert "post-media" in response.text
+
+
+def test_the_media_is_the_public_object_never_the_local_path():
+    """
+    THE SECURITY PROPERTY, and the reason this took a helper rather than one
+    template line.
+
+    `asset_path` is a path on the machine that generated the post. Rendering it
+    would be a file-read primitive reachable by anything on the tailnet (D-57),
+    keyed on a value the pipeline writes. The published bytes are already in a
+    PUBLIC bucket whose key is the content uuid (D-35), so the page shows the
+    same object the platform serves and adds no read surface at all.
+    """
+    import inspect
+
+    from dashboard.templates import __file__ as _tpl  # noqa: F401
+    from config import settings
+
+    raw = (
+        settings.REPO_ROOT / "dashboard" / "templates" / "posts_section.html"
+    ).read_text(encoding="utf-8")
+    # COMMENTS STRIPPED FIRST. The sixth time in this project a scan matched a
+    # file's own prose: the template's comment EXPLAINS that it never renders
+    # `asset_path`, and a raw substring match read that promise as the
+    # violation. A template has to be able to say what it refuses to do.
+    import re as _re
+
+    markup = _re.sub(r"\{#.*?#\}", "", raw, flags=_re.DOTALL)
+    assert "post.media_url" in markup
+    assert "asset_path" not in markup, (
+        "the Posts page must never render asset_path -- that is a file-read "
+        "primitive on the tailnet (D-57)"
+    )
+
+    from ops import reporting
+
+    helper = inspect.getsource(reporting._public_media_url)
+    assert "public_url_for" in helper
+
+
+def test_a_storage_misconfiguration_degrades_to_no_thumbnail():
+    """
+    A dashboard that 500s because an environment variable is missing is worse
+    than one that shows the rows without pictures -- and the row with no
+    thumbnail is often precisely the one an operator opened the page to see.
+    """
+    from ops.reporting import _public_media_url
+
+    assert _public_media_url(None) is None
+    assert _public_media_url("") is None

@@ -55,6 +55,33 @@
         {%- if post.platform_post_id %} · {{ post.platform_post_id }}{% endif %}
       </p>
 
+      {#
+        THE WORK ITSELF. A page listing what was published, without showing it,
+        makes an operator open three apps to answer "what went out?".
+
+        Served from the PUBLIC bucket, never from `asset_path`. That column is a
+        path on this machine, and rendering it would be a file-read primitive
+        reachable by anything on the tailnet (D-57). This URL is the object the
+        platform itself is serving, derived by local string construction (D-35).
+
+        `loading="lazy"` because this renders on a phone over Tailscale; video
+        is `preload="metadata"` so a Reel does not pull megabytes to draw a
+        poster frame.
+      #}
+      {% if post.media_url %}
+      <div class="post-media">
+        {% if post.kind == "video" %}
+        <video class="post-media-el" controls preload="metadata" playsinline
+               src="{{ post.media_url }}"></video>
+        {% else %}
+        <a href="{{ post.media_url }}" target="_blank" rel="noopener noreferrer">
+          <img class="post-media-el" loading="lazy" alt="published media for item
+               {{ post.content_item_id }}" src="{{ post.media_url }}">
+        </a>
+        {% endif %}
+      </div>
+      {% endif %}
+
       {% if post.caption %}
       <p class="post-caption">{{ post.caption }}</p>
       {% else %}

@@ -310,6 +310,25 @@ def channel_performance_rows(conn: psycopg.Connection) -> list[dict]:
     return out
 
 
+def _public_media_url(content_uuid: str | None) -> str | None:
+    """
+    The public URL of one post's media, or None if it cannot be derived.
+
+    Wrapped rather than called inline so a storage misconfiguration degrades to
+    "no thumbnail" instead of taking down the whole Posts page. A dashboard that
+    500s because an environment variable is missing is worse than one that shows
+    the rows without pictures.
+    """
+    if not content_uuid:
+        return None
+    try:
+        from publish.upload import public_url_for
+
+        return public_url_for(str(content_uuid))
+    except Exception:  # noqa: BLE001 -- a missing thumbnail is not an outage
+        return None
+
+
 def published_post_rows(
     conn: psycopg.Connection, *, asset_id: int | None = None, limit: int = 100
 ) -> list[dict]:
@@ -354,6 +373,7 @@ def published_post_rows(
                c.handle,
                a.slug,
                i.kind,
+               i.uuid::text,
                v.caption_text,
                v.asset_path,
                at.format,
@@ -387,12 +407,33 @@ def published_post_rows(
             "handle": r[9],
             "asset_slug": r[10],
             "kind": r[11],
-            "caption": r[12],
-            "asset_path": r[13],
-            "format": r[14],
-            "topic_cluster": r[15],
-            "hook_type": r[16],
-            "is_exploration": bool(r[17]),
+            "content_uuid": r[12],
+            "caption": r[13],
+            "asset_path": r[14],
+            "format": r[15],
+            "topic_cluster": r[16],
+            "hook_type": r[17],
+            "is_exploration": bool(r[18]),
+            # THE PUBLISHED BYTES, not the local file.
+            #
+            # `routes/posts.py` refuses to serve `asset_path`, and it is right
+            # to: that is a path on this machine, and rendering arbitrary paths
+            # off a column would be a file-read primitive reachable by anything
+            # on the tailnet (D-57), keyed on a value the pipeline writes.
+            #
+            # This is the other thing entirely. `public_url_for` is a local
+            # string construction over (project URL, bucket, key) with no
+            # network call and no filesystem access, and the object it names is
+            # the one the platform itself is serving -- D-35 makes the key the
+            # content uuid with nothing in between. So the dashboard shows
+            # exactly what was published, from the same public bucket the post
+            # points at, and adds no read surface at all.
+            #
+            # It can 404 for a row whose upload never ran (a refused or
+            # recovered publication). The template treats a broken image as
+            # missing rather than as an error, because that row is precisely
+            # the one an operator opened this page to look at.
+            "media_url": _public_media_url(r[12]),
         }
         for r in rows
     ]

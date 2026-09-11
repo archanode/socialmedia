@@ -1087,3 +1087,20 @@ details[open] .chevron {
 .level-noevidence {
   color: var(--warning-fg);
 }
+
+/* The published media on the Posts page.
+   Bounded height rather than natural size: a 1080x1920 Reel at full height
+   makes one post fill a phone screen and the list unreadable. `contain` so a
+   4:5 still and a 9:16 story both sit in the same box without cropping. */
+.post-media {
+  margin: 0.5rem 0 0.35rem;
+}
+.post-media-el {
+  display: block;
+  max-width: 100%;
+  max-height: 320px;
+  width: auto;
+  border-radius: 6px;
+  background: var(--surface-2, #11131a);
+  object-fit: contain;
+}
