@@ -192,6 +192,16 @@ def generate_voiceover(
     `AssemblyPlan`. Raises `VoicesUnavailable` when TTS cannot be priced or
     produced -- the caller's correct response to which is `silent_track()`.
 
+    STILL UNWIRED IN PRODUCTION (2026-09-11): nothing in the generation stage
+    calls this yet, so every published cut is the REQ-026 silent track. The
+    sound-off half of that gap is now closed upstream -- the Art Director
+    writes per-shot `caption_lines` that `assembly` burns in -- but the
+    sound-ON half remains: wiring this in means deciding the script source
+    (the caption lines are the obvious candidate), the voice per asset, and
+    aligning caption windows to the transcript (`caption_windows_from_audio`
+    exists and is tested; its default transcriber does not, see the
+    faster-whisper segfault note in `assembly.py`).
+
     The `generation_jobs` row IS the rights trace. Not a log line and not a
     comment: a row an auditor can join from `content_variants` to see that this
     audio was generated, by which provider, from which script, for which voice,

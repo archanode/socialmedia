@@ -593,3 +593,60 @@ def test_the_charter_tells_the_author_to_state_ages_explicitly():
     lowered = _DIRECTION_CHARTER.lower()
     assert "adult" in lowered
     assert "thirties" in lowered
+
+
+# ---------------------------------------------------------------------------
+# 7. The video's words: caption lines are part of the script
+# ---------------------------------------------------------------------------
+#
+# The cut is published silent (REQ-026, and no voiceover call site exists), so
+# the burned caption lines are the only words a sound-off viewer gets. They
+# are authored HERE, by the Art Director, because they are part of the script
+# the operator approves -- not a post-production garnish someone else invents
+# after approval.
+
+
+def test_postbrief_carries_caption_lines_for_the_video_lane():
+    from pydantic import ValidationError
+
+    brief = PostBrief(
+        **a_brief(
+            clip_prompts=("shot one", "shot two"),
+            caption_lines=("Deal yourself in", "Meld and knock"),
+        )
+    )
+    assert brief.caption_lines == ("Deal yourself in", "Meld and knock")
+
+    # A still needs none, and the default is the honest empty tuple.
+    assert PostBrief(**a_brief()).caption_lines == ()
+
+    # Bounded like the shot list: at most six lines...
+    with pytest.raises(ValidationError):
+        PostBrief(**a_brief(caption_lines=("x",) * 7))
+    # ...and each line SHORT. drawtext does not wrap: a paragraph handed to
+    # the burn runs off both edges of a 1080-wide frame.
+    with pytest.raises(ValidationError):
+        PostBrief(**a_brief(caption_lines=("a" * 61,)))
+
+
+def test_the_charter_asks_for_one_caption_line_per_shot():
+    from generation.art_direction import _DIRECTION_CHARTER
+
+    assert "caption_lines" in _DIRECTION_CHARTER
+    assert "one short caption line per shot" in _DIRECTION_CHARTER
+    # And it must not undo REQ-025 by inviting text into the shots themselves.
+    assert "Do NOT also ask any shot prompt for text" in _DIRECTION_CHARTER
+
+
+def test_caption_lines_are_scanned_for_minor_depictions_too():
+    """They are PUBLISHED text on the frames; the 18+ scan must read them."""
+    from generation.art_direction import MinorDepictionRefused, refuse_minor_depiction
+
+    brief = PostBrief(
+        **a_brief(
+            clip_prompts=("hands fanning cards, no people",),
+            caption_lines=("Teach the kids gin rummy",),
+        )
+    )
+    with pytest.raises(MinorDepictionRefused):
+        refuse_minor_depiction(brief)
