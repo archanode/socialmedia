@@ -1,0 +1,82 @@
+{#
+  One channel's frequency row. Also the POST's response fragment -- htmx swaps
+  this in place, so the row an operator just changed re-renders with both
+  numbers and any refusal, without a page load losing their place.
+#}
+<li class="frequency-row" id="frequency-channel-{{ channel.channel_id if channel else 'unknown' }}">
+  {% if channel %}
+  <div class="frequency-head">
+    <span class="frequency-channel">{{ channel.platform }} · {{ channel.handle }}</span>
+    <span class="post-badge">{{ channel.autonomy_level }}</span>
+  </div>
+
+  {#
+    BOTH NUMBERS, ALWAYS (D-63.2) -- even when they agree. One figure cannot
+    distinguish "the strategy chose 3" from "the strategy chose 7 and was
+    overridden to 3", and that is the question a short week raises.
+  #}
+  <p class="post-meta">
+    strategy asked for
+    {% if channel.cascade_posts_per_week is not none %}
+    <strong>{{ channel.cascade_posts_per_week }}</strong>/week
+    {% else %}
+    <span class="notice-line">nothing yet — no channel strategy</span>
+    {% endif %}
+    {% if channel.override_posts_per_week is not none %}
+    · operator set <strong>{{ channel.override_posts_per_week }}</strong>/week
+    {% if channel.override_age %}
+    · {{ channel.override_age.days }}d ago
+    {% endif %}
+    {% if channel.override_author %}· by {{ channel.override_author }}{% endif %}
+    {% else %}
+    · no override
+    {% endif %}
+  </p>
+
+  {% if channel.override_reason %}
+  <p class="frequency-reason">“{{ channel.override_reason }}”</p>
+  {% endif %}
+
+  {% if error %}
+  {#
+    The refusal text VERBATIM. `set_frequency_override` writes each message to
+    say what the operator has to do next -- pick another volume, give a reason,
+    or make a REQ-012 band decision that nobody has made. Collapsing them into
+    "invalid input" throws away the only useful part.
+  #}
+  <p class="warning-line">{{ error }}</p>
+  {% endif %}
+
+  <form
+    class="frequency-form"
+    hx-post="/frequency/{{ channel.channel_id }}/override"
+    hx-target="#frequency-channel-{{ channel.channel_id }}"
+    hx-swap="outerHTML"
+  >
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label for="ppw-{{ channel.channel_id }}">posts/week</label>
+    <input
+      id="ppw-{{ channel.channel_id }}"
+      name="posts_per_week"
+      type="number"
+      min="1"
+      max="21"
+      value="{{ channel.effective_posts_per_week or 3 }}"
+      required
+    >
+    <label for="reason-{{ channel.channel_id }}">reason</label>
+    <input
+      id="reason-{{ channel.channel_id }}"
+      name="reason"
+      type="text"
+      placeholder="why this channel posts at this rate"
+      required
+    >
+    <button type="submit">Set override</button>
+  </form>
+  {% else %}
+  <p class="notice-line">
+    That channel no longer exists — the page is stale. Reload.
+  </p>
+  {% endif %}
+</li>

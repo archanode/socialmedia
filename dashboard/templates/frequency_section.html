@@ -1,0 +1,30 @@
+{#
+  How often each channel posts, and the operator's override.
+
+  The cascade's number and the override are shown SEPARATELY and always, per
+  D-63.2 -- `run_calendar` carries the same pair for the same reason.
+#}
+<section class="panel" aria-labelledby="frequency-heading">
+  <h2 id="frequency-heading">Frequency</h2>
+
+  <p class="panel-lede">
+    The strategy cascade chooses a posting rate per channel. An operator can
+    override it, and the override wins until it is superseded — a new one adds a
+    row rather than editing the old, so what it was before stays answerable.
+    Some volumes are refused: REQ-012 reserves part of every week for
+    exploration, and at a few weekly totals no whole number of slots lands
+    inside that band.
+  </p>
+
+  {% if channels %}
+  <ul class="frequency-list">
+    {% for channel in channels %}
+    {% include "frequency_row.html" %}
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="notice-line">
+    No channels in this scope.
+  </p>
+  {% endif %}
+</section>

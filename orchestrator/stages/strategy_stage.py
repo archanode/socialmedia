@@ -74,6 +74,7 @@ from strategy.cascade import (
     plan_from_constraints,
 )
 from strategy.critique import critique_draft, unclaimed_constraint_keys
+from strategy.frequency import resolve_effective_frequency
 from strategy.cmo import run_cmo_cascade
 
 __all__ = [
@@ -980,13 +981,47 @@ def run_calendar(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
             conn, run_id, level="channel", channel_id=channel.id
         )
         plan = plan_from_constraints(channel_strategy)
+
+        # THE OVERRIDE SEAM (Plan 09-06, criterion 5). Resolved ONCE per
+        # channel, here, immediately after the cascade's own answer and before
+        # anything reads a weekly volume -- so there is exactly one resolution
+        # path rather than two sources of truth that can silently disagree.
+        #
+        # `resolve_effective_frequency` returns None when no operator has
+        # overridden this channel, and the cascade's value stands. It has no
+        # opinion about that value and never reads it; the fallback lives here,
+        # visibly, rather than inside the resolver.
+        #
+        # D-63.2: the cascade's OWN number is never overwritten. Both travel in
+        # the per-channel output below, because an operator looking at a week
+        # sized 3 needs to know whether the strategy asked for 3 or asked for 7
+        # and was overridden -- and a single `posts_per_week` key cannot say.
+        override = resolve_effective_frequency(conn, channel_id=channel.id)
+        effective_posts_per_week = (
+            override.posts_per_week if override else plan.posts_per_week
+        )
+        if override is not None:
+            log_event(
+                conn,
+                "strategy.frequency_override_applied",
+                run_id=run_id,
+                stage_id=stage_id,
+                asset_id=asset_id,
+                channel_id=channel.id,
+                override_id=override.id,
+                cascade_posts_per_week=plan.posts_per_week,
+                effective_posts_per_week=effective_posts_per_week,
+                author=override.author,
+                reason=override.reason,
+            )
+
         tactic_id = _calendar_tactic_id(conn, channel_strategy.id)
 
         existing = _week_already_planned(
             conn,
             channel_id=channel.id,
             week_start=week_start,
-            slots=plan.posts_per_week,
+            slots=effective_posts_per_week,
         )
         if existing:
             reused += 1
@@ -1003,8 +1038,13 @@ def run_calendar(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
                 "slots": designed,
                 "items": existing,
                 "reused": True,
-                "posts_per_week_now": plan.posts_per_week,
-                "posts_per_week_changed": designed != plan.posts_per_week,
+                "posts_per_week_now": effective_posts_per_week,
+                "posts_per_week_changed": designed != effective_posts_per_week,
+                # D-63.2. The cascade's own answer, never overwritten, so a week
+                # whose size disagrees with the strategy can be read as "the
+                # operator overrode it" rather than as a defect.
+                "cascade_posts_per_week": plan.posts_per_week,
+                "override_id": None if override is None else override.id,
             }
             log_event(
                 conn,
@@ -1016,10 +1056,10 @@ def run_calendar(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
                 tactic_id=tactic_id,
                 items=existing,
                 designed_slots=designed,
-                posts_per_week_now=plan.posts_per_week,
+                posts_per_week_now=effective_posts_per_week,
                 week_start=week_start.isoformat(),
             )
-            if designed != plan.posts_per_week:
+            if designed != effective_posts_per_week:
                 # Its own event, because it is its own operator-visible fact:
                 # the week on disk is intact and is NOT the size the strategy
                 # in force now describes. Nothing is rebuilt -- REQ-021's
@@ -1032,7 +1072,7 @@ def run_calendar(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
                     asset_id=asset_id,
                     channel_id=channel.id,
                     designed_slots=designed,
-                    posts_per_week_now=plan.posts_per_week,
+                    posts_per_week_now=effective_posts_per_week,
                     week_start=week_start.isoformat(),
                 )
             continue
@@ -1044,7 +1084,7 @@ def run_calendar(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
             channel_id=channel.id,
             tactic_id=tactic_id,
             week_start=week_start,
-            slots=plan.posts_per_week,
+            slots=effective_posts_per_week,
             vocabulary=plan.vocabulary,
             floor=floor,
             bandit=bandit,
@@ -1067,6 +1107,12 @@ def run_calendar(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
             "content_item_ids": list(calendar.content_item_ids),
             "reused": False,
             "bandit": bandit_record,
+            # D-63.2: both numbers, always. `slots` is what was built;
+            # `cascade_posts_per_week` is what the strategy asked for. They
+            # differ exactly when an operator has overridden the channel, and a
+            # single key could not tell that from a bug.
+            "cascade_posts_per_week": plan.posts_per_week,
+            "override_id": None if override is None else override.id,
         }
         if bandit_record["outcome"] != "ranked":
             # Its own event, because it is its own operator-visible fact: this

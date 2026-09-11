@@ -34,6 +34,7 @@ from dashboard.routes import (
     advisory,
     approvals,
     backups,
+    frequency,
     graduation,
     health,
     home,
@@ -79,4 +80,5 @@ app.include_router(backups.router)
 app.include_router(advisory.router)
 app.include_router(posts.router)
 app.include_router(strategy.router)
+app.include_router(frequency.router)
 app.include_router(team.router)

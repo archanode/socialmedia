@@ -64,6 +64,7 @@ from metrics.collector import DEFAULT_MATURATION_DAYS, MATURATION_DAYS
 
 __all__ = [
     "asset_spend_rows",
+    "channel_frequency_rows",
     "channel_performance_rows",
     "latest_health_run",
     "list_assets",
@@ -670,6 +671,86 @@ def _as_sequence(value: Any) -> list:
             return []
         return parsed if isinstance(parsed, list) else []
     return []
+
+
+def channel_frequency_rows(
+    conn: psycopg.Connection,
+    *,
+    asset_id: int | None = None,
+    channel_id: int | None = None,
+) -> list[dict]:
+    """
+    Each channel's CASCADE frequency and its override, as two separate numbers.
+
+    D-63.2: never collapsed into one "posts per week". A single figure cannot
+    distinguish "the strategy chose 3" from "the strategy chose 7 and an
+    operator overrode it to 3", and that is exactly the question somebody
+    looking at a short week is asking.
+
+    The cascade value is read from the channel's most recent strategy row --
+    `constraints_json -> 'posts_per_week'` -- because that is where the SMM put
+    it and `plan_from_constraints` is the only other reader. `None` means no
+    channel strategy exists yet, which is a real state for a channel added
+    between cascades and is NOT the same as a strategy asking for zero.
+
+    The override's AGE travels rather than a formatted string: Plan 09-05's
+    `FrequencyOverride` deliberately stores no age because "an age computed at
+    write time is wrong by the time anybody reads it", so it is computed here,
+    at render time, from `created_at`.
+    """
+    rows = conn.execute(
+        """
+        SELECT c.id, c.platform, c.handle, c.autonomy_level, c.status,
+               a.slug,
+               (
+                 SELECT (s.constraints_json ->> 'posts_per_week')::int
+                   FROM strategies s
+                  WHERE s.channel_id = c.id AND s.level = 'channel'
+                  ORDER BY s.created_at DESC, s.id DESC
+                  LIMIT 1
+               ) AS cascade_posts_per_week,
+               f.id, f.posts_per_week, f.reason, f.author, f.created_at,
+               now() - f.created_at AS override_age
+          FROM channels c
+          JOIN assets a ON a.id = c.asset_id
+          LEFT JOIN LATERAL (
+                 SELECT o.id, o.posts_per_week, o.reason, o.author, o.created_at
+                   FROM frequency_overrides o
+                  WHERE o.channel_id = c.id
+                  ORDER BY o.created_at DESC, o.id DESC
+                  LIMIT 1
+          ) f ON TRUE
+         WHERE (%s::bigint IS NULL OR c.asset_id = %s::bigint)
+           AND (%s::bigint IS NULL OR c.id = %s::bigint)
+         ORDER BY c.id
+        """,
+        (asset_id, asset_id, channel_id, channel_id),
+    ).fetchall()
+    return [
+        {
+            "channel_id": int(r[0]),
+            "platform": r[1],
+            "handle": r[2],
+            "autonomy_level": r[3],
+            "status": r[4],
+            "asset_slug": r[5],
+            "cascade_posts_per_week": None if r[6] is None else int(r[6]),
+            "override_id": None if r[7] is None else int(r[7]),
+            "override_posts_per_week": None if r[8] is None else int(r[8]),
+            "override_reason": r[9],
+            "override_author": r[10],
+            "override_created_at": r[11],
+            "override_age": r[12],
+            # What the calendar will actually build. The fallback lives here and
+            # in `run_calendar`, and both read the same override row, so a page
+            # cannot show one number while the calendar sizes to another.
+            "effective_posts_per_week": (
+                int(r[8]) if r[8] is not None
+                else (None if r[6] is None else int(r[6]))
+            ),
+        }
+        for r in rows
+    ]
 
 
 def latest_health_run(conn: psycopg.Connection) -> dict:
