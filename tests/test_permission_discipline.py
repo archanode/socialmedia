@@ -1611,6 +1611,14 @@ CASCADE_SCAN_EXEMPT = {
         "chokepoint, covered by the transport scan above rather than by the "
         "cascade's string-data scan"
     ),
+    "ops/canary_cli_as_system.py": (
+        "a DIAGNOSTIC, not a production path: it is launched by hand as a "
+        "SYSTEM scheduled task to prove LocalSystem can run a model call at "
+        "all, and nothing in the pipeline imports it. It reaches "
+        "agents.options only to REPORT the resolved cli_path, and makes its "
+        "one call through run_structured_call like everything else -- the "
+        "transport scan above is the guard that matters for it, and it passes"
+    ),
     "dashboard/routes/strategy.py": (
         "imports one function (agents.roster.critic_roles) so the page can say "
         "how many specialists review a cascade without restating the number in "

@@ -50,6 +50,7 @@ from typing import Any, Iterable, Sequence
 from claude_agent_sdk import ClaudeAgentOptions, HookMatcher
 
 from config import settings
+from ops.cli_path import resolve_cli_path
 from tools.hooks.gates import gate_privileged_tools, is_gated
 from tools.hooks.invariants_guard import INVARIANTS_PATH, protect_invariants
 
@@ -244,6 +245,15 @@ def build_agent_options(
         allowed_tools=allowed_tools,
         permission_mode=PERMISSION_MODE,
         max_budget_usd=budget,
+        # RESOLVED, never left to PATH (2026-09-11). The SDK finds the CLI on
+        # PATH; `claude.exe` lives under the operator's profile, which is on the
+        # OPERATOR's PATH and not on LocalSystem's -- so every generate stage
+        # under the NSSM service died with CLINotFoundError while the identical
+        # call from an interactive shell worked. `resolve_cli_path` looks where
+        # the binary actually is rather than requiring the service to be told,
+        # which is deviation 3's "no path in the service configuration" win
+        # applied to an executable instead of a secret.
+        cli_path=str(resolve_cli_path()),
         hooks={
             "PreToolUse": [
                 HookMatcher(matcher=INVARIANTS_MATCHER, hooks=[protect_invariants]),
