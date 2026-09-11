@@ -711,7 +711,13 @@ def test_a_torn_credential_reaches_the_stage_boundary_as_itself(
 
 @pytest.mark.parametrize(
     ("platform", "expect_link_in_caption"),
-    [("instagram", False), ("facebook", True)],
+    # BOTH True since D-66 (2026-09-11): the operator asked that every post on
+    # every channel carry a tracked link. The parametrisation is KEPT with both
+    # channels rather than collapsed to one, because the property under test is
+    # that the stage reads the per-channel answer from the record instead of
+    # deciding for itself -- and that is only checkable channel by channel. The
+    # day a third channel wants the link left out, this is where it is proven.
+    [("instagram", True), ("facebook", True)],
 )
 def test_the_caption_link_is_per_channel_but_the_column_is_not(
     seeded, db_conn, background, tmp_path, platform, expect_link_in_caption
@@ -726,9 +732,15 @@ def test_the_caption_link_is_per_channel_but_the_column_is_not(
     would have carried a naked `https://gin.sng.link/...?pcrid=<uuid>` after the
     AI disclosure.
 
-    Parametrized over both channels because either half alone is satisfiable by
-    a wrong implementation: "never pass it" breaks Facebook, "always pass it" is
+    Parametrized over both channels because either half alone was satisfiable by
+    a wrong implementation: "never pass it" broke Facebook, "always pass it" was
     the bug.
+
+    D-66 then made the expected answer True for both, which does NOT make this
+    test vacuous: what it checks is that the stage reads `in_caption` from
+    `attribution_for_post` rather than hardcoding an answer, and the column
+    assertion below is unchanged. The WR-04 history above is kept because the
+    failure it describes is one line away from returning.
 
     The COLUMN is asserted too, and separately, because it is the thing that
     must NOT become per-channel: Stage 6 needs the per-post identifier on the
@@ -769,7 +781,17 @@ def test_the_caption_link_is_per_channel_but_the_column_is_not(
         "SELECT attribution_url FROM content_variants WHERE id = %s",
         (result["started"][0],),
     ).fetchone()[0]
-    assert stored and "pcrid=" in stored
+    # D-66: the post identifier is a PATH SEGMENT now, not `?pcrid=`. What this
+    # assertion is FOR is unchanged -- the column carries the per-post
+    # identifier whatever route the link took to a human -- so it checks for the
+    # uuid itself rather than for one provider's parameter spelling.
+    item_uuid = db_conn.execute(
+        "SELECT ci.uuid::text FROM content_items ci "
+        " JOIN content_variants cv ON cv.content_item_id = ci.id "
+        " WHERE cv.id = %s",
+        (result["started"][0],),
+    ).fetchone()[0]
+    assert stored and item_uuid in stored
 
 
 def test_the_production_balance_reader_can_record_a_rotation(
