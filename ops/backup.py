@@ -78,8 +78,12 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "BACKUP_ROOT",
+    "EVENT_RETENTION_DAYS",
+    "KEPT_EVENT_CATEGORY_PATTERNS",
     "MANIFEST_NAME",
+    "MEDIA_FILE_RETENTION_DAYS",
     "RETENTION_DIRECTORIES",
+    "TRACER_RUN_RETENTION_DAYS",
     "SCHEMA_SNAPSHOT_NAME",
     "SCRATCH_DB_SECRET_ENTRY",
     "SCRATCH_SCHEMA",
@@ -95,8 +99,12 @@ __all__ = [
     "list_tables",
     "restore_backup",
     "restore_verify_job",
+    "retention_sweep_job",
     "run_backup",
+    "sweep_events",
     "sweep_retention",
+    "sweep_tracer_runs",
+    "sweep_variant_media",
     "verify_restore",
 ]
 
@@ -1162,9 +1170,10 @@ def restore_verify_job(root: pathlib.Path | str | None = None) -> dict | None:
     stopped happening shows up as a gap the health job can see rather than as
     silence.
 
-    NOT wired into the scheduler by this plan -- that is an operator decision
-    about how often to spend a full restore. This only makes it callable the
-    same way `backup_job` already is.
+    Wired into the scheduler as `job:restore_verify` (weekly, Sunday 05:00)
+    on 2026-09-11 -- the earlier "operator decision" framing had converged on
+    the verification never running at all, which left every manifest saying
+    `restore_verified: false` and nobody ever proving the backups restorable.
     """
     from db.client import get_conn
 
@@ -1197,6 +1206,210 @@ def restore_verify_job(root: pathlib.Path | str | None = None) -> dict | None:
                 )
         except Exception:
             logger.exception("could not record the restore-verification failure")
+        return None
+
+
+# ---------------------------------------------------------------------------
+# The monthly retention sweep -- growth is a slow outage
+# ---------------------------------------------------------------------------
+#
+# Nothing in this system deleted anything before 2026-09-11. The tracer alone
+# wrote runs and events around the clock, every variant kept its rendered
+# media on disk forever, and the only ceiling on any of it was the disk. This
+# sweep is the ceiling. It runs monthly (`job:retention` in the scheduler),
+# fails SOFT -- each of its three sweeps is independently wrapped, because a
+# failed media unlink must not stop the event sweep -- and writes one
+# `retention.swept` event so its own activity is visible on the same forensic
+# stream it prunes.
+
+#: How long an ordinary forensic event is kept. Ninety days matches the
+#: longest horizon anything in this system reads: platform metrics retention
+#: (Instagram deletes Insights at 90 days [V], `metrics/collector.py`'s
+#: RETENTION_DAYS), which bounds every learning-loop lookback. An engineering
+#: constant, not governance -- it tunes disk and query cost, never behaviour.
+EVENT_RETENTION_DAYS = 90
+
+#: Event categories the sweep NEVER deletes, at any age. What is kept and why:
+#:
+#:   spend.%          REQ-009's refusal-and-reconciliation trail. cost_ledger
+#:                    is the authoritative spend record, but WHY a stage was
+#:                    refused -- cap, floor, unreadable balance -- lives only
+#:                    here, and a spend dispute is exactly the kind of
+#:                    question that arrives months late.
+#:   publish.%        REQ-001/REQ-002 forensics: what went to the wire, what
+#:                    was refused, what a recovery reconciled. "Was this
+#:                    double-posted / was AI disclosure set" must stay
+#:                    answerable for the life of the post, which is unbounded.
+#:   intent.%         The write-ahead marker trail (D-13). An intent event is
+#:                    the only narrative record of a side-effect window; the
+#:                    table row clears, the event is the history.
+#:   token_refresh.%  REQ-015's rotation forensics -- the publish account's
+#:                    credential history, publish-adjacent by D-12's own
+#:                    framing (rotation and idempotent publishing share one
+#:                    primitive).
+#:   sandbox.blocked_publication
+#:                    A publication that was STOPPED. The negative space of
+#:                    the publish record is part of the publish record.
+KEPT_EVENT_CATEGORY_PATTERNS = (
+    "spend.%",
+    "publish.%",
+    "intent.%",
+    "token_refresh.%",
+    "sandbox.blocked_publication",
+)
+
+#: How long tracer runs and their stages are kept. The tracer is a liveness
+#: canary -- its runs prove the scheduler was alive, and nothing reads them
+#: past the health job's 24-hour silent-stream window. Two weeks matches
+#: RETENTION_DIRECTORIES' reasoning: a fortnight's holiday is the realistic
+#: gap between "something odd happened" and "somebody looked".
+TRACER_RUN_RETENTION_DAYS = 14
+
+#: How long a variant's rendered media files stay on local disk. REQ-004's
+#: maturation windows are 10 days (TikTok) and 3 days (Instagram); 45 days is
+#: the longest of those plus a month of margin for the human cases -- an
+#: operator re-inspecting a post that underperformed, a regeneration lineage
+#: dispute. The DURABLE copy of every published asset lives in Supabase
+#: storage (the publish path uploads it, D-34); what this sweeps is the local
+#: working copy whose stated lifetime obligation -- "still on disk when the
+#: operator approves" (generation/pipeline.py) -- expired long ago.
+MEDIA_FILE_RETENTION_DAYS = 45
+
+
+def sweep_events(conn: psycopg.Connection) -> int:
+    """DELETE ordinary events past retention. Returns rows removed."""
+    not_kept = sql.SQL(" AND ").join(
+        sql.SQL("category NOT LIKE {}").format(sql.Literal(pattern))
+        for pattern in KEPT_EVENT_CATEGORY_PATTERNS
+    )
+    cur = conn.execute(
+        sql.SQL(
+            "DELETE FROM events WHERE ts < now() - make_interval(days => {days}) "
+            "AND {not_kept}"
+        ).format(days=sql.Literal(EVENT_RETENTION_DAYS), not_kept=not_kept)
+    )
+    return cur.rowcount
+
+
+def sweep_tracer_runs(conn: psycopg.Connection) -> dict[str, int]:
+    """
+    DELETE old tracer runs and their stages. Returns {'stages': n, 'runs': n}.
+
+    Tracer ONLY -- every other pipeline's runs are real work with real
+    forensic value and are not this sweep's to judge. Two guards on top of
+    the age cutoff, both deliberate:
+
+      * terminal statuses only ('completed'/'failed'): an active or
+        interrupted run, however old, is owed work and the resume machinery's
+        to deal with, not the janitor's.
+      * a stage with a dead_letter row survives (and keeps its run alive),
+        because dead_letter.stage_id is an FK the delete would break -- and
+        because an unresolved failure's forensics are precisely what must
+        outlive housekeeping.
+    """
+    with conn.transaction():
+        stages = conn.execute(
+            """
+            DELETE FROM pipeline_stages ps
+             USING pipeline_runs pr
+             WHERE pr.id = ps.run_id
+               AND pr.pipeline_type = 'tracer'
+               AND pr.status IN ('completed', 'failed')
+               AND pr.started_at < now() - make_interval(days => %s)
+               AND NOT EXISTS (
+                   SELECT 1 FROM dead_letter dl WHERE dl.stage_id = ps.id
+               )
+            """,
+            (TRACER_RUN_RETENTION_DAYS,),
+        ).rowcount
+        runs = conn.execute(
+            """
+            DELETE FROM pipeline_runs pr
+             WHERE pr.pipeline_type = 'tracer'
+               AND pr.status IN ('completed', 'failed')
+               AND pr.started_at < now() - make_interval(days => %s)
+               AND NOT EXISTS (
+                   SELECT 1 FROM pipeline_stages ps WHERE ps.run_id = pr.id
+               )
+            """,
+            (TRACER_RUN_RETENTION_DAYS,),
+        ).rowcount
+    return {"stages": stages, "runs": runs}
+
+
+def sweep_variant_media(conn: psycopg.Connection) -> dict[str, int]:
+    """
+    Unlink rendered media FILES for variants past the retention window.
+
+    FILES, never rows: `content_variants` keeps its full record -- caption,
+    QA verdicts, attribution URL, and the (now dangling) paths, which is the
+    honest state: "this was rendered, and its working copy was swept". A
+    reader that needs the bytes of a published post fetches the storage copy.
+
+    Fail-soft per file: one locked or vanished file must not stop the sweep,
+    and a path that no longer exists is counted as already gone rather than
+    an error -- the sweep is idempotent across months by construction.
+    """
+    rows = conn.execute(
+        """
+        SELECT v.id, v.asset_path, v.cover_path
+          FROM content_variants v
+          JOIN content_items i ON i.id = v.content_item_id
+         WHERE i.created_at < now() - make_interval(days => %s)
+           AND (v.asset_path IS NOT NULL OR v.cover_path IS NOT NULL)
+        """,
+        (MEDIA_FILE_RETENTION_DAYS,),
+    ).fetchall()
+
+    removed = 0
+    failed = 0
+    for _variant_id, asset_path, cover_path in rows:
+        for raw in (asset_path, cover_path):
+            if not raw:
+                continue
+            try:
+                path = pathlib.Path(raw)
+                # is_file(), not exists(): a directory sitting at a recorded
+                # path is a corruption to leave alone, never something to
+                # rmtree from a janitor job.
+                if path.is_file():
+                    path.unlink()
+                    removed += 1
+            except Exception:
+                failed += 1
+                logger.warning("could not sweep media file %r", raw, exc_info=True)
+    return {"variants": len(rows), "files_removed": removed, "files_failed": failed}
+
+
+def retention_sweep_job() -> dict | None:
+    """
+    Scheduler entrypoint for the monthly sweep. Never raises into APScheduler.
+
+    Three independent sweeps, each wrapped: a failure in one is logged and
+    recorded, and the others still run. The summary event is written even on
+    partial failure -- a sweep whose own record can be silenced by one bad
+    file is a sweep nobody can audit.
+    """
+    from db.client import get_conn
+
+    summary: dict[str, object] = {}
+    try:
+        with get_conn() as conn:
+            for name, sweep in (
+                ("events_removed", sweep_events),
+                ("tracer", sweep_tracer_runs),
+                ("media", sweep_variant_media),
+            ):
+                try:
+                    summary[name] = sweep(conn)
+                except Exception as exc:
+                    logger.exception("retention sweep %r failed", name)
+                    summary[name] = f"failed: {type(exc).__name__}: {exc}"
+            log_event(conn, "retention.swept", **summary)
+            logger.info("retention sweep: %s", summary)
+            return summary
+    except Exception:
+        logger.exception("retention sweep could not run at all")
         return None
 
 
