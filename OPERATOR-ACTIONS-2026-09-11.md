@@ -62,6 +62,40 @@ autonomy_graduation:            # was null×3 — 20 cycles = REQ-005's discipli
   approval_rate_threshold: 0.90
 ```
 
+### 1b. Reconcile the governance-inventory tests (paired with §1)
+
+`config/invariants.yaml` is guarded by a self-documenting test suite in
+`tests/test_strategy_cycle.py` (the `NULL_KEY_REFUSALS` inventory,
+`test_the_inventory_lists_exactly_the_keys_that_are_null_on_disk`,
+`test_each_null_keys_getter_refuses…`, `test_a_criterion_gated…`,
+`test_the_calendar_stage_refuses_while_the_exploration_floor_is_null`,
+`test_every_cycle_proof…`). By design, these go **red the moment an operator
+sets a null governance key** — their failure messages literally say "this key
+has been SET, re-read the entry." **Eight of them are red on `main` right now,
+and were before this session** (proven: the test code and the config file were
+both unchanged by this session's commits). They fired for the keys you set on
+2026-09-08 (`exploration_floor`, `competitor_median_min_n`,
+`higgsfield_credit_reserve_floor`) and for the Phase 7/8 keys the inventory
+never learned (`autonomy_graduation.*`, `persona_*`), and were never reconciled.
+
+Applying §1 sets the remaining null keys, which will fire these same tripwires
+again — so reconcile them **in one pass with §1**, not before:
+- Remove every key you set from the `NULL_KEY_REFUSALS` dict (when §1 is fully
+  applied, the dict should be **empty** or nearly so).
+- Update `CRITERION_EVIDENCE` entries 1 and 3: they carry a `not_proven` caveat
+  saying REQ-012 is "built but not in force because exploration_floor is null" —
+  now false, since the floor is 0.15. This is a Phase 5 verification judgment
+  (does the set floor MEET the criterion?), which is why this session left it to
+  you / `/gsd:verify-work` rather than editing the assertion to force it green.
+- `test_the_calendar_stage_refuses_while_the_exploration_floor_is_null` must
+  monkeypatch the floor to null (its premise — an unset floor on disk — no
+  longer holds).
+
+This session fixed only the two *unambiguous* stale counts these files carried
+(the roster is eight agents now, so `AgentRole` and `critic_roles()` counts were
+corrected), and left the governance-state reconciliation to travel with §1
+because that is the coherent moment for it.
+
 ## 2. Turn the dark cadences on (same file)
 
 ```yaml
