@@ -692,3 +692,57 @@ def test_the_cli_exposes_submit_variant_without_breaking_submit():
     # And `submit` still refuses to run half-specified rather than defaulting.
     with pytest.raises(SystemExit):
         submit_module.main(["--asset", "x"])
+
+
+def test_every_key_submit_variant_reads_is_one_publishable_variant_returns():
+    """
+    STUB DRIFT, caught structurally.
+
+    `submit_variant` reads its item as `item["..."]`, and tests monkeypatch
+    `_publishable_variant` with hand-built dicts. When `format` was added to the
+    real return on 2026-09-11, one stub was not updated and the failure surfaced
+    as `KeyError: 'format'` from inside production code -- a real function
+    blamed for a fake one's omission.
+
+    So the REAL function's return keys are compared against what the code
+    actually subscripts, by AST rather than by reading the docstring. A key
+    added to one and not the other fails here, at the seam, instead of in
+    whichever unrelated test happens to use the oldest stub.
+    """
+    import ast
+    import inspect
+    import textwrap
+
+    from ops import submit as submit_module
+
+    tree = ast.parse(textwrap.dedent(inspect.getsource(submit_module.submit_variant)))
+    read: set[str] = set()
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Subscript)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "item"
+            and isinstance(node.slice, ast.Constant)
+            and isinstance(node.slice.value, str)
+        ):
+            read.add(node.slice.value)
+
+    assert read, "the scan found no item[...] reads -- it has stopped working"
+
+    returned = set()
+    fn_tree = ast.parse(
+        textwrap.dedent(inspect.getsource(submit_module._publishable_variant))
+    )
+    for node in ast.walk(fn_tree):
+        if isinstance(node, ast.Dict):
+            for key in node.keys:
+                if isinstance(key, ast.Constant) and isinstance(key.value, str):
+                    returned.add(key.value)
+
+    missing = read - returned
+    assert not missing, (
+        f"submit_variant reads {sorted(missing)} from its item, and "
+        f"_publishable_variant does not return it. Either the read is wrong or "
+        f"the return is incomplete -- and every hand-built stub in the suite is "
+        f"now wrong too."
+    )

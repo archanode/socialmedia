@@ -664,6 +664,13 @@ def test_submit_variant_inherits_the_check_from_the_same_call_site(
             "kind": "image",
             "caption": "a caption. Made with AI.",
             "asset_path": str(local_image),
+            # None is the RIGHT value, not a filler: this is a hand-written
+            # item with no calendar row, and `post_info_for` reads None as
+            # "no placement", which is what the payload looked like before
+            # placements existed. The key was missing entirely until
+            # 2026-09-11, and the stub drifting from the real return shape is
+            # what `test_the_stub_shape_matches_the_real_one` now guards.
+            "format": None,
             "content_uuid": conn.execute(
                 "SELECT uuid::text FROM content_items WHERE id = %s", (cid,)
             ).fetchone()[0],
