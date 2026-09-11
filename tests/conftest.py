@@ -152,6 +152,16 @@ B5_TABLES = (
     # Leftover rows would read in the next test as clicks on somebody else's
     # post, against the one sensor the north-star metric has.
     "link_clicks",
+    # Operator regeneration lineage (migration 021). Listed in the SAME commit
+    # that creates the table, which is the habit `link_clicks` above exists to
+    # embarrass this file into keeping.
+    #
+    # It is FK-attached to `content_items` twice, so CASCADE reaches it -- but
+    # it must be truncated BEFORE `content_items`, which is why it sits here
+    # rather than further down. A leftover row would make `regenerate_item`
+    # refuse a clone in the next test, citing a live regeneration on an item id
+    # that now belongs to somebody else.
+    "content_regenerations",
     "metrics_timeseries",
     "publications",
     "approvals",
