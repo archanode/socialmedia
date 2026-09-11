@@ -2,6 +2,13 @@
 
 **Written:** 2026-08-25 16:05 · **Updated:** 2026-09-10 · **Commits:** 528
 
+**⚡ 2026-09-11: FIVE POSTS ARE LIVE AND THE NORTH-STAR SENSOR WORKS.** Five fully
+generated posts across Facebook and Instagram, including the first Story; `/g/<uuid>`
+records per-post clicks on a sensor that is ours rather than a dead Singular link. The
+image model now draws the copy block (D-64) and the logo is still composited. **Video does
+NOT work and is paused on purpose** — three attempts, no post. Read the blind-panel mistake
+in that section before trusting any sandbox verdict recorded for a video.
+
 **⚡ 2026-09-10, LATER: THE THREE BLOCKERS ARE CLEARED.** The two critic objections are fixed
 in the CMO/SMM charter and the fix is proven on a live model; the cascade re-ran (17 calls,
 $2.8600) and `format_lanes` produced correctly MIXED image/video items; and the brief source
@@ -324,6 +331,125 @@ the allocator assigned clusters to Facebook's posts anyway — from somewhere ot
 strategy. Worth finding out from where. **UPDATE: it did NOT recur on the 17:02 re-run** — both
 channels returned proper list-shaped `topic_priorities`. So it is shape variance in one SMM answer,
 not a systematic defect, and it is still unexplained. Do not treat one clean run as a fix.
+
+---
+
+## 2026-09-11 — FIVE POSTS ARE LIVE, THE SENSOR WORKS, AND VIDEO IS PAUSED ON PURPOSE
+
+**The system published on its own for the first time and then published four more.**
+Five live posts across both Meta channels, every one generated end to end — strategy →
+tactic → calendar → brief → copy → image → five gates → sandbox → Telegram approval →
+Zernio. The north-star metric has a working sensor for the first time. And **video does
+not work yet, deliberately left that way.**
+
+### What is live
+
+| publication | item | channel | platform_post_id |
+|---|---|---|---|
+| 5 | 15 | Facebook (35K) | `6aa2d2d67df07f38cfa171b5` |
+| 6 | 13 | Instagram (1,885) | `6aa2daa704206db221d2ecd1` |
+| 7 | 16 | Instagram — D-64 hybrid | `6aa2ecdcc98e2505e9b963c9` |
+| 8 | 17 | Facebook — D-64 hybrid | `6aa2ed13e03cf451a179b1d5` |
+| 9 | 18 | Instagram — **first Story** | `6aa3a91bfceadabf544cb48b` |
+
+`write_ahead_intents` returned to 0 after every one, so REQ-001's outbox closed cleanly
+five times. Spend across both days: **$16.19** of model calls and ~82 Higgsfield credits.
+
+⚠ **The Story is unverified.** Zernio returned 201, which proves it accepted the payload
+and NOT that Instagram rendered it as a Story rather than a feed post. `contentType` had
+never been sent before. Confirm on the account; if it landed in the feed, the placement
+mapping is wrong and the catalogue needs correcting.
+
+### The decisions taken today
+
+- **D-64 — the image model draws the copy block; the logo stays composited.** Taken on a
+  measured A/B the operator judged at full resolution: the model-rendered frame spelled
+  the headline and CTA correctly and lit the scene FOR the type; the composited one
+  painted white on a near-white plate and overflowed its band. REQ-025 is AMENDED, not
+  bypassed — free-form text is still refused, the only door is the typed `RenderText`, and
+  `qa_gates.text_fidelity` compares the rendered pixels against the exact strings.
+- **D-65 — a unanimous panel reject blocks a VIDEO.** Unanimity rather than the majority
+  verdict, because a majority is taste and blocking on it hands a simulated panel an
+  editorial veto. **Built on a conclusion that turned out to be wrong — see below.**
+- **D-66 — a first-party redirector replaces the Singular link, on every channel.**
+  Singular's Dynamic Short Links were rejected against their own docs: *"once created,
+  short links remain active for 30 days"*, and a social post is evergreen. `/g/<uuid>`
+  logs to `link_clicks` and 302s to the store.
+- **The Designer** is the eighth agent, owning a new `layout` domain. It writes one
+  standing tactic per channel per cascade, not a call per post, so a two-channel cascade
+  goes 17 → 20 calls MONTHLY and nothing per item.
+- **kling3_0_turbo** for video, chosen on measured price (7.5 credits against four
+  alternatives at 8–12.5), at 9:16/1080p because assembly targets exactly 1080x1920.
+
+### THE MISTAKE WORTH READING: a blind panel reported as a critical one
+
+The first video was rejected by all fifteen personas at mean rank 0.11. That was reported
+to the operator — **in writing, by me** — as the panel catching a defect the five gates
+had missed, and **D-65 was built on that reading**.
+
+The Advisory page, built hours later on the operator's own request, rendered what the
+personas had actually written:
+
+> *"I cannot view MP4 video files, so I have no idea what this post is about."*
+
+The panel had been handed the assembled mp4 and could not open it. Every rejection was
+blindness. Two consequences: **every sandbox verdict recorded for a video before
+2026-09-11 is an artifact**, and D-65 as written would have blocked EVERY video forever,
+because the panel would have failed identically every time.
+
+Fixed — the panel now judges `qa_gates.video_still(rendered)`, the reduction four of the
+five gates already used. The sandbox was its fifth consumer and should have been from the
+start.
+
+**The lesson is not "the sandbox was broken".** It is that an aggregate score is a number
+you can believe anything about, and a rejection with no reason attached is indistinguishable
+from a rejection that means something. The page that surfaced the reasons found in one
+render what a day of reading the score did not.
+
+### Video: three attempts, no post, PAUSED by the operator
+
+1. **Garbled cards.** A hand of `K 2 4 1 6 R` plus a mirrored queen passed all five gates.
+   `garbled_text` read "lettering" as captions and logos; card ranks are text too. Fixed —
+   the prompt now names cards, dice, signage, labels and screens, and says a rank
+   disagreeing with its pips is garbled.
+2. **Casino setting.** Correct cards, refused by the SAFETY gate for
+   `gambling_positioning_violation`: hands dealing on green baize. The gate was right — the
+   asset record forbids implying GRS is a casino — but it cost ~30 credits to discover a
+   constraint written down all along. Fixed — the Art Director now receives the asset's own
+   `must_never_imply` AND `may_lean_on`, plus an explicit note that the SETTING counts.
+3. (Not attempted.) **Operator's call: leave video until the stills run smoothly.** Both
+   fixes are unproven by a passing video. WINDOWS #62.
+
+### What NOW stands between this and a routine week
+
+- **The Story placement is unconfirmed** (above).
+- **`SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` are set in Vercel and the redirector
+  works** — verified with a real 302 and one row in `link_clicks`. But the site is still on
+  `media-agency-ops.vercel.app`, so the link is 74 characters against the old 78 and shows
+  the AGENCY's ops domain in a gin rummy caption. A custom domain is an operator purchase.
+- **"Play Now" is a lead-in, not anchor text.** Neither Meta caption surface renders a
+  hyperlink with custom text. The one that does is an Instagram Story link sticker — now
+  reachable since stories are in the catalogue, and not wired.
+- **Clicks are not installs.** `link_clicks` counts clicks. The relationship to installs is
+  an REQ-011 hypothesis the system must TEST. Do not report one as the other.
+- **Duplicate `sandbox_verdicts` rows** on a resumed stage (WINDOWS #63). The Advisory page
+  dedupes and says so; any other reader, including Phase 6's calibration, will double-count.
+- **Three tripwire tests still red on main** from 2026-09-10 (`dashboard`/`sandbox` missing
+  from the scanned-package lists), plus the six governance-key tests. Nine known-red in
+  three unrelated groups.
+
+### A pattern that cost four separate fixes today
+
+Four times, a structural scan matched a file's own PROSE rather than its code: the
+`@router.post` scan hit a docstring listing the verbs it does not use; the "qa_gates never
+names the sandbox" scan hit a comment explaining a transport bound; the no-identifying-data
+scan hit a migration comment explaining that IDFA is not collected; and the read-only verb
+scan hit the same shape again.
+
+Every one was fixed the same way — **scan the AST or strip the comments, never the raw
+text** — and `learning/scorecards.py`'s REQ-007 scan had already solved it and said so.
+A module has to be able to NAME the thing it refuses to do, or the only way to keep the
+test green is to stop explaining.
 
 ---
 

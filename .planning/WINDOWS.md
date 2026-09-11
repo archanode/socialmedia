@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 40
+open_count: 42
 waived_count: 0
-fixed_count: 20
-total_count: 60
-last_updated: 2026-09-10T13:45:24.585Z
+fixed_count: 21
+total_count: 63
+last_updated: 2026-09-11T09:40:00.000Z
 ---
 
 # Broken Windows Ledger
@@ -75,6 +75,9 @@ last_updated: 2026-09-10T13:45:24.585Z
 | 58 | 09 | unmet-truth | tests/fixtures/generation/poll_text2image_soul_v2_queued.json |  | CAPTURED-LIVE FIXTURES WERE REWRITTEN WITH SYNTHETIC VALUES BY A TEST RUN, WRITER NOT IDENTIFIED. Observed 2026-09-10 during a full-suite run (pytest tests/ -q) that was killed at 74 minutes. Four committed files came back modified: tests/fixtures/generation/poll_text2image_soul_v2_{queued,in_progress}.json and tests/fixtures/research/creative_center/hashtag_list_{30d,90d}_us.json. The generation diffs replaced created_at 2026-09-03T11:31:34Z with 2026-09-10T08:22:32Z, the job id a9cfc923-... with a fresh UUID, and seed 673551 with 159298 -- fresh synthetic values, not a reformat. WHY THIS MATTERS MORE THAN A DIRTY TREE: tests/fixtures/generation/README.md states that every file in that directory is verbatim hf.exe --json stdout captured on 2026-09-03 against the live Studio account, and that NOTHING there was written from documentation, from a schema, or from memory. It cites WINDOWS #4 -- the last time this project shipped a fake whose shape was invented, which cost a live incident -- as the reason. connectors/fakes/fake_higgsfield.py is copied field-for-field from these files and plan 03-02 carries a structural test that fails on any key absent from them. A run that overwrites them silently converts OBSERVED evidence into FABRICATED evidence while every document above it still claims the files are captures. If it happens immediately before a commit that sweeps the tree, the README's central claim becomes false and nothing reports it. REVERTED with git checkout on 2026-09-10; no fabricated envelope was committed. NOT REPRODUCED and the writer is NOT identified: no Python in the tree writes into tests/fixtures/ (grep for write_text/json.dump/open() against any fixtures path finds nothing), and targeted re-runs of tests/test_higgsfield_cli.py (22 passed) and of test_strategy_cycle/test_generation_tracer/test_generation_cost_ledger/test_trend_velocity left the fixtures clean -- though that second run itself timed out at 10 minutes and may not have reached the writer. WHAT TO DO NEXT, and it is cheap: make the claim enforceable rather than documentary -- a test that asserts these files are byte-identical to their committed blobs (git hash-object against ls-tree) would name the offender the moment it runs, instead of leaving the evidence to be noticed in a git status by whoever happens to look. | open |  | 2026-09-10T09:46:41.583Z |  |
 | 59 | 03 | unmet-truth | config/assets/ginrummysuper.yaml |  | NORTH-STAR METRIC HAS NO DATA PATH: the Singular bio link has attributed ZERO installs in 180 days. Measured 2026-09-10 against the live account via the Singular MCP connector, in two reports. (1) 90d by source x creative_id: Organic = 7,565 installs with Creative ID = N/A; every populated creative_id belongs to a paid network (JOYWE, 4 creatives, 351/306/29/7); total tracker clicks in the window = 3. (2) 180d, every distinct source with tracker source/campaign/creative: EVERY attributed row is paid Facebook (FB_US_Purchase_IOS_ROAS, FB_CANADA_VOLUME_AND_45+Women only_CPA, etc.) carrying Meta ad IDs 120...473 in tracker_creative_id; 2,363 tracker installs, 1,424 tracker clicks, and NOT ONE ROW corresponding to gin.sng.link/D2ghj/1517/2ixb. THE HALF THAT IS CONFIRMED: creative_id and tracker_creative_id ARE supported groupable dimensions on this account, so the mechanism attribution.per_post_param was built against is real -- that part of the [M] upgrades to [V]. THE HALF THAT IS REFUTED, and it is the load-bearing half: creative_id is populated by ad NETWORKS pushing creative metadata, not by a pcrid on a link, and Singular's Organic bucket is the UNATTRIBUTED bucket -- people who reached the store with no touchpoint Singular saw -- NOT our social traffic. A working bio link would appear as its own tracker source; none exists in 180 days. CONSEQUENCE: north_star_metric.status SOURCE_IDENTIFIED_NOT_YET_WIRED was optimistic. The source was identified but the link it rests on has never measured an install, so appending a per-post pcrid would decorate a link that attributes nothing and yield an honest zero for every post forever. DANGER IF UNADDRESSED: a metric that always returns zero is indistinguishable from content that never works, and REQ-005/REQ-006 would faithfully accumulate evidence that nothing helps -- the learning loop optimising against a dead sensor. Stage 6 must not score against this until a row is observed. FIVE-MINUTE OPERATOR TEST THAT SETTLES IT: click the bio link on a phone without the app, install, open, then re-run a tracker-source report the next day. Row appears -> the link works and the remaining question is whether the free tier permits per-post parameters. No row -> the link is decorative and the north-star needs a different mechanism first; Play Console utm_campaign and App Store Connect ct are the free store-native candidates, both UNVERIFIED here, both measuring installs rather than clicks. USEFUL ASYMMETRY THIS EXPOSED: paid Facebook attributes at CREATIVE level today, cleanly, with 2,363 installs behind it -- the infrastructure works. What has never been wired is the ORGANIC social path, which is exactly the path this system publishes on. | open |  | 2026-09-10T10:50:15.601Z |  |
 | 60 | 05 | unmet-truth | tests/test_strategy_cycle.py |  | SIX TESTS HAVE BEEN RED ON MAIN SINCE 2026-09-08, AND THEY GO RED WHEN THE SYSTEM IS USED CORRECTLY. Confirmed 2026-09-10 to PREDATE that day's lane work: with all lane changes stashed, the same six still fail from the unmodified checkout. They are test_the_calendar_stage_refuses_while_the_exploration_floor_is_null, test_the_inventory_lists_exactly_the_keys_that_are_null_on_disk, test_each_null_keys_getter_refuses_and_names_the_key[competitor_median_min_n \| exploration_floor \| higgsfield_credit_reserve_floor], and test_a_criterion_gated_on_a_null_key_names_it_and_the_key_is_still_null[1\|3]. ROOT CAUSE: every one asserts a DEPLOYMENT STATE -- that a given governance key is still null in config/invariants.yaml -- rather than a code property. exploration_floor (0.15) and higgsfield_credit_reserve_floor (300) were set by the operator on 2026-09-08 and competitor_median_min_n (10) on 2026-09-10, each a deliberate, documented governance decision of exactly the kind invariants.yaml's null-is-fail-closed design exists to invite. The tests therefore fail BECAUSE the operator did the right thing. THIS IS THE THIRD INSTANCE OF ONE PATTERN found on 2026-09-10, the other two fixed the same day: test_the_generation_trigger_is_off_by_default (asserted the live flag was False; the operator turned generation on) and test_the_calendar_stage_refuses_while_the_exploration_floor_is_unset in test_strategy_cascade.py (same key, different file). Both were rewritten to FORCE the state under test rather than inherit it from the live config, keeping the property under test forever and keeping it tested on the occasion that matters -- a fresh install where nobody has decided yet. WHY IT WENT UNNOTICED FOR TWO DAYS, which is the more useful half: the full suite takes 75+ minutes because it is network-bound against Supabase, AND pyproject declares a 'slow' marker with no addopts excluding it, so test_live_one_strategy_cycle_end_to_end and the generation live tracer RUN BY DEFAULT and spend real money on every full-suite run. Nobody runs it. This project's own habit of running the suite in chunks is a direct consequence. THE FIX IS NOT SIMPLY DELETING THE ASSERTIONS: test_the_inventory_lists_exactly_the_keys_that_are_null_on_disk and test_every_cycle_proof_in_this_repository_patches_the_production_refusal encode a genuinely valuable inventory -- which production symbol each null key disables -- and that inventory should survive, re-expressed against a FORCED null rather than an observed one. A test that reddens when an operator sets a governance number trains people to ignore a red suite, and the next real failure arrives inside that noise. | open |  | 2026-09-10T13:45:24.585Z |  |
+| 61 | 08 | unmet-truth | generation/pipeline.py |  | THE SANDBOX PANEL WAS BLIND TO EVERY VIDEO AND ITS REJECTIONS WERE READ AS JUDGEMENTS. Measured 2026-09-11. `run_sandbox` was handed the assembled mp4; `_panel_inspection_path` passes an undecodable path through by design, so all fifteen personas rejected a file they could not open -- "I cannot view MP4 video files, so I have no idea what this post is about". The 15/15 reject at rank 0.11 was reported to the operator as the panel catching a defect the five QA gates had missed, and D-65 (a unanimous reject blocks a video) was built on that reading -- which would have blocked EVERY video forever. FIXED the same day: the panel now judges `qa_gates.video_still(rendered)`, the same reduction four of the five gates already use, and inherits its stated cost of judging one frame of a 15-30s cut. CONSEQUENCE THAT OUTLIVES THE FIX: every sandbox verdict recorded for a video before 2026-09-11 is an artifact rather than a judgement and must not be used as calibration data for REQ-033 criterion 3. | fixed |  | 2026-09-11T09:40:00.000Z | 2026-09-11T09:40:00.000Z |
+| 62 | 03 | unmet-truth | generation/pipeline.py |  | NO PUBLISHABLE VIDEO EXISTS. Three live attempts on 2026-09-11, ~$3 of clips, none published. (1) Every card garbled -- a hand of 'K 2 4 1 6 R' plus a mirrored queen passed all five gates because `garbled_text` read "lettering" as captions and logos rather than text printed on objects. (2) Correct cards, refused by the safety gate for `gambling_positioning_violation`: hands dealing on green baize, which the asset record forbids as implying GRS is a casino. Both causes are FIXED upstream -- the vision prompt now names card ranks and signage, and the Art Director is handed the asset's own `must_never_imply` / `may_lean_on` -- but neither fix has been proven by a passing video. DELIBERATELY PAUSED by the operator: stills publish reliably (5 live posts), video does not, and a fourth attempt would spend to confirm rather than to learn. Video stays unproven until stills are running smoothly. | open |  | 2026-09-11T09:40:00.000Z |  |
+| 63 | 08 | unmet-truth | sandbox/gates.py |  | A RESUMED STAGE WRITES A SECOND FULL SET OF PERSONA ROWS AND NOTHING PREVENTS IT. Measured 2026-09-11: `content_variant_id` 11 carries 26 `sandbox_verdicts` rows for a fifteen-persona panel, because the stage died mid-panel and the resume re-ran it. `run_sandbox` persists per persona as it goes -- deliberately, so a panel that dies on the eighteenth call does not lose seventeen paid judgements -- and there is no natural key stopping a second set. MITIGATED, NOT FIXED: `ops.reporting.sandbox_advisory_rows` keeps the newest row per (variant, ordinal) and the Advisory page reports `attempts` so the duplication is visible. Any OTHER reader -- including Phase 6's calibration record -- will double-count. The real fix is a unique index on (content_variant_id, persona_ordinal) with an upsert, which is a migration nobody has written. | open |  | 2026-09-11T09:40:00.000Z |  |
 
 ````json
 [
@@ -110,7 +113,7 @@ last_updated: 2026-09-10T13:45:24.585Z
     "line": null,
     "description": "production_defaults() raises ProductionWiringIncomplete instead of returning the real (adapter_for, upload) pair -- intentional per plan 02-01; plan 02-08 wires both, plan 02-04 supplies the adapter",
     "status": "fixed",
-    "reason": "RESOLVED — STALE, closed 2026-09-02. The entry describes code that no longer exists: grep finds no `production_defaults` and no `ProductionWiringIncomplete` anywhere in the tree. Plan 02-08 replaced them with `production_adapters` exactly as this entry predicted it would. Nothing to fix; the window simply outlived its subject and was never closed. Recorded rather than deleted so the ledger shows it was checked, not forgotten.",
+    "reason": "RESOLVED \u2014 STALE, closed 2026-09-02. The entry describes code that no longer exists: grep finds no `production_defaults` and no `ProductionWiringIncomplete` anywhere in the tree. Plan 02-08 replaced them with `production_adapters` exactly as this entry predicted it would. Nothing to fix; the window simply outlived its subject and was never closed. Recorded rather than deleted so the ledger shows it was checked, not forgotten.",
     "recorded_at": "2026-08-27T16:12:12.720Z",
     "resolved_at": "2026-09-02T00:00:00.000Z"
   },
@@ -122,7 +125,7 @@ last_updated: 2026-09-10T13:45:24.585Z
     "line": null,
     "description": "PLACEHOLDER response/error envelopes and error_status=None -- Zernio's envelopes were not in the docs fetched 2026-08-27 (RESEARCH Open Question 7); plan 02-03 grounds the full contract",
     "status": "fixed",
-    "reason": "RESOLVED 2026-09-02. The fake now returns the REAL PostCreateResponse — {post: {_id, userId, content, mediaItems, platforms, status, createdAt}, message} — verified against the live 201 on 2026-08-31, replacing the invented {data: {postId}} wrapper. THIS WAS NOT COSMETIC: that placeholder is why the 2026-08-31 defect survived 838 green tests. Every test using the fake exercised data.postId while production returned post._id, so the orchestrator's extractor could not read the real shape and recorded a SUCCESSFUL publish as failed. The fake was not wrong about a detail, it was proving the wrong thing — the exact failure connectors/ports.py names in its own docstring: 'a fake that invents its own shape proves nothing'. partial_write now nulls the REAL `_id` rather than an invented key, so T-01-13's fake failure looks like production's. The publish envelope was removed from both PLACEHOLDER-announcement parametrize lists, because claiming PLACEHOLDER on a transcribed envelope is the inverse lie. Two new tests pin the shape AND the absence of the marker; mutation-verified — reverting the fake reddens six tests. Suite 891 passing (893 minus 4 retired placeholder cases plus 2 new). STILL PLACEHOLDER and correctly so: the creator-info wrapper and the analytics envelope, both still untranscribed.",
+    "reason": "RESOLVED 2026-09-02. The fake now returns the REAL PostCreateResponse \u2014 {post: {_id, userId, content, mediaItems, platforms, status, createdAt}, message} \u2014 verified against the live 201 on 2026-08-31, replacing the invented {data: {postId}} wrapper. THIS WAS NOT COSMETIC: that placeholder is why the 2026-08-31 defect survived 838 green tests. Every test using the fake exercised data.postId while production returned post._id, so the orchestrator's extractor could not read the real shape and recorded a SUCCESSFUL publish as failed. The fake was not wrong about a detail, it was proving the wrong thing \u2014 the exact failure connectors/ports.py names in its own docstring: 'a fake that invents its own shape proves nothing'. partial_write now nulls the REAL `_id` rather than an invented key, so T-01-13's fake failure looks like production's. The publish envelope was removed from both PLACEHOLDER-announcement parametrize lists, because claiming PLACEHOLDER on a transcribed envelope is the inverse lie. Two new tests pin the shape AND the absence of the marker; mutation-verified \u2014 reverting the fake reddens six tests. Suite 891 passing (893 minus 4 retired placeholder cases plus 2 new). STILL PLACEHOLDER and correctly so: the creator-info wrapper and the analytics envelope, both still untranscribed.",
     "recorded_at": "2026-08-27T16:12:13.191Z",
     "resolved_at": "2026-09-02T00:00:00.000Z"
   },
@@ -134,7 +137,7 @@ last_updated: 2026-09-10T13:45:24.585Z
     "line": null,
     "description": "reset_gated_tools() in a finally block drops Phase 2's publish_content_item registration for the rest of the pytest session; in-process gate assertions elsewhere would be quietly false rather than red",
     "status": "fixed",
-    "reason": "RESOLVED 2026-09-02, and the entry's own claim was NARROWED in the process. Added tools/hooks/gates.temporarily_gated(), a context manager that registers names for a block and removes EXACTLY what it added, so a test can no longer disarm the gate for everything that runs after it. tests/test_invariants_guard.py now uses it instead of register_gated_tool + reset_gated_tools() in a finally. reset_gated_tools() is kept for the genuinely-empty-registry case with its hazard documented at the definition. THE NARROWING, found by mutation and worth more than the fix: reset_gated_tools() never did disarm publish_content_item. is_gated() falls back to _GATE_RE, which matches the 'publish' token, so the production name stays gated with a completely EMPTY registry — verified directly. What a session-wide clear actually drops is any REGISTERED name the pattern does NOT match, e.g. a concrete Phase 5 tool called share_item or post_to_channel, registered precisely because the pattern cannot guess it. Those live only in _registered. The first draft of the regression test asserted the production name survived and PASSED against a deliberate _registered.clear() — a vacuous test that mutation caught. Rewritten against a sentinel name the pattern does not cover; it now reddens under that mutation. Suite 892 passing.",
+    "reason": "RESOLVED 2026-09-02, and the entry's own claim was NARROWED in the process. Added tools/hooks/gates.temporarily_gated(), a context manager that registers names for a block and removes EXACTLY what it added, so a test can no longer disarm the gate for everything that runs after it. tests/test_invariants_guard.py now uses it instead of register_gated_tool + reset_gated_tools() in a finally. reset_gated_tools() is kept for the genuinely-empty-registry case with its hazard documented at the definition. THE NARROWING, found by mutation and worth more than the fix: reset_gated_tools() never did disarm publish_content_item. is_gated() falls back to _GATE_RE, which matches the 'publish' token, so the production name stays gated with a completely EMPTY registry \u2014 verified directly. What a session-wide clear actually drops is any REGISTERED name the pattern does NOT match, e.g. a concrete Phase 5 tool called share_item or post_to_channel, registered precisely because the pattern cannot guess it. Those live only in _registered. The first draft of the regression test asserted the production name survived and PASSED against a deliberate _registered.clear() \u2014 a vacuous test that mutation caught. Rewritten against a sentinel name the pattern does not cover; it now reddens under that mutation. Suite 892 passing.",
     "recorded_at": "2026-08-27T16:12:13.620Z",
     "resolved_at": "2026-09-02T00:00:00.000Z"
   },
@@ -144,7 +147,7 @@ last_updated: 2026-09-10T13:45:24.585Z
     "phase": "02",
     "file": "connectors/zernio_client.py",
     "line": 153,
-    "description": "[ASSUMED] API_BASE — Zernio's API base URL was not in the docs fetched 2026-08-27; resolves on plan 02-07's first live call",
+    "description": "[ASSUMED] API_BASE \u2014 Zernio's API base URL was not in the docs fetched 2026-08-27; resolves on plan 02-07's first live call",
     "status": "fixed",
     "reason": "CORRECTED 2026-08-31. API_BASE was [ASSUMED] https://api.zernio.com; the spec's servers[0].url is https://zernio.com/api. Worth remembering rather than just deleting: the wrong host ANSWERED, with a genuine Zernio JSON error envelope, so a smoke test checking only 'did we reach something Zernio-shaped' would have passed. Reading the spec caught it, not calling the API.",
     "recorded_at": "2026-08-27T17:51:32.031Z",
@@ -156,7 +159,7 @@ last_updated: 2026-09-10T13:45:24.585Z
     "phase": "02",
     "file": "connectors/zernio_client.py",
     "line": 162,
-    "description": "[ASSUMED] PUBLISH_PATH — the publish endpoint path was not transcribed; resolves on plan 02-07's first live call",
+    "description": "[ASSUMED] PUBLISH_PATH \u2014 the publish endpoint path was not transcribed; resolves on plan 02-07's first live call",
     "status": "fixed",
     "reason": "CORRECTED 2026-08-31. PUBLISH_PATH was /posts; the real path is POST /v1/posts. The collection shape was guessed correctly and the /v1 prefix was missing, which alone would have 404'd every publish. Confirmed by a live publish that reached Instagram.",
     "recorded_at": "2026-08-27T17:51:32.457Z",
@@ -180,7 +183,7 @@ last_updated: 2026-09-10T13:45:24.585Z
     "phase": "02",
     "file": "connectors/zernio_client.py",
     "line": 196,
-    "description": "[ASSUMED] PUBLISH_POST_ID_PATHS and the 200-error-envelope markers — Zernio's response/error envelopes were not found (Open Question 7)",
+    "description": "[ASSUMED] PUBLISH_POST_ID_PATHS and the 200-error-envelope markers \u2014 Zernio's response/error envelopes were not found (Open Question 7)",
     "status": "fixed",
     "reason": "RESOLVED 2026-08-31. The error envelope is {error, type, code, docUrl, details} (observed on a 404). PostCreateResponse is {post: {_id, ...}, message, warnings}, confirmed against the live 201 by creating a draft with no platforms and deleting it. PUBLISH_POST_ID_PATHS now leads with ('post','_id'). NOTE the sting in the tail: knowing the shape was not sufficient -- publish/orchestrator had a SECOND extractor with a different vocabulary, and it recorded a successful publish as failed. See WINDOWS #21.",
     "recorded_at": "2026-08-27T17:51:33.281Z",
@@ -192,7 +195,7 @@ last_updated: 2026-09-10T13:45:24.585Z
     "phase": "02",
     "file": "connectors/fakes/fake_zernio.py",
     "line": 242,
-    "description": "PLACEHOLDER creator-info postingLimits/commercialContentTypes values and the PLACEHOLDER analytics values — key sets are CITED, values are not observed",
+    "description": "PLACEHOLDER creator-info postingLimits/commercialContentTypes values and the PLACEHOLDER analytics values \u2014 key sets are CITED, values are not observed",
     "status": "open",
     "reason": "",
     "recorded_at": "2026-08-27T17:51:33.714Z",
@@ -796,6 +799,42 @@ last_updated: 2026-09-10T13:45:24.585Z
     "status": "open",
     "reason": "",
     "recorded_at": "2026-09-10T13:45:24.585Z",
+    "resolved_at": null
+  },
+  {
+    "id": 61,
+    "phase": "08",
+    "kind": "unmet-truth",
+    "file": "generation/pipeline.py",
+    "line": null,
+    "description": "THE SANDBOX PANEL WAS BLIND TO EVERY VIDEO AND ITS REJECTIONS WERE READ AS JUDGEMENTS. Measured 2026-09-11. `run_sandbox` was handed the assembled mp4; `_panel_inspection_path` passes an undecodable path through by design, so all fifteen personas rejected a file they could not open -- \"I cannot view MP4 video files, so I have no idea what this post is about\". The 15/15 reject at rank 0.11 was reported to the operator as the panel catching a defect the five QA gates had missed, and D-65 (a unanimous reject blocks a video) was built on that reading -- which would have blocked EVERY video forever. FIXED the same day: the panel now judges `qa_gates.video_still(rendered)`, the same reduction four of the five gates already use, and inherits its stated cost of judging one frame of a 15-30s cut. CONSEQUENCE THAT OUTLIVES THE FIX: every sandbox verdict recorded for a video before 2026-09-11 is an artifact rather than a judgement and must not be used as calibration data for REQ-033 criterion 3.",
+    "status": "fixed",
+    "reason": null,
+    "recorded_at": "2026-09-11T09:40:00.000Z",
+    "resolved_at": "2026-09-11T09:40:00.000Z"
+  },
+  {
+    "id": 62,
+    "phase": "03",
+    "kind": "unmet-truth",
+    "file": "generation/pipeline.py",
+    "line": null,
+    "description": "NO PUBLISHABLE VIDEO EXISTS. Three live attempts on 2026-09-11, ~$3 of clips, none published. (1) Every card garbled -- a hand of 'K 2 4 1 6 R' plus a mirrored queen passed all five gates because `garbled_text` read \"lettering\" as captions and logos rather than text printed on objects. (2) Correct cards, refused by the safety gate for `gambling_positioning_violation`: hands dealing on green baize, which the asset record forbids as implying GRS is a casino. Both causes are FIXED upstream -- the vision prompt now names card ranks and signage, and the Art Director is handed the asset's own `must_never_imply` / `may_lean_on` -- but neither fix has been proven by a passing video. DELIBERATELY PAUSED by the operator: stills publish reliably (5 live posts), video does not, and a fourth attempt would spend to confirm rather than to learn. Video stays unproven until stills are running smoothly.",
+    "status": "open",
+    "reason": null,
+    "recorded_at": "2026-09-11T09:40:00.000Z",
+    "resolved_at": null
+  },
+  {
+    "id": 63,
+    "phase": "08",
+    "kind": "unmet-truth",
+    "file": "sandbox/gates.py",
+    "line": null,
+    "description": "A RESUMED STAGE WRITES A SECOND FULL SET OF PERSONA ROWS AND NOTHING PREVENTS IT. Measured 2026-09-11: `content_variant_id` 11 carries 26 `sandbox_verdicts` rows for a fifteen-persona panel, because the stage died mid-panel and the resume re-ran it. `run_sandbox` persists per persona as it goes -- deliberately, so a panel that dies on the eighteenth call does not lose seventeen paid judgements -- and there is no natural key stopping a second set. MITIGATED, NOT FIXED: `ops.reporting.sandbox_advisory_rows` keeps the newest row per (variant, ordinal) and the Advisory page reports `attempts` so the duplication is visible. Any OTHER reader -- including Phase 6's calibration record -- will double-count. The real fix is a unique index on (content_variant_id, persona_ordinal) with an upsert, which is a migration nobody has written.",
+    "status": "open",
+    "reason": null,
+    "recorded_at": "2026-09-11T09:40:00.000Z",
     "resolved_at": null
   }
 ]
