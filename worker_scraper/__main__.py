@@ -155,6 +155,15 @@ def _job_scrape_instagram_post(
     return scrape_posts(spec, profile=profile)
 
 
+def _job_scrape_facebook_page(
+    spec: dict[str, Any], *, profile: pathlib.Path
+) -> dict[str, Any]:
+    """Fetch public Facebook Page timelines. Call-time import, same reason."""
+    from worker_scraper.facebook import scrape_pages
+
+    return scrape_pages(spec, profile=profile)
+
+
 JOBS = {
     "probe": _job_probe,
     "env-echo": _job_env_echo,
@@ -163,6 +172,10 @@ JOBS = {
     # them; this is that. The dispatch table is EXTENDED, not restructured.
     "scrape-tiktok-profile": _job_scrape_tiktok_profile,
     "scrape-instagram-post": _job_scrape_instagram_post,
+    # The Facebook competitor lane (2026-09-11): the asset's own research says
+    # Facebook is where this niche lives, and until this entry the worker had
+    # no surface there at all. Same contract as its two siblings.
+    "scrape-facebook-page": _job_scrape_facebook_page,
 }
 
 

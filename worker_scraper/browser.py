@@ -252,7 +252,7 @@ def _platform_of(url: str, spec: Mapping[str, Any]) -> str:
     declared = spec.get("platform")
     if isinstance(declared, str) and declared.strip():
         return declared.strip()
-    for name in ("tiktok", "instagram"):
+    for name in ("tiktok", "instagram", "facebook"):
         if f"{name}." in url:
             return name
     return "unknown"

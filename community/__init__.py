@@ -25,13 +25,21 @@ what is known today: the bridge provider's reply surface is `[M]` -- Zernio's
 price bundles "inbox (comments + DMs)" and nothing else about it has been
 observed. See `connectors/fakes/fake_reply.py`.
 
-No cadence, no scheduler, no unattended caller
-------------------------------------------------
-Nothing in this phase invokes a reply automatically. There is no APScheduler
-job, no pipeline stage and no trigger. Whether the system answers comments on a
-schedule -- and how fast, and with what human review -- is an operator decision
-about the account's voice and risk, and it has not been made. Adding a caller is
-that decision; making it in a commit message is not.
+The cadence decision, made and then built (2026-09-11)
+--------------------------------------------------------
+This paragraph used to say no unattended caller existed because the decision
+was the operator's and had not been made. The operator has since made it:
+fast replies in the first hour matter. `community/ingest.py` is that
+decision's body -- it polls comments on OUR publications (48h window, every
+tick for the first two hours, hourly after), stores them in
+`own_post_comments` (migration 028), and routes qualifying ones through
+`replies.reply_to_comment_on_own_post`, which still re-verifies the
+publication before any spend. The comment SOURCE fails closed
+(`community/ports.py::NoLiveCommentsSource`) until a live transport is wired
+-- that wiring, and the scheduler registration of `poll_own_post_comments`,
+are the two named go-live steps. REQ-003's boundary is unchanged: every
+polled id comes from our own `publications` table, and the FK on
+`own_post_comments` means a stranger's post cannot even be represented.
 """
 
 from __future__ import annotations

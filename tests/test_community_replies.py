@@ -18,10 +18,10 @@ What each group is for, in one sentence
 * LEDGER: reservation before the call, reconciled after -- the same battery
   every other Phase 5 call site is held to.
 
-There is no test here for an unattended reply cadence, because there is no
-unattended reply caller. That absence is the design (see `community/__init__`),
-and `test_nothing_in_this_repository_calls_the_reply_path_unattended` asserts it
-rather than leaving it to be noticed.
+The unattended reply cadence lives in `community/ingest.py` (operator
+decision, 2026-09-11) and is tested in `tests/test_community_ingest.py`;
+`test_the_reply_path_is_reached_only_through_the_ingest_module` asserts that
+ingest module stays the ONLY unattended route to the reply path.
 """
 
 from __future__ import annotations
@@ -360,13 +360,19 @@ def test_the_fake_satisfies_the_port_and_the_port_has_one_method():
     assert signature.return_annotation in (None, "None")
 
 
-def test_nothing_in_this_repository_calls_the_reply_path_unattended():
+def test_the_reply_path_is_reached_only_through_the_ingest_module():
     """
-    No scheduler job, no stage body, no trigger. Asserted, not promised.
+    The operator made the cadence decision on 2026-09-11 (fast replies in the
+    first hour matter), and `community/ingest.py` is its one sanctioned body.
+    This scan used to assert NO caller existed; it now asserts the reply path
+    is reachable from outside `community/` through NOTHING ELSE -- a second
+    caller (a stage body, an ops script, a dashboard handler) would bypass
+    the ingest module's own-publications sourcing and its refused-is-final
+    bookkeeping, and must arrive as a deliberate edit here, not a drift.
 
-    An unattended reply cadence is a separate operator decision (see
-    `community/__init__`), and "we did not build one" is the kind of claim that
-    silently stops being true.
+    The scheduler's eventual registration of
+    `community.ingest.poll_own_post_comments` does not trip this scan: it
+    names the ingest function, not the reply path.
     """
     callers = []
     for package in ("orchestrator", "ops", "publish", "strategy", "tools"):
@@ -375,9 +381,10 @@ def test_nothing_in_this_repository_calls_the_reply_path_unattended():
             if "community.replies" in text or "reply_to_comment_on_own_post" in text:
                 callers.append(str(path.relative_to(REPO_ROOT)))
     assert not callers, (
-        f"{callers} reaches the reply path. Phase 5 ships no unattended "
-        f"caller; adding one is an operator decision about the account's voice "
-        f"and risk, not a commit."
+        f"{callers} reaches the reply path directly. The one sanctioned "
+        f"unattended caller is community/ingest.py, which sources publication "
+        f"ids from our own publications table and never retries a refusal; "
+        f"route through it."
     )
 
 

@@ -183,6 +183,16 @@ B5_TABLES = (
     # while the thing it proves is broken.
     "operator_pages",
     "metrics_timeseries",
+    # Own-post comment ingestion (migration 028). Listed in the commit that
+    # creates both tables, which is the habit `link_clicks` above exists to
+    # embarrass this file into keeping. Both are FK-attached to `publications`
+    # so CASCADE reaches them -- and they must be truncated BEFORE it, which
+    # is why they sit here. A leftover comment row is the expensive kind: ids
+    # restart each truncation, so it would read in the next test as a pending
+    # comment on somebody else's publication and the poll tick would spend a
+    # (fake) reply on it.
+    "own_post_comments",
+    "own_post_comment_polls",
     "publications",
     "approvals",
     "generation_jobs",

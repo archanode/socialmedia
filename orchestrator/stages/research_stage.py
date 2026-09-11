@@ -189,13 +189,23 @@ def _egress_skip_detail(exc: Exception, proxy_url: str) -> str:
     )
 
 
-#: Google Trends terms to corroborate with, per run. EMPTY by default, and the
-#: emptiness is the wiring: `research/trends.py` reads an UNDOCUMENTED endpoint
-#: that 04-05 shipped with zero consumers on purpose, and this is its single
-#: sanctioned hook site (named in `tests/test_trends.py::ALLOWED_IMPORTERS`).
-#: It is also inert twice over -- no terms configured, and the module's own
-#: egress gate refuses without the same proxy the scrape sub-stage waits on.
-DEFAULT_TRENDS_TERMS: tuple[str, ...] = ()
+#: Google Trends terms to corroborate with, per run.
+#:
+#: SEEDED 2026-09-11 with the brand's own niche terms -- `[V]` in the only
+#: sense a search term can be: "gin rummy" is the product's literal name and
+#: "card games" / "rummy" its containing categories, read off
+#: `config/assets/ginrummysuper.yaml`. This is an engineering seed, not a
+#: folklore-derived keyword list; no performance claim rides on it, and
+#: `research/trends.py`'s whole contract is that an unanswerable term degrades
+#: to a recorded skip.
+#:
+#: This is still `research/trends.py`'s single sanctioned hook site (named in
+#: `tests/test_trends.py::ALLOWED_IMPORTERS`), and the module's own egress gate
+#: still refuses without the same residential proxy the scrape sub-stage waits
+#: on -- so with no proxy bought these terms cost nothing and surface as three
+#: honest `google_trends:<term>` skip entries rather than as silence. Once the
+#: proxy exists, corroboration activates with no code change.
+DEFAULT_TRENDS_TERMS: tuple[str, ...] = ("gin rummy", "card games", "rummy")
 
 
 # ---------------------------------------------------------------------------
@@ -401,21 +411,49 @@ class CanaryOutcome:
 
 def scrape_jobs_for(conn: Any, asset_id: int) -> list[ScrapeJob]:
     """
-    One TikTok profile job per competitor carrying a TikTok handle.
+    One profile/page job per competitor per handle-bearing platform:
+    TikTok profiles and, since 2026-09-11, public Facebook Pages.
 
-    Instagram is deliberately absent, and the absence is a FACT rather than an
-    omission: `worker_scraper/instagram.py`'s reachable surface is the POST
-    payload, and a post URL cannot be derived from a handle without parsing
-    hrefs out of a fetched page -- which is exactly the derived-target pattern
-    T-04-15 refuses to build. Instagram post targets are configuration this
-    project does not have yet.
+    THE FACEBOOK LANE IS THE ONE THAT MATTERS for the first asset, and it was
+    the one that did not exist: `config/assets/ginrummysuper.yaml`'s own
+    research concludes from two independent directions that Facebook is where
+    this niche lives, its `tiktok_cohort` is explicitly EMPTY (zero of ~15
+    competitors link a TikTok account), and yet this function queued TikTok
+    jobs only -- so the competitor lane could not observe a single Gin Rummy
+    Super competitor. A Facebook Page timeline is reachable logged-out from
+    the page handle alone, the same shape as a TikTok profile, so it queues
+    the same way.
+
+    Handles come from `competitors.platform_handles` rows with
+    `platform: "facebook"`, as BARE page names ("GinRummyPlus"), which
+    `worker_scraper/facebook.py::page_url` expands; a full https URL on
+    facebook.com also passes. TODO(operator/seeding -- not this module's
+    file): the yaml records the verified pages (facebook.com/GinRummyPlus,
+    facebook.com/rummyplus) but the seeded `competitors` rows must carry
+    `{"platform": "facebook", "handle": "GinRummyPlus"}` entries before this
+    lane queues anything -- until then it is loud-by-absence like every other
+    unconfigured source.
+
+    Instagram is still deliberately absent, and the absence is a FACT rather
+    than an omission: `worker_scraper/instagram.py`'s reachable surface is the
+    POST payload, and a post URL cannot be derived from a handle without
+    parsing hrefs out of a fetched page -- which is exactly the derived-target
+    pattern T-04-15 refuses to build. Instagram post targets are configuration
+    this project does not have yet.
 
     That is precisely why the canary matters: without it the `instagram-post`
     selector would sit in the store for months, never executed, and its first
     execution would be during an incident.
     """
+    from worker_scraper.facebook import JOB_NAME as FACEBOOK_JOB
+    from worker_scraper.facebook import TEMPLATE_ID as FACEBOOK_TEMPLATE
     from worker_scraper.tiktok import JOB_NAME as TIKTOK_JOB
     from worker_scraper.tiktok import TEMPLATE_ID as TIKTOK_TEMPLATE
+
+    lanes = (
+        ("tiktok", TIKTOK_TEMPLATE, TIKTOK_JOB),
+        ("facebook", FACEBOOK_TEMPLATE, FACEBOOK_JOB),
+    )
 
     rows = conn.execute(
         "SELECT id, platform_handles FROM competitors WHERE asset_id = %s ORDER BY id",
@@ -424,17 +462,18 @@ def scrape_jobs_for(conn: Any, asset_id: int) -> list[ScrapeJob]:
 
     jobs: list[ScrapeJob] = []
     for competitor_id, handles in rows:
-        targets = tuple(_handles_for(handles, "tiktok"))
-        if not targets:
-            continue
-        jobs.append(
-            ScrapeJob(
-                competitor_id=competitor_id,
-                template_id=TIKTOK_TEMPLATE,
-                job=TIKTOK_JOB,
-                targets=targets,
+        for platform, template_id, job_name in lanes:
+            targets = tuple(_handles_for(handles, platform))
+            if not targets:
+                continue
+            jobs.append(
+                ScrapeJob(
+                    competitor_id=competitor_id,
+                    template_id=template_id,
+                    job=job_name,
+                    targets=targets,
+                )
             )
-        )
     return jobs
 
 
@@ -595,12 +634,14 @@ def _canary_one(
     model_call: Callable[..., Any] | None,
 ) -> CanaryOutcome:
     """One template, one target, and the SAME heal path a production failure takes."""
+    from worker_scraper import facebook as fb_handler
     from worker_scraper import instagram as ig_handler
     from worker_scraper import tiktok as tt_handler
 
     job_names = {
         tt_handler.TEMPLATE_ID: tt_handler.JOB_NAME,
         ig_handler.TEMPLATE_ID: ig_handler.JOB_NAME,
+        fb_handler.TEMPLATE_ID: fb_handler.JOB_NAME,
     }
     job_name = job_names.get(template_id)
     if job_name is None:

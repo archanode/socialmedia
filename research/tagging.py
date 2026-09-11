@@ -94,6 +94,16 @@ logger = logging.getLogger(__name__)
 UNCLEAR = "unclear"
 
 #: What the post is ABOUT.
+#:
+#: EXTENDED 2026-09-11 with the values a card-game asset's feed actually
+#: contains. The original seven were short-form-video-shaped (how_to, reaction,
+#: story...), and the first asset's competitors are Facebook/Instagram card-game
+#: pages: gameplay screenshots, strategy tips, seasonal promos, "can you win
+#: this hand?" puzzles. A vocabulary with no value for what a post IS forces
+#: the classifier to `unclear`, and an all-unclear combination is exactly what
+#: `trusted_patterns` excludes -- so the pattern engine was structurally blind
+#: to the niche it was pointed at. Additive and platform-neutral, per the
+#: engineering-constant note above: these describe content, they gate nothing.
 TOPIC_CLUSTERS = (
     "how_to",
     "product_review",
@@ -102,6 +112,12 @@ TOPIC_CLUSTERS = (
     "reaction",
     "story",
     "news_or_trend",
+    "gameplay_moment",
+    "strategy_tip",
+    "puzzle_question",
+    "seasonal_promo",
+    "community_challenge",
+    "win_celebration",
     UNCLEAR,
 )
 
@@ -145,12 +161,23 @@ STRUCTURES = (
 )
 
 #: How it is DRESSED -- the production surface, independent of what it says.
+#:
+#: EXTENDED 2026-09-11 with STATIC-IMAGE values, for TOPIC_CLUSTERS' reason:
+#: every original value assumed moving pictures with a sound track, and a
+#: Facebook card-game feed is mostly stills -- a branded graphic, a screenshot
+#: of a winning hand, a meme template, a photo collage. Those posts all
+#: bucketed to `unclear` on this layer, which is one layer of every five-tuple
+#: wasted before counting starts.
 PACKAGING = (
     "text_overlay_heavy",
     "talking_head",
     "voiceover_broll",
     "captions_only",
     "music_only",
+    "static_graphic",
+    "photo_collage",
+    "meme_template",
+    "gameplay_screenshot",
     UNCLEAR,
 )
 
@@ -228,7 +255,21 @@ TAGGING_MODEL = "claude-haiku-4-5"
 
 #: Per-CALL budget ceiling handed to the SDK. Bounded classification of a
 #: handful of captions; anything approaching this is a runaway, not a hard post.
-TAGGING_MAX_BUDGET_USD = 0.10
+#:
+#: RESCALED 2026-09-11: was 0.10, and 0.10 is a CENSORED measurement, not a
+#: clearance. 04-VERIFICATION's live run refused AT exactly $0.10 from this very
+#: code path ("Reached maximum budget ($0.1)") -- meaning the true cost of that
+#: call was ABOVE the ceiling, by an amount the refusal hides. The model-id
+#: verification pass then measured that a trivial one-turn call through this SDK
+#: costs more than $0.05 on every model, so the ceiling is bounded from below by
+#: SDK overhead rather than by prompt size, and a ceiling one refused call
+#: already hit will keep refusing live batches roughly as often as it admits
+#: them. Same posture as `strategy/cascade.py` and `research/selector_heal.py`:
+#: a REFUSAL THRESHOLD sits well above the highest observed figure (here, a
+#: censored $0.10), never fitted to it; REQ-009's rolling-sum breaker is what
+#: bounds total spend, and the reservation below still writes this full ceiling
+#: to the ledger before the call, so the ledger still errs high, never low.
+TAGGING_MAX_BUDGET_USD = 0.50
 
 #: `cost_ledger.agent_role` for every row this module writes.
 TAGGING_AGENT_ROLE = "researcher"
@@ -266,8 +307,9 @@ TAGGING_COST_RESERVATION_USD = Decimal(str(TAGGING_MAX_BUDGET_USD))
 BATCH_SIZE = 8
 
 _SYSTEM_PROMPT_HEADER = """\
-You are a content classifier. You tag short-form social video posts along five
-independent layers. You do not summarise, advise, or write prose.
+You are a content classifier. You tag social media posts -- short-form video
+AND static-image posts alike -- along five independent layers. You do not
+summarise, advise, or write prose.
 
 Answer with one item per post you are given, and echo that post's `url` verbatim
 in each item so the answers can be matched to the posts.

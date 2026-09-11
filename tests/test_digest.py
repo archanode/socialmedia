@@ -128,7 +128,15 @@ def test_the_finding_is_persisted_before_the_page_is_attempted(clean_b5_tables):
     with pytest.raises(TimeoutError):
         deliver_digest(conn, None, notifier)
 
-    assert conn.execute("SELECT count(*) FROM research_findings").fetchone()[0] == 1
+    # The monolith AND the per-section structured rows all exist despite the
+    # failed page -- both artefacts are persisted before the notifier is
+    # touched, for the same reason.
+    assert conn.execute(
+        "SELECT count(*) FROM research_findings WHERE source_type = 'digest'"
+    ).fetchone()[0] == 1
+    assert conn.execute(
+        "SELECT count(*) FROM research_findings WHERE source_type = 'digest_trend'"
+    ).fetchone()[0] == 1
 
 
 # ---------------------------------------------------------------------------
@@ -1091,3 +1099,212 @@ def test_every_free_text_field_on_the_digest_models_is_single_line():
         "these digest fields carry free text into a rendered line without the "
         f"newline fold, so a third-party string can forge a claim: {unsanitised}"
     )
+
+
+# ===========================================================================
+# The structured write side: what the STRATEGY reader receives
+#
+# `strategy/cmo.py::load_findings` truncates every summary to ~400 chars. The
+# monolithic digest row leads with a header and (on a degraded run) SOURCE
+# SKIPPED lines, so the strategy's whole view of a week's research was
+# housekeeping. The fix is on the WRITE side: one self-contained row per
+# finding, substance first, each under the reader's cap, with the skip lines
+# in ONE housekeeping row that is never read ahead of substance.
+# ===========================================================================
+
+from research.digest import (  # noqa: E402
+    SKIPS_FINDING_SOURCE,
+    STRUCTURED_SUMMARY_CHARS,
+    STRUCTURED_TOP_N,
+    persist_section_findings,
+)
+
+STRUCTURED_SOURCE_TYPES = (
+    "digest_trend",
+    "digest_outlier",
+    "digest_pattern",
+    "digest_performance",
+)
+
+
+def _structured_rows(conn):
+    """Every structured finding, in the order `strategy/cmo.py` reads them."""
+    return conn.execute(
+        "SELECT id, source_type, summary, tags FROM research_findings "
+        "WHERE source_type <> 'digest' "
+        "ORDER BY discovered_at DESC, id DESC"
+    ).fetchall()
+
+
+def test_every_section_persists_self_contained_rows_under_the_reader_cap(
+    clean_b5_tables, monkeypatch
+):
+    conn = clean_b5_tables
+    seeded = _full_digest(conn, monkeypatch)
+    _seed(conn, "solderasmr", "rising", 2.4)
+    matured = _publish(conn, seeded.asset_id, platform="instagram", days_ago=30)
+    _reading(conn, matured, "instagram.reach", 1200.0, days_ago=MOVEMENT_WINDOW_DAYS)
+    _reading(conn, matured, "instagram.reach", 1850.0, days_ago=0)
+
+    deliver_digest(conn, seeded.asset_id, FakeNotificationPort(), now=SEED_NOW)
+
+    rows = _structured_rows(conn)
+    by_type = {}
+    for _id, source_type, summary, tags in rows:
+        by_type.setdefault(source_type, []).append((summary, tags))
+        # THE property under test: the whole claim survives the read-side
+        # truncation, so what the CMO sees is the finding, not its header.
+        assert len(summary) <= STRUCTURED_SUMMARY_CHARS, summary
+    for source_type in STRUCTURED_SOURCE_TYPES:
+        assert source_type in by_type, f"no {source_type} rows were persisted"
+
+    # Each row is traceable exactly as the digest line it mirrors is: the
+    # trace token is INSIDE the 400-char window, and tags carry the ids.
+    for summary, tags in by_type["digest_trend"]:
+        assert re.search(r"\[#\d+\]$", summary), summary
+        assert tags, summary
+    for summary, tags in by_type["digest_outlier"]:
+        assert re.search(r"\[#post:\d+\]$", summary), summary
+    for summary, tags in by_type["digest_pattern"]:
+        assert re.search(r"\[#posts:[\d,]+\]$", summary), summary
+    for summary, tags in by_type["digest_performance"]:
+        assert re.search(r"\[#pub:\d+\]$", summary), summary
+        # REQ-004 at this layer too: only MATURED publications get numbers.
+        assert "matured" in summary
+
+
+def test_skip_lines_land_in_one_housekeeping_row_behind_the_substance(
+    clean_b5_tables, monkeypatch
+):
+    """
+    The original defect, inverted and pinned: SOURCE SKIPPED text rendered
+    FIRST in the one row the CMO read, so housekeeping was all the strategy
+    ever saw. Now the skips are one row, and in the reader's newest-first
+    order every substantive row comes before it.
+    """
+    conn = clean_b5_tables
+    seeded = _full_digest(conn, monkeypatch)
+
+    deliver_digest(
+        conn,
+        seeded.asset_id,
+        FakeNotificationPort(),
+        now=SEED_NOW,
+        skipped_sources=[
+            SkippedSource(source="scrape", reason="no_proxy_configured"),
+            SkippedSource(source="youtube", reason="YouTubeUnavailable"),
+        ],
+    )
+
+    rows = _structured_rows(conn)
+    types_in_read_order = [r[1] for r in rows]
+    assert SKIPS_FINDING_SOURCE in types_in_read_order
+    # Substance first: the housekeeping row is the LAST structured row the
+    # newest-first reader reaches, never the first.
+    assert types_in_read_order[-1] == SKIPS_FINDING_SOURCE
+    skips_summary = rows[-1][2]
+    assert "no_proxy_configured" in skips_summary
+    assert len(skips_summary) <= STRUCTURED_SUMMARY_CHARS
+    # And no substantive row leads with housekeeping text.
+    for _id, source_type, summary, _tags in rows[:-1]:
+        assert not summary.startswith("SOURCE SKIPPED"), summary
+        assert not summary.startswith("HOUSEKEEPING"), summary
+
+
+def test_the_monolith_reads_behind_every_structured_row(clean_b5_tables, monkeypatch):
+    """
+    The rendered digest survives (operators, re-reads, the paged message), but
+    in the strategy reader's order it sits BEHIND the structured rows -- its
+    header can no longer bury the findings.
+    """
+    conn = clean_b5_tables
+    seeded = _full_digest(conn, monkeypatch)
+
+    finding_id, model = deliver_digest(
+        conn, seeded.asset_id, FakeNotificationPort(), now=SEED_NOW
+    )
+
+    rows = conn.execute(
+        "SELECT id, source_type FROM research_findings "
+        "ORDER BY discovered_at DESC, id DESC"
+    ).fetchall()
+    assert rows, "nothing persisted"
+    assert rows[-1] == (finding_id, "digest"), (
+        "the monolith must be the LAST row in the reader's order"
+    )
+    assert model.competitor_outliers, "fixture must exercise the outlier section"
+
+
+def test_a_section_larger_than_the_cap_persists_only_the_top_rows(
+    clean_b5_tables, monkeypatch
+):
+    """
+    STRUCTURED_TOP_N is a LENGTH cap on the reader's window, not an evidence
+    threshold: everything above it is still in the monolith and its tags.
+    """
+    conn = clean_b5_tables
+    for i in range(STRUCTURED_TOP_N + 3):
+        _seed(conn, f"trend{i}", "rising", 2.0 + i)
+
+    deliver_digest(conn, None, FakeNotificationPort())
+
+    count = conn.execute(
+        "SELECT count(*) FROM research_findings WHERE source_type = 'digest_trend'"
+    ).fetchone()[0]
+    assert count == STRUCTURED_TOP_N
+
+
+def test_an_oversized_finding_is_clipped_but_never_loses_its_trace():
+    """
+    The trace token is appended AFTER the body is clipped, so truncation can
+    eat prose but never the row id -- an untraceable claim must stay
+    unconstructable through arithmetic as well as through the models.
+    """
+    entry = TrendEntry(
+        row_id=424242,
+        identifier="x" * 600,
+        kind="hashtag",
+        platform="tiktok",
+        stage="rising",
+        velocity_ratio=2.0,
+        uses_30d=10,
+    )
+    from research.digest import _trend_summary
+
+    summary = _trend_summary(entry)
+    assert len(summary) <= STRUCTURED_SUMMARY_CHARS
+    assert summary.endswith("[#424242]")
+
+
+def test_structured_rows_are_not_written_when_there_is_nothing_to_write(
+    clean_b5_tables,
+):
+    """An empty digest persists the monolith alone -- no phantom findings."""
+    conn = clean_b5_tables
+    deliver_digest(conn, None, FakeNotificationPort())
+    assert conn.execute(
+        "SELECT count(*) FROM research_findings WHERE source_type <> 'digest'"
+    ).fetchone()[0] == 0
+
+
+def test_persist_section_findings_is_a_pure_function_of_the_model(
+    clean_b5_tables, monkeypatch
+):
+    """Same model, same rows -- the writer adds nothing the model lacks."""
+    conn = clean_b5_tables
+    seeded = _full_digest(conn, monkeypatch)
+    model = build_digest(conn, seeded.asset_id, now=SEED_NOW)
+
+    ids = persist_section_findings(conn, seeded.asset_id, model)
+    rows = conn.execute(
+        "SELECT id FROM research_findings WHERE source_type <> 'digest' ORDER BY id"
+    ).fetchall()
+    assert [r[0] for r in rows] == sorted(ids)
+    expected = (
+        min(len(model.competitor_outliers), STRUCTURED_TOP_N)
+        + min(len(model.trusted_patterns), STRUCTURED_TOP_N)
+        + min(len(model.trends), STRUCTURED_TOP_N)
+        + min(len(model.own_performance), STRUCTURED_TOP_N)
+        + (1 if model.skipped_sources else 0)
+    )
+    assert len(ids) == expected

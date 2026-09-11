@@ -98,7 +98,23 @@ __all__ = [
 #: only safe direction for a circuit breaker's own input. A heal that costs less
 #: than this leaves the ledger slightly pessimistic, and a pessimistic spend
 #: guard refuses slightly early -- the failure that costs nothing.
-HEAL_MAX_BUDGET_USD = 0.05
+#:
+#: RESCALED 2026-09-11: was 0.05, which sat BELOW the SDK's own floor. The
+#: model-id verification pass measured that a trivial one-turn call through this
+#: SDK costs more than $0.05 on every model, so at 0.05 every live heal would
+#: have been refused by the SDK before it produced a selector -- and REQ-017's
+#: whole repair path would have dead-lettered on its first real drift, with the
+#: refusal reading as "the model gave no usable answer" rather than as an
+#: unscaled constant. Same event, same fix as `strategy/cascade.py`'s ceilings:
+#: this is a REFUSAL THRESHOLD, not a forecast. The only bounded-Sonnet-call
+#: measurements this project has (two live cascade runs, 2026-09-05) sit at
+#: $0.10-$0.29 with ~3x variance between runs minutes apart, and HEAL_MODEL is
+#: Sonnet; roughly 2x above the highest observed figure is the posture the
+#: cascade adopted after a tight ceiling refused a normal call. REQ-009's
+#: rolling-sum breaker -- not this constant -- is what bounds total spend, and
+#: the full ceiling is still ledgered before the call, so over-recording is
+#: preserved in the direction that refuses early.
+HEAL_MAX_BUDGET_USD = 0.50
 
 #: REQ-017 says "a frontier model generates CSS/XPath selectors". This is not
 #: the classification work CLAUDE.md assigns to Haiku -- it is reading an

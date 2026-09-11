@@ -92,17 +92,25 @@ __all__ = [
     "DigestModel",
     "MOVEMENT_WINDOW_DAYS",
     "MetricMovement",
+    "OUTLIER_FINDING_SOURCE",
     "OUTLIER_MIN_SCORE",
     "OUTLIER_TOP_N",
     "OutlierEntry",
+    "PATTERN_FINDING_SOURCE",
+    "PERFORMANCE_FINDING_SOURCE",
     "PatternEntry",
     "PendingEntry",
     "PerformanceEntry",
+    "SKIPS_FINDING_SOURCE",
+    "STRUCTURED_SUMMARY_CHARS",
+    "STRUCTURED_TOP_N",
     "SingleLine",
     "SkippedSource",
+    "TREND_FINDING_SOURCE",
     "TrendEntry",
     "build_digest",
     "deliver_digest",
+    "persist_section_findings",
     "refuse_delimiter_forgery",
     "render_digest",
 ]
@@ -285,6 +293,53 @@ MOVEMENT_WINDOW_DAYS = 7
 #: inside the rendered section -- nothing is dropped on the basis of stage,
 #: because "saturated" is information an operator wants too.
 _STAGE_ORDER = {"rising": 0, "peak": 1, "saturated": 2}
+
+# ---------------------------------------------------------------------------
+# Structured findings -- what the STRATEGY reader actually receives
+# ---------------------------------------------------------------------------
+#
+# The monolithic rendered digest (source_type 'digest') is built for a HUMAN on
+# a phone. Its first lines are a header and, on a degraded run, SOURCE SKIPPED
+# lines -- and `strategy/cmo.py::load_findings` truncates every summary to
+# ~400 chars (`FINDING_CHARS`), so what the CMO read off that one row was the
+# header and the housekeeping, with every trend, outlier and pattern sitting
+# past the truncation point. The digest was delivered; the strategy never saw
+# it. Measured on the write side 2026-09-11 and fixed HERE, on the write side:
+# one `research_findings` row PER FINDING, self-contained, substantive content
+# first, each under the reader's cap -- so truncation can no longer cost the
+# claim, only its tail.
+#
+# TODO(strategy/cmo.py -- ANOTHER AGENT'S FILE): `load_findings` can now also
+# raise `FINDING_CHARS` and/or prefer these structured `digest_*` rows over the
+# monolith; nothing here depends on that, but the read side gets strictly
+# better once it happens.
+
+#: Per-section source_type vocabulary. The monolith keeps 'digest' (readers and
+#: tests select on it); each structured row says which section it came from so
+#: an operator can query one section's history without parsing prose.
+TREND_FINDING_SOURCE = "digest_trend"
+OUTLIER_FINDING_SOURCE = "digest_outlier"
+PATTERN_FINDING_SOURCE = "digest_pattern"
+PERFORMANCE_FINDING_SOURCE = "digest_performance"
+SKIPS_FINDING_SOURCE = "digest_skips"
+
+#: How many structured rows one section may persist per digest.
+#:
+#: A LENGTH cap on what reaches the strategy reader, not an evidence threshold
+#: (OUTLIER_TOP_N's distinction, inherited). `strategy/cmo.py::load_findings`
+#: reads the newest ~20 rows (`FINDINGS_LIMIT`); four sections x 4 rows plus
+#: one housekeeping row and the monolith is 18, so ONE digest's structured
+#: output fits inside the reader's window instead of scrolling everything else
+#: out of it. Everything above the cap is still in the monolith and in `tags`.
+STRUCTURED_TOP_N = 4
+
+#: The per-row length bound, matching the READ side's `FINDING_CHARS` in
+#: `strategy/cmo.py` by value. Matched by value rather than imported: research
+#: must not import strategy (the dependency points the other way), and if the
+#: read side raises its cap these rows simply stop being clipped -- the safe
+#: direction. What matters is that a row written here never RELIES on more
+#: than 400 chars surviving.
+STRUCTURED_SUMMARY_CHARS = 400
 
 
 class TrendEntry(BaseModel):
@@ -871,6 +926,119 @@ def render_digest(model: DigestModel) -> str:
     return "\n".join(lines)
 
 
+def _bounded_summary(body: str, token: str) -> str:
+    """
+    `body` first, trace `token` last, and the WHOLE thing under the read cap.
+
+    Clipping the body rather than the concatenation, so the `[#...]` trace can
+    never be the part a truncation eats -- an untraceable claim is exactly what
+    this module exists to make unconstructable, and a clipped token would be
+    one arriving through arithmetic instead of through a model field.
+    """
+    room = STRUCTURED_SUMMARY_CHARS - len(token) - 1
+    if len(body) > room:
+        body = body[: room - 1] + "…"
+    return f"{body} {token}"
+
+
+def _trend_summary(entry: TrendEntry) -> str:
+    return _bounded_summary(
+        f"#{entry.identifier} is {entry.stage} on {entry.platform}: "
+        f"{_format_ratio(entry.velocity_ratio)}, {_format_count(entry.uses_30d)}.",
+        f"[#{entry.row_id}]",
+    )
+
+
+def _outlier_summary(entry: OutlierEntry) -> str:
+    return _bounded_summary(
+        f'Competitor "{entry.competitor_name}" beat its own {entry.platform} '
+        f"median {entry.outlier_score:.2f}x — {_format_views(entry.views)}, "
+        f"{_format_tags(entry.tags)} — {entry.url}",
+        f"[#post:{entry.row_id}]",
+    )
+
+
+def _pattern_summary(entry: PatternEntry) -> str:
+    ids = ",".join(str(post_id) for post_id in entry.post_ids)
+    return _bounded_summary(
+        f"Recurring competitor pattern, {entry.examples} examples across "
+        f"{entry.creators} creators: "
+        f"{' / '.join(entry.tags[layer] for layer in LAYERS)}.",
+        f"[#posts:{ids}]",
+    )
+
+
+def _performance_summary(entry: PerformanceEntry) -> str:
+    # The first few movements only: one publication rarely carries more than a
+    # handful of metrics, and a row that relied on unbounded length would be
+    # the exact defect this section exists to fix.
+    movements = "; ".join(
+        f"{m.metric_name} {m.latest:,.0f} ({_format_delta(m)})"
+        for m in entry.metrics[:3]
+    )
+    return _bounded_summary(
+        f"Own {entry.platform} post, {entry.age_days:.0f}d old and matured "
+        f"(window {entry.maturation_days}d): "
+        f"{movements or 'no metrics collected'}.",
+        f"[#pub:{entry.row_id}]",
+    )
+
+
+def _skips_summary(skipped: Sequence[SkippedSource]) -> str:
+    listed = "; ".join(f"{s.source} ({s.reason})" for s in skipped)
+    body = (
+        f"HOUSEKEEPING — sources skipped this run: {listed}. Sections resting "
+        f"on them are degraded, not quiet. Full instructions in the rendered "
+        f"digest and the research.source_unavailable events."
+    )
+    if len(body) > STRUCTURED_SUMMARY_CHARS:
+        body = body[: STRUCTURED_SUMMARY_CHARS - 1] + "…"
+    return body
+
+
+def persist_section_findings(
+    conn: Any, asset_id: int | None, model: DigestModel
+) -> list[int]:
+    """
+    One self-contained `research_findings` row per finding. Returns the ids.
+
+    INSERT ORDER IS THE READING ORDER, inverted. `strategy/cmo.py` reads newest
+    first (`ORDER BY discovered_at DESC, id DESC`), and every row in this
+    transaction shares one `now()` -- so the LAST insert is the FIRST thing the
+    strategy reader sees. The housekeeping row therefore goes in FIRST (it must
+    never sit ahead of substance again -- that inversion is the whole defect),
+    then trends, then own performance, then outliers, then patterns: the
+    competitor intelligence the strategy is actually for reads first.
+
+    Each row's `tags` carries its own source row ids, the monolith's contract
+    applied per finding, so a structured row is exactly as traceable as the
+    digest line it mirrors.
+    """
+    written: list[int] = []
+
+    def _insert(source_type: str, summary: str, row_ids: Sequence[int]) -> None:
+        row = conn.execute(
+            "INSERT INTO research_findings "
+            "(asset_id, source_type, source_url, summary, tags) "
+            "VALUES (%s, %s, %s, %s, %s) RETURNING id",
+            (asset_id, source_type, None, summary, json.dumps(list(row_ids))),
+        ).fetchone()
+        written.append(row[0])
+
+    if model.skipped_sources:
+        _insert(SKIPS_FINDING_SOURCE, _skips_summary(model.skipped_sources), [])
+    for entry in model.trends[:STRUCTURED_TOP_N]:
+        _insert(TREND_FINDING_SOURCE, _trend_summary(entry), [entry.row_id])
+    for perf in model.own_performance[:STRUCTURED_TOP_N]:
+        _insert(PERFORMANCE_FINDING_SOURCE, _performance_summary(perf), [perf.row_id])
+    for outlier in model.competitor_outliers[:STRUCTURED_TOP_N]:
+        _insert(OUTLIER_FINDING_SOURCE, _outlier_summary(outlier), [outlier.row_id])
+    for pattern in model.trusted_patterns[:STRUCTURED_TOP_N]:
+        _insert(PATTERN_FINDING_SOURCE, _pattern_summary(pattern), pattern.post_ids)
+
+    return written
+
+
 def deliver_digest(
     conn: Any,
     asset_id: int | None,
@@ -901,6 +1069,12 @@ def deliver_digest(
     )
     body = render_digest(model)
 
+    # The monolith FIRST -- lowest id in the batch, so under the strategy
+    # reader's newest-first order it sits BEHIND every structured row rather
+    # than burying them under its header. It is kept at all because it is the
+    # operator's artefact (the paged message, `test_research_stage`'s read, the
+    # re-readable record of a failed page), and its source_type stays 'digest'
+    # so every existing reader keeps working.
     row = conn.execute(
         "INSERT INTO research_findings (asset_id, source_type, source_url, summary, tags) "
         "VALUES (%s, %s, %s, %s, %s) RETURNING id",
@@ -914,6 +1088,11 @@ def deliver_digest(
     ).fetchone()
     finding_id = row[0]
 
+    # Then the per-finding rows the STRATEGY actually reads. Persisted before
+    # the page for the same reason the monolith is: a failed page must not
+    # cost the artefact.
+    structured_ids = persist_section_findings(conn, asset_id, model)
+
     log_event(
         conn,
         "research.digest_delivered",
@@ -925,6 +1104,9 @@ def deliver_digest(
         matured_count=len(model.own_performance),
         pending_count=len(model.pending_maturation),
         source_row_ids=model.row_ids,
+        # The per-section rows, so "which findings did this digest hand the
+        # strategy?" is answerable by query rather than by re-deriving caps.
+        structured_finding_ids=structured_ids,
         # The qualified form. `research_findings.tags` is a flat list of ints
         # (04-01's contract) and four tables' ids can collide inside it; this is
         # where a persisted id stays resolvable back to the table it came from.

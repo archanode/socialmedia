@@ -524,3 +524,103 @@ def test_selectors_module_holds_no_database_or_browser_import_at_file_scope():
         f"research/selectors.py imports {sorted(banned & set(at_file_scope))} at "
         "file scope; extraction runs on both sides of the process boundary"
     )
+
+
+# ---------------------------------------------------------------------------
+# The facebook-page template (2026-09-11): the lane the first asset needs
+# ---------------------------------------------------------------------------
+
+FACEBOOK = "facebook-page"
+
+
+def test_the_seeded_facebook_selector_extracts_rows_that_validate():
+    selector, kind = seeded(FACEBOOK)
+    outcome = extract(
+        page("facebook_page_ok.html"),
+        selector,
+        kind,
+        template=selectors.TEMPLATES[FACEBOOK],
+    )
+    assert outcome.kind is OutcomeKind.OK
+    urls = [row.url for row in outcome.rows]
+    assert urls == [
+        "https://www.facebook.com/brightfoldcards/posts/1122334455",
+        "https://www.facebook.com/brightfoldcards/videos/2233445566",
+    ]
+
+
+def test_facebook_views_are_a_play_count_or_honestly_absent():
+    """
+    The unit discipline `research/scoring.py::VIEW_KEY` demands: a photo post
+    shows reactions publicly, reactions are not views, and writing them into
+    the views column would launder a wrong unit into a median denominator.
+    So the text post carries `views=None` and the video post carries its
+    genuine play_count -- and `read_views` will skip the None honestly.
+    """
+    from research.scoring import read_views
+
+    selector, kind = seeded(FACEBOOK)
+    outcome = extract(
+        page("facebook_page_ok.html"),
+        selector,
+        kind,
+        template=selectors.TEMPLATES[FACEBOOK],
+    )
+    by_url = {row.url: row for row in outcome.rows}
+    text_post = by_url["https://www.facebook.com/brightfoldcards/posts/1122334455"]
+    video_post = by_url["https://www.facebook.com/brightfoldcards/videos/2233445566"]
+    assert text_post.views is None
+    assert video_post.views == 48211
+
+    views, reason = read_views(text_post.model_dump(mode="json"))
+    assert views is None and reason is not None
+    views, reason = read_views(video_post.model_dump(mode="json"))
+    assert views == 48211.0 and reason is None
+
+
+def test_a_captionless_facebook_story_is_skipped_not_refused():
+    """
+    A caption-less photo post is a ROUTINE Facebook shape, not drift. The
+    fixture carries one (post 3344556677) and it must be absent from the rows
+    rather than turning the whole page into a schema_violation dead letter.
+    """
+    selector, kind = seeded(FACEBOOK)
+    outcome = extract(
+        page("facebook_page_ok.html"),
+        selector,
+        kind,
+        template=selectors.TEMPLATES[FACEBOOK],
+    )
+    assert outcome.kind is OutcomeKind.OK
+    assert not any("3344556677" in row.url for row in outcome.rows)
+
+
+def test_a_facebook_page_with_only_config_blobs_is_empty_not_malformed():
+    """
+    The seeded selector matches every data-sjs script and most are config
+    blobs. A page whose blobs carry no stories at all is a selector that
+    stopped reaching the payload -- EMPTY/no_records, routed to heal, never
+    ingested and never mistaken for a broken accessor.
+    """
+    html = (
+        '<html><body>'
+        '<script type="application/json" data-sjs>{"cfg": {"tier": 2}}</script>'
+        '</body></html>'
+    )
+    selector, kind = seeded(FACEBOOK)
+    outcome = extract(html, selector, kind, template=selectors.TEMPLATES[FACEBOOK])
+    assert outcome.kind is OutcomeKind.EMPTY
+    assert outcome.reason == "no_records"
+
+
+def test_a_facebook_in_band_refusal_is_malformed_not_ingested():
+    html = (
+        '<html><body>'
+        '<script type="application/json" data-sjs>'
+        '{"errors": [{"message": "login required"}]}'
+        '</script></body></html>'
+    )
+    selector, kind = seeded(FACEBOOK)
+    outcome = extract(html, selector, kind, template=selectors.TEMPLATES[FACEBOOK])
+    assert outcome.kind is OutcomeKind.MALFORMED
+    assert outcome.reason == MalformedReason.IN_BAND_REFUSAL

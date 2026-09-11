@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Brightfold Card Club</title>
+</head>
+<body>
+  <div id="screen-root"></div>
+  <!--
+    The logged-out m.facebook.com Page surface: payload embedded in
+    `data-sjs` JSON script blocks [M -- community-documented, never captured
+    live from this machine; live fetching is gated on the proxy nobody has
+    bought]. The FIRST block is a config blob carrying no stories, committed
+    deliberately: the seeded selector matches every data-sjs script, and the
+    accessor's tolerance for story-less blocks is part of the documented
+    shape, not an accident.
+
+    The story fields exercised here are the contract
+    `research/selectors.py::_facebook_page_records` reads:
+      wwwURL / url, message.text, creation_time (epoch seconds), and
+      play_count on video posts ONLY -- photo/status posts carry no view-like
+      number, which is why FacebookPagePostExtract.views is optional. The
+      caption-less photo story in the second block documents the routine
+      Facebook shape the accessor skips rather than refuses.
+  -->
+  <script type="application/json" data-sjs>
+  {"require":[["qplTimingsServerJS","handle",null,[{"timings":{"tierTwo":41}}]]]}
+  </script>
+  <script type="application/json" data-sjs>
+  {
+    "require": [["ScheduledServerJS", "handle", null, [{
+      "__bbox": {
+        "result": {
+          "data": {
+            "node": {
+              "timeline_list_feed_units": {
+                "edges": [
+                  {"node": {
+                    "__typename": "Story",
+                    "post_id": "1122334455",
+                    "wwwURL": "https://www.facebook.com/brightfoldcards/posts/1122334455",
+                    "creation_time": 1788480000,
+                    "message": {"text": "Can you win this hand? Knock or draw — tell us below."}
+                  }},
+                  {"node": {
+                    "__typename": "Story",
+                    "post_id": "2233445566",
+                    "wwwURL": "https://www.facebook.com/brightfoldcards/videos/2233445566",
+                    "creation_time": 1788393600,
+                    "message": {"text": "Tournament final, last meld on the table."},
+                    "play_count": 48211
+                  }},
+                  {"node": {
+                    "__typename": "Story",
+                    "post_id": "3344556677",
+                    "wwwURL": "https://www.facebook.com/brightfoldcards/posts/3344556677",
+                    "creation_time": 1788307200
+                  }}
+                ]
+              }
+            }
+          }
+        }
+      }
+    }]]]
+  }
+  </script>
+</body>
+</html>

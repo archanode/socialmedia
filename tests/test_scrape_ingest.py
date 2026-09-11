@@ -656,6 +656,54 @@ def test_the_instagram_handler_returns_the_same_envelope_shape(tmp_path):
     assert set(result["pages"][0]) == {"url", "html", "fetched_at"}
 
 
+def test_the_facebook_handler_returns_the_same_envelope_shape(tmp_path):
+    """The 2026-09-11 lane: public Page timelines, same contract as its siblings."""
+    from worker_scraper import facebook
+
+    captured: list[str] = []
+
+    def fake_fetch(url, *, spec, profile):
+        captured.append(url)
+        return page("facebook_page_ok.html")
+
+    result = facebook.scrape_pages(
+        {
+            "job": "scrape-facebook-page",
+            # A bare page handle expands to the mobile URL; that expansion is
+            # the seeding contract `scrape_jobs_for`'s docstring pins.
+            "targets": ["GinRummyPlus"],
+            "proxy_url": "http://user:pass@proxy.test:9000",
+        },
+        profile=tmp_path,
+        fetch=fake_fetch,
+    )
+    assert result["template_id"] == "facebook-page"
+    assert result["platform"] == "facebook"
+    assert set(result["pages"][0]) == {"url", "html", "fetched_at"}
+    assert captured == ["https://m.facebook.com/GinRummyPlus"]
+
+
+def test_a_facebook_com_fragment_is_refused_not_repaired(tmp_path):
+    """
+    `facebook.com/GinRummyPlus` carries a slash, so it is a URL, and a URL
+    without https is refused -- `worker_scraper/targets.py`'s rule. Pinned
+    here because the asset yaml records handles in exactly that fragment
+    form, and the seeding step must strip them to bare names.
+    """
+    from worker_scraper import facebook
+
+    with pytest.raises(facebook.OffTargetURL):
+        facebook.scrape_pages(
+            {
+                "job": "scrape-facebook-page",
+                "targets": ["facebook.com/GinRummyPlus"],
+                "proxy_url": "http://p.test:9000",
+            },
+            profile=tmp_path,
+            fetch=lambda url, *, spec, profile: "<html></html>",
+        )
+
+
 def test_the_handler_extracts_nothing_and_decides_nothing(tmp_path):
     """
     04-03's boundary, restated as a check rather than a promise: the worker
@@ -665,9 +713,9 @@ def test_the_handler_extracts_nothing_and_decides_nothing(tmp_path):
     """
     import ast
 
-    from worker_scraper import instagram, tiktok
+    from worker_scraper import facebook, instagram, tiktok
 
-    for module in (tiktok, instagram):
+    for module in (tiktok, instagram, facebook):
         source = pathlib.Path(module.__file__).read_text(encoding="utf-8")
         tree = ast.parse(source)
         imported = set()
@@ -724,9 +772,9 @@ def test_no_follow_up_fetch_is_derived_from_scraped_content():
     """
     import ast
 
-    from worker_scraper import browser, instagram, tiktok
+    from worker_scraper import browser, facebook, instagram, tiktok
 
-    for module in (tiktok, instagram, browser):
+    for module in (tiktok, instagram, facebook, browser):
         tree = ast.parse(pathlib.Path(module.__file__).read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.Attribute):

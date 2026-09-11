@@ -73,6 +73,7 @@ __all__ = [
     "CompetitorPostExtract",
     "DEFAULT_SELECTORS",
     "ExtractionOutcome",
+    "FacebookPagePostExtract",
     "MalformedReason",
     "OutcomeKind",
     "PageTemplate",
@@ -240,6 +241,30 @@ class CompetitorPostExtract(BaseModel):
         if not value.startswith("https://"):
             raise ValueError(f"url is not an https URL: {value!r}")
         return value
+
+
+class FacebookPagePostExtract(CompetitorPostExtract):
+    """
+    One public Facebook Page post. `CompetitorPostExtract` with an OPTIONAL
+    view count, and the option is the honest part.
+
+    Facebook shows a public play count on VIDEO posts and no view-like number
+    at all on photo/status posts -- what those show publicly is reactions,
+    which are a DIFFERENT UNIT. Writing a reaction count into `views` would be
+    the wrong-unit laundering `research/scoring.py`'s `VIEW_KEY` comment names
+    ("a RIGHT guess for the wrong unit reads as views and is not"), so this
+    schema refuses to: `views` carries a genuine play count when the page
+    surfaced one and is absent otherwise.
+
+    The scoring consequence is accepted and stated rather than hidden:
+    `read_views` skips a views-less post (logged `research.views_unusable`),
+    so the Facebook partition's outlier medians rest on video posts only, and
+    a page that posts no video contributes patterns and captions -- the tagging
+    lane -- but no outlier scores. That is a smaller loss than a score built
+    on a number that is not views.
+    """
+
+    views: PositiveInt | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -619,6 +644,122 @@ def _instagram_post_records(nodes: Sequence[MatchedNode]) -> list[dict[str, Any]
     return records
 
 
+#: How deep `_facebook_story_dicts` walks a payload, and how many stories one
+#: page may yield. Facebook's script payloads nest far deeper than TikTok's
+#: rehydration container (measured on community captures at 8-12 levels), so
+#: `_first_dict_list`'s depth of 3 cannot reach them -- but an unbounded walk
+#: over a hostile page's JSON is a denial-of-service on our own orchestrator,
+#: so both bounds exist and both are constants a reader can find.
+_FB_WALK_MAX_DEPTH = 16
+_FB_MAX_STORIES_PER_PAGE = 50
+
+
+def _facebook_story_dicts(payload: Any, depth: int = 0) -> list[Mapping[str, Any]]:
+    """
+    Every story-shaped mapping in the payload, depth-bounded.
+
+    "Story-shaped" means it carries a `creation_time` -- the one field every
+    documented variant of the surface agrees on `[M]` -- plus at least one of
+    the text/link fields the record builder reads. Collecting by SHAPE rather
+    than by path is deliberate: the container paths around these objects are
+    exactly what Facebook rotates, while the story object's own field names
+    move far more slowly (the same container-versus-contents observation the
+    module docstring makes for the other two platforms).
+    """
+    if depth > _FB_WALK_MAX_DEPTH:
+        return []
+    found: list[Mapping[str, Any]] = []
+    if isinstance(payload, Mapping):
+        if "creation_time" in payload and (
+            "message" in payload or "wwwURL" in payload or "url" in payload
+        ):
+            found.append(payload)
+        for value in payload.values():
+            found.extend(_facebook_story_dicts(value, depth + 1))
+    elif isinstance(payload, list):
+        for item in payload:
+            found.extend(_facebook_story_dicts(item, depth + 1))
+    return found[:_FB_MAX_STORIES_PER_PAGE]
+
+
+def _facebook_page_records(nodes: Sequence[MatchedNode]) -> list[dict[str, Any]]:
+    """
+    Read posts out of a public Page's embedded JSON script blocks.
+
+    `[M]` throughout, worn openly: the `data-sjs` script blocks, the story
+    fields (`wwwURL` / `url`, `message.text`, `creation_time`, `play_count`)
+    are community-documented shapes for the logged-out mobile surface, never
+    captured live from this machine -- live fetching is gated on the proxy
+    nobody has bought. The committed fixture documents the shape this accessor
+    is built against; REQ-017's heal path owns the live drift, which is the
+    same posture the other two templates ship under.
+
+    TWO deliberate asymmetries with the sibling accessors:
+
+    * A matched node that is NOT JSON is SKIPPED, not `unshapeable`. The
+      seeded selector matches every `data-sjs` script on the page, most of
+      which are config blobs; on this surface "some matched nodes carry no
+      stories" is the documented normal case, not drift. Drift shows up as
+      ZERO nodes carrying stories, which returns no records and classifies
+      EMPTY/no_records -- still routed to heal, still never ingested.
+    * A story with no message TEXT is skipped rather than emitted for the
+      schema to refuse. A caption-less photo post is a routine Facebook shape;
+      emitting it would make every real page `schema_violation` and burn a
+      heal on a page that is not broken. The skip is a shape decision made
+      here, in one narrated place -- the schema still refuses every emitted
+      record that is missing or malformed in any OTHER way.
+
+    `views` is a genuine play count or absent -- see `FacebookPagePostExtract`
+    for why a reaction count must never stand in for it.
+    """
+    records: list[dict[str, Any]] = []
+    seen_urls: set[str] = set()
+    for node in nodes:
+        text = node.text.strip()
+        if not text:
+            continue
+        try:
+            payload = json.loads(text)
+        except json.JSONDecodeError:
+            continue  # a config blob, not the payload -- see the docstring
+        refusal = in_band_refusal(payload)
+        if refusal is not None:
+            raise _InBandRefusal(refusal)
+
+        for story in _facebook_story_dicts(payload):
+            url = story.get("wwwURL") or story.get("url")
+            if not isinstance(url, str) or url in seen_urls:
+                continue
+
+            message = story.get("message")
+            if isinstance(message, Mapping):
+                caption = message.get("text")
+            elif isinstance(message, str):
+                caption = message
+            else:
+                caption = None
+            if not isinstance(caption, str) or not caption.strip():
+                continue  # caption-less photo/status post: routine, untaggable
+
+            views = None
+            for key in ("play_count", "video_view_count"):
+                candidate = story.get(key)
+                if isinstance(candidate, int) and not isinstance(candidate, bool):
+                    views = candidate
+                    break
+
+            seen_urls.add(url)
+            records.append(
+                {
+                    "url": url,
+                    "views": views,
+                    "caption": caption,
+                    "posted_at_iso": _epoch_to_iso(story.get("creation_time")),
+                }
+            )
+    return records
+
+
 TEMPLATES: dict[str, PageTemplate] = {
     "tiktok-profile": PageTemplate(
         template_id="tiktok-profile",
@@ -635,6 +776,17 @@ TEMPLATES: dict[str, PageTemplate] = {
         accessor=_instagram_post_records,
         count_normalizer=normalize_count,  # the surface carries display strings
         happy_fixture="instagram_post_ok.html",
+    ),
+    "facebook-page": PageTemplate(
+        template_id="facebook-page",
+        platform="facebook",
+        schema=FacebookPagePostExtract,
+        accessor=_facebook_page_records,
+        # No normalizer: the documented play_count is an integer, so a display
+        # string arriving there is a genuine shape change -- normalize_count's
+        # own reasoning for the TikTok template.
+        count_normalizer=None,
+        happy_fixture="facebook_page_ok.html",
     ),
 }
 
@@ -807,6 +959,15 @@ DEFAULT_SELECTORS: dict[str, DefaultSelector] = {
         selector="script#__IG_POST_DATA__",
         selector_kind="css",
         schema_name="CompetitorPostExtract",
+    ),
+    # `[M]`, same provenance caveat as its siblings: the logged-out mobile
+    # surface ships its payload in `data-sjs` JSON script blocks. The selector
+    # matches ALL of them on purpose -- the accessor collects stories by shape,
+    # because the block that holds them rotates while the story fields do not.
+    "facebook-page": DefaultSelector(
+        selector='script[type="application/json"][data-sjs]',
+        selector_kind="css",
+        schema_name="FacebookPagePostExtract",
     ),
 }
 

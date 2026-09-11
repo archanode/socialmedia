@@ -325,10 +325,12 @@ def test_a_series_shorter_than_the_baseline_refuses_rather_than_rebasing(
 ALLOWED_IMPORTERS: tuple[str, ...] = (
     # 04-06's ONE hook site, added deliberately rather than drifted into. The
     # import is inside `research_stage._run_trends`, reached only when a caller
-    # supplies terms, and `DEFAULT_TRENDS_TERMS` is empty -- so the module is
-    # inert twice over even now that it has a consumer. Adding a second entry
-    # here is a decision about depending on an undocumented endpoint, and that
-    # is exactly why the list is enumerated instead of pattern-matched.
+    # supplies terms. `DEFAULT_TRENDS_TERMS` was seeded with the brand's own
+    # niche terms on 2026-09-11, so the module now has ONE live-shaped consumer
+    # -- still behind its own egress gate, which refuses without the research
+    # proxy nobody has bought, so it remains inert in practice. Adding a second
+    # entry here is a decision about depending on an undocumented endpoint, and
+    # that is exactly why the list is enumerated instead of pattern-matched.
     "orchestrator/stages/research_stage.py",
 )
 

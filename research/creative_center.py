@@ -120,6 +120,7 @@ __all__ = [
     "BASE_URL",
     "CreativeCenterRateLimited",
     "CreativeCenterUnavailable",
+    "GAMES_INDUSTRY_ID",
     "HASHTAG_LIST_PATH",
     "RawEnvelope",
     "SNAPSHOT_CADENCE_HOURS",
@@ -587,6 +588,31 @@ def fetch_trending_hashtags(
 PLATFORM = "tiktok"
 KIND = "hashtag"
 
+#: The Creative Center industry filter for THIS system's niche: mobile games.
+#:
+#: The request builder supports `industryID` (`[V]` -- read out of the trends
+#: page's own bundle, see the module docstring), and an unfiltered snapshot
+#: returns the three most popular hashtags on all of TikTok -- generic
+#: entertainment noise a card-game asset can do nothing with. Filtering to the
+#: Games industry is what makes the three-row anonymous ceiling worth having.
+#:
+#: `None` UNTIL THE ID IS VERIFIED LIVE, deliberately. Only the FIELD is
+#: verified; no Games industry ID has ever been captured by this project, and
+#: the one example value in this file (22000000000, from the pydantic-coercion
+#: note) is a response observation, not a directory. Every public list of
+#: Creative Center industry ids is `[M]` vendor-blog material, and a wrong id
+#: here would come back as an empty `items` list with `StatusCode: 0` -- a
+#: 200-shaped nothing that would replace the working generic feed with silence.
+#: Loud silence (`research.empty_ingest` fires), but silence.
+#:
+#: TODO(live verification -- CLAUDE.md "ask first" class): capture the industry
+#: directory off the live surface (the same bundle-walking that found
+#: GetHashtagList; the page's industry dropdown is populated from a sibling
+#: KnowledgeAPI route), confirm the Games id, and set it here. The plumbing
+#: below (`snapshot_trends(industry_id=...)` -> `fetch_trending_hashtags` ->
+#: request body) is already wired, so the fix is this one constant.
+GAMES_INDUSTRY_ID: str | None = None
+
 
 def _existing_today(conn: Any, identifiers: Sequence[str]) -> set[str]:
     """
@@ -614,12 +640,19 @@ def snapshot_trends(
     period_days: int = BASELINE_WINDOW_DAYS,
     country_code: str = "US",
     limit: int = 20,
+    industry_id: str | None = GAMES_INDUSTRY_ID,
     client: httpx.Client | None = None,
     sleeper: Callable[[float], None] = time.sleep,
     items: Sequence[TrendingHashtag] | None = None,
 ) -> SnapshotResult:
     """
     Fetch, stage, and persist one day's trending hashtags. Idempotent per day.
+
+    `industry_id` narrows the feed to one Creative Center industry; it defaults
+    to `GAMES_INDUSTRY_ID`, which is None until the Games id is verified live
+    (see that constant), so today's behaviour is unchanged and switching the
+    whole pipeline onto the Games feed is a one-constant change, not a plumbing
+    job.
 
     `items` short-circuits the fetch so tests can drive persistence from a
     captured envelope without HTTP. It is not a test-mode flag -- it is the
@@ -647,6 +680,7 @@ def snapshot_trends(
             period_days=period_days,
             country_code=country_code,
             limit=limit,
+            industry_id=industry_id,
             client=client,
             sleeper=sleeper,
             conn=conn,
