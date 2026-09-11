@@ -94,6 +94,15 @@ def isolate_credential_sources(request, monkeypatch, tmp_path):
         return
     conn = request.getfixturevalue("db_conn")
     conn.execute("TRUNCATE accounts CASCADE")
+    # The 2026-09-11 checks read the publish/measure tables the same way
+    # `_stale_credentials` reads `accounts`, and inherit the same suite-order
+    # hazard: a publication seeded hours-old by another module would make
+    # `_metrics_stream` or `_publish_stuck` fire inside this module's exact
+    # `kinds(findings)` assertions. Same remedy, same scope. `content_items
+    # CASCADE` reaches variants, approvals, publications and
+    # metrics_timeseries in one statement; `link_clicks` cascades from
+    # nothing (no FK, by design) and is named explicitly.
+    conn.execute("TRUNCATE content_items, link_clicks CASCADE")
 
 
 def write_higgsfield_credential(
@@ -1124,8 +1133,21 @@ def test_severity_every_kind_any_check_can_emit_has_one():
         "scrape.block_rate",
         "orchestrator.stale_build",
     }
+    # The 2026-09-11 additions, written down here as the roster demands.
+    expected |= {
+        "backup.stale",
+        "metrics.stream_silent",
+        "publish.stuck",
+        "approval.unanswered",
+        "link_clicks.quiet",
+        "link_clicks.unreadable",
+        "pipeline.cadence_gap",
+    }
     assert expected <= set(health.SEVERITY_BY_KIND)
-    assert set(health.SEVERITY_BY_KIND.values()) <= {"critical", "warning"}
+    # `info` joined the vocabulary 2026-09-11 for readings-not-problems (the
+    # link-click sensor's honest zero); check_health records info findings
+    # and never pages them.
+    assert set(health.SEVERITY_BY_KIND.values()) <= {"critical", "warning", "info"}
 
 
 def test_severity_an_unmapped_kind_is_loud_by_default():

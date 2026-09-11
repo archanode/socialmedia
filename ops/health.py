@@ -74,15 +74,22 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "ACCOUNT_TOKEN_LAPSED_GRACE_HOURS",
+    "APPROVAL_UNANSWERED_HOURS",
+    "BACKUP_STALE_HOURS",
     "BLOCK_EVENT_CATEGORY",
     "BLOCK_RATE_THRESHOLD",
     "BLOCK_RATE_WINDOW_HOURS",
+    "CADENCE_EXPECTATIONS",
     "COOLDOWN_MINUTES",
+    "DB_UNREACHABLE_PAGE_COOLDOWN_HOURS",
     "DEAD_LETTER_AGE_HOURS",
     "Finding",
     "HIGGSFIELD_SUBJECT",
     "INTENT_STALE_HOURS",
+    "LINK_CLICK_WINDOW_HOURS",
+    "METRICS_SILENT_HOURS",
     "ORCHESTRATOR_STARTED_CATEGORY",
+    "PUBLISH_STUCK_HOURS",
     "SEVERITY_BY_KIND",
     "SILENT_STOP_HOURS",
     "STALL_MULTIPLIER",
@@ -98,9 +105,9 @@ __all__ = [
 STALL_MULTIPLIER = 3
 STALL_THRESHOLD_MINUTES = STALL_MULTIPLIER * DEFAULT_STALE_AFTER_MINUTES
 
-# The tracer fires every 15 minutes, so a full day of silence is roughly 96
-# missed triggers. Generous on purpose: this check's value is catching a
-# permanent stop, and a tight threshold would trade that for false alarms during
+# The tracer fires hourly, so a full day of silence is roughly 24 missed
+# triggers. Generous on purpose: this check's value is catching a permanent
+# stop, and a tight threshold would trade that for false alarms during
 # ordinary maintenance.
 SILENT_STOP_HOURS = 24
 
@@ -927,6 +934,511 @@ def _build_identity(conn: psycopg.Connection) -> list[Finding]:
 
 
 # ---------------------------------------------------------------------------
+# The 2026-09-11 additions: the failure modes the measurement review found
+# this roster blind to. Same discipline as everything above -- each check
+# reads ROWS (publications, approvals, link_clicks, metrics_timeseries),
+# never a job's own bookkeeping, and returns [] on an empty database so a
+# fresh install and the test suite stay quiet.
+# ---------------------------------------------------------------------------
+
+#: Constant subjects, for the same suppression reason as `BUCKET_SUBJECT`:
+#: one backup pipeline, one metrics stream, one approvals queue -- every
+#: sweep that finds each broken is the SAME alert.
+BACKUPS_SUBJECT = "backups"
+METRICS_STREAM_SUBJECT = "metrics-stream"
+APPROVALS_SUBJECT = "approvals"
+LINK_CLICKS_SUBJECT = "link-clicks"
+
+#: Two daily backup cadences plus nothing. One missed 03:30 backup is a blip
+#: -- the machine was off overnight, Windows Update owned the window. Two in
+#: a row is a stopped job, and every day it stays stopped widens the data-loss
+#: window the backups exist to bound.
+BACKUP_STALE_HOURS = 48
+
+#: One metrics-collector cadence (daily, 04:15) plus half. The collector has
+#: its own gap detector, but that detector runs INSIDE `metrics_job` -- a
+#: collector that stops being scheduled at all pages nothing. This is the
+#: outside view: readings themselves, by `max(collected_at)`, with no event
+#: consulted (the D-43/CR-01 rows-not-bookkeeping rule).
+METRICS_SILENT_HOURS = 36
+
+#: How long an APPROVED item may sit with no published publication before the
+#: gap is a finding. The publish tick runs every ten minutes, so six hours is
+#: ~36 chances it declined or failed to take -- far past any transient.
+PUBLISH_STUCK_HOURS = 6
+
+#: How long an approval may sit undecided before the silence stops meaning
+#: "the operator is busy" and starts meaning "the Telegram ask was missed or
+#: lost". Half a day: the operator sleeps eight hours, and a question that
+#: outlives a night AND a morning has fallen off the phone's screen.
+APPROVAL_UNANSWERED_HOURS = 12
+
+#: The link-click observation window. 72 hours covers the burst window in
+#: which a social post earns nearly all the clicks it will ever get; posts
+#: older than that legitimately go quiet and are not evidence of anything.
+LINK_CLICK_WINDOW_HOURS = 72
+
+
+def _backup_recency(conn: psycopg.Connection) -> list[Finding]:
+    """
+    Are backups still happening, and did the last attempt succeed?
+
+    `backup_job` deliberately swallows failures (a raise into APScheduler
+    kills every later run of the job), which made a broken backup pipeline
+    INVISIBLE: `backup.failed` was written to the event stream and nothing
+    ever read it. This reads it.
+
+    Silent when NO backup event has ever been written -- a fresh install (and
+    every truncated test database) has not failed at anything yet, and firing
+    there is how an alert earns its mute. The first completed backup starts
+    the clock.
+    """
+    row = conn.execute(
+        """
+        SELECT max(ts) FILTER (WHERE category = 'backup.completed'),
+               EXTRACT(EPOCH FROM (
+                   now() - max(ts) FILTER (WHERE category = 'backup.completed')
+               )) / 3600,
+               max(ts) FILTER (WHERE category = 'backup.failed')
+          FROM events
+         WHERE category IN ('backup.completed', 'backup.failed')
+        """
+    ).fetchone()
+    completed_at, hours_since, failed_at = row if row else (None, None, None)
+
+    if completed_at is None and failed_at is None:
+        return []
+
+    if completed_at is None:
+        return [
+            Finding(
+                kind="backup.stale",
+                subject=BACKUPS_SUBJECT,
+                title="Backups are failing and none has ever completed",
+                body=(
+                    f"backup.failed was recorded at {failed_at} and no "
+                    f"backup.completed exists at all. There is NOTHING to "
+                    f"restore from. Run `.venv\\Scripts\\python.exe -m "
+                    f"ops.backup` by hand and read the traceback."
+                ),
+                detail={"last_failed_at": failed_at},
+            )
+        ]
+
+    if failed_at is not None and failed_at > completed_at:
+        return [
+            Finding(
+                kind="backup.stale",
+                subject=BACKUPS_SUBJECT,
+                title="The most recent backup attempt failed",
+                body=(
+                    f"backup.failed at {failed_at} is newer than the last "
+                    f"backup.completed at {completed_at}. Until a backup "
+                    f"completes again, the newest restorable snapshot ages by "
+                    f"a day per day."
+                ),
+                detail={
+                    "last_completed_at": completed_at,
+                    "last_failed_at": failed_at,
+                },
+            )
+        ]
+
+    if float(hours_since) >= BACKUP_STALE_HOURS:
+        return [
+            Finding(
+                kind="backup.stale",
+                subject=BACKUPS_SUBJECT,
+                title=f"No completed backup for {int(hours_since)} hours",
+                body=(
+                    f"The last backup.completed was {completed_at} -- past "
+                    f"{BACKUP_STALE_HOURS}h, which is two missed daily "
+                    f"cadences. One miss is a machine that was off overnight; "
+                    f"two is a job that has stopped, silently, and every "
+                    f"further day widens the data-loss window."
+                ),
+                detail={
+                    "last_completed_at": completed_at,
+                    "stale_hours": int(hours_since),
+                },
+            )
+        ]
+    return []
+
+
+def _metrics_stream(conn: psycopg.Connection) -> list[Finding]:
+    """
+    Is the metrics WAREHOUSE still receiving readings for posts that expect them?
+
+    Rows, not bookkeeping (D-43/CR-01): the question is answered from
+    `metrics_timeseries.collected_at` against live `publications` rows, never
+    from `metrics.collected` events -- a detector that reads the collector's
+    own diary reports a healthy cycle for exactly the failure it exists to
+    catch. Publications stop expecting collection when the operator marks
+    them `metrics_state = 'unreadable'` (migration 012) or when they age past
+    the platform retention horizon, so a database of only-old posts goes
+    quiet here without a finding.
+    """
+    try:
+        from metrics.collector import RETENTION_DAYS
+    except Exception as exc:  # noqa: BLE001 - a sweep must survive a broken import
+        return [
+            Finding(
+                kind="metrics.stream_silent",
+                subject=METRICS_STREAM_SUBJECT,
+                title="The metrics-stream check could not run",
+                body=f"metrics.collector was unimportable: {exc!s}",
+            )
+        ]
+
+    row = conn.execute(
+        """
+        SELECT count(*),
+               (SELECT max(collected_at) FROM metrics_timeseries),
+               EXTRACT(EPOCH FROM (
+                   now() - (SELECT max(collected_at) FROM metrics_timeseries)
+               )) / 3600
+          FROM publications p
+         WHERE p.status = 'published'
+           AND p.metrics_state IS NULL
+           AND p.published_at > now() - make_interval(days => %s)
+           AND p.published_at < now() - make_interval(hours => %s)
+        """,
+        (RETENTION_DAYS, METRICS_SILENT_HOURS),
+    ).fetchone()
+    expecting, latest, silent_hours = row
+
+    if not expecting:
+        return []
+    if latest is not None and float(silent_hours) < METRICS_SILENT_HOURS:
+        return []
+
+    return [
+        Finding(
+            kind="metrics.stream_silent",
+            subject=METRICS_STREAM_SUBJECT,
+            title="Metrics collection has gone silent",
+            body=(
+                f"{expecting} live publication(s) expect collection and the "
+                f"newest reading in metrics_timeseries is "
+                f"{'absent entirely' if latest is None else f'{int(float(silent_hours))}h old ({latest})'} "
+                f"-- past the {METRICS_SILENT_HOURS}h threshold (one daily "
+                f"collector cadence plus half). Instagram deletes Insights at "
+                f"90 days [V], so a silent stream is not a delayed reading, "
+                f"it is a permanently narrowing one."
+            ),
+            detail={
+                "expecting_publications": expecting,
+                "last_collected_at": latest,
+                "silent_hours": None if latest is None else int(float(silent_hours)),
+            },
+        )
+    ]
+
+
+def _publish_stuck(conn: psycopg.Connection) -> list[Finding]:
+    """
+    Publications that failed, and approvals whose post never went out.
+
+    Two subjects under one kind, because they are the two halves of the same
+    promise: a human said yes (or the wire was tried) and the post is not up.
+    The failed-publications half has NO age threshold -- a 'failed' row is
+    already a terminal verdict about a real platform attempt, and it does not
+    become less broken by being recent. The approved-but-unpublished half
+    waits `PUBLISH_STUCK_HOURS`, because the publish tick legitimately takes
+    minutes between the tap and the wire.
+    """
+    findings: list[Finding] = []
+
+    row = conn.execute(
+        "SELECT count(*), max(published_at), array_agg(id ORDER BY id) "
+        "FROM publications WHERE status = 'failed'"
+    ).fetchone()
+    failed_count, _, failed_ids = row
+    if failed_count:
+        findings.append(
+            Finding(
+                kind="publish.stuck",
+                subject="failed_publications",
+                title=f"{failed_count} publication(s) in status 'failed'",
+                body=(
+                    f"publications {failed_ids} are 'failed': a platform call "
+                    f"was attempted and did not land, AFTER the operator "
+                    f"approved the post. Each row's `error` column says what "
+                    f"the platform answered. Nothing retries these "
+                    f"automatically -- REQ-001 forbids a retry loop that "
+                    f"could double-post -- so each needs a human verdict."
+                ),
+                detail={"count": failed_count, "publication_ids": failed_ids},
+            )
+        )
+
+    row = conn.execute(
+        """
+        SELECT count(*), min(a.decided_at), array_agg(a.content_item_id ORDER BY a.id)
+          FROM approvals a
+         WHERE a.decision = 'approved'
+           AND a.decided_at < now() - make_interval(hours => %s)
+           AND NOT EXISTS (
+               SELECT 1 FROM publications p
+                WHERE p.content_item_id = a.content_item_id
+                  AND p.status = 'published'
+           )
+        """,
+        (PUBLISH_STUCK_HOURS,),
+    ).fetchone()
+    stuck_count, oldest_decided, stuck_items = row
+    if stuck_count:
+        findings.append(
+            Finding(
+                kind="publish.stuck",
+                subject="approved_unpublished",
+                title=(
+                    f"{stuck_count} approved item(s) still unpublished after "
+                    f"{PUBLISH_STUCK_HOURS}h"
+                ),
+                body=(
+                    f"Content item(s) {stuck_items} were approved (oldest "
+                    f"decision {oldest_decided}) and no 'published' "
+                    f"publication exists for them. The operator said yes and "
+                    f"the system did not follow through -- at a 10-minute "
+                    f"tick cadence, {PUBLISH_STUCK_HOURS}h is dozens of "
+                    f"chances it declined or died taking."
+                ),
+                detail={
+                    "count": stuck_count,
+                    "content_item_ids": stuck_items,
+                    "oldest_decided_at": oldest_decided,
+                },
+            )
+        )
+    return findings
+
+
+def _stale_approvals(conn: psycopg.Connection) -> list[Finding]:
+    """
+    Approval asks the operator never answered.
+
+    The Telegram ask is one message on one phone; it can be missed, and the
+    publish tick deliberately does NOT re-ask (silence is not a rejection,
+    and a nag loop trains the operator to tap without reading). So a pending
+    approval older than half a day gets exactly one durable second chance:
+    this finding.
+    """
+    row = conn.execute(
+        """
+        SELECT count(*), min(requested_at), array_agg(content_item_id ORDER BY id)
+          FROM approvals
+         WHERE decided_at IS NULL
+           AND requested_at < now() - make_interval(hours => %s)
+        """,
+        (APPROVAL_UNANSWERED_HOURS,),
+    ).fetchone()
+    count, oldest, item_ids = row
+    if not count:
+        return []
+    return [
+        Finding(
+            kind="approval.unanswered",
+            subject=APPROVALS_SUBJECT,
+            title=f"{count} approval(s) awaiting a decision for over "
+            f"{APPROVAL_UNANSWERED_HOURS}h",
+            body=(
+                f"Content item(s) {item_ids} have pending approvals (oldest "
+                f"asked {oldest}) and no decision. The original Telegram ask "
+                f"was probably missed or lost -- decide them from the "
+                f"dashboard's approvals page, or wait for the next publish "
+                f"tick's offer if the ask window re-opens."
+            ),
+            detail={
+                "count": count,
+                "content_item_ids": item_ids,
+                "oldest_requested_at": oldest,
+            },
+        )
+    ]
+
+
+def _link_click_stream(conn: psycopg.Connection) -> list[Finding]:
+    """
+    Is the one sensor the north-star metric has actually sensing?
+
+    D-70's `link_clicks` table is written by a Vercel function from public
+    requests -- a WHOLLY separate deployment from this orchestrator, so no
+    other check here would notice it breaking. Two very different findings:
+
+      * ZERO clicks for tracked posts published in the window is INFO, never
+        a page: new posts legitimately get none, and content that earns no
+        clicks is a performance fact for Stage 6, not an ops fault. The
+        finding exists so the dashboard shows the sensor's reading, not so a
+        phone buzzes about organic reach.
+      * The QUERY failing is a warning: the table is unreadable, and every
+        Stage 6 read of the north-star sensor will fail the same way.
+    """
+    try:
+        row = conn.execute(
+            """
+            SELECT count(*),
+                   COALESCE(sum(c.clicks), 0)
+              FROM publications p
+              JOIN content_items i ON i.id = p.content_item_id
+              LEFT JOIN LATERAL (
+                  SELECT count(*) AS clicks
+                    FROM link_clicks lc
+                   WHERE lc.post_uuid = i.uuid::text
+              ) c ON true
+             WHERE p.status = 'published'
+               AND p.published_at > now() - make_interval(hours => %s)
+               AND EXISTS (
+                   SELECT 1 FROM content_variants v
+                    WHERE v.content_item_id = i.id
+                      AND v.attribution_url IS NOT NULL
+               )
+            """,
+            (LINK_CLICK_WINDOW_HOURS,),
+        ).fetchone()
+    except Exception as exc:  # noqa: BLE001 - a broken sensor table must not kill the sweep
+        return [
+            Finding(
+                kind="link_clicks.unreadable",
+                subject=LINK_CLICKS_SUBJECT,
+                title="The link-click sensor could not be read",
+                body=(
+                    f"The link_clicks recency query failed: {exc!s}. This is "
+                    f"the north-star metric's only sensor (D-70), and Stage 6 "
+                    f"reads it the same way this check just tried to."
+                ),
+            )
+        ]
+
+    tracked_posts, clicks = int(row[0]), int(row[1])
+    if tracked_posts == 0 or clicks > 0:
+        return []
+    return [
+        Finding(
+            kind="link_clicks.quiet",
+            subject=LINK_CLICKS_SUBJECT,
+            title=(
+                f"{tracked_posts} tracked post(s) in {LINK_CLICK_WINDOW_HOURS}h, "
+                f"zero recorded clicks"
+            ),
+            body=(
+                f"{tracked_posts} post(s) published with a tracked /g/ link "
+                f"in the last {LINK_CLICK_WINDOW_HOURS}h have no link_clicks "
+                f"rows. Informational only: new posts legitimately earn zero "
+                f"clicks, and this is the sensor's honest reading rather than "
+                f"a fault. If it stays zero across many posts, check the "
+                f"Vercel redirector before concluding the content is at fault."
+            ),
+            detail={
+                "tracked_posts": tracked_posts,
+                "clicks": clicks,
+                "window_hours": LINK_CLICK_WINDOW_HOURS,
+            },
+        )
+    ]
+
+
+#: (pipeline_type, cadence-flag reader name, maximum expected gap in hours,
+#:  evidence event categories). The gaps are deliberately GENEROUS multiples
+#: of each cadence -- generation ticks every 30 minutes, so 24h of nothing is
+#: ~48 missed ticks; the weekly and monthly crons get a day-plus past their
+#: period, clearing the scheduler's own misfire grace and the startup
+#: catch-up so this only fires when both of those have already lost.
+CADENCE_EXPECTATIONS: tuple[tuple[str, str, int, tuple[str, ...]], ...] = (
+    ("generation", "generation_trigger_enabled", 24, ()),
+    ("publish", "publish_trigger_enabled", 24, ("publish.tick",)),
+    ("research", "research_trigger_enabled", 8 * 24, ()),
+    ("strategy", "strategy_trigger_enabled", 33 * 24, ()),
+    ("learning", "learning_trigger_enabled", 33 * 24, ()),
+)
+
+
+def _cadence_gaps(conn: psycopg.Connection) -> list[Finding]:
+    """
+    Has every ENABLED pipeline's trigger fired within its cadence period?
+
+    The gap this closes: APScheduler holds its schedule in memory, so a job
+    that silently stops being scheduled -- a registration bug, a crashed
+    executor thread, a flag/build mismatch -- leaves no error anywhere. The
+    database remembers every run and every deliberate skip, so the question
+    is answerable from rows.
+
+    Evidence of a trigger firing is a `pipeline_runs` row OR a deliberate
+    skip event (`*.tick_skipped_preflight` / `*.tick_skipped_backoff` -- a
+    trigger that ran and correctly declined is not a dead cadence). The
+    publish trigger opens no runs by design, so its evidence is the
+    `publish.tick` event alone.
+
+    Silent for a pipeline with NO history at all: a freshly enabled cadence
+    has not missed anything yet (the same no-history rule the startup
+    catch-up applies), and a fresh install would otherwise page about five
+    pipelines at once.
+    """
+    from config import settings
+
+    findings: list[Finding] = []
+    for pipeline_type, flag_name, max_gap_hours, extra_categories in (
+        CADENCE_EXPECTATIONS
+    ):
+        try:
+            if not getattr(settings, flag_name)():
+                continue
+        except Exception:  # noqa: BLE001 - a broken flag reader is not a cadence gap
+            logger.exception("could not read %s; skipping its cadence check", flag_name)
+            continue
+
+        categories = list(extra_categories) + [
+            f"{pipeline_type}.tick_skipped_preflight",
+            f"{pipeline_type}.tick_skipped_backoff",
+        ]
+        row = conn.execute(
+            """
+            SELECT GREATEST(
+                       (SELECT max(started_at) FROM pipeline_runs
+                         WHERE pipeline_type = %s),
+                       (SELECT max(ts) FROM events WHERE category = ANY(%s))
+                   ) AS last_evidence,
+                   EXTRACT(EPOCH FROM (now() - GREATEST(
+                       (SELECT max(started_at) FROM pipeline_runs
+                         WHERE pipeline_type = %s),
+                       (SELECT max(ts) FROM events WHERE category = ANY(%s))
+                   ))) / 3600
+            """,
+            (pipeline_type, categories, pipeline_type, categories),
+        ).fetchone()
+        last_evidence, gap_hours = row
+        if last_evidence is None:
+            continue
+        if float(gap_hours) < max_gap_hours:
+            continue
+        findings.append(
+            Finding(
+                kind="pipeline.cadence_gap",
+                subject=pipeline_type,
+                title=f"The {pipeline_type} cadence has gone quiet",
+                body=(
+                    f"{flag_name} is true, but the {pipeline_type} trigger "
+                    f"last left evidence (a run, or a deliberate skip) "
+                    f"{int(float(gap_hours))}h ago ({last_evidence}) -- past "
+                    f"its {max_gap_hours}h expectation. The scheduler thinks "
+                    f"it is running this; the database says it is not. "
+                    f"Restart the service and watch for "
+                    f"`scheduler.catchup_fired`:\n"
+                    f"    nssm restart MediaSystemOrchestrator"
+                ),
+                detail={
+                    "pipeline_type": pipeline_type,
+                    "last_evidence": last_evidence,
+                    "gap_hours": int(float(gap_hours)),
+                    "max_gap_hours": max_gap_hours,
+                },
+            )
+        )
+    return findings
+
+
+# ---------------------------------------------------------------------------
 # Severity
 # ---------------------------------------------------------------------------
 
@@ -936,6 +1448,12 @@ def _build_identity(conn: psycopg.Connection) -> list[Finding]:
 #: PRECONDITION rather than a system that has stopped: nothing is failing yet
 #: and nothing has been lost, but the next run of the affected lane will fail.
 #: Everything else is a system that is already not doing its job.
+#: `info` (added 2026-09-11) is a third tier below `warning`, for the one
+#: finding class that is a READING rather than a problem: the link-click
+#: sensor honestly reporting zero. Info findings are recorded as
+#: `health.finding` events for the dashboard and NEVER paged -- paging a
+#: phone about a new post's legitimate zero clicks, hourly, is how a pager
+#: gets muted.
 SEVERITY_BY_KIND: dict[str, str] = {
     "pipeline.stalled": "critical",
     "spend.refused": "critical",
@@ -947,6 +1465,20 @@ SEVERITY_BY_KIND: dict[str, str] = {
     "credential.stale": "critical",
     "scrape.block_rate": "warning",
     "orchestrator.stale_build": "critical",
+    # The 2026-09-11 additions. `backup.stale`, `metrics.stream_silent` and
+    # `publish.stuck` are systems already not doing their job -- the
+    # docstring's own rule puts them at critical. `approval.unanswered` is a
+    # nudge about a human's inbox, nothing failing yet: warning.
+    # `link_clicks.unreadable` is a broken read of a sensor whose zero is
+    # informational: warning. `pipeline.cadence_gap` is scheduled work not
+    # happening at all: critical.
+    "backup.stale": "critical",
+    "metrics.stream_silent": "critical",
+    "publish.stuck": "critical",
+    "approval.unanswered": "warning",
+    "link_clicks.quiet": "info",
+    "link_clicks.unreadable": "warning",
+    "pipeline.cadence_gap": "critical",
 }
 
 
@@ -973,6 +1505,12 @@ CHECKS = (
     _stale_credentials,
     _block_rate,
     _build_identity,
+    _backup_recency,
+    _metrics_stream,
+    _publish_stuck,
+    _stale_approvals,
+    _link_click_stream,
+    _cadence_gaps,
 )
 
 
@@ -1048,6 +1586,11 @@ def check_health(
             body=finding.body,
             detail=finding.detail,
         )
+        if severity_for(finding.kind) == "info":
+            # Recorded above, never paged. Info is the tier for readings, not
+            # problems -- see the note on SEVERITY_BY_KIND. The dashboard
+            # renders the event; the phone stays quiet.
+            continue
         if finding.key in suppressed:
             logger.info("finding %s suppressed by cooldown", finding.key)
             continue
@@ -1084,6 +1627,65 @@ def check_health(
     return findings
 
 
+#: How long the DIRECT database-unreachable page stays quiet after one is
+#: sent. Six hours, matching `orchestrator.state_machine.PAGE_COOLDOWN` by
+#: value rather than import (that dedupe lives in the database, which is
+#: exactly what is unreachable when this fires): a dead database re-announces
+#: itself a few times a day without burying the phone under 144 sweeps'
+#: worth of identical pages. In-process state, so a service restart re-arms
+#: it -- the correct direction, since a restart is when the operator most
+#: needs to hear the database is still gone.
+DB_UNREACHABLE_PAGE_COOLDOWN_HOURS = 6
+
+_last_db_unreachable_page_monotonic: float | None = None
+
+
+def _page_db_unreachable(notifier: Any, error: str) -> None:
+    """
+    Page WITHOUT the database, at most once per cooldown per process.
+
+    Every other alert path in this system -- page dedupe, dead letters, the
+    health findings themselves -- needs a working database before it reaches
+    Telegram, so "the database is gone" was the one failure the whole
+    alerting stack was structurally unable to report. This is the exception:
+    straight to the notifier, deduped by an in-process timestamp because the
+    durable dedupe table is on the far side of the outage.
+    """
+    global _last_db_unreachable_page_monotonic
+    import time
+
+    if notifier is None:
+        return
+    now = time.monotonic()
+    if (
+        _last_db_unreachable_page_monotonic is not None
+        and now - _last_db_unreachable_page_monotonic
+        < DB_UNREACHABLE_PAGE_COOLDOWN_HOURS * 3600
+    ):
+        logger.info("database-unreachable page suppressed by in-process cooldown")
+        return
+    # Stamped BEFORE the send attempt: a notifier that is also failing must
+    # not be hammered once per ten-minute sweep.
+    _last_db_unreachable_page_monotonic = now
+    try:
+        notifier.page(
+            "The health job cannot reach the database",
+            (
+                f"Every health check, every dead letter and every deduped "
+                f"page depends on the database, so while it is unreachable "
+                f"this page is the ONLY alarm there is. The sweep failed "
+                f"with: {error}\n\n"
+                f"At most one of these per "
+                f"{DB_UNREACHABLE_PAGE_COOLDOWN_HOURS}h per process; the "
+                f"external watchdog (ops/watchdog.py, Task Scheduler) is the "
+                f"backstop if this process dies entirely."
+            ),
+            kind="health.db_unreachable",
+        )
+    except Exception:
+        logger.exception("could not deliver the database-unreachable page")
+
+
 def health_job() -> list[Finding]:
     """
     Scheduler entrypoint. Owns its connection; never raises into APScheduler.
@@ -1091,6 +1693,13 @@ def health_job() -> list[Finding]:
     A health check that kills its own job removes the thing watching for silent
     failure -- which is itself a silent failure, and the most ironic possible
     one.
+
+    When `get_conn()` itself fails -- or the sweep dies partway, which over a
+    networked pooler almost always means the same dead connection -- the
+    operator is paged DIRECTLY, skipping every DB-dependent dedupe, because a
+    health job that goes quiet precisely when the database disappears is a
+    watchdog that dies with the thing it watches. Bounded by an in-process
+    cooldown; see `_page_db_unreachable`.
     """
     from db.client import get_conn
     from notify import build_notifier
@@ -1104,8 +1713,9 @@ def health_job() -> list[Finding]:
     try:
         with get_conn() as conn:
             return check_health(conn, notifier)
-    except Exception:
+    except Exception as exc:
         logger.exception("health check failed")
+        _page_db_unreachable(notifier, f"{type(exc).__name__}: {exc}")
         return []
 
 
