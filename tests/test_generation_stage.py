@@ -891,17 +891,25 @@ def test_a_gate_failure_dead_letters_the_variant_and_the_stage_completes(
     port = StagePort(background)
     result = tick(db_conn, seeded, port, tmp_path, classifier=garbled_classifier)
 
-    assert len(result["gate_failed"]) == 1
-    variant_id, selected, qa = db_conn.execute(
+    # A vision refusal is a STOCHASTIC gate, so the item gets exactly one
+    # automatic re-render of the same brief before it is terminal -- two
+    # gate_failed records (the original and the retry), two variants, two
+    # submits, and then nothing, ever, without a human.
+    assert len(result["gate_failed"]) == 2
+    assert port.submits == 2
+    rows = db_conn.execute(
         "SELECT id, is_selected, qa_json FROM content_variants "
-        "WHERE content_item_id = %s",
+        "WHERE content_item_id = %s ORDER BY id",
         (seeded["item_id"],),
-    ).fetchone()
+    ).fetchall()
+    assert len(rows) == 2
+    variant_id, selected, qa = rows[0]
     assert selected is False
     assert qa["vision_qa"]["passed"] is False
+    assert all(r[1] is False for r in rows)
 
     payload = db_conn.execute(
-        "SELECT error_payload FROM dead_letter WHERE stage_id = %s",
+        "SELECT error_payload FROM dead_letter WHERE stage_id = %s ORDER BY id",
         (seeded["stage_id"],),
     ).fetchone()[0]
     if isinstance(payload, str):
@@ -916,10 +924,212 @@ def test_a_gate_failure_dead_letters_the_variant_and_the_stage_completes(
         "SELECT status FROM content_items WHERE id = %s", (seeded["item_id"],)
     ).fetchone()[0] == generation_stage.STATUS_GATE_FAILED
 
-    # And the next tick does not regenerate it.
+    # And the next tick does not regenerate it -- the retry budget is spent,
+    # structurally (two variants exist), so later ticks find nothing to do.
     before = port.submits
     tick(db_conn, seeded, port, tmp_path, n=2, classifier=garbled_classifier)
     assert port.submits == before
+
+
+# ---------------------------------------------------------------------------
+# 4b. The bounded stochastic retry: one toss, never for a deliberate refusal
+# ---------------------------------------------------------------------------
+#
+# Before this existed EVERY gate refusal was terminal: a one-off vision flake
+# or a pHash collision permanently forfeited the calendar slot, and only
+# `ops/regenerate.py` -- a human, a reason, a fresh art-direction call --
+# could get it back. The retry replays the SAME persisted brief exactly once,
+# ledgered and cap-checked through `generate_variant` like any generation, and
+# never fires for a refusal that judged the CONTENT (compliance, safety, the
+# D-69 panel block) rather than one render's pixels.
+
+
+class TwoImagePort(StagePort):
+    """A port whose second render is a genuinely different picture.
+
+    The retry regenerates the same brief, and with `StagePort` returning one
+    fixed file the retry would be pixel-identical to the refused render --
+    which the pHash gate then correctly refuses as a duplicate. Production
+    renders are stochastic; this port models that."""
+
+    def __init__(self, images):
+        super().__init__(images[0])
+        self.images = list(images)
+        self._by_job: dict[str, pathlib.Path] = {}
+
+    def submit(self, request):
+        answer = super().submit(request)
+        self._by_job[answer["job_id"]] = self.images[
+            (self.submits - 1) % len(self.images)
+        ]
+        return answer
+
+    def poll(self, job_id):
+        record = super().poll(job_id)
+        if record.get("status") == "completed":
+            record["result_url"] = self._by_job[job_id].as_uri()
+        return record
+
+
+@pytest.fixture()
+def second_background(tmp_path_factory) -> pathlib.Path:
+    """A 4:5 background pHash-distant from `background`'s flat field."""
+    import random
+
+    rng = random.Random(68)
+    image = Image.new("RGB", (1080, 1350))
+    image.putdata(
+        [
+            (rng.randrange(256), rng.randrange(256), rng.randrange(256))
+            for _ in range(1080 * 1350)
+        ]
+    )
+    path = tmp_path_factory.mktemp("bg2") / "bg2.png"
+    image.save(path)
+    return path
+
+
+def test_a_stochastic_failure_retries_once_and_a_clean_retry_is_selected(
+    seeded, db_conn, background, second_background, tmp_path
+):
+    """
+    The recovery this exists to buy: gate noise costs a re-render, not the
+    slot. The first render fails vision; the retry -- the same brief, the same
+    approved words -- passes everything and the item ends 'generated'.
+    """
+    calls = {"vision": 0}
+
+    def flaky_classifier(image_path, *, schema, prompt, **kwargs):
+        if schema is VisionQAResult:
+            calls["vision"] += 1
+            return VisionQAResult(
+                garbled_text=calls["vision"] == 1,
+                visible_artifacts=False,
+                warped_logo=False,
+                brand_color_match=True,
+                aesthetic_score=8,
+            )
+        return SafetyResult(
+            contains_minor=False, nsfw=False, gambling_positioning_violation=False
+        )
+
+    port = TwoImagePort([background, second_background])
+    result = tick(db_conn, seeded, port, tmp_path, classifier=flaky_classifier)
+
+    assert port.submits == 2
+    assert len(result.get("retried", [])) == 1
+    assert db_conn.execute(
+        "SELECT status FROM content_items WHERE id = %s", (seeded["item_id"],)
+    ).fetchone()[0] == generation_stage.STATUS_GENERATED
+
+    # The retry replayed the PERSISTED brief -- same scene prompt, same words
+    # the first render's gates judged -- not a fresh direction call.
+    requests = [
+        r[2] if isinstance(r[2], dict) else json.loads(r[2])
+        for r in jobs_for(db_conn, seeded["item_id"])
+    ]
+    assert len(requests) == 2
+    assert requests[0]["prompt"].startswith(SCENE)
+    assert requests[1]["prompt"].startswith(SCENE)
+
+    # Event-logged, before the spend, with what it was reacting to.
+    events = db_conn.execute(
+        "SELECT detail FROM events WHERE category = 'generation.stochastic_retry'"
+    ).fetchall()
+    assert len(events) == 1
+    detail = events[0][0] if isinstance(events[0][0], dict) else json.loads(events[0][0])
+    assert detail["content_item_id"] == seeded["item_id"]
+    assert "vision_qa" in detail["failed_gates"]
+
+
+def test_the_retry_is_ledgered_and_runs_through_the_spend_guard(
+    seeded, db_conn, background, second_background, tmp_path
+):
+    """
+    REQ-009: the retry is a generation like any other -- its clip is priced,
+    its ledger row written before the platform call, by the same code path.
+    Two submits, two 'generation' ledger rows.
+    """
+    port = TwoImagePort([background, second_background])
+    tick(db_conn, seeded, port, tmp_path, classifier=garbled_classifier)
+
+    rows = db_conn.execute(
+        "SELECT count(*) FROM cost_ledger WHERE asset_id = %s "
+        "AND category = 'generation'",
+        (seeded["asset_id"],),
+    ).fetchone()[0]
+    assert rows == port.submits == 2
+
+
+def test_a_safety_refusal_is_never_retried(seeded, db_conn, background, tmp_path):
+    """
+    The deliberate half of the split. An 18+ refusal is a judgement about the
+    CONTENT with no override path -- looping against it terminates at the
+    frame that finally slips past, which is the exact argument `generate_copy`
+    makes for never retrying compliance. One submit, one variant, terminal.
+    """
+
+    def minor_classifier(image_path, *, schema, prompt, **kwargs):
+        if schema is VisionQAResult:
+            return VisionQAResult(
+                garbled_text=False,
+                visible_artifacts=False,
+                warped_logo=False,
+                brand_color_match=True,
+                aesthetic_score=8,
+            )
+        return SafetyResult(
+            contains_minor=True, nsfw=False, gambling_positioning_violation=False
+        )
+
+    port = StagePort(background)
+    result = tick(db_conn, seeded, port, tmp_path, classifier=minor_classifier)
+
+    assert port.submits == 1
+    assert len(result["gate_failed"]) == 1
+    assert result.get("retried", []) == []
+    count = db_conn.execute(
+        "SELECT count(*) FROM content_variants WHERE content_item_id = %s",
+        (seeded["item_id"],),
+    ).fetchone()[0]
+    assert count == 1
+    assert db_conn.execute(
+        "SELECT count(*) FROM events WHERE category = 'generation.stochastic_retry'"
+    ).fetchone()[0] == 0
+
+
+def test_the_stochastic_split_is_what_the_helper_says_it_is():
+    """The classification rules, held directly -- no DB, no render."""
+    ran_and_failed = {"passed": False, "skipped": False}
+    passed = {"passed": True, "skipped": False}
+    skipped = {"passed": False, "skipped": True}
+
+    # Nothing to judge is not "retry it".
+    assert not generation_stage._stochastic_only_failure(None)
+    assert not generation_stage._stochastic_only_failure({})
+
+    # A stochastic gate that RAN and refused: retryable.
+    assert generation_stage._stochastic_only_failure(
+        {"spec": passed, "phash": passed, "vision_qa": ran_and_failed}
+    )
+    # Skipped verdicts are consequences, not failures of their own.
+    assert generation_stage._stochastic_only_failure(
+        {"spec": ran_and_failed, "vision_qa": skipped, "safety": skipped}
+    )
+
+    # The three deliberate refusals veto, whatever else failed.
+    assert not generation_stage._stochastic_only_failure(
+        {"vision_qa": ran_and_failed, "safety": ran_and_failed}
+    )
+    from generation.qa_gates import COMPLIANCE_KEY
+    from sandbox.gates import SANDBOX_BLOCK_KEY
+
+    assert not generation_stage._stochastic_only_failure(
+        {COMPLIANCE_KEY: {"passed": False}, "spec": ran_and_failed}
+    )
+    assert not generation_stage._stochastic_only_failure(
+        {"vision_qa": ran_and_failed, SANDBOX_BLOCK_KEY: {"blocked": True}}
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1520,3 +1730,132 @@ def test_an_asset_WITH_work_still_fails_loudly_on_a_missing_kit(
             brand_kit_root=empty_root,
         )
     assert "working-brand" in str(caught.value)
+
+
+# ---------------------------------------------------------------------------
+# 9. The brief threads what the calendar assigned and what the cut will say
+# ---------------------------------------------------------------------------
+
+
+def test_the_copy_attributes_reach_the_copywriter(
+    seeded, db_conn, background, tmp_path
+):
+    """
+    The allocator assigns hook/cta/length per item and Stage 6 credits them
+    per post; a copywriter that never hears about them leaves the learning
+    loop scoring attributes the caption never obeyed. The stage must hand
+    them from the brief to `generate_copy` explicitly.
+    """
+    briefed = ItemBrief(
+        occasion_brief="a calm Sunday afternoon card game",
+        scene_prompt=SCENE,
+        platform="instagram",
+        job_type=JOB_TYPE,
+        kind="image",
+        hook_type="question",
+        cta_type="comment",
+        length_bucket="short",
+        params={"aspect_ratio": "4:5"},
+    )
+    seen: list[dict] = []
+
+    def recording_copywriter(conn, **kwargs):
+        seen.append(kwargs)
+        return FakeCopy()
+
+    port = StagePort(background)
+    tick(
+        db_conn,
+        seeded,
+        port,
+        tmp_path,
+        brief_for=lambda conn, item: briefed,
+        copywriter=recording_copywriter,
+    )
+    assert seen, "the copywriter was never called"
+    assert seen[0]["hook_type"] == "question"
+    assert seen[0]["cta_type"] == "comment"
+    assert seen[0]["length_bucket"] == "short"
+
+
+def test_art_directed_brief_threads_attributes_and_caption_lines(monkeypatch):
+    """
+    `PostBrief` -> `ItemBrief`, field for field: the shot list, the burned
+    caption lines the operator approves, and the calendar's copy attributes
+    off the `content_attributes` row. Monkeypatched at the two seams because
+    the threading -- not the direction call -- is what this holds.
+    """
+    from types import SimpleNamespace
+
+    from generation.art_direction import PostBrief
+
+    direction = SimpleNamespace(
+        platform="instagram",
+        format="reel",
+        hook_type="question",
+        cta_type="comment",
+        length_bucket="short",
+        layout_tactic="",
+    )
+    brief = PostBrief(
+        occasion_brief="the moment a run forms",
+        scene_prompt="hands fanning cards on a kitchen table, no people",
+        aspect_ratio="9:16",
+        clip_prompts=("shot one", "shot two", "shot three"),
+        caption_lines=("Deal yourself in", "Meld and knock", "Play free today"),
+    )
+    monkeypatch.setattr(
+        generation_stage.art_direction, "load_direction", lambda conn, i: direction
+    )
+    monkeypatch.setattr(
+        generation_stage.art_direction,
+        "direct_one_post",
+        lambda conn, i, direction=None: brief,
+    )
+
+    item_brief = generation_stage.art_directed_brief(None, {"id": 7, "kind": "video"})
+    assert item_brief.caption_lines == (
+        "Deal yourself in",
+        "Meld and knock",
+        "Play free today",
+    )
+    assert item_brief.clip_prompts == ("shot one", "shot two", "shot three")
+    assert item_brief.hook_type == "question"
+    assert item_brief.cta_type == "comment"
+    assert item_brief.length_bucket == "short"
+
+
+def test_a_video_brief_with_no_caption_lines_is_refused(monkeypatch):
+    """
+    The lane is silent by default and no voiceover is wired, so the burned
+    captions are the only words a sound-off viewer gets. A wordless script is
+    refused the way a shot-less one is -- same shape, same reason.
+    """
+    from types import SimpleNamespace
+
+    from generation.art_direction import DirectionInputMissing, PostBrief
+
+    direction = SimpleNamespace(
+        platform="instagram",
+        format="reel",
+        hook_type=None,
+        cta_type=None,
+        length_bucket=None,
+        layout_tactic="",
+    )
+    brief = PostBrief(
+        occasion_brief="the moment a run forms",
+        scene_prompt="hands fanning cards, no people",
+        aspect_ratio="9:16",
+        clip_prompts=("shot one", "shot two", "shot three"),
+    )
+    monkeypatch.setattr(
+        generation_stage.art_direction, "load_direction", lambda conn, i: direction
+    )
+    monkeypatch.setattr(
+        generation_stage.art_direction,
+        "direct_one_post",
+        lambda conn, i, direction=None: brief,
+    )
+    with pytest.raises(DirectionInputMissing, match="caption lines"):
+        generation_stage.art_directed_brief(None, {"id": 7, "kind": "video"})

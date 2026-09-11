@@ -73,6 +73,8 @@ from generation import (
     brand_kit as brand_kit_module,
     pipeline,
 )
+from generation.qa_gates import COMPLIANCE_KEY, GATE_ORDER, TEXT_FIDELITY_KEY
+from sandbox.gates import SANDBOX_BLOCK_KEY
 from ops.brief_gate import (
     GATED_LANES,
     REJECTED,
@@ -179,6 +181,36 @@ STATUS_UNDIRECTED = "undirected"
 #: stalling. Raising this is a cadence decision that belongs with the calendar.
 MAX_ITEMS_PER_TICK = 1
 
+#: The gates whose refusal is a COIN FLIP about one render, not a judgement
+#: about the item: a re-render of the same brief can legitimately pass every
+#: one of them. Spelled out here because the retry below keys on the
+#: distinction, and the two lists must never blur:
+#:
+#:   stochastic -- spec (the vendor returned odd dimensions), phash (this
+#:   particular render resembled a recent one), vision_qa (this render's
+#:   artifacts), aesthetic (this render's craft), text_fidelity (this render's
+#:   lettering). All five judge PIXELS that a fresh generation redraws.
+#:
+#:   deliberate, NEVER retried -- the compliance filter (the WORDS are
+#:   refused, and the same words go out again on a retry), the safety gate
+#:   (an 18+ refusal with no override path; looping against it terminates at
+#:   the frame that finally slips past, which is `generate_copy`'s argument
+#:   against retrying compliance, applied to pictures), and the D-69 sandbox
+#:   block (a unanimous panel verdict about the creative, not about one
+#:   render's noise -- the same script re-rendered draws the same objection).
+STOCHASTIC_GATES: tuple[str, ...] = tuple(g for g in GATE_ORDER if g != "safety") + (
+    TEXT_FIDELITY_KEY,
+)
+
+#: How many AUTOMATIC re-renders a stochastically-refused item gets. One, and
+#: the bound is structural (counted off `content_variants` rows, not off a
+#: flag a tick could forget): every attempt past it needs a human and a reason
+#: through `ops/regenerate.py`. N=1 buys back the calendar slots lost to
+#: one-off gate noise -- the previous behaviour forfeited a slot on EVERY
+#: stochastic refusal -- without opening the credit loop the terminal
+#: statuses exist to prevent.
+MAX_STOCHASTIC_ATTEMPTS = 2
+
 
 @dataclasses.dataclass(frozen=True)
 class ItemBrief:
@@ -206,7 +238,25 @@ class ItemBrief:
     text_treatment: str | None = None
     clip_prompts: Sequence[str] | None = None
     hook_clip_index: int = 0
+    #: VIDEO LANE: the on-screen lines `assembly` burns into the cut, one short
+    #: line per shot, written by the Art Director alongside the shot list. Part
+    #: of this dataclass rather than derived later because the brief IS what
+    #: the operator approves through the script gate -- the words a sound-off
+    #: viewer will read are part of the script, not a post-production garnish.
+    #: `()` was the permanent state until 2026-09-11: nothing anywhere set it,
+    #: so every video shipped wordless to the majority of viewers who scroll
+    #: with sound off.
     caption_lines: Sequence[str] = ()
+    #: The calendar's COPY attributes for this item, threaded through to the
+    #: copywriter as explicit constraints. `strategy/allocator.py` assigns them
+    #: under REQ-012's quota and Stage 6 credits them per post -- so a caption
+    #: written without them leaves the learning loop scoring attributes the
+    #: words never obeyed, which is attribute pollution at the source. `None`
+    #: means the allocator left it unassigned (a hand-made item), and the
+    #: copywriter prompt then simply says nothing about it.
+    hook_type: str | None = None
+    cta_type: str | None = None
+    length_bucket: str | None = None
     params: dict[str, Any] = dataclasses.field(default_factory=dict)
 
 
@@ -549,6 +599,24 @@ def run_generation_stage(
 
         outcome["resumed"].append(result["variant_id"])
         _record_variant_outcome(conn, stage_id, result, outcome)
+        # One bounded re-render if ONLY stochastic gates refused it. The video
+        # lane reaches its gate verdicts through this resume pass (the submit
+        # tick ends at GenerationPending), so without this line here the retry
+        # would exist for stills and silently never fire for the lane that
+        # costs twenty times as much.
+        _maybe_retry_stochastic(
+            conn,
+            stage_id,
+            result,
+            outcome,
+            generate=generate,
+            kit=kit,
+            port=port,
+            classifier=classifier,
+            sandbox_personas=sandbox_personas,
+            sandbox_classifier=sandbox_classifier,
+            work_dir=work_dir,
+        )
 
     # -- 4. Start new work, if anything is authorised to say what it is about --
     if brief_for is None:
@@ -697,6 +765,14 @@ def run_generation_stage(
                 also_published_to=_other_target_platforms(
                     conn, asset_id, item["id"], brief.platform
                 ),
+                # The calendar's copy attributes, as explicit constraints in
+                # the prompt's variable tail. Without them the caption was
+                # written blind to its own `content_attributes` row, and
+                # Stage 6 would credit hook/cta/length values the words never
+                # obeyed -- the learning loop learning from labels, not posts.
+                hook_type=brief.hook_type,
+                cta_type=brief.cta_type,
+                length_bucket=brief.length_bucket,
             )
         except (CopyGenerationFailed, CopyRefused) as exc:
             # Both are already dead-lettered by `generate_copy` (REQ-030 for the
@@ -807,6 +883,21 @@ def run_generation_stage(
 
         outcome["started"].append(result["variant_id"])
         _record_variant_outcome(conn, stage_id, result, outcome)
+        # The image lane completes synchronously under a fast port, so its
+        # stochastic refusals surface here rather than in the resume pass.
+        _maybe_retry_stochastic(
+            conn,
+            stage_id,
+            result,
+            outcome,
+            generate=generate,
+            kit=kit,
+            port=port,
+            classifier=classifier,
+            sandbox_personas=sandbox_personas,
+            sandbox_classifier=sandbox_classifier,
+            work_dir=work_dir,
+        )
 
     return outcome
 
@@ -865,6 +956,187 @@ def _record_variant_outcome(
             "qa_json": result.get("qa_json"),
         },
     )
+
+
+def _stochastic_only_failure(qa_json: dict[str, Any] | None) -> bool:
+    """
+    Did this variant fail ONLY gates a re-render can legitimately pass?
+
+    True exactly when (a) at least one `STOCHASTIC_GATES` member actually RAN
+    and refused -- a `skipped` verdict is a consequence of an earlier failure,
+    not a failure of its own -- and (b) none of the deliberate refusals is
+    present: the compliance filter, a safety gate that ran and said no, or the
+    D-69 sandbox block. Absence of a qa_json at all is False: with no verdicts
+    there is nothing to call stochastic, and "we cannot tell" must not read as
+    "retry it".
+    """
+    if not qa_json:
+        return False
+    if qa_json.get(COMPLIANCE_KEY, {}).get("passed") is False:
+        return False
+    if SANDBOX_BLOCK_KEY in qa_json:
+        return False
+    safety = qa_json.get("safety") or {}
+    if safety.get("passed") is False and not safety.get("skipped"):
+        return False
+    return any(
+        (qa_json.get(gate) or {}).get("passed") is False
+        and not (qa_json.get(gate) or {}).get("skipped")
+        for gate in STOCHASTIC_GATES
+    )
+
+
+def _maybe_retry_stochastic(
+    conn: Any,
+    stage_id: int,
+    result: dict[str, Any],
+    outcome: dict[str, Any],
+    *,
+    generate: Callable[..., dict[str, Any]],
+    kit: Any,
+    port: Any,
+    classifier: Callable[..., Any] | None,
+    sandbox_personas: Any,
+    sandbox_classifier: Callable[..., Any] | None,
+    work_dir: pathlib.Path | None,
+) -> None:
+    """
+    ONE bounded automatic re-render after a purely stochastic gate refusal.
+
+    Before this existed, every gate refusal was terminal: a spec-gate oddity or
+    a one-off pHash collision permanently forfeited a calendar slot, and only a
+    human clicking through `ops/regenerate.py` -- a fresh item, a fresh Opus
+    art-direction call, and for video a fresh script approval -- could get it
+    back. That is the right ceremony for a DELIBERATE refusal and pure waste
+    for a coin flip, so the coin flip gets exactly one more toss:
+
+      * SAME BRIEF, replayed from the failed variant's own persisted
+        `variant_context` -- never a fresh direction call. The words the gates
+        judged, and (on the video lane) the script the operator APPROVED, are
+        what gets re-rendered; regenerating the direction would render a video
+        nobody approved, which the script gate exists to prevent.
+      * BOUNDED STRUCTURALLY. Eligibility is `content_variants` rows for the
+        item, a fact in the database, not a flag in a tick's memory: only the
+        item's FIRST variant may trigger a retry (`MAX_STOCHASTIC_ATTEMPTS`).
+        The retry variant failing again is terminal, whatever it failed on.
+      * LEDGERED AND CAPPED like any generation -- the retry goes through
+        `generate_variant`, which prices every clip, writes the ledger before
+        each platform call and re-checks the spend cap (REQ-009). There is no
+        cheaper side door here to get a render past the breaker.
+      * EVENT-LOGGED before the spend, so the forensic record shows the retry
+        was the system's decision and what it was reacting to.
+      * NEVER for a deliberate refusal. Compliance, safety and the D-69 block
+        are judgements about the content; `_stochastic_only_failure` is the
+        gatekeeper and its docstring carries the split.
+
+    Failure handling mirrors the started-item pass: still-rendering is
+    `pending` (the resume pass owns it from the next tick, and when it
+    finishes `_record_variant_outcome` runs there -- where a second failure
+    finds `attempts == 2` and stops), a definite failure parks the retry
+    variant, and a refusal before any variant row leaves the item at the
+    terminal status the first failure already wrote.
+    """
+    if result.get("is_selected"):
+        return
+    if not _stochastic_only_failure(result.get("qa_json")):
+        return
+    failed_variant_id = int(result["variant_id"])
+    content_item_id = _content_item_of(conn, failed_variant_id)
+    attempts = int(
+        conn.execute(
+            "SELECT count(*) FROM content_variants WHERE content_item_id = %s",
+            (content_item_id,),
+        ).fetchone()[0]
+    )
+    if attempts >= MAX_STOCHASTIC_ATTEMPTS:
+        return
+    try:
+        context = pipeline.resume_context(conn, failed_variant_id)
+    except LookupError:
+        # No replay record. A retry would have to reconstruct the brief, and
+        # reconstructed words are not the words the operator approved --
+        # the same refusal the resume pass makes for the same reason.
+        return
+
+    failed_gates = [
+        gate
+        for gate in STOCHASTIC_GATES
+        if (result.get("qa_json", {}).get(gate) or {}).get("passed") is False
+        and not (result.get("qa_json", {}).get(gate) or {}).get("skipped")
+    ]
+    log_event(
+        conn,
+        "generation.stochastic_retry",
+        content_item_id=content_item_id,
+        failed_variant_id=failed_variant_id,
+        failed_gates=failed_gates,
+        attempt=attempts + 1,
+        max_attempts=MAX_STOCHASTIC_ATTEMPTS,
+    )
+
+    # A distinct label, so an operator reading `content_variants` can see at a
+    # glance which row was the automatic second toss.
+    context["label"] = "retry-1"
+    try:
+        retry = generate(
+            conn,
+            wait=False,
+            brand_kit=kit,
+            port=port,
+            classifier=classifier,
+            sandbox_personas=sandbox_personas,
+            sandbox_classifier=sandbox_classifier,
+            work_dir=work_dir,
+            **context,
+        )
+    except GenerationPending as exc:
+        outcome["pending"].append(_pending_record(exc))
+        return
+    except (GenerationFailed, StructuredCallFailed) as exc:
+        variant_row = conn.execute(
+            "SELECT id FROM content_variants WHERE content_item_id = %s "
+            "ORDER BY id DESC LIMIT 1",
+            (content_item_id,),
+        ).fetchone()
+        if variant_row is not None and int(variant_row[0]) != failed_variant_id:
+            # The retry got as far as a variant row. Park it so
+            # `pending_variants` cannot re-enter it forever.
+            _park_unresumable_variant(
+                conn,
+                stage_id,
+                int(variant_row[0]),
+                exc,
+                outcome,
+                reason=(
+                    "reconciliation_required"
+                    if isinstance(exc, SubmitOutcomeUnknown)
+                    else "stochastic_retry_failed"
+                ),
+                item_status=(
+                    STATUS_NEEDS_RECONCILIATION
+                    if isinstance(exc, SubmitOutcomeUnknown)
+                    else STATUS_GENERATION_FAILED
+                ),
+            )
+        else:
+            # Refused before a variant existed (pricing, the cap). The item
+            # keeps the terminal status the first failure wrote; the dead
+            # letter records that the retry was attempted and why it stopped.
+            _dead_letter(
+                conn,
+                stage_id,
+                {
+                    "error": "generation.stochastic_retry_failed",
+                    "reason": "retry_failed_before_variant",
+                    "content_item_id": content_item_id,
+                    "failed_variant_id": failed_variant_id,
+                    "detail": f"{type(exc).__name__}: {exc}",
+                },
+            )
+        return
+
+    outcome.setdefault("retried", []).append(retry["variant_id"])
+    _record_variant_outcome(conn, stage_id, retry, outcome)
 
 
 def _park_unresumable_variant(
@@ -1192,6 +1464,20 @@ def art_directed_brief(conn: Any, item: dict[str, Any]) -> ItemBrief:
             f"engagement peaks at 15-30s [E], so a one-clip plan cannot reach a "
             f"publishable length."
         )
+    if item["kind"] == "video" and not brief.caption_lines:
+        # Same refusal shape as the missing shot list, and for the same reason
+        # it is a refusal rather than a shrug: a video with no burned captions
+        # ships WORDLESS to every sound-off viewer, and audio is silent by
+        # default on this lane (REQ-026 -- no voiceover is wired yet). The
+        # charter asks for one line per shot; a brief without them is a script
+        # the operator cannot meaningfully approve, because the words a viewer
+        # reads are part of what is being approved.
+        raise DirectionInputMissing(
+            f"item {item['id']} is on the video lane and the Art Director "
+            f"returned no caption lines. The lane is silent by default, so the "
+            f"burned captions are the only words a sound-off viewer gets -- a "
+            f"script without them is a wordless video, not a leaner one."
+        )
     return ItemBrief(
         occasion_brief=brief.occasion_brief,
         scene_prompt=brief.scene_prompt,
@@ -1199,6 +1485,16 @@ def art_directed_brief(conn: Any, item: dict[str, Any]) -> ItemBrief:
         job_type=job_type,
         kind=item["kind"],
         clip_prompts=tuple(brief.clip_prompts) or None,
+        # Burned by `assembly` over the cut, windowed evenly across its
+        # duration (no voiceover exists to align to yet). Threaded from the
+        # SAME PostBrief the script gate stores, so the words the operator
+        # approves are the words that get burned.
+        caption_lines=tuple(brief.caption_lines),
+        # The calendar's copy attributes, for the copywriter's prompt. From
+        # `direction` (the `content_attributes` row), never re-decided here.
+        hook_type=direction.hook_type,
+        cta_type=direction.cta_type,
+        length_bucket=direction.length_bucket,
         # D-68, confirmed by the operator against a measured A/B on this
         # asset's own brand: the image model draws the copy block whenever a
         # still carries text. The logo is composited either way.
