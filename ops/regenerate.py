@@ -44,10 +44,13 @@ from typing import Any
 from db.client import log_event
 
 __all__ = [
+    "DeclineReasonRequired",
+    "NotDeclinable",
     "RegenerationParentNotTerminal",
     "RegenerationAlreadyLive",
     "RegenerationReasonRequired",
     "TERMINAL_STATUSES",
+    "decline_item",
     "regenerate_item",
 ]
 
@@ -70,7 +73,14 @@ class RegenerationAlreadyLive(ValueError):
 #: Spelled out rather than derived as "not approved": `planned` and `draft` are
 #: not terminal, they are WAITING, and cloning one would put two live items on a
 #: single calendar slot and pay for both.
-TERMINAL_STATUSES = ("gate_failed", "refused", "generation_failed")
+TERMINAL_STATUSES = (
+    "gate_failed",
+    "refused",
+    "generation_failed",
+    # A human judged publishable work not good enough. Terminal like the rest,
+    # and the only one that means nothing is broken -- see `decline_item`.
+    "declined",
+)
 
 #: Statuses a clone can be in while it is still the live attempt. A parent with
 #: a clone in one of these has its retry in flight already.
@@ -189,3 +199,70 @@ def regenerate_item(
         reason=reason.strip(),
     )
     return child_id
+
+
+class DeclineReasonRequired(ValueError):
+    """A decline with no account of why."""
+
+
+class NotDeclinable(ValueError):
+    """Only work that actually reached a publishable state can be declined."""
+
+
+#: What a decline may be applied to: work that GOT somewhere. Declining a
+#: `planned` item would mean nothing -- there is no creative to judge yet -- and
+#: declining an already-terminal one would overwrite the record of how it really
+#: ended.
+DECLINABLE_STATUSES = ("generated", "approved")
+
+
+def decline_item(
+    conn: Any, content_item_id: int, *, reason: str, author: str
+) -> None:
+    """
+    Record that publishable work was judged not good enough.
+
+    This is the ONLY way an item leaves a live state on a human's opinion rather
+    than a rule, and it is deliberately a separate act from `regenerate_item`:
+    "this one is not going out" and "make me another" are different decisions,
+    one of them costs money, and a caller that wants both should have to say so
+    twice.
+
+    The reason is required and stored, because a decline is the one terminal
+    status with no machine-readable cause attached -- no failed gate, no refused
+    payload, nothing in `qa_json` to read later. Without the sentence, the row
+    says only that somebody did not like it, and six months on nobody can tell
+    whether the objection still applies.
+    """
+    if not reason.strip():
+        raise DeclineReasonRequired(
+            "A decline needs a reason. Every other terminal status carries its "
+            "own evidence -- a failed gate, a refused payload -- and this one "
+            "carries nothing but what you write here."
+        )
+
+    row = conn.execute(
+        "SELECT status FROM content_items WHERE id = %s", (content_item_id,)
+    ).fetchone()
+    if row is None:
+        raise ValueError(f"no content item {content_item_id}")
+    if row[0] not in DECLINABLE_STATUSES:
+        raise NotDeclinable(
+            f"item {content_item_id} is '{row[0]}'. A decline is a judgement on "
+            f"finished work, so it applies only to {DECLINABLE_STATUSES}: there "
+            f"is nothing to judge before that, and after it the existing status "
+            f"already records how the item really ended."
+        )
+
+    conn.execute(
+        "UPDATE content_items SET status = 'declined' WHERE id = %s",
+        (content_item_id,),
+    )
+    log_event(
+        conn,
+        "generation.item_declined",
+        content_item_id=content_item_id,
+        previous_status=row[0],
+        author=author,
+        reason=reason.strip(),
+    )

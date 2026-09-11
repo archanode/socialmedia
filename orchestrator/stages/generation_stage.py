@@ -116,6 +116,21 @@ STATUS_GATE_FAILED = "gate_failed"
 
 #: Written when a variant cannot be resumed and a human has to settle it.
 #:
+#: Written when a HUMAN JUDGEMENT rejected the creative that every gate passed.
+#:
+#: A fourth spelling, and it earns its own for this file's stated reason: "an
+#: operator reading this column needs to know whether the words were rejected or
+#: the picture was". `gate_failed` means an automated rule refused it. `refused`
+#: means a channel would not take the payload. `declined` means the work was
+#: publishable and somebody decided it was not good enough -- which is the only
+#: one of the three that says nothing is broken.
+#:
+#: First used 2026-09-11 on the story video whose cards were invisible: six
+#: gates green, thirteen of fifteen personas against, and the call made on the
+#: creative rather than on a rule. Terminal like the others, so the next tick
+#: cannot pick it up, and reachable again only through `ops/regenerate.py`.
+STATUS_DECLINED = "declined"
+
 #: A THIRD spelling, distinct from both 'gate_failed' and 'refused', because the
 #: operator instruction is different from either: nothing is wrong with the
 #: words or the picture, and there may be nothing wrong at all -- an ambiguous

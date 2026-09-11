@@ -27,7 +27,11 @@ from __future__ import annotations
 import pytest
 
 from ops.regenerate import (
+    DECLINABLE_STATUSES,
+    DeclineReasonRequired,
+    NotDeclinable,
     LIVE_STATUSES,
+    decline_item,
     TERMINAL_STATUSES,
     RegenerationAlreadyLive,
     RegenerationParentNotTerminal,
@@ -223,3 +227,78 @@ def test_terminal_and_live_statuses_do_not_overlap():
     depend on evaluation order rather than on the rule.
     """
     assert not set(TERMINAL_STATUSES) & set(LIVE_STATUSES)
+
+
+# ---------------------------------------------------------------------------
+# Declining: the terminal status that means nothing is broken
+# ---------------------------------------------------------------------------
+
+
+def test_declining_makes_a_generated_item_regenerable(failed_item, db_conn):
+    """
+    The gap this closed. `regenerate_item` refuses a live parent, and
+    `generated` is live -- so publishable work a human judged unfit had nowhere
+    to go. Declining is the recorded decision that moves it to terminal, after
+    which the ordinary regeneration path applies.
+    """
+    db_conn.execute(
+        "UPDATE content_items SET status = 'generated' WHERE id = %s",
+        (failed_item["item_id"],),
+    )
+    with pytest.raises(RegenerationParentNotTerminal):
+        regenerate_item(db_conn, failed_item["item_id"], reason=REASON,
+                        author="cmo:test")
+
+    decline_item(db_conn, failed_item["item_id"], reason="cards invisible",
+                 author="cmo:test")
+    child = regenerate_item(db_conn, failed_item["item_id"], reason=REASON,
+                            author="cmo:test")
+    db_conn.commit()
+    assert child != failed_item["item_id"]
+
+
+def test_a_decline_records_why_because_nothing_else_does(failed_item, db_conn):
+    """
+    Every other terminal status carries machine-readable evidence -- a failed
+    gate in `qa_json`, a refused payload. A decline carries nothing but the
+    sentence, so without it the row says only that somebody did not like it.
+    """
+    db_conn.execute(
+        "UPDATE content_items SET status = 'generated' WHERE id = %s",
+        (failed_item["item_id"],),
+    )
+    with pytest.raises(DeclineReasonRequired):
+        decline_item(db_conn, failed_item["item_id"], reason="  ",
+                     author="cmo:test")
+
+
+@pytest.mark.parametrize("status", ("planned", "draft", "gate_failed"))
+def test_only_finished_work_can_be_declined(failed_item, db_conn, status):
+    """
+    Before `generated` there is no creative to judge; after a real terminal
+    status, overwriting it would destroy the record of how the item actually
+    ended -- a gate failure relabelled as taste.
+    """
+    db_conn.execute(
+        "UPDATE content_items SET status = %s WHERE id = %s",
+        (status, failed_item["item_id"]),
+    )
+    with pytest.raises(NotDeclinable):
+        decline_item(db_conn, failed_item["item_id"], reason="no",
+                     author="cmo:test")
+
+
+def test_declined_is_spelled_differently_from_every_other_ending():
+    """
+    `generation_stage` keeps these distinct on purpose: an operator reading the
+    status column needs to know whether a rule refused the work, a channel
+    refused the payload, or a person simply judged it not good enough. Only the
+    last means nothing is broken.
+    """
+    from orchestrator.stages.generation_stage import (
+        STATUS_DECLINED,
+        STATUS_GATE_FAILED,
+    )
+
+    assert len({STATUS_DECLINED, STATUS_GATE_FAILED, "refused"}) == 3
+    assert STATUS_DECLINED in TERMINAL_STATUSES
