@@ -51,7 +51,13 @@ from sandbox.gates import SANDBOX_PROVENANCE, SandboxVerdict, run_sandbox
 from sandbox.personas import PersonaRecord
 from tests.conftest import seed_generated_item
 from tests.test_permission_discipline import PRODUCTION_PACKAGES, production_files
-from tests.test_pipeline_caption_seam import ASSET, SCENE, CountingClassifier, FakePort
+from tests.test_pipeline_caption_seam import (
+    ASSET,
+    CLEAN_CAPTION,
+    SCENE,
+    CountingClassifier,
+    FakePort,
+)
 
 PIPELINE_SOURCE = pathlib.Path(pipeline.__file__)
 
@@ -731,3 +737,83 @@ def test_a_video_is_judged_from_a_still_not_from_the_mp4():
     source = PIPELINE_SOURCE.read_text(encoding="utf-8")
     assert "qa_gates.video_still(rendered)" in source
     assert f"{handed.id} = (" in source or f"{handed.id} =" in source
+
+
+# ---------------------------------------------------------------------------
+# 8. The panel judges the POST -- the caption travels with the picture
+# ---------------------------------------------------------------------------
+#
+# `_default_judge` used to hand personas only the image, so every prediction
+# was about a post no viewer would ever be shown -- the artifact in a feed is
+# the picture WITH its words. D-53 is untouched: this changes what the panel
+# SEES, never what its verdict may do.
+
+
+def test_the_panel_is_shown_the_caption_with_the_image(
+    asset_and_variant, one_persona
+):
+    conn, asset_id, variant_id = asset_and_variant
+    judge = StubJudge()
+    run_sandbox(
+        variant_id,
+        pathlib.Path("C:/nonexistent/panel.jpg"),
+        one_persona,
+        conn=conn,
+        asset_id=asset_id,
+        classifier=judge,
+        caption="Deal, meld, knock. Free to play. Made with AI.",
+    )
+    assert judge.calls == 1
+    assert "Deal, meld, knock. Free to play. Made with AI." in judge.prompts[0]
+    assert "caption" in judge.prompts[0]
+
+
+def test_an_absent_caption_adds_nothing_to_the_prompt(
+    asset_and_variant, one_persona
+):
+    """
+    "No caption yet" is a real state, not a degraded one -- the prompt must
+    say nothing rather than show an empty quotation for the model to riff on.
+    """
+    conn, asset_id, variant_id = asset_and_variant
+    judge = StubJudge()
+    run_sandbox(
+        variant_id,
+        pathlib.Path("C:/nonexistent/panel.jpg"),
+        one_persona,
+        conn=conn,
+        asset_id=asset_id,
+        classifier=judge,
+    )
+    assert "caption" not in judge.prompts[0]
+
+
+def test_the_pipeline_hands_the_panel_the_caption_it_will_publish(
+    asset_and_item, generated_image, local_file_download, one_persona, tmp_path
+):
+    """
+    The CONNECTION, not the feature: `generate_variant` must pass the same
+    caption it hands the compliance gate, so the panel and the gates judge one
+    post rather than two different ones.
+    """
+    conn, asset_id, item_id = asset_and_item
+    judge = StubJudge()
+    pipeline.generate_variant(
+        conn,
+        content_item_id=item_id,
+        job_type="text2image_soul_v2",
+        scene_prompt=SCENE,
+        brand_kit=BrandKit(palette={"headline": "#FFFFFF", "cta": "#F5C542"}),
+        headline="Deal yourself in",
+        cta="Play free today",
+        caption=CLEAN_CAPTION,
+        platform="instagram",
+        port=FakePort(image_path=generated_image),
+        classifier=CountingClassifier(),
+        sandbox_personas=one_persona,
+        sandbox_classifier=judge,
+        work_dir=tmp_path / "work",
+        poll_interval_s=0,
+    )
+    assert judge.calls == 1
+    assert CLEAN_CAPTION in judge.prompts[0]

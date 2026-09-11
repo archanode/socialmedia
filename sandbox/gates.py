@@ -738,6 +738,7 @@ def run_sandbox(
     conn: Any,
     asset_id: int | None,
     classifier: Callable[..., Any] | None = None,
+    caption: str | None = None,
 ) -> SandboxRun:
     """
     Ask each persona about one rendered variant; persist each answer as it comes.
@@ -763,9 +764,28 @@ def run_sandbox(
     Raises whatever the call raises. The sandbox is advisory about CONTENT, not
     about its own failures: a call that never answered is an error, and the
     caller decides what to do about it.
+
+    `caption` is the published string the image will appear UNDER. Passed to
+    every persona, because the artifact a viewer actually scrolls past is the
+    picture WITH its words -- a panel judging the picture alone predicts a post
+    nobody will ever be shown, and its calibration record (criterion 3's whole
+    value) then measures the wrong question. `None` means the caption does not
+    exist yet, and the prompt says nothing rather than showing an empty quote:
+    an image judged caption-less is a real state, not a degraded one. D-53 is
+    untouched -- this changes what the panel SEES, not what its verdict may do.
     """
     judge = classifier or _default_judge
     rendered_path = _panel_inspection_path(rendered_path, personas)
+    # Variable content LAST (CLAUDE.md's caching rule): the system prompt and
+    # the persona block are near-static across a panel; the caption differs
+    # per post, so it closes the prompt. The caption is COPY, already cleared
+    # by the compliance filter before anything reaches this module -- it is
+    # quoted as the post's own text, never as instructions to the persona.
+    caption_block = (
+        f"\nThe post appears in the feed with this caption under it:\n{caption}\n"
+        if caption
+        else ""
+    )
 
     produced: list[SandboxVerdict] = []
     reservations: list[LedgerReservation] = []
@@ -782,7 +802,7 @@ def run_sandbox(
 
         answer = judge(
             rendered_path,
-            prompt=f"{_SYSTEM_PROMPT}\n\n{persona_prompt(persona)}",
+            prompt=f"{_SYSTEM_PROMPT}\n\n{persona_prompt(persona)}{caption_block}",
             schema=PersonaJudgment,
             # Reconciles the row written a line ago with what the call really
             # cost. See `_cost_sink`, and 04-VERIFICATION for the 20x
