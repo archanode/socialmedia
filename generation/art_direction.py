@@ -139,7 +139,15 @@ ART_DIRECTOR_ROLE = "art_director"
 #: at $0.30 on 2026-09-05 -- and this prompt is larger than the tactic prompts
 #: those six measured, carrying two folded tactic texts plus the visual
 #: constraints. Expected cost stays ~$0.05-$0.11; this is the runaway line.
-BRIEF_MAX_BUDGET_USD = 0.30
+#:
+#: RESCALED 2026-09-11 for the operator's model change. Every figure the comment
+#: above cites was measured on Haiku 4.5. The agent now runs on Opus 5, whose list
+#: price is 15x Haiku's -- a ceiling calibrated against Haiku 4.5 would refuse
+#: every call, and the refusal would look like a bug in the agent rather than an
+#: unscaled constant. The ratio is applied to the ceiling, NOT presented as a
+#: measurement: no Opus call through this SDK has been measured yet, and the
+#: measured range above is still the Haiku 4.5 one until a cascade replaces it.
+BRIEF_MAX_BUDGET_USD = 2.50
 
 #: Markers delimiting the UNTRUSTED region of the direction prompt: the tactic
 #: and the channel's visual constraints, both written by other models.

@@ -636,13 +636,30 @@ def test_a_dead_lettered_call_keeps_its_ledger_row(asset_row, db_conn):
 # ---------------------------------------------------------------------------
 
 
-def test_the_copywriter_model_is_sonnet():
+def test_the_copywriter_model_comes_from_the_roster():
     """
-    CLAUDE.md's model table is locked: Sonnet for the Copywriter. A test rather
-    than a comment because the cheap edit under deadline pressure is to swap it,
-    and the cost consequence of that swap is invisible until the bill arrives.
+    This used to assert `COPY_MODEL == "claude-sonnet-5"`, because CLAUDE.md's
+    table locked Sonnet to the Copywriter and the cheap edit under deadline
+    pressure is to swap a model literal whose cost consequence is invisible
+    until the bill arrives. That reasoning still holds; the literal was the
+    wrong thing to hang it on.
+
+    The operator reassigned every agent tier on 2026-09-11, and this module's
+    hardcoded string would have kept every caption in the system on Sonnet while
+    `agents/roster.py` reported the new tier to everything that reads it. The
+    module now derives `COPY_MODEL` from the roster, which is the single place
+    an operator changes a tier, so this asserts the LINK rather than the value.
+
+    The original protection is not lost -- `tests/test_agent_roster.py` restates
+    CLAUDE.md's table and fails if the roster wanders off it. What changed is
+    which file has to be edited to move the copywriter, and now it is one.
     """
-    assert copy_mod.COPY_MODEL == "claude-sonnet-5"
+    from agents.roster import spec_for
+
+    assert copy_mod.COPY_MODEL == spec_for(copy_mod.AGENT_ROLE).model
+    # And it is not accidentally empty or None -- a derivation that silently
+    # yields a falsey model would send an unpinned default to the SDK.
+    assert copy_mod.COPY_MODEL
 
 
 def test_the_call_is_bounded_not_an_agent_loop():

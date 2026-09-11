@@ -24,27 +24,53 @@ kickoff alone, as a stage session (`run_agent_stage`). Nothing in `strategy/` or
 `agents/` passes `agents=` to anything, and
 `tests/test_permission_discipline.py` asserts that statically.
 
-(b) Opus 5 deliberately has NO Phase 5 call site
---------------------------------------------------
-CLAUDE.md reserves Opus 5 for "quarterly strategy resets". Phase 5's cascade
-runs MONTHLY, with an emergency re-run on a detected step-change (Brief §B2
-Stage 2). The quarterly reset lives in the learning loop's cadence pyramid
-(Brief §B2 Stage 7), which is Phase 6. There is therefore nothing in this phase
-for Opus to do, and its absence from this roster is a DECISION rather than an
-oversight -- which is the only reason this paragraph exists. A later reader who
-adds an Opus call site here should be adding Phase 6's quarterly reset, and
-should say so.
+(b) The quarterly strategy reset still has NO call site, and it is now Fable
+------------------------------------------------------------------------------
+This paragraph used to say "Opus 5 deliberately has no Phase 5 call site",
+because CLAUDE.md reserved Opus 5 for quarterly strategy resets and Phase 5's
+cascade runs MONTHLY -- with an emergency re-run on a detected step-change
+(Brief §B2 Stage 2). The quarterly reset lives in the learning loop's cadence
+pyramid (Brief §B2 Stage 7), which is Phase 6.
 
-(c) The community_manager tier is Claude's discretion, and is flagged revisable
----------------------------------------------------------------------------------
-CLAUDE.md's model table assigns Sonnet 5 to CMO, SMM, Copywriter and Growth, and
-Haiku 4.5 to Art Director, Video Producer "and all classification/tagging/
-moderation". It does not name the Community Manager. Reply drafting is
-high-volume (it runs per inbound comment, not per post) and sits directly
-against the moderation tier the table does name, so Haiku is the assignment that
-follows from the table's own logic. It is not stated by the table, so it is
-carried in `discretion_note` rather than presented as locked -- an operator
-changing one field changes the assignment.
+Two things changed on 2026-09-11 and only one of them is the interesting one.
+The RESERVED TIER changed: the operator moved the quarterly reset to Fable 5.
+The STRUCTURE did not: the reset still has no call site, and its absence is
+still a DECISION rather than an oversight, which is the only reason this
+paragraph exists. A later reader who adds a Phase 6 reset should say so.
+
+What this paragraph can no longer be is a test of the model STRINGS, and the
+reason is worth spelling out because the obvious repair is also wrong.
+
+`tests/test_agent_roster.py` used to assert "no spec in this roster is assigned
+Opus", which held exactly while Opus was reserved and unused. Opus now runs
+seven of the eight agents, so that assertion is dead. The tempting repair --
+assert no role is assigned the RESERVED tier, whatever it currently is -- is
+false the moment you write it: the reserved tier is now Fable 5 and the CMO is
+Fable 5. The reset and the chief strategist share a model.
+
+So the model string has stopped being a usable proxy for "the quarterly reset is
+not built", and no cleverer string comparison brings it back. The property is
+carried instead by the two tests that were already carrying it and did not
+depend on tiers at all: this roster holds exactly eight agents, and its roles
+are exactly `AgentRole`'s closed literal. A quarterly reset cannot appear here
+without adding a role, and it cannot add a role without failing both.
+
+(c) `discretion_note` now records history, not open questions
+----------------------------------------------------------------
+Two roles -- Community Manager and Designer -- postdate CLAUDE.md's original
+model table, so neither had an assigned tier. Claude picked one for each by
+following the table's logic and flagged both in `discretion_note`, on the rule
+that a choice the operator never made must not be presented as locked.
+
+The operator's 2026-09-11 instruction covered every role by name, so both are now
+assigned and neither is discretionary. The notes are kept rather than cleared,
+and rewritten to say so: what a reader needs from this field is whether the
+operator has ruled on this tier, and "no note" and "a stale note claiming
+discretion" are both worse answers than a note that says when it changed hands.
+
+`tests/test_agent_roster.py` no longer asserts these roles carry a note. It
+asserts the narrower thing that is still true and still worth guarding: any role
+NOT named in CLAUDE.md's table carries one.
 
 What `extra_allowed` is and is not
 ------------------------------------
@@ -84,23 +110,73 @@ from agents.hypotheses import (
     TacticOutput,
 )
 
-# Model strings are IMPORTED from the modules that already own them, never
-# retyped. `generation/copy.py` and `research/tagging.py` each named their model
-# as a constant for the reason `COPY_MODEL`'s comment gives -- "a model choice a
-# caller can override is a model assignment that drifts one call site at a
-# time" -- and a roster that restated the strings would be the drift those
-# constants exist to prevent, one indirection further out.
-from generation.copy import COPY_MODEL as SONNET_MODEL
-from research.tagging import TAGGING_MODEL as HAIKU_MODEL
+# THE ROSTER OWNS THE AGENT MODEL STRINGS (operator, 2026-09-11).
+#
+# It used to import them: `COPY_MODEL` from `generation/copy.py` and
+# `TAGGING_MODEL` from `research/tagging.py`, on the principle that a model
+# string should have one owner and the roster should not restate it. That was
+# right while every agent shared a tier with a call site. It stopped being right
+# when the operator moved the agents to Opus and Fable, because no module owns
+# those strings -- `generation/copy.py` would have been importing its tier FROM
+# the roster while the roster imported its tier FROM `generation/copy.py`.
+#
+# So the direction is inverted rather than duplicated: the roster names the two
+# agent tiers, and `generation/copy.py` now reads the copywriter's model off
+# `spec_for`. The principle is unchanged -- one owner, no restatement -- and the
+# owner is the file that assigns models to roles.
+#
+# `research/tagging.py` is deliberately NOT inverted. Tagging, moderation and
+# the QA gates are not roster agents; CLAUDE.md assigns them Haiku on their own
+# line in the table, and they keep owning their own constant.
+
+#: THREE TIERS, operator instruction 2026-09-11.
+#:
+#: Opus 5 for the two roles that decide what the system does with its money and
+#: its attention: the SMM narrows the CMO's portfolio constraints into per-asset
+#: and per-channel strategy, and Growth & Analytics scores every post and every
+#: agent (REQ-007 -- nothing else in the system is allowed to grade). Both are
+#: judgement under uncertainty against accumulating evidence.
+OPUS_MODEL = "claude-opus-5"
+
+#: Opus 4.6 for the five execution roles -- copywriter, art director, designer,
+#: video producer, community manager. They work inside constraints another agent
+#: already set, which is the cheaper half of the problem, and they are also the
+#: roles that run PER POST rather than per cascade, so their tier is what makes
+#: cost scale with volume.
+#:
+#: ALL THREE IDS ARE VERIFIED BY A REAL CALL, 2026-09-11. This one needed it:
+#: `claude-opus-4-6` was inferred from the alias shape the installed SDK
+#: documents (`claude-opus-4-5`, `claude-opus-4-7`) rather than read off a model
+#: list, and a wrong alias fails at the FIRST call, not at import, looking like
+#: an agent defect rather than a typo in a constant.
+#:
+#: The probe sent one real single-turn query per id. It also sent one to
+#: `claude-opus-4-9-not-real`, which failed with `unrecognized_model` -- without
+#: that control the run would only have shown that three calls succeeded, not
+#: that the probe could tell a bad id from a good one.
+#:
+#: It turned up something else worth keeping. The first attempt ran at
+#: `max_budget_usd=0.05` and ALL THREE models hit the ceiling before answering
+#: "ok" -- a trivial one-turn call costs more than five cents through this SDK.
+#: That is the same wall the art-direction brief hit on 2026-09-10, and it means
+#: the per-call ceilings are bounded from below by SDK overhead, not by prompt
+#: size. Worth remembering before anyone tightens one.
+OPUS_46_MODEL = "claude-opus-4-6"
+
+#: Fable 5, the CMO alone -- and, by the same instruction, the quarterly
+#: strategy reset when Phase 6 builds one. The reset has no call site yet; see
+#: the decision note further down, which used to say Opus and now says Fable.
+FABLE_MODEL = "claude-fable-5"
 
 __all__ = [
     "AGENT_ROLES",
     "AUTHORING_ROLES",
     "AgentSpec",
     "GROWTH_AGENT_ROLE",
-    "HAIKU_MODEL",
+    "FABLE_MODEL",
     "ROSTER",
-    "SONNET_MODEL",
+    "OPUS_46_MODEL",
+    "OPUS_MODEL",
     "critic_roles",
     "spec_for",
     "tactic_roles",
@@ -410,71 +486,73 @@ _COMMUNITY_MANAGER_CHARTER = (
 ROSTER: tuple[AgentSpec, ...] = (
     AgentSpec(
         agent_role="cmo",
-        model=SONNET_MODEL,
+        model=FABLE_MODEL,
         output_schema=StrategyOutput,
         system_prompt=_CMO_CHARTER,
     ),
     AgentSpec(
         agent_role="smm",
-        model=SONNET_MODEL,
+        model=OPUS_MODEL,
         output_schema=StrategyOutput,
         system_prompt=_SMM_CHARTER,
     ),
     AgentSpec(
         agent_role="copywriter",
-        model=SONNET_MODEL,
+        model=OPUS_46_MODEL,
         output_schema=TacticOutput,
         system_prompt=_COPYWRITER_CHARTER,
     ),
     AgentSpec(
         agent_role="art_director",
-        model=HAIKU_MODEL,
+        model=OPUS_46_MODEL,
         output_schema=TacticOutput,
         system_prompt=_ART_DIRECTOR_CHARTER,
     ),
     AgentSpec(
         agent_role="designer",
-        model=HAIKU_MODEL,
+        model=OPUS_46_MODEL,
         output_schema=TacticOutput,
         system_prompt=_DESIGNER_CHARTER,
         discretion_note=(
-            "CLAUDE.md's model table does not name the Designer -- the role was "
-            "added 2026-09-10, after the table was written, when the operator "
-            "saw a composited call-to-action they judged extremely bad and "
-            "asked for a role that would own that decision better than they "
-            "could. Haiku follows the table's own logic rather than "
-            "contradicting it: the table assigns Haiku to Art Director and "
-            "Video Producer, the two roles that return one bounded tactic about "
-            "the look of the work, and this is the third. It writes one tactic "
-            "per channel per cascade -- not a call per post -- so the tier is a "
-            "monthly cost, not a per-post one. An operator changing this field "
-            "changes the assignment."
+            "NO LONGER DISCRETION -- the operator assigned this tier directly "
+            "on 2026-09-11 ('all the rest Opus 4.6'), and the field is kept "
+            "only to record that it stopped being Claude's call. It used to "
+            "read: CLAUDE.md's table does not name the Designer, the role "
+            "having been added 2026-09-10 when the operator saw a composited "
+            "call-to-action they judged extremely bad and asked for a role that "
+            "would own that decision better than they could, and Haiku followed "
+            "the table's own logic for the two other roles that return one "
+            "bounded tactic about the look of the work. That inference is now "
+            "moot: the instruction named this role's tier explicitly."
         ),
     ),
     AgentSpec(
         agent_role="video_producer",
-        model=HAIKU_MODEL,
+        model=OPUS_46_MODEL,
         output_schema=TacticOutput,
         system_prompt=_VIDEO_PRODUCER_CHARTER,
     ),
     AgentSpec(
         agent_role=GROWTH_AGENT_ROLE,
-        model=SONNET_MODEL,
+        model=OPUS_MODEL,
         output_schema=CritiqueVerdict,
         system_prompt=_GROWTH_CHARTER,
     ),
     AgentSpec(
         agent_role="community_manager",
-        model=HAIKU_MODEL,
+        model=OPUS_46_MODEL,
         output_schema=TacticOutput,
         system_prompt=_COMMUNITY_MANAGER_CHARTER,
         discretion_note=(
-            "CLAUDE.md's model table does not assign a tier to the Community "
-            "Manager. Haiku 4.5 is chosen here because reply drafting is "
-            "high-volume and moderation-adjacent, which is the tier the table "
-            "does name for moderation -- but the table does not say it, so "
-            "this field records the choice as the operator's to revise rather "
-            "than as a locked assignment."
+            "NO LONGER DISCRETION -- the operator assigned this tier directly "
+            "on 2026-09-11 ('all the rest Opus 4.6'). Kept to record that the "
+            "choice changed hands. It used to read: the table does not assign "
+            "the Community Manager a tier, and Haiku 4.5 was chosen because "
+            "reply drafting is high-volume and moderation-adjacent, which is "
+            "the tier the table does name for moderation. Worth knowing that "
+            "the volume argument survives the reassignment even though the "
+            "conclusion does not -- this role fires per inbound comment, so it "
+            "is the roster's most volume-sensitive tier by some distance."
         ),
     ),
 )

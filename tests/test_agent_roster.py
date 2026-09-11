@@ -23,10 +23,11 @@ from agents.options import AllowlistViolation, _validate_extra, build_agent_opti
 from agents.roster import (
     AGENT_ROLES,
     AUTHORING_ROLES,
+    FABLE_MODEL,
     GROWTH_AGENT_ROLE,
-    HAIKU_MODEL,
+    OPUS_46_MODEL,
+    OPUS_MODEL,
     ROSTER,
-    SONNET_MODEL,
     AgentSpec,
     _EXECUTABLE_CONSTRAINT_CHARTER,
     _GOVERNED_NUMBERS_CHARTER,
@@ -40,21 +41,30 @@ from research.tagging import TAGGING_MODEL
 
 ROSTER_PATH = settings.REPO_ROOT / "agents" / "roster.py"
 
-#: CLAUDE.md's locked table, restated here as the EXPECTATION the roster is
-#: checked against. Restating it in the test is the point: if somebody edits the
-#: roster, this file is the thing that disagrees.
-CLAUDE_MD_SONNET_ROLES = ("cmo", "smm", "copywriter", "growth_analytics")
-CLAUDE_MD_HAIKU_ROLES = ("art_director", "video_producer")
-
-#: The roles CLAUDE.md's table does not assign. Their tier is Claude's
-#: discretion and the record has to say so, per role.
+#: CLAUDE.md's table, restated here as the EXPECTATION the roster is checked
+#: against. Restating it in the test is the point: if somebody edits the roster,
+#: this file is the thing that disagrees.
 #:
-#: `designer` joined 2026-09-10, when the operator saw a composited
-#: call-to-action they judged extremely bad and asked for a role that would own
-#: that decision better than they could. The ROLE is the operator's decision;
-#: its model TIER is not one they made, so it carries a note like the Community
-#: Manager's rather than being presented as locked.
-UNASSIGNED_BY_CLAUDE_MD: tuple[str, ...] = ("community_manager", "designer")
+#: REPLACED WHOLESALE 2026-09-11. The previous table was Sonnet for
+#: CMO/SMM/Copywriter/Growth and Haiku for Art Director/Video Producer, with
+#: Opus reserved and unused. The operator reassigned every role by name, so
+#: there is nothing to migrate -- three tiers, and all eight roles are named by
+#: the instruction rather than inferred from it.
+CLAUDE_MD_FABLE_ROLES = ("cmo",)
+CLAUDE_MD_OPUS_5_ROLES = ("smm", "growth_analytics")
+CLAUDE_MD_OPUS_46_ROLES = (
+    "copywriter",
+    "art_director",
+    "designer",
+    "video_producer",
+    "community_manager",
+)
+
+#: The roles CLAUDE.md's ORIGINAL table never named, which is why they carry a
+#: `discretion_note`. Both are now assigned by the operator, so the note records
+#: history rather than an open question -- see roster.py section (c). The test
+#: below asserts the note EXISTS, not that the tier is unassigned.
+UNNAMED_BY_THE_ORIGINAL_TABLE: tuple[str, ...] = ("community_manager", "designer")
 
 
 def test_the_roster_has_exactly_eight_agents():
@@ -67,63 +77,108 @@ def test_the_roster_roles_are_the_closed_literal():
     assert AGENT_ROLES == typing.get_args(AgentRole)
 
 
-@pytest.mark.parametrize("role", CLAUDE_MD_SONNET_ROLES)
-def test_claude_mds_sonnet_roles_are_assigned_sonnet(role):
-    assert spec_for(role).model == SONNET_MODEL
+@pytest.mark.parametrize("role", CLAUDE_MD_FABLE_ROLES)
+def test_claude_mds_fable_roles_are_assigned_fable(role):
+    assert spec_for(role).model == FABLE_MODEL
 
 
-@pytest.mark.parametrize("role", CLAUDE_MD_HAIKU_ROLES)
-def test_claude_mds_haiku_roles_are_assigned_haiku(role):
-    assert spec_for(role).model == HAIKU_MODEL
+@pytest.mark.parametrize("role", CLAUDE_MD_OPUS_5_ROLES)
+def test_claude_mds_opus_5_roles_are_assigned_opus_5(role):
+    assert spec_for(role).model == OPUS_MODEL
 
 
-def test_the_model_literals_are_the_ones_the_existing_call_sites_use():
-    # Imported and compared, not retyped. If `generation/copy.py` moves to a
-    # different Sonnet build, the roster moves with it or this fails.
-    assert SONNET_MODEL == COPY_MODEL
-    assert HAIKU_MODEL == TAGGING_MODEL
-    assert SONNET_MODEL != HAIKU_MODEL
+@pytest.mark.parametrize("role", CLAUDE_MD_OPUS_46_ROLES)
+def test_claude_mds_opus_46_roles_are_assigned_opus_46(role):
+    assert spec_for(role).model == OPUS_46_MODEL
 
 
-def test_opus_has_no_call_site_anywhere_in_the_roster():
+def test_the_table_covers_every_role_with_no_role_in_two_tiers():
     """
-    Recorded as a DECISION in roster.py, asserted as a fact here.
+    Non-vacuity for the three parametrisations above.
 
-    Phase 5's cascade is monthly; CLAUDE.md reserves Opus 5 for quarterly
-    strategy resets, which belong to Phase 6's cadence pyramid. The assertion is
-    on the fields so it cannot be satisfied by the docstring that explains it.
+    They check eight roles against three tuples, and a role dropped from all
+    three would be checked by none of them -- silently, with every test still
+    green. That is the shape of failure this project has shipped before.
     """
-    for spec in ROSTER:
-        assert "opus" not in spec.model.lower(), (
-            f"{spec.agent_role} is assigned {spec.model}. Opus 5 has no Phase 5 "
-            f"call site by decision -- see agents/roster.py."
-        )
+    named = CLAUDE_MD_FABLE_ROLES + CLAUDE_MD_OPUS_5_ROLES + CLAUDE_MD_OPUS_46_ROLES
+    assert len(named) == len(set(named)), "a role appears in two tiers"
+    assert set(named) == set(AGENT_ROLES)
 
 
-@pytest.mark.parametrize("role", UNASSIGNED_BY_CLAUDE_MD)
-def test_an_unassigned_tier_is_flagged_as_discretion(role):
-    spec = spec_for(role)
-    assert spec.model == HAIKU_MODEL
-    # Asserted non-empty, not for its wording: the note's job is to exist and be
-    # found, and pinning its prose would make a clarification a test failure.
-    assert spec.discretion_note.strip()
+def test_the_three_tiers_are_three_distinct_models():
+    assert len({FABLE_MODEL, OPUS_MODEL, OPUS_46_MODEL}) == 3
+
+
+def test_the_copywriters_tier_is_the_one_its_call_site_actually_uses():
+    """
+    THE DRIFT THIS FILE EXISTS TO CATCH, and it very nearly shipped.
+
+    `generation/copy.py` owned the literal "claude-sonnet-5" and makes every
+    caption call in the system. The roster assigned the copywriter a tier and
+    nothing connected the two. When the operator moved the agents off Sonnet on
+    2026-09-11, the roster would have said Opus while every caption stayed
+    Sonnet: an assignment that looks applied everywhere it is READ and is
+    applied nowhere it is USED.
+
+    `COPY_MODEL` is now `spec_for("copywriter").model`, so this passes by
+    construction rather than by vigilance. It is kept anyway -- the equality is
+    the property, and the next person to "clean up" the indirection back into a
+    literal should have to delete a test that says why.
+    """
+    assert COPY_MODEL == spec_for(COPYWRITER_ROLE).model
+
+
+def test_tagging_keeps_its_own_tier_and_is_not_a_roster_agent():
+    """
+    The inversion above was deliberately NOT applied to `research/tagging.py`.
+
+    Tagging, moderation and the QA gates are not roster agents; CLAUDE.md gives
+    them Haiku on their own line, which the 2026-09-11 reassignment left
+    standing. Asserted so that "make the roster own every model string" -- a
+    tidy-looking generalisation of a change that was right in one place -- has
+    to argue with a test first.
+    """
+    assert TAGGING_MODEL == "claude-haiku-4-5"
+    assert TAGGING_MODEL not in {spec.model for spec in ROSTER}
+
+
+@pytest.mark.parametrize("role", UNNAMED_BY_THE_ORIGINAL_TABLE)
+def test_a_role_the_original_table_never_named_records_how_it_got_its_tier(role):
+    """
+    This used to assert the tier was Haiku AND that a note explained it. The
+    operator has since assigned both roles by name, so the tier half is covered
+    by the parametrisations above; asserting it here too would state the same
+    thing twice with one copy free to go stale.
+
+    The note is the part that still matters. Asserted non-empty, not for its
+    wording: its job is to exist and be found, and pinning its prose would make
+    a clarification a test failure.
+    """
+    assert spec_for(role).discretion_note.strip()
 
 
 def test_exactly_the_unassigned_roles_carry_a_discretion_note():
     """
-    A note means CLAUDE.md's table did not make this assignment.
+    A note means CLAUDE.md's ORIGINAL table did not name this role.
 
-    Both directions matter. An EXTRA note is a model tier chosen without the
-    table saying so, which is the operator's decision and not Claude's. A
-    MISSING one is worse: a role the table never assigned, presented as though
-    it had been, with nothing recording that somebody still has to rule on it.
+    The field's meaning narrowed on 2026-09-11. It used to mean "this tier is
+    Claude's discretion and the operator still has to rule on it". The operator
+    then ruled on every role by name, so nothing in this roster is discretionary
+    any more and the notes were rewritten to record how each role got its tier
+    instead of claiming the question is open.
+
+    Both directions still matter, for adjusted reasons. An EXTRA note is a role
+    the table named, carrying a record that says otherwise. A MISSING one is a
+    role the table never named, with nothing saying where its tier came from --
+    which is how the next reassignment silently loses the two roles that were
+    never in the table to begin with.
     """
     noted = {s.agent_role for s in ROSTER if s.discretion_note.strip()}
-    assert noted == set(UNASSIGNED_BY_CLAUDE_MD), (
-        "a discretion note that is not in UNASSIGNED_BY_CLAUDE_MD means a model "
-        "assignment was made without CLAUDE.md saying so, and that is a "
-        "decision for the operator; a missing one means a role is presenting an "
-        "unmade decision as settled"
+    assert noted == set(UNNAMED_BY_THE_ORIGINAL_TABLE), (
+        "a discretion note on a role CLAUDE.md's table DID name means somebody "
+        "is recording a choice as open when the operator has made it; a missing "
+        "note on a role the table never named means a role's record does not "
+        "say how it got its tier"
     )
 
 
@@ -170,7 +225,7 @@ def test_a_roster_entry_asking_for_a_gated_tool_would_be_refused():
     """
     rogue = AgentSpec(
         agent_role="art_director",
-        model=HAIKU_MODEL,
+        model=OPUS_46_MODEL,
         output_schema=TacticOutput,
         system_prompt="x",
         extra_allowed=("publish_content_item",),
@@ -225,7 +280,7 @@ def test_a_spec_cannot_be_built_for_a_role_outside_the_literal():
     with pytest.raises(ValueError):
         AgentSpec(
             agent_role="ghostwriter",
-            model=HAIKU_MODEL,
+            model=OPUS_46_MODEL,
             output_schema=TacticOutput,
             system_prompt="x",
         )
@@ -233,7 +288,11 @@ def test_a_spec_cannot_be_built_for_a_role_outside_the_literal():
 
 def test_the_roster_is_frozen():
     with pytest.raises(Exception):
-        ROSTER[0].model = "claude-opus-5"  # type: ignore[misc]
+        # A model NO role holds, deliberately. This used to be "claude-opus-5"
+        # back when Opus was reserved and unused; Opus 5 now runs two agents, and
+        # a sentinel that collides with a real assignment can be written into a
+        # field that already holds it and prove nothing.
+        ROSTER[0].model = "claude-not-a-real-model"  # type: ignore[misc]
 
 
 # ---------------------------------------------------------------------------

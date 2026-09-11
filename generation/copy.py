@@ -63,16 +63,27 @@ from pydantic import BaseModel, Field, ValidationError
 
 from config import settings
 from db.spend_guard import check_spend_cap
+from agents.roster import spec_for
 from generation import compliance
 
-#: CLAUDE.md's locked model table: "Sonnet 5 for CMO, SMM, Copywriter, Growth."
-#: Named here rather than passed in, for the same reason `qa_gates.GATE_MODEL`
-#: is: a model choice a caller can override is a model assignment that drifts
-#: one call site at a time.
-COPY_MODEL = "claude-sonnet-5"
-
-#: `cost_ledger.agent_role` for every row this module writes.
+#: `cost_ledger.agent_role` for every row this module writes. Declared BEFORE
+#: `COPY_MODEL` because the model is now read off it.
 AGENT_ROLE = "copywriter"
+
+#: READ OFF THE ROSTER, not named here (operator model change, 2026-09-11).
+#:
+#: This was the literal `"claude-sonnet-5"`, on the reasoning that a model a
+#: caller can override drifts one call site at a time. True, and the literal was
+#: the drift: `agents/roster.py` assigns the copywriter a tier, this module made
+#: the copywriter's actual calls, and nothing connected them. When the operator
+#: moved every agent to Opus, the roster said Opus while every caption in the
+#: system would have kept being written by Sonnet -- a model assignment that
+#: LOOKS applied everywhere it is read and is applied nowhere it is used.
+#:
+#: So the constant survives, with the same no-override property, and the roster
+#: is where its value comes from. `tests/test_agent_roster.py` asserts the two
+#: agree, which is now true by construction rather than by vigilance.
+COPY_MODEL = spec_for(AGENT_ROLE).model
 
 #: Conservative fixed per-call ledger amount, inherited wholesale from
 #: `qa_gates.run_gates`'s reasoning and carrying its stub with it: the SDK

@@ -1581,6 +1581,20 @@ CASCADE_EXTRA_MODULES = (
     # `ops/submit.py`'s, which is for modules that borrow one constant and are
     # otherwise unrelated to the cascade's claims.
     "orchestrator/stages/generation_stage.py",
+    # The copywriter's ACTUAL call site, which joined the cascade on 2026-09-11
+    # when it stopped naming its own model and started reading the tier off
+    # `agents.roster.spec_for`.
+    #
+    # Listed rather than exempted, for `art_direction.py`'s reason and then some.
+    # The exemptions below are for modules that borrow one constant and are
+    # otherwise something else; this module borrows the roster's ANSWER ABOUT
+    # ITSELF -- it is where the copywriter role's model calls are made, so the
+    # cascade's claims about a roster agent's calls are claims about this file
+    # or they are claims about nothing.
+    #
+    # It satisfies both narrow claims already: every call here goes through
+    # `run_structured_call` with a schema, and it carries no gated tool name.
+    "generation/copy.py",
 )
 
 #: Cascade participants deliberately OUT of the narrow scan, each with a reason.
@@ -1596,6 +1610,22 @@ CASCADE_SCAN_EXEMPT = {
         "imports agents.options to BUILD the options; it is the transport "
         "chokepoint, covered by the transport scan above rather than by the "
         "cascade's string-data scan"
+    ),
+    "dashboard/routes/strategy.py": (
+        "imports one function (agents.roster.critic_roles) so the page can say "
+        "how many specialists review a cascade without restating the number in "
+        "prose -- the lede said 'five specialists' within an hour of the "
+        "Designer making it six. It is otherwise a READ-ONLY dashboard "
+        "surface: `test_dashboard_strategy.py` asserts it declares no "
+        "state-changing verb at all, so it makes no model call for the "
+        "schema-seam claim to be about"
+    ),
+    "dashboard/routes/frequency.py": (
+        "imports `strategy.frequency.set_frequency_override` and its two "
+        "refusals, and calls nothing lower -- that function owns REQ-012's "
+        "band check, the reason requirement and the provenance column. Same "
+        "borrow-one-thing shape as the ops/submit.py exemption: it is "
+        "otherwise the operator's frequency panel, and it makes no model call"
     ),
     "publish/guard.py": (
         "imports one constant (strategy.correlation.CATEGORICAL_COLUMNS) so "

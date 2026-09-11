@@ -138,6 +138,20 @@ B5_TABLES = (
     # and would read, in the next test, as a real operator decision on a
     # channel that never had one.
     "frequency_overrides",
+    # The first-party click counter (migration 020, D-70). Listed in the commit
+    # that noticed it was missing rather than the one that created the table --
+    # which is the failure this list's drift check exists to catch, and it
+    # caught it.
+    #
+    # It needs naming MORE than its neighbours above, not less. Those are
+    # FK-attached and reached by CASCADE anyway, so listing them is belt and
+    # braces. `link_clicks` has no foreign key ON PURPOSE -- `post_uuid` is TEXT
+    # because a stranger can put any path segment in front of `/g/` and an
+    # unrecognised uuid must be recorded rather than rejected -- so nothing
+    # cascades to it and an explicit TRUNCATE is the only thing that empties it.
+    # Leftover rows would read in the next test as clicks on somebody else's
+    # post, against the one sensor the north-star metric has.
+    "link_clicks",
     "metrics_timeseries",
     "publications",
     "approvals",

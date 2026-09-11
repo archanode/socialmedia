@@ -203,8 +203,27 @@ is a licensing decision this project has not made. Full detail and the live-meas
 Temporal, Prefect, Dagster, Redis, any vector database, React or any frontend framework,
 Docker, WSL2, LangGraph, Midjourney, message brokers.
 
-Model assignment: Sonnet 5 for CMO, SMM, Copywriter, Growth. Haiku 4.5 for Art Director, Video
-Producer, and all classification/tagging/moderation. Opus 5 only for quarterly strategy resets.
+**Model assignment — reset by the operator 2026-09-11.** Fable 5 for the CMO, and for the quarterly
+strategy reset when Phase 6 builds one. Opus 5 for SMM and Growth. Opus 4.6 for every other agent —
+Copywriter, Art Director, Designer, Video Producer, Community Manager. Haiku 4.5 stays on all
+classification, tagging, moderation and the QA gates: those are not roster agents and keep their own
+constants (`research/tagging.py`, `generation/qa_gates.py`, `sandbox/gates.py`).
+
+The previous table (Sonnet for CMO/SMM/Copywriter/Growth, Haiku for Art Director/Video Producer,
+Opus reserved for quarterly resets) is superseded in full. `agents/roster.py` now OWNS the agent
+model strings rather than importing them from call sites, and `generation/copy.py` reads the
+copywriter's tier off `spec_for` — before that inversion the roster could say Opus while every
+caption in the system was still written by Sonnet.
+
+Two things this change dragged with it, both recorded where they live: the per-call `max_budget_usd`
+ceilings were all calibrated against Sonnet and Haiku measurements and would have refused every
+Opus call, so they were rescaled by list-price ratio (`strategy/cascade.py`, `strategy/cmo.py`,
+`generation/art_direction.py`, `community/replies.py`) — refusal thresholds, not forecasts, and no
+Opus or Fable call has been measured yet. All three model ids were then **verified by a real call**
+(with a deliberately bad id as a control, to prove the probe could tell the difference) — and that
+probe found that a trivial one-turn call costs more than $0.05 through this SDK on every one of
+them, so the ceilings are bounded from below by SDK overhead rather than by prompt size.
+
 Structure every prompt static-content-first, variable-content-last so caching actually helps.
 
 ## Build order is not negotiable

@@ -119,9 +119,17 @@ TRACER_SPECIALIST_ROLE = "copywriter"
 #: roughly 2x above the highest figure observed. They are refusal thresholds,
 #: not forecasts, and REQ-009's rolling-sum breaker -- not this constant -- is
 #: what bounds total spend.
-SMM_MAX_BUDGET_USD = 0.60
-SPECIALIST_MAX_BUDGET_USD = 0.60
-CRITIQUE_MAX_BUDGET_USD = 0.60
+#:
+#: RESCALED 2026-09-11 for the operator's model change. Every figure the comment
+#: above cites was measured on Sonnet 5. The agent now runs on Opus 5, whose list
+#: price is 5x Sonnet's -- a ceiling calibrated against Sonnet 5 would refuse
+#: every call, and the refusal would look like a bug in the agent rather than an
+#: unscaled constant. The ratio is applied to the ceiling, NOT presented as a
+#: measurement: no Opus call through this SDK has been measured yet, and the
+#: measured range above is still the Sonnet 5 one until a cascade replaces it.
+SMM_MAX_BUDGET_USD = 3.00
+SPECIALIST_MAX_BUDGET_USD = 3.00
+CRITIQUE_MAX_BUDGET_USD = 3.00
 
 #: A channel may not be asked to post more than this per week. A sanity bound on
 #: a number a model produces, not a strategy opinion: three a day is already

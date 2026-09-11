@@ -970,6 +970,8 @@ Decisions are logged in PROJECT.md Key Decisions table. Locked at initialization
 - Sonnet 5 for CMO, SMM, Copywriter, Growth. Haiku 4.5 for Art Director, Video Producer, and all
   classification. Opus 5 only for quarterly strategy resets.
 
+**SUPERSEDED 2026-09-11** — the operator reassigned every agent tier: Fable 5 for the CMO and the quarterly reset, Opus 5 for SMM and Growth, Opus 4.6 for the other five agents. Haiku 4.5 still holds classification/tagging/moderation and the QA gates. Current table: CLAUDE.md §Stack; the assignment itself lives in `agents/roster.py`, which now owns the model strings.
+
 - Stages 3–5 are deterministic workflows calling specialists as bounded functions, not open-ended
   agent deliberation per post.
 

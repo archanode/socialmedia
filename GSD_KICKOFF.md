@@ -291,6 +291,8 @@ carries them into plans.
 - One SDK session per pipeline stage. Application state lives in the database,
   never in an ever-growing conversation.
 
+**SUPERSEDED 2026-09-11** — the operator reassigned every agent tier: Fable 5 for the CMO and the quarterly reset, Opus 5 for SMM and Growth, Opus 4.6 for the other five agents. Haiku 4.5 still holds classification/tagging/moderation and the QA gates. Current table: CLAUDE.md §Stack; the assignment itself lives in `agents/roster.py`, which now owns the model strings.
+
 **Genuinely open, and worth interviewing me about:**
 - Whether we run desktop-only or split the control plane onto a $6–12/month VPS
   (Brief §B4 argues for the split; it is my call and I have not made it).

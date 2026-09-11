@@ -56,13 +56,22 @@ Neither is a claim to have solved prompt injection. The structural defence is
 that the model's answer must survive `ReplyDraft` before anything can be sent,
 and `ReplyDraft` has exactly two fields, one of which is a boolean.
 
-Model tier: Haiku 4.5, and it is DISCRETION
----------------------------------------------
-CLAUDE.md's model table does not assign a tier to the Community Manager. The
-roster records Haiku as Claude's choice in a `discretion_note` field an operator
-can change, and this module reads the tier off the roster rather than naming a
-model, so that field stays the single point of contact. Do not restate the model
-here and do not describe the assignment as policy: it is not one.
+Model tier: read off the roster, and it is the OPERATOR's
+------------------------------------------------------------
+This section used to say Haiku 4.5, and that it was Claude's discretion because
+CLAUDE.md's table never named the Community Manager. The operator assigned every
+role by name on 2026-09-11, so the tier is now policy and the `discretion_note`
+records how it got here rather than that it is open.
+
+What has not changed, and is the only part this module depends on: it reads the
+tier off `agents/roster.py` rather than naming a model, so that one field stays
+the single point of contact. Do not restate the model here. The reassignment is
+exactly why -- `generation/copy.py` DID restate it, and would have kept writing
+every caption on Sonnet while the roster said otherwise.
+
+Worth knowing about the cost shape: this role fires per inbound comment, not per
+post, which makes it the roster's most volume-sensitive tier by some distance.
+The argument that once justified Haiku here survives its own conclusion.
 """
 
 from __future__ import annotations
@@ -106,7 +115,15 @@ COMMUNITY_AGENT_ROLE = "community_manager"
 #: of a ceiling set too low is a refused reply while the cost of one set too
 #: high is bounded by REQ-009's rolling-sum breaker -- which is the control that
 #: actually caps spend. Same number as the cascade's, for one reason to revise.
-REPLY_MAX_BUDGET_USD = 0.60
+#:
+#: RESCALED 2026-09-11 for the operator's model change. Every figure the comment
+#: above cites was measured on Haiku 4.5. The agent now runs on Opus 5, whose list
+#: price is 15x Haiku's -- a ceiling calibrated against Haiku 4.5 would refuse
+#: every call, and the refusal would look like a bug in the agent rather than an
+#: unscaled constant. The ratio is applied to the ceiling, NOT presented as a
+#: measurement: no Opus call through this SDK has been measured yet, and the
+#: measured range above is still the Haiku 4.5 one until a cascade replaces it.
+REPLY_MAX_BUDGET_USD = 3.00
 
 #: Markers delimiting the stranger's words. See the module docstring.
 COMMENT_OPEN = "<<<VIEWER-COMMENT>>>"

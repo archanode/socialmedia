@@ -87,6 +87,8 @@ from strategy.cascade import (
     plan_from_constraints,
 )
 from strategy.cmo import (
+    CMO_COST_RESERVATION_USD,
+    CMO_MAX_BUDGET_USD,
     FINDINGS_CLOSE,
     FINDINGS_OPEN,
     FabricatedCitation,
@@ -1503,8 +1505,29 @@ def test_the_cmo_ledger_row_is_written_before_the_model_call(
     role, amount, ref = watcher.ledger_rows_at_call[0]
     assert role == "cmo"
     # The reservation is the CEILING at that instant, not a guess at the price.
-    assert amount == Decimal("0.7500")
+    #
+    # Derived, not retyped. This was the literal `Decimal("0.7500")` and it went
+    # red on 2026-09-11 when the operator's model change raised the CMO ceiling
+    # -- a test failing because a number it had copied moved, which says nothing
+    # about whether the reservation still equals the ceiling. `cmo.py` builds
+    # `CMO_COST_RESERVATION_USD` from `CMO_MAX_BUDGET_USD`, so the equality below
+    # is the actual property and survives the next tier change on its own.
+    assert amount == CMO_COST_RESERVATION_USD
     assert ref.startswith("strategy:cmo:")
+
+
+def test_the_reservation_equals_the_ceiling_it_is_supposed_to_reserve():
+    """
+    What the two tests above lean on, stated once.
+
+    They assert the ledger row equals `CMO_COST_RESERVATION_USD`. That is only
+    the intended property -- "reserve the ceiling, so the ledger reads high and
+    never low" -- while the reservation IS the ceiling. If someone gave the
+    reservation its own number, both tests would keep passing against whatever
+    it became, and the under-reservation that makes REQ-009's breaker trip late
+    would be invisible.
+    """
+    assert CMO_COST_RESERVATION_USD == Decimal(str(CMO_MAX_BUDGET_USD))
 
 
 def test_the_reservation_is_reconciled_down_to_the_measured_cost(
@@ -1558,7 +1581,8 @@ def test_an_unmeasured_cost_leaves_the_reservation_and_records_an_absence(
     amount = conn.execute(
         "SELECT amount_usd FROM cost_ledger WHERE agent_role = 'cmo'"
     ).fetchone()[0]
-    assert amount == Decimal("0.7500")
+    # The ceiling, derived -- see the note in the ledger-ordering test above.
+    assert amount == CMO_COST_RESERVATION_USD
     unmeasured = conn.execute(
         "SELECT count(*) FROM events "
         "WHERE category = 'strategy.model_cost_unmeasured'"
