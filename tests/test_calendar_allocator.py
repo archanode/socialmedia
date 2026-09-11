@@ -1393,3 +1393,71 @@ def test_format_lanes_is_not_handed_to_the_pairwise_design_as_an_attribute():
         "length_bucket",
         "time_block",
     }
+
+
+# ---------------------------------------------------------------------------
+# Operator blueprint priors: a permutation of the EXPLOIT slots and no more
+# ---------------------------------------------------------------------------
+
+
+def test_exploit_format_priors_permute_within_the_weeks_own_multiset():
+    """
+    The operator's weekly blueprint is a PRIOR, bounded exactly as the bandit
+    is: ranked-and-prioritised weeks are permutations of the plain design
+    (every contingency table untouched, REQ-021), and the EXPLORATION slots'
+    contents are untouched by the priors (REQ-012: exploration keeps
+    exploring whatever the blueprint says).
+    """
+    vocab = vocabulary()
+    slots = 10
+    exploring = exploration_slot_indices(slots, 2)
+
+    plain = assign_attribute_combinations(
+        vocab, slots, 3, exploration_indices=exploring
+    )
+    want = "screen_capture"
+    preferred = assign_attribute_combinations(
+        vocab,
+        slots,
+        3,
+        exploration_indices=exploring,
+        exploit_format_priors=[want] * slots,
+    )
+    # A permutation, nothing invented and nothing lost.
+    assert sorted(map(_freeze, preferred)) == sorted(map(_freeze, plain))
+    # Exploration slots keep the design's own combinations.
+    for index in exploring:
+        assert preferred[index] == plain[index]
+    # And the prior actually bound where it could: every requested format the
+    # design produced in the exploit pool sits as early as the greedy walk
+    # can place it, so the first exploit slot carries one when any exists.
+    exploit_positions = [i for i in range(slots) if i not in exploring]
+    available = sum(
+        1 for i in exploit_positions if plain[i]["format"] == want
+    )
+    placed_early = [
+        preferred[i]["format"] for i in exploit_positions[:available]
+    ]
+    assert placed_early == [want] * available
+
+
+def test_an_unsatisfiable_prior_degrades_to_design_order():
+    """
+    A blueprint word the vocabulary never declared binds nothing: the prior
+    may not veto the balanced design, so the week comes out exactly as if no
+    prior existed.
+    """
+    vocab = vocabulary()
+    slots = 10
+    exploring = exploration_slot_indices(slots, 2)
+    plain = assign_attribute_combinations(
+        vocab, slots, 3, exploration_indices=exploring
+    )
+    unmatched = assign_attribute_combinations(
+        vocab,
+        slots,
+        3,
+        exploration_indices=exploring,
+        exploit_format_priors=["format_nobody_declared"] * slots,
+    )
+    assert unmatched == plain

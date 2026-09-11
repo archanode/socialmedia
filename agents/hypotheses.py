@@ -100,6 +100,8 @@ __all__ = [
     "AgentRole",
     "CASCADE_MECHANICAL_KEYS",
     "CONSTRAINT_DOMAINS",
+    "CONTENT_ATTRIBUTE_COLUMNS",
+    "ChannelStrategyOutput",
     "PLATFORM_FORMATS",
     "formats_for",
     "ChannelVocabulary",
@@ -112,6 +114,7 @@ __all__ = [
     "TacticOutput",
     "TargetKPI",
     "THRESHOLD_RANGE",
+    "validate_content_attributes",
 ]
 
 
@@ -239,17 +242,33 @@ CONSTRAINT_DOMAINS: dict[str, str] = {
 #: and neither has been exercised on a live post. The first Story published
 #: through this is the measurement, and it should be watched rather than
 #: assumed -- the same discipline the Facebook disclosure probe is held to.
+#: `carousel` is ABSENT from instagram and facebook, DELIBERATELY (2026-09-11).
+#: It was offered from the day this catalogue existed, and nothing in the
+#: generation pipeline can produce one: every lane renders exactly ONE artifact
+#: -- a single still through Nano Banana or a single video through the video
+#: lane -- and a carousel is a MULTI-image post. An SMM that chose `carousel`
+#: planned a slot no generator can fill, and worse, polluted the `format`
+#: attribute vocabulary with a value whose posts (if they published at all)
+#: were actually single stills wearing a different label -- attribute
+#: POLLUTION, which REQ-021's analysis cannot survive: a belief keyed on
+#: `format=carousel` would be a belief about mislabelled singles. The
+#: generation pipeline is adding a loud refusal as a backstop; this removal is
+#: the front door. Restore the entries when a multi-image lane actually exists.
+#:
+#: TikTok's `photo_carousel` is KEPT, and the asymmetry is deliberate rather
+#: than an oversight: removing it would leave the platform video-only (its one
+#: other format), collapsing the two-lane invariant the catalogue test asserts,
+#: and the TikTok channel is not connected at all (D-51) -- nothing can plan a
+#: slot on it. The generation backstop covers it the day that changes.
 PLATFORM_FORMATS: dict[str, dict[str, dict[str, str]]] = {
     "instagram": {
         "single_image": {"lane": "image", "placement": "feed", "aspect": "4:5"},
-        "carousel": {"lane": "image", "placement": "feed", "aspect": "4:5"},
         "reel": {"lane": "video", "placement": "reel", "aspect": "9:16"},
         "story_image": {"lane": "image", "placement": "story", "aspect": "9:16"},
         "story_video": {"lane": "video", "placement": "story", "aspect": "9:16"},
     },
     "facebook": {
         "single_image": {"lane": "image", "placement": "feed", "aspect": "4:5"},
-        "carousel": {"lane": "image", "placement": "feed", "aspect": "4:5"},
         "native_video": {"lane": "video", "placement": "feed", "aspect": "9:16"},
         "reel": {"lane": "video", "placement": "reel", "aspect": "9:16"},
         "story_image": {"lane": "image", "placement": "story", "aspect": "9:16"},
@@ -287,6 +306,16 @@ CASCADE_MECHANICAL_KEYS: tuple[str, ...] = (
     "primary_platform",
     "topic_priorities",
     "vocabulary",
+    # Phase 6.1's producer half. `content_attributes` is the CHANNEL strategy's
+    # experiment predicate -- which attribute combination this strategy is a
+    # claim ABOUT -- read mechanically by the promotion gate
+    # (`orchestrator.stages.learning_stage._attribute_predicate`), never by a
+    # domain critic. `vocabulary_retirements` is the continuity ledger for the
+    # attribute vocabulary: a value present last period that vanishes without an
+    # entry here fails validation at the cascade, because a silently renamed
+    # value fragments every posterior keyed on the old string.
+    "content_attributes",
+    "vocabulary_retirements",
 )
 
 #: The inclusive threshold band. See the module docstring for why it covers
@@ -585,3 +614,150 @@ class ChannelVocabulary(StageOutput):
                 f"guess between image and video. Declared: "
                 f"{sorted(self.format_lanes)}"
             ) from None
+
+
+# ---------------------------------------------------------------------------
+# Phase 6.1: the content-attribute predicate, validated where it is PRODUCED
+# ---------------------------------------------------------------------------
+
+#: The six categorical `content_attributes` columns, DERIVED from
+#: `ChannelVocabulary` rather than restated.
+#:
+#: `strategy/correlation.py::CATEGORICAL_COLUMNS` spells the same six names,
+#: and this module cannot import it -- this is the leaf both `agents/` and
+#: `strategy/` import, and an import back up would be a cycle. Deriving the
+#: tuple from `ChannelVocabulary.model_fields` (minus the metadata fields)
+#: means the two spellings share a source anyway: the vocabulary model IS the
+#: schema of those columns, one field per column, and a test asserts the two
+#: tuples agree so a column added to one side without the other is a red test
+#: rather than a predicate no row can answer.
+CONTENT_ATTRIBUTE_COLUMNS: tuple[str, ...] = tuple(
+    name
+    for name in ChannelVocabulary.model_fields
+    if name not in ChannelVocabulary._NON_COLUMN_FIELDS.default  # type: ignore[attr-defined]
+)
+
+
+def validate_content_attributes(constraints: Mapping[str, Any]) -> dict[str, str]:
+    """
+    The `content_attributes` predicate off a constraints object, or ValueError.
+
+    THE PRODUCER-SIDE HALF OF T-06-15's CONTRACT. The consumer half is
+    `orchestrator.stages.learning_stage._attribute_predicate` (Phase 6, built
+    and tested first), which refuses, by name, any challenger whose
+    `constraints_json` carries no such predicate -- because "no predicate" and
+    "every post on the channel" select the same population, and that population
+    is the laundering defect. This function enforces the SAME shape at the
+    point the object is produced, so Criterion 1's "fails validation at the
+    cascade rather than at the promotion gate" is literally where the failure
+    happens: `ChannelStrategyOutput`'s validator calls this inside
+    `schema.model_validate`, which `run_structured_call` cannot skip.
+
+    The contract, verbatim from the consumer: a non-empty JSON object whose
+    keys are any subset (size >= 1) of the six categorical
+    `content_attributes` columns and whose values are non-blank strings. A
+    partial-key conjunction -- `{"hook_type": "question"}` alone satisfies it.
+
+    Kept as a module-level function rather than folded into the model so the
+    challenger-designation path in `strategy/` can hold a raw
+    `constraints_json` dict read back from the database to the same contract
+    without re-instantiating a Pydantic model around it. One reading, two
+    call sites, zero drift.
+    """
+    if not isinstance(constraints, Mapping):
+        raise ValueError(
+            "constraints is not an object, so it names no content_attributes "
+            "predicate and there is nothing to select this strategy's "
+            "evidence by"
+        )
+    raw = constraints.get("content_attributes")
+    if raw is None:
+        raise ValueError(
+            "constraints name no 'content_attributes' predicate. A channel "
+            "strategy must say, in the six content_attributes columns, which "
+            "attribute combination it is a claim about -- without one, its "
+            "held-out evidence would be every scored post on the channel, "
+            "which is evidence about the channel presented as evidence about "
+            "the strategy (T-06-15)."
+        )
+    if not isinstance(raw, Mapping) or not raw:
+        raise ValueError(
+            "the 'content_attributes' predicate is not a non-empty object; "
+            f"got {type(raw).__name__}"
+        )
+    unknown = sorted(set(raw) - set(CONTENT_ATTRIBUTE_COLUMNS))
+    if unknown:
+        raise ValueError(
+            f"the 'content_attributes' predicate names {unknown}, which are "
+            f"not content_attributes columns; the columns are "
+            f"{list(CONTENT_ATTRIBUTE_COLUMNS)}"
+        )
+    predicate: dict[str, str] = {}
+    for column, value in raw.items():
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(
+                f"the 'content_attributes' predicate gives {column!r} a "
+                f"non-string or blank value"
+            )
+        predicate[str(column)] = value.strip()
+    return predicate
+
+
+class ChannelStrategyOutput(StrategyOutput):
+    """
+    What the CHANNEL level of the cascade must return. Nothing else uses this.
+
+    A SUBTYPE rather than a validator on `StrategyOutput` (Phase 6.1 decision
+    D2, option b): `StrategyOutput` is shared by the portfolio, asset and
+    channel levels, and only the channel level carries the calendar's
+    mechanical keys today (`posts_per_week`, `vocabulary`). The predicate is
+    the same class of key -- required at exactly one level -- so an
+    unconditional validator on the base class would force the CMO's portfolio
+    constraints to name a content predicate nothing consumes at that level.
+    The subtype keeps the base contract intact and puts the new obligation
+    where the obligation exists.
+
+    Enforced HERE rather than at calendar-build time, deliberately: copying
+    `vocabulary`'s lazy validation (`plan_from_constraints`) would fail LATER
+    than the cascade, and Criterion 1's whole point is moving the failure
+    earlier -- `run_structured_call` calls `schema.model_validate`, so a
+    channel answer without a predicate produces no object and no row.
+    """
+
+    @model_validator(mode="after")
+    def _carries_a_content_attribute_predicate(self) -> "ChannelStrategyOutput":
+        """
+        Refuse a channel strategy that names no experiment predicate -- and
+        refuse one whose predicate points outside its own vocabulary.
+
+        The second refusal is Phase 6.1 decision D4, resolved toward checking
+        because this is the one place that holds both objects at once: a
+        predicate value the channel's own declared `vocabulary` never included
+        can never match a `content_attributes` row (the allocator only writes
+        values drawn FROM the vocabulary), so its holdout is ALWAYS empty --
+        and an always-empty holdout surfaces much later, as
+        `reason="no_holdout"`, indistinguishable from "no exploration slots
+        have matured yet". The cross-check is deliberately tolerant of a
+        malformed vocabulary: `plan_from_constraints` owns full vocabulary
+        validation, and duplicating it here would be a second reading of one
+        contract. Only a column that IS present as a list is checked.
+        """
+        predicate = validate_content_attributes(self.constraints)
+        vocabulary = self.constraints.get("vocabulary")
+        if isinstance(vocabulary, Mapping):
+            for column, value in predicate.items():
+                declared = vocabulary.get(column)
+                if isinstance(declared, (list, tuple)) and value not in [
+                    str(item) for item in declared
+                ]:
+                    raise ValueError(
+                        f"content_attributes names {column}={value!r}, which "
+                        f"is not in this channel's own declared vocabulary "
+                        f"for {column!r} ({list(declared)}). The calendar "
+                        f"only ever writes attribute values drawn from the "
+                        f"vocabulary, so this predicate could never match a "
+                        f"single row -- its evidence set would be empty "
+                        f"forever and the emptiness would read as 'nothing "
+                        f"has matured yet'."
+                    )
+        return self

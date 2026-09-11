@@ -1552,7 +1552,7 @@ def test_an_asset_level_strategy_is_blocked_by_a_freeze_on_any_of_its_channels(
 # ---------------------------------------------------------------------------
 
 
-def test_exactly_two_named_functions_can_write_strategies_status():
+def test_exactly_three_named_functions_can_write_strategies_status():
     """
     The single-writer control, REARMED after this plan found it EVADABLE.
 
@@ -1577,11 +1577,20 @@ def test_exactly_two_named_functions_can_write_strategies_status():
         refuses an incumbent by design;
       * `promotion._swap` -- the compare-and-swap every REQ-023 transition goes
         through, which is why promotion, demotion AND rollback add one site
-        between them rather than four.
+        between them rather than four;
+      * `challenger.designate_challenger` -- the draft -> challenger door,
+        added 2026-09-11 as the deliberate third writer. This is the change
+        `activate_strategy`'s own docstring reserved ("what makes something a
+        challenger is an experiment design nobody has written") finally
+        arriving with its design written down -- recorded HERE, in the guard,
+        rather than made quietly, exactly as the second door was when 06-04
+        added `_swap`. `test_exactly_one_function_can_write_status_challenger`
+        below pins the challenger literal to that one function.
     """
     allowed = {
         ("cascade.py", "activate_strategy"),
         ("promotion.py", "_swap"),
+        ("challenger.py", "designate_challenger"),
     }
     found: set[tuple[str, str]] = set()
     for path in sorted((REPO_ROOT / "strategy").rglob("*.py")):
@@ -1602,6 +1611,47 @@ def test_exactly_two_named_functions_can_write_strategies_status():
         f"{sorted(found)}, expected {sorted(allowed)}. A new writer of this "
         f"column is a new door into REQ-005's boundary and needs an argument, "
         f"not a passing test"
+    )
+
+
+def test_exactly_one_function_can_write_status_challenger():
+    """
+    The challenger-specific half of the door guard, same drift discipline.
+
+    The generic scan above says WHERE status writes live; this one says which
+    of them may write the VALUE `'challenger'`: the literal appears in a
+    status-SET position in exactly one function in `strategy/`,
+    `challenger.designate_challenger`. `activate_strategy` refused to be this
+    writer in as many words, `_swap` moves challengers OUT of that status
+    (challenger -> active), and a second designation path would be a second
+    experiment-design policy that agrees with the first today.
+
+    The scan mirrors the generic one -- string constants inside functions,
+    normalised -- so the parameterised-write blind spot that motivated the
+    rewrite stays covered: a function writing the value through `%s` with
+    `('challenger', ...)` in its params is caught by the generic scan and
+    must then be in ITS allowed set, which names exactly the three doors.
+    """
+    allowed = {("challenger.py", "designate_challenger")}
+    found: set[tuple[str, str]] = set()
+    for path in sorted((REPO_ROOT / "strategy").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for function in ast.walk(tree):
+            if not isinstance(function, ast.FunctionDef):
+                continue
+            for node in ast.walk(function):
+                if not isinstance(node, ast.Constant) or not isinstance(
+                    node.value, str
+                ):
+                    continue
+                text = " ".join(node.value.split()).upper()
+                if "SET STATUS = 'CHALLENGER'" in text:
+                    found.add((path.name, function.name))
+    assert found == allowed, (
+        f"the set of functions in strategy/ that write "
+        f"status='challenger' is {sorted(found)}, expected {sorted(allowed)}. "
+        f"What makes something a challenger is ONE experiment design, and a "
+        f"second writer is a second design that agrees with the first today."
     )
 
 

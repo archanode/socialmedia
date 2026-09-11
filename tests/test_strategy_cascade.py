@@ -2006,3 +2006,345 @@ def test_live_one_strategy_cycle_end_to_end(clean_b5_tables, monkeypatch):
                 f"{role} is still at a reservation-shaped amount ({amount}); a "
                 f"measured call should have reconciled below its ceiling"
             )
+
+
+# ---------------------------------------------------------------------------
+# Phase 6.1 producer half: the channel level's content-attribute predicate,
+# vocabulary continuity, operator directives, and the playbook region
+# ---------------------------------------------------------------------------
+
+from agents.hypotheses import ChannelStrategyOutput  # noqa: E402
+from orchestrator.stages import learning_stage  # noqa: E402
+from strategy.cascade import (  # noqa: E402
+    DIRECTIVES_OPEN,
+    INCUMBENT_VOCABULARY_OPEN,
+    PLAYBOOK_CLOSE,
+    PLAYBOOK_OPEN,
+)
+from strategy import cascade as cascade_module  # noqa: E402
+
+
+def _asset_row_for(conn, seed):
+    return insert_strategy(
+        conn,
+        asset_id=seed.asset_id,
+        channel_id=None,
+        level="asset",
+        output=StrategyOutput.model_validate(asset_payload()),
+        created_by_agent="smm",
+    )
+
+
+def test_the_channel_prompt_demands_the_predicate_and_the_row_carries_it(
+    clean_b5_tables,
+):
+    """
+    Criterion 1's mechanism, through the REAL `cascade_channel_level` path:
+    the prompt asks for `content_attributes` as a mechanical key, the answer
+    is validated as `ChannelStrategyOutput` (which requires it), the
+    persisted `constraints_json` carries it, and the PROMOTION GATE's own
+    `_attribute_predicate` accepts what was persisted -- producer and
+    consumer meeting over one row.
+    """
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn)
+    call = RecordingCall(channel_payload())
+
+    row = cascade_channel_level(
+        conn,
+        asset_row=_asset_row_for(conn, seed),
+        asset_id=seed.asset_id,
+        channel_id=seed.channel_id,
+        channel_platform="tiktok",
+        call_fn=call,
+    )
+    assert "`content_attributes`" in call.prompts[0]
+
+    stored = conn.execute(
+        "SELECT constraints_json FROM strategies WHERE id = %s", (row.id,)
+    ).fetchone()[0]
+    assert learning_stage._attribute_predicate(stored) == {
+        "hook_type": "question"
+    }
+
+
+def test_a_channel_answer_without_a_predicate_fails_at_the_cascade(
+    clean_b5_tables,
+):
+    """
+    "Fails validation AT THE CASCADE rather than at the promotion gate" --
+    the payload never becomes an object, so no `strategies` row exists for
+    the gate to refuse months later.
+    """
+    from pydantic import ValidationError
+
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn)
+    payload = channel_payload()
+    del payload["constraints"]["content_attributes"]
+
+    with pytest.raises(ValidationError):
+        cascade_channel_level(
+            conn,
+            asset_row=_asset_row_for(conn, seed),
+            asset_id=seed.asset_id,
+            channel_id=seed.channel_id,
+            channel_platform="tiktok",
+            call_fn=RecordingCall(payload),
+        )
+    count = conn.execute(
+        "SELECT count(*) FROM strategies WHERE level = 'channel'"
+    ).fetchone()[0]
+    assert count == 0
+
+
+def _install_incumbent(conn, seed):
+    incumbent = insert_strategy(
+        conn,
+        asset_id=seed.asset_id,
+        channel_id=seed.channel_id,
+        level="channel",
+        output=ChannelStrategyOutput.model_validate(channel_payload()),
+        created_by_agent="smm",
+        evidence_refs=[1],
+    )
+    conn.execute(
+        "UPDATE strategies SET status = 'active' WHERE id = %s", (incumbent.id,)
+    )
+    return incumbent
+
+
+def test_a_silent_vocabulary_rename_fails_at_the_cascade(clean_b5_tables):
+    """
+    Vocabulary continuity, the exact-match rule: a value present last period
+    that vanishes without a retirement note is refused -- every posterior is
+    keyed on the value STRING and a near-synonym rename strands its evidence.
+    """
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn)
+    _install_incumbent(conn, seed)
+
+    renamed = channel_payload()
+    renamed["constraints"]["vocabulary"] = {
+        key: (list(value) if isinstance(value, list) else dict(value))
+        for key, value in VOCABULARY.items()
+    }
+    renamed["constraints"]["vocabulary"]["hook_type"] = [
+        "question",
+        "statement",
+        "statistic_hook",  # "stat", renamed -- closeness is not the test
+    ]
+    with pytest.raises(CascadeFailed) as caught:
+        cascade_channel_level(
+            conn,
+            asset_row=_asset_row_for(conn, seed),
+            asset_id=seed.asset_id,
+            channel_id=seed.channel_id,
+            channel_platform="tiktok",
+            call_fn=RecordingCall(renamed),
+        )
+    assert "stat" in str(caught.value)
+    assert "continuity" in str(caught.value)
+
+
+def test_a_reasoned_retirement_passes_and_new_values_are_free(clean_b5_tables):
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn)
+    _install_incumbent(conn, seed)
+
+    evolved = channel_payload()
+    vocabulary = {
+        key: (list(value) if isinstance(value, list) else dict(value))
+        for key, value in VOCABULARY.items()
+    }
+    vocabulary["hook_type"] = ["question", "statement", "myth_bust"]
+    evolved["constraints"]["vocabulary"] = vocabulary
+    evolved["constraints"]["vocabulary_retirements"] = {
+        "hook_type": {"stat": "zero stat posts cleared the median in 90 days"}
+    }
+    call = RecordingCall(evolved)
+    row = cascade_channel_level(
+        conn,
+        asset_row=_asset_row_for(conn, seed),
+        asset_id=seed.asset_id,
+        channel_id=seed.channel_id,
+        channel_platform="tiktok",
+        call_fn=call,
+    )
+    assert row.id
+    # And the prompt carried the incumbent's vocabulary as the delimited
+    # default the model was told to carry forward.
+    assert INCUMBENT_VOCABULARY_OPEN in call.prompts[0]
+
+
+def test_retiring_a_value_that_never_existed_is_refused(clean_b5_tables):
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn)
+    _install_incumbent(conn, seed)
+
+    payload = channel_payload()
+    payload["constraints"]["vocabulary_retirements"] = {
+        "hook_type": {"imaginary": "never liked it"}
+    }
+    with pytest.raises(CascadeFailed) as caught:
+        cascade_channel_level(
+            conn,
+            asset_row=_asset_row_for(conn, seed),
+            asset_id=seed.asset_id,
+            channel_id=seed.channel_id,
+            channel_platform="tiktok",
+            call_fn=RecordingCall(payload),
+        )
+    assert "imaginary" in str(caught.value)
+
+
+def test_the_first_channel_strategy_has_nothing_to_be_continuous_with(
+    clean_b5_tables,
+):
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn)
+    call = RecordingCall(channel_payload())
+    row = cascade_channel_level(
+        conn,
+        asset_row=_asset_row_for(conn, seed),
+        asset_id=seed.asset_id,
+        channel_id=seed.channel_id,
+        channel_platform="tiktok",
+        call_fn=call,
+    )
+    assert row.id
+    assert INCUMBENT_VOCABULARY_OPEN not in call.prompts[0]
+
+
+FACEBOOK_DIRECTIVES = {
+    "posts_per_week": 5,
+    "link_placement": "first_comment",
+    "weekly_blueprint": [
+        {"day": "monday", "format": "reel", "blueprint": "gameplay drop"},
+        {"day": "wednesday", "format": "image", "blueprint": "discard quiz"},
+    ],
+}
+
+
+def test_operator_directives_bind_the_channels_weekly_volume(
+    clean_b5_tables, monkeypatch
+):
+    """
+    The mechanical half of the operator's growth directives: a strategy that
+    quietly re-sizes the operator's week is refused at the cascade; one that
+    honours it passes, with the directives delimited in the prompt and
+    framed as hypotheses the loop tests -- binding on the WORK, unproven
+    about the WORLD.
+    """
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn)
+    monkeypatch.setattr(
+        cascade_module,
+        "growth_directives_for",
+        lambda conn, *, asset_id, platform: dict(FACEBOOK_DIRECTIVES),
+    )
+
+    with pytest.raises(CascadeFailed) as caught:
+        cascade_channel_level(
+            conn,
+            asset_row=_asset_row_for(conn, seed),
+            asset_id=seed.asset_id,
+            channel_id=seed.channel_id,
+            channel_platform="facebook",
+            call_fn=RecordingCall(channel_payload(10)),
+        )
+    assert "directive of 5" in str(caught.value)
+
+    call = RecordingCall(channel_payload(5))
+    row = cascade_channel_level(
+        conn,
+        asset_row=_asset_row_for(conn, seed),
+        asset_id=seed.asset_id,
+        channel_id=seed.channel_id,
+        channel_platform="facebook",
+        call_fn=call,
+    )
+    assert row.constraints["posts_per_week"] == 5
+    prompt = call.prompts[0]
+    assert DIRECTIVES_OPEN in prompt
+    assert "MUST be exactly 5" in prompt
+    assert "HYPOTHESIS THE LEARNING LOOP TESTS" in prompt
+
+
+def test_the_real_asset_file_carries_the_facebook_directives(db_conn):
+    """
+    The loader against the REAL operator file: `config/assets/
+    ginrummysuper.yaml` carries the 2026-09-11 growth guide, and its
+    posts_per_week sits inside REQ-012's band arithmetic (5/wk at floor 0.15
+    -> ceil(0.75) = 1 exploration slot = 20%).
+    """
+    from strategy.allocator import exploration_share
+    from strategy.directives import growth_directives_for
+
+    row = db_conn.execute(
+        "SELECT id FROM assets WHERE slug = 'ginrummysuper' LIMIT 1"
+    ).fetchone()
+    if row is None:
+        asset_id = db_conn.execute(
+            "INSERT INTO assets (slug, name, status) "
+            "VALUES ('ginrummysuper', 'Gin Rummy Super', 'active') "
+            "RETURNING id"
+        ).fetchone()[0]
+    else:
+        asset_id = int(row[0])
+
+    directives = growth_directives_for(
+        db_conn, asset_id=int(asset_id), platform="facebook"
+    )
+    assert directives is not None
+    assert directives["posts_per_week"] == 5
+    assert directives["link_placement"] == "first_comment"
+    assert len(directives["weekly_blueprint"]) == 5
+    share = exploration_share(int(directives["posts_per_week"]), 0.15)
+    assert 0.15 <= share <= 0.25
+
+    assert (
+        growth_directives_for(
+            db_conn, asset_id=int(asset_id), platform="instagram"
+        )
+        is None
+    )
+
+
+def test_the_playbook_region_sits_delimited_in_both_authoring_prompts(
+    clean_b5_tables,
+):
+    """
+    Task-5's wiring shape: the CMO prompt and the channel prompt both carry
+    the playbook as a delimited data region; a call that supplied no context
+    says so IN WORDS, distinctly from an empty playbook.
+    """
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn)
+
+    prompt = build_cmo_prompt("asset", [], playbook_context="BELIEF-LINE-77")
+    region = delimited_region(prompt, PLAYBOOK_OPEN, PLAYBOOK_CLOSE)
+    assert "BELIEF-LINE-77" in region
+    assert prompt.index(PLAYBOOK_CLOSE) < prompt.index(FINDINGS_OPEN), (
+        "playbook before findings: the most variable content goes last"
+    )
+
+    bare = build_cmo_prompt("asset", [])
+    assert "NO PLAYBOOK CONTEXT WAS SUPPLIED" in delimited_region(
+        bare, PLAYBOOK_OPEN, PLAYBOOK_CLOSE
+    )
+
+    call = RecordingCall(channel_payload())
+    cascade_channel_level(
+        conn,
+        asset_row=_asset_row_for(conn, seed),
+        asset_id=seed.asset_id,
+        channel_id=seed.channel_id,
+        channel_platform="tiktok",
+        call_fn=call,
+        playbook_context="BELIEF-LINE-88",
+    )
+    channel_region = delimited_region(
+        call.prompts[0], PLAYBOOK_OPEN, PLAYBOOK_CLOSE
+    )
+    assert "BELIEF-LINE-88" in channel_region

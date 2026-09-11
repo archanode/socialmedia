@@ -497,6 +497,50 @@ def _rank_by_confidence(
     return sorted(range(len(design)), key=lambda i: (scores[i], i))
 
 
+def _permute_exploits_toward_format_priors(
+    placed: list[dict[str, str]],
+    exploit_positions: list[int],
+    priors: Sequence[str],
+) -> None:
+    """
+    Reorder the EXPLOIT slots' combinations toward a per-slot format prior.
+
+    A PERMUTATION OF THE WEEK'S OWN MULTISET, and nothing stronger -- the same
+    bound the bandit seam carries, for the same reason: a reordering leaves
+    every contingency table, and therefore the quarter's decorrelation
+    guarantee (REQ-021), untouched, and it cannot reach the exploration count,
+    the exploration INDICES, or the combinations sitting in them (REQ-012's
+    slots are placed before this runs and are not in `exploit_positions`).
+
+    A PRIOR, not a guarantee: slot i prefers a combination whose `format`
+    equals `priors[i]`, greedily in slot order, and a prior the design cannot
+    satisfy -- a format the vocabulary never declared, or more requests for a
+    format than the design produced -- is simply not matched, leaving design
+    order for the remainder. Refusing an unsatisfiable prior would let an
+    operator's weekly blueprint veto the balanced design, which is backwards:
+    the blueprint is a preference about WHERE shapes land in the week, and the
+    design decides WHAT the week contains.
+    """
+    pool = [placed[position] for position in exploit_positions]
+    taken = [False] * len(pool)
+    for position in exploit_positions:
+        want = priors[position] if position < len(priors) else None
+        chosen: int | None = None
+        if want:
+            for index, combination in enumerate(pool):
+                if not taken[index] and combination.get("format") == want:
+                    chosen = index
+                    break
+        if chosen is None:
+            for index in range(len(pool)):
+                if not taken[index]:
+                    chosen = index
+                    break
+        assert chosen is not None
+        taken[chosen] = True
+        placed[position] = pool[chosen]
+
+
 def assign_attribute_combinations(
     vocabulary: ChannelVocabulary,
     slots: int,
@@ -504,6 +548,7 @@ def assign_attribute_combinations(
     *,
     exploration_indices: frozenset[int] | set[int] = frozenset(),
     bandit: Callable[[Mapping[str, str]], Any] | None = None,
+    exploit_format_priors: Sequence[str] | None = None,
 ) -> tuple[dict[str, str], ...]:
     """
     One attribute combination per slot, from the pairwise-balanced design.
@@ -513,6 +558,12 @@ def assign_attribute_combinations(
     IN, already decided; this function never computes it and never consults the
     floor. That separation is REQ-012's substance, not a style choice: see the
     module docstring, and `tests/test_calendar_allocator.py`'s call-order stub.
+
+    `exploit_format_priors` (operator growth directives, per-slot preferred
+    `format`) permutes the EXPLOIT slots only, after the exploration placement
+    is settled, and only within the week's own multiset -- see
+    `_permute_exploits_toward_format_priors` for the exact bound. Exploration
+    slots keep exploring whatever the priors say.
     """
     if slots <= 0:
         raise ValueError(f"a week needs at least one slot, got {slots!r}")
@@ -528,26 +579,28 @@ def assign_attribute_combinations(
         count=(cycle_week + 1) * slots,
     )
     design = cycle[cycle_week * slots :]
-
-    if bandit is None or not exploration_indices:
-        return tuple(design)
-
-    ranked = _rank_by_confidence(design, bandit)
-    if ranked is None:
-        return tuple(design)
-
-    explore_positions = sorted(exploration_indices)
-    least_confident = ranked[: len(explore_positions)]
-    remaining = sorted(set(range(slots)) - set(least_confident))
     exploit_positions = [i for i in range(slots) if i not in exploration_indices]
 
-    placed: list[dict[str, str] | None] = [None] * slots
-    for position, source in zip(explore_positions, least_confident):
-        placed[position] = design[source]
-    for position, source in zip(exploit_positions, remaining):
-        placed[position] = design[source]
-    assert all(item is not None for item in placed)
-    return tuple(item for item in placed if item is not None)
+    placed: list[dict[str, str]] = list(design)
+    if bandit is not None and exploration_indices:
+        ranked = _rank_by_confidence(design, bandit)
+        if ranked is not None:
+            explore_positions = sorted(exploration_indices)
+            least_confident = ranked[: len(explore_positions)]
+            remaining = sorted(set(range(slots)) - set(least_confident))
+            reordered: list[dict[str, str] | None] = [None] * slots
+            for position, source in zip(explore_positions, least_confident):
+                reordered[position] = design[source]
+            for position, source in zip(exploit_positions, remaining):
+                reordered[position] = design[source]
+            assert all(item is not None for item in reordered)
+            placed = [item for item in reordered if item is not None]
+
+    if exploit_format_priors:
+        _permute_exploits_toward_format_priors(
+            placed, exploit_positions, exploit_format_priors
+        )
+    return tuple(placed)
 
 
 def _insert_content_item(
@@ -602,6 +655,7 @@ def build_week_calendar(
     status: str = PLANNED_STATUS,
     week_index: int | None = None,
     bandit: Callable[[Mapping[str, str]], Any] | None = None,
+    exploit_format_priors: Sequence[str] | None = None,
 ) -> WeekCalendar:
     """
     Write one week of planned content items, each with its attributes row.
@@ -637,6 +691,11 @@ def build_week_calendar(
         week_index,
         exploration_indices=exploring,
         bandit=bandit,
+        # Operator blueprint priors, exploit slots only -- a permutation of
+        # the week's own multiset, applied strictly AFTER the quota above was
+        # fixed and the exploration placement decided. See the assignment
+        # function's docstring for the REQ-012/REQ-021 bound.
+        exploit_format_priors=exploit_format_priors,
     )
 
     item_ids: list[int] = []

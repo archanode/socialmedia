@@ -991,8 +991,22 @@ def test_live_degraded_cycle_runs_on_the_research_phase_4_can_produce_today(
     # the consequence of citing nothing is asserted below, where it belongs:
     # an unevidenced strategy is not promotable.
     cited_refs = [int(x) for x in (portfolio[6] or [])]
-    assert set(cited_refs) <= {finding_id}, (
-        "the portfolio strategy cites evidence other than the one digest row "
+    # `deliver_digest` persists the monolithic digest PLUS per-section
+    # structured rows (one per trend, plus the housekeeping row -- the
+    # 2026-09-11 write-side fix that stops strategy reading only skip lines),
+    # and the CMO is shown all of them. Any of those ids is legitimate
+    # evidence; anything else is a fabrication `record_cited_evidence` should
+    # already have refused.
+    given = {
+        r[0]
+        for r in conn.execute(
+            "SELECT id FROM research_findings WHERE asset_id = %s OR asset_id IS NULL",
+            (seed.asset_id,),
+        ).fetchall()
+    }
+    assert finding_id in given
+    assert set(cited_refs) <= given, (
+        "the portfolio strategy cites evidence other than the digest rows "
         "this cycle was given"
     )
     print(f"\nDEGRADED-LIVE PORTFOLIO evidence_refs (CITED): {cited_refs}")
@@ -1747,9 +1761,18 @@ CRITERION_EVIDENCE: dict[int, CriterionEvidence] = {
 #: finding was understated rather than overstated, and counting them is the only
 #: way anybody would know.
 EXPLORATION_FLOOR_PATCH_SITES: dict[str, int] = {
-    "tests/test_strategy_cascade.py": 7,
+    # 8, not the 7 this literal long said: an eighth site landed in the
+    # format-lanes work (the lane-derivation calendar tests) without this
+    # census being re-counted, so the census itself was red on main --
+    # exactly the conversation it exists to force, had anyone run it.
+    # Re-counted 2026-09-11 while adding the weekly-tick site below.
+    "tests/test_strategy_cascade.py": 8,
     "tests/test_strategy_cycle.py": 3,
     "tests/test_strategy_stage_full.py": 1,
+    # The weekly calendar tick (Phase 6 loop-closure work, 2026-09-11): one
+    # fixture supplying the floor to `run_weekly_calendar_tick`, which resolves
+    # it through the SAME production seam `run_calendar` does.
+    "tests/test_weekly_calendar.py": 1,
 }
 
 
@@ -1805,7 +1828,7 @@ def test_every_cycle_proof_in_this_repository_patches_the_production_refusal():
         f"CALENDAR_PROVEN_ONLY_UNDER_A_PATCHED_REFUSAL all describe a gap that "
         f"no longer exists and must be rewritten, not merely re-counted."
     )
-    assert sum(patching.values()) == 11
+    assert sum(patching.values()) == 13
 
     for path in patching:
         source = (REPO_ROOT / path).read_text(encoding="utf-8")
@@ -1987,4 +2010,146 @@ def test_a_criterion_gated_on_a_null_key_names_it_and_the_key_is_still_null(numb
     assert settings.load_invariants()[key] is None, (
         f"{key} has been SET. Criterion {number}'s entry still says it is null; "
         f"re-read `not_proven` before this reads as an unmet gap it no longer is"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Task-3 regression: the calendar reads the strategy IN FORCE
+# ---------------------------------------------------------------------------
+
+
+def test_the_calendar_prefers_the_active_channel_strategy_over_this_runs_draft(
+    clean_b5_tables, monkeypatch
+):
+    """
+    The fix that makes promotion mean something, proven through the REAL
+    state machine: an ACTIVE channel strategy (3 posts/week, with its own
+    copywriter tactic) exists before the monthly run; the run's fresh SMM
+    draft asks for 10; the calendar sizes the week from the ACTIVE one --
+    because a promoted strategy that did not change what gets planned would
+    be a label, which is exactly what it used to be.
+
+    The BOOTSTRAP path (no active strategy -> the run's own draft governs) is
+    the standing behaviour every other cycle test in this file exercises, so
+    this test only has to prove the preference.
+    """
+    from agents.hypotheses import ChannelStrategyOutput
+    from strategy import insert_strategy
+
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn)
+
+    active = insert_strategy(
+        conn,
+        asset_id=seed.asset_id,
+        channel_id=seed.channel_id,
+        level="channel",
+        output=ChannelStrategyOutput.model_validate(channel_payload(3)),
+        created_by_agent="smm",
+        evidence_refs=[1],
+    )
+    conn.execute(
+        "UPDATE strategies SET status = 'active' WHERE id = %s", (active.id,)
+    )
+    conn.execute(
+        "INSERT INTO tactics (strategy_id, owner_agent, target_kpi, "
+        "mechanism, eval_window_days, status) "
+        "VALUES (%s, 'copywriter', 'percentile_rank', 'incumbent tactic', "
+        "30, 'draft')",
+        (active.id,),
+    )
+
+    query = wire(
+        monkeypatch, scripted_cycle(1, approving=True, cited=seed.finding_ids)
+    )
+    run_id = create_run(conn, seed.asset_id, PIPELINE_TYPE, STAGE_NAMES)
+    assert resume_run(conn, run_id) == "completed"
+
+    calendar = stage_row(conn, run_id, STAGE_CALENDAR)["output"]
+    record = calendar["by_channel"][str(seed.channel_id)]
+    assert record["strategy_id"] == active.id
+    assert record["strategy_status"] == "active"
+    assert record["slots"] == 3
+    assert record["cascade_posts_per_week"] == 3, (
+        "the governing strategy's own number, not the fresh draft's 10"
+    )
+
+    items = conn.execute(
+        "SELECT count(*) FROM content_items WHERE asset_id = %s",
+        (seed.asset_id,),
+    ).fetchone()[0]
+    assert items == 3
+
+    # And the fresh draft, which lost nothing but governs nothing, was
+    # offered to the challenger door in the same run: same predicate as the
+    # incumbent here, so it is refused as no experiment -- recorded by name.
+    critique = stage_row(conn, run_id, STAGE_CRITIQUE)["output"]
+    draft_id = stage_row(conn, run_id, STAGE_CASCADE)["output"][
+        "channel_strategy_ids"
+    ][str(seed.channel_id)]
+    assert (
+        critique["challenger_refusals"][str(draft_id)].split(":")[0]
+        == "same_attributes_as_incumbent"
+    )
+
+
+def test_a_run_with_a_differing_draft_designates_it_the_channels_challenger(
+    clean_b5_tables, monkeypatch
+):
+    """
+    The actuator, end to end through the state machine: with an ACTIVE
+    incumbent claiming a DIFFERENT attribute combination, the monthly run's
+    approved channel draft leaves the cycle as `status='challenger'` -- the
+    row `run_promotion` walks on the 8th, which no production path could
+    ever produce before this session.
+    """
+    from agents.hypotheses import ChannelStrategyOutput
+    from strategy import insert_strategy
+
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn)
+
+    incumbent_payload = channel_payload(3)
+    incumbent_payload["constraints"]["content_attributes"] = {
+        "hook_type": "statement"
+    }
+    incumbent = insert_strategy(
+        conn,
+        asset_id=seed.asset_id,
+        channel_id=seed.channel_id,
+        level="channel",
+        output=ChannelStrategyOutput.model_validate(incumbent_payload),
+        created_by_agent="smm",
+        evidence_refs=[1],
+    )
+    conn.execute(
+        "UPDATE strategies SET status = 'active' WHERE id = %s",
+        (incumbent.id,),
+    )
+    conn.execute(
+        "INSERT INTO tactics (strategy_id, owner_agent, target_kpi, "
+        "mechanism, eval_window_days, status) "
+        "VALUES (%s, 'copywriter', 'percentile_rank', 'incumbent tactic', "
+        "30, 'draft')",
+        (incumbent.id,),
+    )
+
+    wire(monkeypatch, scripted_cycle(1, approving=True, cited=seed.finding_ids))
+    run_id = create_run(conn, seed.asset_id, PIPELINE_TYPE, STAGE_NAMES)
+    assert resume_run(conn, run_id) == "completed"
+
+    critique = stage_row(conn, run_id, STAGE_CRITIQUE)["output"]
+    draft_id = stage_row(conn, run_id, STAGE_CASCADE)["output"][
+        "channel_strategy_ids"
+    ][str(seed.channel_id)]
+    assert critique["challengers"] == {str(draft_id): "designated"}
+
+    status, refs = conn.execute(
+        "SELECT status, evidence_refs FROM strategies WHERE id = %s",
+        (draft_id,),
+    ).fetchone()
+    assert status == "challenger"
+    assert sorted(int(x) for x in refs) == sorted(seed.finding_ids), (
+        "the challenger carries the portfolio's cited research, so the "
+        "promotion gate's no_evidence clause cannot orphan it"
     )

@@ -139,8 +139,12 @@ from typing import Any
 
 from config import settings
 from config.settings import InvariantNotSet
+from db.client import log_event
+from learning.evidence import EvidencePrecisionNotSet, evidence_verdict, own_evidence
 from learning.playbook import (
     EVIDENCE_SOURCE_OWN,
+    PlaybookJudgementRefused,
+    judge_playbook_entry,
     write_playbook_entry,
 )
 from learning.posteriors import (
@@ -164,7 +168,19 @@ from learning.step_change import (
     record_freeze,
 )
 from orchestrator.state_machine import PIPELINES, STAGE_REGISTRY
-from strategy.correlation import CATEGORICAL_COLUMNS
+from strategy.allocator import (
+    DESIGN_EPOCH,
+    design_cycle_window,
+    design_week_index,
+)
+from strategy.correlation import (
+    CATEGORICAL_COLUMNS,
+    AttributeValueMissing,
+    CorrelationCeilingNotConfigured,
+    UnknownAttributeLevel,
+    VocabularyNotDeclared,
+    audit_calendar_correlation,
+)
 from strategy.promotion import (
     PromotionRefused,
     RollbackRateUnmeasurable,
@@ -396,9 +412,43 @@ def run_posteriors(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
     get. What this body adds is the RECORD -- `publications_already_folded` and
     `reentered`, so a resumed run that correctly folds nothing does not read
     like a month in which nothing matured.
+
+    THE FOLD SET IS SWEPT FROM THE LEDGER, NOT READ OFF THIS RUN'S SCORING
+    OUTPUT. The previous version folded only the ids in THIS run's
+    `scored_publication_ids` -- so a publication scored by a run that then
+    died before its posteriors stage was lost FOREVER: the next run's scoring
+    stage would not re-score it (`post_scores`' primary key makes scoring
+    once-ever) and the next run's fold would not see it (it was not in that
+    run's output). Silent, permanent under-counting, in the direction that
+    starves REQ-005's observation rate. The `posterior_folds` ledger exists
+    precisely to answer "what has been counted": the candidate set is now
+    every `post_scores` row NOT in the ledger, whoever scored it and whenever
+    -- and the fold's own per-id skip plus the ledger transaction keep
+    idempotency exactly as before. `swept_from_earlier_runs` records the ids
+    this run rescued, so an operator can see the recovery rather than infer
+    it from a count that came out larger than the month.
     """
     scoring_output = _stage_output(conn, run_id, STAGE_SCORING)
-    publication_ids = [int(pid) for pid in scoring_output.get("scored_publication_ids", [])]
+    this_runs_ids = [
+        int(pid) for pid in scoring_output.get("scored_publication_ids", [])
+    ]
+    unfolded = [
+        int(row[0])
+        for row in conn.execute(
+            "SELECT s.publication_id "
+            "  FROM post_scores s "
+            "  LEFT JOIN posterior_folds f ON f.publication_id = s.publication_id "
+            " WHERE f.publication_id IS NULL "
+            " ORDER BY s.publication_id",
+        ).fetchall()
+    ]
+    swept = sorted(set(unfolded) - set(this_runs_ids))
+    # The UNION, this run's ids first: offering this run's own ids even when
+    # they are already in the ledger is what keeps the CR-01 re-entry record
+    # honest -- `fold_scored_publications` reports them back as
+    # `already_folded`, so a resumed run still reads as re-entered rather
+    # than as a month in which nothing matured.
+    publication_ids = this_runs_ids + swept
 
     # THE FOLD LIVES IN `learning.scoring`, not here. 06-02 moved it there so
     # REQ-019's two guardrails -- the negative-signal veto and
@@ -410,33 +460,82 @@ def run_posteriors(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
     )
 
     written_entries = 0
+    judgements: dict[str, str] = {}
+    judgement_refusals: dict[str, dict[str, str]] = {}
+    # The two numbers the playbook gate consults, resolved through the SAME
+    # seam the promotion stage uses -- `(None, None)` in production, so the
+    # gate's own single consultation points (`evidence_verdict` for the
+    # precision, `get_playbook_rule_threshold` for the bar) raise their named
+    # refusals, which are caught and RECORDED below. A test patches the seam
+    # and the gate becomes exercisable; nothing here defaults a number.
+    playbook_precision, playbook_support = resolve_promotion_governance(
+        "composite_score"
+    )
     for belief in result.updates:
         record = belief.record
         low, high = credible_interval(
             record.alpha, record.beta, level=TRACER_CREDIBLE_LEVEL
         )
+        hypothesis_text = (
+            f"{belief.attribute}={belief.value} outperforms its channel's "
+            f"median"
+        )
         write_playbook_entry(
             conn,
             scope="global",
-            hypothesis=(
-                f"{belief.attribute}={belief.value} outperforms its channel's "
-                f"median"
-            ),
+            hypothesis=hypothesis_text,
             posterior_prob=record.mean,
             ci_low=low,
             ci_high=high,
             n_obs=record.n_obs,
             evidence_source=EVIDENCE_SOURCE_OWN,
-            # ALWAYS `hypothesis`. Promotion to `validated` is REQ-023's
-            # held-out validation and belongs to 06-04; a belief this stage
-            # marked validated would be a self-graded promotion.
+            # ALWAYS `hypothesis` FROM THE FOLD. The status may then move --
+            # in the gate step directly below, which is REQ-005/REQ-006
+            # arithmetic over measured observations, never this stage's own
+            # opinion (REQ-007: external measurement decides; the writer's
+            # carry-forward rule keeps an already-validated belief from being
+            # demoted by this routine write).
             status="hypothesis",
         )
         written_entries += 1
 
+        # THE VALIDATED-PROMOTION PATH (REQ-006, previously structurally
+        # unreachable: nothing anywhere could ever write status='validated',
+        # so `is_a_rule_in_force` was False forever). The verdict is built
+        # from the belief's OWN evidence -- the prior subtracted at the one
+        # audited site -- and judged by `judge_playbook_entry`, the one
+        # function that may move a status, on the same two numbers strategy
+        # promotion uses. Every refusal is an outcome, recorded by name.
+        try:
+            verdict = evidence_verdict(
+                own_evidence(record),
+                kpi="composite_score",
+                precision=playbook_precision,
+            )
+            judgements[hypothesis_text] = judge_playbook_entry(
+                conn,
+                scope="global",
+                hypothesis=hypothesis_text,
+                verdict=verdict,
+                support_threshold=playbook_support,
+            )
+        except (
+            EvidencePrecisionNotSet,
+            InvariantNotSet,
+            PlaybookJudgementRefused,
+        ) as refusal:
+            judgement_refusals[hypothesis_text] = {
+                "exception": type(refusal).__name__,
+                "reason": getattr(refusal, "reason", "invariant_not_set"),
+                "message": str(refusal),
+            }
+
     return {
         "publications_folded": len(publication_ids) - len(result.already_folded),
         "publications_offered": len(publication_ids),
+        # Scored-but-never-folded ids from ABANDONED runs, rescued by this one
+        # (the ledger sweep in the docstring). Empty on every ordinary month.
+        "swept_from_earlier_runs": swept,
         # RE-ENTRY, NAMED (06-REVIEW CR-01). A resumed run that folds nothing
         # because everything was already counted and a quiet month in which
         # nothing matured both produce zero belief updates, and they mean
@@ -454,6 +553,12 @@ def run_posteriors(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
         "missing_attributes": list(result.missing_attributes),
         "posteriors_updated": len(result.updates),
         "playbook_entries_written": written_entries,
+        # What the REQ-006 gate did per belief this run: validated /
+        # reaffirmed / demoted / still_hypothesis -- and, separately, every
+        # refusal by name. In production both governance numbers are unset, so
+        # the normal state is every belief refused with the invariant named.
+        "playbook_judgements": judgements,
+        "playbook_judgement_refusals": judgement_refusals,
         "updates": [
             {
                 "attribute": belief.attribute,
@@ -1194,6 +1299,9 @@ def run_promotion(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
         output["promoted"] += 1
 
     output["rollback_health"] = _rollback_health(conn, run_id)
+    output["correlation_audit"] = _correlation_audit(
+        conn, run_id=run_id, stage_id=stage_id, asset_id=asset_id, now=now
+    )
 
     logger.info(
         "learning promotion: %d promoted, %d refused, over %d challenger(s)",
@@ -1202,6 +1310,161 @@ def run_promotion(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
         len(rows),
     )
     return output
+
+
+def _correlation_audit(
+    conn: Any, *, run_id: int, stage_id: int, asset_id: int, now: dt.datetime
+) -> dict[str, Any]:
+    """
+    REQ-021's calendar-correlation audit, RECORDED. Nothing branches on it.
+
+    `strategy.correlation.audit_calendar_correlation` shipped in Phase 5 with
+    zero production callers, so "pairwise correlation stays below the defined
+    ceiling" was a property nothing ever measured on a real calendar. This is
+    the caller: once per learning run, per active channel of the run's asset,
+    over the DESIGN-CYCLE window containing the current week -- aligned via
+    `design_cycle_window`, because the allocator's own measurements show a
+    straddled window reads worse than an aligned one and the aligned quarter
+    is the design's actual guarantee scope.
+
+    RECORDED, NOT GATING, and fail-open by refusal-with-a-record: the ceiling
+    is `pairwise_correlation_ceiling`, null on disk today (0.3 is staged in an
+    operator proposal, `[ASSUMED]`, and is read ONLY through the existing
+    getter -- no number appears here). While it is null the audit is skipped
+    with `learning.correlation_audit_skipped` in the event trail and the
+    reason in `output_json`, so "the audit could not judge" is a visible fact
+    rather than a silent gap. Every other refusal the audit can raise --
+    an unusable vocabulary, an out-of-vocabulary row, a NULL attribute --
+    is likewise recorded against the channel and the stage COMPLETES: this is
+    evidence for the operator and for a later gating decision, not a gate.
+
+    The vocabulary is read off the GOVERNING channel strategy -- active when
+    one exists, else the newest channel row -- because the audit needs the
+    declared level sets the calendar was drawn from, and the governing
+    strategy is what declared them.
+    """
+    record: dict[str, Any] = {"channels": {}, "gating": False}
+
+    monday = (now - dt.timedelta(days=now.weekday())).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    week_index = design_week_index(monday)
+    first_week, next_first_week = design_cycle_window(week_index)
+    start = DESIGN_EPOCH + dt.timedelta(weeks=first_week)
+    end = DESIGN_EPOCH + dt.timedelta(weeks=next_first_week)
+    record["window"] = {
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+        "design_weeks": [first_week, next_first_week],
+    }
+
+    channels = conn.execute(
+        "SELECT id FROM channels "
+        " WHERE asset_id = %s AND status = 'active' ORDER BY id",
+        (asset_id,),
+    ).fetchall()
+
+    for (channel_id,) in channels:
+        channel_id = int(channel_id)
+        entry: dict[str, Any] = {}
+        record["channels"][str(channel_id)] = entry
+
+        strategy_row = conn.execute(
+            "SELECT constraints_json FROM strategies "
+            " WHERE asset_id = %s AND level = 'channel' AND channel_id = %s "
+            " ORDER BY (status = 'active') DESC, id DESC LIMIT 1",
+            (asset_id, channel_id),
+        ).fetchone()
+        vocabulary = (
+            (strategy_row[0] or {}).get("vocabulary") if strategy_row else None
+        )
+        if not isinstance(vocabulary, dict):
+            entry["skipped"] = "no_channel_vocabulary"
+            continue
+        # `format_lanes` is vocabulary METADATA, not a seventh category, and
+        # `declared_levels` rightly refuses an extra column.
+        vocabulary = {
+            column: values
+            for column, values in vocabulary.items()
+            if column in CATEGORICAL_COLUMNS
+        }
+
+        try:
+            audit = audit_calendar_correlation(
+                conn,
+                asset_id=asset_id,
+                channel_id=channel_id,
+                vocabulary=vocabulary,
+                start=start,
+                end=end,
+            )
+        except CorrelationCeilingNotConfigured as refusal:
+            entry["skipped"] = "ceiling_not_configured"
+            entry["detail"] = str(refusal)
+            log_event(
+                conn,
+                "learning.correlation_audit_skipped",
+                run_id=run_id,
+                stage_id=stage_id,
+                asset_id=asset_id,
+                channel_id=channel_id,
+                reason="ceiling_not_configured",
+            )
+            continue
+        except (
+            VocabularyNotDeclared,
+            UnknownAttributeLevel,
+            AttributeValueMissing,
+            ValueError,
+        ) as refusal:
+            entry["skipped"] = "audit_refused"
+            entry["exception"] = type(refusal).__name__
+            entry["detail"] = str(refusal)
+            log_event(
+                conn,
+                "learning.correlation_audit_skipped",
+                run_id=run_id,
+                stage_id=stage_id,
+                asset_id=asset_id,
+                channel_id=channel_id,
+                reason=type(refusal).__name__,
+            )
+            continue
+
+        worst = audit.worst
+        entry.update(
+            items=audit.items,
+            ceiling=audit.ceiling,
+            passed=audit.passed,
+            offenders=[
+                {"pair": list(p.pair), "value": p.value, "n": p.n}
+                for p in audit.offenders
+            ],
+            unmeasurable=[
+                {"pair": list(p.pair), "reason": p.unmeasurable}
+                for p in audit.unmeasurable
+            ],
+            worst=(
+                None
+                if worst is None
+                else {"pair": list(worst.pair), "value": worst.value}
+            ),
+        )
+        log_event(
+            conn,
+            "learning.correlation_audit_recorded",
+            run_id=run_id,
+            stage_id=stage_id,
+            asset_id=asset_id,
+            channel_id=channel_id,
+            items=audit.items,
+            passed=audit.passed,
+            offenders=len(audit.offenders),
+            unmeasurable=len(audit.unmeasurable),
+            summary=audit.describe(),
+        )
+
+    return record
 
 
 def _rollback_health(conn: Any, run_id: int) -> dict[str, Any]:

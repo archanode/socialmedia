@@ -535,7 +535,147 @@ def test_a_verdict_defaults_to_no_conflicts():
     assert CritiqueVerdict.model_validate(payload).conflicts == ()
 
 
-def test_the_agent_role_literal_covers_the_seven_standing_agents():
+def test_the_agent_role_literal_covers_the_eight_standing_agents():
     # The roster imports THIS literal rather than restating the roles, so the
-    # count is asserted here where the vocabulary is defined.
-    assert len(typing.get_args(AgentRole)) == 7
+    # count is asserted here where the vocabulary is defined. EIGHT since
+    # 2026-09-10, when the operator added the Designer (agents/roster.py, and
+    # agents/TEAM.md maps all eight); this assertion said 7 until 2026-09-12 --
+    # a stale count that outlived the role it forgot, exactly what it exists to
+    # catch, and it had been red on main since the Designer landed.
+    assert len(typing.get_args(AgentRole)) == 8
+
+
+# ---------------------------------------------------------------------------
+# Phase 6.1: the channel level's content-attribute predicate (REQ-011)
+# ---------------------------------------------------------------------------
+#
+# Producer-side enforcement of the contract the promotion gate's
+# `_attribute_predicate` (orchestrator/stages/learning_stage.py) already
+# enforces on the way out. Criterion 1's wording -- "fails validation at the
+# cascade rather than at the promotion gate" -- is a claim about WHERE the
+# refusal happens, so these tests construct the bad payload and watch the
+# construction fail, exactly like the REQ-011 tests above.
+
+from agents.hypotheses import (  # noqa: E402 -- section-local, like the file's style
+    CONTENT_ATTRIBUTE_COLUMNS,
+    ChannelStrategyOutput,
+    validate_content_attributes,
+)
+
+
+def valid_channel_strategy(**overrides) -> dict:
+    payload = valid_strategy()
+    payload["constraints"] = {
+        "posts_per_week": 5,
+        "primary_platform": "tiktok",
+        "vocabulary": valid_vocabulary(),
+        "content_attributes": {"hook_type": "question"},
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_the_predicate_columns_are_the_vocabulary_models_columns():
+    """
+    Derived, not restated: the six predicate columns are exactly
+    `ChannelVocabulary`'s six attribute fields, which
+    `tests/test_correlation_audit.py` in turn pins against
+    `strategy.correlation.CATEGORICAL_COLUMNS` -- so all three spellings of
+    the six names are transitively one spelling.
+    """
+    from strategy.correlation import CATEGORICAL_COLUMNS
+
+    assert tuple(CONTENT_ATTRIBUTE_COLUMNS) == tuple(CATEGORICAL_COLUMNS)
+
+
+def test_a_channel_strategy_without_a_predicate_is_rejected():
+    payload = valid_channel_strategy()
+    del payload["constraints"]["content_attributes"]
+    with pytest.raises(ValidationError) as caught:
+        ChannelStrategyOutput.model_validate(payload)
+    assert "content_attributes" in str(caught.value)
+
+
+def test_an_empty_or_non_object_predicate_is_rejected():
+    for bad in ({}, [], "hook_type=question", 3):
+        payload = valid_channel_strategy()
+        payload["constraints"]["content_attributes"] = bad
+        with pytest.raises(ValidationError):
+            ChannelStrategyOutput.model_validate(payload)
+
+
+def test_a_predicate_naming_an_unknown_column_is_rejected_by_name():
+    payload = valid_channel_strategy()
+    payload["constraints"]["content_attributes"] = {"vibe": "good"}
+    with pytest.raises(ValidationError) as caught:
+        ChannelStrategyOutput.model_validate(payload)
+    assert "vibe" in str(caught.value)
+
+
+def test_a_predicate_value_outside_the_declared_vocabulary_is_rejected():
+    """
+    Pitfall 3 / decision D4, closed at the one place holding both objects:
+    a syntactically valid predicate the allocator could never match would
+    produce an always-empty holdout that reads as "nothing matured yet".
+    """
+    payload = valid_channel_strategy()
+    payload["constraints"]["content_attributes"] = {"hook_type": "curiosity_gap"}
+    with pytest.raises(ValidationError) as caught:
+        ChannelStrategyOutput.model_validate(payload)
+    assert "curiosity_gap" in str(caught.value)
+
+
+def test_a_valid_predicate_survives_and_a_partial_key_conjunction_is_enough():
+    output = ChannelStrategyOutput.model_validate(valid_channel_strategy())
+    assert output.constraints["content_attributes"] == {"hook_type": "question"}
+
+    two = valid_channel_strategy()
+    two["constraints"]["content_attributes"] = {
+        "hook_type": "question",
+        "format": "talking_head",
+    }
+    assert ChannelStrategyOutput.model_validate(two)
+
+
+def test_the_base_strategy_output_still_accepts_predicate_free_constraints():
+    """
+    D2's whole point: the obligation is channel-level. The portfolio and
+    asset levels keep the shared base schema, and a validator that reached
+    them would force the CMO to name a content predicate nothing consumes.
+    """
+    assert StrategyOutput.model_validate(valid_strategy())
+
+
+def test_the_producer_contract_matches_the_promotion_gates_consumer_contract():
+    """
+    The two halves of T-06-15's contract agree, checked mechanically: every
+    payload the producer validator accepts is accepted by the gate's
+    `_attribute_predicate`, and the two refuse the same malformed shapes.
+    The gate side was built and tested first (Phase 6); this pins the
+    producer to it so neither can drift without a red test.
+    """
+    from orchestrator.stages import learning_stage
+
+    accepted = [
+        {"content_attributes": {"hook_type": "question"}},
+        {"content_attributes": {"format": "b_roll", "time_block": "morning"}},
+        {"content_attributes": {"cta_type": "  comment  "}},  # stripped
+    ]
+    for constraints in accepted:
+        assert validate_content_attributes(
+            constraints
+        ) == learning_stage._attribute_predicate(constraints)
+
+    refused = [
+        {},
+        {"content_attributes": None},
+        {"content_attributes": {}},
+        {"content_attributes": {"vibe": "good"}},
+        {"content_attributes": {"hook_type": ""}},
+        {"content_attributes": {"hook_type": 3}},
+    ]
+    for constraints in refused:
+        with pytest.raises(ValueError):
+            validate_content_attributes(constraints)
+        with pytest.raises(ValueError):
+            learning_stage._attribute_predicate(constraints)

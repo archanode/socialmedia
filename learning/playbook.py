@@ -55,6 +55,7 @@ from typing import Any
 import psycopg
 
 from config.settings import get_playbook_rule_threshold
+from learning.evidence import EvidenceVerdict
 
 __all__ = [
     "EVIDENCE_SOURCES",
@@ -63,6 +64,9 @@ __all__ = [
     "EVIDENCE_SOURCE_OWN",
     "PLAYBOOK_STATUSES",
     "PlaybookEntry",
+    "PlaybookJudgementRefused",
+    "judge_playbook_entry",
+    "playbook_prompt_region",
     "read_playbook_entries",
     "render_for_agent_context",
     "write_playbook_entry",
@@ -116,6 +120,10 @@ class PlaybookEntry:
     status: str
     first_validated_at: dt.datetime | None = None
     last_reaffirmed_at: dt.datetime | None = None
+    #: Migration 029's supersession pointer. `None` means THIS row is the live
+    #: belief for its (scope, hypothesis); a value names the row that replaced
+    #: it. History rows are read only on request (`include_superseded=True`).
+    superseded_by: int | None = None
 
     @property
     def is_a_rule_in_force(self) -> bool:
@@ -162,6 +170,7 @@ def _row_to_entry(row: Any) -> PlaybookEntry:
         status=str(row[9]),
         first_validated_at=row[10],
         last_reaffirmed_at=row[11],
+        superseded_by=None if row[12] is None else int(row[12]),
     )
 
 
@@ -190,6 +199,28 @@ def write_playbook_entry(
     signature refuses it one tier earlier, where the caller can still be told
     which one it forgot. Two tiers, deliberately, for migration 011's reason:
     the schema is one migration away from being relaxed by anybody.
+
+    SUPERSEDE-OR-INSERT since migration 029, and no longer INSERT-only. The
+    INSERT-only regime wrote one row per belief PER MONTH with nothing marking
+    which was current, so no reader could find "the" entry and no prompt could
+    be trusted with any of them. Now: if a LIVE row exists for this
+    (scope, hypothesis), the new row replaces it and the old row's
+    `superseded_by` is pointed at the new one, all inside one transaction --
+    history is kept as a chain, and the partial unique index makes a second
+    live row impossible at the database.
+
+    TWO THINGS CARRY FORWARD ACROSS A SUPERSESSION, and the second is the
+    subtle one. `first_validated_at` carries because it is a fact about the
+    BELIEF's history, not about any one row. And a predecessor's `validated`
+    STATUS survives a routine re-fold that passes `status="hypothesis"`: the
+    monthly fold reports new evidence about the same belief, and letting the
+    fold demote a rule would be a status change made by accumulation rather
+    than by the evidence gate -- in production, `judge_playbook_entry` is the
+    only path that changes a status in either direction, and it consults
+    REQ-005's sufficiency and REQ-006's bar to do it. (The writer itself still
+    accepts an explicit `status="validated"` for a FRESH belief -- test
+    fixtures construct those -- but the production fold never passes it; the
+    carry-forward rule above is what keeps the fold from demoting.)
     """
     if evidence_source not in EVIDENCE_SOURCES:
         raise ValueError(
@@ -224,29 +255,125 @@ def write_playbook_entry(
             f"a negative count would un-observe something that happened."
         )
 
-    row = conn.execute(
-        "INSERT INTO playbook "
-        "(asset_id, scope, hypothesis, posterior_prob, ci_low, ci_high, n_obs, "
-        "evidence_source, status, first_validated_at, last_reaffirmed_at) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
-        "RETURNING id, asset_id, scope, hypothesis, posterior_prob, ci_low, "
-        "ci_high, n_obs, evidence_source, status, first_validated_at, "
-        "last_reaffirmed_at",
+    with conn.transaction():
+        # The live row, locked so two concurrent writers of one belief
+        # serialise: the loser waits, re-reads the winner's state as its
+        # predecessor, and folds on top rather than racing the partial unique
+        # index. (On the no-row path two concurrent INSERTs still race; the
+        # index turns the loser into an integrity error rather than a second
+        # live row, which is the fail-closed direction.)
+        live = conn.execute(
+            "SELECT id, status, first_validated_at, last_reaffirmed_at, "
+            "       posterior_prob, ci_low, ci_high, n_obs, evidence_source, "
+            "       asset_id "
+            "  FROM playbook "
+            " WHERE scope = %s AND hypothesis = %s AND superseded_by IS NULL "
+            " ORDER BY id LIMIT 1 "
+            "   FOR UPDATE",
+            (scope, hypothesis),
+        ).fetchone()
+
+        if live is None:
+            row = conn.execute(
+                "INSERT INTO playbook "
+                "(asset_id, scope, hypothesis, posterior_prob, ci_low, "
+                "ci_high, n_obs, evidence_source, status, first_validated_at, "
+                "last_reaffirmed_at) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                "RETURNING id, asset_id, scope, hypothesis, posterior_prob, "
+                "ci_low, ci_high, n_obs, evidence_source, status, "
+                "first_validated_at, last_reaffirmed_at, superseded_by",
+                (
+                    asset_id,
+                    scope,
+                    hypothesis,
+                    float(posterior_prob),
+                    float(ci_low),
+                    float(ci_high),
+                    int(n_obs),
+                    evidence_source,
+                    status,
+                    first_validated_at,
+                    last_reaffirmed_at,
+                ),
+            ).fetchone()
+            return _row_to_entry(row)
+
+        # A live row exists. THE LIVE ROW KEEPS ITS ID and is updated in
+        # place; the state it held until now is appended as a HISTORY row,
+        # born already superseded (`superseded_by` = the live id). Insert-new
+        # -then-supersede-old was the obvious shape and cannot work here: a
+        # partial unique index is enforced per statement, so the moment the
+        # new row went in there would be two live rows for one belief and the
+        # INSERT would be refused. Snapshot-then-update never has two live
+        # rows at any instant, and it gives readers a stable id for "the"
+        # entry as a bonus.
         (
-            asset_id,
-            scope,
-            hypothesis,
-            float(posterior_prob),
-            float(ci_low),
-            float(ci_high),
-            int(n_obs),
-            evidence_source,
-            status,
-            first_validated_at,
-            last_reaffirmed_at,
-        ),
-    ).fetchone()
-    return _row_to_entry(row)
+            live_id,
+            live_status,
+            live_first_validated,
+            live_last_reaffirmed,
+            live_posterior,
+            live_ci_low,
+            live_ci_high,
+            live_n_obs,
+            live_source,
+            live_asset_id,
+        ) = live
+
+        conn.execute(
+            "INSERT INTO playbook "
+            "(asset_id, scope, hypothesis, posterior_prob, ci_low, ci_high, "
+            "n_obs, evidence_source, status, first_validated_at, "
+            "last_reaffirmed_at, superseded_by) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (
+                live_asset_id,
+                scope,
+                hypothesis,
+                live_posterior,
+                live_ci_low,
+                live_ci_high,
+                live_n_obs,
+                live_source,
+                live_status,
+                live_first_validated,
+                live_last_reaffirmed,
+                live_id,
+            ),
+        )
+
+        # The carry-forward rule from the docstring: a routine
+        # hypothesis-status write over a validated live row keeps the rule in
+        # force -- only `judge_playbook_entry` demotes, on evidence.
+        effective_status = status
+        if status == "hypothesis" and str(live_status) == "validated":
+            effective_status = "validated"
+
+        row = conn.execute(
+            "UPDATE playbook SET "
+            "asset_id = %s, posterior_prob = %s, ci_low = %s, ci_high = %s, "
+            "n_obs = %s, evidence_source = %s, status = %s, "
+            "first_validated_at = COALESCE(first_validated_at, %s), "
+            "last_reaffirmed_at = COALESCE(%s, last_reaffirmed_at) "
+            "WHERE id = %s "
+            "RETURNING id, asset_id, scope, hypothesis, posterior_prob, "
+            "ci_low, ci_high, n_obs, evidence_source, status, "
+            "first_validated_at, last_reaffirmed_at, superseded_by",
+            (
+                asset_id,
+                float(posterior_prob),
+                float(ci_low),
+                float(ci_high),
+                int(n_obs),
+                evidence_source,
+                effective_status,
+                first_validated_at,
+                last_reaffirmed_at,
+                live_id,
+            ),
+        ).fetchone()
+        return _row_to_entry(row)
 
 
 def read_playbook_entries(
@@ -255,9 +382,17 @@ def read_playbook_entries(
     scope: str | None = None,
     asset_id: int | None = None,
     status: str | None = None,
+    include_superseded: bool = False,
 ) -> tuple[PlaybookEntry, ...]:
     """
     Every matching belief, as typed entries. Never dicts, never bare floats.
+
+    LIVE rows only, by default. Migration 029 made the playbook a ledger --
+    one live row per (scope, hypothesis) plus its supersession history -- and
+    a reader asking "what does the system believe" must not be handed July's
+    answer next to September's as though they were two beliefs. History is a
+    question a caller has to ASK for (`include_superseded=True`), the same
+    make-the-weaker-read-explicit shape `is_a_rule_in_force` has.
 
     Returns a tuple rather than a list for the same reason `PlaybookEntry` is
     frozen: a caller that can mutate the result can build a "simplified" view of
@@ -274,13 +409,14 @@ def read_playbook_entries(
     rows = conn.execute(
         "SELECT id, asset_id, scope, hypothesis, posterior_prob, ci_low, "
         "ci_high, n_obs, evidence_source, status, first_validated_at, "
-        "last_reaffirmed_at "
+        "last_reaffirmed_at, superseded_by "
         "FROM playbook "
         " WHERE (%s::text IS NULL OR scope = %s) "
         "   AND (%s::bigint IS NULL OR asset_id = %s) "
         "   AND (%s::text IS NULL OR status = %s) "
+        "   AND (%s::boolean OR superseded_by IS NULL) "
         " ORDER BY id",
-        (scope, scope, asset_id, asset_id, status, status),
+        (scope, scope, asset_id, asset_id, status, status, include_superseded),
     ).fetchall()
     return tuple(_row_to_entry(row) for row in rows)
 
@@ -326,3 +462,155 @@ def render_for_agent_context(entries: tuple[PlaybookEntry, ...] | list[Any]) -> 
             f"n_obs={entry.n_obs}, {provenance})"
         )
     return "\n".join(lines)
+
+
+def playbook_prompt_region(
+    conn: psycopg.Connection, *, asset_id: int | None = None
+) -> str:
+    """
+    The playbook, rendered for a strategy prompt. The loop-closing read.
+
+    `render_for_agent_context` shipped with ZERO production callers -- beliefs
+    were written monthly and read by nothing, so every calendar was invariant
+    to everything the system had learned. This function is the read:
+    `orchestrator.stages.strategy_stage.run_cascade` calls it once per run and
+    hands the string to the CMO and every channel-level SMM call, where
+    `strategy.cascade.playbook_block` wraps it in a delimited region.
+
+    A STRING crosses the boundary, not entries, because `strategy/` imports
+    nothing from `learning/` (the seam rule `learning.posteriors` documents),
+    and because handing typed entries to a prompt builder would put a second
+    reader of the statistical columns outside this module -- the single-
+    accessor rule REQ-006's scan enforces.
+
+    Entries for the asset AND portfolio-wide ones (`asset_id IS NULL`) are
+    both included -- a global belief governs every asset, the same widening
+    `load_findings` applies to research.
+
+    An empty playbook renders an EXPLICIT no-learnings sentence, never an
+    empty region: `build_cmo_prompt`'s no-findings rule, applied to beliefs --
+    a model handed a blank section still answers, and nothing downstream can
+    tell an answer derived from learnings from one derived from a blank.
+    """
+    entries = tuple(
+        entry
+        for entry in read_playbook_entries(conn)
+        if entry.asset_id is None or asset_id is None or entry.asset_id == asset_id
+    )
+    if not entries:
+        return (
+            "NO VALIDATED LEARNINGS YET, AND NO HYPOTHESES UNDER TEST. The "
+            "playbook is empty: this system has not yet accumulated enough "
+            "matured, scored posts to hold any belief about content "
+            "attributes. Do not invent one -- set strategy from the research "
+            "findings and the constraints alone, and say in your narrative "
+            "that no learnings informed this strategy."
+        )
+    return render_for_agent_context(entries)
+
+
+class PlaybookJudgementRefused(Exception):
+    """
+    A playbook status change did not happen, and this says why.
+
+    `strategy.promotion.PromotionRefused`'s shape, applied to beliefs:
+    `reason` is a short machine-readable token so the stage body can record
+    refusals by name without parsing prose.
+    """
+
+    def __init__(self, message: str, *, reason: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
+def judge_playbook_entry(
+    conn: psycopg.Connection,
+    *,
+    scope: str,
+    hypothesis: str,
+    verdict: EvidenceVerdict,
+    support_threshold: float | None = None,
+) -> str:
+    """
+    Move ONE live belief across the hypothesis/validated line, on evidence.
+
+    THE ONLY PATH THAT CHANGES A PLAYBOOK STATUS, in either direction, and it
+    consults the same two numbers, in the same order, as
+    `strategy.promotion._cleared_verdict` -- REQ-005's sufficiency first
+    (`verdict.threshold_met`, the interval-width stopping rule computed from
+    the attribute's own variance), then REQ-006's bar
+    (`playbook_rule_threshold`, or the explicit `support_threshold` a test
+    supplies). Same gate discipline, same fail-closed getters, same "an unset
+    bar is not a bar of zero".
+
+    This is NOT self-grading (REQ-007): the verdict is arithmetic over
+    measured, matured KPI observations against operator-set targets --
+    external measurement deciding, with the stage merely recording. What
+    REQ-007 forbids is an agent's own assessment triggering a change, and no
+    agent judgement appears anywhere in this path.
+
+    Returns what happened: `"validated"` (first crossing), `"reaffirmed"`
+    (already validated, still clears), `"demoted"` (validated, sufficient
+    evidence now says it is not a rule -- the SAME bar, opposite side,
+    REQ-023's symmetry applied to beliefs), or `"still_hypothesis"`
+    (sufficient evidence, does not clear the bar, was never validated).
+
+    Raises `PlaybookJudgementRefused` when nothing may change: no live entry,
+    or insufficient evidence (REQ-005: a status change in EITHER direction
+    below the threshold is a strategy change on thin evidence).
+    """
+    if not verdict.threshold_met:
+        raise PlaybookJudgementRefused(
+            f"the evidence about {hypothesis!r} is insufficient: its "
+            f"{verdict.credible_level:.0%} own-evidence half-width is "
+            f"{verdict.observed_halfwidth:.4f} against a target of "
+            f"{verdict.target_halfwidth:.4f} (n_obs={verdict.n_obs}). "
+            f"REQ-005: no status change in either direction below the "
+            f"threshold -- a hypothesis is not validated on thin evidence "
+            f"and a rule is not withdrawn on it either.",
+            reason="insufficient_evidence",
+        )
+    if support_threshold is None:
+        support_threshold = get_playbook_rule_threshold()
+    support_threshold = float(support_threshold)
+    supported = verdict.posterior_prob >= support_threshold
+
+    with conn.transaction():
+        live = conn.execute(
+            "SELECT id, status FROM playbook "
+            " WHERE scope = %s AND hypothesis = %s AND superseded_by IS NULL "
+            " ORDER BY id LIMIT 1 "
+            "   FOR UPDATE",
+            (scope, hypothesis),
+        ).fetchone()
+        if live is None:
+            raise PlaybookJudgementRefused(
+                f"no live playbook entry exists for ({scope!r}, "
+                f"{hypothesis!r}); there is nothing to judge. A judgement "
+                f"that inserted its own subject would be a gate writing the "
+                f"thing it gates.",
+                reason="no_live_entry",
+            )
+        live_id, live_status = int(live[0]), str(live[1])
+
+        if supported:
+            outcome = "reaffirmed" if live_status == "validated" else "validated"
+            # An in-place status flip, not a supersession: this is a judgement
+            # about the SAME belief -- the statistics are unchanged -- and the
+            # two timestamp columns are the judgement's own history.
+            conn.execute(
+                "UPDATE playbook SET status = 'validated', "
+                "first_validated_at = COALESCE(first_validated_at, now()), "
+                "last_reaffirmed_at = now() "
+                "WHERE id = %s",
+                (live_id,),
+            )
+            return outcome
+
+        if live_status == "validated":
+            conn.execute(
+                "UPDATE playbook SET status = 'hypothesis' WHERE id = %s",
+                (live_id,),
+            )
+            return "demoted"
+        return "still_hypothesis"

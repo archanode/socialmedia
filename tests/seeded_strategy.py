@@ -301,6 +301,14 @@ def channel_payload(posts_per_week: int = 10) -> dict[str, Any]:
             "posts_per_week": posts_per_week,
             "primary_platform": "tiktok",
             "vocabulary": VOCABULARY,
+            # Phase 6.1: the channel level's experiment predicate, REQUIRED by
+            # `ChannelStrategyOutput` -- a channel payload without one no
+            # longer validates at the cascade, which is Criterion 1's whole
+            # point. The value is drawn FROM `VOCABULARY["hook_type"]`
+            # deliberately (Pitfall 3): a predicate outside the declared
+            # vocabulary could never match a `content_attributes` row and is
+            # itself refused by the schema.
+            "content_attributes": {"hook_type": "question"},
         },
         "hypotheses": [hypothesis()],
     }
@@ -406,7 +414,12 @@ class SchemaRoutedQuery:
         title = schema.get("title")
         charter = getattr(options, "system_prompt", "") or ""
 
-        if title == "StrategyOutput":
+        if title == "ChannelStrategyOutput":
+            # The channel level asks for its own subtype since Phase 6.1 (the
+            # content-attribute predicate is required there and nowhere else),
+            # so the route is the schema title rather than a prompt sniff.
+            payload = channel_payload()
+        elif title == "StrategyOutput":
             payload = (
                 channel_payload()
                 if "vocabulary" in prompt

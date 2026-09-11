@@ -111,6 +111,10 @@ GUARDED_TABLE_WRITERS = (
     "write_post_score",
     "write_scorecard",
     "write_playbook_entry",
+    # The REQ-006 status gate (2026-09-11): a callable that UPDATEs playbook
+    # rows with no SQL literal at any call site, exactly the shape this list
+    # exists to catch.
+    "judge_playbook_entry",
     "update_posterior",
     "seed_prior",
 )
@@ -385,7 +389,7 @@ def test_the_guarded_table_writers_still_exist_by_that_name():
     """
     sources = {
         "learning/scorecards.py": ("write_post_score", "write_scorecard"),
-        "learning/playbook.py": ("write_playbook_entry",),
+        "learning/playbook.py": ("write_playbook_entry", "judge_playbook_entry"),
         "learning/posteriors.py": ("update_posterior", "seed_prior"),
     }
     for relative_path, names in sources.items():

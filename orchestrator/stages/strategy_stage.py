@@ -61,6 +61,7 @@ from typing import Any
 from agents.roster import tactic_roles
 from config import settings
 from db.client import log_event
+from learning.playbook import playbook_prompt_region
 from learning.posteriors import make_confidence_bandit
 from orchestrator.state_machine import PIPELINES, STAGE_REGISTRY
 from strategy import StrategyRow
@@ -73,7 +74,9 @@ from strategy.cascade import (
     cascade_tactics,
     plan_from_constraints,
 )
+from strategy.challenger import ChallengerRefused, designate_challenger
 from strategy.critique import critique_draft, unclaimed_constraint_keys
+from strategy.directives import growth_directives_for
 from strategy.frequency import resolve_effective_frequency
 from strategy.cmo import run_cmo_cascade
 
@@ -89,12 +92,16 @@ __all__ = [
     "STRATEGY_DAY_OF_MONTH",
     "STRATEGY_HOUR",
     "STRATEGY_MINUTE",
+    "WEEKLY_CALENDAR_DAY_OF_WEEK",
+    "WEEKLY_CALENDAR_HOUR",
+    "WEEKLY_CALENDAR_MINUTE",
     "active_channels",
     "resolve_exploration_floor",
     "run_calendar",
     "run_cascade",
     "run_critique",
     "run_tactics",
+    "run_weekly_calendar_tick",
 ]
 
 PIPELINE_TYPE = "strategy"
@@ -190,11 +197,12 @@ def active_channels(conn: Any, asset_id: int) -> list[ChannelRef]:
 # should be asking.
 
 
-# The columns every `strategies` read in this module selects. There is exactly
-# ONE such read (`_strategy_written_by_this_run` below), so the shape guarantee
-# `_strategy_row` needs comes from that fact rather than from a shared constant
-# -- and the query is spelled as a PLAIN STRING LITERAL rather than composed
-# from one.
+# The columns every `strategies` read in this module selects. There are
+# exactly THREE such reads -- `_strategy_written_by_this_run` (the CR-02
+# resume key), `_active_strategy` (the governance read: which strategy is IN
+# FORCE at a level), and `_newest_channel_strategy` (the weekly tick's
+# bootstrap fallback) -- every one a PLAIN STRING LITERAL selecting the same
+# column list, never composed.
 #
 # That is not a style preference. `tests/test_playbook_writer.py`'s rule D
 # refuses to let a module that touches the governed learning tier contain SQL
@@ -202,8 +210,8 @@ def active_channels(conn: Any, asset_id: int) -> list[ChannelRef]:
 # land in the same branch as "violating". This module reaches `learning` for the
 # confidence bandit, so it is in that territory now, and an f-string here would
 # make one query permanently invisible to the scan that has to certify the rest.
-# A second `strategies` read added later belongs in one function with this one,
-# not in a second query sharing an interpolated constant.
+# A fourth `strategies` read added later belongs beside these three, as a
+# fourth literal, not as a second query sharing an interpolated constant.
 
 
 def _strategy_row(row: Any) -> StrategyRow:
@@ -254,6 +262,79 @@ def _strategy_written_by_this_run(
         "   AND channel_id IS NOT DISTINCT FROM %s "
         " ORDER BY id LIMIT 1",
         (run_id, level, channel_id),
+    ).fetchone()
+    return None if row is None else _strategy_row(row)
+
+
+def _active_strategy(
+    conn: Any, *, asset_id: int, level: str, channel_id: int | None = None
+) -> StrategyRow | None:
+    """
+    The strategy IN FORCE at one (asset, level, channel), or `None`.
+
+    THE READ THAT MAKES PROMOTION MEAN SOMETHING. Until this existed, the
+    tactics and calendar stages read the channel strategy of the current run
+    with no status predicate -- so every month's fresh draft governed content
+    whether or not anything ever activated it, and the whole promotion
+    machinery (`activate_strategy`, `promote_challenger`, the evidence gates)
+    was adjudicating a label nothing downstream consumed. The calendar now
+    prefers THIS row when one exists, falling back to the run's own draft only
+    at bootstrap (nothing active yet), so promoting a challenger to `active`
+    actually changes what gets planned -- which is the entire point of
+    promoting it.
+
+    NOT the UF-5 defect coming back, and the distinction is the predicate:
+    UF-5's `_latest_strategy` answered "the newest row", which after an
+    emergency re-run is whoever wrote last. `status = 'active'` answers "the
+    row governance put in force", which is exactly one row per level under
+    `_swap`/`activate_strategy`'s CAS discipline -- whoever wrote it and
+    whenever. `ORDER BY id LIMIT 1` is the belt for the WR-10 gap (no partial
+    unique index on one-active-per-level yet), matching `_incumbent`'s shape
+    in `strategy/promotion.py`.
+    """
+    row = conn.execute(
+        "SELECT id, asset_id, channel_id, level, version, status, "
+        "       constraints_json, hypotheses_json, created_by_agent, "
+        "       parent_version_id, run_id "
+        "  FROM strategies "
+        " WHERE asset_id = %s AND level = %s "
+        "   AND channel_id IS NOT DISTINCT FROM %s "
+        "   AND status = 'active' "
+        " ORDER BY id LIMIT 1",
+        (asset_id, level, channel_id),
+    ).fetchone()
+    return None if row is None else _strategy_row(row)
+
+
+def _newest_channel_strategy(
+    conn: Any, *, asset_id: int, channel_id: int
+) -> StrategyRow | None:
+    """
+    The newest channel-level row of ANY status. The weekly tick's fallback ONLY.
+
+    This is, deliberately and visibly, the "newest" read UF-5 deleted -- so
+    the burden of proof is on this docstring. UF-5's defect was a RUN reading
+    somebody else's document and stamping it into its own artefacts as its own
+    work; the run-scoped readers above are the fix and remain the only readers
+    a stage body with a `run_id` may use. The weekly calendar tick has NO run
+    identity: it fires between monthly cascades precisely to plan weeks the
+    monthly run never reached, and its question is "what governs this channel
+    this week?". The answer is the ACTIVE row when one exists
+    (`_active_strategy`, tried first), and at bootstrap -- before anything has
+    ever been activated -- the only strategy in existence is the newest
+    cascade draft, which is exactly the document `run_calendar` itself planned
+    from the day it was written. A tick that refused at bootstrap would keep
+    the calendar dark for the whole pre-activation era, which is the outage
+    this function exists to end.
+    """
+    row = conn.execute(
+        "SELECT id, asset_id, channel_id, level, version, status, "
+        "       constraints_json, hypotheses_json, created_by_agent, "
+        "       parent_version_id, run_id "
+        "  FROM strategies "
+        " WHERE asset_id = %s AND level = 'channel' AND channel_id = %s "
+        " ORDER BY id DESC LIMIT 1",
+        (asset_id, channel_id),
     ).fetchone()
     return None if row is None else _strategy_row(row)
 
@@ -369,13 +450,30 @@ def run_cascade(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
     context = {"run_id": run_id, "stage_id": stage_id}
     resumed: list[str] = []
 
+    # THE LOOP CLOSES HERE: the playbook -- posteriors with their intervals,
+    # counts and honest status labels -- is rendered ONCE per run and handed
+    # to the CMO and to every channel-level SMM call as a delimited data
+    # region. Rendered at this tier because `strategy/` imports nothing from
+    # `learning/` (the seam rule), and ONCE so every level of one cascade
+    # reasons against the same read of the table -- the same
+    # one-read-per-run argument the calendar's bandit makes.
+    playbook_context = playbook_prompt_region(conn, asset_id=asset_id)
+
     portfolio = _strategy_written_by_this_run(conn, run_id, level="portfolio")
     if portfolio is None:
         # `asyncio.run` rather than a shared loop, matching
         # `run_agent_stage_sync`'s reasoning: one stage is one session is one
         # loop, so there is no long-lived loop for a session to survive in
         # (REQ-031).
-        portfolio = asyncio.run(run_cmo_cascade(conn, run_id, stage_id, asset_id))
+        portfolio = asyncio.run(
+            run_cmo_cascade(
+                conn,
+                run_id,
+                stage_id,
+                asset_id,
+                playbook_context=playbook_context,
+            )
+        )
     else:
         resumed.append("portfolio")
 
@@ -405,6 +503,7 @@ def run_cascade(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
                 channel_platform=channel.platform,
                 run_id=run_id,
                 context=context,
+                playbook_context=playbook_context,
             )
         else:
             resumed.append(f"channel:{channel.id}")
@@ -486,6 +585,13 @@ def run_critique(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
             stage_id=stage_id,
             asset_id=asset_id,
             portfolio=portfolio,
+            approved=outcome.approved,
+        ),
+        **_designate_channel_challengers(
+            conn,
+            run_id=run_id,
+            stage_id=stage_id,
+            asset_id=asset_id,
             approved=outcome.approved,
         ),
     }
@@ -639,11 +745,13 @@ def _activate_the_critiqued_draft(
     `NOT_REVIEWED_REFUSAL` with its measured cost, so choosing it later is a
     decision somebody makes rather than a gap somebody finds.
 
-    Nothing downstream requires an asset or channel row to be `active`: the
-    tactics and calendar stages read the channel strategy by level and channel
-    with no status predicate, and no other module in the tree reads
-    `strategies.status = 'active'` at all. So the narrowing changes what the
-    row CLAIMS, not what the pipeline can do.
+    Nothing downstream REQUIRES an asset or channel row to be `active` -- the
+    calendar falls back to the run's own draft at bootstrap -- but the status
+    is no longer a label nothing reads: `run_calendar` and the weekly tick
+    PREFER the active channel strategy when one exists (`_active_strategy`),
+    which is what makes a later promotion change what actually gets planned.
+    So the narrowing changes what the row claims AND, once promotion has ever
+    activated a channel strategy, which document sizes the weeks.
 
     The EVIDENCE is the portfolio row's own `evidence_refs` -- the
     `research_findings` ids the CMO cited, written by `run_cmo_cascade`. It is
@@ -694,6 +802,79 @@ def _activate_the_critiqued_draft(
         "activation_refusals": refusals,
         "unreviewed_levels": unreviewed,
     }
+
+
+def _designate_channel_challengers(
+    conn: Any,
+    *,
+    run_id: int,
+    stage_id: int,
+    asset_id: int,
+    approved: bool,
+) -> dict[str, Any]:
+    """
+    Offer THIS RUN's channel drafts to the challenger door. Record everything.
+
+    THE MISSING ACTUATOR, wired. `strategy/promotion.py` judges challengers
+    monthly and nothing in production ever created one -- every cascade's
+    channel draft stayed `draft` forever, so the promotion stage walked an
+    empty set for as long as the system could have run. Each channel draft
+    this run produced is now offered to `strategy.challenger.
+    designate_challenger`, which designates it exactly when there is an ACTIVE
+    incumbent to challenge, a valid content-attribute predicate that differs
+    from the incumbent's, cited research to carry, and room under the standing
+    bound -- and refuses by name otherwise. At bootstrap (no incumbent) every
+    draft is refused with `no_incumbent`, which is correct: the first strategy
+    at a level is `activate_strategy`'s door.
+
+    ONLY WHEN THE ROUND APPROVED. A blocked critique means this month's
+    cascade is under a specialist's objection; the channel drafts are
+    narrowings of the very document that was blocked, and entering one into
+    governance while its parent is refused would put the objected-to month
+    into the promotion pipeline through a side door. They stay draft,
+    reviewable, exactly like everything else in a blocked month.
+
+    Refusals here are OUTCOMES, not failures -- `ActivationRefused`'s
+    handling, applied to the sibling door. Pre-existing drafts from earlier
+    runs are never touched: this walks `_strategy_written_by_this_run` only,
+    so every older draft keeps whatever disposition its own run recorded.
+    """
+    if not approved:
+        return {
+            "challengers": {},
+            "challenger_refusals": {
+                "*": (
+                    "critique blocked; no channel draft enters governance "
+                    "from a month under objection"
+                )
+            },
+        }
+
+    designated: dict[str, str] = {}
+    refusals: dict[str, str] = {}
+    for channel in active_channels(conn, asset_id):
+        row = _strategy_written_by_this_run(
+            conn, run_id, level="channel", channel_id=channel.id
+        )
+        if row is None:
+            continue
+        try:
+            designated[str(row.id)] = designate_challenger(
+                conn, strategy_id=row.id
+            )
+        except ChallengerRefused as exc:
+            refusals[str(row.id)] = f"{exc.reason}: {exc}"
+
+    if designated:
+        log_event(
+            conn,
+            "strategy.challengers_designated",
+            run_id=run_id,
+            stage_id=stage_id,
+            asset_id=asset_id,
+            designated={int(k): v for k, v in designated.items()},
+        )
+    return {"challengers": designated, "challenger_refusals": refusals}
 
 
 def _evidence_refs(conn: Any, strategy_id: int) -> list[int]:
@@ -940,9 +1121,232 @@ def _week_already_planned(
     return count
 
 
+#: How a blueprint's format words map onto the platform catalogue's names.
+#:
+#: The operator's `weekly_blueprint` says `reel` / `image` / `video`; the
+#: format ATTRIBUTE values the SMM declares come from
+#: `agents.hypotheses.PLATFORM_FORMATS` (`reel`, `single_image`,
+#: `native_video`, ...). This mapping is the bridge, and an unmapped or
+#: unmatched word degrades to design order -- a PRIOR that cannot bind, per
+#: `strategy.allocator._permute_exploits_toward_format_priors`'s contract.
+_BLUEPRINT_FORMAT_NAMES: dict[str, str] = {
+    "reel": "reel",
+    "image": "single_image",
+    "video": "native_video",
+}
+
+
+def _blueprint_format_priors(
+    directives: dict[str, Any] | None, *, slots: int
+) -> list[str] | None:
+    """
+    Per-slot preferred formats from the operator's weekly blueprint, or None.
+
+    The blueprint is an ORDERED list (the operator wrote it by weekday, and
+    the allocator spreads slots across the week in order), so slot i prefers
+    entry i's format, cycling if the week is longer than the blueprint. The
+    DAY half of the blueprint's shape is honoured by this ordering
+    approximation and no further: the allocator's slot times are a mechanical
+    even spread, and bending them per-platform would put an operator PDF in
+    charge of a scheduling mechanism REQ-021's time_block attribute is
+    supposed to measure. These are PRIORS for exploit slots -- exploration
+    slots keep exploring, and the REQ-012 band arithmetic is untouched
+    (5/week at floor 0.15 -> ceil(0.75) = 1 slot = 20%, inside the band).
+    """
+    if not directives:
+        return None
+    blueprint = directives.get("weekly_blueprint")
+    if not isinstance(blueprint, list) or not blueprint:
+        return None
+    formats: list[str] = []
+    for entry in blueprint:
+        word = str((entry or {}).get("format", "")) if isinstance(entry, dict) else ""
+        formats.append(_BLUEPRINT_FORMAT_NAMES.get(word, word))
+    return [formats[i % len(formats)] for i in range(slots)]
+
+
+def _plan_channel_week(
+    conn: Any,
+    *,
+    asset_id: int,
+    channel: ChannelRef,
+    channel_strategy: StrategyRow,
+    week_start: dt.datetime,
+    floor: float,
+    bandit: Any,
+    run_id: int | None = None,
+    stage_id: int | None = None,
+) -> tuple[dict[str, Any], bool]:
+    """
+    Plan (or reuse) ONE channel's week. Returns (record, was_written).
+
+    THE ONE PLANNING BODY, extracted from `run_calendar` so the weekly tick
+    reuses the machinery instead of duplicating it -- every rule below fires
+    identically on both paths, which is the only way "the tick plans exactly
+    what the monthly stage would have" stays true by construction rather than
+    by two loops agreeing:
+
+      * the frequency-override seam (D-64/D-63.2), resolved once per channel;
+      * `_week_already_planned`'s idempotency and torn-week refusals (WR-01);
+      * REQ-012's quota, fixed inside `build_week_calendar` before anything
+        consults confidence;
+      * the bandit-declined event (T-06-13's visibility);
+      * operator blueprint priors for EXPLOIT slots (a permutation of the
+        week's own multiset -- see `strategy.allocator`).
+
+    `run_id`/`stage_id` are None on the tick path -- it has no run identity --
+    and travel into every event either way, so the trail says which path
+    planned a week.
+    """
+    plan = plan_from_constraints(channel_strategy)
+
+    # THE OVERRIDE SEAM (Plan 09-06, criterion 5). Resolved ONCE per
+    # channel, here, immediately after the strategy's own answer and before
+    # anything reads a weekly volume -- so there is exactly one resolution
+    # path rather than two sources of truth that can silently disagree.
+    #
+    # D-63.2: the strategy's OWN number is never overwritten. Both travel in
+    # the record below, because an operator looking at a week sized 3 needs to
+    # know whether the strategy asked for 3 or asked for 7 and was overridden.
+    override = resolve_effective_frequency(conn, channel_id=channel.id)
+    effective_posts_per_week = (
+        override.posts_per_week if override else plan.posts_per_week
+    )
+    if override is not None:
+        log_event(
+            conn,
+            "strategy.frequency_override_applied",
+            run_id=run_id,
+            stage_id=stage_id,
+            asset_id=asset_id,
+            channel_id=channel.id,
+            override_id=override.id,
+            cascade_posts_per_week=plan.posts_per_week,
+            effective_posts_per_week=effective_posts_per_week,
+            author=override.author,
+            reason=override.reason,
+        )
+
+    tactic_id = _calendar_tactic_id(conn, channel_strategy.id)
+
+    existing = _week_already_planned(
+        conn,
+        channel_id=channel.id,
+        week_start=week_start,
+        slots=effective_posts_per_week,
+    )
+    if existing:
+        # `slots` is what the week was DESIGNED with; `posts_per_week` is
+        # what the governing strategy now asks for. They are the same number
+        # on an ordinary resume and different after an emergency re-run
+        # whose SMM answered differently, and reporting one figure under
+        # both names is how "items: 10, slots: 6" got written (WR-01).
+        designed = _recorded_slot_count(
+            conn, channel_id=channel.id, week_start=week_start
+        )
+        record = {
+            "tactic_id": tactic_id,
+            "slots": designed,
+            "items": existing,
+            "reused": True,
+            "posts_per_week_now": effective_posts_per_week,
+            "posts_per_week_changed": designed != effective_posts_per_week,
+            "cascade_posts_per_week": plan.posts_per_week,
+            "override_id": None if override is None else override.id,
+            "strategy_id": channel_strategy.id,
+            "strategy_status": channel_strategy.status,
+        }
+        log_event(
+            conn,
+            "strategy.calendar_week_already_planned",
+            run_id=run_id,
+            stage_id=stage_id,
+            asset_id=asset_id,
+            channel_id=channel.id,
+            tactic_id=tactic_id,
+            items=existing,
+            designed_slots=designed,
+            posts_per_week_now=effective_posts_per_week,
+            week_start=week_start.isoformat(),
+        )
+        if designed != effective_posts_per_week:
+            # Its own event, because it is its own operator-visible fact:
+            # the week on disk is intact and is NOT the size the strategy
+            # in force now describes. Nothing is rebuilt -- REQ-021's
+            # attribute design belongs to the week it was drawn for.
+            log_event(
+                conn,
+                "strategy.calendar_week_size_changed",
+                run_id=run_id,
+                stage_id=stage_id,
+                asset_id=asset_id,
+                channel_id=channel.id,
+                designed_slots=designed,
+                posts_per_week_now=effective_posts_per_week,
+                week_start=week_start.isoformat(),
+            )
+        return record, False
+
+    priors = _blueprint_format_priors(
+        growth_directives_for(conn, asset_id=asset_id, platform=channel.platform),
+        slots=effective_posts_per_week,
+    )
+
+    bandit.start_week()
+    calendar = build_week_calendar(
+        conn,
+        asset_id=asset_id,
+        channel_id=channel.id,
+        tactic_id=tactic_id,
+        week_start=week_start,
+        slots=effective_posts_per_week,
+        vocabulary=plan.vocabulary,
+        floor=floor,
+        bandit=bandit,
+        exploit_format_priors=priors,
+    )
+    # What the bandit ACTUALLY did, per channel. The allocator degrades to
+    # design order in silence when a bandit declines (IN-05, Phase 5's
+    # recorded decision, and correct there -- a week is worth more than a
+    # ranking). The silence is the problem: a bandit that contributed nothing
+    # every week for a month looks exactly like one that worked. Compensated
+    # HERE, at the caller tier, without touching the seam.
+    bandit_record = bandit.as_output()
+    record = {
+        "tactic_id": tactic_id,
+        "slots": calendar.slots,
+        "exploration_slots": calendar.exploration_slots,
+        "exploration_share": calendar.exploration_share,
+        "floor": calendar.floor,
+        "design_week_index": calendar.week_index,
+        "content_item_ids": list(calendar.content_item_ids),
+        "reused": False,
+        "bandit": bandit_record,
+        "cascade_posts_per_week": plan.posts_per_week,
+        "override_id": None if override is None else override.id,
+        "strategy_id": channel_strategy.id,
+        "strategy_status": channel_strategy.status,
+        "blueprint_priors_applied": priors is not None,
+    }
+    if bandit_record["outcome"] != "ranked":
+        # Its own event: this week's exploration placement is design order,
+        # and the learning loop had nothing to say about it (T-06-13).
+        log_event(
+            conn,
+            CALENDAR_BANDIT_DECLINED_EVENT,
+            run_id=run_id,
+            stage_id=stage_id,
+            asset_id=asset_id,
+            channel_id=channel.id,
+            week_start=week_start.isoformat(),
+            **bandit_record,
+        )
+    return record, True
+
+
 def run_calendar(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
     """
-    One week per active channel, sized by that channel's own strategy.
+    One week per active channel, sized by the strategy IN FORCE.
 
     The floor comes from the invariants file and nowhere else. There is no
     parameter for it on this body, because `resume_run` could not pass one and
@@ -951,6 +1355,17 @@ def run_calendar(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
     build channel A's week under one floor and channel B's under another.
 
     Resumable per channel: a week that already exists is reused, not rebuilt.
+
+    WHICH STRATEGY SIZES THE WEEK -- the fix that makes promotion real. This
+    body used to read the current run's channel draft unconditionally, so
+    every month's fresh, unactivated draft governed content and the entire
+    activate/promote machinery gated a label nothing consumed. Now the ACTIVE
+    channel strategy governs when one exists (`_active_strategy`), and the
+    run's own draft is the BOOTSTRAP fallback -- before anything was ever
+    activated, the newest draft is the only strategy there is, which is what
+    this stage always planned from. The per-channel record carries
+    `strategy_id` and `strategy_status` so an operator can see which document
+    sized each week.
 
     The bandit is Phase 6's confidence signal (`learning.posteriors`), built
     ONCE per run for the same reason the floor is resolved once: two channels
@@ -977,159 +1392,33 @@ def run_calendar(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
     reused = 0
 
     for channel in channels:
-        channel_strategy = _strategy_of_this_run(
-            conn, run_id, level="channel", channel_id=channel.id
+        # ACTIVE first; the run's own draft only at bootstrap. The draft read
+        # still goes through `_strategy_of_this_run`, which RAISES when this
+        # run's cascade wrote nothing -- a run with a broken predecessor must
+        # not fall back to planning from history (UF-5's rule stands).
+        channel_strategy = _active_strategy(
+            conn, asset_id=asset_id, level="channel", channel_id=channel.id
         )
-        plan = plan_from_constraints(channel_strategy)
-
-        # THE OVERRIDE SEAM (Plan 09-06, criterion 5). Resolved ONCE per
-        # channel, here, immediately after the cascade's own answer and before
-        # anything reads a weekly volume -- so there is exactly one resolution
-        # path rather than two sources of truth that can silently disagree.
-        #
-        # `resolve_effective_frequency` returns None when no operator has
-        # overridden this channel, and the cascade's value stands. It has no
-        # opinion about that value and never reads it; the fallback lives here,
-        # visibly, rather than inside the resolver.
-        #
-        # D-63.2: the cascade's OWN number is never overwritten. Both travel in
-        # the per-channel output below, because an operator looking at a week
-        # sized 3 needs to know whether the strategy asked for 3 or asked for 7
-        # and was overridden -- and a single `posts_per_week` key cannot say.
-        override = resolve_effective_frequency(conn, channel_id=channel.id)
-        effective_posts_per_week = (
-            override.posts_per_week if override else plan.posts_per_week
-        )
-        if override is not None:
-            log_event(
-                conn,
-                "strategy.frequency_override_applied",
-                run_id=run_id,
-                stage_id=stage_id,
-                asset_id=asset_id,
-                channel_id=channel.id,
-                override_id=override.id,
-                cascade_posts_per_week=plan.posts_per_week,
-                effective_posts_per_week=effective_posts_per_week,
-                author=override.author,
-                reason=override.reason,
+        if channel_strategy is None:
+            channel_strategy = _strategy_of_this_run(
+                conn, run_id, level="channel", channel_id=channel.id
             )
-
-        tactic_id = _calendar_tactic_id(conn, channel_strategy.id)
-
-        existing = _week_already_planned(
-            conn,
-            channel_id=channel.id,
-            week_start=week_start,
-            slots=effective_posts_per_week,
-        )
-        if existing:
-            reused += 1
-            # `slots` is what the week was DESIGNED with; `posts_per_week` is
-            # what this run's strategy now asks for. They are the same number
-            # on an ordinary resume and different after an emergency re-run
-            # whose SMM answered differently, and reporting one figure under
-            # both names is how "items: 10, slots: 6" got written (WR-01).
-            designed = _recorded_slot_count(
-                conn, channel_id=channel.id, week_start=week_start
-            )
-            per_channel[str(channel.id)] = {
-                "tactic_id": tactic_id,
-                "slots": designed,
-                "items": existing,
-                "reused": True,
-                "posts_per_week_now": effective_posts_per_week,
-                "posts_per_week_changed": designed != effective_posts_per_week,
-                # D-63.2. The cascade's own answer, never overwritten, so a week
-                # whose size disagrees with the strategy can be read as "the
-                # operator overrode it" rather than as a defect.
-                "cascade_posts_per_week": plan.posts_per_week,
-                "override_id": None if override is None else override.id,
-            }
-            log_event(
-                conn,
-                "strategy.calendar_week_already_planned",
-                run_id=run_id,
-                stage_id=stage_id,
-                asset_id=asset_id,
-                channel_id=channel.id,
-                tactic_id=tactic_id,
-                items=existing,
-                designed_slots=designed,
-                posts_per_week_now=effective_posts_per_week,
-                week_start=week_start.isoformat(),
-            )
-            if designed != effective_posts_per_week:
-                # Its own event, because it is its own operator-visible fact:
-                # the week on disk is intact and is NOT the size the strategy
-                # in force now describes. Nothing is rebuilt -- REQ-021's
-                # attribute design belongs to the week it was drawn for.
-                log_event(
-                    conn,
-                    "strategy.calendar_week_size_changed",
-                    run_id=run_id,
-                    stage_id=stage_id,
-                    asset_id=asset_id,
-                    channel_id=channel.id,
-                    designed_slots=designed,
-                    posts_per_week_now=effective_posts_per_week,
-                    week_start=week_start.isoformat(),
-                )
-            continue
-
-        bandit.start_week()
-        calendar = build_week_calendar(
+        record, was_written = _plan_channel_week(
             conn,
             asset_id=asset_id,
-            channel_id=channel.id,
-            tactic_id=tactic_id,
+            channel=channel,
+            channel_strategy=channel_strategy,
             week_start=week_start,
-            slots=effective_posts_per_week,
-            vocabulary=plan.vocabulary,
             floor=floor,
             bandit=bandit,
+            run_id=run_id,
+            stage_id=stage_id,
         )
-        written += 1
-        # What the bandit ACTUALLY did, per channel. `strategy/allocator.py:341`
-        # degrades to design order in silence when a bandit declines (IN-05,
-        # Phase 5's recorded decision, and correct there -- a week is worth more
-        # than a ranking). The silence is the problem: a bandit that contributed
-        # nothing every week for a month looks exactly like one that worked.
-        # Compensated HERE, at the caller tier, without touching the seam.
-        bandit_record = bandit.as_output()
-        per_channel[str(channel.id)] = {
-            "tactic_id": tactic_id,
-            "slots": calendar.slots,
-            "exploration_slots": calendar.exploration_slots,
-            "exploration_share": calendar.exploration_share,
-            "floor": calendar.floor,
-            "design_week_index": calendar.week_index,
-            "content_item_ids": list(calendar.content_item_ids),
-            "reused": False,
-            "bandit": bandit_record,
-            # D-63.2: both numbers, always. `slots` is what was built;
-            # `cascade_posts_per_week` is what the strategy asked for. They
-            # differ exactly when an operator has overridden the channel, and a
-            # single key could not tell that from a bug.
-            "cascade_posts_per_week": plan.posts_per_week,
-            "override_id": None if override is None else override.id,
-        }
-        if bandit_record["outcome"] != "ranked":
-            # Its own event, because it is its own operator-visible fact: this
-            # week's exploration placement is design order, and the learning
-            # loop had nothing to say about it. Today that is EVERY week --
-            # `posteriors` is empty -- and the event is how that stops being
-            # invisible the moment it should have stopped being true.
-            log_event(
-                conn,
-                CALENDAR_BANDIT_DECLINED_EVENT,
-                run_id=run_id,
-                stage_id=stage_id,
-                asset_id=asset_id,
-                channel_id=channel.id,
-                week_start=week_start.isoformat(),
-                **bandit_record,
-            )
+        per_channel[str(channel.id)] = record
+        if was_written:
+            written += 1
+        else:
+            reused += 1
 
     log_event(
         conn,
@@ -1161,6 +1450,167 @@ def _next_week_start(now: dt.datetime | None = None) -> dt.datetime:
         hour=0, minute=0, second=0, microsecond=0
     )
     return start
+
+
+#: The WEEKLY calendar cadence, living beside the tick for the same reason the
+#: monthly numbers live beside the stage (`research_stage.py`'s rule: two
+#: copies of a schedule disagree eventually, and the wrong one is always the
+#: one nobody reads).
+#:
+#: Thursday, because the tick plans the COMING week (next Monday): far enough
+#: ahead that generation and the approval flow have the weekend's runway, and
+#: after the monthly cascade day (the 1st) has settled whenever the two
+#: coincide. 04:45 for `STRATEGY_HOUR`'s reason -- clear of the 03:30 backup
+#: window.
+WEEKLY_CALENDAR_DAY_OF_WEEK = "thu"
+WEEKLY_CALENDAR_HOUR = 4
+WEEKLY_CALENDAR_MINUTE = 45
+
+
+# TODO(main-session wiring, named precisely): the scheduler registration for
+# this tick lives OUTSIDE this agent's file ownership and must be added as:
+#   * `orchestrator/main.py`: a `trigger_weekly_calendar_tick(notifier=None)`
+#     entry point that opens a connection and calls
+#     `orchestrator.stages.strategy_stage.run_weekly_calendar_tick(conn)`,
+#     following `trigger_strategy_pipeline`'s error-handling shape;
+#   * `orchestrator/scheduler.py::register_jobs`: gated on
+#     `settings.strategy_trigger_enabled()` (the tick executes the strategy in
+#     force, so it rides the same operator switch as the cascade -- no new
+#     invariants key), registering
+#         scheduler.add_job(
+#             trigger_weekly_calendar_tick,
+#             trigger="cron",
+#             day_of_week=WEEKLY_CALENDAR_DAY_OF_WEEK,
+#             hour=WEEKLY_CALENDAR_HOUR,
+#             minute=WEEKLY_CALENDAR_MINUTE,
+#             id="trigger:weekly_calendar",
+#             replace_existing=True,
+#             misfire_grace_time=CRON_MISFIRE_GRACE_SECONDS,
+#             kwargs={"notifier": notifier},
+#         )
+#     with the three constants imported from this module, never restated.
+def run_weekly_calendar_tick(
+    conn: Any, *, now: dt.datetime | None = None
+) -> dict[str, Any]:
+    """
+    Plan the COMING week for every active channel, from the strategy in force.
+
+    THE THROUGHPUT FIX. The strategy pipeline fires MONTHLY and `run_calendar`
+    plans exactly ONE week (next Monday), so weeks two through four of every
+    month had no `content_items` at all: the calendar went dark ~75% of the
+    time, which quartered both output and the observation rate REQ-005's
+    evidence thresholds need -- a learning loop starved by its own scheduler.
+    This tick runs WEEKLY (registration: see the TODO above) and plans next
+    Monday's week from the GOVERNING channel strategy: the ACTIVE one when
+    promotion has put one in force, else the newest cascade draft (bootstrap
+    -- `_newest_channel_strategy`'s docstring carries the UF-5 argument).
+
+    EVERYTHING IS `_plan_channel_week`'s machinery, shared with the monthly
+    stage: the same idempotency (`_week_already_planned` -- a week the monthly
+    run already planned is REUSED, never doubled, and re-running the tick in
+    the same week is a no-op), the same frequency-override seam, the same
+    REQ-012 quota fixed before any confidence is consulted, the same operator
+    blueprint priors. The floor is resolved ONCE, first, so the tick cannot
+    start while `exploration_floor` is null -- identical to the stage body.
+
+    PER-CHANNEL FAILURES ARE RECORDED, NOT FATAL, unlike the monthly stage --
+    and the asymmetry is deliberate: the monthly body runs inside a pipeline
+    whose dead-letter path an operator watches, while this tick covers many
+    assets in one pass, and one channel's malformed vocabulary must not keep
+    every other channel dark for a week. Each skip lands in the output and in
+    a `strategy.weekly_calendar_channel_skipped` event, by name.
+
+    `now` exists for tests to pin the week; production passes nothing.
+    """
+    floor = resolve_exploration_floor()
+    week_start = _next_week_start(now)
+    bandit = make_confidence_bandit(conn)
+
+    output: dict[str, Any] = {
+        "week_start": week_start.isoformat(),
+        "floor": floor,
+        "weeks_written": 0,
+        "weeks_reused": 0,
+        "by_channel": {},
+        "skipped_channels": [],
+    }
+
+    assets = conn.execute(
+        "SELECT id FROM assets WHERE status = 'active' ORDER BY id"
+    ).fetchall()
+    for (asset_id,) in assets:
+        asset_id = int(asset_id)
+        try:
+            channels = active_channels(conn, asset_id)
+        except StrategyStageInputMissing:
+            # An asset with no active channel has no calendar to plan; not a
+            # skip worth an event -- it is the ordinary state of a
+            # part-configured asset.
+            continue
+        for channel in channels:
+            channel_strategy = _active_strategy(
+                conn, asset_id=asset_id, level="channel", channel_id=channel.id
+            )
+            if channel_strategy is None:
+                channel_strategy = _newest_channel_strategy(
+                    conn, asset_id=asset_id, channel_id=channel.id
+                )
+            if channel_strategy is None:
+                output["skipped_channels"].append(
+                    {
+                        "asset_id": asset_id,
+                        "channel_id": channel.id,
+                        "reason": "no_channel_strategy",
+                    }
+                )
+                continue
+            try:
+                record, was_written = _plan_channel_week(
+                    conn,
+                    asset_id=asset_id,
+                    channel=channel,
+                    channel_strategy=channel_strategy,
+                    week_start=week_start,
+                    floor=floor,
+                    bandit=bandit,
+                )
+            except Exception as exc:  # noqa: BLE001 -- recorded, per docstring
+                output["skipped_channels"].append(
+                    {
+                        "asset_id": asset_id,
+                        "channel_id": channel.id,
+                        "reason": type(exc).__name__,
+                        "detail": str(exc),
+                    }
+                )
+                log_event(
+                    conn,
+                    "strategy.weekly_calendar_channel_skipped",
+                    asset_id=asset_id,
+                    channel_id=channel.id,
+                    week_start=week_start.isoformat(),
+                    reason=type(exc).__name__,
+                    detail=str(exc)[:500],
+                )
+                continue
+            output["by_channel"][str(channel.id)] = {
+                "asset_id": asset_id,
+                **record,
+            }
+            if was_written:
+                output["weeks_written"] += 1
+            else:
+                output["weeks_reused"] += 1
+
+    log_event(
+        conn,
+        "strategy.weekly_calendar_tick_complete",
+        week_start=week_start.isoformat(),
+        weeks_written=output["weeks_written"],
+        weeks_reused=output["weeks_reused"],
+        channels_skipped=len(output["skipped_channels"]),
+    )
+    return output
 
 
 # ---------------------------------------------------------------------------
