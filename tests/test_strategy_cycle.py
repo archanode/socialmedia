@@ -329,7 +329,7 @@ def test_the_seeded_cycle_carries_constructed_findings_to_a_populated_calendar(
     critique = stage_row(conn, ran.run_id, STAGE_CRITIQUE)["output"]
     assert critique["enforced"] is True
     assert [v["agent_role"] for v in critique["verdicts"]] == list(critic_roles())
-    assert len(critique["verdicts"]) == len(critic_roles()) == 5
+    assert len(critique["verdicts"]) == len(critic_roles()) == 6
     assert critique["approved"] is True
 
     # -- and the consequence covers exactly what the round covered (CR-03) ---
@@ -532,7 +532,7 @@ def test_the_critique_round_is_a_stage_the_pipeline_cannot_quietly_drop(
     )
     critique = stage_row(conn, run_id, STAGE_CRITIQUE)["output"]
     assert [v["agent_role"] for v in critique["verdicts"]] == list(critic_roles())
-    assert len(critique["verdicts"]) == 5
+    assert len(critique["verdicts"]) == 6
 
     # Activation is downstream of the round, so its absence has the same shape.
     # Asserted on the PORTFOLIO row specifically: since CR-03 the round's
