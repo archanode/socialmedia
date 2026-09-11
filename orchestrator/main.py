@@ -39,15 +39,21 @@ os.environ.setdefault(
 )
 
 import argparse  # noqa: E402
+import dataclasses  # noqa: E402
 import logging  # noqa: E402
 import sys  # noqa: E402
 
 from db.client import close_pool, get_conn, log_event  # noqa: E402
 from notify import build_notifier  # noqa: E402
+from ops.preflight import (  # noqa: E402
+    check_model_call_dependencies,
+    describe,
+)
 from orchestrator import stages  # noqa: E402,F401  (registers STAGE_REGISTRY)
 from orchestrator.state_machine import (  # noqa: E402
     PIPELINES,
     create_or_resume_run,
+    page_operator,
     resume_run,
 )
 
@@ -145,6 +151,38 @@ def trigger_generation_pipeline(notifier=None) -> dict[str, str]:
     notifier = notifier if notifier is not None else build_notifier()
     statuses: dict[str, str] = {}
     with get_conn() as conn:
+        # PREFLIGHT (2026-09-11). Do not open a run that cannot finish.
+        #
+        # `claude.exe` was absent from LocalSystem's PATH, and every tick for
+        # hours did the same thing thirty minutes apart: create a run, claim a
+        # stage, make the first model call, fail, page. Six runs and six
+        # identical pages for a condition known before the first one started
+        # and incapable of resolving on its own.
+        #
+        # Skipping here rather than failing inside the stage is the difference
+        # between "no tick happened, and here is why" and six `failed` rows
+        # that read as evidence about content generation. The page still
+        # happens -- `page_operator` dedupes it to one -- so this is quieter,
+        # not silent.
+        problems = check_model_call_dependencies()
+        if problems:
+            logger.error("generation tick skipped: %s", describe(problems))
+            log_event(
+                conn,
+                "generation.tick_skipped_preflight",
+                problems=[dataclasses.asdict(problem) for problem in problems],
+            )
+            conn.commit()
+            page_operator(
+                notifier,
+                conn,
+                "Generation ticks are being skipped",
+                describe(problems),
+                category="preflight",
+                dedupe_key=f"preflight:{problems[0].name}",
+            )
+            return {"preflight": f"skipped: {problems[0].name}"}
+
         assets = conn.execute(
             "SELECT id, slug FROM assets WHERE status = 'active' ORDER BY id"
         ).fetchall()

@@ -27,6 +27,7 @@ level while cheerfully double-posting inside a stage.
 from __future__ import annotations
 
 import json
+import datetime as dt
 import logging
 import threading
 from typing import Any, Callable, Iterable
@@ -459,6 +460,75 @@ def sync_run_status(conn: psycopg.Connection, run_id: int) -> str:
 # ---------------------------------------------------------------------------
 
 
+#: How long a repeating fault stays quiet after it has been reported once.
+#:
+#: Six hours, chosen against the generation tick's thirty minutes: long enough
+#: that a fault which cannot fix itself pages roughly four times a day instead
+#: of forty-eight, short enough that a still-broken system re-announces itself
+#: within a working day rather than going quiet and being forgotten.
+PAGE_COOLDOWN = dt.timedelta(hours=6)
+
+#: Distinguishes "caller said nothing about a key" from "caller explicitly said
+#: None", which means never dedupe this page.
+_DEFAULT_SENTINEL = object()
+
+
+def _claim_page_slot(
+    conn: psycopg.Connection, key: str, title: str, body: str
+) -> tuple[bool, int]:
+    """
+    May this page go out, and how many were swallowed since the last one?
+
+    One statement, so two processes racing the same key cannot both decide they
+    are the one allowed to send: the UPSERT either resets the counter (this
+    caller pages) or bumps it (this caller stays quiet), and exactly one of them
+    can win that row.
+
+    `suppressed = 0` IS the send signal, rather than a timestamp comparison.
+    The first draft returned `last_paged_at >= now() - INTERVAL '1 second'`,
+    which is wrong in the case the tests hit immediately: two pages inside the
+    same second both see a fresh `last_paged_at` and both send. Reading the
+    counter has no such window -- it is set to zero on precisely the path that
+    grants the send, so the two cannot disagree.
+
+    The `prior` CTE exists because the reset destroys the number worth
+    reporting. A CTE sees the snapshot from before the statement, so it still
+    holds how many were swallowed while this key was quiet.
+    """
+    row = conn.execute(
+        """
+        WITH prior AS (
+            SELECT suppressed FROM operator_pages WHERE dedupe_key = %s
+        ), upserted AS (
+            INSERT INTO operator_pages
+                (dedupe_key, last_paged_at, suppressed, last_title, last_body)
+            VALUES (%s, now(), 0, %s, %s)
+            ON CONFLICT (dedupe_key) DO UPDATE SET
+                -- Cooldown expired: take the slot and page. Otherwise count it
+                -- and leave last_paged_at alone, so the cooldown is measured
+                -- from the last DELIVERY rather than the last occurrence.
+                last_paged_at = CASE
+                    WHEN operator_pages.last_paged_at < now() - %s::interval
+                    THEN now() ELSE operator_pages.last_paged_at END,
+                suppressed = CASE
+                    WHEN operator_pages.last_paged_at < now() - %s::interval
+                    THEN 0 ELSE operator_pages.suppressed + 1 END,
+                last_title = EXCLUDED.last_title,
+                last_body = EXCLUDED.last_body,
+                updated_at = now()
+            RETURNING suppressed
+        )
+        SELECT (SELECT suppressed FROM upserted) = 0 AS may_send,
+               COALESCE((SELECT suppressed FROM prior), 0) AS prior_suppressed
+        """,
+        (key, key, title, body, PAGE_COOLDOWN, PAGE_COOLDOWN),
+    ).fetchone()
+    conn.commit()
+    if row is None:
+        return True, 0
+    return bool(row[0]), int(row[1])
+
+
 def page_operator(
     notifier: Any,
     conn: psycopg.Connection,
@@ -483,9 +553,55 @@ def page_operator(
     This module takes a PORT and knows nothing about any transport (D-10) --
     there is deliberately no import of any concrete adapter anywhere in this
     file.
+
+    DEDUPLICATION (2026-09-11)
+    ---------------------------
+    A persistent fault pages ONCE per `PAGE_COOLDOWN`, not once per tick. The
+    generation stage failed every thirty minutes for hours with a byte-identical
+    CLINotFoundError, and the operator asked for it to stop -- rightly: an
+    operator who learns the pager repeats starts skimming it, and the next page,
+    the one about something new, arrives inside that noise.
+
+    It is not a mute, and the distinction is the whole design. Every occurrence
+    is still counted in `operator_pages` and still written to `events`, so "how
+    long has this been broken" and "how many times" stay answerable. Only the
+    buzzing is suppressed, and the page that does get through carries the count
+    it stands for -- "and 11 more since 11:26" says more than eleven identical
+    messages did.
+
+    The key is `stage:category`, never the message text: every repeat carries a
+    different run_id and stage_id, so keying on the body would dedupe nothing,
+    which is the bug. A caller with a better key passes `dedupe_key`; a caller
+    that passes `dedupe_key=None` explicitly is saying this page is unique and
+    must always go out.
+
+    FAIL OPEN, ALWAYS. If the dedupe bookkeeping raises for any reason, the page
+    is sent. A missing page is a worse outcome than a duplicate one, and a
+    suppressor that can swallow alerts when the database is unhappy is precisely
+    the wrong thing to have during an incident.
     """
+    key = meta.pop("dedupe_key", _DEFAULT_SENTINEL)
+    if key is _DEFAULT_SENTINEL:
+        stage = meta.get("stage") or meta.get("category") or "unknown"
+        key = f"{stage}:{meta.get('category', 'unknown')}"
+
+    suffix = ""
+    if key is not None:
+        try:
+            allowed, suppressed = _claim_page_slot(conn, key, title, body)
+            if not allowed:
+                return
+            if suppressed:
+                suffix = (
+                    f"\n\n(and {suppressed} more like this since the last "
+                    f"alert -- suppressed to keep the pager useful)"
+                )
+        except Exception:
+            # Fail open. See the docstring.
+            logger.exception("page dedupe failed; sending anyway: %s", title)
+
     try:
-        notifier.page(title, body, **meta)
+        notifier.page(title, body + suffix, **meta)
     except Exception as exc:
         logger.exception("failed to page the operator: %s", title)
         try:

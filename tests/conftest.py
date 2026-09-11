@@ -162,6 +162,12 @@ B5_TABLES = (
     # refuse a clone in the next test, citing a live regeneration on an item id
     # that now belongs to somebody else.
     "content_regenerations",
+    # Page-dedupe bookkeeping (migration 022). Listed in the commit that creates
+    # it. It is FK-attached to NOTHING, so nothing cascades to it -- and a
+    # leftover row is the worst kind for this table: it makes the NEXT test's
+    # first page get suppressed as a duplicate, so a suppression test passes
+    # while the thing it proves is broken.
+    "operator_pages",
     "metrics_timeseries",
     "publications",
     "approvals",
