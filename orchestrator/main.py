@@ -51,9 +51,12 @@ from ops.preflight import (  # noqa: E402
     describe,
 )
 from orchestrator import stages  # noqa: E402,F401  (registers STAGE_REGISTRY)
+from db.spend_guard import SpendCapExceeded  # noqa: E402
 from orchestrator.state_machine import (  # noqa: E402
     PIPELINES,
+    StageClaimFailed,
     create_or_resume_run,
+    find_active_run,
     page_operator,
     resume_run,
 )
@@ -61,6 +64,218 @@ from orchestrator.state_machine import (  # noqa: E402
 logger = logging.getLogger(__name__)
 
 TRACER_PIPELINE_TYPE = "tracer"
+
+# ---------------------------------------------------------------------------
+# Failure backoff: a pipeline that keeps dying must not keep spending.
+#
+# WHY THIS EXISTS. `ACTIVE_RUN_STATUSES` deliberately excludes 'failed' -- a
+# failed run has a dead_letter row waiting for a human, and resuming it would
+# bury that. The unintended consequence: every scheduled tick after a failure
+# found no ACTIVE run, created a FRESH one, and re-ran the same doomed stage
+# with fresh spend -- every thirty minutes, indefinitely, for a fault that was
+# not going to fix itself. `retry_count` was written on every failure and read
+# by nothing. This gate is the reader.
+#
+# THE RULE: while at least FAILURE_BACKOFF_THRESHOLD unresolved dead letters
+# exist for the same (asset, pipeline) inside FAILURE_BACKOFF_WINDOW_HOURS, no
+# FRESH run is created for it. Resuming an active (interrupted) run is still
+# allowed -- that is owed work, not a retry. The gate reopens two ways, both
+# deliberate: the operator resolves the dead letters (sets resolved_at), or
+# the window rolls past the failures with no new ones.
+#
+# THE NUMBERS ARE ENGINEERING CONSTANTS, not governance. They tune how much
+# evidence of a persistent fault is required before the scheduler stops
+# feeding it money, the same class of knob as a retry count on an HTTP call.
+# Three failures at generation's 30-minute cadence is ninety minutes of the
+# same crash -- past any transient. Six hours matches PAGE_COOLDOWN, so the
+# one page this gate sends and the gate itself reopen on the same clock: a
+# still-broken pipeline re-announces itself when it starts spending again.
+FAILURE_BACKOFF_THRESHOLD = 3
+FAILURE_BACKOFF_WINDOW_HOURS = 6
+
+
+def _recent_unresolved_failures(
+    conn, asset_id: int | None, pipeline_type: str
+) -> tuple[int, str | None]:
+    """(count, newest surfaced_at) of unresolved dead letters in the window."""
+    row = conn.execute(
+        """
+        SELECT count(*), max(dl.surfaced_at)
+          FROM dead_letter dl
+          JOIN pipeline_stages ps ON ps.id = dl.stage_id
+          JOIN pipeline_runs pr ON pr.id = ps.run_id
+         WHERE dl.resolved_at IS NULL
+           AND pr.asset_id IS NOT DISTINCT FROM %s
+           AND pr.pipeline_type = %s
+           AND dl.surfaced_at > now() - make_interval(hours => %s)
+        """,
+        (asset_id, pipeline_type, FAILURE_BACKOFF_WINDOW_HOURS),
+    ).fetchone()
+    return int(row[0]), (str(row[1]) if row[1] is not None else None)
+
+
+def _create_or_resume_with_backoff(
+    conn, notifier, asset_id: int | None, slug: str, pipeline_type: str
+) -> int | None:
+    """
+    The trigger-path launch gate. Returns a run id, or None when refused.
+
+    Ordering is the point: an ACTIVE run (interrupted by a crash, say) is
+    resumed unconditionally -- the backoff gates only the creation of FRESH
+    runs, because a resume finishes work already paid for while a fresh run
+    starts paying again. Mirrors the preflight-skip pattern: one event on the
+    forensic log per refused tick, one page deduped to the 6-hour cooldown.
+    """
+    existing = find_active_run(conn, asset_id, pipeline_type)
+    if existing is not None:
+        return existing
+
+    failures, newest = _recent_unresolved_failures(conn, asset_id, pipeline_type)
+    if failures < FAILURE_BACKOFF_THRESHOLD:
+        return create_or_resume_run(
+            conn, asset_id, pipeline_type, PIPELINES[pipeline_type]
+        )
+
+    logger.error(
+        "%s tick for %s skipped: %d unresolved dead letters in the last %dh",
+        pipeline_type,
+        slug,
+        failures,
+        FAILURE_BACKOFF_WINDOW_HOURS,
+    )
+    log_event(
+        conn,
+        f"{pipeline_type}.tick_skipped_backoff",
+        asset_id=asset_id,
+        asset_slug=slug,
+        unresolved_failures=failures,
+        newest_failure_at=newest,
+        window_hours=FAILURE_BACKOFF_WINDOW_HOURS,
+        threshold=FAILURE_BACKOFF_THRESHOLD,
+    )
+    page_operator(
+        notifier,
+        conn,
+        f"The {pipeline_type} pipeline for {slug} is failing repeatedly; "
+        f"ticks are paused",
+        (
+            f"{failures} unresolved dead letters for ({slug}, {pipeline_type}) "
+            f"in the last {FAILURE_BACKOFF_WINDOW_HOURS}h (newest {newest}). "
+            f"No fresh run will be created while they stand, so the fault "
+            f"stops burning a fresh model-call budget every tick.\n\n"
+            f"To resume: fix the cause, then resolve the dead letters "
+            f"(UPDATE dead_letter SET resolved_at = now() WHERE resolved_at "
+            f"IS NULL). Ticks also resume on their own once the failures age "
+            f"past the window -- and fail again if the cause is still there."
+        ),
+        category="failure_backoff",
+        dedupe_key=f"backoff:{pipeline_type}:{slug}",
+    )
+    return None
+
+
+def _preflight_or_skip(conn, notifier, pipeline_type: str) -> str | None:
+    """
+    The model-call preflight, hoisted so every model-calling trigger shares it.
+
+    Returns None when the tick may proceed, or a status string when it was
+    skipped. Born in the generation trigger (2026-09-11, `claude.exe` absent
+    from LocalSystem's PATH: six runs, six identical pages, six `failed` rows
+    for a condition known before the first run opened); research and strategy
+    make the same model calls and had the same hole. The learning trigger
+    deliberately does NOT call this -- that pipeline makes no model call
+    (T-06-21 states it plainly), so gating it on the CLI would skip working
+    non-model work over an irrelevant dependency, which is exactly what
+    `ops/preflight.py`'s own doctrine forbids.
+    """
+    problems = check_model_call_dependencies()
+    if not problems:
+        return None
+    logger.error("%s tick skipped: %s", pipeline_type, describe(problems))
+    log_event(
+        conn,
+        f"{pipeline_type}.tick_skipped_preflight",
+        problems=[dataclasses.asdict(problem) for problem in problems],
+    )
+    conn.commit()
+    page_operator(
+        notifier,
+        conn,
+        f"{pipeline_type.capitalize()} ticks are being skipped",
+        describe(problems),
+        category="preflight",
+        dedupe_key=f"preflight:{problems[0].name}",
+    )
+    return f"skipped: {problems[0].name}"
+
+
+def _drive_run_for_trigger(
+    conn, notifier, run_id: int, slug: str, pipeline_type: str
+) -> str:
+    """
+    resume_run, with the per-asset failure policy every trigger shares.
+
+    One asset's failure must not cancel the rest of the portfolio's tick
+    (D-40), so nothing propagates. Three outcomes, three treatments:
+
+      * `SpendCapExceeded` -- resume_run has already paged it, with the
+        refusal's own reason and dedupe key. Recording it again here would be
+        a second page for one refusal, so it is status-only.
+      * `StageClaimFailed` -- the stage is 'running' wreckage the reaper will
+        adjudicate within minutes; paging on a state that self-resolves on the
+        next sweep trains the operator to ignore the pager. Status-only.
+      * anything else -- the failure escaped the run entirely, which usually
+        means the connection under it died and the stage-level failure path
+        died with it. That used to reach nothing but a log file; now it pages,
+        on a fresh connection, because the loop's own one is the prime suspect.
+    """
+    try:
+        return resume_run(conn, run_id, notifier=notifier)
+    except SpendCapExceeded as exc:
+        logger.warning("%s run %s refused for %s: %s", pipeline_type, run_id, slug, exc)
+        return f"refused: {exc.reason}"
+    except StageClaimFailed as exc:
+        logger.warning("%s run %s not claimable for %s: %s", pipeline_type, run_id, slug, exc)
+        return "blocked: awaiting_reaper"
+    except Exception as exc:
+        logger.exception("%s run %s failed for %s", pipeline_type, run_id, slug)
+        _page_trigger_failure(notifier, slug, pipeline_type, run_id, exc)
+        return f"error: {type(exc).__name__}: {exc}"
+
+
+def _page_trigger_failure(
+    notifier, slug: str, pipeline_type: str, run_id: int | None, exc: Exception
+) -> None:
+    """
+    Page about a per-asset trigger failure, on a FRESH connection.
+
+    The loop's own connection is the most likely casualty when this fires (a
+    dead pooled connection kills the run AND the failure handler with it), so
+    the page's dedupe bookkeeping gets a fresh one. If even that fails, page
+    with no bookkeeping -- `page_operator` itself never raises, but building a
+    connection can, and a logger-only failure here was exactly the silence
+    this helper replaces.
+    """
+    title = f"{pipeline_type.capitalize()} trigger failed for {slug}"
+    body = (
+        f"run {run_id}: {type(exc).__name__}: {exc}\n\n"
+        f"The stage-level failure (if one was reached) is dead-lettered; this "
+        f"page exists because the failure escaped the run entirely, which "
+        f"usually means the connection under it died."
+    )
+    meta = {
+        "category": type(exc).__name__,
+        "dedupe_key": f"trigger:{pipeline_type}:{slug}",
+    }
+    try:
+        with get_conn() as fresh:
+            page_operator(notifier, fresh, title, body, **meta)
+    except Exception:
+        logger.exception("could not page about the trigger failure on a fresh conn")
+        try:
+            notifier.page(title, body, category=meta["category"])
+        except Exception:
+            logger.exception("could not page about the trigger failure at all")
 
 
 def record_build_identity(conn) -> str | None:
@@ -153,56 +368,30 @@ def trigger_generation_pipeline(notifier=None) -> dict[str, str]:
     statuses: dict[str, str] = {}
     with get_conn() as conn:
         # PREFLIGHT (2026-09-11). Do not open a run that cannot finish.
-        #
-        # `claude.exe` was absent from LocalSystem's PATH, and every tick for
-        # hours did the same thing thirty minutes apart: create a run, claim a
-        # stage, make the first model call, fail, page. Six runs and six
-        # identical pages for a condition known before the first one started
-        # and incapable of resolving on its own.
-        #
         # Skipping here rather than failing inside the stage is the difference
-        # between "no tick happened, and here is why" and six `failed` rows
-        # that read as evidence about content generation. The page still
-        # happens -- `page_operator` dedupes it to one -- so this is quieter,
-        # not silent.
-        problems = check_model_call_dependencies()
-        if problems:
-            logger.error("generation tick skipped: %s", describe(problems))
-            log_event(
-                conn,
-                "generation.tick_skipped_preflight",
-                problems=[dataclasses.asdict(problem) for problem in problems],
-            )
-            conn.commit()
-            page_operator(
-                notifier,
-                conn,
-                "Generation ticks are being skipped",
-                describe(problems),
-                category="preflight",
-                dedupe_key=f"preflight:{problems[0].name}",
-            )
-            return {"preflight": f"skipped: {problems[0].name}"}
+        # between "no tick happened, and here is why" and a pile of `failed`
+        # rows that read as evidence about content generation. The full story
+        # lives on `_preflight_or_skip`, which research and strategy share.
+        skipped = _preflight_or_skip(conn, notifier, GENERATION_PIPELINE_TYPE)
+        if skipped is not None:
+            return {"preflight": skipped}
 
         assets = conn.execute(
             "SELECT id, slug FROM assets WHERE status = 'active' ORDER BY id"
         ).fetchall()
         for asset_id, slug in assets:
-            run_id = create_or_resume_run(
-                conn,
-                asset_id,
-                GENERATION_PIPELINE_TYPE,
-                PIPELINES[GENERATION_PIPELINE_TYPE],
+            # Backoff BEFORE a fresh run exists: a pipeline that has been
+            # dying repeatedly does not get a new run (and a new spend) every
+            # thirty minutes. See the constants at the top of this module.
+            run_id = _create_or_resume_with_backoff(
+                conn, notifier, asset_id, slug, GENERATION_PIPELINE_TYPE
             )
-            try:
-                statuses[slug] = resume_run(conn, run_id, notifier=notifier)
-            except Exception as exc:
-                # Recorded and moved past. The state machine has already
-                # dead-lettered anything worth dead-lettering; what must not
-                # happen is one asset's refusal silently cancelling the rest of
-                # the portfolio's tick.
-                logger.exception("generation run %s failed for %s", run_id, slug)
-                statuses[slug] = f"error: {type(exc).__name__}: {exc}"
+            if run_id is None:
+                statuses[slug] = "skipped: failure_backoff"
+                continue
+            statuses[slug] = _drive_run_for_trigger(
+                conn, notifier, run_id, slug, GENERATION_PIPELINE_TYPE
+            )
     logger.info("generation tick: %s", statuses)
     return statuses
 
@@ -285,25 +474,27 @@ def trigger_research_pipeline(notifier=None) -> dict[str, str]:
     notifier = notifier if notifier is not None else build_notifier()
     statuses: dict[str, str] = {}
     with get_conn() as conn:
+        # The same preflight the generation trigger runs, for the same 2026-09-11
+        # reason: research tags through Haiku, so a missing CLI dooms the run
+        # before it opens, and opening it anyway files the failure as evidence
+        # about research.
+        skipped = _preflight_or_skip(conn, notifier, RESEARCH_PIPELINE_TYPE)
+        if skipped is not None:
+            return {"preflight": skipped}
+
         assets = conn.execute(
             "SELECT id, slug FROM assets WHERE status = 'active' ORDER BY id"
         ).fetchall()
         for asset_id, slug in assets:
-            run_id = create_or_resume_run(
-                conn,
-                asset_id,
-                RESEARCH_PIPELINE_TYPE,
-                PIPELINES[RESEARCH_PIPELINE_TYPE],
+            run_id = _create_or_resume_with_backoff(
+                conn, notifier, asset_id, slug, RESEARCH_PIPELINE_TYPE
             )
-            try:
-                statuses[slug] = resume_run(conn, run_id, notifier=notifier)
-            except Exception as exc:
-                # Recorded and moved past, for `trigger_generation_pipeline`'s
-                # reason: the state machine has already dead-lettered anything
-                # worth dead-lettering, and one asset's refusal must not
-                # silently cancel the rest of the portfolio's tick.
-                logger.exception("research run %s failed for %s", run_id, slug)
-                statuses[slug] = f"error: {type(exc).__name__}: {exc}"
+            if run_id is None:
+                statuses[slug] = "skipped: failure_backoff"
+                continue
+            statuses[slug] = _drive_run_for_trigger(
+                conn, notifier, run_id, slug, RESEARCH_PIPELINE_TYPE
+            )
     logger.info("research tick: %s", statuses)
     return statuses
 
@@ -334,21 +525,27 @@ def trigger_strategy_pipeline(notifier=None) -> dict[str, str]:
     notifier = notifier if notifier is not None else build_notifier()
     statuses: dict[str, str] = {}
     with get_conn() as conn:
+        # Preflighted like generation and research: a cascade is seventeen
+        # model calls, every one of which needs the CLI that was missing on
+        # 2026-09-11. A monthly cadence makes the alternative WORSE, not
+        # better -- a wasted monthly tick is a month of no strategy.
+        skipped = _preflight_or_skip(conn, notifier, STRATEGY_PIPELINE_TYPE)
+        if skipped is not None:
+            return {"preflight": skipped}
+
         assets = conn.execute(
             "SELECT id, slug FROM assets WHERE status = 'active' ORDER BY id"
         ).fetchall()
         for asset_id, slug in assets:
-            run_id = create_or_resume_run(
-                conn,
-                asset_id,
-                STRATEGY_PIPELINE_TYPE,
-                PIPELINES[STRATEGY_PIPELINE_TYPE],
+            run_id = _create_or_resume_with_backoff(
+                conn, notifier, asset_id, slug, STRATEGY_PIPELINE_TYPE
             )
-            try:
-                statuses[slug] = resume_run(conn, run_id, notifier=notifier)
-            except Exception as exc:
-                logger.exception("strategy run %s failed for %s", run_id, slug)
-                statuses[slug] = f"error: {type(exc).__name__}: {exc}"
+            if run_id is None:
+                statuses[slug] = "skipped: failure_backoff"
+                continue
+            statuses[slug] = _drive_run_for_trigger(
+                conn, notifier, run_id, slug, STRATEGY_PIPELINE_TYPE
+            )
     logger.info("strategy tick: %s", statuses)
     return statuses
 
@@ -382,21 +579,26 @@ def trigger_learning_pipeline(notifier=None) -> dict[str, str]:
     notifier = notifier if notifier is not None else build_notifier()
     statuses: dict[str, str] = {}
     with get_conn() as conn:
+        # NO model-call preflight here, on purpose. This pipeline makes no
+        # model call (T-06-21 says so plainly, and leans on it), so gating it
+        # on the CLI would skip working non-model work over an irrelevant
+        # dependency -- exactly what ops/preflight.py's own doctrine forbids.
+        # The failure BACKOFF still applies: a learning stage that keeps
+        # dead-lettering re-runs monthly at worst, but a manual or emergency
+        # re-drive loop is bounded by the same gate as everything else.
         assets = conn.execute(
             "SELECT id, slug FROM assets WHERE status = 'active' ORDER BY id"
         ).fetchall()
         for asset_id, slug in assets:
-            run_id = create_or_resume_run(
-                conn,
-                asset_id,
-                LEARNING_PIPELINE_TYPE,
-                PIPELINES[LEARNING_PIPELINE_TYPE],
+            run_id = _create_or_resume_with_backoff(
+                conn, notifier, asset_id, slug, LEARNING_PIPELINE_TYPE
             )
-            try:
-                statuses[slug] = resume_run(conn, run_id, notifier=notifier)
-            except Exception as exc:
-                logger.exception("learning run %s failed for %s", run_id, slug)
-                statuses[slug] = f"error: {type(exc).__name__}: {exc}"
+            if run_id is None:
+                statuses[slug] = "skipped: failure_backoff"
+                continue
+            statuses[slug] = _drive_run_for_trigger(
+                conn, notifier, run_id, slug, LEARNING_PIPELINE_TYPE
+            )
     logger.info("learning tick: %s", statuses)
     return statuses
 
