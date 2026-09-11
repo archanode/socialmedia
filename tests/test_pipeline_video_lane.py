@@ -964,3 +964,124 @@ def test_the_cover_frame_is_persisted_on_the_variant_row(
     # future consumer reading this column must not present it as signed.
     with pytest.raises(c2pa_embed.ManifestMissing):
         c2pa_embed.verify_manifest(cover)
+
+
+# ---------------------------------------------------------------------------
+# The D-69 block branch, driven END TO END for the first time
+# ---------------------------------------------------------------------------
+#
+# The unit half (`blocks_publication`'s truth table) lives in
+# `test_sandbox_pipeline.py`. This drives the branch through the REAL
+# `generate_variant`, because the branch's first defect was invisible to every
+# unit test: the block's event line called `log_event` without an import, so
+# the first unanimous video reject in production would have raised NameError
+# AFTER the credits were spent and BEFORE the variant write -- leaving the job
+# rows 'running' and `pending_variants` re-running the gates plus the whole
+# panel on every tick, forever. A branch nothing ever executes is where that
+# class of defect lives.
+
+
+def test_a_unanimous_panel_reject_blocks_the_video_end_to_end(
+    asset_and_item, db_conn, clip_files, tmp_path
+):
+    from sandbox import personas as personas_mod
+    from sandbox.gates import SANDBOX_BLOCK_KEY, SANDBOX_KEY
+
+    panel = (personas_mod.fixture_persona(),) * 3
+
+    def rejecting_judge(rendered_path, *, prompt, schema, on_cost=None):
+        return schema(
+            verdict="reject",
+            rank_score=0.05,
+            reason="a constructed unanimous reject; no model was called",
+        )
+
+    port = VideoPort(clip_files)
+    result = run_video(
+        db_conn,
+        asset_and_item[1],
+        port,
+        tmp_path,
+        sandbox_personas=panel,
+        sandbox_classifier=rejecting_judge,
+    )
+
+    # The block took selection away (D-69) and recorded itself under its own
+    # key, beside -- never inside -- the five REQ-018 verdicts.
+    assert result["is_selected"] is False
+    block = result["qa_json"][SANDBOX_BLOCK_KEY]
+    assert block["blocked"] is True
+    assert block["lane"] == "video"
+    assert block["n_reject"] == block["n_personas"] == 3
+    assert result["qa_json"][SANDBOX_KEY]["verdict"] == "reject"
+
+    # The variant write LANDED: the refusal is durable, the artifact recorded,
+    # and the jobs reached their terminal state -- the exact facts the
+    # NameError destroyed. A wedged variant here would have asset_path NULL
+    # and jobs still 'running', re-entering `pending_variants` forever.
+    asset_path, selected = db_conn.execute(
+        "SELECT asset_path, is_selected FROM content_variants WHERE id = %s",
+        (result["variant_id"],),
+    ).fetchone()
+    assert asset_path is not None
+    assert selected is False
+    statuses = {
+        r[0]
+        for r in db_conn.execute(
+            "SELECT status FROM generation_jobs WHERE variant_id = %s",
+            (result["variant_id"],),
+        ).fetchall()
+    }
+    assert statuses == {"completed"}
+    assert pipeline.pending_variants(db_conn, asset_and_item[0]) == []
+
+    # And the forensic event exists -- through the GUARDED logger this time.
+    events = db_conn.execute(
+        "SELECT detail FROM events WHERE category = 'sandbox.blocked_publication'"
+    ).fetchall()
+    assert len(events) == 1
+    detail = events[0][0] if isinstance(events[0][0], dict) else json.loads(events[0][0])
+    assert detail["variant_id"] == result["variant_id"]
+    assert detail["n_reject"] == 3
+
+
+def test_a_logging_failure_on_the_block_path_cannot_wedge_the_variant(
+    asset_and_item, db_conn, clip_files, tmp_path, monkeypatch
+):
+    """
+    The P0 regression itself, held structurally: whatever goes wrong INSIDE
+    the block's forensic event -- an unimported name then, a dead pool at
+    3am next -- the variant write after it must still land. Diagnostics must
+    never change the outcome.
+    """
+    from sandbox import personas as personas_mod
+
+    def exploding_log_event(conn, category, **detail):
+        raise RuntimeError("the forensic pool is gone")
+
+    import db.client as db_client
+
+    monkeypatch.setattr(db_client, "log_event", exploding_log_event)
+
+    def rejecting_judge(rendered_path, *, prompt, schema, on_cost=None):
+        return schema(verdict="reject", rank_score=0.05, reason="constructed")
+
+    port = VideoPort(clip_files)
+    result = run_video(
+        db_conn,
+        asset_and_item[1],
+        port,
+        tmp_path,
+        sandbox_personas=(personas_mod.fixture_persona(),),
+        sandbox_classifier=rejecting_judge,
+    )
+
+    assert result["is_selected"] is False
+    asset_path = db_conn.execute(
+        "SELECT asset_path FROM content_variants WHERE id = %s",
+        (result["variant_id"],),
+    ).fetchone()[0]
+    assert asset_path is not None, (
+        "a logging failure aborted the variant write -- the block path is "
+        "wedgeable again"
+    )

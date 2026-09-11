@@ -128,6 +128,30 @@ class GenerationFailed(RuntimeError):
     """The job reached a terminal state that was not success, or timed out."""
 
 
+class UnsupportedFormatRefused(GenerationFailed):
+    """
+    The item's calendar-assigned format needs an artifact this pipeline cannot
+    make yet, so nothing is generated and nothing is spent.
+
+    Today that is `carousel`, exactly. The calendar's vocabulary can assign it
+    (a real week did, 2026-09-10), but this function produces ONE still or ONE
+    assembled cut per variant -- so a carousel item would come out as a single
+    image, publish as a single image, and then be CREDITED as a carousel by
+    the learning loop, which reads `content_attributes.format`. That is
+    attribute pollution: every posterior touching `format` learns from a post
+    that never was what its row says. A loud refusal costs one parked item; a
+    silent single-image "carousel" poisons the evidence base the whole system
+    optimises against.
+
+    A `GenerationFailed` subclass on purpose: the generation stage's existing
+    handler dead-letters it and marks the item terminal, so it surfaces to an
+    operator instead of being retried forever. The forward fix is real
+    multi-still carousel generation (N stills, one variant, a publish payload
+    that carries them all); until that exists, the assignable vocabulary
+    should not contain 'carousel' at all.
+    """
+
+
 class SubmitOutcomeUnknown(GenerationFailed):
     """
     `submit` returned without a usable job id -- the port's `partial_write`.
@@ -239,6 +263,11 @@ UNPERSISTED_PARAMS = frozenset(
 )
 
 
+#: Calendar formats `generate_variant` cannot honestly produce. See
+#: `UnsupportedFormatRefused` for why refusing beats approximating.
+UNSUPPORTED_FORMATS = frozenset({"carousel"})
+
+
 def _asset_id_for_item(conn: Any, content_item_id: int) -> int:
     row = conn.execute(
         "SELECT asset_id FROM content_items WHERE id = %s", (content_item_id,)
@@ -246,6 +275,35 @@ def _asset_id_for_item(conn: Any, content_item_id: int) -> int:
     if row is None:
         raise LookupError(f"no content_items row with id {content_item_id}")
     return int(row[0])
+
+
+def _refuse_unsupported_format(conn: Any, content_item_id: int) -> None:
+    """
+    Fail loudly, before any spend, on a format this pipeline cannot make.
+
+    Checked HERE, at the choke point, rather than only in the stage that
+    usually calls it: `ops/regenerate.py` clones attribute rows verbatim and a
+    hand-driven `generate_variant` call skips the stage entirely, so a check
+    that lived upstream would guard one door of three. An item with no
+    attributes row passes through untouched -- absence is `art_direction`'s
+    refusal to make, not this one's.
+    """
+    row = conn.execute(
+        "SELECT format FROM content_attributes WHERE content_item_id = %s",
+        (content_item_id,),
+    ).fetchone()
+    content_format = str(row[0]).strip().lower() if row and row[0] else None
+    if content_format in UNSUPPORTED_FORMATS:
+        raise UnsupportedFormatRefused(
+            f"content item {content_item_id} is formatted {content_format!r}, "
+            f"which this pipeline cannot produce: generation makes exactly one "
+            f"still (or one assembled cut) per variant, and publishing a "
+            f"single image under a {content_format!r} attribute row would "
+            f"teach the learning loop about a post that never existed. "
+            f"Refusing before any credit is spent. The forward fix is real "
+            f"multi-still carousel generation; until then the calendar "
+            f"vocabulary should not assign it."
+        )
 
 
 def _asset_slug_for_id(conn: Any, asset_id: int) -> str:
@@ -589,6 +647,9 @@ def generate_variant(
     ]
 
     asset_id = _asset_id_for_item(conn, content_item_id)
+    # Before the workspace, before pricing, before any row: a format this
+    # pipeline cannot make is refused while refusing is still free.
+    _refuse_unsupported_format(conn, content_item_id)
     port = port if port is not None else HiggsfieldCLI(conn=conn)
     work = pathlib.Path(
         work_dir or tempfile.mkdtemp(prefix=f"genvariant-{content_item_id}-")
@@ -629,11 +690,17 @@ def generate_variant(
             f"not a guess."
         )
 
+    # Priced from `brief["prompt"]` -- the SUBMITTED string -- not from the bare
+    # scene prompt. On the D-68 text-in-image path the builder appends the
+    # render-text instruction (headline, CTA, treatment) to the scene, and that
+    # suffix is part of what the vendor is asked to do. Pricing the shorter
+    # string would under-quote exactly the requests that carry the most text,
+    # and the ledger row is computed from this figure.
     clip_credits = [
         _stored_credits(existing[index], resume_variant_id)
         if index < len(existing)
-        else _price(port, job_type, prompt, conn=conn, **params)
-        for index, prompt in enumerate(prompts)
+        else _price(port, job_type, brief["prompt"], conn=conn, **params)
+        for index, brief in enumerate(briefs)
     ]
     credits = sum(clip_credits, Decimal("0"))
     rate = settings.get_higgsfield_credit_usd_rate()
@@ -937,6 +1004,10 @@ def generate_variant(
         conn=conn,
         asset_id=asset_id,
         classifier=sandbox_classifier,
+        # The panel judges the POST, not the picture: the caption the compliance
+        # gate already cleared travels with the frame, because that pair is what
+        # a viewer actually sees and what the calibration record must predict.
+        caption=caption,
     )
     if sandbox_run.aggregate is not None:
         # The companion verdict, recorded UNDER ITS OWN KEY beside the five
@@ -982,7 +1053,20 @@ def generate_variant(
             "rank_score": sandbox_run.aggregate.rank_score,
             "rule": "unanimous panel reject on a blocking lane (D-69)",
         }
-        log_event(
+        # GUARDED, like `qa_gates._log_event` and `compliance._log`, and the
+        # guard was earned the hard way: this line originally called a bare
+        # `log_event(...)` that WAS NEVER IMPORTED into this module, so the
+        # first unanimous video reject in production would have died on a
+        # NameError HERE -- after the clips were paid for, after the gates ran,
+        # and one line before the variant write that makes the refusal durable.
+        # The variant would have stayed `asset_path IS NULL` with its job rows
+        # 'running', so `pending_variants` re-entered it on every tick and
+        # re-ran the gate models plus the fifteen-persona panel each time: a
+        # spend loop wearing the block's costume, forever, with a page every
+        # thirty minutes. Diagnostics must never change the outcome -- the
+        # block itself is already recorded in `qa_json` one statement up, and
+        # the write below is the control; this event is forensics.
+        _log_event(
             conn,
             "sandbox.blocked_publication",
             content_item_id=content_item_id,
@@ -1315,6 +1399,26 @@ def _price(port: Any, job_type: str, scene_prompt: str, *, conn: Any, **params: 
 # the column both other readers treat as a file path. Both halves are CR-01.
 # Generation produces bytes; publish uploads them, once, under the item's own
 # key, after approval.
+
+
+def _log_event(conn: Any, category: str, **detail: Any) -> None:
+    """
+    Forensic event that must never abort the variant it describes.
+
+    Same contract as `qa_gates._log_event` and `compliance._log`: the guarded
+    import and the blanket except are both load-bearing. This module's one
+    event fires on the D-69 block path, AFTER the credits are spent and BEFORE
+    the `content_variants` write that makes the refusal durable -- so a logging
+    failure that escaped here would strand a fully-paid variant with 'running'
+    job rows, and `pending_variants` would then re-judge it (gates plus the
+    whole persona panel) on every tick until a human noticed the spend.
+    """
+    try:
+        from db.client import log_event
+
+        log_event(conn, category, **detail)
+    except Exception:  # noqa: BLE001 - diagnostics must not mask the real outcome
+        pass
 
 
 def _json(value: Any) -> str:

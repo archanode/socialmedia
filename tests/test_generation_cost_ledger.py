@@ -539,3 +539,165 @@ def test_a_failing_gate_leaves_the_variant_unselected(
         "SELECT is_selected FROM content_variants WHERE id = %s",
         (result["variant_id"],),
     ).fetchone()[0] is False
+
+
+# ---------------------------------------------------------------------------
+# The prompt that is priced is the prompt that is submitted (D-68)
+# ---------------------------------------------------------------------------
+
+
+def test_the_priced_prompt_is_the_submitted_brief_not_the_bare_scene(
+    clean_b5_tables, generated_image, tmp_path
+):
+    """
+    On the text-in-image path the brief builder appends the render-text
+    instruction (headline, CTA, treatment) to the scene, and that suffix is
+    part of what the vendor is asked to do. `_price` used to quote the BARE
+    scene prompt -- under-quoting exactly the requests that carry the most
+    text, and the ledger row is computed from the quote.
+    """
+    conn = clean_b5_tables
+    _, item_id = seed_asset_and_item(conn)
+
+    class PricingPort(FakePort):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self.priced_prompts: list[str] = []
+            self.submitted_prompts: list[str] = []
+
+        def cost(self, job_type, prompt, **params):
+            self.priced_prompts.append(prompt)
+            return super().cost(job_type, prompt, **params)
+
+        def submit(self, request):
+            self.submitted_prompts.append(request["prompt"])
+            return super().submit(request)
+
+    def text_aware_classifier(image_path, *, prompt, schema, **kwargs):
+        # `text_in_image=True` arms the text-fidelity gate, which asks for a
+        # transcription; the shared passing_classifier predates that schema.
+        from generation.qa_gates import RenderedTextResult
+
+        if schema is RenderedTextResult:
+            return RenderedTextResult(
+                transcription="Deal yourself in Free on the App Store"
+            )
+        return passing_classifier(image_path, prompt=prompt, schema=schema)
+
+    port = PricingPort(image_path=generated_image)
+    run_pipeline(
+        conn,
+        item_id,
+        generated_image,
+        tmp_path,
+        port,
+        text_in_image=True,
+        classifier=text_aware_classifier,
+    )
+
+    assert port.priced_prompts == port.submitted_prompts, (
+        "the quote and the submission describe different requests"
+    )
+    assert "Deal yourself in" in port.priced_prompts[0], (
+        "the D-68 render-text suffix never reached the pricing call"
+    )
+    assert port.priced_prompts[0] != SCENE
+
+
+# ---------------------------------------------------------------------------
+# The gates' rows are reserved at the ceiling, then reconciled to measurement
+# ---------------------------------------------------------------------------
+
+
+def test_a_gate_classifier_that_reports_cost_reconciles_the_row(
+    clean_b5_tables, generated_image, tmp_path
+):
+    """
+    Reserve-then-reconcile at the gates. The row still precedes the call (the
+    crash test above holds that); when the call reports its real price, the
+    SAME row is updated in place -- so REQ-009 sums measurements where they
+    exist instead of a fixed figure that predated the model assignments.
+    """
+    conn = clean_b5_tables
+    asset_id, item_id = seed_asset_and_item(conn)
+
+    def reporting_classifier(image_path, *, prompt, schema, on_cost=None):
+        if on_cost is not None:
+            on_cost(0.0033)
+        return passing_classifier(image_path, prompt=prompt, schema=schema)
+
+    port = FakePort(image_path=generated_image)
+    run_pipeline(
+        conn, item_id, generated_image, tmp_path, port,
+        classifier=reporting_classifier,
+    )
+
+    rows = conn.execute(
+        "SELECT ref_id, amount_usd FROM cost_ledger "
+        "WHERE asset_id = %s AND category = 'llm' ORDER BY id",
+        (asset_id,),
+    ).fetchall()
+    assert [r[0] for r in rows] == ["qa:vision_qa", "qa:safety"]
+    assert all(r[1] == Decimal("0.0033") for r in rows), rows
+
+
+def test_a_classifier_that_cannot_report_leaves_the_ceiling_standing(
+    clean_b5_tables, generated_image, tmp_path
+):
+    """
+    `passing_classifier` has the seam's ORIGINAL narrow signature -- no
+    `on_cost`, no `**kwargs` -- and must keep working: the callback is simply
+    withheld and the reservation stands at its ceiling. Erring HIGH is the
+    only direction a rolling-sum breaker may err.
+    """
+    from generation.qa_gates import GATE_LLM_RESERVED_USD
+
+    conn = clean_b5_tables
+    asset_id, item_id = seed_asset_and_item(conn)
+    port = FakePort(image_path=generated_image)
+    run_pipeline(conn, item_id, generated_image, tmp_path, port)
+
+    rows = conn.execute(
+        "SELECT amount_usd FROM cost_ledger "
+        "WHERE asset_id = %s AND category = 'llm'",
+        (asset_id,),
+    ).fetchall()
+    assert rows and all(r[0] == GATE_LLM_RESERVED_USD for r in rows), rows
+
+
+# ---------------------------------------------------------------------------
+# A carousel-formatted item is refused before a credit is spent
+# ---------------------------------------------------------------------------
+
+
+def test_a_carousel_item_is_refused_loudly_before_any_spend(
+    clean_b5_tables, generated_image, tmp_path
+):
+    """
+    The calendar's vocabulary can assign format='carousel'; this pipeline
+    produces exactly one still per variant. Silently publishing a single image
+    under a carousel attribute row teaches the learning loop about a post that
+    never existed -- so the item is refused BY NAME, with no port call, no
+    ledger row, and no variant. The forward fix is real multi-still carousel
+    generation; until then 'carousel' should leave the assignable vocabulary.
+    """
+    conn = clean_b5_tables
+    asset_id, item_id = seed_asset_and_item(conn)
+    conn.execute(
+        "INSERT INTO content_attributes (content_item_id, format) "
+        "VALUES (%s, 'carousel')",
+        (item_id,),
+    )
+
+    port = FakePort(image_path=generated_image)
+    with pytest.raises(pipeline.UnsupportedFormatRefused, match="carousel"):
+        run_pipeline(conn, item_id, generated_image, tmp_path, port)
+
+    assert port.calls == [], "the refusal must precede every port call"
+    assert conn.execute(
+        "SELECT count(*) FROM cost_ledger WHERE asset_id = %s", (asset_id,)
+    ).fetchone()[0] == 0
+    assert conn.execute(
+        "SELECT count(*) FROM content_variants WHERE content_item_id = %s",
+        (item_id,),
+    ).fetchone()[0] == 0
