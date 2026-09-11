@@ -2013,15 +2013,17 @@ def test_the_two_states_gate_different_things(clean_b5_tables):
     assert collector._is_due(unreadable, NOW) is False
 
 
-def test_the_metrics_state_vocabulary_is_closed_at_two(clean_b5_tables):
+def test_the_metrics_state_vocabulary_is_closed_at_three(clean_b5_tables):
     """
-    Migration 013 widens 012's CHECK; it does not open it.
+    Migration 026 widens 013's CHECK; it does not open it.
 
-    012 closed the vocabulary at one value on purpose, so that a second would be
-    an explicit decision made in a migration rather than a new string typed into
-    an UPDATE. This is the assertion that keeps that property after the second
-    value exists -- WINDOWS #35 already names two more candidates, and neither
-    has the observation behind it that this one does.
+    012 closed the vocabulary at one value on purpose, so that every later
+    value would be an explicit decision made in a migration rather than a new
+    string typed into an UPDATE. 013 took the second ('sync_stalled', from an
+    observed 202-forever) and 026 takes the third ('unconfigured', from the
+    collector's own "RECORDED, NOT FIXED" comment and the daily terminal-loss
+    pages it predicted -- WINDOWS #35's credential candidate, now with the
+    observation behind it). A FOURTH value still has to arrive the same way.
 
     Only the database can produce a `CheckViolation`, so this test can only pass
     against real DDL.
@@ -2031,18 +2033,19 @@ def test_the_metrics_state_vocabulary_is_closed_at_two(clean_b5_tables):
     conn = clean_b5_tables
     pub = seed_publication(conn, platform="instagram", post_id="p")
 
-    for value in ("deleted", "credential_rejected", "unconfigured", ""):
+    for value in ("deleted", "credential_rejected", "misconfigured", ""):
         with pytest.raises(psycopg.errors.CheckViolation):
             conn.execute(
                 "UPDATE publications SET metrics_state = %s WHERE id = %s",
                 (value, pub),
             )
 
-    # And both legal values, plus NULL, are accepted -- otherwise the loop above
-    # would pass against a CHECK that rejected everything.
+    # And all three legal values, plus NULL, are accepted -- otherwise the loop
+    # above would pass against a CHECK that rejected everything.
     for value in (
         collector.METRICS_STATE_UNREADABLE,
         collector.METRICS_STATE_SYNC_STALLED,
+        collector.METRICS_STATE_UNCONFIGURED,
         None,
     ):
         conn.execute(
@@ -2091,11 +2094,15 @@ def test_the_migration_file_the_live_check_and_the_constants_all_agree(
     conn = clean_b5_tables
 
     repo_root = pathlib.Path(collector.__file__).resolve().parent.parent
+    # 026 is the migration that last (re)declared the constraint -- it drops
+    # every CHECK mentioning metrics_state and re-adds its own, so ITS text is
+    # the one the live constraint must agree with. 013's declaration is
+    # superseded the same way 012's was.
     migration = (
         repo_root
         / "db"
         / "migrations"
-        / "013_publications_metrics_state_sync_stalled.sql"
+        / "026_metrics_state_unconfigured.sql"
     )
     declared = re.search(
         r"ADD CONSTRAINT\s+publications_metrics_state_vocabulary\s+CHECK\s*\("
@@ -2133,9 +2140,10 @@ def test_the_migration_file_the_live_check_and_the_constants_all_agree(
     constants = {
         collector.METRICS_STATE_UNREADABLE,
         collector.METRICS_STATE_SYNC_STALLED,
+        collector.METRICS_STATE_UNCONFIGURED,
     }
     assert file_values == constants, (
-        f"migration 013 declares {sorted(file_values)} and the collector writes "
+        f"migration 026 declares {sorted(file_values)} and the collector writes "
         f"{sorted(constants)}; the suite's database cannot notice because "
         f"apply_pending never re-runs an applied file"
     )

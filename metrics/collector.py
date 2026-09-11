@@ -206,6 +206,7 @@ __all__ = [
     "LivePublication",
     "MATURATION_DAYS",
     "METRICS_STATE_SYNC_STALLED",
+    "METRICS_STATE_UNCONFIGURED",
     "METRICS_STATE_UNREADABLE",
     "RETENTION_DAYS",
     "TAPER_INTERVAL_DAYS",
@@ -213,6 +214,7 @@ __all__ = [
     "collect_metrics",
     "metrics_job",
     "production_client_factory",
+    "record_follower_count",
 ]
 
 
@@ -304,6 +306,25 @@ METRICS_STATE_UNREADABLE = "unreadable"
 #: `COLLECTION_ENDING_STATES`.
 METRICS_STATE_SYNC_STALLED = "sync_stalled"
 
+#: `publications.metrics_state` value 3 of 3 (migration 026).
+#:
+#: OUR configuration cannot read this account: the channel has no active
+#: account with a `credential_ref`, or the machine-scoped store could not
+#: serve the API key. The post is alive and the platform was never even asked
+#: -- which is why this is its own state and not `unreadable` (the platform
+#: refused a postId) and not `sync_stalled` (the provider answered and is
+#: syncing). This is the value WINDOWS #35 named as a candidate and 013
+#: declined for lack of an observation; the observation since arrived as this
+#: module's own "RECORDED, NOT FIXED" comment and the daily terminal-loss
+#: pages it predicted.
+#:
+#: Like `sync_stalled` it does NOT stop polling (the defect is ours, the fix
+#: is one operator UPDATE, and the state clears itself on the first fetch that
+#: gets through). Like every state it DOES stop the gap detector re-deriving
+#: a finding -- the operator is told once, at the transition, with the remedy
+#: quoted, instead of once a day for ~94 days.
+METRICS_STATE_UNCONFIGURED = "unconfigured"
+
 #: The states that end POLLING, as distinct from the states that end REPORTING.
 #:
 #: Every `metrics_state` stops the gap detector re-deriving a finding about the
@@ -327,6 +348,14 @@ METRICS_STATE_SYNC_STALLED = "sync_stalled"
 #: The "too tight" error direction -- abandoning a genuinely slow sync, which
 #: REQ-016 makes permanent rather than delayed -- is removed rather than traded
 #: against the "too loose" one.
+#:
+#:   * `unconfigured` (migration 026) is likewise ABSENT, for the same
+#:     structure one seam over: the post is alive, the fix is one operator
+#:     UPDATE on `accounts.credential_ref`, and polling is what NOTICES the fix
+#:     -- the first fetch that gets through clears the state
+#:     (`_clear_unconfigured`). Stopping polling would turn a five-minute
+#:     configuration repair into a repair plus a manual re-arm nobody is told
+#:     about.
 COLLECTION_ENDING_STATES = frozenset({METRICS_STATE_UNREADABLE})
 
 
@@ -460,6 +489,12 @@ class CollectionResult:
     #: row falsifies it, so the state removes itself and normal gap detection
     #: resumes. Counted so a cycle can say the recovery happened.
     unstalled: int = 0
+    #: Publications marked `unconfigured` this cycle: a typed configuration
+    #: exception (`MetricsAccountNotConfigured` / `ZernioNotConfigured`) with
+    #: no prior state on the row. Counted apart from `failed` because the
+    #: remedy owner differs -- `failed` is the provider having a minute,
+    #: this is OUR configuration, and only an operator can fix it.
+    unconfigured: int = 0
     #: Findings raised BY COLLECTION, as distinct from the gap detector's.
     #:
     #: They travel on the result rather than being paged here because paging
@@ -995,6 +1030,149 @@ def _clear_sync_stalled(
     )
 
 
+def _mark_unconfigured(
+    conn: psycopg.Connection,
+    publication: LivePublication,
+    exc: Exception,
+    moment: dt.datetime,
+) -> Finding:
+    """
+    Record that OUR configuration cannot read this publication's account, once.
+
+    THE DEFECT THIS CLOSES is the one this module's own catch-all comment
+    mapped and deferred ("RECORDED, NOT FIXED -- the same terminal-vs-transient
+    collapse a fourth time"): `MetricsAccountNotConfigured` and
+    `ZernioNotConfigured` landed in the generic `metrics.fetch_failed` bucket
+    with no `metrics_state` transition, so `terminal_reported` stayed false and
+    `check_metric_gaps` re-derived `metrics.terminal_loss` from the row EVERY
+    cycle -- one page a day per publication, for up to RETENTION_DAYS +
+    TERMINAL_REPORT_DAYS (~94 days), all from one unset `credential_ref`.
+
+    Built on `_stop_collecting`'s pattern, as that comment prescribed, with the
+    two differences the semantics force:
+
+      * POLLING CONTINUES. `METRICS_STATE_UNCONFIGURED` is absent from
+        `COLLECTION_ENDING_STATES` -- the post is alive, the fix is one
+        operator UPDATE, and the next cycle after the fix is what clears the
+        state (`_clear_unconfigured`). `sync_stalled`'s self-clearing
+        contract, one seam over.
+      * The finding's SUBJECT is the CHANNEL, not the publication. The broken
+        thing is the channel's account configuration; twenty publications on
+        one unconfigured channel are one fact, and the `kind:subject` cooldown
+        plus the caller's per-channel dedupe make them one page. (The 404 path
+        is correctly per-publication -- each 404 is a fact about one post.)
+
+    The transition is guarded by the caller on `metrics_state is None`, so a
+    publication is marked once and, because the state survives on the row, the
+    gap detector skips it from the first report onward.
+    """
+    reason = (
+        f"metrics for post {publication.platform_post_id!r} on "
+        f"{publication.platform} cannot be collected because THIS SYSTEM's "
+        f"configuration cannot reach the account: [{type(exc).__name__}] "
+        f"{str(exc)[:300]}. The post itself is fine and was never asked "
+        f"about. Collection CONTINUES on the unchanged D-42 cadence and this "
+        f"state clears itself on the first fetch that gets through; the "
+        f"repair is on our side, e.g.:  UPDATE accounts SET credential_ref = "
+        f"'<zernio accountId>' WHERE channel_id = {publication.channel_id};"
+    )
+    conn.execute(
+        "UPDATE publications SET metrics_state = %s, metrics_state_reason = %s, "
+        "metrics_state_at = %s WHERE id = %s",
+        (METRICS_STATE_UNCONFIGURED, reason, moment, publication.publication_id),
+    )
+    log_event(
+        conn,
+        "metrics.unconfigured",
+        publication_id=publication.publication_id,
+        channel_id=publication.channel_id,
+        platform=publication.platform,
+        platform_post_id=publication.platform_post_id,
+        metrics_state=METRICS_STATE_UNCONFIGURED,
+        readings=publication.readings,
+        age_days=round(publication.age_days, 2),
+        reason=reason,
+    )
+    return Finding(
+        kind="metrics.unconfigured",
+        subject=str(publication.channel_id),
+        title=(
+            f"Channel {publication.channel_id} ({publication.platform}) has no "
+            f"working metrics configuration; its posts cannot be measured"
+        ),
+        body=(
+            f"Collecting metrics for publication "
+            f"{publication.publication_id} on channel "
+            f"{publication.channel_id} ({publication.platform}) failed before "
+            f"the provider was even reached:\n"
+            f"    [{type(exc).__name__}] {str(exc)[:300]}\n\n"
+            f"This is a configuration fact about THIS SYSTEM, not about the "
+            f"post -- the post is presumed alive and every post on this "
+            f"channel is equally unreadable until the configuration is "
+            f"fixed.\n\n"
+            f"COLLECTION HAS NOT STOPPED. The cadence is unchanged, and the "
+            f"moment a fetch gets through this state clears itself -- fixing "
+            f"the configuration is the whole repair. Typically:\n"
+            f"    UPDATE accounts SET credential_ref = '<zernio accountId>' "
+            f"WHERE channel_id = {publication.channel_id};\n\n"
+            f"WHAT STOPS is the daily alert: you are being told once, at this "
+            f"transition, instead of once per cycle per post as a "
+            f"terminal-loss page naming the consequence.\n\n"
+            f"Instagram drops Insights after {RETENTION_DAYS} days [V], so "
+            f"readings not taken while this sits are permanently lost "
+            f"(REQ-016) -- the clock is real even though the post is fine."
+        ),
+        detail={
+            "publication_id": publication.publication_id,
+            "channel_id": publication.channel_id,
+            "platform": publication.platform,
+            "platform_post_id": publication.platform_post_id,
+            "age_days": round(publication.age_days, 2),
+            "readings": publication.readings,
+            "reason": "unconfigured",
+            "error": f"{type(exc).__name__}: {str(exc)[:300]}",
+            "metrics_state": METRICS_STATE_UNCONFIGURED,
+            "collection_continues": True,
+        },
+    )
+
+
+def _clear_unconfigured(
+    conn: psycopg.Connection, publication: LivePublication
+) -> None:
+    """
+    A fetch got through for an `unconfigured` publication. Remove the state.
+
+    `_clear_sync_stalled`'s contract, one state over, and load-bearing for the
+    same reason: `terminal_reported` makes the gap detector skip any
+    publication carrying a `metrics_state`, so a repaired configuration that
+    kept the state would leave the row invisible to gap detection for the rest
+    of its 90 days. The state's premise is "our configuration cannot reach the
+    account"; one answered call -- ANY answered call, a 202 included --
+    falsifies it.
+
+    Only `unconfigured` is cleared here. `sync_stalled` has its own clearer
+    with a stricter premise (rows actually written), and `unreadable` cannot
+    reach a fetch at all.
+    """
+    if publication.metrics_state != METRICS_STATE_UNCONFIGURED:
+        return
+    conn.execute(
+        "UPDATE publications SET metrics_state = NULL, metrics_state_reason = "
+        "NULL, metrics_state_at = NULL WHERE id = %s",
+        (publication.publication_id,),
+    )
+    log_event(
+        conn,
+        "metrics.configuration_recovered",
+        publication_id=publication.publication_id,
+        channel_id=publication.channel_id,
+        platform=publication.platform,
+        platform_post_id=publication.platform_post_id,
+        age_days=round(publication.age_days, 2),
+    )
+
+
 def _endpoint_gone_finding(exc: AnalyticsEndpointGone, remaining: int) -> Finding:
     """
     The SIBLING failure: the analytics PATH is dead, which is not about a post.
@@ -1066,6 +1244,13 @@ def collect_metrics(
     clients: dict[tuple[str, str], Any] = {}
     rows: list[tuple[int, str, float, dt.datetime]] = []
     collected = pending = failed = stopped = stalled = unstalled = 0
+    unconfigured = 0
+    #: Channels already given their ONE `metrics.unconfigured` finding this
+    #: cycle. The broken thing is the channel's account configuration, so N
+    #: publications on one unconfigured channel are one fact and one page --
+    #: the per-row state is still written for each, because that is what stops
+    #: the gap detector per publication.
+    unconfigured_channels: set[int] = set()
     findings: list[Finding] = []
     deferred = False
     retry_after: float | None = None
@@ -1153,46 +1338,49 @@ def collect_metrics(
                 stopped += 1
                 findings.append(_stop_collecting(conn, publication, exc, moment))
                 continue
-            except (
-                PlatformError,
-                MetricsAccountNotConfigured,
-                ZernioNotConfigured,
-                ValueError,
-            ) as exc:
-                # 424 "all platforms failed" lands here, as does an unconfigured
-                # account and an unknown platform. Recorded per publication and the
-                # cycle continues.
+            except (MetricsAccountNotConfigured, ZernioNotConfigured) as exc:
+                # THE FIX the old catch-all's "RECORDED, NOT FIXED" comment
+                # prescribed for itself ("the fix is a second state plus its
+                # own finding; the pattern to copy is `_stop_collecting`").
+                # These two are CONFIGURATION facts about our own side -- a
+                # channel with no `credential_ref`, a store that cannot serve
+                # the API key -- and before migration 026 they fell through to
+                # the generic bucket below: `metrics.fetch_failed` daily, no
+                # `metrics_state` transition, and so `check_metric_gaps`
+                # re-deriving `metrics.terminal_loss` from the row every
+                # cycle for up to ~94 days, all from one unset value.
                 #
-                # WR-02: ZernioNotConfigured is in this list because it is a plain
-                # RuntimeError, not a PlatformError -- it is what _api_key() raises
-                # when the DPAPI store under C:\ProgramData is momentarily
-                # unreadable, which is a per-account configuration fact, not a
-                # reason to abandon the other nineteen publications.
-                #
-                # RECORDED, NOT FIXED -- the same terminal-vs-transient collapse
-                # a fourth time, and this one contradicts a docstring in this
-                # module. `MetricsAccountNotConfigured` says of itself that it is
-                # "typed rather than skipped silently: a publication nobody can
-                # collect for is a publication heading for
-                # `metrics.terminal_loss`, and the operator needs the cause
-                # recorded at the moment it is knowable, not inferred later from
-                # an alert about the consequence." It lands here instead, is
-                # recorded as one more `metrics.fetch_failed`, and the operator
-                # learns about it exactly as that docstring says they must not --
-                # from a gap alert days later, naming the consequence.
-                #
-                # Not fixed in this pass because the remedy differs. A missing
-                # `credential_ref` is an operator configuration fact about a post
-                # that is perfectly alive, so `metrics_state = 'unreadable'`
-                # would be the wrong word on the wrong row, and migration 012's
-                # CHECK deliberately closes the vocabulary at one value so a
-                # second one has to be an explicit decision rather than a new
-                # string in an UPDATE. The fix is a second state plus its own
-                # finding; the pattern to copy is `_stop_collecting`.
-                #
-                # This is the fourth seam where one control was built and its
-                # sibling left absent (404-for-a-post, the routing 404, 401/403
-                # in `connectors/zernio_client.py`, and this).
+                # Now the transition is recorded ONCE (guarded on
+                # `metrics_state is None`, because unlike a 404 this does not
+                # stop polling and this branch is reached again tomorrow), the
+                # gap detector skips the row from the first report onward, and
+                # the state clears itself on the first fetch that gets
+                # through. Still `failed` as well: the reading was not taken,
+                # and the cycle summary must not undercount that.
+                failed += 1
+                log_event(
+                    conn,
+                    "metrics.fetch_failed",
+                    publication_id=publication.publication_id,
+                    platform=publication.platform,
+                    reason=type(exc).__name__,
+                    error=str(exc)[:500],
+                )
+                if publication.metrics_state is None:
+                    unconfigured += 1
+                    finding = _mark_unconfigured(conn, publication, exc, moment)
+                    # ONE finding per CHANNEL per cycle: the broken thing is
+                    # the channel's account, and twenty posts on it are one
+                    # fact. Every row still gets its state above this dedupe.
+                    if publication.channel_id not in unconfigured_channels:
+                        unconfigured_channels.add(publication.channel_id)
+                        findings.append(finding)
+                continue
+            except (PlatformError, ValueError) as exc:
+                # 424 "all platforms failed" lands here, as does an unknown
+                # platform. Recorded per publication and the cycle continues:
+                # the provider having a minute is tomorrow's retry, not a
+                # state transition.
                 failed += 1
                 log_event(
                     conn,
@@ -1203,6 +1391,11 @@ def collect_metrics(
                     error=str(exc)[:500],
                 )
                 continue
+
+            # ANY answered call -- a 202 included -- falsifies `unconfigured`'s
+            # premise ("our configuration cannot reach the account"), so the
+            # state clears here, before the pending/numeric split.
+            _clear_unconfigured(conn, publication)
 
             if result.pending:
                 # HTTP 202: accepted, still syncing `[CITED]`. The numbers are
@@ -1323,6 +1516,7 @@ def collect_metrics(
             stopped=stopped,
             stalled=stalled,
             unstalled=unstalled,
+            unconfigured=unconfigured,
             deferred=deferred,
             skipped_non_numeric=sorted(skipped_fields),
             aborted=aborted,
@@ -1339,6 +1533,7 @@ def collect_metrics(
         stopped=stopped,
         stalled=stalled,
         unstalled=unstalled,
+        unconfigured=unconfigured,
         findings=tuple(findings),
     )
 
@@ -1516,6 +1711,98 @@ def _hours_phrase(hours: float | None) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Follower counts (channel grain, migration 025)
+# ---------------------------------------------------------------------------
+#
+# WHY THIS LIVES IN THE COLLECTOR: a follower count is a metric observation,
+# and this module is where metric observations are taken and where their
+# absence is reasoned about. It does NOT go into `metrics_timeseries` -- that
+# table is publication-grained by schema (`publication_id BIGINT NOT NULL`),
+# and a follower count is a fact about a CHANNEL; migration 025's
+# `follower_counts` is the channel-grained sibling.
+#
+# TODO(bridge-follower-fetch): there is no automated collection step because
+# the bridge exposes NO account/profile read to build one on. Checked against
+# `connectors/ports.py` (the whole `PublisherPort` surface is `creator_info` /
+# `publish` / `get_analytics`; `creator_info` returns TikTok POSTING
+# capabilities -- privacyLevels, postingLimits, commercialContentTypes -- not
+# audience size) and against `connectors/fakes/fake_zernio.py`'s transcribed
+# field lists (per-post analytics only; `instagram.follows` is per-post follow
+# ATTRIBUTION, not an account total). If Zernio ever documents a profile read,
+# the step belongs in `collect_metrics`' cycle, writing `source='bridge'`
+# rows here -- the vocabulary already reserves the value so that day is a code
+# change, not a schema change. Until then the sensor is the operator:
+# `record_follower_count`, reachable from this module's CLI.
+
+#: `follower_counts.source` vocabulary (migration 025). Two values, closed by
+#: CHECK; only `manual` has a writer today -- see the TODO above.
+FOLLOWER_SOURCE_MANUAL = "manual"
+FOLLOWER_SOURCE_BRIDGE = "bridge"
+
+
+def record_follower_count(
+    conn: psycopg.Connection,
+    channel_id: int,
+    count: int,
+    *,
+    source: str = FOLLOWER_SOURCE_MANUAL,
+    now: dt.datetime | None = None,
+) -> int:
+    """
+    Record one follower-count observation for a channel. Returns the row id.
+
+    APPEND-ONLY: a count is an observation at a moment, so a correction is a
+    new row and the latest row per channel is the current belief. This is the
+    manual entry path (the operator reading the number off the profile page);
+    it exists because "grow followers" is a stated goal of this system that
+    previously had NO sensor anywhere -- `learning/scoring.py`'s REQ-020
+    section records the absence, and `retier_channel`, which REQ-020's
+    re-tiering depends on, had no production caller that could supply its
+    `follower_count` argument. This table is where that caller's number can
+    now come from. Wiring an automatic re-tier off it is deliberately NOT done
+    here: tier boundaries are a governance value (`account_tier_boundaries`,
+    null on disk) and the re-tier stays an explicit act.
+
+        .venv\\Scripts\\python.exe -m metrics.collector --record-followers <channel_id> <count>
+
+    The count is validated as a non-negative int BEFORE any SQL, and the
+    channel must exist -- a count filed against a channel nobody registered
+    would read as measured forever, `UnregisteredAgentRole`'s argument one
+    table over.
+    """
+    if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+        raise ValueError(
+            f"count={count!r} is not a non-negative integer; that is not a "
+            f"follower count."
+        )
+    if source not in (FOLLOWER_SOURCE_MANUAL, FOLLOWER_SOURCE_BRIDGE):
+        raise ValueError(
+            f"source={source!r} is outside the closed vocabulary "
+            f"('{FOLLOWER_SOURCE_MANUAL}', '{FOLLOWER_SOURCE_BRIDGE}') that "
+            f"migration 025's CHECK enforces."
+        )
+    exists = conn.execute(
+        "SELECT 1 FROM channels WHERE id = %s", (channel_id,)
+    ).fetchone()
+    if exists is None:
+        raise LookupError(f"no channels row with id {channel_id}")
+    moment = _now(now)
+    row = conn.execute(
+        "INSERT INTO follower_counts (channel_id, count, collected_at, source) "
+        "VALUES (%s, %s, %s, %s) RETURNING id",
+        (channel_id, count, moment, source),
+    ).fetchone()
+    log_event(
+        conn,
+        "metrics.follower_count_recorded",
+        channel_id=channel_id,
+        count=count,
+        source=source,
+    )
+    return int(row[0])
+
+
+# ---------------------------------------------------------------------------
 # Paging, with the health job's cooldown
 # ---------------------------------------------------------------------------
 
@@ -1655,9 +1942,30 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="check for gaps and report them; collect nothing, page nobody",
     )
+    parser.add_argument(
+        "--record-followers",
+        nargs=2,
+        type=int,
+        metavar=("CHANNEL_ID", "COUNT"),
+        help=(
+            "record one manual follower-count observation for a channel "
+            "(migration 025); the bridge exposes no profile read, so the "
+            "operator is the sensor"
+        ),
+    )
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+
+    if args.record_followers is not None:
+        channel_id, count = args.record_followers
+        with get_conn() as conn:
+            row_id = record_follower_count(conn, channel_id, count)
+        print(
+            f"recorded follower count {count} for channel {channel_id} "
+            f"(follower_counts.id={row_id}, source={FOLLOWER_SOURCE_MANUAL})"
+        )
+        return 0
 
     with get_conn() as conn:
         if args.dry_run:
