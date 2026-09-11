@@ -104,7 +104,14 @@ from generation.higgsfield_cli import (
     ensure_workspace,
     cost_dry_run,
 )
-from sandbox.gates import SANDBOX_KEY, default_panel, qa_json_entry, run_sandbox
+from sandbox.gates import (
+    SANDBOX_BLOCK_KEY,
+    SANDBOX_KEY,
+    blocks_publication,
+    default_panel,
+    qa_json_entry,
+    run_sandbox,
+)
 from sandbox.personas import PersonaRecord
 
 #: Provider string written to `cost_ledger.provider` and `generation_jobs.provider`.
@@ -922,6 +929,42 @@ def generate_variant(
         # generalised the `COMPLIANCE_KEY` read across the whole dict would
         # find nothing here to act on.
         verdicts[SANDBOX_KEY] = qa_json_entry(sandbox_run.aggregate)
+
+    # D-65. A UNANIMOUS panel reject stops a VIDEO, and nothing else stops
+    # anything. See `sandbox.gates.BLOCKING_LANES` for the measured case and for
+    # why unanimity rather than the majority verdict.
+    #
+    # Applied HERE rather than inside `all_passed`, and the separation is the
+    # whole point of doing it this way: REQ-018 names a CLOSED five-gate set,
+    # `qa_gates.py` still does not contain the word "sandbox" (asserted against
+    # the file), and the `qa_json` entry still carries no `passed` key for a
+    # future generalising refactor to find. This is a second, explicitly named
+    # blocking condition owned by the pipeline -- not a sixth gate.
+    #
+    # `selected` is still computed from `all_passed` thirty lines above, before
+    # the panel runs, because REQ-033 requires the synthetic verdict to exist
+    # before the variant can become selectable. What changed is that the panel
+    # can now take selection AWAY on one lane; it still cannot grant it.
+    if blocks_publication(sandbox_run.aggregate, kind=kind):
+        selected = False
+        verdicts[SANDBOX_BLOCK_KEY] = {
+            "blocked": True,
+            "lane": kind,
+            "n_reject": sandbox_run.aggregate.n_reject,
+            "n_personas": sandbox_run.aggregate.n_personas,
+            "rank_score": sandbox_run.aggregate.rank_score,
+            "rule": "unanimous panel reject on a blocking lane (D-65)",
+        }
+        log_event(
+            conn,
+            "sandbox.blocked_publication",
+            content_item_id=content_item_id,
+            variant_id=variant_id,
+            kind=kind,
+            n_reject=sandbox_run.aggregate.n_reject,
+            n_personas=sandbox_run.aggregate.n_personas,
+            rank_score=str(sandbox_run.aggregate.rank_score),
+        )
 
     # -- 7. C2PA LAST, and it is the LAST write to these bytes ----------------
     #

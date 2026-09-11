@@ -101,6 +101,16 @@ VERDICT_VOCABULARY: tuple[str, ...] = ("reject", "accept")
 #: mention when one exists.
 SANDBOX_KEY = "sandbox"
 
+#: Where the D-65 BLOCK is recorded, separate from the advisory verdict.
+#:
+#: Its own key rather than a `passed` flag on `SANDBOX_KEY`, because that
+#: entry's absence of a `passed` field is load-bearing: `qa_gates.all_passed`
+#: reads `passed` out of `COMPLIANCE_KEY`, and a later refactor that
+#: generalised that read across every key would turn every advisory sandbox
+#: rejection into a publish block on the day it landed. That defence survives
+#: only while there is nothing there to find, so the block goes elsewhere.
+SANDBOX_BLOCK_KEY = "sandbox_block"
+
 #: CLAUDE.md's locked assignment: Haiku 4.5 for all classification and simulated
 #: response. Not a tuning knob -- changing it is changing a project decision.
 SANDBOX_MODEL = "claude-haiku-4-5"
@@ -289,6 +299,58 @@ def aggregate_panel(verdicts: Sequence[SandboxVerdict]) -> AggregateVerdict:
         # `stdev` raises. A one-persona panel is a legitimate (tracer) input.
         rank_spread=statistics.pstdev(ranks),
     )
+
+
+#: Lanes on which a UNANIMOUS panel reject stops the post. D-65.
+#:
+#: D-61 made the sandbox advisory: it "produces a rejecting verdict that
+#: persists and surfaces on the approval queue, and it NEVER stops a post."
+#: That decision stands for stills and is amended for VIDEO ONLY, by the
+#: operator on 2026-09-11, against a measured case.
+#:
+#: WHAT HAPPENED. The first video this system made passed all five REQ-018
+#: gates -- spec, phash, vision_qa, aesthetic, safety -- and every one of the
+#: fifteen personas rejected it, mean rank 0.11 against 0.54 and 0.62 for the
+#: two stills published the day before. It was holding a hand of "K 2 4 1 6 R"
+#: plus a mirrored queen: ranks that do not exist, which `garbled_text` missed
+#: because it read "lettering" as captions and logos. The panel was the only
+#: check that objected, and under D-61 it could not act.
+#:
+#: WHY UNANIMITY AND NOT THE MAJORITY VERDICT. `AggregateVerdict.verdict` is a
+#: strict majority, and its docstring is right that "one persona out of fifteen
+#: scrolling past is what an audience looks like, not a defect" -- a majority
+#: reject is an opinion about taste and blocking on it would hand a simulated
+#: panel an editorial veto. Unanimity is a different signal: fifteen independent
+#: reads finding nothing to disagree about is much more often a DEFECT than a
+#: preference, which is what this case was.
+#:
+#: WHY VIDEO ONLY. Three reasons, and the first is the weakest. Video costs
+#: ~20x a still, so a wasted publish is dearer. A video is judged from a single
+#: extracted frame, so the gates see proportionally less of it than they see of
+#: an image. And the stills have a check video does not: `text_fidelity`
+#: compares rendered words against the exact strings we asked for, while a video
+#: has no expected text to compare against -- so the lane with the weakest
+#: automated coverage is the one where the panel's unanimity is worth acting on.
+#:
+#: This is NOT a sixth REQ-018 gate and must not become one. `qa_gates.py` still
+#: does not contain the word "sandbox", `all_passed` is untouched, and the entry
+#: this module writes into `qa_json` still carries no `passed` key. The block is
+#: applied by the PIPELINE, named separately, and recorded in its own field.
+BLOCKING_LANES: frozenset[str] = frozenset({"video"})
+
+
+def blocks_publication(aggregate: AggregateVerdict | None, *, kind: str) -> bool:
+    """
+    Does this panel's verdict stop the post? D-65; see `BLOCKING_LANES`.
+
+    `None` is False: an empty panel judged nothing, and "nobody looked" must
+    never read as "everybody objected". That is the same distinction
+    `dashboard/routes/health.py` exists to keep, and getting it backwards here
+    would block every post on a lane whose panel failed to run.
+    """
+    if aggregate is None or kind not in BLOCKING_LANES:
+        return False
+    return aggregate.n_personas > 0 and aggregate.n_reject == aggregate.n_personas
 
 
 def qa_json_entry(aggregate: AggregateVerdict) -> dict[str, Any]:

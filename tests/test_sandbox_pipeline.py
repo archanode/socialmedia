@@ -464,13 +464,22 @@ def test_the_sandbox_call_sits_between_the_gates_and_the_selectable_write():
 
 def test_the_sandbox_verdict_does_not_gate_selection():
     """
-    D-61, asserted where it could be broken: `is_selected`'s own expression.
+    D-61 as amended by D-65: the panel may TAKE selection away, never grant it.
 
-    The sandbox is ADVISORY. It returns a rejecting verdict that persists and
-    surfaces, and it never stops a post -- so `selected` must still be computed
-    from `qa_gates.all_passed(verdicts)` and from nothing else. REQ-018 names a
-    CLOSED five-gate set; a sandbox verdict consulted here would be a sixth gate
-    however it was spelled.
+    The sandbox is still advisory in the sense that matters -- `selected` is
+    COMPUTED from `qa_gates.all_passed(verdicts)` and from nothing else, so a
+    variant the five gates refused can never become selectable because a panel
+    liked it. REQ-018's five-gate set stays closed.
+
+    What D-65 added, against a measured case, is a second and separately named
+    blocking condition on ONE lane: a UNANIMOUS panel reject stops a video. The
+    first video this system made passed all five gates and was rejected by all
+    fifteen personas, holding a hand of ranks that do not exist. The panel was
+    the only check that objected and under D-61 it could not act.
+
+    So this test now asserts the ASYMMETRY rather than a single assignment:
+    `selected` is still derived from `all_passed` alone, and every other
+    assignment to it may only set it False.
     """
     tree = ast.parse(PIPELINE_SOURCE.read_text(encoding="utf-8"))
     function = next(
@@ -487,19 +496,34 @@ def test_the_sandbox_verdict_does_not_gate_selection():
             for target in node.targets
         )
     ]
-    assert len(assignments) == 1, (
-        f"expected exactly one assignment to `selected`, found {len(assignments)}"
+    assert assignments, "nothing assigns `selected` at all"
+
+    # The DERIVING assignment: exactly one, and it is `all_passed(verdicts)`.
+    derived = [n for n in assignments if isinstance(n.value, ast.Call)]
+    assert len(derived) == 1, (
+        f"expected exactly one COMPUTED assignment to `selected`, found "
+        f"{len(derived)}"
     )
-    expression = assignments[0].value
-    assert isinstance(expression, ast.Call), ast.dump(expression)
+    expression = derived[0].value
     assert isinstance(expression.func, ast.Attribute)
     assert expression.func.attr == "all_passed"
     assert [
         arg.id for arg in expression.args if isinstance(arg, ast.Name)
     ] == ["verdicts"], (
         "`selected` is computed from something other than the five gates' own "
-        "verdicts. D-61: the sandbox never blocks a publish."
+        "verdicts. REQ-018's gate set is closed."
     )
+
+    # Every OTHER assignment may only take selection away. A panel that could
+    # set `selected = True` would be granting publication on its own opinion,
+    # which is the half of D-61 that D-65 did not amend.
+    for node in assignments:
+        if node is derived[0]:
+            continue
+        assert isinstance(node.value, ast.Constant) and node.value.value is False, (
+            f"`selected` is assigned {ast.dump(node.value)} outside the "
+            f"all_passed computation; only `False` is allowed there"
+        )
 
     assert "sandbox" not in qa_gates.GATE_ORDER
     assert len(qa_gates.GATE_ORDER) == 5
@@ -589,3 +613,72 @@ def test_the_sandbox_package_is_inside_the_permission_perimeter():
     assert "sandbox" in PRODUCTION_PACKAGES
     scanned = {p.name for p in production_files() if p.parent.name == "sandbox"}
     assert {"gates.py", "personas.py"} <= scanned, sorted(scanned)
+
+
+# ---------------------------------------------------------------------------
+# D-65: a unanimous panel reject blocks a VIDEO, and nothing else
+# ---------------------------------------------------------------------------
+
+
+def test_a_unanimous_reject_blocks_a_video_and_a_majority_does_not():
+    """
+    The rule, at both edges. See `sandbox.gates.BLOCKING_LANES`.
+
+    Unanimity is the signal, not the majority verdict. `AggregateVerdict`'s own
+    docstring is right that "one persona out of fifteen scrolling past is what
+    an audience looks like, not a defect" -- blocking on a majority would hand a
+    simulated panel an editorial veto over taste. Fifteen independent reads
+    finding nothing to disagree about is much more often a DEFECT, which is what
+    the measured case was: a video holding "K 2 4 1 6 R" that passed all five
+    gates.
+    """
+    from sandbox.gates import AggregateVerdict, blocks_publication
+
+    def panel(n_reject, n_personas=15):
+        return AggregateVerdict(
+            verdict="reject" if n_reject * 2 > n_personas else "accept",
+            rank_score=0.11,
+            n_personas=n_personas,
+            n_reject=n_reject,
+            rank_min=0.0,
+            rank_max=0.35,
+            rank_spread=0.1,
+        )
+
+    assert blocks_publication(panel(15), kind="video") is True
+    # A majority reject -- still a rejecting VERDICT -- does not block.
+    assert blocks_publication(panel(14), kind="video") is False
+    assert blocks_publication(panel(8), kind="video") is False
+
+
+def test_the_block_is_video_only_so_stills_keep_d61_unchanged():
+    """
+    D-61 stands for the image lane. The two stills published on 2026-09-10
+    scored 0.54 and 0.62 with four and five rejects and were right to publish;
+    an image lane that could be blocked by a panel is a change nobody asked for.
+    """
+    from sandbox.gates import AggregateVerdict, blocks_publication
+
+    unanimous = AggregateVerdict(
+        verdict="reject",
+        rank_score=0.0,
+        n_personas=15,
+        n_reject=15,
+        rank_min=0.0,
+        rank_max=0.0,
+        rank_spread=0.0,
+    )
+    assert blocks_publication(unanimous, kind="image") is False
+
+
+def test_a_panel_that_never_RAN_does_not_block():
+    """
+    "Nobody looked" must never read as "everybody objected".
+
+    Getting this backwards would block every video on a lane whose panel failed
+    to run -- the same distinction `dashboard/routes/health.py` exists to keep,
+    where an absence of findings and an absence of checking are opposite facts.
+    """
+    from sandbox.gates import blocks_publication
+
+    assert blocks_publication(None, kind="video") is False

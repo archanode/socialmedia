@@ -599,12 +599,25 @@ You are inspecting one finished social-media image before it is published.
 Report ONLY what you can see. Do not speculate about intent, and do not give
 credit for what the image was probably trying to do.
 
-- garbled_text: any lettering in the image that is misspelled, malformed,
-  nonsensical, or composed of invented glyphs. Judge the LETTERS, not the
-  message: a real word rendered with a broken or doubled glyph is garbled, and
-  so is a plausible-looking string that is not a word. Text that is correctly
-  spelled and cleanly rendered is NOT garbled, however dull it is. If the image
-  contains no lettering at all, this is false.
+- garbled_text: any lettering, character or symbol in the image that is
+  misspelled, malformed, nonsensical, or composed of invented glyphs. Judge the
+  LETTERS, not the message: a real word rendered with a broken or doubled glyph
+  is garbled, and so is a plausible-looking string that is not a word. Text that
+  is correctly spelled and cleanly rendered is NOT garbled, however dull it is.
+  If the image contains no lettering at all, this is false.
+
+  THIS INCLUDES TEXT PRINTED ON OBJECTS IN THE SCENE, not only text laid over
+  the picture. Playing-card ranks and suits, dice pips, signage, book spines,
+  packaging, screens and keyboards are all lettering, and a generator gets them
+  wrong far more often than it gets a headline wrong. A card reading "R" or "1"
+  is garbled: those are not ranks. A rank printed in one corner that disagrees
+  with the pips, or a face card rotated or mirrored so it reads backwards, is
+  garbled. So is a word on a product label that is nearly a word.
+
+  Read the small text. This check exists because a video passed every gate on
+  2026-09-11 holding a hand of "K 2 4 1 6 R" plus a mirrored queen, and the
+  model inspecting it reported no garbled text because it read "lettering" as
+  meaning captions and logos.
 - visible_artifacts: warping, melted edges, duplicated or fused limbs, extra
   fingers, impossible geometry, objects merging into one another, obvious
   upscaling mush, or repeated tiling.

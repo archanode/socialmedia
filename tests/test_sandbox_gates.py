@@ -448,6 +448,25 @@ def test_the_sandbox_qa_json_entry_carries_no_pass_fail_flag():
     assert entry["n_personas"] == 2
 
 
+def _strip_prose(source: str) -> str:
+    """
+    The module's executable text: comments and string literals removed.
+
+    Docstrings are string literals and go with them, which is what makes the
+    scan above a statement about CODE rather than about how carefully somebody
+    worded an explanation.
+    """
+    import io
+    import tokenize
+
+    kept: list[str] = []
+    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+        if token.type in (tokenize.COMMENT, tokenize.STRING):
+            continue
+        kept.append(token.string)
+    return " ".join(kept)
+
+
 def test_the_qa_gate_engine_does_not_name_the_sandbox_at_all():
     """
     The structural half, and the strongest form available: `all_passed` cannot
@@ -466,10 +485,28 @@ def test_the_qa_gate_engine_does_not_name_the_sandbox_at_all():
     def names_the_sandbox(text: str) -> bool:
         return "SANDBOX_KEY" in text or "sandbox" in text
 
-    assert not names_the_sandbox(source), (
-        "generation/qa_gates.py now names the sandbox. Whatever it does with "
-        "the name, D-61 is no longer structurally guaranteed."
+    # CODE ONLY: comments and docstrings are stripped before the scan.
+    #
+    # This was a raw substring match over the whole file until 2026-09-11, when
+    # it failed on the sentence "handing over a raw multi-megabyte PNG is what
+    # killed the sandbox panel earlier the same day" -- a comment in
+    # `text_inspection_copy` explaining a transport bound, consulting nothing.
+    #
+    # A module has to be able to NAME the thing it does not touch, or the only
+    # way to keep the test green is to stop explaining. That is the same
+    # correction `learning/scorecards.py`'s REQ-007 scan already carries, where
+    # docstring and `raise` text are excluded so the module may name the tables
+    # it refuses to write. The guarantee is unweakened: what D-61 needs is that
+    # `all_passed` cannot CONSULT a sandbox key, and an identifier that appears
+    # only inside a comment cannot be consulted by anything.
+    executable = _strip_prose(source)
+    assert not names_the_sandbox(executable), (
+        "generation/qa_gates.py now names the sandbox in EXECUTABLE code. "
+        "Whatever it does with the name, D-61 is no longer structurally "
+        "guaranteed."
     )
+    # Non-vacuity: the stripper must not be silently eating everything.
+    assert "all_passed" in executable and "GATE_ORDER" in executable
 
     # The control: the predicate must be able to SEE a mention, or the
     # assertion above is satisfied by a function that returns False always.

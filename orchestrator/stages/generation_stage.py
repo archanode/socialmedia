@@ -82,6 +82,7 @@ from generation.pipeline import (
     GenerationPending,
     SubmitOutcomeUnknown,
 )
+from orchestrator.agent_stage import StructuredCallFailed
 from orchestrator.state_machine import PIPELINES, STAGE_REGISTRY
 from agents.hypotheses import formats_for
 from strategy.cascade import CascadeFailed
@@ -407,6 +408,39 @@ def run_generation_stage(
         except GenerationPending as exc:
             outcome["pending"].append(_pending_record(exc))
             continue
+        except StructuredCallFailed as exc:
+            # A QA GATE'S MODEL CALL FAILED. Same wedge, different door.
+            #
+            # MEASURED 2026-09-11: `vision_qa` came back "success with empty
+            # structured_output" -- `run_structured_call` refused it, correctly,
+            # because a gate that returns nothing must never read as a pass. But
+            # `StructuredCallFailed` is not a `GenerationFailed`, so it walked
+            # straight past the handler below that exists for exactly this shape
+            # of problem and killed the stage. The five clips of the first video
+            # this system ever made were already rendered and paid for at that
+            # moment.
+            #
+            # CR-02's argument applies unchanged: one item's flaky model call is
+            # not the stage's problem, and a stage that dies leaves a run status
+            # the next tick will not resume.
+            #
+            # PARKED rather than retried, and the cost is real enough to name: a
+            # parked video discards five paid clips, ~$1.65. The alternative is
+            # worse -- retrying on every tick spends the gate calls again and
+            # again with no page, because a caught-and-continued failure writes
+            # no dead letter, so a PERSISTENT flake would burn quietly forever.
+            # Parking pages the operator, who can revive the item the same way
+            # an undirected one is revived.
+            _park_unresumable_variant(
+                conn,
+                stage_id,
+                variant_id,
+                exc,
+                outcome,
+                reason="gate_call_failed",
+                item_status=STATUS_NEEDS_RECONCILIATION,
+            )
+            continue
         except GenerationFailed as exc:
             # CR-02. A variant that cannot be resumed is ONE item's problem, not
             # the stage's, and letting it escape here is a PERMANENT wedge, not a
@@ -462,7 +496,15 @@ def run_generation_stage(
     for item in _claimable_items(conn, asset_id, limit=max_items):
         try:
             brief = brief_for(conn, item)
-        except (DirectionInputMissing, GenerationLaneUndecided, CascadeFailed) as exc:
+        except (
+            DirectionInputMissing,
+            GenerationLaneUndecided,
+            CascadeFailed,
+            # The brief and copy calls can fail the same way a gate call can --
+            # "success with empty structured_output", or a budget refusal. The
+            # item is undirected either way, and the tick has to survive it.
+            StructuredCallFailed,
+        ) as exc:
             # PER ITEM, not per tick, and the distinction is the whole reason
             # this is caught here. All three of these are facts about ONE item:
             # its attributes row is missing, its lane has no decided model, or
