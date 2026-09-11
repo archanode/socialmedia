@@ -86,6 +86,7 @@ generation request.
 from __future__ import annotations
 
 import dataclasses
+import re
 from typing import Any, Callable, Literal
 
 from pydantic import Field, TypeAdapter
@@ -405,6 +406,20 @@ _DIRECTION_CHARTER = (
     "recognised at a glance on a phone. Unreadable RANKS, obvious CARDS. Both "
     "at once is the requirement; either one alone has now failed in "
     "production.\n\n"
+    "EVERY PERSON IN THE FRAME IS AN ADULT, and you must say so in words. "
+    "This asset carries a hard 18+ rule with no override path: a frame the "
+    "safety gate reads as containing a minor is refused outright, after the "
+    "credits are spent, and there is no appeal. Do not describe children, "
+    "teenagers, students, families with kids, classrooms, playgrounds or "
+    "school settings, and do not use words like boy, girl, kid, teen or "
+    "young person for anyone in the scene.\n\n"
+    "Say the age range explicitly -- 'two adults in their thirties', "
+    "'a woman in her forties' -- rather than leaving it to be inferred. "
+    "Vague or youthful phrasing produces faces the gate then reads as "
+    "under-age: on 2026-09-11 two finished videos of adults playing cards "
+    "were both refused this way, and the prompts had said only 'late "
+    "twenties'. Ages in the thirties and forties are the safe register for "
+    "this brand and are also who actually plays the game.\n\n"
     "Never ask for text. No words, lettering, signage, captions, logos, "
     "watermarks or calls to action in the scene -- every one of those is "
     "composited programmatically after generation, and a scene prompt that "
@@ -540,6 +555,63 @@ def build_direction_prompt(direction: ItemDirection) -> str:
     return prompt
 
 
+#: Words that put a minor in the frame. Matched whole-word so "girlfriend" and
+#: "boyish" do not trip, and deliberately short: this list refuses a BRIEF the
+#: art director wrote, not a caption, so a false positive costs one cheap
+#: re-direction while a miss costs a generated video refused by a gate with no
+#: override path.
+_MINOR_WORDS: tuple[str, ...] = (
+    "child", "children", "kid", "kids", "toddler", "baby", "babies", "infant",
+    "teen", "teens", "teenage", "teenager", "teenagers", "adolescent",
+    "juvenile", "minor", "minors", "schoolboy", "schoolgirl", "schoolchild",
+    "classroom", "playground", "nursery", "kindergarten", "boy", "boys",
+    "girl", "girls", "son", "daughter", "grandson", "granddaughter",
+    "nephew", "niece", "pupil", "pupils", "schoolkids",
+)
+
+_MINOR_RE = re.compile(
+    r"\b(" + "|".join(re.escape(word) for word in _MINOR_WORDS) + r")\b",
+    re.IGNORECASE,
+)
+
+
+class MinorDepictionRefused(ValueError):
+    """The brief puts someone under 18 in the picture."""
+
+
+def refuse_minor_depiction(brief: Any) -> None:
+    """
+    Refuse a brief that describes a minor, before a single credit is spent.
+
+    OPERATOR INSTRUCTION, 2026-09-11: "make a rule to not include minors in any
+    of the images or videos from the script level". The alternative on the table
+    was loosening the safety gate, which detects minors on a single sampled
+    frame and had refused two finished videos of adults. The operator chose to
+    fix the SOURCE and leave the gate exactly as strict as it is -- which is the
+    right way round: the gate is the last line, and a last line should not be
+    weakened to compensate for scripts that walk into it.
+
+    Scans the scene prompt and every shot prompt, which is where people are
+    described. The occasion brief is scanned too: it reaches the copywriter, and
+    a caption about somebody's kid is its own problem.
+    """
+    fields = [
+        getattr(brief, "scene_prompt", "") or "",
+        getattr(brief, "occasion_brief", "") or "",
+        *(getattr(brief, "clip_prompts", ()) or ()),
+    ]
+    for text in fields:
+        match = _MINOR_RE.search(str(text))
+        if match:
+            raise MinorDepictionRefused(
+                f"the brief names {match.group(0)!r}, which puts a minor in the "
+                f"frame. This asset has a hard 18+ rule with no override path, "
+                f"so a frame the safety gate reads as under-age is refused after "
+                f"the credits are spent. Rewrite with explicit adults -- 'two "
+                f"adults in their thirties' -- rather than softening the word."
+            )
+
+
 def direct_one_post(
     conn: Any,
     content_item_id: int,
@@ -582,6 +654,12 @@ def direct_one_post(
             f"{type(brief).__name__}, not a PostBrief. A brief that did not "
             f"survive its schema is not a brief."
         )
+    # Enforced here, not left as charter advice. A rule the model is merely
+    # ASKED to follow is one it follows most of the time, and "most of the time"
+    # is not a standard for an 18+ constraint with no override path. Raised
+    # before the brief is returned, so nothing downstream ever sees it and no
+    # credit is spent on it.
+    refuse_minor_depiction(brief)
     return brief
 
 

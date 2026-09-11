@@ -1265,7 +1265,22 @@ def pending_variants(conn: Any, asset_id: int) -> list[int]:
           JOIN generation_jobs g ON g.variant_id = v.id
          WHERE i.asset_id = %s
            AND v.asset_path IS NULL
-           AND g.status IN ('submitted', 'running')
+           -- 'completed' belongs here, and its absence stranded real work.
+           -- A job row says the PROVIDER finished; `asset_path IS NULL` says
+           -- WE have not. Between those two facts sits the download-and-
+           -- composite step, which is unfinished work by any reading -- so a
+           -- variant whose clips all rendered but which crashed before
+           -- compositing was invisible to this query and to `_claimable_items`
+           -- (which skips items that have a variant) at the same time. Stranded
+           -- forever, with the credits already spent. Hit on 2026-09-11 after a
+           -- gate call failed mid-flight and reconciliation set five completed
+           -- jobs to their true status.
+           --
+           -- It cannot loop on finished work: `asset_path IS NULL` is still the
+           -- completion test, so a composited variant -- including one that
+           -- failed its gates and has a deliberate is_selected = false -- drops
+           -- out of this query the moment it has bytes.
+           AND g.status IN ('submitted', 'running', 'completed')
          ORDER BY v.id
         """,
         (asset_id,),

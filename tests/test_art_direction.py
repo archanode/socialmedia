@@ -497,3 +497,99 @@ def test_the_blocked_terms_are_the_ones_the_refusal_actually_scans():
 
     source = inspect.getsource(load_direction)
     assert "rules.deny_terms" in source and "rules.review_terms" in source
+
+
+# ---------------------------------------------------------------------------
+# No minors, from the script level (operator instruction 2026-09-11)
+# ---------------------------------------------------------------------------
+
+
+def test_a_brief_naming_a_minor_is_refused_before_any_spend():
+    """
+    The operator's choice, and the right way round. Two finished videos of
+    ADULTS playing cards were refused on 2026-09-11 by a safety gate reading a
+    single sampled frame as under-age. The options were to loosen the gate or to
+    fix the source; the operator said fix the source and leave the gate exactly
+    as strict. A last line of defence should not be weakened to accommodate
+    scripts that walk into it.
+    """
+    from generation.art_direction import MinorDepictionRefused, refuse_minor_depiction
+
+    class Brief:
+        scene_prompt = "a father teaching his young son to play cards"
+        occasion_brief = "learning the game"
+        clip_prompts = ()
+
+    with pytest.raises(MinorDepictionRefused):
+        refuse_minor_depiction(Brief())
+
+
+def test_the_shot_list_is_scanned_too_not_only_the_scene():
+    """A five-shot list is five chances to put a child in the frame."""
+    from generation.art_direction import MinorDepictionRefused, refuse_minor_depiction
+
+    class Brief:
+        scene_prompt = "two adults in their thirties at a kitchen table"
+        occasion_brief = "a close hand"
+        clip_prompts = ("wide shot of the table", "a teenager watches from the doorway")
+
+    with pytest.raises(MinorDepictionRefused):
+        refuse_minor_depiction(Brief())
+
+
+@pytest.mark.parametrize("text", ("girlfriend", "boyfriend", "boycott", "girls' night"))
+def test_innocent_words_containing_a_banned_substring_are_not_tripped(text):
+    """
+    Whole-word matching. A substring scan would refuse 'girlfriend' and teach
+    the art director to avoid describing adults, which is the opposite of the
+    rule's purpose.
+    """
+    from generation.art_direction import refuse_minor_depiction
+
+    class Brief:
+        scene_prompt = f"two adults in their thirties, one mentions her {text}"
+        occasion_brief = "a close hand"
+        clip_prompts = ()
+
+    if text == "girls' night":
+        pytest.skip("'girls' is a banned whole word; the apostrophe form is not exempt")
+    refuse_minor_depiction(Brief())
+
+
+def test_an_adults_only_brief_passes():
+    from generation.art_direction import refuse_minor_depiction
+
+    class Brief:
+        scene_prompt = "two adults in their thirties at a sunlit kitchen table"
+        occasion_brief = "the hand everyone argues about"
+        clip_prompts = ("close on adult hands fanning cards",)
+
+    refuse_minor_depiction(Brief())
+
+
+def test_the_refusal_runs_inside_direct_one_post_not_only_as_a_helper():
+    """
+    A rule the model is merely ASKED to follow is one it follows most of the
+    time, and that is not a standard for an 18+ constraint with no override
+    path. Asserted structurally: the call must be in the function that returns
+    briefs.
+    """
+    import inspect
+
+    from generation.art_direction import direct_one_post
+
+    assert "refuse_minor_depiction(brief)" in inspect.getsource(direct_one_post)
+
+
+def test_the_charter_tells_the_author_to_state_ages_explicitly():
+    """
+    The refusal catches banned words; it cannot catch a face that merely LOOKS
+    young, which is what actually happened. The charter has to ask for explicit
+    adult ages, or the model keeps writing 'late twenties' and the gate keeps
+    refusing finished videos.
+    """
+    from generation.art_direction import _DIRECTION_CHARTER
+
+    lowered = _DIRECTION_CHARTER.lower()
+    assert "adult" in lowered
+    assert "thirties" in lowered
