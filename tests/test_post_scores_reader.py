@@ -525,6 +525,13 @@ def test_the_reader_reaches_no_synthetic_source():
         "breakout",
         "negative_signal_flag",
         "negative_signal_unmeasurable",
+        # Migration 024's persisted measurements. Measured, never synthetic:
+        # an engagement rate with its basis label and the comparator n are
+        # facts a platform reported and a rank was taken over -- no field here
+        # is one a sandbox verdict could occupy.
+        "engagement_rate",
+        "engagement_basis",
+        "comparators",
     }
 
 

@@ -295,6 +295,9 @@ def write_post_score(
     breakout: bool = False,
     negative_signal_flag: bool = False,
     negative_signal_unmeasurable: bool = False,
+    engagement_rate: float | None = None,
+    engagement_basis: str | None = None,
+    comparators: int | None = None,
 ) -> int:
     """
     Write one `post_scores` row. Returns the publication id it is keyed on.
@@ -311,6 +314,17 @@ def write_post_score(
     REQ-004 forbids scoring before the maturation window closes, and a score row
     whose maturity timestamp was filled in by the writer is a row that cannot be
     audited against that rule. Phase 6 supplies the observed value.
+
+    `engagement_rate`, `engagement_basis` and `comparators` (migration 024)
+    persist what scoring measures at maturation and previously dropped: the
+    REQ-020 engagement rate WITH the denominator label that makes it one
+    statistic rather than two (`learning.scoring.EngagementRate`'s argument,
+    now enforced by a paired CHECK -- both present or both absent), and the
+    size of the comparison set the percentile was ranked against (REQ-006's
+    "a belief travels with its n", applied to a rank). All three default to
+    None -- honestly absent for a post with no denominator -- and NULL is
+    never a zero: a rate measured at 0.0 and a rate nobody could take are
+    opposite pieces of news, the same discipline `composite_score` carries.
 
     `negative_signal_unmeasurable` (migration 014) is the typed absence beside
     `negative_signal_flag`. That flag is BOOLEAN NOT NULL DEFAULT false, so
@@ -348,8 +362,10 @@ def write_post_score(
     row = conn.execute(
         "INSERT INTO post_scores "
         "(publication_id, matured_at, percentile_rank, composite_score, "
-        "breakout, negative_signal_flag, negative_signal_unmeasurable) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING publication_id",
+        "breakout, negative_signal_flag, negative_signal_unmeasurable, "
+        "engagement_rate, engagement_basis, comparators) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+        "RETURNING publication_id",
         (
             publication_id,
             matured_at,
@@ -358,6 +374,9 @@ def write_post_score(
             breakout,
             negative_signal_flag,
             negative_signal_unmeasurable,
+            engagement_rate,
+            engagement_basis,
+            comparators,
         ),
     ).fetchone()
     return int(row[0])
@@ -450,6 +469,19 @@ class MaturedPostScore:
     breakout: bool
     negative_signal_flag: bool
     negative_signal_unmeasurable: bool
+    #: Migration 024's persisted measurements. All three are None on rows
+    #: written before that migration and on rows whose denominator never
+    #: existed -- honestly absent, never zero, for `composite_score`'s
+    #: reason above. `engagement_rate` and `engagement_basis` travel TOGETHER
+    #: (a paired CHECK enforces it): a rate without its denominator label is
+    #: two statistics wearing one number. `comparators` is the n behind
+    #: `percentile_rank` -- a rank over 2 posts and one over 30 are different
+    #: strengths of claim (REQ-006's discipline applied to a rank statistic).
+    #: Still measured, never synthetic: nothing here is a field a sandbox
+    #: verdict could occupy (REQ-033).
+    engagement_rate: float | None = None
+    engagement_basis: str | None = None
+    comparators: int | None = None
 
 
 def _row_to_matured_post_score(row: Any) -> MaturedPostScore:
@@ -468,6 +500,9 @@ def _row_to_matured_post_score(row: Any) -> MaturedPostScore:
         breakout=bool(row[4]),
         negative_signal_flag=bool(row[5]),
         negative_signal_unmeasurable=bool(row[6]),
+        engagement_rate=None if row[7] is None else float(row[7]),
+        engagement_basis=None if row[8] is None else str(row[8]),
+        comparators=None if row[9] is None else int(row[9]),
     )
 
 
@@ -518,7 +553,8 @@ def read_matured_post_scores(
     rows = conn.execute(
         "SELECT s.publication_id, s.matured_at, s.percentile_rank, "
         "       s.composite_score, s.breakout, s.negative_signal_flag, "
-        "       s.negative_signal_unmeasurable, c.asset_id "
+        "       s.negative_signal_unmeasurable, s.engagement_rate, "
+        "       s.engagement_basis, s.comparators, c.asset_id "
         "  FROM post_scores s "
         "  JOIN publications p ON p.id = s.publication_id "
         "  JOIN content_items i ON i.id = p.content_item_id "
@@ -529,7 +565,7 @@ def read_matured_post_scores(
         (asset_id,),
     ).fetchall()
 
-    ambiguous = [int(row[0]) for row in rows if int(row[7]) != asset_id]
+    ambiguous = [int(row[0]) for row in rows if int(row[10]) != asset_id]
     if ambiguous:
         raise PublicationAssetAmbiguous(
             f"publication(s) {ambiguous} have a content item under asset "

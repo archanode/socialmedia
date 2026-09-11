@@ -81,6 +81,7 @@ from learning.posteriors import (
 from learning.scorecards import write_post_score
 from metrics.collector import (
     COLLECTION_ENDING_STATES,
+    DAILY_MARGIN_DAYS,
     DEFAULT_MATURATION_DAYS,
     MATURATION_DAYS,
     RETENTION_DAYS,
@@ -93,11 +94,13 @@ from metrics.collector import (
 from strategy.correlation import CATEGORICAL_COLUMNS
 
 __all__ = [
+    "AS_OF_MARGIN_DAYS",
     "BREAKOUT_PERCENTILE",
     "Benchmark",
     "BeliefUpdate",
     "SAFETY_GATE_FAILED",
     "CENTRAL_METRIC_BY_PLATFORM",
+    "COMPOSITE_SIGNAL_WEIGHTS",
     "COMPOSITE_WEIGHTS",
     "ChannelScoreboard",
     "CompositeOutOfRange",
@@ -115,6 +118,9 @@ __all__ = [
     "PublicationScore",
     "RewardObservation",
     "RewardPool",
+    "SIGNAL_CENTRAL_METRIC_RANK",
+    "SIGNAL_CLICKS_PER_REACH_PERCENTILE",
+    "SIGNAL_ENGAGEMENT_RATE_PERCENTILE",
     "SUCCESS_PERCENTILE",
     "SafetyExcluded",
     "ScoringPass",
@@ -299,6 +305,72 @@ if abs(sum(COMPOSITE_WEIGHTS.values()) - 1.0) > 1e-9:
     raise AssertionError(
         "COMPOSITE_WEIGHTS must sum to 1.0; a weighted average is what keeps "
         "composite_score inside agents.hypotheses.THRESHOLD_RANGE"
+    )
+
+
+#: Comparators (and the scored post itself) are read AS-OF a common age --
+#: `published_at + maturation window + this margin` -- rather than at whatever
+#: reading happens to be latest.
+#:
+#: THE BIAS THIS CLOSES: `_comparator_values` used each comparator's LATEST
+#: reading, which for a comparator deep in the 90-day window is a day-60 or
+#: day-90 number, while the post being scored has only just matured and is
+#: read at ~day 3 (Instagram) or ~day 10 (TikTok). Reach only accumulates, so
+#: every fresh post was systematically ranked against numbers taken at ages it
+#: had not reached yet -- a downward bias on every score the system will ever
+#: take at the moment it matters (REQ-004 scores AT window close), quietly
+#: teaching the learner that new posts underperform.
+#:
+#: The margin is IMPORTED from the collector, not invented: `DAILY_MARGIN_DAYS`
+#: is how far past window close the collector keeps reading DAILY, so a
+#: reading inside `window + margin` exists whenever the daily series exists at
+#: all, and the as-of read lands on the same cadence tier for every post.
+#:
+#: A comparator whose series only BEGINS after the cutoff (a late-syncing
+#: provider; a reading seeded at day 30 by a test or a backfill) falls back to
+#: its EARLIEST available reading -- the one closest to the common age from
+#: above. That keeps a sparse comparator comparable instead of silently
+#: dropping it into `TOO_FEW_COMPARATORS`, and the fallback can only be LESS
+#: biased than the old latest-read, never more.
+AS_OF_MARGIN_DAYS = DAILY_MARGIN_DAYS
+
+#: The composite's SIGNAL-FAMILY weights -- the seam through which anything
+#: other than reach can ever reach the reward signal.
+#:
+#: `central_metric_rank` -- the `COMPOSITE_WEIGHTS` blend of the central
+#: metric's rank and its winsorized trend rank, i.e. EXACTLY the composite
+#: this module has always produced -- is today's sole weighted input `[V]`
+#: (verified against this module's own history: nothing else has ever entered
+#: `composite_score`). The two new signals are computed and STORED on every
+#: scored row and in the stage output, and enter the composite at weight 0.0.
+#:
+#: THE ZEROS ARE NOT PLACEHOLDERS AND MUST NOT BE "FIXED" HERE. How much the
+#: learner should optimize toward engagement or toward link clicks relative to
+#: reach is a GOVERNANCE number with nobody's evidence behind it -- no source
+#: in this project ranks these signals, and "sends/shares is the #1 IG signal"
+#: is `[M]`: the signal is tracked below, the rank is deliberately not encoded
+#: anywhere. An operator who wants a nonzero weight sets it in THIS dict, in a
+#: reviewed commit, with reasons -- the same discipline as
+#: `SUCCESS_PERCENTILE`'s note. FAIL-CLOSED: a signal name absent from this
+#: dict weighs 0.0 (`_composite_from_signals` uses `.get(name, 0.0)`), so a
+#: new signal is report-only until somebody decides otherwise, and no code
+#: path can invent a weight by misspelling a key.
+COMPOSITE_SIGNAL_WEIGHTS: dict[str, float] = {
+    "central_metric_rank": 1.0,
+}
+
+#: The three signal-family names, spelled once. Keys into
+#: `COMPOSITE_SIGNAL_WEIGHTS` and into the stage output's
+#: `composite_signal_weights` echo.
+SIGNAL_CENTRAL_METRIC_RANK = "central_metric_rank"
+SIGNAL_ENGAGEMENT_RATE_PERCENTILE = "engagement_rate_percentile"
+SIGNAL_CLICKS_PER_REACH_PERCENTILE = "clicks_per_reach_percentile"
+
+if COMPOSITE_SIGNAL_WEIGHTS.get(SIGNAL_CENTRAL_METRIC_RANK, 0.0) <= 0.0:
+    raise AssertionError(
+        "central_metric_rank must carry positive weight: it is the one signal "
+        "every scored publication is guaranteed to have, and a composite with "
+        "no guaranteed input refuses every score."
     )
 
 
@@ -544,7 +616,27 @@ class PublicationScore:
     #: Which population REQ-020's benchmark used, and whether it degraded.
     benchmark: Benchmark | None = None
     #: Reach-based where reach exists, impressions-based and labelled where not.
+    #: Computed AS-OF the maturation age (the same common age the comparators
+    #: are read at) and PERSISTED on the `post_scores` row -- before migration
+    #: 024 this was computed, put in the stage output, and lost.
     engagement: EngagementRate | None = None
+    #: REPORT-ONLY SIGNALS (weight 0.0 in `COMPOSITE_SIGNAL_WEIGHTS` unless an
+    #: operator decides otherwise -- see that dict's docstring). Each is None
+    #: when it honestly cannot be computed: too few comparators carrying the
+    #: input, or no denominator. None, never 0.0 -- a rate nobody could
+    #: measure and a rate measured at zero are opposite pieces of news.
+    engagement_rate_percentile: float | None = None
+    #: Bot-excluded first-party link clicks by the as-of cutoff (D-70's
+    #: sensor, finally read). An int because an absent row IS the measurement
+    #: (zero humans clicked), unlike an absent metric reading.
+    clicks: int | None = None
+    clicks_per_reach: float | None = None
+    clicks_per_reach_percentile: float | None = None
+    #: Read-time engagement decomposition: shares_rate, saves_rate, ctr,
+    #: watch-time and per-post follows, from raw rows that already exist.
+    #: Shares are tracked as ONE signal among several -- "sends/shares is the
+    #: #1 IG signal" is `[M]`, so the signal travels and the rank does not.
+    decomposition: dict[str, float | None] | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -610,6 +702,29 @@ class ScoringPass:
                 for s in self.scored
                 if s.engagement is not None
             ],
+            # The signals the composite could weigh but today does not.
+            # Emitted per publication so an operator deciding whether to set
+            # a nonzero weight in COMPOSITE_SIGNAL_WEIGHTS has the measured
+            # history to decide FROM -- that decision is theirs, and nothing
+            # below is a recommendation. None means "could not be measured",
+            # never zero.
+            "engagement_signals": [
+                {
+                    "publication_id": s.publication_id,
+                    "engagement_rate_percentile": s.engagement_rate_percentile,
+                    "clicks": s.clicks,
+                    "clicks_per_reach": s.clicks_per_reach,
+                    "clicks_per_reach_percentile": s.clicks_per_reach_percentile,
+                    # Read-time decomposition: shares_rate, saves_rate, ctr,
+                    # ig_reels_avg_watch_time, follows.
+                    "decomposition": s.decomposition,
+                }
+                for s in self.scored
+            ],
+            # The weights in force when this pass ran, echoed for the audit
+            # trail: a stage output claiming a composite must say what could
+            # have entered it. An unset key means 0.0 (fail-closed).
+            "composite_signal_weights": dict(COMPOSITE_SIGNAL_WEIGHTS),
             # REQ-019's negative signals have no source. Stated in the stage
             # output, not only in a docstring: an operator reading a learning
             # run must see that the veto has never had anything to veto WITH.
@@ -716,6 +831,69 @@ def _composite(central: float, trend: float) -> float:
     return composite
 
 
+def _composite_from_signals(
+    signals: dict[str, float | None], weights: dict[str, float]
+) -> float:
+    """
+    The signal-family seam: a normalized weighted average of `[0, 1]` inputs.
+
+    FAIL-CLOSED on the weight lookup: `weights.get(name, 0.0)` -- a signal
+    whose weight nobody set weighs nothing and stays report-only. With the
+    shipped `COMPOSITE_SIGNAL_WEIGHTS` (`central_metric_rank: 1.0`, nothing
+    else) this returns the central blend EXACTLY, bit for bit, so today's
+    composite is unchanged by the seam existing.
+
+    A POSITIVELY-WEIGHTED signal whose value is None for this post is dropped
+    and the remaining weights renormalized. That is `_engagement_or_none`'s
+    argument moved up a level: refusing the whole score because a secondary
+    signal has no denominator would shrink the reward pool for a reason
+    REQ-020 never asked for -- but it only ever applies to the OPTIONAL
+    signals, because `central_metric_rank` is computed for every publication
+    that reaches this line and carries positive weight by the import-time
+    assertion above.
+
+    Normalizing by the USED weight sum is what keeps the result in [0, 1]
+    whatever weights an operator chooses (a weighted average of [0, 1] inputs
+    is in [0, 1]); the bound is still CHECKED, not assumed, because this is
+    the line a future edit lands on.
+    """
+    used: list[tuple[str, float, float]] = []
+    for name, value in signals.items():
+        weight = float(weights.get(name, 0.0))
+        if weight < 0.0 or not math.isfinite(weight):
+            raise CompositeOutOfRange(
+                f"signal weight {name}={weight!r} is negative or non-finite; "
+                f"a negative weight would let a composite leave [0, 1] and "
+                f"means an anti-signal nobody has defined."
+            )
+        if weight == 0.0 or value is None:
+            continue
+        if not math.isfinite(value) or not (0.0 <= value <= 1.0):
+            raise CompositeOutOfRange(
+                f"composite signal {name!r} is {value!r}, outside [0, 1]. "
+                f"Every signal here is a rank statistic or a blend of them, "
+                f"and one that left [0, 1] is a bug upstream of this line."
+            )
+        used.append((name, weight, value))
+    if not used:
+        raise CompositeOutOfRange(
+            f"no weighted composite signal has a value; weights={weights}, "
+            f"signals={signals}. central_metric_rank is guaranteed present "
+            f"and positively weighted, so reaching this line means both "
+            f"guarantees were edited away."
+        )
+    total_weight = sum(weight for _, weight, _ in used)
+    composite = sum(weight * value for _, weight, value in used) / total_weight
+    if not math.isfinite(composite) or not (0.0 <= composite <= 1.0):
+        raise CompositeOutOfRange(
+            f"composite_score is {composite!r}, outside [0, 1], from signals "
+            f"{[(name, weight) for name, weight, _ in used]}. "
+            f"agents.hypotheses.THRESHOLD_RANGE pins this column to [0, 1] as "
+            f"a cross-phase contract."
+        )
+    return composite
+
+
 # ---------------------------------------------------------------------------
 # Reads
 # ---------------------------------------------------------------------------
@@ -796,6 +974,112 @@ def _latest_reading(
     return None if row is None else float(row[0])
 
 
+def _readings_as_of(
+    conn: psycopg.Connection,
+    targets: list[tuple[int, dt.datetime]],
+    metric_names: tuple[str, ...],
+) -> dict[tuple[int, str], float]:
+    """
+    One reading per (publication, metric), AS-OF each publication's own cutoff.
+    ONE round trip for the whole comparison set.
+
+    The pick, per (publication, metric), in order:
+      1. the LATEST reading with `collected_at <= cutoff` -- the reading taken
+         at the common age `AS_OF_MARGIN_DAYS` documents;
+      2. failing that, the EARLIEST reading after the cutoff -- the closest
+         available to that age, for a series that only starts later.
+    A publication with no reading at all for a metric is simply absent from
+    the result, which is the same honest absence `_latest_reading`'s None is.
+
+    Batched because Supabase is across the network (D-01) and the signals this
+    feeds read up to eight metrics per comparator -- a per-row loop here would
+    be the chatter CLAUDE.md names outright, multiplied by the comparison set.
+
+    The window-function ORDER BY encodes the two-step pick: readings at or
+    before the cutoff sort first (`false < true`); within them the second CASE
+    is NULL for the whole group (Postgres sorts NULLs last under ASC, so it
+    decides nothing there) and the third CASE orders latest-first; for
+    readings after the cutoff the second CASE orders earliest-first.
+    """
+    if not targets or not metric_names:
+        return {}
+    pids = [int(pid) for pid, _ in targets]
+    cutoffs = [cutoff for _, cutoff in targets]
+    rows = conn.execute(
+        "SELECT publication_id, metric_name, value FROM ("
+        "  SELECT m.publication_id, m.metric_name, m.value,"
+        "         row_number() OVER ("
+        "             PARTITION BY m.publication_id, m.metric_name"
+        "             ORDER BY (m.collected_at > c.cutoff) ASC,"
+        "                      CASE WHEN m.collected_at > c.cutoff"
+        "                           THEN m.collected_at END ASC,"
+        "                      CASE WHEN m.collected_at <= c.cutoff"
+        "                           THEN m.collected_at END DESC,"
+        "                      m.id DESC"
+        "         ) AS rn"
+        "    FROM metrics_timeseries m"
+        "    JOIN (SELECT unnest(%s::bigint[]) AS pid,"
+        "                 unnest(%s::timestamptz[]) AS cutoff) c"
+        "      ON c.pid = m.publication_id"
+        "   WHERE m.metric_name = ANY(%s)"
+        ") ranked WHERE rn = 1",
+        (pids, cutoffs, list(metric_names)),
+    ).fetchall()
+    return {(int(row[0]), str(row[1])): float(row[2]) for row in rows}
+
+
+def _clicks_as_of(
+    conn: psycopg.Connection, targets: list[tuple[int, dt.datetime]]
+) -> dict[int, int]:
+    """
+    Bot-excluded first-party link clicks per publication, up to each
+    publication's own as-of cutoff. ONE round trip.
+
+    The join is the one migration 020 designed for: `link_clicks.post_uuid` is
+    the CONTENT ITEM's uuid as it appears in the published `/g/<uuid>` URL
+    (TEXT, no FK, so a stranger's fuzzed path cannot error an INSERT), resolved
+    at read time through `content_items.uuid` to the publication.
+
+    `user_agent_family IS DISTINCT FROM 'bot'`: link unfurlers hit every URL a
+    caption contains within seconds of publishing, and `site/api/g.js` records
+    them as what they are precisely so this read can leave them out. `IS
+    DISTINCT FROM` rather than `<>` so a row with no recorded family (an older
+    writer) counts as a click rather than vanishing.
+
+    KNOWN GRAIN LIMIT, stated rather than hidden: the uuid names the CONTENT
+    ITEM, so when one item is published to several channels the same clicks
+    count against each of its publications -- the redirector cannot know which
+    caption was tapped. Same-channel comparators all share this property, so
+    the PERCENTILE built on these counts is not skewed by it; treating the
+    count as an absolute per-channel figure would be.
+
+    The cutoff is the same common age the metric readings use (REQ-004's read
+    is at maturation; a click landing on day 60 must not retroactively make a
+    matured score wrong, and comparators must not out-click the scored post
+    merely by being older). Clicks have no fallback branch: an absent row
+    means zero humans clicked by that age, which -- unlike an absent metric
+    reading -- is itself the measurement.
+    """
+    if not targets:
+        return {}
+    pids = [int(pid) for pid, _ in targets]
+    cutoffs = [cutoff for _, cutoff in targets]
+    rows = conn.execute(
+        "SELECT p.id, count(*)"
+        "  FROM link_clicks lc"
+        "  JOIN content_items i ON i.uuid::text = lc.post_uuid"
+        "  JOIN publications p ON p.content_item_id = i.id"
+        "  JOIN (SELECT unnest(%s::bigint[]) AS pid,"
+        "               unnest(%s::timestamptz[]) AS cutoff) c"
+        "    ON c.pid = p.id"
+        " WHERE lc.user_agent_family IS DISTINCT FROM 'bot'"
+        "   AND lc.clicked_at <= c.cutoff"
+        " GROUP BY p.id",
+        (pids, cutoffs),
+    ).fetchall()
+    return {int(row[0]): int(row[1]) for row in rows}
+
+
 def _failed_safety_gates(
     conn: psycopg.Connection, publication_id: int
 ) -> tuple[str, ...]:
@@ -854,20 +1138,26 @@ def _failed_safety_gates(
     )
 
 
-def _comparator_values(
+def _as_of_cutoff(published_at: dt.datetime, platform: str) -> dt.datetime:
+    """The common-age read point: window close plus the collector's daily margin."""
+    return published_at + dt.timedelta(
+        days=maturation_window_days(platform) + AS_OF_MARGIN_DAYS
+    )
+
+
+def _comparator_rows(
     conn: psycopg.Connection,
     candidate: _Candidate,
-    metric_name: str,
     now: dt.datetime,
     channel_ids: tuple[int, ...] | None = None,
-) -> list[float]:
+) -> list[tuple[int, dt.datetime, str]]:
     """
-    The trailing-window comparison set: same channel, same kind, matured, read.
+    The MATURED trailing-window comparison set as `(id, published_at, platform)`.
 
-    Same channel because REQ-020 scores a post against comparable performance,
-    and the same brand on the same platform is the tightest comparable set this
-    system can build from its own data. Same `kind` because a still image and a
-    30-second video do not share a distribution of the same metric.
+    Split out of `_comparator_values` so the report-only signals (engagement
+    and clicks percentiles) can rank against the SAME set the central metric
+    ranks against -- two selections of "comparable posts" that could drift
+    would let the composite's inputs describe different populations.
     """
     channels = (
         (candidate.channel_id,) if channel_ids is None else tuple(channel_ids)
@@ -890,8 +1180,7 @@ def _comparator_values(
             candidate.publication_id,
         ),
     ).fetchall()
-
-    values: list[float] = []
+    matured: list[tuple[int, dt.datetime, str]] = []
     for publication_id, published_at, platform in rows:
         window = maturation_window_days(str(platform))
         if published_at + dt.timedelta(days=window) > now:
@@ -899,10 +1188,44 @@ def _comparator_values(
             # through the back door: its numbers are still moving, so ranking
             # against them would let a provisional reading change a score.
             continue
-        reading = _latest_reading(conn, int(publication_id), metric_name)
-        if reading is not None:
-            values.append(reading)
-    return values
+        matured.append((int(publication_id), published_at, str(platform)))
+    return matured
+
+
+def _comparator_values(
+    conn: psycopg.Connection,
+    candidate: _Candidate,
+    metric_name: str,
+    now: dt.datetime,
+    channel_ids: tuple[int, ...] | None = None,
+) -> list[float]:
+    """
+    The trailing-window comparison set: same channel, same kind, matured, read
+    AS-OF a common age.
+
+    Same channel because REQ-020 scores a post against comparable performance,
+    and the same brand on the same platform is the tightest comparable set this
+    system can build from its own data. Same `kind` because a still image and a
+    30-second video do not share a distribution of the same metric.
+
+    AS-OF, not latest (see `AS_OF_MARGIN_DAYS`): each comparator is read at
+    `published_at + its window + margin`, the same age the scored post is read
+    at, because reach only accumulates and a day-60 reading ranked against a
+    day-3 one is a comparison of ages wearing a comparison of posts. The old
+    latest-read biased EVERY fresh score downward -- systematically, since
+    REQ-004 means scoring always happens at the young end.
+    """
+    rows = _comparator_rows(conn, candidate, now, channel_ids)
+    readings = _readings_as_of(
+        conn,
+        [(pid, _as_of_cutoff(published_at, platform)) for pid, published_at, platform in rows],
+        (metric_name,),
+    )
+    return [
+        readings[(pid, metric_name)]
+        for pid, _published_at, _platform in rows
+        if (pid, metric_name) in readings
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -916,6 +1239,7 @@ def score_publication(
     *,
     now: dt.datetime,
     winsorize_fraction: float = WINSORIZE_FRACTION,
+    signal_weights: dict[str, float] | None = None,
 ) -> PublicationScore:
     """
     Score one matured publication, or refuse. Writes exactly one `post_scores` row.
@@ -944,6 +1268,11 @@ def score_publication(
     that is merely NOT YET MATURED is still excluded rather than deferred --
     waiting ten days changes nothing about a failed gate, and a deferral is a
     row that comes back.
+
+    `signal_weights` overrides `COMPOSITE_SIGNAL_WEIGHTS` -- for TESTS, which
+    supply weights explicitly the way they supply `winsorize_fraction`. The
+    production path passes None and gets the module dict, which is where the
+    governance numbers live and are reviewed.
     """
     failed_gates = _failed_safety_gates(conn, publication_id)
     if failed_gates:
@@ -974,7 +1303,17 @@ def score_publication(
         )
 
     metric_name = _central_metric(candidate.platform)
-    own_value = _latest_reading(conn, publication_id, metric_name)
+    # AS-OF, for the scored post as well as its comparators: the same
+    # common-age rule (`AS_OF_MARGIN_DAYS`), so a long-DEFERRED post finally
+    # scored at day 40 does not get its day-40 reading ranked against
+    # everyone else's maturation-age ones -- that would be the comparator
+    # bias inverted, not fixed. In the normal case (scored right at window
+    # close, one cadence of readings) this reads the same row the old
+    # latest-read did.
+    own_cutoff = _as_of_cutoff(candidate.published_at, candidate.platform)
+    own_value = _readings_as_of(
+        conn, [(publication_id, own_cutoff)], (metric_name,)
+    ).get((publication_id, metric_name))
     if own_value is None:
         raise ScoringUnmeasurable(
             f"publication {publication_id} has no {metric_name!r} reading in "
@@ -984,7 +1323,20 @@ def score_publication(
             reason=ScoringUnmeasurable.NO_SERIES,
         )
 
-    comparators = _comparator_values(conn, candidate, metric_name, now)
+    comparator_rows = _comparator_rows(conn, candidate, now)
+    comparator_readings = _readings_as_of(
+        conn,
+        [
+            (pid, _as_of_cutoff(published_at, platform))
+            for pid, published_at, platform in comparator_rows
+        ],
+        (metric_name,),
+    )
+    comparators = [
+        comparator_readings[(pid, metric_name)]
+        for pid, _published_at, _platform in comparator_rows
+        if (pid, metric_name) in comparator_readings
+    ]
     if len(comparators) < MIN_COMPARATORS:
         raise ScoringUnmeasurable(
             f"publication {publication_id} has {len(comparators)} comparable "
@@ -1003,12 +1355,26 @@ def score_publication(
     trend_own = winsorized[-1]
     trend_rank = _percentile_rank(trend_own, winsorized[:-1])
 
-    composite = _composite(percentile_rank, trend_rank)
+    central_blend = _composite(percentile_rank, trend_rank)
     breakout = percentile_rank >= BREAKOUT_PERCENTILE
 
     benchmark = _benchmark_for(conn, candidate, metric_name, now, own_value)
-    engagement = _engagement_or_none(conn, candidate)
+    signals = _report_only_signals(conn, candidate, comparator_rows, own_cutoff)
 
+    # The signal-family seam. With the shipped weights (central 1.0, all else
+    # unset-therefore-0.0) this IS `central_blend`; a nonzero weight for the
+    # other two is the operator's decision, made in
+    # `COMPOSITE_SIGNAL_WEIGHTS`, never here.
+    composite = _composite_from_signals(
+        {
+            SIGNAL_CENTRAL_METRIC_RANK: central_blend,
+            SIGNAL_ENGAGEMENT_RATE_PERCENTILE: signals.engagement_rate_percentile,
+            SIGNAL_CLICKS_PER_REACH_PERCENTILE: signals.clicks_per_reach_percentile,
+        },
+        weights=COMPOSITE_SIGNAL_WEIGHTS if signal_weights is None else signal_weights,
+    )
+
+    engagement = signals.engagement
     write_post_score(
         conn,
         scored_by=GROWTH_AGENT_ROLE,
@@ -1019,6 +1385,11 @@ def score_publication(
         breakout=breakout,
         negative_signal_flag=False,
         negative_signal_unmeasurable=True,
+        # Migration 024: the measurements that used to be computed here and
+        # then dropped on the floor now persist with the score.
+        engagement_rate=None if engagement is None else engagement.value,
+        engagement_basis=None if engagement is None else engagement.basis,
+        comparators=len(comparators),
     )
 
     return PublicationScore(
@@ -1031,6 +1402,11 @@ def score_publication(
         is_success=percentile_rank >= SUCCESS_PERCENTILE,
         benchmark=benchmark,
         engagement=engagement,
+        engagement_rate_percentile=signals.engagement_rate_percentile,
+        clicks=signals.clicks,
+        clicks_per_reach=signals.clicks_per_reach,
+        clicks_per_reach_percentile=signals.clicks_per_reach_percentile,
+        decomposition=signals.decomposition,
     )
 
 
@@ -1302,31 +1678,26 @@ def _benchmark_for(
     )
 
 
-def engagement_rate(
-    conn: psycopg.Connection, publication_id: int, *, platform: str
+def _engagement_rate_from(
+    lookup: Any, publication_id: int, platform: str
 ) -> EngagementRate:
     """
-    REQ-020's engagement rate: REACH-BASED where reach exists, labelled always.
+    The one arithmetic behind both engagement reads.
 
-    The numerator is `likes + comments + shares + saves` in the provider's own
-    field spellings, platform-prefixed the way the collector stores them (D-44).
-    A missing numerator field contributes nothing rather than refusing -- a post
-    with no shares has no `shares` row -- but a missing DENOMINATOR refuses,
-    because a rate over an unknown base is not a smaller rate, it is not a rate.
+    `lookup(field) -> float | None` abstracts WHEN the reading was taken --
+    latest for the standalone `engagement_rate`, as-of the common maturation
+    age for the scorer's batched path -- so the two cannot drift into
+    different definitions of the same rate.
     """
-
-    def latest(field: str) -> float | None:
-        return _latest_reading(conn, publication_id, f"{platform}.{field}")
-
     numerator = sum(
         value
-        for value in (latest(field) for field in ENGAGEMENT_NUMERATOR_FIELDS)
+        for value in (lookup(field) for field in ENGAGEMENT_NUMERATOR_FIELDS)
         if value is not None
     )
-    denominator = latest(ENGAGEMENT_BASIS_REACH)
+    denominator = lookup(ENGAGEMENT_BASIS_REACH)
     basis = ENGAGEMENT_BASIS_REACH
     if denominator is None:
-        denominator = latest(ENGAGEMENT_BASIS_IMPRESSIONS)
+        denominator = lookup(ENGAGEMENT_BASIS_IMPRESSIONS)
         basis = ENGAGEMENT_BASIS_IMPRESSIONS
     if denominator is None or denominator <= 0:
         raise ScoringUnmeasurable(
@@ -1346,26 +1717,175 @@ def engagement_rate(
     )
 
 
-def _engagement_or_none(
-    conn: psycopg.Connection, candidate: _Candidate
-) -> EngagementRate | None:
+def engagement_rate(
+    conn: psycopg.Connection, publication_id: int, *, platform: str
+) -> EngagementRate:
     """
-    The rate when it can be computed, `None` when there is no denominator.
+    REQ-020's engagement rate: REACH-BASED where reach exists, labelled always.
 
-    A missing engagement rate does NOT stop a post being scored: the composite
-    is built from the central metric, and refusing a whole score because a
-    secondary figure is unavailable would shrink the reward pool for a reason
-    REQ-020 never asked for. `None` shows up in `as_output` as absence from
-    `engagement_rates`, which is the honest shape.
+    The numerator is `likes + comments + shares + saves` in the provider's own
+    field spellings, platform-prefixed the way the collector stores them (D-44).
+    A missing numerator field contributes nothing rather than refusing -- a post
+    with no shares has no `shares` row -- but a missing DENOMINATOR refuses,
+    because a rate over an unknown base is not a smaller rate, it is not a rate.
+
+    Reads LATEST values. The scorer computes the same rate through
+    `_engagement_rate_from` over the as-of batch, so a persisted
+    `post_scores.engagement_rate` is the maturation-age reading while this
+    standalone answers "what is it now".
     """
-    try:
-        return engagement_rate(
-            conn, candidate.publication_id, platform=candidate.platform
-        )
-    except ScoringUnmeasurable as refusal:
-        if refusal.reason != ScoringUnmeasurable.NO_ENGAGEMENT_DENOMINATOR:
-            raise
-        return None
+
+    def latest(field: str) -> float | None:
+        return _latest_reading(conn, publication_id, f"{platform}.{field}")
+
+    return _engagement_rate_from(latest, publication_id, platform)
+
+
+@dataclasses.dataclass(frozen=True)
+class _ReportSignals:
+    """What `_report_only_signals` measured. Every field may honestly be None."""
+
+    engagement: EngagementRate | None
+    engagement_rate_percentile: float | None
+    clicks: int
+    clicks_per_reach: float | None
+    clicks_per_reach_percentile: float | None
+    decomposition: dict[str, float | None]
+
+
+#: The instagram-vocabulary extras the decomposition reads when the
+#: platform carries them (D-44: stored verbatim, platform-prefixed).
+#: `follows` is Zernio's per-post follow ATTRIBUTION -- the closest thing this
+#: system has to "this post grew the account" -- and is NOT an account
+#: follower total (that absence is `follower_counts`' reason to exist).
+_DECOMPOSITION_EXTRA_FIELDS: tuple[str, ...] = (
+    "follows",
+    "ig_reels_avg_watch_time",
+)
+
+
+def _report_only_signals(
+    conn: psycopg.Connection,
+    candidate: _Candidate,
+    comparator_rows: list[tuple[int, dt.datetime, str]],
+    own_cutoff: dt.datetime,
+) -> _ReportSignals:
+    """
+    The measurements beyond reach, computed at score time, entering the
+    composite ONLY through `COMPOSITE_SIGNAL_WEIGHTS` (0.0 today).
+
+    Before this existed the learner was blind to everything but reach: the
+    engagement rate was computed and dropped, `link_clicks` was written by
+    `site/api/g.js` and read by nobody, and installs/followers/engagement --
+    three of the system's stated GOALS -- had no path into scoring at all.
+
+    A missing signal does NOT stop a post being scored (`_engagement_or_none`'s
+    old argument, kept): the guaranteed input is the central metric, and
+    refusing a whole score because a secondary figure is unavailable would
+    shrink the reward pool for a reason REQ-020 never asked for. Absences are
+    None, never 0.0 -- except `clicks`, where an absent row IS the
+    measurement: zero humans followed the link by the cutoff.
+
+    Percentiles are ranked against THE SAME comparator set the central metric
+    used (`comparator_rows`, passed in rather than re-selected), at the same
+    common as-of age, and refuse to exist below `MIN_COMPARATORS` for the same
+    reason the central rank does. Two round trips for everything: one batched
+    metrics read, one batched clicks read.
+    """
+    platform = candidate.platform
+    fields = (
+        *ENGAGEMENT_NUMERATOR_FIELDS,
+        ENGAGEMENT_BASIS_REACH,
+        ENGAGEMENT_BASIS_IMPRESSIONS,
+        *_DECOMPOSITION_EXTRA_FIELDS,
+    )
+    metric_names = tuple(f"{platform}.{field}" for field in fields)
+
+    targets = [(candidate.publication_id, own_cutoff)] + [
+        (pid, _as_of_cutoff(published_at, row_platform))
+        for pid, published_at, row_platform in comparator_rows
+    ]
+    readings = _readings_as_of(conn, targets, metric_names)
+    clicks_by_pid = _clicks_as_of(conn, targets)
+
+    def rate_or_none(publication_id: int) -> EngagementRate | None:
+        def lookup(field: str) -> float | None:
+            return readings.get((publication_id, f"{platform}.{field}"))
+
+        try:
+            return _engagement_rate_from(lookup, publication_id, platform)
+        except ScoringUnmeasurable as refusal:
+            if refusal.reason != ScoringUnmeasurable.NO_ENGAGEMENT_DENOMINATOR:
+                raise
+            return None
+
+    def clicks_per_reach_or_none(publication_id: int) -> float | None:
+        # REACH specifically, not the impressions fallback: "clicks per
+        # reach" against two different denominators would be two statistics
+        # wearing one percentile, `EngagementRate.basis`'s argument without
+        # the label that makes it honest.
+        reach = readings.get((publication_id, f"{platform}.{ENGAGEMENT_BASIS_REACH}"))
+        if reach is None or reach <= 0:
+            return None
+        return clicks_by_pid.get(publication_id, 0) / reach
+
+    engagement = rate_or_none(candidate.publication_id)
+    comparator_rates = [
+        rate.value
+        for pid, _published_at, _platform in comparator_rows
+        if (rate := rate_or_none(pid)) is not None
+    ]
+    engagement_rate_percentile = (
+        _percentile_rank(engagement.value, comparator_rates)
+        if engagement is not None and len(comparator_rates) >= MIN_COMPARATORS
+        else None
+    )
+
+    clicks = clicks_by_pid.get(candidate.publication_id, 0)
+    clicks_per_reach = clicks_per_reach_or_none(candidate.publication_id)
+    comparator_cpr = [
+        value
+        for pid, _published_at, _platform in comparator_rows
+        if (value := clicks_per_reach_or_none(pid)) is not None
+    ]
+    clicks_per_reach_percentile = (
+        _percentile_rank(clicks_per_reach, comparator_cpr)
+        if clicks_per_reach is not None and len(comparator_cpr) >= MIN_COMPARATORS
+        else None
+    )
+
+    def reading(field: str) -> float | None:
+        return readings.get((candidate.publication_id, f"{platform}.{field}"))
+
+    denominator = None if engagement is None else engagement.denominator
+    shares = reading("shares")
+    saves = reading("saves")
+    decomposition: dict[str, float | None] = {
+        # Shares tracked as ONE signal among several; "sends/shares is the #1
+        # IG signal" is [M], so the signal is here and the rank is nowhere.
+        "shares_rate": (
+            None if denominator is None or shares is None else shares / denominator
+        ),
+        "saves_rate": (
+            None if denominator is None or saves is None else saves / denominator
+        ),
+        # CTR = clicks / reach, the same figure the percentile signal ranks.
+        "ctr": clicks_per_reach,
+        # Raw, not a rate: an average watch time is already normalized.
+        "ig_reels_avg_watch_time": reading("ig_reels_avg_watch_time"),
+        # Per-post follow attribution -- the per-post follower signal the
+        # review found collected daily and surfaced nowhere.
+        "follows": reading("follows"),
+    }
+
+    return _ReportSignals(
+        engagement=engagement,
+        engagement_rate_percentile=engagement_rate_percentile,
+        clicks=clicks,
+        clicks_per_reach=clicks_per_reach,
+        clicks_per_reach_percentile=clicks_per_reach_percentile,
+        decomposition=decomposition,
+    )
 
 
 def _median(values: list[float]) -> float:

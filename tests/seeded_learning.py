@@ -157,13 +157,16 @@ TEST_FREEZE_CYCLES = 2
 #: half-width is 0.1387 -- inside 0.15, but close enough that the pair would be
 #: measuring the target rather than the effect.
 #:
-#: (3) From above, by `learning.scoring._comparator_values`, which issues one
-#: `_latest_reading` query PER COMPARATOR: scoring a channel of n posts costs
-#: O(n^2) round trips against a network Postgres (the cost Brief deviation 1
-#: warns about in as many words -- "batch reads, do not chatter per row"). A
-#: 78-post cycle was MEASURED at 517 seconds per test. 24 posts is ~580 queries
-#: and lands under a minute, which is what keeps criterion 2's battery in the
-#: default suite where T-06-20 needs it.
+#: (3) From above, by round-trip cost against a network Postgres (the cost
+#: Brief deviation 1 warns about in as many words -- "batch reads, do not
+#: chatter per row"). `_comparator_values` originally issued one
+#: `_latest_reading` query PER COMPARATOR -- O(n^2) round trips, and a 78-post
+#: cycle was MEASURED at 517 seconds per test. The as-of batching
+#: (`_readings_as_of`) collapsed the per-comparator chatter to a handful of
+#: statements per scored post, but scoring a channel of n posts is still O(n)
+#: statements per post, so the bound stays: 24 posts lands under a minute,
+#: which is what keeps criterion 2's battery in the default suite where
+#: T-06-20 needs it.
 HISTORY_POSTS = 10
 MOTIVATING_POSTS = 4
 HOLDOUT_POSTS = 10
