@@ -79,6 +79,43 @@ def due_for_publication(conn: Any, asset_id: int, *, limit: int) -> list[int]:
     return [int(r[0]) for r in rows]
 
 
+def _targets_for(
+    conn: Any, content_item_id: int, channels: list[tuple[str, str]]
+) -> list[str]:
+    """
+    The channels this item's FORMAT can actually be published to, qualified.
+
+    TWO BUGS LIVE HERE, both found the first time this tick ran for real.
+
+    Handles are returned as "platform:handle" because both live channels share
+    the handle `@ginrummysuper`, and `ops.submit._resolve_channels` rightly
+    refuses a bare one: "a post routed to the wrong platform is worse than a
+    post that does not go out".
+
+    And the format decides the platform. `story_video` exists on Instagram and
+    NOT on Facebook -- Facebook's story format is `story_image` -- so offering a
+    story video to both would ask the operator to approve a post one channel
+    cannot accept, and the refusal would arrive after they had said yes. An item
+    with no recorded format goes everywhere, which is the pre-placement
+    behaviour and the right default for a hand-written post.
+    """
+    row = conn.execute(
+        "SELECT format FROM content_attributes WHERE content_item_id = %s",
+        (content_item_id,),
+    ).fetchone()
+    content_format = row[0] if row else None
+    if not content_format:
+        return [f"{platform}:{handle}" for platform, handle in channels]
+
+    from agents.hypotheses import PLATFORM_FORMATS
+
+    return [
+        f"{platform}:{handle}"
+        for platform, handle in channels
+        if content_format in (PLATFORM_FORMATS.get(platform) or {})
+    ]
+
+
 def run_publish_tick(
     conn: Any,
     asset_id: int,
@@ -100,29 +137,45 @@ def run_publish_tick(
     from publish.orchestrator import NotApproved
 
     submit = submit or submit_variant
-    handles = [
-        r[0]
+    channels = [
+        (r[0], r[1])
         for r in conn.execute(
-            "SELECT handle FROM channels WHERE asset_id = %s AND status = 'active' "
-            "ORDER BY id",
+            "SELECT platform, handle FROM channels WHERE asset_id = %s "
+            "AND status = 'active' ORDER BY id",
             (asset_id,),
         ).fetchall()
     ]
-    if not handles:
+    if not channels:
         return {"asked": [], "published": [], "skipped": "no active channels"}
 
     asked: list[int] = []
+    unroutable: list[int] = []
     published: list[int] = []
     unanswered: list[int] = []
     refused: list[dict[str, Any]] = []
 
     for item_id in due_for_publication(conn, asset_id, limit=limit):
+        targets = _targets_for(conn, item_id, channels)
+        if not targets:
+            # Nothing this item's format can legally go to. Recorded, not
+            # raised: a story_video on an asset whose only channel is Facebook
+            # is a calendar problem, not a publish failure, and the tick must
+            # keep going for every other item.
+            unroutable.append(item_id)
+            log_event(
+                conn,
+                "publish.no_channel_for_format",
+                asset_id=asset_id,
+                content_item_id=item_id,
+            )
+            continue
+
         asked.append(item_id)
         try:
             result = submit(
                 conn,
                 content_item_id=item_id,
-                channel_handles=handles,
+                channel_handles=targets,
                 notifier=notifier,
             )
         except NotApproved:
@@ -151,12 +204,14 @@ def run_publish_tick(
         "publish.tick",
         asset_id=asset_id,
         asked=asked,
+        unroutable=unroutable,
         published=published,
         unanswered=unanswered,
         refused=refused,
     )
     return {
         "asked": asked,
+        "unroutable": unroutable,
         "published": published,
         "unanswered": unanswered,
         "refused": refused,

@@ -121,7 +121,10 @@ def test_the_tick_asks_through_submit_and_never_posts_directly(asset, db_conn):
     summary = run_publish_tick(
         db_conn, asset, notifier=Notifier(), submit=fake_submit
     )
-    assert seen == [(item_id, ("@pt",))]
+    # QUALIFIED, not bare. Two channels on one asset can share a handle --
+    # both live ones are `@ginrummysuper` -- and `_resolve_channels` refuses
+    # an ambiguous one rather than guessing a platform.
+    assert seen == [(item_id, ("instagram:@pt",))]
     assert summary["published"] == [item_id]
 
 
@@ -193,3 +196,74 @@ def test_the_publish_interval_is_shorter_than_generations():
     )
 
     assert PUBLISH_INTERVAL_MINUTES < GENERATION_INTERVAL_MINUTES
+
+
+# ---------------------------------------------------------------------------
+# Routing: both of these were found the first time the tick ran for real
+# ---------------------------------------------------------------------------
+
+
+def test_handles_are_qualified_by_platform(asset, db_conn):
+    """
+    Both live channels share the handle `@ginrummysuper`, and
+    `ops.submit._resolve_channels` refuses a bare one -- correctly: "a post
+    routed to the wrong platform is worse than a post that does not go out".
+    The tick's first real run died on exactly that.
+    """
+    from ops.publish_tick import _targets_for
+
+    item_id = _item(db_conn, asset)
+    channels = [("instagram", "@pt"), ("facebook", "@pt")]
+    targets = _targets_for(db_conn, item_id, channels)
+    assert all(":" in t for t in targets), targets
+    assert "instagram:@pt" in targets
+
+
+def test_a_story_video_is_not_offered_to_facebook(asset, db_conn):
+    """
+    Instagram has `story_video`; Facebook's story format is `story_image`.
+    Offering it to both would ask the operator to approve a post one channel
+    cannot accept -- and the refusal would arrive AFTER they said yes.
+    """
+    from ops.publish_tick import _targets_for
+
+    item_id = _item(db_conn, asset)
+    db_conn.execute(
+        "INSERT INTO content_attributes (content_item_id, hook_type, format, "
+        "topic_cluster, cta_type, length_bucket, time_block) "
+        "VALUES (%s, 'scenario_setup', 'story_video', 'game_trivia', "
+        "'share_prompt', 'short', 'midday')",
+        (item_id,),
+    )
+    db_conn.commit()
+    targets = _targets_for(db_conn, item_id, [("instagram", "@pt"), ("facebook", "@pt")])
+    assert targets == ["instagram:@pt"]
+
+
+def test_a_reel_goes_to_both(asset, db_conn):
+    """The other direction -- a filter that blocks everything is not a filter."""
+    from ops.publish_tick import _targets_for
+
+    item_id = _item(db_conn, asset)
+    db_conn.execute(
+        "INSERT INTO content_attributes (content_item_id, hook_type, format, "
+        "topic_cluster, cta_type, length_bucket, time_block) "
+        "VALUES (%s, 'scenario_setup', 'reel', 'game_trivia', 'share_prompt', "
+        "'short', 'midday')",
+        (item_id,),
+    )
+    db_conn.commit()
+    targets = _targets_for(db_conn, item_id, [("instagram", "@pt"), ("facebook", "@pt")])
+    assert len(targets) == 2
+
+
+def test_an_item_with_no_format_still_goes_everywhere(asset, db_conn):
+    """
+    A hand-written post has no calendar row. That is the pre-placement
+    behaviour and the right default -- a missing format must not silently mean
+    "publish nowhere".
+    """
+    from ops.publish_tick import _targets_for
+
+    item_id = _item(db_conn, asset)
+    assert len(_targets_for(db_conn, item_id, [("instagram", "@pt"), ("facebook", "@pt")])) == 2
