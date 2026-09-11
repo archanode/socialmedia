@@ -162,6 +162,12 @@ B5_TABLES = (
     # refuse a clone in the next test, citing a live regeneration on an item id
     # that now belongs to somebody else.
     "content_regenerations",
+    # The script-approval gate (migration 023). Listed in the commit that
+    # creates it. FK-attached to `content_items`, so it must be truncated
+    # BEFORE it -- and a leftover row is the expensive kind: the generation
+    # stage would read it as "this item is already awaiting approval" and
+    # silently decline to generate anything in the next test.
+    "content_briefs",
     # Page-dedupe bookkeeping (migration 022). Listed in the commit that creates
     # it. It is FK-attached to NOTHING, so nothing cascades to it -- and a
     # leftover row is the worst kind for this table: it makes the NEXT test's

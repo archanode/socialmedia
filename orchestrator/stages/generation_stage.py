@@ -73,6 +73,12 @@ from generation import (
     brand_kit as brand_kit_module,
     pipeline,
 )
+from ops.brief_gate import (
+    GATED_LANES,
+    REJECTED,
+    brief_record,
+    store_pending_brief,
+)
 from generation.copy import OccasionBriefRefused
 from generation.art_direction import DirectionInputMissing
 from generation.copy import CopyGenerationFailed, CopyRefused, generate_copy
@@ -510,8 +516,37 @@ def run_generation_stage(
         return outcome
 
     for item in _claimable_items(conn, asset_id, limit=max_items):
+        # THE SCRIPT GATE (operator, 2026-09-11). For expensive lanes a human
+        # reads the shot list before any credit is spent.
+        #
+        # Looked up BEFORE `brief_for` deliberately. A stored brief means the
+        # art director has already run for this item; calling it again would
+        # cost another Opus call every tick AND return a DIFFERENT script, so
+        # the text the operator approved would describe a video nobody
+        # rendered. The stored brief is what gets generated, or nothing is.
+        stored = brief_record(conn, item["id"])
+        if stored is not None and stored["decision"] is None:
+            outcome.setdefault("awaiting_brief", []).append(item["id"])
+            continue
+        if stored is not None and stored["decision"] == REJECTED:
+            # Terminal, not retried. A loop against a human's "no" ends at
+            # whatever wording finally tires them out -- `generate_copy` gives
+            # the same reasoning for never retrying a compliance refusal. A
+            # fresh attempt goes through `ops/regenerate.py`, where somebody has
+            # to say what changed.
+            conn.execute(
+                "UPDATE content_items SET status = %s WHERE id = %s",
+                (STATUS_DECLINED, item["id"]),
+            )
+            outcome.setdefault("brief_rejected", []).append(item["id"])
+            continue
+
         try:
-            brief = brief_for(conn, item)
+            brief = (
+                ItemBrief(**stored["brief"])
+                if stored is not None
+                else brief_for(conn, item)
+            )
         except (
             DirectionInputMissing,
             GenerationLaneUndecided,
@@ -556,6 +591,26 @@ def run_generation_stage(
                 exc,
             )
             continue
+
+        # First time through for a gated lane: store the script, ask, spend
+        # nothing. `stored is None` is what makes this fire exactly once -- on
+        # the tick after approval the brief comes from the table and this is
+        # skipped, so an item waiting on a human costs nothing per tick.
+        #
+        # Placed BEFORE the copy call as well as before generation: a caption
+        # the operator may never approve is still an Opus call.
+        if stored is None and item["kind"] in GATED_LANES:
+            store_pending_brief(conn, item["id"], brief)
+            conn.commit()
+            outcome.setdefault("awaiting_brief", []).append(item["id"])
+            logger.info(
+                "generation stage: item %s is a %s -- script stored, awaiting "
+                "operator approval before any clip is generated",
+                item["id"],
+                item["kind"],
+            )
+            continue
+
         attribution_url, link_in_caption = attribution.attribution_for_post(
             asset_slug, item["uuid"], platform=brief.platform
         )
