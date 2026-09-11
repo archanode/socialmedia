@@ -248,6 +248,11 @@ class ItemDirection:
     #: Prohibitions and approved framings both -- see `build_direction_prompt`.
     must_never_imply: tuple[str, ...]
     may_lean_on: tuple[str, ...]
+    #: The literal words `copy.refuse_blocked_brief` will reject the
+    #: `occasion_brief` for containing. Carried so the AUTHOR sees them, which
+    #: is the only place knowing them prevents anything -- see
+    #: `build_direction_prompt`.
+    blocked_terms: tuple[str, ...]
     visual_constraints: str
 
 
@@ -360,6 +365,11 @@ def load_direction(conn: Any, content_item_id: int) -> ItemDirection:
         ),
         must_never_imply=tuple(rules.must_never_imply),
         may_lean_on=tuple(rules.may_lean_on),
+        # The SAME lists `refuse_blocked_brief` scans against, from the same
+        # compiled source. Read here rather than restated: a second copy would
+        # drift, and the failure mode of a drifted copy is an art director
+        # confidently avoiding words nobody blocks while writing one that is.
+        blocked_terms=tuple(rules.deny_terms) + tuple(rules.review_terms),
     )
 
 
@@ -480,6 +490,19 @@ def build_direction_prompt(direction: ItemDirection) -> str:
             "the first list is a scene nobody gets to publish.",
             *(f"- never imply: {rule}" for rule in direction.must_never_imply),
             *(f"- safe to lean on: {rule}" for rule in direction.may_lean_on),
+            "WORDS THE BRIEF MAY NOT CONTAIN, as literal strings. The "
+            "`occasion_brief` you return is pasted into the permissive half of "
+            "the copywriter's prompt, where it reads as an instruction and "
+            "outranks a list the copywriter is merely asked to avoid -- so a "
+            "brief carrying one of these is REFUSED outright and the post is "
+            "not made. This is not the same constraint as the positioning "
+            "rules above: those are about meaning, these are about spelling, "
+            "and a brief can respect every rule above and still be thrown away "
+            "for using one of these words in an innocent sense. On 2026-09-11 "
+            "a brief was refused for the word 'stake'.",
+            "- never write: " + ", ".join(direction.blocked_terms)
+            if direction.blocked_terms
+            else "- (no blocked terms recorded for this asset)",
             "Watch the SETTING as well as the props. Green baize, a dealer's "
             "hands, chips, a casino table or a card room all read as gambling "
             "whatever the cards are doing -- a real 25-second cut was refused "

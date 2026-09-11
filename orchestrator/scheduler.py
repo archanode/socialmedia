@@ -154,6 +154,15 @@ def build_scheduler(
         )
 
     if register_publish is None:
+        # Imported HERE, not relied on from an earlier block. Every flag block in
+        # this function does its own local import, which makes `settings` a
+        # local name for the whole body -- so referencing it before this line
+        # raises UnboundLocalError rather than falling back to a module-level
+        # import. Introduced and caught the same day, by a test that builds a
+        # scheduler with no arguments; in production it would have stopped the
+        # scheduler starting at all.
+        from config import settings
+
         register_publish = settings.publish_trigger_enabled()
 
     if register_publish:

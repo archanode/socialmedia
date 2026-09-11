@@ -73,6 +73,7 @@ from generation import (
     brand_kit as brand_kit_module,
     pipeline,
 )
+from generation.copy import OccasionBriefRefused
 from generation.art_direction import DirectionInputMissing
 from generation.copy import CopyGenerationFailed, CopyRefused, generate_copy
 from generation.higgsfield_cli import CredentialsTorn, credit_balance
@@ -515,6 +516,13 @@ def run_generation_stage(
             DirectionInputMissing,
             GenerationLaneUndecided,
             CascadeFailed,
+            # A brief naming a blocked term. The guard is right to refuse it --
+            # a brief outranks the copywriter's avoid-list -- but it is a
+            # property of THIS item's wording, so aborting the tick would let
+            # one unlucky word stop every other post in the queue. Recorded
+            # undirected like the rest; the art director is now told the list
+            # up front, so this should be rare rather than routine.
+            OccasionBriefRefused,
             # The brief and copy calls can fail the same way a gate call can --
             # "success with empty structured_output", or a budget refusal. The
             # item is undirected either way, and the tick has to survive it.

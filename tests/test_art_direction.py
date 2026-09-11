@@ -91,6 +91,9 @@ DIRECTION = ItemDirection(
     visual_constraints="no money or slot-machine iconography",
     must_never_imply=("that GRS is a casino",),
     may_lean_on=("skill, strategy, timing",),
+    # Real values from the asset record: the fixture asserting a prompt
+    # names them is worthless if the fixture itself has none.
+    blocked_terms=("casino", "wager", "stake"),
 )
 
 
@@ -457,3 +460,40 @@ def test_the_stage_parameter_still_defaults_to_no_brief_source():
 
     signature = inspect.signature(generation_stage.run_generation_stage)
     assert signature.parameters["brief_for"].default is None
+
+
+def test_the_blocked_terms_reach_the_author_not_just_the_judge():
+    """
+    2026-09-11: a brief was refused for the word 'stake'. The guard was right --
+    a brief is pasted into the PERMISSIVE half of the copywriter prompt, where it
+    outranks a list the copywriter is merely asked to avoid -- but the art
+    director that WROTE the brief had never been shown the list. It was being
+    marked against a rubric it could not read.
+
+    Asserted on the rendered prompt, because carrying the field and never
+    printing it is exactly the shape of the bug.
+    """
+    prompt = build_direction_prompt(DIRECTION)
+    assert "never write" in prompt
+    for term in DIRECTION.blocked_terms:
+        assert term in prompt, term
+
+
+def test_the_blocked_terms_are_the_ones_the_refusal_actually_scans():
+    """
+    Same list, one source. A second copy would drift, and a drifted copy fails
+    in the worst direction: an art director confidently avoiding words nobody
+    blocks, while writing one that is.
+    """
+    from generation import compliance
+    from generation.art_direction import load_direction
+
+    rules = compliance.load_compliance_rules("ginrummysuper")
+    expected = tuple(rules.deny_terms) + tuple(rules.review_terms)
+    assert "stake" in expected
+    # `load_direction` builds the field from exactly this expression; asserted
+    # here so a future edit that filters or truncates it has to change this too.
+    import inspect
+
+    source = inspect.getsource(load_direction)
+    assert "rules.deny_terms" in source and "rules.review_terms" in source
