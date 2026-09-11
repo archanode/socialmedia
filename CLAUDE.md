@@ -147,6 +147,21 @@ The brief is still the source of truth for *reasoning*. These three points overr
    credential appears in the service configuration at all** — one fewer secret than the original
    design, not one more. Trade-off and its limits: `ops/secrets.py`. Read it before changing the
    store.
+3b. **`claude.exe` is resolved, never left to PATH (2026-09-11).** Every `generate` stage under the
+   NSSM service died with `CLINotFoundError` while the identical call from an interactive shell
+   worked: the SDK finds the CLI on PATH, and it is installed under the operator's profile
+   (`.local\bin`), which is on the operator's PATH and not on LocalSystem's. **This is deviation 5's
+   kind of problem, not deviation 3's** — SYSTEM holds FullControl on the file and its directory
+   (ACL-verified before building anything), so it is user-scoped by LOCATION, not by encryption, and
+   handing the SDK a path is enough. The two look identical in the error message and only one is
+   solved that way. `ops/cli_path.py` DISCOVERS it rather than requiring the service to be
+   configured, for deviation 3's reason — a service that must be re-edited whenever an installer
+   moves a file breaks silently at 3am — and it globs `C:\Users\*` rather than expanding
+   `%USERPROFILE%`, which under LocalSystem resolves to the one profile the CLI is guaranteed not to
+   be in. `agents/options.py` sets `cli_path` at the single construction site. An npm `.cmd` shim is
+   refused explicitly, since the SDK will not run one. **Still unproven: the SYSTEM side** —
+   `ops/canary_cli_as_system.py` carries the four commands and needs elevation.
+
 4. **Connectors are deferred behind ports.** Every external system sits behind an interface with a
    contract-grounded fake — request/response shapes copied from real API docs, with failure modes
    configurable. Swapping in a live adapter is a transport change and nothing else. Precedent:
