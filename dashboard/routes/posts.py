@@ -50,7 +50,7 @@ from fastapi.responses import HTMLResponse
 from dashboard.asset_scope import resolve_selected_asset
 from dashboard.auth import csrf_token
 from db.client import get_conn
-from ops.reporting import list_assets, published_post_rows
+from ops.reporting import boost_candidate_rows, list_assets, published_post_rows
 
 __all__ = ["posts_context", "router"]
 
@@ -85,6 +85,12 @@ def posts_context(conn, *, asset_id: int | None = None) -> dict:
             1 for r in rows if r["status"] == "published" and not r["ai_disclosed"]
         ),
         "posts_limit": POSTS_PAGE_LIMIT,
+        # Operator-directed boost surface: posts 24-72h old clearing the
+        # operator's [M] engagement bar, for MANUAL boosting in Meta Ads
+        # Manager. A read-only list -- the decision and the spend are the
+        # operator's, and `ops.reporting.boost_candidate_rows` documents why
+        # this early read is REQ-004-legal (reporting, never a score).
+        "boost_candidates": boost_candidate_rows(conn, asset_id=asset_id),
     }
 
 

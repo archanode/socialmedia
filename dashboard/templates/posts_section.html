@@ -34,6 +34,33 @@
   </p>
   {% endif %}
 
+  {#
+    Boost candidates: the operator's own Facebook-guide rule (24–72h old,
+    flat engagement ≥ the operator-supplied 6% [M] threshold), rendered as a
+    read-only list for MANUAL boosting in Meta Ads Manager. Nothing here
+    spends or schedules anything; REQ-004 permits the early read because it
+    is reporting for a human, never a score — ops/reporting.py carries the
+    full argument.
+  #}
+  {% if boost_candidates %}
+  <div class="notice-line">
+    <strong>Boost candidates</strong> — published 24–72h ago with engagement
+    ≥ {{ '%.0f' | format(boost_candidates[0].threshold * 100) }}%
+    (operator threshold, [M]). Boost manually in Meta Ads Manager if wanted:
+    <ul>
+      {% for cand in boost_candidates %}
+      <li>
+        {{ cand.platform }} · {{ cand.handle }} · publication
+        {{ cand.publication_id }} ·
+        {{ '%.1f' | format(cand.engagement_rate * 100) }}%
+        ({{ cand.engagement_basis }}-based)
+        {%- if cand.reach is not none %} · reach {{ '%.0f' | format(cand.reach) }}{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% endif %}
+
   <ul class="post-list">
     {% for post in posts %}
     <li class="post-row post-row--{{ post.status }}">
@@ -93,6 +120,26 @@
       {% if post.error %}
       <p class="warning-line">{{ post.error }}</p>
       {% endif %}
+
+      {#
+        What was MEASURED, latest-read (REQ-004's permitted reporting read —
+        scores wait for the window; this line does not pretend to be one).
+        Absences render as absences: an unmeasured rate is not 0%. Clicks are
+        first-party, bot-excluded (migration 020) — the sensor that was being
+        written and read by nothing.
+      #}
+      <p class="post-meta">
+        {% if post.reach is not none %}reach {{ '%.0f' | format(post.reach) }}{% else %}reach —{% endif %}
+        {%- if post.engagement_rate is not none %} · engagement
+        {{ '%.1f' | format(post.engagement_rate * 100) }}%
+        ({{ post.engagement_basis }}){% endif %}
+        · clicks {{ post.clicks }}
+        {%- if post.ctr is not none %} · CTR {{ '%.1f' | format(post.ctr * 100) }}%{% endif %}
+        {%- if post.follows is not none %} · follows {{ '%.0f' | format(post.follows) }}{% endif %}
+        {%- if post.shares_rate is not none %} · shares {{ '%.1f' | format(post.shares_rate * 100) }}%{% endif %}
+        {%- if post.saves_rate is not none %} · saves {{ '%.1f' | format(post.saves_rate * 100) }}%{% endif %}
+        {%- if post.watch_time is not none %} · avg watch {{ '%.1f' | format(post.watch_time) }}s{% endif %}
+      </p>
 
       <p class="post-flags">
         {% if post.ai_disclosed %}

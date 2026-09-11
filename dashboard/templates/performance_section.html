@@ -88,7 +88,16 @@
           <th scope="col">Scored</th>
           <th scope="col">Avg score</th>
           <th scope="col">Best percentile</th>
-          <th scope="col">Reach</th>
+          {#
+            "Central metric", not "Reach": on TikTok this column sums VIEWS
+            (learning.scoring.CENTRAL_METRIC_BY_PLATFORM owns the mapping),
+            and a header asserting reach for a views number was the D-44
+            laundering failure in one table cell.
+          #}
+          <th scope="col">Central metric</th>
+          <th scope="col">Avg engagement</th>
+          <th scope="col">Clicks (7d / total)</th>
+          <th scope="col">Followers</th>
         </tr>
       </thead>
       <tbody>
@@ -122,10 +131,32 @@
             {% endif %}
           </td>
           <td>
-            {% if channel.reach is not none %}
-            {{ '%.0f' | format(channel.reach) }}
+            {% if channel.central_metric_total is not none %}
+            {{ '%.0f' | format(channel.central_metric_total) }}
             {% else %}
             <span class="label">—</span>
+            {% endif %}
+          </td>
+          <td>
+            {% if channel.avg_engagement_rate is not none %}
+            {{ '%.1f' | format(channel.avg_engagement_rate * 100) }}%
+            {% else %}
+            <span class="label">—</span>
+            {% endif %}
+          </td>
+          {#
+            First-party bot-excluded link clicks (migration 020). 0 is a real
+            measurement here — an absent row means no human clicked — so it
+            renders as 0, not as a dash.
+          #}
+          <td>{{ channel.clicks_7d }} / {{ channel.clicks_total }}</td>
+          <td>
+            {% if channel.followers is not none %}
+            {{ channel.followers }}
+            {% else %}
+            {# Never recorded — different news from zero. The sensor is the
+               operator: python -m metrics.collector --record-followers #}
+            <span class="label">not recorded</span>
             {% endif %}
           </td>
         </tr>

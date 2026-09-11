@@ -26,7 +26,7 @@ are the ones a happy-path seed cannot distinguish:
     `best_percentile` are `None` rather than `0.0`. Those are opposite claims.
   * a published-but-unmatured post, which counts as published and must NOT count
     as scored (REQ-004).
-  * a channel with no publications at all, whose `reach` is `None` -- "nothing
+  * a channel with no publications at all, whose `central_metric_total` is `None` -- "nothing
     was ever collected" -- and not `0`.
   * a second asset, so a per-asset read cannot leak one asset's rows into
     another's counts (REQ-013).
@@ -187,7 +187,7 @@ def test_every_channel_aggregate_is_exactly_what_it_was(db, seeded):
     assert tt["avg_score"] == 0.375
     assert tt["best_percentile"] == 0.9
     assert tt["breakouts"] == 1
-    assert tt["reach"] == 12450.0
+    assert tt["central_metric_total"] == 12450.0
 
     ig = by_handle["@gold_ig"]
     assert ig["published"] == 1
@@ -198,7 +198,7 @@ def test_every_channel_aggregate_is_exactly_what_it_was(db, seeded):
     assert ig["avg_score"] is None
     assert ig["best_percentile"] is None
     assert ig["breakouts"] == 0
-    assert ig["reach"] is None
+    assert ig["central_metric_total"] is None
 
     empty = by_handle["@gold_ig_empty"]
     assert empty["published"] == 0
@@ -207,7 +207,7 @@ def test_every_channel_aggregate_is_exactly_what_it_was(db, seeded):
     assert empty["avg_score"] is None
     assert empty["best_percentile"] is None
     assert empty["breakouts"] == 0
-    assert empty["reach"] is None
+    assert empty["central_metric_total"] is None
 
     silver = by_handle["@silver_tt"]
     assert silver["asset_id"] == seeded["silver"]
@@ -220,7 +220,7 @@ def test_every_channel_aggregate_is_exactly_what_it_was(db, seeded):
     assert silver["avg_score"] is None
     assert silver["best_percentile"] is None
     assert silver["breakouts"] == 0
-    assert silver["reach"] == 7.0
+    assert silver["central_metric_total"] == 7.0
 
 
 def test_the_row_order_is_the_one_the_panel_renders(db, seeded):
@@ -359,5 +359,5 @@ def test_the_types_are_the_ones_the_template_formats(db, seeded):
     tt = _by_handle(channel_performance_rows(db))["@gold_tt"]
     for key in ("published", "matured", "scored", "breakouts"):
         assert type(tt[key]) is int, (key, type(tt[key]))
-    for key in ("avg_score", "best_percentile", "reach"):
+    for key in ("avg_score", "best_percentile", "central_metric_total"):
         assert type(tt[key]) is float, (key, type(tt[key]))

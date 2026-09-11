@@ -59,11 +59,20 @@ from typing import Any
 import psycopg
 
 from learning.scorecards import read_matured_post_scores
-from learning.scoring import CENTRAL_METRIC_BY_PLATFORM
+from learning.scoring import (
+    CENTRAL_METRIC_BY_PLATFORM,
+    ENGAGEMENT_BASIS_IMPRESSIONS,
+    ENGAGEMENT_BASIS_REACH,
+    ENGAGEMENT_NUMERATOR_FIELDS,
+)
 from metrics.collector import DEFAULT_MATURATION_DAYS, MATURATION_DAYS
 
 __all__ = [
+    "BOOST_CANDIDATE_MAX_AGE_HOURS",
+    "BOOST_CANDIDATE_MIN_AGE_HOURS",
+    "BOOST_CANDIDATE_MIN_ENGAGEMENT_RATE",
     "asset_spend_rows",
+    "boost_candidate_rows",
     "channel_frequency_rows",
     "channel_performance_rows",
     "latest_health_run",
@@ -153,10 +162,33 @@ def channel_performance_rows(conn: psycopg.Connection) -> list[dict]:
     from the one the collector obeys, and a reader would then be told a post was
     ready to judge before the collector agreed.
 
-    `reach` is read through `learning.scoring.CENTRAL_METRIC_BY_PLATFORM`, the
-    one documented place the cross-platform "views" mapping lives (D-44). This
-    module does not decide that TikTok views and Instagram reach are the same
-    thing; it asks the module that already owns the question.
+    `central_metric_total` is read through
+    `learning.scoring.CENTRAL_METRIC_BY_PLATFORM`, the one documented place the
+    cross-platform "views" mapping lives (D-44). This module does not decide
+    that TikTok views and Instagram reach are the same thing; it asks the
+    module that already owns the question. The key was renamed FROM `reach`
+    because on TikTok it sums VIEWS -- a key asserting a semantic the number
+    does not have was a small copy of the D-44 laundering failure, on a panel.
+    Per publication it takes the LATEST reading by `collected_at`, not
+    `max(value)`: a platform-side correction that revises a number DOWN
+    (Meta reconciles reach; fraud filters claw back views) was masked forever
+    by the max, which is a report quietly refusing to believe corrections.
+
+    `clicks_total` / `clicks_7d` are bot-excluded first-party link clicks
+    (migration 020), joined `link_clicks.post_uuid -> content_items.uuid ->
+    publications`, per channel. GRAIN CAVEAT, stated where the number is made:
+    the uuid names the CONTENT ITEM, so an item published to several channels
+    counts its clicks against each -- the redirector cannot know which caption
+    was tapped.
+
+    `followers` / `followers_recorded_at` are the channel's latest
+    `follower_counts` observation (migration 025) -- operator-entered today,
+    because the bridge exposes no profile read; None means no observation has
+    ever been recorded, which is a different fact from zero followers.
+
+    `avg_engagement_rate` averages the PERSISTED maturation-age engagement
+    rates (migration 024) over matured scores, through the same accessor as
+    the other score columns; None until something scored carries one.
 
     THE FOUR SCORE COLUMNS COME FROM THE ACCESSOR, NOT FROM SQL. `scored`,
     `avg_score`, `best_percentile` and `breakouts` are aggregated in Python over
@@ -221,16 +253,51 @@ def channel_performance_rows(conn: psycopg.Connection) -> list[dict]:
                array_agg(p.id) FILTER (
                    WHERE p.id IS NOT NULL
                )                                            AS publication_ids,
-               sum(reading.value)                           AS reach
+               sum(reading.value)                           AS central_metric_total,
+               (
+                   SELECT count(*)
+                     FROM link_clicks lc
+                     JOIN content_items ci ON ci.uuid::text = lc.post_uuid
+                     JOIN publications p2 ON p2.content_item_id = ci.id
+                    WHERE p2.channel_id = ch.id
+                      AND p2.status = 'published'
+                      AND lc.user_agent_family IS DISTINCT FROM 'bot'
+               )                                            AS clicks_total,
+               (
+                   SELECT count(*)
+                     FROM link_clicks lc
+                     JOIN content_items ci ON ci.uuid::text = lc.post_uuid
+                     JOIN publications p2 ON p2.content_item_id = ci.id
+                    WHERE p2.channel_id = ch.id
+                      AND p2.status = 'published'
+                      AND lc.user_agent_family IS DISTINCT FROM 'bot'
+                      AND lc.clicked_at > now() - make_interval(days => 7)
+               )                                            AS clicks_7d,
+               (
+                   SELECT fc.count
+                     FROM follower_counts fc
+                    WHERE fc.channel_id = ch.id
+                    ORDER BY fc.collected_at DESC, fc.id DESC
+                    LIMIT 1
+               )                                            AS followers,
+               (
+                   SELECT fc.collected_at
+                     FROM follower_counts fc
+                    WHERE fc.channel_id = ch.id
+                    ORDER BY fc.collected_at DESC, fc.id DESC
+                    LIMIT 1
+               )                                            AS followers_recorded_at
           FROM channels ch
           LEFT JOIN publications p
             ON p.channel_id = ch.id
            AND p.status = 'published'
           LEFT JOIN LATERAL (
-              SELECT max(m.value) AS value
+              SELECT m.value
                 FROM metrics_timeseries m
                WHERE m.publication_id = p.id
                  AND m.metric_name = (%s::jsonb ->> ch.platform)
+               ORDER BY m.collected_at DESC, m.id DESC
+               LIMIT 1
           ) reading ON true
          GROUP BY ch.asset_id, ch.id, ch.platform, ch.handle
          ORDER BY ch.platform, ch.handle, ch.id
@@ -284,6 +351,9 @@ def channel_performance_rows(conn: psycopg.Connection) -> list[dict]:
         percentiles = [
             s.percentile_rank for s in scores if s.percentile_rank is not None
         ]
+        engagement_rates = [
+            s.engagement_rate for s in scores if s.engagement_rate is not None
+        ]
 
         out.append(
             {
@@ -303,7 +373,26 @@ def channel_performance_rows(conn: psycopg.Connection) -> list[dict]:
                 ),
                 "best_percentile": max(percentiles) if percentiles else None,
                 "breakouts": sum(1 for s in scores if s.breakout),
-                "reach": row[8],
+                # Renamed from "reach": on TikTok this sums VIEWS, and the old
+                # key asserted a semantic the number does not have. Latest
+                # reading per publication, not max -- see the docstring.
+                "central_metric_total": row[8],
+                # Maturation-age engagement, averaged over what carries one
+                # (migration 024). None until then -- never a fabricated zero.
+                "avg_engagement_rate": (
+                    (sum(engagement_rates) / len(engagement_rates))
+                    if engagement_rates
+                    else None
+                ),
+                # Bot-excluded first-party clicks (migration 020, D-70). An
+                # int, and 0 is the honest cold-start reading: an absent row
+                # means no human clicked, unlike an absent metric reading.
+                "clicks_total": int(row[9]),
+                "clicks_7d": int(row[10]),
+                # None means "never recorded", which is different news from a
+                # channel measured at zero followers.
+                "followers": None if row[11] is None else int(row[11]),
+                "followers_recorded_at": row[12],
             }
         )
 
@@ -327,6 +416,76 @@ def _public_media_url(content_uuid: str | None) -> str | None:
         return public_url_for(str(content_uuid))
     except Exception:  # noqa: BLE001 -- a missing thumbnail is not an outage
         return None
+
+
+def _engagement_summary(
+    platform: Any, metrics: Any, clicks: Any
+) -> dict[str, Any]:
+    """
+    Read-time derivations over one publication's latest readings.
+
+    The FIELD DEFINITIONS ARE IMPORTED, not restated: the numerator is
+    `learning.scoring.ENGAGEMENT_NUMERATOR_FIELDS` and the denominator
+    preference (reach, else impressions, basis labelled) is the same REQ-020
+    rule `learning.scoring.engagement_rate` applies -- a second copy here
+    would let the dashboard's engagement rate drift from the one the scorer
+    persists. Metric names arrive platform-prefixed and verbatim (D-44).
+
+    None everywhere a value cannot honestly be derived; `clicks` is the one
+    exception (0 is the measurement -- an absent `link_clicks` row means no
+    human clicked). Shares are tracked as one signal among several; the
+    "sends/shares is the #1 IG signal" claim is [M], so no rank is encoded.
+    """
+    readings = metrics if isinstance(metrics, dict) else {}
+
+    def latest(field: str) -> float | None:
+        value = readings.get(f"{platform}.{field}")
+        return None if value is None else float(value)
+
+    numerator_parts = [
+        value
+        for field in ENGAGEMENT_NUMERATOR_FIELDS
+        if (value := latest(field)) is not None
+    ]
+    denominator = latest(ENGAGEMENT_BASIS_REACH)
+    basis = ENGAGEMENT_BASIS_REACH
+    if denominator is None:
+        denominator = latest(ENGAGEMENT_BASIS_IMPRESSIONS)
+        basis = ENGAGEMENT_BASIS_IMPRESSIONS
+    has_denominator = denominator is not None and denominator > 0
+
+    reach = latest(ENGAGEMENT_BASIS_REACH)
+    shares = latest("shares")
+    saves = latest("saves")
+    click_count = 0 if clicks is None else int(clicks)
+
+    return {
+        "reach": reach,
+        "engagement_rate": (
+            (sum(numerator_parts) / denominator) if has_denominator else None
+        ),
+        "engagement_basis": basis if has_denominator else None,
+        "shares_rate": (
+            (shares / denominator)
+            if has_denominator and shares is not None
+            else None
+        ),
+        "saves_rate": (
+            (saves / denominator)
+            if has_denominator and saves is not None
+            else None
+        ),
+        "clicks": click_count,
+        # CTR is clicks over REACH specifically -- never the impressions
+        # fallback, which would be a different statistic under the same key.
+        "ctr": (
+            (click_count / reach) if reach is not None and reach > 0 else None
+        ),
+        "watch_time": latest("ig_reels_avg_watch_time"),
+        # Per-post follow attribution (instagram.follows) -- the per-post
+        # follower signal, collected daily and previously surfaced nowhere.
+        "follows": latest("follows"),
+    }
 
 
 def published_post_rows(
@@ -358,6 +517,20 @@ def published_post_rows(
     One statement rather than a lookup per row: Supabase is across the network
     and per-row chatter is the cost model this project was told to design
     around (D-03).
+
+    EACH ROW ALSO CARRIES WHAT WAS MEASURED, at read time, from rows that
+    already exist: the latest reading of every metric (one jsonb per
+    publication, so the statement count does not change), the bot-excluded
+    first-party click count (migration 020 -- written by `site/api/g.js`,
+    and before this read by NOTHING), and the Python-side derivations
+    `_engagement_summary` documents: engagement rate with its basis label,
+    shares-rate, saves-rate, CTR, Reels watch time, per-post follows.
+
+    REQ-004, stated plainly because these numbers render before windows
+    close: these are LATEST readings for a REPORTING surface. An early read
+    may inform safety and reporting -- REQ-004 says so explicitly -- and
+    nothing here is scored, ranked, or fed to the learner; the scoring path
+    reads its own as-of values behind the maturation gate.
     """
     rows = conn.execute(
         """
@@ -379,7 +552,9 @@ def published_post_rows(
                at.format,
                at.topic_cluster,
                at.hook_type,
-               i.is_exploration
+               i.is_exploration,
+               mt.metrics,
+               lk.clicks
           FROM publications p
           JOIN channels c ON c.id = p.channel_id
           JOIN content_items i ON i.id = p.content_item_id
@@ -387,6 +562,22 @@ def published_post_rows(
           LEFT JOIN content_variants v
                  ON v.content_item_id = i.id AND v.is_selected
           LEFT JOIN content_attributes at ON at.content_item_id = i.id
+          LEFT JOIN LATERAL (
+              SELECT jsonb_object_agg(latest.metric_name, latest.value)
+                     AS metrics
+                FROM (
+                    SELECT DISTINCT ON (m.metric_name) m.metric_name, m.value
+                      FROM metrics_timeseries m
+                     WHERE m.publication_id = p.id
+                     ORDER BY m.metric_name, m.collected_at DESC, m.id DESC
+                ) latest
+          ) mt ON true
+          LEFT JOIN LATERAL (
+              SELECT count(*) AS clicks
+                FROM link_clicks lc
+               WHERE lc.post_uuid = i.uuid::text
+                 AND lc.user_agent_family IS DISTINCT FROM 'bot'
+          ) lk ON true
          WHERE (%s::bigint IS NULL OR i.asset_id = %s::bigint)
          ORDER BY p.published_at DESC NULLS LAST, p.id DESC
          LIMIT %s
@@ -434,9 +625,124 @@ def published_post_rows(
             # missing rather than as an error, because that row is precisely
             # the one an operator opened this page to look at.
             "media_url": _public_media_url(r[12]),
+            # What was measured, latest-read, derived in one documented
+            # place. REPORTING ONLY (REQ-004's permitted early read) -- the
+            # scorer computes its own as-of values behind the maturation gate.
+            **_engagement_summary(r[8], r[19], r[20]),
         }
         for r in rows
     ]
+
+
+#: The operator's Facebook growth guide's boost rule, all three numbers in one
+#: place and all three [M -- OPERATOR-SUPPLIED, no platform source]: a post
+#: 24-72 hours old whose flat engagement rate (interactions / reach) clears 6%
+#: is worth considering for a MANUAL boost in Meta Ads Manager. The 6% is the
+#: operator's threshold from their own guide, not a measured constant of this
+#: system and not platform documentation -- it is marked [M] and lives here so
+#: changing it is one edit with this sentence attached.
+BOOST_CANDIDATE_MIN_AGE_HOURS = 24
+BOOST_CANDIDATE_MAX_AGE_HOURS = 72
+BOOST_CANDIDATE_MIN_ENGAGEMENT_RATE = 0.06
+
+
+def boost_candidate_rows(
+    conn: psycopg.Connection, *, asset_id: int | None = None
+) -> list[dict]:
+    """
+    Posts 24-72h old whose flat engagement rate clears the operator's bar --
+    candidates for MANUAL boosting in Meta Ads Manager. Read-only.
+
+    WHY AN EARLY READ IS ALLOWED HERE, in REQ-004's own words: "an earlier
+    reading may trigger a safety pull, never a strategy change" -- and its
+    verification contract extends the permitted uses to safety and REPORTING.
+    This surface is reporting for a HUMAN decision about paid distribution:
+    it scores nothing, writes nothing, changes no strategy, and feeds no
+    learner. The 24-72h window exists precisely BECAUSE boosting is
+    time-sensitive in a way maturation-gated scoring can never serve -- by
+    window close the boost moment is gone.
+
+    NO AUTOMATED SPEND, structurally: this module is a pure read (its own
+    docstring's rule), there is no spend path to call from here, and the
+    output is a list an operator looks at. The rate is the FLAT
+    interactions-over-reach figure the operator's guide defines -- deliberately
+    the same numerator vocabulary as `learning.scoring` (imported) so the
+    number on this list and the number the scorer later persists cannot
+    disagree about what an interaction is.
+
+    Facebook and Instagram only: the threshold comes from a Facebook growth
+    guide and Meta Ads Manager is where the manual action happens; applying
+    it to TikTok would stretch an [M] number across a platform it was never
+    written about.
+    """
+    rows = conn.execute(
+        """
+        SELECT p.id,
+               p.published_at,
+               c.platform,
+               c.handle,
+               a.slug,
+               i.kind,
+               v.caption_text,
+               mt.metrics
+          FROM publications p
+          JOIN channels c ON c.id = p.channel_id
+          JOIN content_items i ON i.id = p.content_item_id
+          JOIN assets a ON a.id = i.asset_id
+          LEFT JOIN content_variants v
+                 ON v.content_item_id = i.id AND v.is_selected
+          LEFT JOIN LATERAL (
+              SELECT jsonb_object_agg(latest.metric_name, latest.value)
+                     AS metrics
+                FROM (
+                    SELECT DISTINCT ON (m.metric_name) m.metric_name, m.value
+                      FROM metrics_timeseries m
+                     WHERE m.publication_id = p.id
+                     ORDER BY m.metric_name, m.collected_at DESC, m.id DESC
+                ) latest
+          ) mt ON true
+         WHERE p.status = 'published'
+           AND c.platform IN ('facebook', 'instagram')
+           AND p.published_at IS NOT NULL
+           AND p.published_at <= now() - make_interval(hours => %s)
+           AND p.published_at >  now() - make_interval(hours => %s)
+           AND (%s::bigint IS NULL OR i.asset_id = %s::bigint)
+         ORDER BY p.published_at DESC, p.id DESC
+        """,
+        (
+            BOOST_CANDIDATE_MIN_AGE_HOURS,
+            BOOST_CANDIDATE_MAX_AGE_HOURS,
+            asset_id,
+            asset_id,
+        ),
+    ).fetchall()
+
+    out: list[dict] = []
+    for r in rows:
+        summary = _engagement_summary(r[2], r[7], None)
+        rate = summary["engagement_rate"]
+        # A post with no denominator yet CANNOT clear the bar -- it is left
+        # off the list rather than shown with an invented rate. The threshold
+        # is >= on purpose: the guide says "clears 6%", and a candidate list
+        # that silently excluded exactly-6% would be a different rule.
+        if rate is None or rate < BOOST_CANDIDATE_MIN_ENGAGEMENT_RATE:
+            continue
+        out.append(
+            {
+                "publication_id": int(r[0]),
+                "published_at": r[1],
+                "platform": r[2],
+                "handle": r[3],
+                "asset_slug": r[4],
+                "kind": r[5],
+                "caption": r[6],
+                "engagement_rate": rate,
+                "engagement_basis": summary["engagement_basis"],
+                "reach": summary["reach"],
+                "threshold": BOOST_CANDIDATE_MIN_ENGAGEMENT_RATE,
+            }
+        )
+    return out
 
 
 def sandbox_advisory_rows(
