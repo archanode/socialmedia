@@ -295,6 +295,29 @@ def test_the_dashboard_scan_actually_reads_the_dashboard_package():
     assert "dashboard/asset_scope.py" in scanned, sorted(scanned)
     assert "dashboard/routes/performance.py" in scanned, sorted(scanned)
 
+    # FLOOR 2, Plan 09-07's own scope: the corpus must reach the files added
+    # AFTER the scan was written. A scan whose file set silently misses the
+    # newest modules is the ninth vacuous check this project would have shipped,
+    # and every one of these arrived in a wave the scan was already running
+    # through -- `team.py` and `frequency.py` from Phase 9's own plans, and
+    # `posts.py`, `advisory.py` and `strategy.py` added 2026-09-10/11.
+    #
+    # NAMED rather than derived from the directory, deliberately. Deriving the
+    # expectation from the same walk the scan uses would make this assertion
+    # true by construction -- it would pass over an empty directory. The names
+    # are the independent statement of what ought to be there.
+    for added_later in (
+        "dashboard/routes/team.py",
+        "dashboard/routes/frequency.py",
+        "dashboard/routes/posts.py",
+        "dashboard/routes/advisory.py",
+        "dashboard/routes/strategy.py",
+    ):
+        assert added_later in scanned, (
+            f"{added_later} exists but the writer scan does not reach it; "
+            f"every route added since the scan was written is unguarded"
+        )
+
     #: Every `__init__.py` under `dashboard/` is an empty package marker;
     #: `app.py` is module-level FastAPI/Jinja2 wiring with no `def`/`class` of
     #: its own (`dashboard/app.py`, read this session) -- both legitimately
@@ -537,3 +560,69 @@ def test_the_writer_check_would_catch_every_spelling():
     assert len(hits) >= 3, hits
     assert any("import" in hit for hit in hits)
     assert any(hit.endswith(".update_posterior") for hit in hits)
+
+
+# ---------------------------------------------------------------------------
+# FLOOR 2 (Plan 09-07): the rules fire on the files added AFTER the scan
+# ---------------------------------------------------------------------------
+
+#: Route modules that did not exist when this scan was written. FLOOR 1 proved
+#: the rules work; this proves they work on the code they were added for.
+#:
+#: `strategy.py` is the plant target rather than an older module for the reason
+#: 09-07 gives: re-planting in a file 09-01 already used would re-prove FLOOR 1
+#: and say nothing about whether the corpus grew with the package.
+NEWER_ROUTE_MODULES = (
+    "dashboard/routes/team.py",
+    "dashboard/routes/frequency.py",
+    "dashboard/routes/posts.py",
+    "dashboard/routes/advisory.py",
+    "dashboard/routes/strategy.py",
+)
+
+
+@pytest.mark.parametrize("relative", NEWER_ROUTE_MODULES)
+def test_a_planted_writer_call_is_caught_in_each_newer_route_module(relative):
+    """
+    A REAL file's real source, mutated in memory, must trip the scan.
+
+    Plan 09-07 asks for a violation planted in one of the new files, observed
+    RED, then reverted. That was done by hand for `routes/strategy.py` on
+    2026-09-11 and the scan named both the import and the call by line -- but a
+    manual act proves the scan worked once, on one afternoon. This is the same
+    proof made repeatable, and made over EVERY module added since the scan was
+    written rather than the one somebody happened to pick.
+
+    In memory rather than on disk, deliberately: a plant-and-revert against a
+    real file is one crash away from committing the violation it was
+    demonstrating, and this file's own header warns about exactly that shape of
+    risk for `generation/qa_gates.py`.
+    """
+    path = REPO_ROOT / relative
+    assert path.exists(), f"{relative} is gone; update NEWER_ROUTE_MODULES"
+
+    clean = path.read_text(encoding="utf-8")
+    clean_tree = ast.parse(clean)
+    assert not writer_function_references(clean_tree), (
+        f"{relative} already references a guarded writer"
+    )
+
+    planted = clean + (
+        "\n\ndef _planted_violation(conn):\n"
+        "    write_scorecard(conn, agent_role='cmo', period='x', kpi_json={})\n"
+    )
+    hits = writer_function_references(ast.parse(planted))
+    assert hits, f"the scan did not catch a planted writer call in {relative}"
+    assert any("write_scorecard" in hit for hit in hits), hits
+
+
+def test_the_newer_modules_are_the_ones_the_corpus_reaches():
+    """
+    Non-vacuity for the parametrisation above: every module it plants into must
+    actually be in the scanned corpus. Otherwise this file could prove the rules
+    fire on source the real scan never reads -- which is the exact failure
+    FLOOR 2 exists to prevent, committed inside FLOOR 2's own test.
+    """
+    scanned = {_relative(p) for p in dashboard_files()}
+    for relative in NEWER_ROUTE_MODULES:
+        assert relative in scanned, relative
