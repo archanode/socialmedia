@@ -89,6 +89,8 @@ DIRECTION = ItemDirection(
     visual_tactic="one hero object, no hands, natural light only",
     layout_tactic="headline upper third, all caps, cream on a darkened plate",
     visual_constraints="no money or slot-machine iconography",
+    must_never_imply=("that GRS is a casino",),
+    may_lean_on=("skill, strategy, timing",),
 )
 
 
@@ -214,6 +216,33 @@ def test_the_art_director_is_shown_its_own_tactic_not_only_the_copywriters():
     region = _delimited_region(prompt)
     assert DIRECTION.visual_tactic in region
     assert DIRECTION.tactic_mechanism in region
+
+
+def test_the_assets_positioning_rules_reach_the_art_director():
+    """
+    The safety gate reads these rules. So should the agent that writes the scene.
+
+    MEASURED 2026-09-11: a 25-second cut with every card correctly rendered was
+    refused by the safety gate for `gambling_positioning_violation` -- green
+    baize, a dealer's hands, a card room. Thirty credits (~$1) spent to discover
+    a constraint the asset record had stated all along and the Art Director had
+    never been shown.
+
+    BOTH lists reach the prompt, not only the prohibitions.
+    `generation/compliance.py` already makes this argument for the copywriter: a
+    prompt built only from what NOT to do "leaves it to invent the rest, which
+    is how a compliant-but-wrong framing gets generated and then caught at the
+    filter instead of never being written". Imagery is no different.
+    """
+    prompt = build_direction_prompt(DIRECTION)
+    for rule in DIRECTION.must_never_imply:
+        assert rule in prompt
+    for rule in DIRECTION.may_lean_on:
+        assert rule in prompt
+    # The SETTING is named, because a prop list alone did not catch a casino
+    # table: the channel strategy said "no slot-machine or money iconography"
+    # and the refused frame contained neither.
+    assert "baize" in prompt.casefold()
 
 
 def test_the_designers_layout_direction_reaches_the_art_director():
