@@ -83,6 +83,7 @@ from generation.pipeline import (
     SubmitOutcomeUnknown,
 )
 from orchestrator.state_machine import PIPELINES, STAGE_REGISTRY
+from agents.hypotheses import formats_for
 from strategy.cascade import CascadeFailed
 
 logger = logging.getLogger(__name__)
@@ -958,6 +959,25 @@ def job_type_for(kind: str) -> str:
         ) from None
 
 
+def _format_params(platform: str, content_format: str | None) -> dict[str, str]:
+    """
+    The vendor params a FORMAT fixes, from the catalogue. Empty when unknown.
+
+    Only the aspect ratio today. It is here rather than in `LANE_PARAMS`
+    because two formats on the same lane need different frames -- a
+    `single_image` is 4:5 and a `story_image` is 9:16, and both are the image
+    lane -- so a per-lane constant cannot express it.
+
+    An unknown format contributes nothing and the Art Director's own choice
+    stands, which is what happens for a hand-written item or a channel added
+    faster than the catalogue.
+    """
+    spec = formats_for(platform).get(str(content_format or "").strip().lower())
+    if not spec or not spec.get("aspect"):
+        return {}
+    return {"aspect_ratio": spec["aspect"]}
+
+
 def art_directed_brief(conn: Any, item: dict[str, Any]) -> ItemBrief:
     """
     The production `brief_for`: one bounded Art Director call per post.
@@ -1004,11 +1024,18 @@ def art_directed_brief(conn: Any, item: dict[str, Any]) -> ItemBrief:
         # still carries text. The logo is composited either way.
         text_in_image=item["kind"] == "image",
         text_treatment=direction.layout_tactic or None,
-        # LANE_PARAMS goes LAST so its mechanical values win: a video cut has to
-        # be 9:16 to survive the spec gate, and that is not the Art Director's
-        # call to make differently.
+        # Mechanical values go LAST so they win over the Art Director's choice.
+        #
+        # A video cut has to be 9:16 to survive the spec gate. A STORY has to be
+        # 9:16 too, and a feed still 4:5, and neither is art direction: it is
+        # what the placement is. The Art Director happened to return 9:16 for
+        # the first story generated -- it had `format: story_image` in its
+        # prompt and inferred correctly -- and inferring correctly is not the
+        # same as being constrained. `PLATFORM_FORMATS` already records the
+        # aspect per format, so it is used rather than hoped for.
         params={
             "aspect_ratio": brief.aspect_ratio,
+            **_format_params(direction.platform, direction.format),
             **LANE_PARAMS.get(item["kind"], {}),
         },
     )
