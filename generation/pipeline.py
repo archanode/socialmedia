@@ -903,9 +903,36 @@ def generate_variant(
     # found passing while examining nothing. Loud beats silent here; a
     # resilience policy, if one is wanted, is a decision for Plan 08-05 to make
     # explicitly rather than one this line makes by accident.
+    # A VIDEO IS JUDGED FROM ITS COVER STILL, not from the mp4.
+    #
+    # MEASURED 2026-09-11, and it invalidated a conclusion drawn from it hours
+    # earlier. The first video was rejected by all fifteen personas at mean rank
+    # 0.11, which looked like the panel catching a defect the gates missed. The
+    # Advisory page built the same day showed what they actually said: "I cannot
+    # view MP4 video files, so I have no idea what this post is about" and
+    # "cannot evaluate without seeing post content -- video file inaccessible".
+    #
+    # The panel was BLIND, not critical. It had been handed a path to an mp4,
+    # and `_panel_inspection_path` passes an undecodable path through by design,
+    # so every persona rejected a file it could not open. Two consequences, and
+    # the second is why this is a one-line fix at the top of a long comment:
+    # every sandbox verdict ever recorded for a video is an artifact rather than
+    # a judgement, and D-65 -- which blocks a video on a unanimous reject --
+    # would have blocked EVERY video forever, because the panel would always
+    # fail the same way.
+    #
+    # `qa_gates.video_still` already exists for precisely this reason: four of
+    # the five gates can only read a picture, so the cut is reduced ONCE to a
+    # frame. The sandbox is the fifth consumer of that same need and should have
+    # been using it from the start. It inherits the limitation stated there --
+    # the panel judges one frame of a 15-30 second cut -- which is a real cost
+    # and a far smaller one than judging nothing.
+    judged_by_panel = (
+        qa_gates.video_still(rendered) if kind == "video" else rendered
+    )
     sandbox_run = run_sandbox(
         variant_id,
-        rendered,
+        judged_by_panel,
         default_panel() if sandbox_personas is None else sandbox_personas,
         conn=conn,
         asset_id=asset_id,

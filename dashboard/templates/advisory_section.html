@@ -1,0 +1,122 @@
+{#
+  What the synthetic audience said about each post.
+
+  THE REASONS ARE THE PAGE. An aggregate score is a number you can believe
+  anything about; on 2026-09-11 a 15/15 reject at rank 0.11 was read as the
+  panel catching a defect, and the reasons underneath said "I cannot view MP4
+  video files, so I have no idea what this post is about." The panel was blind,
+  not critical. So every persona's own words are rendered, not summarised.
+
+  ADVISORY vs BLOCKING are kept visually apart. The panel returns a rejecting
+  verdict on a MAJORITY and stops a post only on UNANIMITY, and only on the
+  video lane (D-65). Showing one as the other would make the sandbox look far
+  more powerful than it is.
+#}
+<section class="panel" aria-labelledby="advisory-heading">
+  <h2 id="advisory-heading">Advisory — synthetic audience</h2>
+
+  <p class="panel-lede">
+    A panel of personas judges every variant before it can be selected. It is
+    ADVISORY: a rejecting verdict is a majority opinion and stops nothing. The
+    one exception is a video the whole panel rejects, which is blocked (D-65).
+  </p>
+
+  {% if judged %}
+  <p>
+    {{ judged_count }} post(s) judged
+    {%- if rejected_count %}, {{ rejected_count }} with a rejecting verdict{% endif %}
+    {%- if blocked_count %}, <strong>{{ blocked_count }} blocked</strong>{% endif %}.
+    {%- if judged | length >= advisory_limit %}
+    Showing the most recent {{ advisory_limit }}.
+    {% endif %}
+  </p>
+
+  {% if rejudged_count %}
+  {#
+    A variant whose stage died mid-panel and was resumed has TWO sets of persona
+    rows. The reader keeps the newest per persona, but the fact that it happened
+    is worth surfacing: it is the visible edge of a crash, and a reader
+    comparing panel sizes would otherwise find numbers that do not add up.
+  #}
+  <p class="notice-line">
+    {{ rejudged_count }} variant(s) were judged more than once — a resumed stage
+    writes a second set of persona rows. The newest verdict per persona is shown.
+  </p>
+  {% endif %}
+
+  {% for post in judged %}
+  <article class="advisory-post advisory-post--{{ post.verdict }}">
+    <div class="advisory-head">
+      <span class="advisory-title">
+        item {{ post.content_item_id }} · {{ post.kind }}
+        {%- if post.format %} / {{ post.format }}{% endif %}
+      </span>
+      <span class="post-status post-status--{{ 'failed' if post.verdict == 'reject' else 'published' }}">
+        {{ post.verdict }}
+      </span>
+      {% if post.blocked %}
+      <span class="advisory-blocked">BLOCKED — unanimous, video lane</span>
+      {% endif %}
+      {% if post.attempts > 1 %}
+      <span class="post-badge">judged {{ post.attempts }}×</span>
+      {% endif %}
+    </div>
+
+    <p class="post-meta">
+      mean rank {{ "%.2f" | format(post.rank_score) if post.rank_score is not none else "—" }}
+      · {{ post.n_reject }}/{{ post.n_personas }} rejected
+      {%- if post.topic_cluster %} · {{ post.topic_cluster }}{% endif %}
+      · panel {{ post.persona_version }}
+      {%- if post.judged_at %} · {{ post.judged_at.strftime("%Y-%m-%d %H:%M") }}{% endif %}
+    </p>
+
+    {% if post.caption %}
+    <p class="advisory-caption">{{ post.caption[:200] }}{% if post.caption | length > 200 %}…{% endif %}</p>
+    {% endif %}
+
+    {% if post.personas %}
+    <details class="advisory-detail">
+      <summary>{{ post.personas | length }} persona verdict(s) — read the reasons</summary>
+      <ul class="persona-list">
+        {% for persona in post.personas %}
+        <li class="persona persona--{{ persona.verdict }}">
+          <span class="persona-head">
+            #{{ persona.ordinal }} · {{ persona.verdict }}
+            {%- if persona.rank_score is not none %} · {{ "%.2f" | format(persona.rank_score) }}{% endif %}
+            {%- if persona.persona %}
+            <span class="persona-traits">
+              {%- for key, value in persona.persona.items() %}{{ value }}{% if not loop.last %} · {% endif %}{% endfor -%}
+            </span>
+            {% endif %}
+          </span>
+          {% if persona.reason %}
+          <p class="persona-reason">{{ persona.reason }}</p>
+          {% else %}
+          <p class="notice-line">No reason recorded.</p>
+          {% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+    </details>
+    {% else %}
+    <p class="notice-line">
+      A summary exists but no per-persona rows do — the panel's own judgements
+      are missing, so this score cannot be explained.
+    </p>
+    {% endif %}
+  </article>
+  {% endfor %}
+
+  {% else %}
+  {#
+    Empty means nothing has been judged in this scope. Real and expected: the
+    panel runs at generation time, so an asset that has generated nothing has
+    no verdicts. Stated rather than left blank so it cannot read as a failure
+    to load.
+  #}
+  <p class="notice-line">
+    No posts judged yet in this scope. The panel runs when a variant is
+    generated, so this fills up as the system produces content.
+  </p>
+  {% endif %}
+</section>

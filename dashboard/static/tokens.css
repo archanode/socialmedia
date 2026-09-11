@@ -920,3 +920,91 @@ details[open] .chevron {
   font-weight: var(--weight-regular);
   font-style: italic;
 }
+
+/* ---------------------------------------------------------------------------
+   Advisory (Plan 09-09). The synthetic panel's feedback, per post.
+
+   The REASONS are the page. A 15/15 reject at rank 0.11 read as the panel
+   catching a defect until the reasons showed it could not open the file at all,
+   so persona text is rendered rather than summarised.
+   --------------------------------------------------------------------------- */
+
+.advisory-post {
+  border-left: 3px solid var(--success-fg);
+  background: var(--secondary);
+  border-radius: var(--radius);
+  padding: var(--space-3) var(--space-md);
+  margin-bottom: var(--space-md);
+}
+
+.advisory-post--reject {
+  border-left-color: var(--warning-fg);
+}
+
+.advisory-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  align-items: baseline;
+}
+
+.advisory-title {
+  font-weight: var(--weight-semibold);
+}
+
+/* BLOCKED is critical-red and advisory-reject is warning-amber, deliberately:
+   the panel stops a post only on unanimity and only on video, and showing the
+   two the same colour would make the sandbox look far more powerful than it
+   is. */
+.advisory-blocked {
+  font-size: var(--text-label);
+  color: var(--critical-fg);
+  background: var(--critical-bg);
+  padding: 0 var(--space-sm);
+  border-radius: var(--radius);
+  font-weight: var(--weight-semibold);
+}
+
+.advisory-caption {
+  margin: var(--space-sm) 0 0;
+  color: var(--ink-soft);
+  max-width: 70ch;
+}
+
+.advisory-detail {
+  margin-top: var(--space-sm);
+}
+
+.persona-list {
+  list-style: none;
+  margin: var(--space-sm) 0 0;
+  padding: 0;
+}
+
+.persona {
+  border-top: 1px solid var(--dominant);
+  padding: var(--space-sm) 0;
+}
+
+.persona-head {
+  font-size: var(--text-label);
+  font-weight: var(--weight-semibold);
+}
+
+.persona--reject .persona-head {
+  color: var(--warning-fg);
+}
+
+.persona--accept .persona-head {
+  color: var(--success-fg);
+}
+
+.persona-traits {
+  font-weight: var(--weight-regular);
+  color: var(--ink-soft);
+}
+
+.persona-reason {
+  margin: var(--space-xs) 0 0;
+  max-width: 70ch;
+}

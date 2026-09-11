@@ -67,6 +67,7 @@ __all__ = [
     "latest_health_run",
     "list_assets",
     "published_post_rows",
+    "sandbox_advisory_rows",
 ]
 
 
@@ -392,6 +393,143 @@ def published_post_rows(
         }
         for r in rows
     ]
+
+
+def sandbox_advisory_rows(
+    conn: psycopg.Connection, *, asset_id: int | None = None, limit: int = 25
+) -> list[dict]:
+    """
+    What the synthetic audience said about each post, newest first.
+
+    One row per VARIANT that was judged, carrying the panel's summary, whether
+    it blocked the post (D-65), and every persona's own verdict and reason.
+
+    DEDUPLICATED, and this is not a nicety. `run_sandbox` persists per persona
+    as it goes, so a variant whose stage died mid-panel and was RESUMED gets a
+    second set of rows -- variant 11 carries 26 for a fifteen-persona panel.
+    Averaging over both sets would silently double-count whichever personas ran
+    twice and would report a panel size that never existed. `DISTINCT ON
+    (persona_ordinal)` newest-first keeps the judgement each persona actually
+    finished with, and `attempts` reports how many sets were found so the page
+    can say a variant was judged twice rather than pretending it was not.
+
+    The persona's REASON is the point of the page -- "their feedback", in the
+    operator's words -- so it travels with the verdict rather than being
+    summarised away. It lives in `detail_json`, which also carries the persona's
+    own attributes; both are returned as-is.
+
+    Two queries, not one per post: the aggregate and the per-persona rows are
+    different shapes and joining them would repeat every aggregate field fifteen
+    times across the wire. Over a networked Postgres that is the cost model this
+    project was told to design around (D-03).
+    """
+    variants = conn.execute(
+        """
+        SELECT v.id,
+               v.content_item_id,
+               v.caption_text,
+               v.is_selected,
+               v.qa_json -> 'sandbox_block' AS block,
+               i.kind,
+               i.status,
+               at.format,
+               at.topic_cluster,
+               a.slug,
+               sv.verdict,
+               sv.rank_score,
+               sv.persona_version,
+               sv.predicted_at
+          FROM sandbox_verdicts sv
+          JOIN content_variants v ON v.id = sv.content_variant_id
+          JOIN content_items i ON i.id = v.content_item_id
+          JOIN assets a ON a.id = i.asset_id
+          LEFT JOIN content_attributes at ON at.content_item_id = i.id
+         WHERE sv.persona_ordinal IS NULL
+           AND (%s::bigint IS NULL OR i.asset_id = %s::bigint)
+         ORDER BY sv.predicted_at DESC, v.id DESC
+         LIMIT %s
+        """,
+        (asset_id, asset_id, limit),
+    ).fetchall()
+    if not variants:
+        return []
+
+    variant_ids = [int(r[0]) for r in variants]
+
+    # DISTINCT ON keeps one row per persona -- the newest, which is the verdict
+    # that persona actually finished with on the run that completed.
+    persona_rows = conn.execute(
+        """
+        SELECT DISTINCT ON (content_variant_id, persona_ordinal)
+               content_variant_id, persona_ordinal, verdict, rank_score,
+               detail_json
+          FROM sandbox_verdicts
+         WHERE persona_ordinal IS NOT NULL
+           AND content_variant_id = ANY(%s)
+         ORDER BY content_variant_id, persona_ordinal, predicted_at DESC, id DESC
+        """,
+        (variant_ids,),
+    ).fetchall()
+
+    # How many SETS of persona rows exist per variant. More than one means the
+    # panel ran twice for that variant -- a resumed stage -- and the page says
+    # so rather than leaving a reader to wonder why the numbers look odd.
+    attempt_rows = conn.execute(
+        """
+        SELECT content_variant_id, max(seen) FROM (
+            SELECT content_variant_id, persona_ordinal, count(*) AS seen
+              FROM sandbox_verdicts
+             WHERE persona_ordinal IS NOT NULL
+               AND content_variant_id = ANY(%s)
+             GROUP BY 1, 2
+        ) counted GROUP BY 1
+        """,
+        (variant_ids,),
+    ).fetchall()
+    attempts = {int(r[0]): int(r[1]) for r in attempt_rows}
+
+    by_variant: dict[int, list[dict]] = {vid: [] for vid in variant_ids}
+    for row in persona_rows:
+        detail = row[4] if isinstance(row[4], dict) else {}
+        by_variant.setdefault(int(row[0]), []).append(
+            {
+                "ordinal": int(row[1]),
+                "verdict": row[2],
+                "rank_score": float(row[3]) if row[3] is not None else None,
+                "reason": detail.get("reason"),
+                "persona": detail.get("persona") or {},
+            }
+        )
+
+    out: list[dict] = []
+    for r in variants:
+        vid = int(r[0])
+        personas = by_variant.get(vid, [])
+        block = r[4] if isinstance(r[4], dict) else None
+        out.append(
+            {
+                "variant_id": vid,
+                "content_item_id": int(r[1]),
+                "caption": r[2],
+                "is_selected": bool(r[3]),
+                "blocked": bool(block),
+                "block": block,
+                "kind": r[5],
+                "item_status": r[6],
+                "format": r[7],
+                "topic_cluster": r[8],
+                "asset_slug": r[9],
+                "verdict": r[10],
+                "rank_score": float(r[11]) if r[11] is not None else None,
+                "persona_version": r[12],
+                "judged_at": r[13],
+                "personas": personas,
+                "n_reject": sum(1 for p in personas if p["verdict"] == "reject"),
+                "n_personas": len(personas),
+                "attempts": attempts.get(vid, 1),
+            }
+        )
+    return out
 
 
 def latest_health_run(conn: psycopg.Connection) -> dict:

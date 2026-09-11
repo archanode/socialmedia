@@ -1,0 +1,15 @@
+{#
+  Advisory on its own page. A thin wrapper around `advisory_section.html` --
+  the section markup exists once, so a future composed home page and this page
+  cannot drift, matching `team.html`/`posts.html`'s pattern.
+#}
+{% extends "base.html" %}
+{% block title %}Advisory — Media System{% endblock %}
+
+{% block content %}
+<h1>
+  Advisory —
+  {{ selected_asset.name if selected_asset else "Whole portfolio" }}
+</h1>
+{% include "advisory_section.html" %}
+{% endblock %}

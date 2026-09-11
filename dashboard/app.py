@@ -31,6 +31,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from dashboard.routes import (
+    advisory,
     approvals,
     backups,
     graduation,
@@ -74,5 +75,6 @@ app.include_router(graduation.router)
 app.include_router(performance.router)
 app.include_router(health.router)
 app.include_router(backups.router)
+app.include_router(advisory.router)
 app.include_router(posts.router)
 app.include_router(team.router)

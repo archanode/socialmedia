@@ -682,3 +682,52 @@ def test_a_panel_that_never_RAN_does_not_block():
     from sandbox.gates import blocks_publication
 
     assert blocks_publication(None, kind="video") is False
+
+
+def test_a_video_is_judged_from_a_still_not_from_the_mp4():
+    """
+    The panel cannot open an mp4, and for one day nobody noticed.
+
+    MEASURED 2026-09-11. The first video generated was rejected by all fifteen
+    personas at mean rank 0.11, which read as the panel catching a defect the
+    five gates had missed. The Advisory page built the same day showed what they
+    actually wrote: "I cannot view MP4 video files, so I have no idea what this
+    post is about."
+
+    The panel was BLIND, not critical. Every sandbox verdict recorded for a
+    video before this fix is an artifact rather than a judgement -- and D-65,
+    which blocks a video on a unanimous reject, would have blocked EVERY video
+    forever, because the panel would have failed identically every time.
+
+    Asserted by AST rather than by running the pipeline: the call takes a
+    variable whose video branch goes through `qa_gates.video_still`, the same
+    reduction four of the five gates already use.
+    """
+    import ast
+
+    tree = ast.parse(PIPELINE_SOURCE.read_text(encoding="utf-8"))
+    function = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and node.name == "generate_variant"
+    )
+
+    call = next(
+        node
+        for node in ast.walk(function)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "run_sandbox"
+    )
+    # Second positional argument is the path the panel is handed.
+    handed = call.args[1]
+    assert isinstance(handed, ast.Name), ast.dump(handed)
+    assert handed.id != "rendered", (
+        "the panel is handed the rendered artifact directly; for a video that "
+        "is an mp4 it cannot open"
+    )
+
+    # ...and the variable it IS handed must be derived through `video_still`.
+    source = PIPELINE_SOURCE.read_text(encoding="utf-8")
+    assert "qa_gates.video_still(rendered)" in source
+    assert f"{handed.id} = (" in source or f"{handed.id} =" in source
