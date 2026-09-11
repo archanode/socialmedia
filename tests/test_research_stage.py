@@ -78,8 +78,10 @@ PAGES = pathlib.Path(__file__).resolve().parent / "fixtures" / "research" / "pag
 
 TIKTOK_TEMPLATE = "tiktok-profile"
 INSTAGRAM_TEMPLATE = "instagram-post"
+FACEBOOK_TEMPLATE = "facebook-page"
 TIKTOK_JOB = "scrape-tiktok-profile"
 INSTAGRAM_JOB = "scrape-instagram-post"
+FACEBOOK_JOB = "scrape-facebook-page"
 
 #: A throwaway key shaped like Google's so the leak scans in
 #: `tests/test_youtube.py` have something real to be exercised by if this file's
@@ -352,6 +354,13 @@ def full_run_kwargs(*, notifier, recorder=None, tagger=None):
             "youtube": lambda conn, **kw: yt.ingest_youtube_competitors(
                 conn, api_key=SENTINEL_KEY, http=fake_yt.as_http(), **kw
             ),
+            # DEFAULT_TRENDS_TERMS is seeded in production now (2026-09-11),
+            # and `snapshot_interest` reads the machine secret store for its
+            # egress gate -- on a machine where the operator HAS stored a
+            # proxy, defaulted terms would send a live Google request from a
+            # unit test. Empty here: the Trends hook has its own tests, and
+            # this fixture's job is the four-stage sequence, not corroboration.
+            "trends_terms": (),
         },
         STAGE_SCRAPE: {
             "proxy_url": FAKE_PROXY,
@@ -687,6 +696,9 @@ def test_the_skip_survives_a_crash_because_it_was_committed_not_remembered(
 
     monkeypatch.setattr(research_stage, "read_proxy_url", lambda: None)
     output = run_scrape(run_id, stage_id, conn, asset_id=asset_id, notifier=RecordingNotifier())
+    # Claimed first: complete_stage refuses non-'running' stages now (the
+    # reaping-race CAS), and production claims before it completes.
+    assert state_machine.claim_stage(conn, stage_id)
     state_machine.complete_stage(conn, stage_id, output)
 
     # A brand-new caller with no memory of the run at all.
@@ -764,6 +776,7 @@ def test_the_canary_exercises_every_stored_template_even_with_no_queued_target(
         {
             TIKTOK_JOB: [one_page("https://www.tiktok.com/@smallformat", page("tiktok_profile_small_account.html"))],
             INSTAGRAM_JOB: [one_page("https://www.instagram.com/p/CANARY/", page("instagram_post_ok.html"))],
+            FACEBOOK_JOB: [one_page("https://m.facebook.com/canarypage", page("facebook_page_ok.html"))],
         },
         recorder,
     )
@@ -780,11 +793,18 @@ def test_the_canary_exercises_every_stored_template_even_with_no_queued_target(
         **diverging_egress(),
         launch=launch,
         notifier=notifier,
-        canary_targets={INSTAGRAM_TEMPLATE: "https://www.instagram.com/p/CANARY/"},
+        canary_targets={
+            INSTAGRAM_TEMPLATE: "https://www.instagram.com/p/CANARY/",
+            FACEBOOK_TEMPLATE: "https://m.facebook.com/canarypage",
+        },
     )
 
     canary = {c["template_id"]: c["status"] for c in output["canary"]}
-    assert canary == {TIKTOK_TEMPLATE: "ok", INSTAGRAM_TEMPLATE: "ok"}, output["canary"]
+    assert canary == {
+        TIKTOK_TEMPLATE: "ok",
+        INSTAGRAM_TEMPLATE: "ok",
+        FACEBOOK_TEMPLATE: "ok",
+    }, output["canary"]
 
     events = [
         r[0]
@@ -793,7 +813,11 @@ def test_the_canary_exercises_every_stored_template_even_with_no_queued_target(
             "ORDER BY id"
         ).fetchall()
     ]
-    assert {e["template_id"] for e in events} == {TIKTOK_TEMPLATE, INSTAGRAM_TEMPLATE}
+    assert {e["template_id"] for e in events} == {
+        TIKTOK_TEMPLATE,
+        INSTAGRAM_TEMPLATE,
+        FACEBOOK_TEMPLATE,
+    }
 
     # And EVERY canary fetch ran before EVERY production fetch, so a heal the
     # canary performs is already in force for every competitor the sweep visits.
@@ -807,7 +831,7 @@ def test_the_canary_exercises_every_stored_template_even_with_no_queued_target(
     assert flags == sorted(flags, reverse=True), (
         f"canary and production fetches are interleaved or reversed: {recorder}"
     )
-    assert flags.count(True) == 2 and flags.count(False) == 1
+    assert flags.count(True) == 3 and flags.count(False) == 1
 
 
 def test_a_template_with_no_target_is_reported_unexercised_never_invented(wired):
@@ -834,13 +858,25 @@ def test_a_template_with_no_target_is_reported_unexercised_never_invented(wired)
 
     canary = {c["template_id"]: (c["status"], c["reason"]) for c in output["canary"]}
     assert canary[INSTAGRAM_TEMPLATE] == ("no_target", "no_canary_target")
+    # The Facebook lane is target-less here too: the seeded competitor carries
+    # no facebook handle and no canary target is configured, so the honest
+    # answer is the same one Instagram gets.
+    assert canary[FACEBOOK_TEMPLATE] == ("no_target", "no_canary_target")
     assert canary[TIKTOK_TEMPLATE][0] == "ok"
 
-    detail = conn.execute(
-        "SELECT detail FROM events WHERE category = 'research.canary_no_target'"
-    ).fetchone()[0]
-    assert detail["template_id"] == INSTAGRAM_TEMPLATE
-    assert "first execute during an incident" in detail["detail"]
+    details = [
+        r[0]
+        for r in conn.execute(
+            "SELECT detail FROM events WHERE category = 'research.canary_no_target' "
+            "ORDER BY id"
+        ).fetchall()
+    ]
+    assert {d["template_id"] for d in details} == {
+        INSTAGRAM_TEMPLATE,
+        FACEBOOK_TEMPLATE,
+    }
+    for detail in details:
+        assert "first execute during an incident" in detail["detail"]
 
 
 def test_a_canary_failure_routes_into_the_same_heal_path(wired, monkeypatch):
@@ -1571,12 +1607,51 @@ class _BorrowedConn:
 
 
 def test_scrape_jobs_are_built_from_the_roster_and_only_for_tiktok(wired):
+    """A YouTube handle queues nothing (API-tier), and a competitor with no
+    facebook entry queues no facebook job -- absence stays a fact."""
     conn, asset_id, competitor_id = wired
     jobs = scrape_jobs_for(conn, asset_id)
     assert [(j.competitor_id, j.template_id, j.job) for j in jobs] == [
         (competitor_id, TIKTOK_TEMPLATE, TIKTOK_JOB)
     ]
     assert jobs[0].targets == (TIKTOK_HANDLE,)
+
+
+def test_a_facebook_handle_queues_a_facebook_page_job(wired):
+    """
+    The lane the first asset actually needs: its research says Facebook is
+    where this niche lives (`config/assets/ginrummysuper.yaml`), and until
+    2026-09-11 `scrape_jobs_for` could not queue a job there at all -- the
+    competitor lane was structurally blind on the publishing platform.
+    """
+    conn, asset_id, _competitor_id = wired
+    fb_competitor = conn.execute(
+        "INSERT INTO competitors (asset_id, name, platform_handles) "
+        "VALUES (%s, %s, %s) RETURNING id",
+        (
+            asset_id,
+            "Rival Rummy Publisher",
+            json.dumps(
+                [
+                    {"platform": "facebook", "handle": "GinRummyPlus"},
+                    # A facebook.com/... fragment is NOT a bare handle; the
+                    # worker's target validation refuses it as a non-https
+                    # URL. Recorded here so the seeding contract is pinned:
+                    # bare page names only.
+                ]
+            ),
+        ),
+    ).fetchone()[0]
+
+    jobs = scrape_jobs_for(conn, asset_id)
+    fb_jobs = [j for j in jobs if j.template_id == FACEBOOK_TEMPLATE]
+    assert [(j.competitor_id, j.job, j.targets) for j in fb_jobs] == [
+        (fb_competitor, FACEBOOK_JOB, ("GinRummyPlus",))
+    ]
+    # And the TikTok lane is untouched by the addition.
+    assert [j.template_id for j in jobs if j.competitor_id != fb_competitor] == [
+        TIKTOK_TEMPLATE
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -1827,6 +1902,7 @@ def test_live_the_weekly_research_run_end_to_end(clean_b5_tables, monkeypatch):
     ingest_out = run_ingest(
         run_id, _stage_id(conn, run_id, STAGE_INGEST), conn, asset_id=asset_id
     )
+    assert state_machine.claim_stage(conn, _stage_id(conn, run_id, STAGE_INGEST))
     state_machine.complete_stage(conn, _stage_id(conn, run_id, STAGE_INGEST), ingest_out)
 
     live_trends = conn.execute("SELECT count(*) FROM trend_signals").fetchone()[0]
@@ -1844,6 +1920,7 @@ def test_live_the_weekly_research_run_end_to_end(clean_b5_tables, monkeypatch):
         asset_id=asset_id,
         notifier=notifier,
     )
+    assert state_machine.claim_stage(conn, _stage_id(conn, run_id, STAGE_SCRAPE))
     state_machine.complete_stage(conn, _stage_id(conn, run_id, STAGE_SCRAPE), scrape_out)
     if scrape_out["skipped"]:
         assert scrape_out["skipped_sources"][0]["reason"] == SCRAPE_SKIP_REASON_CODE
@@ -1855,6 +1932,7 @@ def test_live_the_weekly_research_run_end_to_end(clean_b5_tables, monkeypatch):
     score_out = run_score(
         run_id, _stage_id(conn, run_id, STAGE_SCORE), conn, asset_id=asset_id, min_n=3
     )
+    assert state_machine.claim_stage(conn, _stage_id(conn, run_id, STAGE_SCORE))
     state_machine.complete_stage(conn, _stage_id(conn, run_id, STAGE_SCORE), score_out)
 
     assert score_out["posts_tagged"] == 3, score_out
@@ -1878,6 +1956,7 @@ def test_live_the_weekly_research_run_end_to_end(clean_b5_tables, monkeypatch):
         asset_id=asset_id,
         notifier=notifier,
     )
+    assert state_machine.claim_stage(conn, _stage_id(conn, run_id, STAGE_DIGEST))
     state_machine.complete_stage(conn, _stage_id(conn, run_id, STAGE_DIGEST), digest_out)
     assert state_machine.sync_run_status(conn, run_id) == "completed"
 

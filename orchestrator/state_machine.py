@@ -93,6 +93,22 @@ class StageFailed(Exception):
     """A stage body raised. The run is dead-lettered but remains resumable."""
 
 
+class StaleStageTransition(Exception):
+    """
+    A terminal transition found the stage NOT in 'running'.
+
+    The mirror image of `claim_stage` returning False, and it exists for the
+    same reaping race: a stage whose heartbeat went quiet long enough gets
+    flipped to 'interrupted' by the reaper and RE-EXECUTED by the next resume.
+    If the original, still-alive process then finished and wrote its terminal
+    UPDATE with no status predicate, it would overwrite whatever the second
+    execution had already recorded -- marking a re-running stage 'completed'
+    out from under it, or stamping 'failed' over a stage another process
+    legitimately owns. The predicate makes the slow loser's write a refusal
+    instead of a silent clobber, and this exception is that refusal saying so.
+    """
+
+
 # ---------------------------------------------------------------------------
 # Run lifecycle
 # ---------------------------------------------------------------------------
@@ -292,6 +308,39 @@ def heartbeat(
         )
 
 
+def _raise_for_missed_transition(
+    conn: psycopg.Connection, stage_id: int, target: str
+) -> None:
+    """
+    Zero rows came back from a terminal-transition UPDATE. Say which refusal.
+
+    Adjudicated with a second read rather than swallowed, because the two
+    zero-row causes need opposite responses: a stage id that does not exist is
+    a caller bug (the old LookupError, kept), while a stage that exists in a
+    non-'running' status is the reaping race `StaleStageTransition` documents
+    -- the row belongs to someone else now, and the correct move is to stop,
+    loudly, not to write anyway.
+    """
+    row = conn.execute(
+        "SELECT status FROM pipeline_stages WHERE id = %s", (stage_id,)
+    ).fetchone()
+    if row is None:
+        raise LookupError(f"no pipeline_stages row with id {stage_id}")
+    logger.error(
+        "refusing to mark stage %s %r: its status is %r, not 'running'",
+        stage_id,
+        target,
+        row[0],
+    )
+    raise StaleStageTransition(
+        f"stage {stage_id} is {row[0]!r}, not 'running', so it cannot be "
+        f"marked {target!r} by this process. If the reaper flipped it to "
+        f"'interrupted' while this process was still executing it, another "
+        f"resume may own a re-execution now -- writing over that would "
+        f"double-record one unit of work."
+    )
+
+
 def complete_stage(
     conn: psycopg.Connection, stage_id: int, output: dict[str, Any] | None = None
 ) -> None:
@@ -314,6 +363,12 @@ def complete_stage(
     different tool from one whose failure names an offset.
     """
     with conn.transaction():
+        # `AND status = 'running'` is the same CAS discipline `claim_stage`
+        # uses, applied to the exit instead of the entrance. Only the process
+        # that holds a claimed, still-running stage may finish it; a stage the
+        # reaper has flipped to 'interrupted' (and another resume may already
+        # be re-executing) must not be stamped 'completed' by the slow
+        # original. Zero rows is adjudicated below rather than ignored.
         row = conn.execute(
             """
             UPDATE pipeline_stages
@@ -323,12 +378,13 @@ def complete_stage(
                    output_json  = %s,
                    error        = NULL
              WHERE id = %s
+               AND status = 'running'
             RETURNING run_id, stage_name
             """,
             (json.dumps(output or {}, default=str, allow_nan=False), stage_id),
         ).fetchone()
         if row is None:
-            raise LookupError(f"no pipeline_stages row with id {stage_id}")
+            _raise_for_missed_transition(conn, stage_id, "completed")
         run_id, stage_name = row
         log_event(
             conn,
@@ -357,6 +413,13 @@ def fail_stage(
     too. `resume_run` pages, once, at the point where a stage actually failed.
     """
     with conn.transaction():
+        # Same status predicate as `complete_stage`, same reason: 'failed' is
+        # a terminal verdict about an execution this process owned, and a
+        # stage the reaper already handed to someone else is no longer ours to
+        # sentence. Without the predicate, a slow first execution's failure
+        # would overwrite a second execution's live 'running' row -- taking a
+        # healthy stage out of flight and writing a dead letter about work
+        # that is, at that moment, succeeding somewhere else.
         row = conn.execute(
             """
             UPDATE pipeline_stages
@@ -365,12 +428,13 @@ def fail_stage(
                    error        = %s,
                    retry_count  = retry_count + 1
              WHERE id = %s
+               AND status = 'running'
             RETURNING run_id, stage_name
             """,
             (str(error_payload.get("error", ""))[:2000], stage_id),
         ).fetchone()
         if row is None:
-            raise LookupError(f"no pipeline_stages row with id {stage_id}")
+            _raise_for_missed_transition(conn, stage_id, "failed")
         run_id, stage_name = row
 
         conn.execute(
@@ -634,7 +698,22 @@ class _Heartbeater:
     Daemon, and swallows its own errors: a transient DB blip during a heartbeat
     must not kill the stage that is doing the actual work. The worst case of a
     missed beat is a spurious reap, which the state machine already tolerates.
+
+    Swallows, but no longer SILENTLY. The bare `pass` this used to be meant a
+    heartbeater that had been failing for the whole life of a long stage --
+    dead pool, expired credential, anything -- left no trace at all, and the
+    first visible symptom was the reaper flipping a perfectly healthy stage to
+    'interrupted' and a second process re-executing it. One failure is still
+    quiet (a blip is normal); a RUN of them is the reap-in-waiting, and it is
+    logged before the reaper acts rather than diagnosed afterwards.
     """
+
+    #: Consecutive failed beats before the loop starts saying so. Three beats
+    #: at 30s apiece is 90 seconds of silence -- well past any blip, and still
+    #: comfortably inside the reaper's 5-minute threshold, so the warning lands
+    #: BEFORE the spurious reap it predicts. An engineering constant, not
+    #: governance: it tunes log noise, not behaviour.
+    FAILURE_LOG_THRESHOLD = 3
 
     def __init__(self, run_id: int, stage_id: int) -> None:
         self._run_id = run_id
@@ -645,12 +724,32 @@ class _Heartbeater:
         )
 
     def _loop(self) -> None:
+        consecutive_failures = 0
         while not self._stop.wait(HEARTBEAT_INTERVAL_SECONDS):
             try:
                 with get_conn() as conn:
                     heartbeat(conn, self._run_id, self._stage_id)
             except Exception:
-                pass
+                consecutive_failures += 1
+                if consecutive_failures >= self.FAILURE_LOG_THRESHOLD:
+                    # logger.exception, so the CAUSE is in the log, not just
+                    # the count -- and on every beat past the threshold, since
+                    # each one moves the stage closer to a spurious reap.
+                    logger.exception(
+                        "heartbeat for run %s stage %s has failed %d times in "
+                        "a row (~%ds of silence); the reaper will treat this "
+                        "stage as dead at %d minutes",
+                        self._run_id,
+                        self._stage_id,
+                        consecutive_failures,
+                        consecutive_failures * HEARTBEAT_INTERVAL_SECONDS,
+                        # Spelled from the reaper's constant would be an import
+                        # cycle (reaper imports this module); the health module
+                        # already re-exports it, so the number here is prose.
+                        5,
+                    )
+            else:
+                consecutive_failures = 0
 
     def __enter__(self) -> "_Heartbeater":
         self._thread.start()
@@ -658,6 +757,101 @@ class _Heartbeater:
 
     def __exit__(self, *exc: object) -> None:
         self._stop.set()
+
+
+def _record_stage_failure_durably(
+    notifier: Any,
+    conn: psycopg.Connection,
+    stage_id: int,
+    error_payload: dict[str, Any],
+    *,
+    title: str,
+    body_text: str,
+    **page_meta: Any,
+) -> None:
+    """
+    fail_stage + page, surviving the death of the connection that got us here.
+
+    THE FAILURE PATH MUST NOT SHARE THE FAILING CONNECTION'S FATE. The most
+    common way a stage body dies on an unattended desktop is the pooled
+    connection underneath it dying -- a Windows sleep, a pooler recycle, a
+    network drop -- and before this helper, `fail_stage` then ran its INSERT on
+    the same corpse: the dead letter was never written, the page was never
+    dedupe-bookkept, the exception propagated to a trigger that only logged,
+    and the run sat 'running' with a stale heartbeat until the reaper flipped
+    it and the next tick re-entered the stage with fresh spend. The one
+    failure mode this state machine exists to make durable was the one it
+    recorded nothing for.
+
+    So: try the run's own connection first (the cheap, ordinary case), and on
+    ANY error retry both the dead letter and the page on a FRESH `get_conn()`.
+    If even that fails -- the database itself is down -- fall back to paging
+    with no dedupe bookkeeping at all, then to logging. Every rung is wrapped:
+    this helper must never raise, because it runs inside an except block and a
+    raise here would replace the stage's real error with plumbing noise.
+
+    `StaleStageTransition` is the deliberate exception to the retry: it is a
+    semantic refusal ("someone else owns this row now"), not a transport
+    failure, and retrying it on a fresh connection would just refuse again.
+    No dead letter and no page in that case -- the other execution's outcome
+    is the one that counts.
+    """
+    try:
+        fail_stage(conn, stage_id, error_payload)
+    except StaleStageTransition:
+        logger.warning(
+            "stage %s was no longer this process's to fail (reaped and "
+            "re-owned); leaving the other execution's record to stand",
+            stage_id,
+        )
+        return
+    except Exception:
+        logger.exception(
+            "the failure path failed on the run's own connection for stage "
+            "%s; retrying dead letter and page on a fresh connection",
+            stage_id,
+        )
+        try:
+            with get_conn() as fresh:
+                fail_stage(fresh, stage_id, error_payload)
+                page_operator(
+                    notifier, fresh, title, body_text,
+                    stage_id=stage_id, **page_meta,
+                )
+            return
+        except StaleStageTransition:
+            logger.warning(
+                "stage %s was no longer this process's to fail (seen on the "
+                "fresh connection); leaving the other record to stand",
+                stage_id,
+            )
+            return
+        except Exception:
+            logger.exception(
+                "stage %s's failure could not be recorded on a fresh "
+                "connection either; paging without dedupe bookkeeping",
+                stage_id,
+            )
+            # Last rung: the database is unreachable, so there is no dedupe
+            # slot to claim and no dead letter to write. A raw page is noisy
+            # if this repeats, and that is the correct trade -- REQ-014's
+            # durable record is gone, so the human IS the record.
+            try:
+                notifier.page(title, body_text, stage_id=stage_id, **page_meta)
+            except Exception:
+                logger.exception(
+                    "could not page about stage %s at all; the failure is "
+                    "recorded nowhere but this log line",
+                    stage_id,
+                )
+            return
+
+    # The ordinary path: dead letter written on the run's own connection, so
+    # the page's dedupe bookkeeping can use it too. `page_operator` never
+    # raises (it fails open and records `page.failed`), so no wrap needed.
+    page_operator(
+        notifier, conn, title, body_text, stage_id=stage_id, **page_meta
+    )
 
 
 def resume_run(
@@ -783,15 +977,15 @@ def resume_run(
         body = STAGE_REGISTRY.get(name)
         if body is None:
             error = f"no stage body registered for {name!r}"
-            fail_stage(conn, stage_id, {"error": error, "stage": name})
-            page_operator(
+            _record_stage_failure_durably(
                 notifier,
                 conn,
-                f"Pipeline stage failed: {name}",
-                error,
+                stage_id,
+                {"error": error, "stage": name},
+                title=f"Pipeline stage failed: {name}",
+                body_text=error,
                 run_id=run_id,
                 stage=name,
-                stage_id=stage_id,
                 category="LookupError",
             )
             break
@@ -805,7 +999,8 @@ def resume_run(
             # ValidationError need different responses and the same message
             # prefix would hide that.
             category = type(exc).__name__
-            fail_stage(
+            _record_stage_failure_durably(
+                notifier,
                 conn,
                 stage_id,
                 {
@@ -814,15 +1009,10 @@ def resume_run(
                     "stage_id": stage_id,
                     "run_id": run_id,
                 },
-            )
-            page_operator(
-                notifier,
-                conn,
-                f"Pipeline stage failed: {name}",
-                f"{category}: {exc}",
+                title=f"Pipeline stage failed: {name}",
+                body_text=f"{category}: {exc}",
                 run_id=run_id,
                 stage=name,
-                stage_id=stage_id,
                 category=category,
             )
             break

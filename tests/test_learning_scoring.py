@@ -59,7 +59,12 @@ from learning.posteriors import (
     update_posterior,
 )
 from learning.scorecards import write_post_score
-from orchestrator.state_machine import complete_stage, create_run, load_stages
+from orchestrator.state_machine import (
+    claim_stage,
+    complete_stage,
+    create_run,
+    load_stages,
+)
 from learning.scoring import (
     CompositeOutOfRange,
     ScoringUnmeasurable,
@@ -1655,6 +1660,10 @@ def test_a_non_finite_stage_output_is_refused_at_the_serialiser_not_by_postgres(
     conn = clean_b5_tables
     run_id = create_run(conn, None, "learning", ["learning_scoring"])
     stage_id = int(load_stages(conn, run_id)[0]["id"])
+    # Claimed first: `complete_stage` now refuses any stage that is not
+    # 'running' (the reaping-race CAS), and production always claims before it
+    # completes -- this test follows the same protocol.
+    assert claim_stage(conn, stage_id)
 
     with pytest.raises(ValueError):
         complete_stage(conn, stage_id, {"channel_metrics": [float("nan")]})
