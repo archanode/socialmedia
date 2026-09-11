@@ -180,10 +180,17 @@ def test_scheduler_registers_the_tracer_trigger_and_the_reaper():
     # deliberate addition is the check working: a new scheduled job is a new
     # thing running unattended on this machine every day, and it should have to
     # be written down here before it does.
+    # `job:restore_verify` (weekly D-60 restore proof), `job:retention` (the
+    # monthly growth sweep) and `job:catchup` (the one-shot missed-cadence
+    # check at startup) were added 2026-09-11 -- written down here, as this
+    # assertion demands, before they run unattended.
     assert job_ids == {
         "trigger:tracer",
         "job:reaper",
         "job:backup",
         "job:health",
         "job:metrics",
+        "job:restore_verify",
+        "job:retention",
+        "job:catchup",
     }, job_ids

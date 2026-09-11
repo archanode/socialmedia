@@ -28,11 +28,20 @@ pipeline is the idempotent-launch check inside `create_run`.
 
 from __future__ import annotations
 
+import datetime as dt
 import logging
 
 from apscheduler.schedulers.blocking import BlockingScheduler
 
 logger = logging.getLogger(__name__)
+
+#: APScheduler's day_of_week vocabulary, mapped to Python's weekday() numbers.
+#: Spelled here because the catch-up below has to compute "the most recent
+#: Monday 07:00" with datetime arithmetic, and it must agree with the cron
+#: registration about what "mon" means.
+_WEEKDAY_NUMBERS = {
+    "mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6,
+}
 
 # How often the reaper looks for stale-heartbeat stages. Well below the 5-minute
 # staleness threshold it applies, so a crash is noticed promptly rather than
@@ -61,7 +70,7 @@ BACKUP_MINUTE = 30
 
 # The generation trigger's interval, used only when an operator has enabled it
 # in config/invariants.yaml. See the registration block below for why it is off
-# by default and why thirty minutes rather than the tracer's fifteen.
+# by default and why thirty minutes.
 GENERATION_INTERVAL_MINUTES = 30
 
 # The metrics collector (plan 02-05, D-42). Its hour lives in
@@ -69,12 +78,47 @@ GENERATION_INTERVAL_MINUTES = 30
 # imported rather than restated: two copies of a schedule disagree eventually,
 # and the one that is wrong is always the one nobody is reading.
 
+# The weekly restore-and-verify (D-60). Sunday, ninety minutes after that
+# morning's 03:30 backup finishes writing, so the snapshot it proves is hours
+# old rather than a week old. Weekly, not daily: a verification is a full
+# rebuild of every table into the scratch schema, and its value is catching a
+# BROKEN backup pipeline, which one check a week does as well as seven.
+RESTORE_VERIFY_DAY_OF_WEEK = "sun"
+RESTORE_VERIFY_HOUR = 5
+RESTORE_VERIFY_MINUTE = 0
+
+# The monthly retention sweep (ops/backup.retention_sweep_job). Day 15, in the
+# empty half of the month: STRATEGY_DAY_OF_MONTH is the 1st and
+# LEARNING_DAY_OF_MONTH the 8th, and a sweep that DELETEs from `events` and
+# `pipeline_runs` must not share a window with the two governance writers that
+# read them. 02:10 sits before the 03:30 backup on purpose -- the last backup
+# taken before a sweep still holds everything the sweep is about to delete,
+# and the first backup after it is the smaller one.
+RETENTION_SWEEP_DAY_OF_MONTH = "15"
+RETENTION_SWEEP_HOUR = 2
+RETENTION_SWEEP_MINUTE = 10
+
 JOB_DEFAULTS = {
     "coalesce": True,
     # An hour of grace: a trigger missed during a reboot should still fire once
-    # the machine is back, rather than being silently dropped as too late.
+    # the machine is back, rather than being silently dropped as too late. This
+    # default fits the INTERVAL jobs, which fire again minutes later anyway --
+    # for them a dropped misfire costs one period, not a cadence.
     "misfire_grace_time": 3600,
 }
+
+# The CRON jobs get their own, much longer grace, because for them the default
+# is a silent cadence loss: a weekly or monthly cron whose one fire time slid
+# past during a >1h suspend (a laptop lid, a long Windows Update window with
+# the process alive) would be dropped as "too late" and not try again until
+# NEXT week or NEXT month. A day-plus of grace means a fire time missed while
+# the process was suspended still runs once it wakes; `coalesce=True` already
+# guarantees a long outage collapses to ONE fire, not a burst. This only helps
+# a process that stayed alive -- jobs are re-registered fresh at every startup
+# (MemoryJobStore, by design), so a fire time missed across a RESTART is
+# invisible to APScheduler entirely. That case is the startup catch-up job's,
+# below.
+CRON_MISFIRE_GRACE_SECONDS = 26 * 3600
 
 
 def build_scheduler(
@@ -111,10 +155,22 @@ def build_scheduler(
     if register_tracer:
         from orchestrator.main import trigger_tracer_pipeline
 
+        # HOURLY, demoted from every 15 minutes (2026-09-11). The tracer is a
+        # liveness canary, and nothing consumes its cadence at 15-minute
+        # granularity: the health job's silent-stream check fires at 24 HOURS
+        # of quiet, the reaper judges by heartbeats rather than tracer runs,
+        # and the dashboard reads the latest run, not a rate (verified by grep
+        # before changing -- the only "15" anywhere near it was this line and
+        # a comment in ops/health.py, updated with it). What the old cadence
+        # DID do is write ~96 runs and several hundred events a day into
+        # tables that are never swept faster than the canary fills them.
+        # Hourly keeps the canary -- 24 fresh liveness proofs a day, and a
+        # dead scheduler still goes loud within the same 24h detection window
+        # -- at a quarter of the writes.
         scheduler.add_job(
             trigger_tracer_pipeline,
             trigger="interval",
-            minutes=15,
+            minutes=60,
             id="trigger:tracer",
             replace_existing=True,
             kwargs={"notifier": notifier},
@@ -238,6 +294,8 @@ def build_scheduler(
             minute=RESEARCH_MINUTE,
             id="trigger:research",
             replace_existing=True,
+            # Cron: a missed fire is a lost cadence, not a lost interval.
+            misfire_grace_time=CRON_MISFIRE_GRACE_SECONDS,
             kwargs={"notifier": notifier},
         )
 
@@ -286,6 +344,8 @@ def build_scheduler(
             minute=STRATEGY_MINUTE,
             id="trigger:strategy",
             replace_existing=True,
+            # Cron: a missed fire is a lost cadence, not a lost interval.
+            misfire_grace_time=CRON_MISFIRE_GRACE_SECONDS,
             kwargs={"notifier": notifier},
         )
 
@@ -343,6 +403,8 @@ def build_scheduler(
             minute=LEARNING_MINUTE,
             id="trigger:learning",
             replace_existing=True,
+            # Cron: a missed fire is a lost cadence, not a lost interval.
+            misfire_grace_time=CRON_MISFIRE_GRACE_SECONDS,
             kwargs={"notifier": notifier},
         )
 
@@ -378,6 +440,8 @@ def build_scheduler(
             minute=BACKUP_MINUTE,
             id="job:backup",
             replace_existing=True,
+            # Cron: a missed fire is a lost cadence, not a lost interval.
+            misfire_grace_time=CRON_MISFIRE_GRACE_SECONDS,
         )
 
         # The watchdog for everything that fails QUIETLY: a stalled run the
@@ -411,6 +475,261 @@ def build_scheduler(
             minute=METRICS_MINUTE,
             id="job:metrics",
             replace_existing=True,
+            # Cron: a missed fire is a lost cadence, not a lost interval.
+            misfire_grace_time=CRON_MISFIRE_GRACE_SECONDS,
+        )
+
+        # The weekly proof that the daily backups are RESTORABLE (D-60). A
+        # snapshot nobody has rebuilt is an unverified belief about one, and
+        # `verify_restore` is the only thing that turns `restore_verified:
+        # false` into a checked claim. Scheduled here rather than left as a
+        # hand-run command because "the operator runs it sometimes" converges
+        # on never -- the exact gap the 2026-09-11 review named.
+        from ops.backup import restore_verify_job
+
+        scheduler.add_job(
+            restore_verify_job,
+            trigger="cron",
+            day_of_week=RESTORE_VERIFY_DAY_OF_WEEK,
+            hour=RESTORE_VERIFY_HOUR,
+            minute=RESTORE_VERIFY_MINUTE,
+            id="job:restore_verify",
+            replace_existing=True,
+            misfire_grace_time=CRON_MISFIRE_GRACE_SECONDS,
+        )
+
+        # The monthly retention sweep. Unbounded growth is a slow outage:
+        # events, tracer runs and swept-past media files accumulate forever on
+        # a machine and a database that do not. What it keeps and why is
+        # narrated where the deletes live (`ops/backup.retention_sweep_job`).
+        from ops.backup import retention_sweep_job
+
+        scheduler.add_job(
+            retention_sweep_job,
+            trigger="cron",
+            day=RETENTION_SWEEP_DAY_OF_MONTH,
+            hour=RETENTION_SWEEP_HOUR,
+            minute=RETENTION_SWEEP_MINUTE,
+            id="job:retention",
+            replace_existing=True,
+            misfire_grace_time=CRON_MISFIRE_GRACE_SECONDS,
+        )
+
+        # The startup catch-up, covering the case the per-job grace above
+        # structurally cannot: jobs are re-registered fresh at every startup
+        # (MemoryJobStore), so a cron fire time that passed while the process
+        # was DOWN -- a reboot spanning Monday 07:00, a service stopped over
+        # the 1st -- never existed as far as APScheduler is concerned, and the
+        # pipeline silently waits a whole extra cadence. This one-shot job
+        # runs shortly after start, asks the DATABASE (not the scheduler)
+        # whether each enabled cron pipeline has run since its most recent
+        # scheduled fire time, and fires the missed ones. A `date` job rather
+        # than a synchronous call before `start()`, so a multi-hour catch-up
+        # run does not delay every other job's registration-to-first-fire.
+        scheduler.add_job(
+            startup_catchup_job,
+            trigger="date",
+            id="job:catchup",
+            replace_existing=True,
+            kwargs={"notifier": notifier},
+            # A generous grace of its own: this fires once, at startup, and
+            # startup is exactly when the machine is busiest.
+            misfire_grace_time=CRON_MISFIRE_GRACE_SECONDS,
         )
 
     return scheduler
+
+
+# ---------------------------------------------------------------------------
+# Startup catch-up: the cadence fires a restart swallowed.
+# ---------------------------------------------------------------------------
+
+
+def _previous_weekly_fire(
+    now: dt.datetime, day_of_week: str, hour: int, minute: int
+) -> dt.datetime:
+    """The most recent scheduled (weekday, hour, minute) at or before `now`."""
+    days_back = (now.weekday() - _WEEKDAY_NUMBERS[day_of_week]) % 7
+    candidate = (now - dt.timedelta(days=days_back)).replace(
+        hour=hour, minute=minute, second=0, microsecond=0
+    )
+    if candidate > now:
+        candidate -= dt.timedelta(days=7)
+    return candidate
+
+
+def _previous_monthly_fire(
+    now: dt.datetime, day: int, hour: int, minute: int
+) -> dt.datetime:
+    """
+    The most recent scheduled (day-of-month, hour, minute) at or before `now`.
+
+    Correct for any `day` <= 28, which covers both registered monthly crons
+    (the 1st and the 8th). Deliberately NOT generalised to day 29-31 -- the
+    month-length arithmetic that needs is the kind that is wrong exactly once
+    a year, and no cron here asks for it.
+    """
+    candidate = now.replace(day=day, hour=hour, minute=minute, second=0, microsecond=0)
+    if candidate > now:
+        last_of_previous = now.replace(day=1) - dt.timedelta(days=1)
+        candidate = last_of_previous.replace(
+            day=day, hour=hour, minute=minute, second=0, microsecond=0
+        )
+    return candidate
+
+
+def _last_trigger_evidence(conn, pipeline_type: str) -> dt.datetime | None:
+    """
+    When did this pipeline's trigger last demonstrably fire?
+
+    Two sources, because a trigger that fired can leave either: a run row
+    (the ordinary case), or a `*.tick_skipped_preflight` / `*.tick_skipped_
+    backoff` event (the trigger ran and deliberately declined to open a run).
+    Counting only runs would make the catch-up re-fire a trigger that is
+    correctly skipping -- harmless, since it would skip again, but a lie in
+    the `scheduler.catchup_fired` forensics.
+    """
+    row = conn.execute(
+        """
+        SELECT GREATEST(
+            (SELECT max(started_at) FROM pipeline_runs WHERE pipeline_type = %s),
+            (SELECT max(ts) FROM events WHERE category = ANY(%s))
+        )
+        """,
+        (
+            pipeline_type,
+            [
+                f"{pipeline_type}.tick_skipped_preflight",
+                f"{pipeline_type}.tick_skipped_backoff",
+            ],
+        ),
+    ).fetchone()
+    return row[0] if row else None
+
+
+def startup_catchup_job(notifier=None) -> dict[str, str]:
+    """
+    Fire any enabled cron pipeline whose current cadence period has no run.
+
+    WHY APSCHEDULER CANNOT DO THIS ITSELF: jobs live in a MemoryJobStore and
+    are re-registered fresh at every startup (a deliberate D-20 choice --
+    durability lives in the database, not the scheduler). A monthly fire time
+    that passed while the service was down therefore never existed for the
+    scheduler at all; `misfire_grace_time`, however long, only covers fires
+    missed while the PROCESS stayed alive. The database, though, remembers
+    every run that ever started -- so this job asks it, per enabled cron
+    pipeline: "has your trigger fired since its most recent scheduled time?"
+    and fires the missed ones once. `create_or_resume_run`'s idempotent-launch
+    guard makes a rare double-fire (catch-up racing the real cron minutes
+    later) converge on one run.
+
+    Only the CRON pipelines are here. The interval jobs re-fire within minutes
+    of startup on their own, and backup/metrics/restore-verify have their own
+    watchers (the health job's backup-recency check, the collector's own gap
+    detector) whose findings say more than a blind re-fire would.
+
+    Never raises into APScheduler, per the shape every job entrypoint in this
+    codebase keeps: a catch-up that kills its own job converts one missed
+    cadence into a permanently unwatched one.
+    """
+    from config import settings
+    from db.client import get_conn, log_event
+
+    results: dict[str, str] = {}
+    try:
+        from orchestrator.main import (
+            trigger_learning_pipeline,
+            trigger_research_pipeline,
+            trigger_strategy_pipeline,
+        )
+        from orchestrator.stages.learning_stage import (
+            LEARNING_DAY_OF_MONTH,
+            LEARNING_HOUR,
+            LEARNING_MINUTE,
+        )
+        from orchestrator.stages.research_stage import (
+            RESEARCH_DAY_OF_WEEK,
+            RESEARCH_HOUR,
+            RESEARCH_MINUTE,
+        )
+        from orchestrator.stages.strategy_stage import (
+            STRATEGY_DAY_OF_MONTH,
+            STRATEGY_HOUR,
+            STRATEGY_MINUTE,
+        )
+
+        # Local, tz-aware "now": the cron registrations run in local time, so
+        # the previous-fire arithmetic must too, and the comparison against
+        # timestamptz rows needs an aware value.
+        now = dt.datetime.now().astimezone()
+
+        roster = (
+            (
+                "research",
+                settings.research_trigger_enabled,
+                trigger_research_pipeline,
+                _previous_weekly_fire(
+                    now, RESEARCH_DAY_OF_WEEK, RESEARCH_HOUR, RESEARCH_MINUTE
+                ),
+            ),
+            (
+                "strategy",
+                settings.strategy_trigger_enabled,
+                trigger_strategy_pipeline,
+                _previous_monthly_fire(
+                    now, int(STRATEGY_DAY_OF_MONTH), STRATEGY_HOUR, STRATEGY_MINUTE
+                ),
+            ),
+            (
+                "learning",
+                settings.learning_trigger_enabled,
+                trigger_learning_pipeline,
+                _previous_monthly_fire(
+                    now, int(LEARNING_DAY_OF_MONTH), LEARNING_HOUR, LEARNING_MINUTE
+                ),
+            ),
+        )
+
+        for pipeline_type, enabled, trigger_fn, previous_fire in roster:
+            if not enabled():
+                results[pipeline_type] = "disabled"
+                continue
+            with get_conn() as conn:
+                last = _last_trigger_evidence(conn, pipeline_type)
+                if last is None:
+                    # Never fired at all. A freshly enabled cadence starts at
+                    # its NEXT scheduled time, not retroactively -- firing a
+                    # seventeen-model-call cascade the moment the service
+                    # restarts after an operator flips a flag mid-month is a
+                    # spend nobody scheduled. Only a pipeline with a history
+                    # that missed its slot is caught up.
+                    results[pipeline_type] = "no_history"
+                    continue
+                if last >= previous_fire:
+                    results[pipeline_type] = "current"
+                    continue
+                log_event(
+                    conn,
+                    "scheduler.catchup_fired",
+                    pipeline_type=pipeline_type,
+                    previous_fire=previous_fire.isoformat(),
+                    last_evidence=None if last is None else str(last),
+                )
+            logger.warning(
+                "%s missed its %s fire (last evidence: %s); firing it now",
+                pipeline_type,
+                previous_fire,
+                last,
+            )
+            try:
+                trigger_fn(notifier=notifier)
+                results[pipeline_type] = "fired"
+            except Exception:
+                # The trigger's own failure paths (dead letters, pages) have
+                # already done their work; the catch-up only reports.
+                logger.exception("catch-up fire of %s failed", pipeline_type)
+                results[pipeline_type] = "fired_and_failed"
+    except Exception:
+        logger.exception("startup catch-up could not run")
+    logger.info("startup catch-up: %s", results)
+    return results
