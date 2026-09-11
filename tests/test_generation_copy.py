@@ -572,7 +572,79 @@ def test_a_cost_ledger_row_is_written_per_call(asset_row, db_conn):
     assert len(rows) == 1
     role, provider, category, amount = rows[0]
     assert (role, provider, category) == ("copywriter", "anthropic", "llm")
-    assert amount == Decimal("0.0200")
+    # The RESERVATION ceiling, standing untouched: `stub()` accepts `on_cost`
+    # via `**kwargs` but never invokes it, and a reservation nothing measured
+    # stays at its ceiling rather than being replaced by a guess.
+    assert amount == copy_mod.COPY_LLM_COST_USD
+    assert amount == Decimal("0.1500")
+
+
+def test_a_reported_cost_reconciles_the_ledger_row_in_place(asset_row, db_conn):
+    """
+    Reserve-then-reconcile, the half the fixed figure never had.
+
+    The row is written BEFORE the call at the ceiling (the ordering test below
+    holds that); when the SDK reports what the call really cost, the SAME row
+    is updated to the measurement -- so the ledger REQ-009 sums is measured
+    where a measurement exists and errs high where none does. The old fixed
+    $0.02 predates the roster's move to Opus and sat below the >$0.05 SDK
+    overhead the model probe measured, i.e. below the floor of the possible.
+    """
+
+    def reporting(prompt, schema, **kwargs):
+        kwargs["on_cost"](0.0842)
+        return schema.model_validate(
+            {
+                "hook": "Deal yourself in",
+                "caption": "Deal, meld, knock. Free to play.",
+                "cta": "Play free today",
+                "hashtags": [],
+            }
+        )
+
+    generate_copy(
+        db_conn,
+        asset_slug=ASSET,
+        platform="instagram",
+        occasion_brief=BRIEF,
+        model_call=reporting,
+    )
+    amount = db_conn.execute(
+        "SELECT amount_usd FROM cost_ledger WHERE asset_id = %s", (asset_row,)
+    ).fetchone()[0]
+    assert amount == Decimal("0.0842")
+
+
+def test_a_seam_that_cannot_take_the_callback_leaves_the_ceiling_standing(
+    asset_row, db_conn
+):
+    """
+    The `model_call` seam predates cost reconciliation; a narrower injected
+    callable is not a defect and must not become a TypeError inside the
+    copywriter. It simply reports nothing, and the reservation stands.
+    """
+
+    def narrow(prompt, schema, *, max_budget_usd=None):
+        return schema.model_validate(
+            {
+                "hook": "Deal yourself in",
+                "caption": "Deal, meld, knock. Free to play.",
+                "cta": "Play free today",
+                "hashtags": [],
+            }
+        )
+
+    generate_copy(
+        db_conn,
+        asset_slug=ASSET,
+        platform="instagram",
+        occasion_brief=BRIEF,
+        model_call=narrow,
+    )
+    amount = db_conn.execute(
+        "SELECT amount_usd FROM cost_ledger WHERE asset_id = %s", (asset_row,)
+    ).fetchone()[0]
+    assert amount == copy_mod.COPY_LLM_COST_USD
 
 
 def test_the_ledger_row_exists_BEFORE_the_model_call_is_entered(asset_row, db_conn):
@@ -814,3 +886,118 @@ def test_the_stage_resolves_destinations_the_same_way_publishing_does(db_conn):
     ):
         assert "PLATFORM_FORMATS" in source
         assert "format" in source
+
+
+# ---------------------------------------------------------------------------
+# 8. The calendar's copy attributes reach the prompt (attribute fidelity)
+# ---------------------------------------------------------------------------
+#
+# `strategy/allocator.py` assigns hook_type / cta_type / length_bucket per item
+# and Stage 6 credits them per post. Until 2026-09-11 the copywriter never saw
+# them: the prompt carried only platform + occasion brief, so the learning loop
+# was set up to score attribute values the caption never obeyed. These tests
+# hold the thread: the attributes land in the prompt's VARIABLE TAIL (after the
+# cacheable prefix), as plain-language constraints, with no folklore numbers,
+# and an unassigned attribute contributes nothing rather than a named blank.
+
+
+def test_assigned_copy_attributes_reach_the_prompt_as_constraints(asset_row, db_conn):
+    call = stub()
+    generate_copy(
+        db_conn,
+        asset_slug=ASSET,
+        platform="instagram",
+        occasion_brief=BRIEF,
+        hook_type="question",
+        cta_type="comment",
+        length_bucket="short",
+        model_call=call,
+    )
+    prompt = call.prompt
+    assert "Assigned hook type: question" in prompt
+    assert "answer in the comments" in prompt  # the behaviour, not just the label
+    assert "Assigned CTA type: comment" in prompt
+    assert "Assigned caption length: short" in prompt
+
+
+def test_the_attribute_constraints_sit_in_the_variable_tail(asset_row, db_conn):
+    """
+    Cache-safety: the static prefix must stay byte-identical across posts, so
+    per-post attribute lines have to come AFTER the prohibition block.
+    """
+    call = stub()
+    generate_copy(
+        db_conn,
+        asset_slug=ASSET,
+        platform="instagram",
+        occasion_brief=BRIEF,
+        hook_type="question",
+        model_call=call,
+    )
+    prompt = call.prompt
+    assert prompt.index(copy_mod.PROHIBITION_CLOSE) < prompt.index(
+        "Assigned hook type"
+    )
+    assert prompt.index("## This post") < prompt.index("Assigned hook type")
+
+
+def test_a_missing_attribute_degrades_to_silence_not_a_named_blank(
+    asset_row, db_conn
+):
+    """
+    `build_direction_prompt` emits "unassigned" because to an ANALYST a named
+    absence beats an omission. A copywriter prompt is the opposite audience:
+    a line reading "Assigned hook type: unassigned" is an instruction to write
+    about nothing in particular. So nothing is emitted at all.
+    """
+    call = stub()
+    generate_copy(
+        db_conn,
+        asset_slug=ASSET,
+        platform="instagram",
+        occasion_brief=BRIEF,
+        model_call=call,
+    )
+    assert "Assigned hook type" not in call.prompt
+    assert "Assigned CTA type" not in call.prompt
+    assert "Assigned caption length" not in call.prompt
+    assert "unassigned" not in call.prompt
+
+
+def test_an_unknown_attribute_value_still_binds_by_quotation(asset_row, db_conn):
+    """
+    The vocabularies are open -- each channel's SMM writes its own -- so a
+    value the gloss maps have never heard of must degrade to a generic
+    instruction quoting the value, never to being dropped.
+    """
+    call = stub()
+    generate_copy(
+        db_conn,
+        asset_slug=ASSET,
+        platform="instagram",
+        occasion_brief=BRIEF,
+        hook_type="reverse_pov_stitch",
+        model_call=call,
+    )
+    assert "Assigned hook type: reverse_pov_stitch" in call.prompt
+    assert "recognisably that kind of hook" in call.prompt
+
+
+def test_the_attribute_glosses_carry_no_folklore_numbers():
+    """
+    Hook percentages and character counts are [F] in the brief. The guidance
+    maps speak in behaviours and relative terms only -- a digit anywhere in
+    them is a number somebody will eventually read as a measured fact.
+    """
+    import re
+
+    for table in (
+        copy_mod.HOOK_TYPE_GUIDANCE,
+        copy_mod.CTA_TYPE_GUIDANCE,
+        copy_mod.LENGTH_BUCKET_GUIDANCE,
+    ):
+        for value, gloss in table.items():
+            assert not re.search(r"\d", gloss), (
+                f"the gloss for {value!r} contains a digit: {gloss!r}. "
+                f"Encoded numbers here become folklore-as-fact."
+            )

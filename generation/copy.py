@@ -55,6 +55,7 @@ retries automatically.
 
 from __future__ import annotations
 
+import inspect
 import json
 from decimal import Decimal
 from typing import Any, Callable, Sequence
@@ -85,12 +86,26 @@ AGENT_ROLE = "copywriter"
 #: agree, which is now true by construction rather than by vigilance.
 COPY_MODEL = spec_for(AGENT_ROLE).model
 
-#: Conservative fixed per-call ledger amount, inherited wholesale from
-#: `qa_gates.run_gates`'s reasoning and carrying its stub with it: the SDK
-#: reports cost per query, but a call that produced no usable output still
-#: consumed tokens, and a ledger that under-records the failure path makes
-#: REQ-009's breaker trip LATE. Metering it properly is plan 03-06's cost review.
-COPY_LLM_COST_USD = Decimal("0.0200")
+#: Per-call ledger RESERVATION, reconciled to the SDK's measurement in place.
+#:
+#: This was a fixed $0.0200 written once and never corrected -- a figure
+#: calibrated when the copywriter ran on Sonnet, kept unchanged through the
+#: operator's move of every roster agent to Opus 5, and sitting BELOW the
+#: floor of the possible: the 2026-09-11 roster probe measured that a trivial
+#: one-turn call costs more than $0.05 through this SDK on every verified
+#: model, before a single word of a real prompt. A ledger under-recording
+#: every copy call makes REQ-009's rolling-sum breaker trip LATE, which
+#: authorises spend it has no record of.
+#:
+#: So the constant survives as the RESERVATION the row is written at before
+#: the call, and `_cost_sink` (the `sandbox/gates.py` / `strategy`
+#: reserve-then-reconcile shape) replaces it with `ResultMessage
+#: .total_cost_usd` the moment the SDK reports one. $0.15 is bounded below by
+#: the >$0.05 SDK overhead and leaves room for a real prompt on Opus; it is a
+#: CEILING that errs high until the measurement lands, never a forecast, and a
+#: call nothing measured (a crash, an injected fake) leaves it standing --
+#: the honest record, and the safe direction for a breaker.
+COPY_LLM_COST_USD = Decimal("0.1500")
 
 #: D-49's disclosure, appended verbatim when the channel discloses via caption.
 #:
@@ -207,12 +222,82 @@ class OccasionBriefRefused(ValueError):
         self.matched = matched
 
 
+#: Plain-language glosses for the COMMON attribute values, keyed by value.
+#:
+#: The vocabularies are OPEN -- each channel's SMM writes its own
+#: (`ChannelVocabulary` is free text by design) -- so these maps cannot be
+#: exhaustive and do not try to be: an unlisted value degrades to a generic
+#: instruction that quotes the value itself, which still binds the model to
+#: the assigned attribute rather than silently dropping it. What the glosses
+#: add for the values that recur is a concrete behaviour ("open with a
+#: question a reader would answer in the comments") instead of a bare label
+#: the model may interpret loosely.
+#:
+#: Deliberately NO numbers anywhere in these strings. Hook-timing percentages
+#: and character-count prescriptions are `[F]` in the brief; the length
+#: buckets speak in relative terms and the learning loop measures what each
+#: bucket actually earns.
+HOOK_TYPE_GUIDANCE: dict[str, str] = {
+    "question": (
+        "open with a question a reader would actually answer in the comments, "
+        "not a rhetorical one"
+    ),
+    "statement": "open with a single declarative statement, no preamble",
+    "bold_claim": (
+        "open with a confident claim about the game or the moment -- one the "
+        "rest of the caption backs up, and one that stays inside the approved "
+        "framings above"
+    ),
+    "stat": (
+        "open with a concrete number or count from the game itself (cards, "
+        "melds, points, turns) -- never an invented audience or performance "
+        "statistic"
+    ),
+    "curiosity": (
+        "open by withholding the payoff -- set up something the reader has to "
+        "keep reading to resolve"
+    ),
+    "challenge": "open by challenging the reader to do or judge something",
+    "how_to": "open by naming the thing the reader is about to learn",
+}
+
+CTA_TYPE_GUIDANCE: dict[str, str] = {
+    "comment": (
+        "ask the reader to answer or vote in the comments -- the CTA is an "
+        "invitation to reply, not to click"
+    ),
+    "follow": "ask the reader to follow the account for more",
+    "share": "ask the reader to send this to someone who plays",
+    "save": "ask the reader to save the post for later",
+    "play": "point the reader at playing the game",
+    "download": "point the reader at getting the game",
+}
+
+LENGTH_BUCKET_GUIDANCE: dict[str, str] = {
+    "short": (
+        "keep the caption SHORT: a line or two beyond the hook, readable "
+        "without expanding the platform's fold"
+    ),
+    "medium": (
+        "write a MEDIUM caption: a few sentences with one idea developed, "
+        "still comfortably scannable"
+    ),
+    "long": (
+        "write a LONG caption: several short paragraphs that earn the "
+        "expansion tap -- but every sentence still has to work"
+    ),
+}
+
+
 def build_copy_prompt(
     rules: compliance.ComplianceRules,
     *,
     platform: str,
     occasion_brief: str,
     voice: dict[str, Any] | None = None,
+    hook_type: str | None = None,
+    cta_type: str | None = None,
+    length_bucket: str | None = None,
 ) -> str:
     """
     Assemble the copywriter prompt, static content first, variable content last.
@@ -288,12 +373,48 @@ def build_copy_prompt(
 
     # VARIABLE CONTENT LAST. Everything above is byte-identical for every post
     # of this asset on this platform, which is what makes the prefix cacheable.
+    #
+    # The calendar's copy attributes ride in this tail as EXPLICIT constraints.
+    # `strategy/allocator.py` assigned them under REQ-012's quota and Stage 6
+    # credits them per post -- a caption written without them means the
+    # learning loop scores hook/cta/length values the words never obeyed,
+    # which is a posterior built on labels rather than posts. An attribute the
+    # allocator left unassigned contributes NO line: silence, not "unassigned",
+    # because to a copywriter prompt a named absence reads as an instruction
+    # to mention it. The glosses come from the maps above; an unlisted value
+    # still binds by being quoted verbatim.
     lines += [
         "",
         "## This post",
         f"Platform: {platform}",
-        occasion_brief.strip(),
     ]
+    if hook_type:
+        gloss = HOOK_TYPE_GUIDANCE.get(str(hook_type).strip().lower())
+        lines.append(
+            f"Assigned hook type: {hook_type}. "
+            + (
+                f"For the opening line, {gloss}."
+                if gloss
+                else "The opening line must be recognisably that kind of hook."
+            )
+        )
+    if cta_type:
+        gloss = CTA_TYPE_GUIDANCE.get(str(cta_type).strip().lower())
+        lines.append(
+            f"Assigned CTA type: {cta_type}. "
+            + (
+                f"For the call to action, {gloss}."
+                if gloss
+                else "The call to action must be recognisably that kind of ask."
+            )
+        )
+    if length_bucket:
+        gloss = LENGTH_BUCKET_GUIDANCE.get(str(length_bucket).strip().lower())
+        lines.append(
+            f"Assigned caption length: {length_bucket}. "
+            + (f"{gloss}." if gloss else "Target that length for the caption body.")
+        )
+    lines.append(occasion_brief.strip())
     return "\n".join(lines)
 
 
@@ -330,6 +451,39 @@ def _default_model_call(
     from orchestrator.agent_stage import run_structured_call
 
     return run_structured_call(prompt, schema, model=COPY_MODEL, **kwargs)
+
+
+def _call_with_optional_cost(
+    call: Callable[..., Any],
+    prompt: str,
+    *,
+    max_budget_usd: float | None,
+    on_cost: Callable[[Any], None],
+) -> Any:
+    """
+    Invoke the `model_call` seam, handing it `on_cost` ONLY if it takes one.
+
+    The seam's documented contract is `(prompt, schema, **kwargs)`, which
+    accepts the callback -- and the production default forwards it to
+    `run_structured_call`, so live calls always reconcile. But the seam
+    predates cost reconciliation and a narrower injected callable is not a
+    defect: a fake that cannot report a cost spends nothing, and withholding
+    the callback just leaves the reservation at its ceiling, the honest
+    reading of "nothing measured this call". Introspection failure counts as
+    "does not accept" -- erring that way costs an unreconciled ceiling,
+    erring the other way puts a TypeError inside the copywriter.
+    """
+    accepts = False
+    try:
+        params = inspect.signature(call).parameters
+        accepts = "on_cost" in params or any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+        )
+    except (TypeError, ValueError):
+        accepts = False
+    if accepts:
+        return call(prompt, CopySet, max_budget_usd=max_budget_usd, on_cost=on_cost)
+    return call(prompt, CopySet, max_budget_usd=max_budget_usd)
 
 
 def _asset_id(conn: Any, asset_slug: str) -> int:
@@ -459,6 +613,9 @@ def generate_copy(
     content_uuid: str | None = None,
     attribution_url: str | None = None,
     also_published_to: Sequence[str] = (),
+    hook_type: str | None = None,
+    cta_type: str | None = None,
+    length_bucket: str | None = None,
     model_call: Callable[..., Any] | None = None,
     max_budget_usd: float | None = None,
     llm_cost_usd: Decimal | str = COPY_LLM_COST_USD,
@@ -471,7 +628,14 @@ def generate_copy(
     `CopyGenerationFailed` (no usable model output, already dead-lettered) or
     `CopyRefused` (the words did not clear the asset record).
 
+    `hook_type` / `cta_type` / `length_bucket` are the calendar's copy
+    attributes for this item, threaded into the prompt as constraints (see
+    `build_copy_prompt`'s tail). `None` means unassigned and adds nothing.
+
     `model_call` is the injectable seam: `(prompt, schema, **kwargs) -> CopySet`.
+    It receives `on_cost` when it accepts one -- the reconcile half of the
+    ledger reservation below; a seam that does not accept it simply leaves the
+    reservation standing at its ceiling.
     """
     rules = compliance.load_compliance_rules(asset_slug)
     platform = platform.strip().lower()
@@ -496,10 +660,14 @@ def generate_copy(
         platform=platform,
         occasion_brief=occasion_brief,
         voice=record.get("voice"),
+        hook_type=hook_type,
+        cta_type=cta_type,
+        length_bucket=length_bucket,
     )
 
     asset_id = _asset_id(conn, asset_slug) if conn is not None else None
 
+    ledger_id: int | None = None
     if conn is not None and asset_id is not None:
         if check_cap:
             # Fail-closed, before the call, exactly as `generate_variant` does.
@@ -510,17 +678,39 @@ def generate_copy(
         # BEFORE the model call. A call that crashed still consumed tokens, and
         # a ledger written afterwards misses precisely those. Same ordering
         # contract as `generation/pipeline.py`, asserted by the same kind of
-        # observe-at-call-time test.
-        conn.execute(
+        # observe-at-call-time test. Written at the RESERVATION ceiling
+        # (`COPY_LLM_COST_USD`'s docstring carries the history) and reconciled
+        # in place by the sink below the moment the SDK reports what the call
+        # really cost -- reserve-then-reconcile, the `sandbox/gates.py` /
+        # `strategy.reserve_model_call` shape, at this module's third copy of
+        # the same defect.
+        row = conn.execute(
             "INSERT INTO cost_ledger "
             "(asset_id, agent_role, provider, category, amount_usd, ref_id) "
-            "VALUES (%s, %s, 'anthropic', 'llm', %s, %s)",
+            "VALUES (%s, %s, 'anthropic', 'llm', %s, %s) RETURNING id",
             (asset_id, AGENT_ROLE, Decimal(str(llm_cost_usd)), f"copy:{platform}"),
+        ).fetchone()
+        ledger_id = int(row[0]) if row else None
+
+    def _cost_sink(amount_usd: Any) -> None:
+        # Fires from INSIDE the call, while the SDK driver is still on the
+        # stack, so a call that reports a cost and THEN fails (a budget
+        # refusal, retries exhausted) still leaves its measurement on the row.
+        # A reported `None` updates nothing: "no measurement was available"
+        # and "the call cost nothing" are different facts and only one of
+        # them is safe to sum -- the reservation stands at its ceiling.
+        if amount_usd is None or ledger_id is None:
+            return
+        conn.execute(
+            "UPDATE cost_ledger SET amount_usd = %s WHERE id = %s",
+            (Decimal(str(amount_usd)), ledger_id),
         )
 
     call = model_call or _default_model_call
     try:
-        raw = call(prompt, CopySet, max_budget_usd=max_budget_usd)
+        raw = _call_with_optional_cost(
+            call, prompt, max_budget_usd=max_budget_usd, on_cost=_cost_sink
+        )
         copy_set = raw if isinstance(raw, CopySet) else CopySet.model_validate(raw)
     except Exception as exc:
         # Every non-success outcome of asking a model for structured data is an

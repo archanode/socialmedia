@@ -40,6 +40,7 @@ sharing a call is a cost decision, not a schema one.
 from __future__ import annotations
 
 import dataclasses
+import inspect
 import pathlib
 from decimal import Decimal
 from typing import Any, Callable, Sequence
@@ -211,6 +212,21 @@ QA_INSPECTION_QUALITY = 85
 
 #: Per-call ceiling for each gate's model call (REQ-009's per-query half).
 GATE_MAX_BUDGET_USD = 0.25
+
+#: What one gate call is RESERVED at in `cost_ledger` before it is made.
+#:
+#: The SDK's own refusal bound, deliberately -- not an estimate. This used to
+#: be a fixed $0.01 written once and never corrected, which under-recorded
+#: every call that actually cost more (the roster probe measured >$0.05 of SDK
+#: overhead on a TRIVIAL call, so $0.01 was below the floor of the possible).
+#: `strategy.reserve_model_call` states the rule this now follows: reserve the
+#: ceiling the SDK is handed as `max_budget_usd`, because at write time it is
+#: the only figure about the call known to be an upper bound; the `on_cost`
+#: sink then replaces it with the measurement. Between the two the ledger
+#: reads HIGH, never low, and REQ-009's breaker is only a breaker if it errs
+#: in that direction. A call nothing measured (a crash, an injected fake)
+#: leaves the ceiling standing, which is the honest record.
+GATE_LLM_RESERVED_USD = Decimal(str(GATE_MAX_BUDGET_USD))
 
 #: CLAUDE.md's locked assignment: Haiku 4.5 for all classification/tagging/
 #: moderation. Not a tuning knob -- changing it is changing a project decision.
@@ -715,7 +731,11 @@ def build_safety_prompt(rules: compliance.ComplianceRules | None) -> str:
 
 
 def _default_classifier(
-    image_path: pathlib.Path, *, prompt: str, schema: type[BaseModel]
+    image_path: pathlib.Path,
+    *,
+    prompt: str,
+    schema: type[BaseModel],
+    on_cost: Callable[[Any], None] | None = None,
 ) -> BaseModel:
     """
     Bounded, schema-constrained Haiku 4.5 call. NOT an agent loop.
@@ -749,7 +769,47 @@ def _default_classifier(
         system_prompt=prompt,
         model=GATE_MODEL,
         max_budget_usd=GATE_MAX_BUDGET_USD,
+        # Reconciles the reservation `run_gates` wrote before this call with
+        # what the SDK actually measured. See `_cost_sink`.
+        on_cost=on_cost,
     )
+
+
+def _classify(
+    call: Callable[..., BaseModel],
+    image_path: pathlib.Path,
+    *,
+    prompt: str,
+    schema: type[BaseModel],
+    on_cost: Callable[[Any], None] | None,
+) -> BaseModel:
+    """
+    Invoke one classifier, handing it the cost callback ONLY if it takes one.
+
+    The `classifier` seam predates cost reconciliation and its contract was
+    `(image_path, *, prompt, schema)`. Widening it unconditionally would break
+    every injected fake at once, and a fake that cannot report a cost is not a
+    defect -- it spends nothing. So the callback is passed when the callable
+    declares `on_cost` (or `**kwargs`), and withheld otherwise; a withheld
+    callback simply leaves the reservation standing at its ceiling, which is
+    the honest reading of "nothing measured this call". The production default
+    (`_default_classifier`) declares it, so live calls always reconcile.
+
+    Introspection failure counts as "does not accept": erring toward not
+    passing costs an unreconciled ceiling, erring toward passing costs a
+    TypeError inside a QA gate.
+    """
+    if on_cost is not None:
+        try:
+            params = inspect.signature(call).parameters
+            accepts = "on_cost" in params or any(
+                p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+            )
+        except (TypeError, ValueError):
+            accepts = False
+        if accepts:
+            return call(image_path, prompt=prompt, schema=schema, on_cost=on_cost)
+    return call(image_path, prompt=prompt, schema=schema)
 
 
 def inspection_copy(image_path: pathlib.Path) -> pathlib.Path:
@@ -900,6 +960,7 @@ def _gate_text_fidelity(
     *,
     classifier: Callable[..., BaseModel] | None = None,
     judged: dict[str, Any] | None = None,
+    on_cost: Callable[[Any], None] | None = None,
 ) -> GateResult:
     """
     Does the image actually say what we asked it to say? (D-68)
@@ -918,8 +979,12 @@ def _gate_text_fidelity(
     gate's business.
     """
     call = classifier or _default_classifier
-    result = call(
-        image_path, prompt=TEXT_FIDELITY_PROMPT, schema=RenderedTextResult
+    result = _classify(
+        call,
+        image_path,
+        prompt=TEXT_FIDELITY_PROMPT,
+        schema=RenderedTextResult,
+        on_cost=on_cost,
     )
     if not isinstance(result, RenderedTextResult):
         result = RenderedTextResult.model_validate(
@@ -971,13 +1036,16 @@ def _gate_vision_and_aesthetic(
     *,
     classifier: Callable[..., BaseModel] | None = None,
     brand_colors: str = "",
+    on_cost: Callable[[Any], None] | None = None,
     **_: Any,
 ) -> tuple[GateResult, GateResult]:
     call = classifier or _default_classifier
-    result = call(
+    result = _classify(
+        call,
         image_path,
         prompt=VISION_QA_PROMPT + f"\nBrand colours: {brand_colors or 'unspecified'}\n",
         schema=VisionQAResult,
+        on_cost=on_cost,
     )
     if not isinstance(result, VisionQAResult):
         result = VisionQAResult.model_validate(
@@ -1015,10 +1083,17 @@ def _gate_safety(
     *,
     classifier: Callable[..., BaseModel] | None = None,
     rules: compliance.ComplianceRules | None = None,
+    on_cost: Callable[[Any], None] | None = None,
     **_: Any,
 ) -> GateResult:
     call = classifier or _default_classifier
-    result = call(image_path, prompt=build_safety_prompt(rules), schema=SafetyResult)
+    result = _classify(
+        call,
+        image_path,
+        prompt=build_safety_prompt(rules),
+        schema=SafetyResult,
+        on_cost=on_cost,
+    )
     if not isinstance(result, SafetyResult):
         result = SafetyResult.model_validate(
             result if isinstance(result, dict) else result.model_dump()
@@ -1067,7 +1142,7 @@ def run_gates(
     classifier: Callable[..., BaseModel] | None = None,
     brand_colors: str = "",
     agent_role: str = "art_director",
-    llm_cost_usd: Decimal | str = "0.0100",
+    llm_cost_usd: Decimal | str = GATE_LLM_RESERVED_USD,
     expected_text: Sequence[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """
@@ -1078,12 +1153,17 @@ def run_gates(
     missing key and a failed gate are indistinguishable to anyone querying the
     column later, and one of those is much worse than the other.
 
-    `llm_cost_usd` is the per-model-call ledger amount (REQ-009). It is a fixed
-    conservative figure rather than a metered one: the Agent SDK reports cost
-    per query, but a gate that failed to produce output still consumed tokens,
-    and a ledger that under-records on the failure path makes the breaker trip
-    late. Metering this properly is a real improvement and belongs with 03-06's
-    cost review, not with a number invented here.
+    `llm_cost_usd` is the per-model-call RESERVATION (REQ-009), no longer the
+    final figure. Each model gate writes its row at this ceiling BEFORE the
+    call and hands the classifier an `on_cost` sink that replaces it with the
+    SDK's own measurement -- the reserve-then-reconcile shape
+    `sandbox/gates.py` and `strategy.reserve_model_call` already carry, and
+    the answer to the fixed-$0.01 stub the old comment here promised to
+    03-06: a fixed figure below the SDK's measured >$0.05 per-call floor made
+    the breaker read low on every gate call. A call that crashes, or a
+    classifier that cannot report (an injected fake), leaves the ceiling
+    standing -- the ledger errs high, which is the only direction a breaker
+    may err. See `GATE_LLM_RESERVED_USD` for the default's derivation.
 
     `caption` runs the compliance filter and records its verdict under
     `COMPLIANCE_KEY`. It requires `platform`, because the disclosure rule is
@@ -1168,14 +1248,17 @@ def run_gates(
     # reason that a call which crashed still consumed tokens and a ledger
     # written afterwards misses precisely those. `run_gates` was the exception,
     # and `_default_classifier` raising -- `StructuredCallFailed`, a budget
-    # overrun, a killed process -- left the tokens spent and no row. The
-    # docstring for `llm_cost_usd` above argues for the FIXED figure using
-    # exactly this failure mode, so ordering the write after it was the one
-    # place the mode still bit. A row for a call that produced nothing is the
-    # honest record; that is the whole argument.
-    _record_llm_cost(conn, asset_id, agent_role, llm_cost_usd, "vision_qa")
+    # overrun, a killed process -- left the tokens spent and no row. A row for
+    # a call that produced nothing is the honest record; that is the whole
+    # argument. The row goes in at the RESERVATION ceiling and the `_cost_sink`
+    # handed to the call replaces it with the SDK's measurement -- see the
+    # `llm_cost_usd` docstring above for the reconcile half.
+    reservation = _record_llm_cost(conn, asset_id, agent_role, llm_cost_usd, "vision_qa")
     vision, aesthetic = _gate_vision_and_aesthetic(
-        inspect_path, classifier=classifier, brand_colors=brand_colors
+        inspect_path,
+        classifier=classifier,
+        brand_colors=brand_colors,
+        on_cost=_cost_sink(conn, reservation),
     )
     record(vision)
     record(aesthetic)
@@ -1183,8 +1266,13 @@ def run_gates(
         skip_rest("vision_qa" if not vision.passed else "aesthetic")
         return verdicts
 
-    _record_llm_cost(conn, asset_id, agent_role, llm_cost_usd, "safety")
-    safety = _gate_safety(inspect_path, classifier=classifier, rules=rules)
+    reservation = _record_llm_cost(conn, asset_id, agent_role, llm_cost_usd, "safety")
+    safety = _gate_safety(
+        inspect_path,
+        classifier=classifier,
+        rules=rules,
+        on_cost=_cost_sink(conn, reservation),
+    )
     record(safety)
     if not safety.passed:
         return verdicts
@@ -1195,7 +1283,7 @@ def run_gates(
     # `expected_text` it does not run at all and its key is absent -- see
     # `TEXT_FIDELITY_KEY` for why that is not the same as a pass.
     if expected_text:
-        _record_llm_cost(
+        reservation = _record_llm_cost(
             conn, asset_id, agent_role, llm_cost_usd, TEXT_FIDELITY_KEY
         )
         text_path, fidelity = text_inspection_copy(judged)
@@ -1205,6 +1293,7 @@ def run_gates(
                 tuple(expected_text),
                 classifier=classifier,
                 judged=fidelity,
+                on_cost=_cost_sink(conn, reservation),
             )
         )
     return verdicts
@@ -1241,15 +1330,77 @@ def all_passed(verdicts: dict[str, dict[str, Any]]) -> bool:
     )
 
 
+@dataclasses.dataclass
+class _LedgerReservation:
+    """
+    One `cost_ledger` row written BEFORE a gate's call, awaiting its measurement.
+
+    `sandbox.gates.LedgerReservation` and `strategy.LedgerReservation` are the
+    precedents and the shape is deliberately the same, because the defect it
+    prevents is the same: 04-VERIFICATION measured a call site ledgering
+    $0.0050 for a call the SDK refused at $0.10, leaving REQ-009's breaker
+    reading 20x too small. Mutable on purpose -- it records a thing still in
+    progress. `ledger_id` is `None` when there was no conn/asset to write
+    against, and the sink then updates nothing.
+    """
+
+    ledger_id: int | None
+    ref_id: str
+    reserved_usd: Decimal
+    measured_usd: Decimal | None = None
+    reported: bool = False
+
+
 def _record_llm_cost(
     conn: Any, asset_id: int | None, agent_role: str, amount: Decimal | str, ref: str
-) -> None:
-    """Write the REQ-009 ledger row for one gate's model call."""
+) -> _LedgerReservation:
+    """
+    Write the REQ-009 ledger row for one gate's model call, at its ceiling.
+
+    BEFORE the call (WR-05), and therefore necessarily before the price is
+    known: the row goes in at `amount` -- the reservation ceiling, see
+    `GATE_LLM_RESERVED_USD` -- and `_cost_sink` replaces it with the SDK's own
+    measurement the moment one exists. A crashed call leaves the ceiling
+    standing rather than leaving no row at all, which errs in the only safe
+    direction for a rolling-sum breaker.
+    """
+    reserved = Decimal(str(amount))
     if conn is None or asset_id is None:
-        return
-    conn.execute(
+        return _LedgerReservation(ledger_id=None, ref_id=ref, reserved_usd=reserved)
+    row = conn.execute(
         "INSERT INTO cost_ledger "
         "(asset_id, agent_role, provider, category, amount_usd, ref_id) "
-        "VALUES (%s, %s, %s, %s, %s, %s)",
-        (asset_id, agent_role, "anthropic", "llm", Decimal(str(amount)), f"qa:{ref}"),
+        "VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
+        (asset_id, agent_role, "anthropic", "llm", reserved, f"qa:{ref}"),
+    ).fetchone()
+    return _LedgerReservation(
+        ledger_id=int(row[0]) if row else None,
+        ref_id=ref,
+        reserved_usd=reserved,
     )
+
+
+def _cost_sink(conn: Any, reservation: _LedgerReservation) -> Callable[[Any], None]:
+    """
+    Replace the reserved ceiling with the SDK's own measurement, in place.
+
+    Verbatim `sandbox.gates._cost_sink` semantics: fires from INSIDE the call
+    while the driver is still on the stack, so a call that reports a cost and
+    THEN fails -- a budget refusal, a schema retry exhaustion -- still leaves
+    its measurement on the row. A reported `None` updates NOTHING and the
+    reservation stands: "no measurement was available" and "the call cost
+    nothing" are different facts and only one is safe to sum.
+    """
+
+    def sink(amount_usd: Any) -> None:
+        reservation.reported = True
+        if amount_usd is None or reservation.ledger_id is None:
+            return
+        measured = Decimal(str(amount_usd))
+        reservation.measured_usd = measured
+        conn.execute(
+            "UPDATE cost_ledger SET amount_usd = %s WHERE id = %s",
+            (measured, reservation.ledger_id),
+        )
+
+    return sink
