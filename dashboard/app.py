@@ -39,6 +39,7 @@ from dashboard.routes import (
     home,
     performance,
     posts,
+    strategy,
     team,
 )
 
@@ -77,4 +78,5 @@ app.include_router(health.router)
 app.include_router(backups.router)
 app.include_router(advisory.router)
 app.include_router(posts.router)
+app.include_router(strategy.router)
 app.include_router(team.router)

@@ -1008,3 +1008,82 @@ details[open] .chevron {
   margin: var(--space-xs) 0 0;
   max-width: 70ch;
 }
+
+/* ---------------------------------------------------------------------------
+   Strategy (the cascade view). The critique is the headline: every strategy
+   this system has written sits at draft, and the reasons lived in a stage's
+   output_json until this page.
+
+   BLOCKED and UNREVIEWED are coloured apart because both leave a cascade at
+   draft and they mean opposite things about whether anybody looked.
+   --------------------------------------------------------------------------- */
+
+.cascade {
+  border-left: 3px solid var(--success-fg);
+  background: var(--secondary);
+  border-radius: var(--radius);
+  padding: var(--space-3) var(--space-md);
+  margin-bottom: var(--space-md);
+}
+
+.cascade--blocked {
+  border-left-color: var(--critical-fg);
+}
+
+.cascade--unreviewed {
+  border-left-color: var(--warning-fg);
+}
+
+.cascade-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  align-items: baseline;
+}
+
+.cascade-title {
+  font-weight: var(--weight-semibold);
+}
+
+.objection-list {
+  list-style: none;
+  margin: var(--space-sm) 0 0;
+  padding: 0;
+  border-left: 2px solid var(--critical-fg);
+  padding-left: var(--space-md);
+}
+
+.objection-role {
+  font-size: var(--text-label);
+  font-weight: var(--weight-semibold);
+  color: var(--critical-fg);
+}
+
+.objection-text {
+  margin: var(--space-xs) 0 var(--space-sm);
+  max-width: 70ch;
+}
+
+.level-list {
+  list-style: none;
+  margin: var(--space-md) 0 0;
+  padding: 0;
+}
+
+.level {
+  border-top: 1px solid var(--dominant);
+  padding: var(--space-sm) 0;
+}
+
+.level-head {
+  font-size: var(--text-label);
+  color: var(--ink-soft);
+  font-weight: var(--weight-semibold);
+}
+
+/* A strategy citing nothing can never be promoted -- activate_strategy refuses
+   it with reason="no_evidence" -- so its absence is called out rather than
+   left as a blank. */
+.level-noevidence {
+  color: var(--warning-fg);
+}

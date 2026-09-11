@@ -1,0 +1,15 @@
+{#
+  Strategy on its own page. A thin wrapper around `strategy_section.html` -- the
+  section markup exists once, so a future composed home page and this page
+  cannot drift, matching `team.html`/`posts.html`/`advisory.html`'s pattern.
+#}
+{% extends "base.html" %}
+{% block title %}Strategy — Media System{% endblock %}
+
+{% block content %}
+<h1>
+  Strategy —
+  {{ selected_asset.name if selected_asset else "Whole portfolio" }}
+</h1>
+{% include "strategy_section.html" %}
+{% endblock %}

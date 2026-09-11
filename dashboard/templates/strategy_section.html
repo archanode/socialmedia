@@ -1,0 +1,148 @@
+{#
+  What the cascade decided, and who stopped it.
+
+  THE CRITIQUE IS THE HEADLINE. Every strategy this system has written sits at
+  `draft`, and until this page the reason lived in a stage's output_json,
+  reachable only by hand. The governance layer refusing its own chief strategist
+  is the system's most consequential recurring event, and it read as "nothing
+  ever activates" while the reasons were invisible.
+
+  BLOCKED and UNREVIEWED render differently on purpose: both leave a cascade at
+  draft, and they mean opposite things about whether anybody looked.
+#}
+<section class="panel" aria-labelledby="strategy-heading">
+  <h2 id="strategy-heading">Strategy — the cascade and its critics</h2>
+
+  <p class="panel-lede">
+    One cascade is a single decision taken at four levels: the CMO's portfolio
+    constraints, the SMM's narrowing per asset, and one row per channel.
+    {{ critic_count }} specialists then review the portfolio draft, and any one
+    of them blocks the whole tree — no level activates while an objection stands.
+  </p>
+
+  {% if cascades %}
+  <p>
+    {{ cascade_count }} cascade(s)
+    {%- if blocked_count %}, <strong>{{ blocked_count }} blocked by critics</strong>{% endif %}
+    {%- if unreviewed_count %}, {{ unreviewed_count }} not yet reviewed{% endif %}
+    {%- if activated_count %}, {{ activated_count }} activated{% else %}, none activated{% endif %}.
+  </p>
+
+  {% for run in cascades %}
+  <article class="cascade cascade--{{ 'blocked' if run.approved is false else ('unreviewed' if run.approved is none else 'approved') }}">
+    <div class="cascade-head">
+      <span class="cascade-title">run {{ run.run_id }}</span>
+      {% if run.approved is false %}
+      <span class="advisory-blocked">BLOCKED — {{ run.blocking | length }} critic(s)</span>
+      {% elif run.approved is none %}
+      {# Not the same as a rejection. Nobody has looked. #}
+      <span class="post-badge">not reviewed</span>
+      {% else %}
+      <span class="post-status post-status--published">critics approved</span>
+      {% endif %}
+      {% if run.activated %}
+      <span class="post-status post-status--published">activated</span>
+      {% endif %}
+      {% if run.created_at %}
+      <span class="post-meta">{{ run.created_at.strftime("%Y-%m-%d %H:%M") }}</span>
+      {% endif %}
+    </div>
+
+    {#
+      THE OBJECTIONS FIRST. They are why the tree below is all `draft`, and a
+      reader who sees four draft rows without them concludes the cascade is
+      broken rather than that it was reviewed and refused.
+    #}
+    {% if run.blocking %}
+    <ul class="objection-list">
+      {% for verdict in run.blocking %}
+      <li>
+        <span class="objection-role">{{ verdict.agent_role }}</span>
+        {% for conflict in verdict.conflicts %}
+        <p class="objection-text">{{ conflict }}</p>
+        {% endfor %}
+        {% if not verdict.conflicts %}
+        <p class="notice-line">
+          Blocked without naming a conflict — a refusal nobody can act on.
+        </p>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+
+    <ul class="level-list">
+      {% for level in run.levels %}
+      <li class="level">
+        <span class="level-head">
+          {{ level.level }}
+          {%- if level.platform %} · {{ level.platform }}{% endif %}
+          · #{{ level.id }} · {{ level.status }} · by {{ level.created_by_agent }}
+          {%- if level.evidence_refs %} · {{ level.evidence_refs | length }} finding(s) cited
+          {%- else %} · <span class="level-noevidence">no evidence cited</span>{% endif %}
+        </span>
+
+        {#
+          HYPOTHESES FIRST. REQ-011's disconfirmable claim is the part that can
+          turn out to be wrong, which makes it the part worth reading.
+        #}
+        {% if level.hypotheses %}
+        <ul class="hypothesis-list">
+          {% for h in level.hypotheses %}
+          <li>
+            {{ h.get("claim") or h.get("statement") or "unnamed claim" }}
+            {% if h.get("target_kpi") %}
+            <span class="hypothesis-meta">
+              {{ h.target_kpi }}
+              {%- if h.get("predicted_direction") %} {{ h.predicted_direction }}{% endif %}
+              {%- if h.get("threshold") is not none %} &ge; {{ h.threshold }}{% endif %}
+              {%- if h.get("evaluation_window_days") %} over {{ h.evaluation_window_days }}d{% endif %}
+              {%- if h.get("baseline_ref") %} vs {{ h.baseline_ref }}{% endif %}
+            </span>
+            {% endif %}
+          </li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <p class="notice-line">
+          No hypothesis — REQ-011 rejects a strategy without one, so this row
+          should not exist.
+        </p>
+        {% endif %}
+
+        {% if level.constraints %}
+        <details class="decision-detail">
+          <summary>{{ level.constraints | length }} constraint group(s)</summary>
+          <dl>
+            {% for key, value in level.constraints.items() %}
+            <dt>{{ key }}</dt>
+            <dd>
+              {% if value is mapping %}
+              <dl class="constraint-inner">
+                {% for subkey, subvalue in value.items() %}
+                <dt>{{ subkey }}</dt>
+                <dd>{{ subvalue }}</dd>
+                {% endfor %}
+              </dl>
+              {% else %}
+              {{ value }}
+              {% endif %}
+            </dd>
+            {% endfor %}
+          </dl>
+        </details>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+  </article>
+  {% endfor %}
+
+  {% else %}
+  <p class="notice-line">
+    No cascade has run in this scope yet. The strategy cascade is monthly, with
+    an operator-initiated emergency re-run; nothing here means it has not run,
+    not that it failed.
+  </p>
+  {% endif %}
+</section>

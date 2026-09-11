@@ -54,6 +54,7 @@ from __future__ import annotations
 
 import json
 from decimal import Decimal
+from typing import Any
 
 import psycopg
 
@@ -68,6 +69,7 @@ __all__ = [
     "list_assets",
     "published_post_rows",
     "sandbox_advisory_rows",
+    "strategy_cascade_rows",
 ]
 
 
@@ -530,6 +532,144 @@ def sandbox_advisory_rows(
             }
         )
     return out
+
+
+def strategy_cascade_rows(
+    conn: psycopg.Connection, *, asset_id: int | None = None, limit: int = 8
+) -> list[dict]:
+    """
+    Each strategy cascade RUN: what was written at every level, and who blocked it.
+
+    Grouped by `run_id` rather than listed flat, because a cascade is one
+    decision taken at four levels -- portfolio, asset and one channel row per
+    channel -- and reading those as four independent strategies is how somebody
+    concludes the system has eight strategies when it has had two cascades.
+
+    THE CRITIQUE IS THE POINT, and it lives somewhere non-obvious: the round's
+    verdicts are in `pipeline_stages.output_json` for the run's
+    `strategy_critique` stage, not in a column on `strategies`. Nothing rendered
+    them, so the only way to read why a strategy never activated was to query
+    JSON by hand. That is the gap this page closes -- `status` says `draft` and
+    the reason sits one join away.
+
+    Every level's `constraints_json` and `hypotheses_json` travel too.
+    `hypotheses` first in the template for REQ-011's reason: it is the
+    disconfirmable claim, the part that can turn out to be wrong.
+    """
+    runs = conn.execute(
+        """
+        SELECT DISTINCT s.run_id, max(s.created_at) AS at
+          FROM strategies s
+         WHERE s.run_id IS NOT NULL
+           AND (%s::bigint IS NULL OR s.asset_id = %s::bigint)
+         GROUP BY s.run_id
+         ORDER BY at DESC
+         LIMIT %s
+        """,
+        (asset_id, asset_id, limit),
+    ).fetchall()
+    if not runs:
+        return []
+
+    run_ids = [int(r[0]) for r in runs]
+
+    levels = conn.execute(
+        """
+        SELECT s.run_id, s.id, s.level, s.channel_id, s.status,
+               s.created_by_agent, s.created_at, s.constraints_json,
+               s.hypotheses_json, s.evidence_refs, c.platform, c.handle
+          FROM strategies s
+          LEFT JOIN channels c ON c.id = s.channel_id
+         WHERE s.run_id = ANY(%s)
+         ORDER BY s.run_id DESC, s.id
+        """,
+        (run_ids,),
+    ).fetchall()
+
+    # The critique round hangs off the RUN, not off any one strategy row.
+    critiques = conn.execute(
+        """
+        SELECT run_id, output_json
+          FROM pipeline_stages
+         WHERE stage_name = 'strategy_critique'
+           AND run_id = ANY(%s)
+         ORDER BY id
+        """,
+        (run_ids,),
+    ).fetchall()
+    verdicts_by_run: dict[int, list[dict]] = {}
+    for run_id, output in critiques:
+        payload = output if isinstance(output, dict) else {}
+        verdicts_by_run[int(run_id)] = list(payload.get("verdicts") or [])
+
+    by_run: dict[int, list[dict]] = {rid: [] for rid in run_ids}
+    for row in levels:
+        by_run.setdefault(int(row[0]), []).append(
+            {
+                "id": int(row[1]),
+                "level": row[2],
+                "channel_id": None if row[3] is None else int(row[3]),
+                "status": row[4],
+                "created_by_agent": row[5],
+                "created_at": row[6],
+                "constraints": _as_mapping(row[7]),
+                "hypotheses": _as_sequence(row[8]),
+                "evidence_refs": _as_sequence(row[9]),
+                "platform": row[10],
+                "handle": row[11],
+            }
+        )
+
+    out: list[dict] = []
+    for run_id, at in runs:
+        run_id = int(run_id)
+        verdicts = verdicts_by_run.get(run_id, [])
+        blocking = [v for v in verdicts if v.get("approves") is False]
+        out.append(
+            {
+                "run_id": run_id,
+                "created_at": at,
+                "levels": by_run.get(run_id, []),
+                "verdicts": verdicts,
+                "blocking": blocking,
+                # `approved` is False when ANY critic blocked, and None when no
+                # critique round has completed for this run. Those are different
+                # facts: "the critics said no" and "nobody has reviewed it" both
+                # leave every level in `draft`, and a page that showed them the
+                # same way would report a reviewed rejection where none happened.
+                "approved": (None if not verdicts else not blocking),
+                "activated": any(
+                    level["status"] == "active" for level in by_run.get(run_id, [])
+                ),
+            }
+        )
+    return out
+
+
+def _as_mapping(value: Any) -> dict:
+    """JSONB as a dict, whatever the adapter returned."""
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except json.JSONDecodeError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+def _as_sequence(value: Any) -> list:
+    """JSONB as a list, whatever the adapter returned."""
+    if isinstance(value, list):
+        return value
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except json.JSONDecodeError:
+            return []
+        return parsed if isinstance(parsed, list) else []
+    return []
 
 
 def latest_health_run(conn: psycopg.Connection) -> dict:
