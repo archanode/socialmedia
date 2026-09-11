@@ -164,7 +164,24 @@ _cache: dict[str, Any] | None = None
 
 
 def load_invariants(*, refresh: bool = False) -> dict[str, Any]:
-    """Parse invariants.yaml. Cached; pass refresh=True to re-read from disk."""
+    """
+    Parse invariants.yaml. Cached; pass refresh=True to re-read from disk.
+
+    WHO REFRESHES AND WHO STAYS CACHED (audited 2026-09-11). The cache is
+    process-wide, so one refresh renews it for every getter. Two getters take
+    a `refresh` parameter because they sit at stage-LAUNCH/refusal time and
+    their refusal pages tell the operator to edit this file: `get_spend_cap`
+    and `get_credit_reserve_floor`. The spend-guard chokepoint passes
+    refresh=True on every stage launch, which as a side effect renews the
+    cache for every governance getter the stage body consults afterwards --
+    so a 3am edit takes effect at the next launch, with no restart.
+
+    The four `*_trigger_enabled` flags are the deliberate exception: they are
+    consumed at SCHEDULER BUILD time, where a fresh read would change nothing
+    (the jobs are already registered or not), so flipping one still requires
+    `nssm restart MediaSystemOrchestrator` -- any page or doc that names one
+    of those keys must say so.
+    """
     global _cache
     if _cache is None or refresh:
         with INVARIANTS_PATH.open("r", encoding="utf-8") as fh:
@@ -178,7 +195,7 @@ def load_invariants(*, refresh: bool = False) -> dict[str, Any]:
     return _cache
 
 
-def get_spend_cap() -> tuple[Decimal, int]:
+def get_spend_cap(*, refresh: bool = False) -> tuple[Decimal, int]:
     """
     Return (cap_usd, window_days) for the REQ-009 spend circuit breaker.
 
@@ -186,9 +203,18 @@ def get_spend_cap() -> tuple[Decimal, int]:
     A caller that reads only the amount and picks its own window has silently
     changed the cap.
 
+    `refresh=True` re-reads the file from disk. The stage-launch chokepoint
+    (`db/spend_guard._configured_cap`) passes it, because the refusal page
+    tells a 3am operator to edit invariants.yaml -- an instruction that was a
+    lie while the process cached the parse forever: the edit did nothing
+    until a service restart nobody was told about. One file read per stage
+    launch is nothing at this cadence. A refresh here also repopulates the
+    module-wide cache, so every OTHER getter consulted later in the same
+    stage reads the operator's edit too.
+
     Raises InvariantNotSet if the operator has not set a cap (fail-closed).
     """
-    inv = load_invariants()
+    inv = load_invariants(refresh=refresh)
     cap = inv.get("spend_cap_usd")
     window = inv.get("spend_cap_window_days")
     if cap is None:
@@ -251,9 +277,15 @@ def get_higgsfield_credit_usd_rate() -> Decimal:
     return rate
 
 
-def get_credit_reserve_floor() -> Decimal:
+def get_credit_reserve_floor(*, refresh: bool = False) -> Decimal:
     """
     Credit balance below which no generation stage may launch. Fail-closed.
+
+    `refresh=True` re-reads invariants.yaml from disk, for `get_spend_cap`'s
+    reason exactly: this is consulted at stage-launch/refusal time, its
+    refusal page names the file, and a cached parse turned that page's
+    instruction into a restart nobody was told about. The credit-floor
+    chokepoint (`db/spend_guard.check_credit_floor`) passes it.
 
     The companion to `get_spend_cap`, covering what that cap structurally
     cannot: the Higgsfield pool is SHARED with the operator's manual Studio use,
@@ -267,7 +299,7 @@ def get_credit_reserve_floor() -> Decimal:
     keeps for hand use is per-asset or portfolio-wide is a governance decision,
     and a default here would make it silently.
     """
-    value = load_invariants().get("higgsfield_credit_reserve_floor")
+    value = load_invariants(refresh=refresh).get("higgsfield_credit_reserve_floor")
     if value is None:
         raise InvariantNotSet(
             "higgsfield_credit_reserve_floor is null in config/invariants.yaml. "
