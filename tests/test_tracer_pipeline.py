@@ -166,7 +166,20 @@ def test_scheduler_registers_the_tracer_trigger_and_the_reaper():
     """
     from orchestrator.scheduler import build_scheduler
 
-    scheduler = build_scheduler()
+    # The flag-driven triggers are pinned OFF here, deliberately. This test
+    # asserts the STATIC roster with exact equality, and reading the flags
+    # from the real invariants.yaml made it measure the operator's current
+    # cadence configuration instead: the moment `publish_trigger_enabled`
+    # and `generation_trigger_enabled` were flipped on (2026-09, by design),
+    # this test went red on an intended state. The flag-driven registrations
+    # have their own tests; this one owns the jobs that are always there.
+    scheduler = build_scheduler(
+        register_publish=False,
+        register_generation=False,
+        register_research=False,
+        register_strategy=False,
+        register_learning=False,
+    )
     try:
         job_ids = {job.id for job in scheduler.get_jobs()}
     finally:

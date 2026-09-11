@@ -394,6 +394,27 @@ def _exploding_stage(run_id, stage_id, conn):
     raise RuntimeError("paging test: stage body exploded on purpose")
 
 
+@pytest.fixture(autouse=True)
+def _isolate_page_dedupe(request):
+    """
+    Truncate the page-dedupe table for every DB test in this module.
+
+    `operator_pages` (migration 022) is in B5_TABLES but not OPS_TABLES, so a
+    test on `clean_ops_tables` inherits whatever dedupe slots earlier tests
+    claimed -- and two tests here page the SAME key (`page_boom:RuntimeError`,
+    both drive the boom stage through resume_run). Inside the six-hour
+    cooldown the second test's page is suppressed as a duplicate, so its
+    `page.failed == 1` assertion measures test order instead of the code:
+    green alone, red in a full run, which is the worst failure mode a suite
+    can have. Same shape and same remedy as test_health.py's
+    `isolate_credential_sources`.
+    """
+    if "clean_ops_tables" in request.fixturenames:
+        request.getfixturevalue("clean_ops_tables").execute(
+            "TRUNCATE operator_pages"
+        )
+
+
 @pytest.fixture()
 def boom_stage():
     STAGE_REGISTRY["page_boom"] = _exploding_stage
@@ -630,3 +651,61 @@ def test_the_shared_fake_can_drive_a_whole_approval_conversation():
     # Offset acknowledgement drops what was already read -- the real semantics
     # the poll loop's cursor depends on.
     assert fake.poll_updates(updates[-1]["update_id"] + 1) == []
+
+
+# ---------------------------------------------------------------------------
+# Approval previews: the operator sees the media type they are approving
+# ---------------------------------------------------------------------------
+
+
+def test_a_video_preview_goes_through_sendVideo(monkeypatch, tmp_path):
+    """
+    Every preview used to go through sendPhoto, so an mp4 got a 400 from
+    Telegram, the fail-open handler downgraded the ask to text-only, and the
+    operator approved every VIDEO post blind -- the one media type they can
+    least judge from a caption.
+    """
+    stub_secrets(monkeypatch)
+    transport, captured = recording_transport()
+    video = tmp_path / "reel.mp4"
+    video.write_bytes(b"not really an mp4, but the transport is fake")
+
+    TelegramNotifier(transport=transport).request_approval(
+        "approve this reel?", 7, media_path=str(video)
+    )
+
+    paths = [httpx.URL(str(r.url)).path for r in captured]
+    assert any(p.endswith("/sendVideo") for p in paths), paths
+    assert not any(p.endswith("/sendPhoto") for p in paths), paths
+    # The buttons still ride on the follow-up message, exactly as before.
+    assert paths[-1].endswith("/sendMessage")
+
+
+def test_an_image_preview_still_goes_through_sendPhoto(monkeypatch, tmp_path):
+    stub_secrets(monkeypatch)
+    transport, captured = recording_transport()
+    image = tmp_path / "still.jpg"
+    image.write_bytes(b"jpeg-ish bytes")
+
+    TelegramNotifier(transport=transport).request_approval(
+        "approve this image?", 8, media_path=str(image)
+    )
+
+    paths = [httpx.URL(str(r.url)).path for r in captured]
+    assert any(p.endswith("/sendPhoto") for p in paths), paths
+    assert not any(p.endswith("/sendVideo") for p in paths), paths
+
+
+def test_an_unknown_suffix_falls_back_to_the_photo_path(monkeypatch, tmp_path):
+    """The pre-existing behaviour for exactly these files -- and if Telegram
+    refuses it, the ask still goes out text-only (the caller's fail-open)."""
+    stub_secrets(monkeypatch)
+    transport, captured = recording_transport()
+    blob = tmp_path / "artifact.bin"
+    blob.write_bytes(b"?")
+
+    TelegramNotifier(transport=transport).request_approval(
+        "approve?", 9, media_path=str(blob)
+    )
+    paths = [httpx.URL(str(r.url)).path for r in captured]
+    assert any(p.endswith("/sendPhoto") for p in paths), paths
