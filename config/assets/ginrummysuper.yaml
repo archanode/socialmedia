@@ -22,8 +22,15 @@ goal: installs                # [V] operator, 2026-09-01
 
 north_star_metric:            # [V] operator — and the dependency is now RESOLVED
   metric: installs_attributed_to_social
-  measured_via: singular_tracking_link
-  status: SOURCE_IDENTIFIED_NOT_YET_WIRED
+  measured_via: first_party_link_clicks   # D-70; singular link kept below for history
+  # STATUS CORRECTED 2026-09-11: the previous SOURCE_IDENTIFIED_NOT_YET_WIRED line
+  # survived a measurement that disproved it. Measured 2026-09-10 (block further
+  # down this file): the Singular bio link attributed ZERO organic installs in 180
+  # days. D-70 replaced it with the first-party /g/<uuid> redirector, which measures
+  # CLICKS per post — verified live (302 + one link_clicks row). CLICKS ARE NOT
+  # INSTALLS: install attribution remains a REQ-011 hypothesis until the operator's
+  # five-minute store-link test (OPERATOR-ACTIONS-2026-09-11.md §5) proves a path.
+  status: SINGULAR_DISPROVEN__FIRST_PARTY_CLICKS_LIVE
   evidence: |
     [V] The Facebook page bio CTA is already a Singular link
     (gin.sng.link/D2ghj/1517/2ixb), so attribution infrastructure EXISTS and is
@@ -216,15 +223,14 @@ channels:
       [V] The proven live path. `publications` id=2,
       platform_post_id=6a958f886436ee94a86e110b, ai_disclosed=true, 2026-08-31.
 
-      ⚠ HANDLE AMBIGUITY — RESOLVE BEFORE THE NEXT PUBLISH. The Facebook page
-      lists TWO Instagram handles: `ginrummysuper` and `ginrummy_super`. Only one
-      is seeded in the DB. This is not cosmetic: on 2026-08-31 a post meant for
-      Instagram resolved to the FACEBOOK channel because `_resolve_channels`
-      keyed on handle alone and the brand uses one @name across platforms. That
-      is now refused rather than guessed (qualify as `platform:handle`), but a
-      SECOND Instagram handle is a new way for the same class of mistake to
-      happen — this time picking the wrong Instagram. Confirm which is live and
-      make the DB row match.
+      ✅ HANDLE AMBIGUITY RESOLVED — see `handle_ambiguity_resolved` further down
+      this file: the operator confirmed `ginrummysuper` is the live handle
+      (2026-09-01), the seeded DB row (channels.id=4) already matches, no DB
+      change needed. This
+      note previously carried the open warning; it is rewritten (2026-09-11)
+      because a session reading only this channels block was stalling a publish
+      on a question the file had already answered — the exact
+      two-records-drifting defect the file header warns about.
   - platform: facebook
     handle: "@ginrummysuper"
     db_channel_id: 5
@@ -459,6 +465,85 @@ voice:
     - "Second person, short sentences, no exclamation stacking."
     - "Never talk down about age or tech literacy. No 'even grandma can play'."
     - "Emoji: sparing, max 1–2, no slot/money emoji (🎰 💰 🤑) — see never_say."
+
+# ------------------------------------- operator growth directives (Facebook)
+# SOURCE: "Gin Rummy Super — The Ultimate Facebook Growth & Page Virality Guide",
+# supplied by the operator 2026-09-11 (PDF at repo root). These are OPERATOR
+# DIRECTIVES, which is what makes them admissible: every algorithm claim inside
+# them is [M] at best (no primary source), so each one is encoded as a TACTIC
+# UNDER TEST with the REQ-011 hypothesis named — never as a fact about the
+# algorithm. The strategy cascade reads this block as binding tactical guidance
+# for the facebook channel; the learning loop is what confirms or retires each.
+facebook_growth_directives:
+  provenance: operator_supplied_guide_2026_09_11
+
+  # Link placement: no outbound link in the FB caption body; caption points to
+  # the comments; the tracked /g/<uuid> link goes out as the FIRST COMMENT
+  # immediately after publish. [M] "algorithm penalizes outbound caption links"
+  # — encoded as the tactic, not the claim. REQ-002 disclosure STAYS in the
+  # caption; only the LINK moves. Hypothesis: first-comment posts beat
+  # caption-link posts on reach percentile at equal attributes.
+  link_placement: first_comment
+  caption_link_pointer: "Link to play in the comments!"
+
+  # The first hour after publishing is treated as the engagement window: own-post
+  # comments get replies as fast as the cadence allows (REQ-003-clean — replies
+  # on OUR posts only, no outbound engagement). [M] "rapid initial traction"
+  # prior; the reply path itself is just good community practice either way.
+  engagement_window_minutes: 60
+  reply_target_minutes: 15
+
+  # Weekly content blueprint — five posts/week, each slot mapped to the pillars
+  # and formats the system already has. 5/wk sits INSIDE REQ-012's exploration
+  # band (ceil(0.15*5)=1 slot → 20% ∈ [15%,25%]), unlike the guide-adjacent 7/wk
+  # which the frequency module refuses on band arithmetic. The SMM treats slots
+  # as calendar priors, not a cage: exploration slots still explore.
+  posts_per_week: 5
+  weekly_blueprint:
+    - day: monday
+      format: reel
+      blueprint: >-
+        "Did they really just drop that?" — fast-cut gameplay of an opponent
+        discarding exactly the card needed for Gin; freeze-frame the card
+        mid-air. Goal: shares + watch time.
+    - day: wednesday
+      format: image
+      blueprint: >-
+        "What's your discard play?" — a realistic endgame hand state posed as an
+        open question (break the pair or hold?). Goal: comment velocity. Maps to
+        the play_smarter pillar.
+    - day: friday
+      format: reel
+      blueprint: >-
+        Relatable humor — the panic of a 20+ deadwood knock, split-screen/meme
+        framing. Goal: shares and tags.
+    - day: saturday
+      format: video
+      blueprint: >-
+        Streak showcase — a visual scoreboard / animated sequence of a real top
+        player's win streak, inviting challengers. Goal: follower conversion.
+    - day: sunday
+      format: image
+      blueprint: >-
+        Weekly strategy tip + coin-boost visual with the tracked link in the
+        first comment. Goal: direct installs (clicks).
+
+  # Boost protocol — MANUAL paid amplification, never automated spend: a post
+  # that clears 6% engagement rate at 24-72h is surfaced on the dashboard as a
+  # boost candidate for the operator to boost in Meta Ads Manager ("use existing
+  # post", post-engagement objective, friends-of-page-fans targeting per the
+  # guide). 6% is the guide's own threshold, [M]. Early read is REQ-004-legal:
+  # it triggers operator reporting, never a strategy change.
+  boost_candidate_engagement_rate: 0.06
+  boost_candidate_window_hours: [24, 72]
+
+  # Paid budget split (manual, Meta Ads Manager — outside this system's spend):
+  # 60% page growth / 40% post amplification of a $200-300/mo pool; CPL target
+  # <$0.15, pause a creative >$0.25/follower; NO app-install campaigns from this
+  # pool (guide's capital-loss warning). Recorded so the CMO's monthly strategy
+  # reasons about organic+paid together without ever spending itself.
+  paid_split: {page_growth: 0.6, post_amplification: 0.4}
+  paid_pool_usd_monthly: [200, 300]
 
 # --------------------------------------------------------- content pillars
 # PROPOSED — rough by design, CMO revises. Mapped to features that actually ship.
