@@ -57,7 +57,7 @@ from __future__ import annotations
 
 import json
 from decimal import Decimal
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -383,6 +383,7 @@ def assemble_caption(
     platform: str,
     rules: compliance.ComplianceRules,
     attribution_url: str | None = None,
+    also_published_to: Sequence[str] = (),
 ) -> str:
     """
     Build the exact string that gets published, from the copy object's fields.
@@ -398,8 +399,28 @@ def assemble_caption(
     """
     parts: list[str] = [copy_set.caption.strip()]
 
+    # EVERY platform this caption will reach, not just the one it was briefed
+    # for. ONE caption is written per content item and the item is then
+    # published to every channel its format allows -- so a reel briefed for
+    # Instagram also goes to Facebook, and Facebook is the platform whose
+    # disclosure lives in the words (D-49, because Zernio exposes no disclosure
+    # field for it at all).
+    #
+    # Checked against the union on 2026-09-11, after the first reel was approved
+    # by the operator, published to Instagram, and REFUSED on Facebook for a
+    # missing disclosure. The refusal was correct; the caption was written
+    # before anyone asked where it was going.
+    #
+    # WHY NOT APPEND IT AT PUBLISH TIME, which is where the destination is
+    # certain: because the operator approves the caption in Telegram, and
+    # editing it afterwards means the text that went out is not the text that
+    # was approved. It also has to happen before `payload_builders` refuses to
+    # build the post -- and that refusal is a real last line which stays exactly
+    # as strict, rather than becoming unreachable because something upstream
+    # always fixes its input.
+    destinations = {platform, *(p for p in also_published_to if p)}
     if (
-        platform in rules.caption_disclosure_platforms
+        destinations & set(rules.caption_disclosure_platforms)
         and compliance.AI_DISCLOSURE_CAPTION_MARKER
         not in copy_set.caption.casefold()
     ):
@@ -437,6 +458,7 @@ def generate_copy(
     occasion_brief: str,
     content_uuid: str | None = None,
     attribution_url: str | None = None,
+    also_published_to: Sequence[str] = (),
     model_call: Callable[..., Any] | None = None,
     max_budget_usd: float | None = None,
     llm_cost_usd: Decimal | str = COPY_LLM_COST_USD,
@@ -560,6 +582,7 @@ def generate_copy(
         platform=platform,
         rules=rules,
         attribution_url=caption_link,
+        also_published_to=also_published_to,
     )
 
     verdict = compliance.check_caption(

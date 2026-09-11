@@ -422,13 +422,31 @@ def _publish_body(
     settings = dict(post_info)
 
     content = settings.pop("caption", None)
+    # POPPED, like `caption` and `mediaItems`, so it can never reach
+    # `platformSpecificData`. It describes the media, it is not platform data,
+    # and the pass-through below would otherwise put an invented key on the wire.
+    media_type = str(settings.pop("mediaType", "") or "").strip().lower()
     media_items = settings.pop("mediaItems", None)
     if media_items is None:
         # The single-asset path: the orchestrator uploaded one file and passes
         # its public URL separately. Facebook supplies its own list (built by
         # `build_facebook_post_info`, which needs the media at BUILD time for
         # REQ-029); Instagram does not.
-        media_items = [{"type": "image", "url": asset_path}]
+        #
+        # THE TYPE WAS HARDCODED "image" HERE AND IT COST A REEL. On 2026-09-11
+        # an approved video reel was refused by the bridge with "Instagram Image
+        # 1: Failed to validate Instagram image: unrecognized file format" --
+        # Zernio had been told the mp4 was a photo, so it validated it as one.
+        # The operator had already approved the post; the failure landed on the
+        # far side of a human decision, which is the worst place for it.
+        #
+        # It cannot be sniffed from the path: `asset_path` is the PUBLIC URL,
+        # and D-35 makes that key the bare content uuid with no extension. So
+        # the kind travels from `content_items.kind` through `post_info_for`,
+        # and an absent or unrecognised value falls back to "image" -- the
+        # pre-2026-09-11 behaviour, so a caller that has not been updated
+        # publishes exactly what it published before rather than nothing.
+        media_items = [{"type": media_type or "image", "url": asset_path}]
 
     normalised = []
     for item in media_items:

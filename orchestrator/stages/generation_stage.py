@@ -210,6 +210,51 @@ class ItemBrief:
     params: dict[str, Any] = dataclasses.field(default_factory=dict)
 
 
+def _other_target_platforms(
+    conn: Any, asset_id: int, content_item_id: int, briefed_for: str
+) -> tuple[str, ...]:
+    """
+    The OTHER platforms this item's format will publish to, besides its own.
+
+    Deliberately the same rule `ops.publish_tick._targets_for` applies at
+    publish time -- an active channel whose platform supports this item's
+    format -- because a caption written for a destination list that disagrees
+    with the real one is the bug this exists to prevent, one step removed.
+
+    Returns () rather than raising if anything is missing. A caption is still
+    publishable to the platform it was briefed for; being unable to name the
+    others must not stop the post being written.
+    """
+    try:
+        row = conn.execute(
+            "SELECT format FROM content_attributes WHERE content_item_id = %s",
+            (content_item_id,),
+        ).fetchone()
+        content_format = (row or [None])[0]
+        rows = conn.execute(
+            "SELECT DISTINCT platform FROM channels WHERE asset_id = %s "
+            "AND status = 'active'",
+            (asset_id,),
+        ).fetchall()
+    except Exception:  # noqa: BLE001
+        return ()
+
+    briefed = str(briefed_for or "").strip().lower()
+    platforms = [str(r[0]).strip().lower() for r in rows]
+    if not content_format:
+        # No calendar row: the format cannot narrow anything, so every active
+        # platform is a candidate. Over-disclosing costs one sentence.
+        return tuple(p for p in platforms if p and p != briefed)
+
+    from agents.hypotheses import PLATFORM_FORMATS
+
+    return tuple(
+        p
+        for p in platforms
+        if p and p != briefed and content_format in (PLATFORM_FORMATS.get(p) or {})
+    )
+
+
 def run_generation_stage(
     run_id: int,
     stage_id: int,
@@ -637,6 +682,21 @@ def run_generation_stage(
                 # needs the identifier however the link reaches a human. Only
                 # the CAPTION is per-channel.
                 attribution_url=attribution_url if link_in_caption else None,
+                # WHERE ELSE THIS CAPTION IS GOING. One caption is written per
+                # item, for the platform the brief names, and the item then
+                # publishes to every channel its FORMAT allows -- a reel goes to
+                # Instagram and Facebook both. Facebook's AI disclosure lives in
+                # the words (D-49), so a caption briefed for Instagram arrived
+                # there undisclosed and was refused by REQ-002 on 2026-09-11,
+                # after the operator had approved it and Instagram had already
+                # published it.
+                #
+                # Told here rather than fixed at publish time on purpose: the
+                # operator approves this text in Telegram, and appending to it
+                # afterwards would publish something they did not read.
+                also_published_to=_other_target_platforms(
+                    conn, asset_id, item["id"], brief.platform
+                ),
             )
         except (CopyGenerationFailed, CopyRefused) as exc:
             # Both are already dead-lettered by `generate_copy` (REQ-030 for the

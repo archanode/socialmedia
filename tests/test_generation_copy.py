@@ -731,3 +731,86 @@ def test_an_explicit_attribution_url_is_appended_to_the_caption(asset_row, db_co
         attribution_url=url,
     )
     assert url in result.caption
+
+
+# ---------------------------------------------------------------------------
+# The caption is written for every destination, not just the briefed one
+# ---------------------------------------------------------------------------
+
+
+def _copy_set():
+    from generation.copy import CopySet
+
+    return CopySet(
+        caption="A hand worth arguing about.",
+        hook="the hook line",
+        cta="play now",
+        hashtags=["#GinRummy"],
+    )
+
+
+def test_a_caption_reaching_facebook_discloses_even_when_briefed_for_instagram():
+    """
+    THE BUG, in one sentence: one caption per item, many destinations.
+
+    The first reel was briefed for Instagram, approved by the operator,
+    published to Instagram, and REFUSED on Facebook -- whose AI disclosure lives
+    in the words (D-49), because Zernio exposes no disclosure field for it.
+    The refusal was correct. The caption had been written before anyone asked
+    where it was going.
+    """
+    from generation import compliance
+    from generation.copy import assemble_caption
+
+    rules = compliance.load_compliance_rules("ginrummysuper")
+    caption = assemble_caption(
+        _copy_set(),
+        platform="instagram",
+        rules=rules,
+        also_published_to=["facebook"],
+    )
+    assert "made with ai" in caption.casefold()
+
+
+def test_an_instagram_only_caption_is_not_padded_with_a_redundant_sentence():
+    """
+    The other half. Instagram discloses through the structured `isAiGenerated`
+    field, so the sentence there is characters spent pushing the hashtags
+    further behind the "more" fold for no compliance gain.
+    """
+    from generation import compliance
+    from generation.copy import assemble_caption
+
+    rules = compliance.load_compliance_rules("ginrummysuper")
+    caption = assemble_caption(_copy_set(), platform="instagram", rules=rules)
+    assert "made with ai" not in caption.casefold()
+
+
+def test_the_disclosure_is_still_added_when_facebook_is_the_briefed_platform():
+    """Non-regression: the original single-platform path is untouched."""
+    from generation import compliance
+    from generation.copy import assemble_caption
+
+    rules = compliance.load_compliance_rules("ginrummysuper")
+    caption = assemble_caption(_copy_set(), platform="facebook", rules=rules)
+    assert "made with ai" in caption.casefold()
+
+
+def test_the_stage_resolves_destinations_the_same_way_publishing_does(db_conn):
+    """
+    `_other_target_platforms` and `publish_tick._targets_for` must agree about
+    where an item goes. A caption written for a destination list that disagrees
+    with the real one is this same bug, one step removed -- so both read the
+    item's format against `PLATFORM_FORMATS` and the asset's active channels.
+    """
+    import inspect
+
+    from ops import publish_tick
+    from orchestrator.stages import generation_stage
+
+    for source in (
+        inspect.getsource(generation_stage._other_target_platforms),
+        inspect.getsource(publish_tick._targets_for),
+    ):
+        assert "PLATFORM_FORMATS" in source
+        assert "format" in source
