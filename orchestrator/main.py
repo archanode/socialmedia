@@ -45,6 +45,7 @@ import sys  # noqa: E402
 
 from db.client import close_pool, get_conn, log_event  # noqa: E402
 from notify import build_notifier  # noqa: E402
+from ops.publish_tick import run_publish_tick  # noqa: E402
 from ops.preflight import (  # noqa: E402
     check_model_call_dependencies,
     describe,
@@ -203,6 +204,51 @@ def trigger_generation_pipeline(notifier=None) -> dict[str, str]:
                 logger.exception("generation run %s failed for %s", run_id, slug)
                 statuses[slug] = f"error: {type(exc).__name__}: {exc}"
     logger.info("generation tick: %s", statuses)
+    return statuses
+
+
+PUBLISH_PIPELINE_TYPE = "publish"
+
+
+def trigger_publish_pipeline(notifier=None) -> dict[str, str]:
+    """
+    Offer every gate-passed item to the operator, and post what they approve.
+
+    THE HALF THAT WAS MISSING. Five triggers were registered and none of them
+    published; `submit_variant` was reachable only from a hand-run CLI
+    subcommand, so an item that passed every gate sat at `generated` forever and
+    every post this system made went out because a person typed a command.
+
+    It does NOT run inside the pipeline state machine, unlike its four siblings,
+    and that is deliberate rather than an omission. `pipeline_runs` exists to
+    make a multi-stage sequence resumable after a crash; this is one call per
+    item with its own durable record already -- a pending `approvals` row -- and
+    wrapping it in a run would add a second, weaker notion of "where did this
+    get to" beside the one REQ-001 already relies on.
+
+    Assets in sequence, failures recorded and stepped past, for
+    `trigger_generation_pipeline`'s reason: these are independent acts, and one
+    asset's refused payload must not stop another asset's post being offered.
+    """
+    notifier = notifier if notifier is not None else build_notifier()
+    statuses: dict[str, str] = {}
+    with get_conn() as conn:
+        assets = conn.execute(
+            "SELECT id, slug FROM assets WHERE status = 'active' ORDER BY id"
+        ).fetchall()
+        for asset_id, slug in assets:
+            try:
+                summary = run_publish_tick(conn, asset_id, notifier=notifier)
+                conn.commit()
+                statuses[slug] = (
+                    f"asked={len(summary['asked'])} "
+                    f"published={len(summary['published'])} "
+                    f"unanswered={len(summary.get('unanswered', []))}"
+                )
+            except Exception as exc:
+                logger.exception("publish tick failed for %s", slug)
+                statuses[slug] = f"error: {type(exc).__name__}: {exc}"
+    logger.info("publish tick: %s", statuses)
     return statuses
 
 

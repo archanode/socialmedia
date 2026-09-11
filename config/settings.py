@@ -377,6 +377,27 @@ def get_pairwise_correlation_ceiling() -> float:
     return ceiling
 
 
+def publish_trigger_enabled() -> bool:
+    """
+    Whether the scheduler registers a recurring `publish` trigger.
+
+    Absent or null reads as FALSE, matching the other four flags in this family,
+    and the same reasoning holds: an unset flag means "do not act on a cadence
+    nobody chose", which is already the safe direction, so this reader does not
+    raise the way the governance-number readers do.
+
+    WHAT IT DOES AND DOES NOT TURN ON is worth being exact about, because the
+    word "publish" reads more alarming than the thing is. Both live channels are
+    `gated`, so the tick this enables ASKS -- it inserts a pending approval and
+    sends the operator the post and its image -- and publishes only what comes
+    back approved. Turning it on does not grant the system permission to post;
+    it grants permission to raise the question without a human running a
+    command first. Autonomy lives in `channels.autonomy_level`, where an
+    operator set it deliberately, and not here.
+    """
+    return bool(load_invariants().get("publish_trigger_enabled") or False)
+
+
 def research_trigger_enabled() -> bool:
     """
     Whether the scheduler registers a recurring `research` trigger.

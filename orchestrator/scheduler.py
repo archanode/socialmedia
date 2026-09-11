@@ -39,6 +39,15 @@ logger = logging.getLogger(__name__)
 # waiting out a full interval on top of the threshold.
 REAPER_INTERVAL_MINUTES = 2
 
+#: How often gate-passed work is offered to the operator.
+#:
+#: Ten minutes, shorter than generation's thirty, because this tick is cheap and
+#: its latency is felt by a person. It makes no model call and no vendor call --
+#: it reads a table and, at most, sends a Telegram message -- so the cost of
+#: running it often is close to nothing, while the cost of running it rarely is
+#: an approved post sitting unpublished for half an hour.
+PUBLISH_INTERVAL_MINUTES = 10
+
 # The health job (plan 01-06). Ten minutes is short enough that a stall is
 # noticed within one reaper-recovery window of it becoming undeniable, and long
 # enough that the checks' handful of aggregate queries are free.
@@ -71,6 +80,7 @@ JOB_DEFAULTS = {
 def build_scheduler(
     *,
     register_tracer: bool = True,
+    register_publish: bool | None = None,
     register_reaper: bool = True,
     register_ops: bool = True,
     register_generation: bool | None = None,
@@ -139,6 +149,32 @@ def build_scheduler(
             trigger="interval",
             minutes=GENERATION_INTERVAL_MINUTES,
             id="trigger:generation",
+            replace_existing=True,
+            kwargs={"notifier": notifier},
+        )
+
+    if register_publish is None:
+        register_publish = settings.publish_trigger_enabled()
+
+    if register_publish:
+        from orchestrator.main import trigger_publish_pipeline
+
+        # OFF BY DEFAULT like its siblings, but for a different reason, and the
+        # difference is worth stating so nobody "fixes" it by leaving it on.
+        # The others are off because they SPEND. This one is off because it
+        # speaks to a human: it decides when the operator is asked to approve a
+        # post, and a cadence nobody chose for that is a cadence that trains
+        # somebody to tap Approve without reading.
+        #
+        # It cannot publish anything the operator has not approved -- both live
+        # channels are `gated`, and the autonomy decision lives in
+        # `channels.autonomy_level` -- so turning it on grants permission to
+        # ASK, not to post.
+        scheduler.add_job(
+            trigger_publish_pipeline,
+            trigger="interval",
+            minutes=PUBLISH_INTERVAL_MINUTES,
+            id="trigger:publish",
             replace_existing=True,
             kwargs={"notifier": notifier},
         )
