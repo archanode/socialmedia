@@ -51,7 +51,17 @@ REJECTED = "rejected"
 
 #: Lanes whose generation is expensive enough to be worth a human read first.
 #: `image` is deliberately absent -- see the module docstring.
-GATED_LANES = frozenset({"video"})
+#:
+#: EMPTY as of 2026-09-12, operator directive "unpause video too": video now
+#: renders and auto-publishes like images, with no script pre-approval. This
+#: REVERSES the 2026-09-11 instruction this module was built for -- and the
+#: operator was told, and accepted, both halves of the cost: (1) the human
+#: quality check that caught the garbled-card / casino-table renders is gone,
+#: and (2) this gate also protected the video BUDGET (art-direction approves
+#: the script before ~$1.65 of Kling clips render), so unapproved scripts now
+#: spend credits. REQ-009's spend cap and the credit-reserve floor still bound
+#: the total. Re-gate by putting "video" back in this set.
+GATED_LANES: frozenset[str] = frozenset()
 
 
 class BriefDecisionRequired(ValueError):

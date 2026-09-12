@@ -118,14 +118,15 @@ def test_a_decision_is_not_overwritten_by_a_later_one(item, db_conn):
     assert brief_record(db_conn, item["item_id"])["decision"] == APPROVED
 
 
-def test_images_are_not_gated():
+def test_nothing_is_gated_after_the_video_unpause():
     """
-    A still is one call at two credits and the QA gates already catch what goes
-    wrong with them. Asking a human to read a scene prompt to save two credits
-    spends the scarcer resource -- operator attention -- to protect the cheaper
-    one, and a queue people stop reading is worse than no queue.
+    GATED_LANES is empty as of the 2026-09-12 operator directive "unpause video
+    too": video now renders and auto-publishes like images, with no script
+    pre-approval (the operator accepted losing both the quality read and the
+    budget pre-approval -- see the module docstring). Images were never gated
+    to begin with. Re-gating is putting a lane name back in this set.
     """
-    assert "video" in GATED_LANES
+    assert GATED_LANES == frozenset()
     assert "image" not in GATED_LANES
 
 
