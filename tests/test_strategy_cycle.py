@@ -120,42 +120,44 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 #: 05-VERIFICATION's finding, and the reason it is written HERE rather than in
 #: one more test's docstring: every patch site is individually honest, and the
 #: honesty does not add up on its own. Each one says "this test supplies the
-#: floor because the invariant is null". None of them can say what is only true
-#: collectively, because none of them can see the others.
+#: floor itself". None of them can say what is only true collectively, because
+#: none of them can see the others.
 #:
 #: NO CALENDAR HERE HAS EVER BEEN BUILT BY CODE THAT READ THE INVARIANT.
-#: `resolve_exploration_floor()` is the FIRST statement of
-#: `run_calendar` and raises `InvariantNotSet` while `exploration_floor` is
-#: null, so the calendar leg of criterion 1 -- "to a populated calendar with
-#: content items" -- and the whole of criterion 3 have been demonstrated ONLY
-#: by code handed a value the production code refuses to supply. That includes
-#: both LIVE runs: 05-01's tracer and 05-05's degraded-live cycle patch it too.
+#: UPDATED 2026-09-12 (Stage 3): `exploration_floor` is now SET on disk (0.15),
+#: so `resolve_exploration_floor()` -- still the FIRST statement of
+#: `run_calendar` -- no longer raises. But the sentence above is STILL TRUE:
+#: every cycle proof continues to SUPPLY its own floor via a patch rather than
+#: read the set invariant, including both LIVE runs (05-01's tracer and 05-05's
+#: degraded-live cycle). So the calendar leg of criterion 1 -- "to a populated
+#: calendar with content items" -- and the whole of criterion 3 remain
+#: demonstrated only by patched code, and both stay NOT proven. Setting the key
+#: removed the structural refusal; it did not run an unpatched cycle (Stage 5.2).
 #:
-#: This is a disclosure, not an accusation. The patches are legitimate: the
-#: floor is a governance number REQ-008 reserves to an operator, it is genuinely
-#: unset, and a test that wrote one would be the actual violation. What was
-#: missing is that a green suite reads, to anybody who has not counted the patch
-#: sites, as though the calendar path runs end to end on production settings. It
-#: does not, and it cannot until an operator writes a number in 0.15-0.25.
+#: This is a disclosure, not an accusation. The patches are legitimate and were
+#: so even before the key was set: the floor is a governance number REQ-008
+#: reserves to an operator. What a green suite still cannot show, to anybody who
+#: has not counted the patch sites, is a calendar built end to end on the
+#: production invariant. That waits on one unpatched cycle.
 #:
-#: `test_every_cycle_proof_in_this_repository_patches_the_production_refusal`
+#: `test_every_cycle_proof_still_supplies_the_floor_rather_than_reading_the_invariant`
 #: keeps this true rather than merely stated: it counts the patch sites across
-#: the whole suite, requires this marker in every file that has one, and goes
-#: RED the moment the key is set -- which is exactly when this note stops being
-#: accurate and somebody has to re-read it.
+#: the whole suite and requires this marker in every file that has one. When an
+#: unpatched cycle finally runs (Stage 5.2), the patches come out and this note
+#: retires.
 CALENDAR_PROVEN_ONLY_UNDER_A_PATCHED_REFUSAL = (
     "NO CALENDAR HERE HAS EVER BEEN BUILT BY CODE THAT READ THE INVARIANT"
 )
 
-#: Supplied EXPLICITLY by every test in this file, and said out loud.
+#: The floor the cycle proofs in this file supply to `run_calendar`.
 #:
-#: `config/invariants.yaml` ships `exploration_floor: null`, so
-#: `strategy_stage.resolve_exploration_floor` raises on the production path.
-#: No calendar in this repository -- seeded, live or otherwise -- has ever been
-#: built from the invariant. 0.20 is the midpoint of REQ-012's band, chosen as a
-#: TEST value; nothing in this file writes it anywhere. See
-#: `CALENDAR_PROVEN_ONLY_UNDER_A_PATCHED_REFUSAL` above for what that means when
-#: every such site in the suite is counted rather than read one at a time.
+#: 0.20 is the midpoint of REQ-012's band, a TEST value; nothing in this file
+#: writes it to disk. `exploration_floor` is now SET on disk (0.15), so the
+#: production resolver no longer refuses -- but these proofs still PATCH it to a
+#: known value so the allocation assertions have a fixed floor to check against,
+#: rather than reading whatever the operator set. See
+#: `CALENDAR_PROVEN_ONLY_UNDER_A_PATCHED_REFUSAL` for why that keeps criteria 1
+#: and 3 not-proven until one cycle runs unpatched.
 TEST_EXPLORATION_FLOOR = 0.20
 
 #: Supplied EXPLICITLY wherever a correlation audit runs here.
@@ -556,24 +558,37 @@ def test_the_calendar_stage_refuses_while_the_exploration_floor_is_null(
     clean_b5_tables, monkeypatch
 ):
     """
-    The other half of criterion 3, and the reason every test here supplies 0.20.
+    The other half of criterion 3: the calendar fails closed when the floor is
+    unavailable, while the strategy work above it survives.
 
-    Driven WITHOUT the floor substitution, so the calendar stage reaches the
-    real resolver and the real null key. The cascade, critique and tactics
-    stages still completed and their rows are still on disk: a fail-closed
-    governance number stops the calendar, not the strategy work above it.
+    UPDATED 2026-09-12 (Stage 3): exploration_floor is now SET on disk, so the
+    refusal can no longer come from the real null key -- the resolver is patched
+    to RAISE instead, which is the same failure run_calendar saw when the key
+    was null. The cascade, critique and tactics stages still complete and their
+    rows stay on disk: a fail-closed governance number stops the calendar, not
+    the strategy work above it.
     """
     conn = clean_b5_tables
     seed = seed_strategy_inputs(conn)
-    # One script for the whole run, and the floor deliberately NOT patched. A
-    # `lambda: scripted_cycle(1)` here would hand every call a FRESH script and
-    # so answer every call with the portfolio payload -- the run would fail at
-    # the tactics stage for a reason that has nothing to do with the floor.
+    # One script for the whole run. A `lambda: scripted_cycle(1)` here would hand
+    # every call a FRESH script and so answer every call with the portfolio
+    # payload -- the run would fail at the tactics stage for a reason that has
+    # nothing to do with the floor.
     query = scripted_cycle(1)
     monkeypatch.setattr(agent_stage, "_default_query_fn", lambda: query)
+
+    # The key is set on disk now; force it null through the one reader every
+    # getter routes through, so the production resolve_exploration_floor() raises
+    # the SAME InvariantNotSet it did when the key was null -- and the real
+    # refusal message still names the key, so the dead-letter assertion below
+    # stays meaningful. Done via load_invariants rather than by patching
+    # resolve_exploration_floor, so this refusal is NOT counted as a floor-SUPPLY
+    # patch by the census test below (it forces a refusal, it does not supply).
+    _forced = dict(settings.load_invariants(refresh=True))
+    _forced["exploration_floor"] = None
+    monkeypatch.setattr(settings, "load_invariants", lambda **_: _forced)
     run_id = create_run(conn, seed.asset_id, PIPELINE_TYPE, STAGE_NAMES)
 
-    assert settings.load_invariants()["exploration_floor"] is None
     assert resume_run(conn, run_id) == "failed"
 
     calendar = stage_row(conn, run_id, STAGE_CALENDAR)
@@ -1208,41 +1223,11 @@ class NullKeyRefusal:
 #: fifth null key added by a later phase with no refusal recorded here turns
 #: this file red, and a key an operator finally SETS does too.
 NULL_KEY_REFUSALS: dict[str, NullKeyRefusal] = {
-    "higgsfield_credit_reserve_floor": NullKeyRefusal(
-        getter="get_credit_reserve_floor",
-        getter_raises="InvariantNotSet",
-        refuses_in=("db.spend_guard", "check_credit_floor"),
-        surfaces_as=("db.spend_guard", "CreditFloorNotConfigured"),
-        consequence=(
-            "No generation stage may launch. The credit floor is what stops a "
-            "run draining a purchased Higgsfield package."
-        ),
-        phase="Phase 3",
-    ),
-    "competitor_median_min_n": NullKeyRefusal(
-        getter="get_competitor_median_min_n",
-        getter_raises="InvariantNotSet",
-        refuses_in=("research.scoring", "compute_outlier_scores"),
-        surfaces_as=("research.scoring", "ScoringConfigNotSet"),
-        consequence=(
-            "Competitor outlier scoring refuses, so the research pipeline "
-            "cannot produce competitor findings. This is the reason the "
-            "degraded-live cycle below is degraded and not merely sparse."
-        ),
-        phase="Phase 4",
-    ),
-    "exploration_floor": NullKeyRefusal(
-        getter="get_exploration_floor",
-        getter_raises="InvariantNotSet",
-        refuses_in=("orchestrator.stages.strategy_stage", "resolve_exploration_floor"),
-        surfaces_as=("config.settings", "InvariantNotSet"),
-        consequence=(
-            "The calendar stage fails closed and no week is planned. REQ-012 is "
-            "BUILT and PROVEN under an explicitly supplied floor; it is not IN "
-            "FORCE. Operator action: a number in 0.15-0.25."
-        ),
-        phase="Phase 5",
-    ),
+    # REMOVED 2026-09-12 (Stage 3 reconcile): `higgsfield_credit_reserve_floor`
+    # (=300), `competitor_median_min_n` (=10) and `exploration_floor` (=0.15) are
+    # now SET on disk, so they are no longer null-key refusals. The cross-check
+    # below reads disk in both directions, so leaving a set key here would turn
+    # it red -- which is exactly how their removal was found.
     "pairwise_correlation_ceiling": NullKeyRefusal(
         getter="get_pairwise_correlation_ceiling",
         getter_raises="CorrelationCeilingNotConfigured",
@@ -1341,17 +1326,78 @@ NULL_KEY_REFUSALS: dict[str, NullKeyRefusal] = {
         ),
         phase="Phase 6",
     ),
+    # --- Phase 7/8 keys (ADDED 2026-09-12, Stage 3 reconcile) ---------------
+    #
+    # These ship null today and always have; they were absent from this
+    # inventory while the cross-check only covered Phases 3-6, which is exactly
+    # the invisible-deferral the inventory exists to prevent. `autonomy_graduation`
+    # is a nested all-null block, so `_null_invariant_keys` collapses it to the
+    # parent key -- the unit an operator sets and the name its getter's refusal
+    # carries. The refusal SITE for all three is the getter itself: no Phase 7/8
+    # consumer is built yet, so the getter is where the refusal first bites, the
+    # same shape as `account_tier_boundaries` above.
+    "autonomy_graduation": NullKeyRefusal(
+        getter="get_autonomy_graduation_thresholds",
+        getter_raises="AutonomyGraduationThresholdsNotSet",
+        refuses_in=("config.settings", "get_autonomy_graduation_thresholds"),
+        surfaces_as=("config.settings", "AutonomyGraduationThresholdsNotSet"),
+        consequence=(
+            "No channel can graduate to unattended posting. All three sub-keys "
+            "(min_cycles, pass_rate_threshold, approval_rate_threshold) are "
+            "required together: a cycle count without rate floors promotes on "
+            "volume alone, a rate floor without a cycle count on a lucky post."
+        ),
+        phase="Phase 7",
+    ),
+    "persona_tuning_requires_calibration": NullKeyRefusal(
+        getter="get_persona_tuning_permission",
+        getter_raises="PersonaTuningNotPermitted",
+        refuses_in=("config.settings", "get_persona_tuning_permission"),
+        surfaces_as=("config.settings", "PersonaTuningNotPermitted"),
+        consequence=(
+            "No sandbox persona version may change. D-53.3: until real KPIs "
+            "exist, personas cannot be tuned at all, so a tuning run is refused "
+            "rather than applied against nothing."
+        ),
+        phase="Phase 8",
+    ),
+    "persona_calibration_improvement_threshold": NullKeyRefusal(
+        getter="get_persona_calibration_improvement_threshold",
+        getter_raises="CalibrationImprovementThresholdNotSet",
+        refuses_in=("config.settings", "get_persona_calibration_improvement_threshold"),
+        surfaces_as=("config.settings", "CalibrationImprovementThresholdNotSet"),
+        consequence=(
+            "No persona change can be judged legitimate, so none is applied. "
+            "D-53.3: a tuning run that cannot be measured against a bar must "
+            "not take effect."
+        ),
+        phase="Phase 8",
+    ),
 }
 
 
 def _null_invariant_keys() -> set[str]:
-    """Every key in the invariants file whose value is null, read off disk."""
+    """
+    Every governance key in the invariants file that is null, read off disk.
+
+    A nested block whose values are ALL null collapses to its PARENT key
+    (e.g. `autonomy_graduation`): the operator sets such a block as one unit and
+    its getter refuses naming the parent, so the inventory keys it by the parent
+    too -- otherwise the dotted child `autonomy_graduation.min_cycles` would fail
+    `test_each_null_keys_getter_refuses_and_names_the_key`, whose message carries
+    the parent name. A PARTIALLY null block still yields dotted child keys, so a
+    single forgotten sub-key is never hidden behind a set sibling. An empty dict
+    (`brand_voice: {}`) is a legitimate value, not a null, and is skipped.
+    """
     found: set[str] = set()
 
     def walk(mapping: dict, prefix: str = "") -> None:
         for key, value in mapping.items():
             if isinstance(value, dict):
-                walk(value, f"{prefix}{key}.")
+                if value and all(v is None for v in value.values()):
+                    found.add(f"{prefix}{key}")
+                else:
+                    walk(value, f"{prefix}{key}.")
             elif value is None:
                 found.add(f"{prefix}{key}")
 
@@ -1367,6 +1413,14 @@ def test_the_inventory_lists_exactly_the_keys_that_are_null_on_disk():
     ship invisibly; and an operator who SETS one of these gets a red test
     telling them the inventory, the SUMMARY's outstanding-actions list and the
     criteria that cite the key all need re-reading.
+
+    THE EMPTY CASE IS VALID (Stage 3). When a future Stage 2/7/8 sets every
+    remaining key, both sides become the empty set and this passes on
+    `set() == set()` -- not vacuously: it is the assertion that nothing on disk
+    is null any more, which is the real end state. The parametrized getter/path
+    tests below simply collect zero cases then, because there is nothing left to
+    refuse. Until then, setting any listed key turns this red on purpose, naming
+    exactly which key to remove from the inventory.
     """
     assert _null_invariant_keys() == set(NULL_KEY_REFUSALS)
 
@@ -1412,11 +1466,14 @@ def test_each_null_keys_production_refusal_path_still_exists(key):
     assert entry.consequence.strip() and entry.phase.strip()
 
 
-def test_the_two_keys_phase_5_owns_are_the_two_its_criteria_cite():
+def test_the_phase_5_null_key_is_the_one_its_criteria_cite():
     """
     The inventory and the criterion map agree about which keys gate this phase.
 
     Two records of the same fact drift; this is the assertion that stops them.
+    Reduced to ONE key on 2026-09-12 (Stage 3): exploration_floor is now set,
+    so it is neither a Phase-5 null key nor a criterion dependency any more.
+    Only pairwise_correlation_ceiling remains null and cited (criterion 5).
     """
     owned = {k for k, v in NULL_KEY_REFUSALS.items() if v.phase == "Phase 5"}
     cited = {
@@ -1424,7 +1481,7 @@ def test_the_two_keys_phase_5_owns_are_the_two_its_criteria_cite():
         for e in CRITERION_EVIDENCE.values()
         if e.depends_on_null_key
     }
-    assert owned == cited == {"exploration_floor", "pairwise_correlation_ceiling"}
+    assert owned == cited == {"pairwise_correlation_ceiling"}
 
 
 # ---------------------------------------------------------------------------
@@ -1500,28 +1557,25 @@ CRITERION_EVIDENCE: dict[int, CriterionEvidence] = {
             "own-performance sections are empty and say why."
         ),
         not_proven=(
-            "TWO gaps, and the second was recorded nowhere until "
-            "05-VERIFICATION found it. "
-            "(1) A cycle on HEALTHY real research. Phase 4 cannot produce one: "
-            "competitor_median_min_n is null so outlier scoring refuses, the "
-            "REQ-017 canary is unreachable, and scraping needs an unpurchased "
-            "residential proxy (04-VERIFICATION). The degraded-live leg is the "
-            "closest thing that exists. "
+            "TWO gaps remain -- both now 'a cycle has not RUN', not 'a key is "
+            "null'. The Stage 3 reconcile (2026-09-12) removed the null-key "
+            "blockers; it did not run the cycle that would clear these. "
+            "(1) A cycle on HEALTHY real research. competitor_median_min_n is "
+            "now set (10), so outlier scoring no longer refuses on that key -- "
+            "but the REQ-017 canary is still unreachable and scraping still "
+            "needs an unpurchased residential proxy (04-VERIFICATION), so "
+            "healthy real research cannot be produced yet. The degraded-live "
+            "leg is still the closest thing that exists. "
             "(2) THE FINAL CLAUSE -- 'to a populated calendar with content "
-            "items' -- has never run on the production path. exploration_floor "
-            "is null, resolve_exploration_floor() is the first statement of "
-            "run_calendar and raises, and EVERY cycle proof in this repository "
-            "patches it out: eleven sites in three files, including BOTH live "
-            "runs. No calendar has ever been built by code that read the "
-            "invariant. Each patch is legitimate and each site says so; what "
-            "no single site can say is that they all do, which is why a green "
-            "suite reads as an end-to-end proof it is not. See "
-            "CALENDAR_PROVEN_ONLY_UNDER_A_PATCHED_REFUSAL and "
-            "test_every_cycle_proof_in_this_repository_patches_the_production_"
-            "refusal. Operator action: a number in 0.15-0.25, then one cycle "
-            "with no monkeypatch."
+            "items'. exploration_floor is now set (0.15), so "
+            "resolve_exploration_floor() no longer raises -- but every cycle "
+            "proof STILL supplies the floor via a patch rather than reading the "
+            "set invariant. What is unproven is that a real cycle has been "
+            "driven end to end through the production resolver with no patch -- "
+            "that is Stage 5.2, and it has not run. Operator action: one cycle, "
+            "no monkeypatch, on the invariant path."
         ),
-        depends_on_null_key="exploration_floor",
+        depends_on_null_key=None,
     ),
     2: CriterionEvidence(
         keywords=("narrative", "schema validation", "not by review"),
@@ -1597,12 +1651,12 @@ CRITERION_EVIDENCE: dict[int, CriterionEvidence] = {
         ),
         not_proven=(
             "TWO things, and neither is a coverage gap. "
-            "(1) REQ-012 IN FORCE. exploration_floor is null, so the production "
-            "resolver refuses and no calendar has ever been built on the "
-            "invariant path -- every proof above supplies the floor as a test "
-            "argument, and so does every other cycle proof in the repository "
-            "(eleven patch sites, three files, both live runs). Operator "
-            "action: write a number in 0.15-0.25. "
+            "(1) REQ-012 IN FORCE. exploration_floor is now set (0.15), so the "
+            "production resolver no longer refuses -- but every cycle proof "
+            "STILL supplies the floor via a patch rather than reading the set "
+            "invariant. What is unproven is that a real cycle has built a "
+            "calendar on the invariant path with no patch -- setting the key "
+            "removed the blocker, it did not run the cycle (Stage 5.2). "
             "(2) THE BAND AS THIS CRITERION WORDS IT. 'Within the 15-25% band' "
             "reads as a claim about the resulting SHARE; the code enforces it "
             "on the input FLOOR. Measured across the whole legal input space, "
@@ -1615,7 +1669,7 @@ CRITERION_EVIDENCE: dict[int, CriterionEvidence] = {
             "clamped, and THIS CRITERION'S WORDING is what needs amending. That "
             "amendment is the owner's and has not been made."
         ),
-        depends_on_null_key="exploration_floor",
+        depends_on_null_key=None,
     ),
     4: CriterionEvidence(
         keywords=("content_attributes", "before publish", "refused"),
@@ -1791,7 +1845,7 @@ def _floor_patch_lines(relative_path: str) -> list[int]:
     )
 
 
-def test_every_cycle_proof_in_this_repository_patches_the_production_refusal():
+def test_every_cycle_proof_still_supplies_the_floor_rather_than_reading_the_invariant():
     """
     The collective fact, made checkable instead of merely written down.
 
@@ -1803,15 +1857,17 @@ def test_every_cycle_proof_in_this_repository_patches_the_production_refusal():
       * it COUNTS the sites across the whole suite, against a literal, so a new
         one is a deliberate edit here and a removed one is noticed;
       * it requires every file that patches to carry the marker, so a reader who
-        arrives at any one of them is told what the other ten mean;
-      * it re-executes the real resolver, so "the production path refuses" is
-        measured in this session rather than inherited from a comment;
-      * and it goes RED the moment `exploration_floor` is SET -- which is
-        precisely when this whole note stops being true and somebody has to
-        re-read it rather than inherit a stale caveat.
+        arrives at any one of them is told what the other ones mean;
+      * it asserts the resolver is still the FIRST thing run_calendar does, so
+        the floor a real cycle would read is read before any other work.
 
-    Deleting a patch is what SHOULD happen once an operator writes a number. The
-    literal above is what makes that a conversation rather than a silent diff.
+    UPDATED 2026-09-12 (Stage 3): `exploration_floor` is now SET (0.15), so the
+    two assertions that required it to be NULL -- the resolver raising, and the
+    on-disk value being None -- are gone; they were this test's only red lines
+    on `main` once the key was set. What remains is the claim that still holds:
+    every proof SUPPLIES the floor via a patch rather than reading the set
+    invariant, so criteria 1 and 3 stay not-proven until an unpatched cycle runs
+    (Stage 5.2). When it does, the patches come out and this test retires.
     """
     found = {
         path: _floor_patch_lines(path)
@@ -1823,29 +1879,24 @@ def test_every_cycle_proof_in_this_repository_patches_the_production_refusal():
     patching = {path: len(lines) for path, lines in found.items() if lines}
     assert patching == EXPLORATION_FLOOR_PATCH_SITES, (
         f"the set of tests that patch out `resolve_exploration_floor` changed: "
-        f"{patching}. If a patch was REMOVED because an operator set the floor, "
-        f"CRITERION_EVIDENCE[1] and [3] and "
+        f"{patching}. If a patch was REMOVED because a real unpatched cycle now "
+        f"covers it, CRITERION_EVIDENCE[1] and [3] and "
         f"CALENDAR_PROVEN_ONLY_UNDER_A_PATCHED_REFUSAL all describe a gap that "
-        f"no longer exists and must be rewritten, not merely re-counted."
+        f"is closing and must be rewritten, not merely re-counted."
     )
     assert sum(patching.values()) == 13
 
     for path in patching:
         source = (REPO_ROOT / path).read_text(encoding="utf-8")
         assert CALENDAR_PROVEN_ONLY_UNDER_A_PATCHED_REFUSAL in source, (
-            f"{path} patches the production calendar refusal without carrying "
+            f"{path} patches the production calendar floor without carrying "
             f"the collective statement, so a reader of that file alone cannot "
             f"tell that every other proof does the same"
         )
 
-    # The refusal is real, executed here rather than quoted.
-    with pytest.raises(InvariantNotSet) as refusal:
-        strategy_stage.resolve_exploration_floor()
-    assert "exploration_floor" in str(refusal.value)
-
-    # And it is the FIRST thing run_calendar does, so no part of the stage runs
-    # before it. A refusal further down would leave partial work behind and
-    # would make "the stage cannot begin" false.
+    # The resolver is the FIRST thing run_calendar does, so the floor is read
+    # before any part of the stage runs. Unchanged by the key being set: this
+    # is a structural claim about the production path, not about the value.
     body = ast.parse(
         pathlib.Path(strategy_stage.__file__).read_text(encoding="utf-8")
     )
@@ -1866,11 +1917,12 @@ def test_every_cycle_proof_in_this_repository_patches_the_production_refusal():
         f"{statements[:3]}"
     )
 
-    assert settings.load_invariants()["exploration_floor"] is None, (
-        "exploration_floor has been SET. Run one cycle with NO monkeypatch, "
-        "then delete the patches this test counts and rewrite "
-        "CALENDAR_PROVEN_ONLY_UNDER_A_PATCHED_REFUSAL -- the gap it describes "
-        "is closeable now and leaving the note would understate the system."
+    # The key IS set now -- the production resolver returns a value rather than
+    # refusing. That is the new precondition for this whole apparatus: it does
+    # not prove a cycle ran, only that the structural blocker is gone.
+    assert settings.load_invariants()["exploration_floor"] is not None, (
+        "exploration_floor is null again. If that is deliberate, this test and "
+        "CRITERION_EVIDENCE[1]/[3] revert to their pre-Stage-3 null-key wording."
     )
 
 

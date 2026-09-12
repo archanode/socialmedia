@@ -1242,7 +1242,15 @@ def test_an_unset_scoring_floor_fails_the_stage_through_the_standard_handler(
     conn, asset_id, _competitor_id = wired
     notifier = RecordingNotifier()
     seams = full_run_kwargs(notifier=notifier)
-    seams[STAGE_SCORE].pop("min_n")  # the invariant decides, and it is null
+    seams[STAGE_SCORE].pop("min_n")  # the invariant decides
+
+    # Stage 3 (2026-09-12): competitor_median_min_n is now SET on disk (10), so
+    # the refusal can no longer come from the real null key. Force it null via
+    # the one reader every getter routes through, so this still tests the
+    # unset-floor refusal path rather than an accident of disk state.
+    _forced = dict(settings.load_invariants(refresh=True))
+    _forced["competitor_median_min_n"] = None
+    monkeypatch.setattr(settings, "load_invariants", lambda **_: _forced)
 
     for name, extra in seams.items():
         monkeypatch.setitem(
@@ -1371,19 +1379,21 @@ def test_a_tagging_bug_in_our_own_code_still_fails_the_stage(wired, monkeypatch)
     assert "TypeError" in dead["error"]
 
 
-def test_the_config_floor_is_still_unset(monkeypatch):
+def test_the_operator_has_set_the_scoring_floor():
     """
-    Guards the two tests above from going vacuous the day an operator sets it.
+    UPDATED 2026-09-12 (Stage 3): competitor_median_min_n has been SET (10).
 
-    04-02 added the same guard to `tests/test_scoring.py` for the same reason:
-    every scoring assertion in this file injects `min_n=3`, and the refusal test
-    relies on the invariant genuinely being null. If somebody sets it, that test
-    stops testing a refusal and starts testing a pass, silently.
+    This used to assert the invariant was still NULL, guarding the refusal test
+    above from going vacuous the day an operator set it. That day has come: the
+    refusal test now forces the key null itself (via load_invariants), so it no
+    longer depends on disk state and cannot go vacuous. The live invariant here
+    is that the operator HAS decided a positive integer, so real scoring runs on
+    the operator's number rather than a test-injected one. If it reverts to
+    null, restore the must-decide guard.
     """
-    settings.load_invariants(refresh=True)
-    assert settings.load_invariants().get("competitor_median_min_n") is None
-    with pytest.raises(settings.InvariantNotSet):
-        settings.get_competitor_median_min_n()
+    n = settings.load_invariants(refresh=True).get("competitor_median_min_n")
+    assert n is not None, "competitor_median_min_n is null again; restore the guard"
+    assert settings.get_competitor_median_min_n() > 0
 
 
 def test_a_stage_body_exception_uses_the_state_machines_own_failure_path(

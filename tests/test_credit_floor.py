@@ -153,19 +153,25 @@ def test_an_unset_floor_refuses(clean_ops_tables, db_conn, monkeypatch):
     assert called == []
 
 
-def test_the_repo_ships_the_floor_unset_so_the_operator_must_decide():
+def test_the_operator_has_set_the_floor_to_a_positive_number():
     """
-    A guard against this being quietly settled by an executor.
+    UPDATED 2026-09-12 (Stage 3): the operator has RATIFIED the floor (300).
 
-    Whether the reserve is per-asset or portfolio-wide is an open operator
-    decision (03-RESEARCH Open Question 2's sibling). Shipping a number here
-    would answer it by default, which is the failure mode CLAUDE.md's evidence
-    discipline names: a value nobody ratified becoming a fact.
+    This test used to assert the repo ships it UNSET -- a guard against an
+    executor settling an open operator decision (03-RESEARCH Open Question 2's
+    sibling) by defaulting a number. That guard did its job: the value was
+    decided by a human editing invariants.yaml, not defaulted in code. Now that
+    it is set, the live invariant is that the floor is a positive number the
+    credit guard can actually enforce -- a null here would turn the guard off,
+    and a zero or negative one would be nonsense. If it reverts to null, this
+    reverts to the old must-decide assertion.
     """
-    assert (
-        settings.load_invariants(refresh=True).get("higgsfield_credit_reserve_floor")
-        is None
+    floor = settings.load_invariants(refresh=True).get("higgsfield_credit_reserve_floor")
+    assert floor is not None, (
+        "higgsfield_credit_reserve_floor is null again. If deliberate, restore "
+        "the must-decide assertion; an unset floor turns the credit guard off."
     )
+    assert float(floor) > 0, f"the reserve floor must be positive, got {floor!r}"
 
 
 # ---------------------------------------------------------------------------
