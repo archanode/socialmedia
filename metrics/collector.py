@@ -1349,7 +1349,16 @@ def collect_metrics(
                 if key not in clients:
                     clients[key] = client_factory(publication)
                 client = clients[key]
-                result = client.get_analytics(publication.platform_post_id)
+                # D-72: read the WORKING per-day account endpoint, keyed on the
+                # publication's own publish date, instead of the per-post
+                # endpoint that answers 202 forever. `platform_post_id` travels
+                # for the fake's bookkeeping; the live client ignores it. Later
+                # cycles re-query the same day and see its numbers grown -- the
+                # maturation series the collector records.
+                result = client.get_analytics_for_day(
+                    publication.published_at.date(),
+                    publication.platform_post_id,
+                )
             except RateLimited as exc:
                 # D-45. `retry_after` is honored by stopping now and letting the next
                 # scheduled cycle pick the work up -- a daily cadence has a whole day

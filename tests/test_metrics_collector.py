@@ -2094,15 +2094,15 @@ def test_the_migration_file_the_live_check_and_the_constants_all_agree(
     conn = clean_b5_tables
 
     repo_root = pathlib.Path(collector.__file__).resolve().parent.parent
-    # 026 is the migration that last (re)declared the constraint -- it drops
-    # every CHECK mentioning metrics_state and re-adds its own, so ITS text is
-    # the one the live constraint must agree with. 013's declaration is
-    # superseded the same way 012's was.
+    # 030 is the migration that last (re)declared the constraint -- it drops
+    # every CHECK mentioning metrics_state and re-adds its own (adding
+    # 'withdrawn'), so ITS text is the one the live constraint must agree with.
+    # 026's declaration is superseded the same way 013's and 012's were.
     migration = (
         repo_root
         / "db"
         / "migrations"
-        / "026_metrics_state_unconfigured.sql"
+        / "030_metrics_state_withdrawn.sql"
     )
     declared = re.search(
         r"ADD CONSTRAINT\s+publications_metrics_state_vocabulary\s+CHECK\s*\("
@@ -2141,9 +2141,10 @@ def test_the_migration_file_the_live_check_and_the_constants_all_agree(
         collector.METRICS_STATE_UNREADABLE,
         collector.METRICS_STATE_SYNC_STALLED,
         collector.METRICS_STATE_UNCONFIGURED,
+        collector.METRICS_STATE_WITHDRAWN,
     }
     assert file_values == constants, (
-        f"migration 026 declares {sorted(file_values)} and the collector writes "
+        f"migration 030 declares {sorted(file_values)} and the collector writes "
         f"{sorted(constants)}; the suite's database cannot notice because "
         f"apply_pending never re-runs an applied file"
     )

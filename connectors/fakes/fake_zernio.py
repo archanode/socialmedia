@@ -847,6 +847,22 @@ class FakeZernioPublisher(FakeAdapterBase):
             rate_limit=rate_limit,
         )
 
+    def get_analytics_for_day(self, day, platform_post_id=None) -> AnalyticsResult:
+        """
+        The per-day analytics read (D-72), modelled by DELEGATING to
+        `get_analytics`.
+
+        The live client reads a different endpoint (`daily-metrics`, keyed on the
+        account and date) because the per-post one is broken; the fake does not
+        need to model two transports to prove the collector's contract. It
+        records the post id and reuses every failure flag and placeholder shape
+        `get_analytics` already carries, so a subclass that overrides
+        `get_analytics` (the collector tests' NumericZernio etc.) drives this path
+        unchanged. `_observations` accepts the `{"data": {...}}` envelope this
+        returns exactly as it accepts the live client's flat body.
+        """
+        return self.get_analytics(platform_post_id)
+
     # -- the recovery probe (D-14) -------------------------------------------
 
     def published_post_id(self, content_item_id: int, channel_id: int) -> str | None:

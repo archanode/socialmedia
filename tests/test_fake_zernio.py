@@ -645,8 +645,20 @@ def test_the_live_client_exposes_exactly_three_request_surfaces():
     differently: a method named `send_dm` trips the tripwire, a method named
     `reach_out` trips this.
     """
-    public = {n for n in dir(ZernioPublisher) if not n.startswith("_")}
-    assert public == {"creator_info", "publish", "get_analytics"}
+    public = {
+        n
+        for n in dir(ZernioPublisher)
+        if not n.startswith("_") and callable(getattr(ZernioPublisher, n, None))
+    }
+    # `get_analytics_for_day` (D-72) is a second analytics READ -- the working
+    # per-day account endpoint the broken per-post one drove us to -- so it is
+    # the same INTEGRATE class as `get_analytics`, never an outbound surface.
+    assert public == {
+        "creator_info",
+        "publish",
+        "get_analytics",
+        "get_analytics_for_day",
+    }
 
 
 def test_the_live_client_does_not_offer_the_recovery_probe():

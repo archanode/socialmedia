@@ -116,6 +116,7 @@ test fails and the filter becomes mandatory.
 from __future__ import annotations
 
 import logging
+import datetime as dt
 from typing import Any
 
 import httpx
@@ -134,6 +135,7 @@ from ops.secrets import get_secret
 
 __all__ = [
     "ANALYTICS_PATH",
+    "DAILY_METRICS_PATH",
     "API_BASE",
     "API_KEY_ENTRY",
     "CREATOR_INFO_PATH",
@@ -185,6 +187,22 @@ PUBLISH_PATH = "/v1/posts"
 #: `postId` PARAMETER name did survive, so the citation was not worthless -- just
 #: not sufficient.
 ANALYTICS_PATH = "/v1/analytics"
+
+#: The per-account, per-day analytics endpoint `[V OBSERVED live 2026-09-12]`.
+#:
+#: This is the endpoint that actually WORKS. The per-post `ANALYTICS_PATH`
+#: (`/v1/analytics?postId=`) answered HTTP 202 "still syncing" for every post for
+#: 12 days while the Zernio DASHBOARD showed real numbers -- the dashboard reads
+#: a session-authed `/api/analytics/posts/by-ids` (401 to an API key), and the
+#: public per-post sync is broken on Zernio's side. `daily-metrics`, by contrast,
+#: returns real reach/impressions/likes/comments per account per day (measured:
+#: instagram 2026-09-11 reach 133, facebook 2026-09-10 reach 23). D-72, 2026-09-12.
+#:
+#: The trade this accepts, recorded rather than hidden: it is per-DAY per-ACCOUNT,
+#: so on a day with more than one post on a channel the row is the SUM and cannot
+#: be split per post. At the current ~1-post-per-day-per-channel cadence that is
+#: effectively per-post; above it, `postCount` says when to distrust the split.
+DAILY_METRICS_PATH = "/v1/analytics/daily-metrics"
 
 #: The machine-scoped secret entry (D-22), registered in `ops/store_secret.py`.
 API_KEY_ENTRY = "zernio_api_key"
@@ -995,5 +1013,56 @@ class ZernioPublisher:
             # 202 is "accepted, still syncing" `[CITED]` -- a real state, not an
             # error and not an empty success.
             pending=(status == 202),
+            rate_limit=rate_limit,
+        )
+
+    def get_analytics_for_day(
+        self, day: dt.date, platform_post_id: str | None = None
+    ) -> AnalyticsResult:
+        """
+        A post's metrics via the per-day account endpoint that actually works.
+
+        `platform_post_id` is accepted for interface parity with the fake (which
+        records it) and is IGNORED here: the per-day endpoint is keyed on the
+        account and the date, not the post. The live source is the account, so
+        the post id has no place in the request.
+
+        `GET /v1/analytics/daily-metrics?accountId=&fromDate=&toDate=`
+        `[V OBSERVED live 2026-09-12]` -- see `DAILY_METRICS_PATH`. Returns the
+        row for `day`'s `platformMetrics[self.platform]` as the payload, in the
+        SAME `AnalyticsResult` shape `get_analytics` returns, so the collector's
+        write path (`_observations`, the pending branch) is unchanged.
+
+        `pending=True` when there is no row for `day` yet (the platform has not
+        reported that day to Zernio) -- the honest analogue of the per-post 202,
+        and the collector treats it identically: come back next cycle. A row that
+        exists but whose platform block is empty is also pending, not zeros:
+        writing zeros would invent observations.
+
+        `day` is the publication's OWN publish date. Re-querying on later cycles
+        returns the same row with its numbers grown, which is exactly the
+        maturation-window series the collector records.
+        """
+        iso = day.isoformat()
+        payload, _status, rate_limit = self._request(
+            "GET",
+            DAILY_METRICS_PATH,
+            params={"accountId": self.account_id, "fromDate": iso, "toDate": iso},
+        )
+        rows = payload.get("dailyData") if isinstance(payload, dict) else None
+        block: dict[str, Any] | None = None
+        if isinstance(rows, list):
+            for row in rows:
+                if isinstance(row, dict) and str(row.get("date")) == iso:
+                    platform_metrics = row.get("platformMetrics")
+                    if isinstance(platform_metrics, dict):
+                        candidate = platform_metrics.get(self.platform)
+                        if isinstance(candidate, dict):
+                            block = candidate
+                    break
+        # An empty/absent block is pending, never an all-zero reading.
+        return AnalyticsResult(
+            payload=block or {},
+            pending=not block,
             rate_limit=rate_limit,
         )
