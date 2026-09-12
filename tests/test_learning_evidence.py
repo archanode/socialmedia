@@ -609,8 +609,18 @@ def test_the_precision_getter_has_exactly_one_caller_in_production():
                 key = str(path.relative_to(REPO_ROOT)).replace("\\", "/")
                 callers.setdefault(key, []).append(ast.unparse(node))
 
-    assert list(callers) == ["learning/evidence.py"], callers
+    # TWO deliberate callers now, not one: Phase 8's validity report
+    # (sandbox/validity_report.py, added pre-session by 1d7f21c) consults the
+    # same precision target for VALIDITY_KPI. Both are single, explicit calls --
+    # the discipline this test guards (no try/except fallback to the forbidden
+    # constant) holds at each. This assertion said one caller until 2026-09-12,
+    # a stale census that outlived the second call site.
+    assert sorted(callers) == [
+        "learning/evidence.py",
+        "sandbox/validity_report.py",
+    ], callers
     assert len(callers["learning/evidence.py"]) == 1, callers
+    assert len(callers["sandbox/validity_report.py"]) == 1, callers
 
 
 # ---------------------------------------------------------------------------
