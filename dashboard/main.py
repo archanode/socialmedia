@@ -166,12 +166,18 @@ def _tailscale_ip() -> str:
 
     for binary in candidates:
         try:
+            # Constructed env, not inherited (REQ-013): the tailscale binary is
+            # handed a fixed argv and reads no credential; `os_utility_env`
+            # gives it the minimal PATH and nothing else, credential-scanned.
+            from ops.child_env import os_utility_env
+
             completed = subprocess.run(
                 [binary, "ip", "-4"],
                 capture_output=True,
                 text=True,
                 timeout=10,
                 check=False,
+                env=os_utility_env(),
             )
         except (OSError, subprocess.SubprocessError):
             # Missing binary at THIS path. Try the next one -- a Windows box

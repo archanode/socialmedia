@@ -311,8 +311,11 @@ def _subprocess_launches(tree: ast.AST) -> list[ast.Call]:
 #: launcher turns red until somebody writes it down here and says why the child
 #: is allowed to exist. `research` is on it because `worker_launch` spawns the
 #: scraper worker -- REQ-013's own launcher, which has built its environment by
-#: allowlist since Phase 4.
-ENV_SCANNED_PACKAGES = ("generation", "ops", "orchestrator", "research")
+#: allowlist since Phase 4. `dashboard` is on it because `main.py` shells out to
+#: the tailscale binary to report its bind IP -- a fixed argv that reads no
+#: credential, and it builds its environment from `os_utility_env` (2026-09-12),
+#: so the child inherits none of the SDK's tokens.
+ENV_SCANNED_PACKAGES = ("dashboard", "generation", "ops", "orchestrator", "research")
 
 
 def _first_party_packages() -> set[str]:
@@ -657,10 +660,21 @@ def test_the_scanned_package_list_has_not_drifted():
         # hook type outperforms" is exactly the sort of learned text somebody
         # would want in a brief -- and on that day `learning` moves into
         # SCANNED_PACKAGES.
+        # Phase 7's read-only dashboard. Irrelevant to the RENDER tripwire on a
+        # checkable ground: it renders HTML views of already-stored data and
+        # composes no generation prompt -- it hands nothing to an image or video
+        # model. Its one subprocess (tailscale, for its bind IP) is the ENV
+        # tripwire's concern, not this one, and is ledgered in ENV_SCANNED_PACKAGES.
+        "dashboard",
         "learning",
         "metrics",
         "notify",
         "publish",
+        # Phase 8's synthetic-audience sandbox. Irrelevant to the RENDER tripwire:
+        # it JUDGES an already-rendered image with a text-only persona panel (D-53)
+        # and composes no generation prompt -- it hands text to no image or video
+        # model. It is a critic of rendered content, never a producer of it.
+        "sandbox",
         # Phase 4's research engine. Irrelevant to THIS tripwire on a specific
         # and checkable ground, not on a vibe: nothing in `research/` composes a
         # generation prompt or hands text to an image/video model. It ingests

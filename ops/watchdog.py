@@ -141,12 +141,19 @@ def check_service_running() -> str | None:
     whole module exists to end.
     """
     try:
+        # Constructed env, not inherited: REQ-013's credential-isolation rule,
+        # the same one `test_no_text_render_bypass` enforces. `os_utility_env`
+        # names `sc` in its own docstring as an intended reuse -- sc.exe reads a
+        # service name from argv and needs no credential and no network.
+        from ops.child_env import os_utility_env
+
         completed = subprocess.run(
             [str(SC_EXE), "query", SERVICE_NAME],
             capture_output=True,
             text=True,
             timeout=30,
             check=False,
+            env=os_utility_env(),
         )
     except Exception as exc:  # noqa: BLE001 - report, never crash the watchdog
         return f"sc.exe could not be run to query the service: {type(exc).__name__}: {exc}"

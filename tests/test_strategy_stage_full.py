@@ -936,11 +936,14 @@ def test_activation_is_still_the_only_BOOTSTRAP_path_to_active():
     not call it. Asserted directly below.
     """
     from tests.test_strategy_promotion import (
-        test_exactly_two_named_functions_can_write_strategies_status,
+        test_exactly_three_named_functions_can_write_strategies_status,
         test_promotion_never_reaches_the_bootstrap_door,
     )
 
-    test_exactly_two_named_functions_can_write_strategies_status()
+    # THREE writers now, not two: Phase 6.1's `designate_challenger` joined
+    # `activate_strategy` and the promotion writer (the census renamed in
+    # test_strategy_promotion.py). This importer tracked the old name.
+    test_exactly_three_named_functions_can_write_strategies_status()
     test_promotion_never_reaches_the_bootstrap_door()
 
     source = (

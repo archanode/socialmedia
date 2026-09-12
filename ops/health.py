@@ -850,12 +850,19 @@ def _current_git_sha() -> str | None:
     cooperate, which is a test that measures the checkout.
     """
     try:
+        # Constructed env, not inherited (REQ-013): this runs inside the
+        # orchestrator, which holds the Agent SDK credentials, so a `git` child
+        # given `os.environ` would inherit them. `os_utility_env` supplies the
+        # minimal PATH git needs and nothing else, credential-scanned.
+        from ops.child_env import os_utility_env
+
         completed = subprocess.run(
             ["git", "rev-parse", "HEAD"],
             cwd=str(REPO_ROOT),
             capture_output=True,
             text=True,
             timeout=10,
+            env=os_utility_env(),
             check=False,
         )
     except Exception:  # noqa: BLE001 - git being unusable is not this job's problem
