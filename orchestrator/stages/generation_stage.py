@@ -202,14 +202,31 @@ STOCHASTIC_GATES: tuple[str, ...] = tuple(g for g in GATE_ORDER if g != "safety"
     TEXT_FIDELITY_KEY,
 )
 
-#: How many AUTOMATIC re-renders a stochastically-refused item gets. One, and
-#: the bound is structural (counted off `content_variants` rows, not off a
-#: flag a tick could forget): every attempt past it needs a human and a reason
-#: through `ops/regenerate.py`. N=1 buys back the calendar slots lost to
-#: one-off gate noise -- the previous behaviour forfeited a slot on EVERY
-#: stochastic refusal -- without opening the credit loop the terminal
-#: statuses exist to prevent.
-MAX_STOCHASTIC_ATTEMPTS = 2
+#: How many TOTAL render attempts a stochastically-refused item gets, BY LANE.
+#: The bound is structural (counted off `content_variants` rows, not off a flag
+#: a tick could forget): every attempt past it needs a human and a reason
+#: through `ops/regenerate.py`. Buying back the calendar slots lost to one-off
+#: gate noise -- the original behaviour forfeited a slot on EVERY stochastic
+#: refusal -- without opening the credit loop the terminal statuses prevent.
+#:
+#: SPLIT BY LANE 2026-09-12, operator keeping D-68 and raising ONLY the image
+#: budget. D-68 has the image MODEL draw the headline and CTA into the frame,
+#: and it garbles or omits the exact sentence on a meaningful fraction of tries
+#: -- which `text_fidelity` / `vision_qa` catch, so the item gate-fails. At one
+#: retry (N=2) text-heavy stills ran out of tosses and forfeited the slot; a
+#: still is ~2 credits, so more tosses buy the slot back cheaply (4 attempts is
+#: ~94% success at a 50% per-try miss). Video stays at one retry: a Kling cut
+#: is ~$1.65 of clips, and a coin-flip there is expensive enough to be worth a
+#: human's `ops/regenerate.py` ceremony rather than three automatic re-renders.
+MAX_STOCHASTIC_ATTEMPTS_BY_KIND: dict[str, int] = {"image": 4, "video": 2}
+
+#: The bound for a lane not named above -- the conservative single retry.
+DEFAULT_MAX_STOCHASTIC_ATTEMPTS = 2
+
+
+def _max_stochastic_attempts(kind: str) -> int:
+    """Total render attempts allowed for a stochastically-refused item of `kind`."""
+    return MAX_STOCHASTIC_ATTEMPTS_BY_KIND.get(kind, DEFAULT_MAX_STOCHASTIC_ATTEMPTS)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1017,7 +1034,7 @@ def _maybe_retry_stochastic(
         nobody approved, which the script gate exists to prevent.
       * BOUNDED STRUCTURALLY. Eligibility is `content_variants` rows for the
         item, a fact in the database, not a flag in a tick's memory: only the
-        item's FIRST variant may trigger a retry (`MAX_STOCHASTIC_ATTEMPTS`).
+        item may trigger a retry until its lane's `_max_stochastic_attempts`).
         The retry variant failing again is terminal, whatever it failed on.
       * LEDGERED AND CAPPED like any generation -- the retry goes through
         `generate_variant`, which prices every clip, writes the ledger before
@@ -1048,7 +1065,11 @@ def _maybe_retry_stochastic(
             (content_item_id,),
         ).fetchone()[0]
     )
-    if attempts >= MAX_STOCHASTIC_ATTEMPTS:
+    kind = conn.execute(
+        "SELECT kind FROM content_items WHERE id = %s", (content_item_id,)
+    ).fetchone()[0]
+    max_attempts = _max_stochastic_attempts(kind)
+    if attempts >= max_attempts:
         return
     try:
         context = pipeline.resume_context(conn, failed_variant_id)
@@ -1071,7 +1092,7 @@ def _maybe_retry_stochastic(
         failed_variant_id=failed_variant_id,
         failed_gates=failed_gates,
         attempt=attempts + 1,
-        max_attempts=MAX_STOCHASTIC_ATTEMPTS,
+        max_attempts=max_attempts,
     )
 
     # A distinct label, so an operator reading `content_variants` can see at a

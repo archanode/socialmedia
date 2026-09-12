@@ -1098,6 +1098,26 @@ def test_a_safety_refusal_is_never_retried(seeded, db_conn, background, tmp_path
     ).fetchone()[0] == 0
 
 
+def test_the_retry_budget_is_higher_for_images_than_for_video():
+    """
+    Operator 2026-09-12, keeping D-68: the image MODEL draws the copy block and
+    garbles it often enough to gate-fail, so a cheap still (~2 credits) gets
+    more automatic tosses to land clean text. Video is ~$1.65 of Kling clips a
+    render and keeps the single retry -- a coin-flip there is worth a human's
+    regenerate ceremony, not three automatic re-renders. An unknown lane gets
+    the conservative default.
+    """
+    assert generation_stage._max_stochastic_attempts("image") == 4
+    assert generation_stage._max_stochastic_attempts("video") == 2
+    assert (
+        generation_stage._max_stochastic_attempts("carousel")
+        == generation_stage.DEFAULT_MAX_STOCHASTIC_ATTEMPTS
+    )
+    assert generation_stage._max_stochastic_attempts("image") > (
+        generation_stage._max_stochastic_attempts("video")
+    ), "the whole point of the split is more tosses for the cheap lane"
+
+
 def test_the_stochastic_split_is_what_the_helper_says_it_is():
     """The classification rules, held directly -- no DB, no render."""
     ran_and_failed = {"passed": False, "skipped": False}
