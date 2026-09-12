@@ -1157,9 +1157,19 @@ def _publish_stuck(conn: psycopg.Connection) -> list[Finding]:
     """
     findings: list[Finding] = []
 
+    # A 'failed' row needs a human verdict -- but once it HAS one it must stop
+    # re-alerting. `ops.publish_recover._apply_not_published` records the verdict
+    # by writing `error` = "resolved by operator as not published: ..." while
+    # deliberately keeping `status='failed'` (the platform attempt did fail);
+    # a resolve-as-published instead flips the row to 'published'. So a failed
+    # row whose `error` carries that operator marker has already been judged and
+    # is excluded here -- otherwise every resolved-not-published post pages the
+    # operator forever, which is exactly what happened to publication 1.
     row = conn.execute(
         "SELECT count(*), max(published_at), array_agg(id ORDER BY id) "
-        "FROM publications WHERE status = 'failed'"
+        "FROM publications WHERE status = 'failed' "
+        "AND (error IS NULL OR error NOT LIKE %s)",
+        ("resolved by operator%",),
     ).fetchone()
     failed_count, _, failed_ids = row
     if failed_count:

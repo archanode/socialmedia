@@ -176,6 +176,28 @@ def test_a_failed_publication_is_a_finding_immediately(clean_b5_tables):
     assert findings[0].subject == "failed_publications"
 
 
+def test_a_failed_publication_resolved_by_the_operator_stops_re_alerting(
+    clean_b5_tables,
+):
+    """
+    Once an operator has given the verdict on a failed publication, it must stop
+    paging. `ops.publish_recover._apply_not_published` records that verdict as
+    `error = 'resolved by operator as not published: ...'` while deliberately
+    keeping `status='failed'`. Before 2026-09-12 the check counted every
+    'failed' row, so publication 1 -- resolved long ago -- paged the operator on
+    every health tick. The verdict marker now excludes it.
+    """
+    conn = clean_b5_tables
+    publication_id, _ = _seed_publication(conn, published_hours_ago=0)
+    conn.execute(
+        "UPDATE publications SET status = 'failed', published_at = NULL, "
+        "error = 'resolved by operator as not published: bucket not found' "
+        "WHERE id = %s",
+        (publication_id,),
+    )
+    assert health._publish_stuck(conn) == []
+
+
 @pytest.mark.slow
 def test_an_approval_whose_post_never_published_fires_after_the_window(
     clean_b5_tables,
