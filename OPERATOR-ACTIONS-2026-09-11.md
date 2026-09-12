@@ -107,13 +107,22 @@ that run exists is precisely the "promote an unconfirmed claim to certainty"
 failure CLAUDE.md names as this project's most likely death — so this is a
 `/gsd:verify-work` pass after the first real cycle, not a test edit.
 
-The **same tripwire pattern fires in three more files** for the other two keys
-you set on 2026-09-08, and they reconcile the same way:
+The **same tripwire pattern fires across several more files** for the other two
+keys you set on 2026-09-08, and they reconcile the same way:
 - `test_credit_floor.py::test_the_repo_ships_the_floor_unset_so_the_operator_must_decide`
   — `higgsfield_credit_reserve_floor` is 300 now, not null.
 - `test_research_stage.py:1384` — `competitor_median_min_n` is 10 now, not null.
 - `test_strategy_cascade.py::test_the_calendar_stage_refuses_while_the_exploration_floor_is_unset`
   — `exploration_floor` is 0.15 now; monkeypatch it null to keep testing the refusal.
+- `test_scoring.py::test_an_unset_floor_refuses_before_touching_any_row` and
+  `::test_the_config_getter_is_still_unset` — same set floor.
+- `test_learning_cycle.py::test_every_phase_6_governance_getter_still_refuses[competitor_median_min_n]`
+  and `::test_the_inventory_covers_every_phase_6_getter_the_settings_module_has`
+  — `competitor_median_min_n` set; the Phase 6 getter inventory needs the same
+  reconciliation as the Phase 5 one above.
+
+In total this is roughly 15 tests across ~7 files — all one class (a guard that
+fires because a human ratified a governance number), all pre-existing.
 
 All of these are *guards that fire when a human ratifies a governance number* —
 which is exactly what you did on 2026-09-08 — so they are the system correctly
