@@ -2134,6 +2134,11 @@ def test_a_silent_vocabulary_rename_fails_at_the_cascade(clean_b5_tables):
         "statement",
         "statistic_hook",  # "stat", renamed -- closeness is not the test
     ]
+    # D-73: the cascade retries ONCE with the violation named before failing, so
+    # a model that PERSISTS in the rename answers twice. Scripting the bad answer
+    # for both attempts proves the guard still fails a rename the model will not
+    # fix -- and lets us check the retry actually happened and named the value.
+    call = RecordingCall(renamed, renamed)
     with pytest.raises(CascadeFailed) as caught:
         cascade_channel_level(
             conn,
@@ -2141,10 +2146,15 @@ def test_a_silent_vocabulary_rename_fails_at_the_cascade(clean_b5_tables):
             asset_id=seed.asset_id,
             channel_id=seed.channel_id,
             channel_platform="tiktok",
-            call_fn=RecordingCall(renamed),
+            call_fn=call,
         )
     assert "stat" in str(caught.value)
     assert "continuity" in str(caught.value)
+    # The retry happened: the SMM was asked twice, and the second prompt named
+    # the exact break so the model had a real chance to fix it.
+    assert len(call.prompts) == 2, "the cascade did not retry on the break"
+    assert "FIX EXACTLY THIS" in call.prompts[1]
+    assert "stat" in call.prompts[1]
 
 
 def test_a_reasoned_retirement_passes_and_new_values_are_free(clean_b5_tables):
@@ -2186,6 +2196,8 @@ def test_retiring_a_value_that_never_existed_is_refused(clean_b5_tables):
     payload["constraints"]["vocabulary_retirements"] = {
         "hook_type": {"imaginary": "never liked it"}
     }
+    # D-73: retiring an imaginary value is a continuity break too, so the cascade
+    # retries once before failing -- a model persisting in it answers twice.
     with pytest.raises(CascadeFailed) as caught:
         cascade_channel_level(
             conn,
@@ -2193,7 +2205,7 @@ def test_retiring_a_value_that_never_existed_is_refused(clean_b5_tables):
             asset_id=seed.asset_id,
             channel_id=seed.channel_id,
             channel_platform="tiktok",
-            call_fn=RecordingCall(payload),
+            call_fn=RecordingCall(payload, payload),
         )
     assert "imaginary" in str(caught.value)
 

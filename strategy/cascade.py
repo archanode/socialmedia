@@ -147,6 +147,13 @@ CRITIQUE_MAX_BUDGET_USD = 3.00
 #: size the calendar loop from model output.
 MAX_POSTS_PER_WEEK = 21
 
+#: How many times the channel SMM call is made before a vocabulary-continuity
+#: break becomes a CascadeFailed (D-73). Two: the first answer, then one retry
+#: that names the exact violations. A second retry is not worth another Opus
+#: call -- a model that cannot carry a named value forward on the second ask is
+#: producing something a human should see, which is what the dead letter is for.
+CONTINUITY_MAX_ATTEMPTS = 2
+
 
 class CascadeFailed(RuntimeError):
     """
@@ -725,63 +732,85 @@ def cascade_channel_level(
         conn, asset_id=asset_id, platform=channel_platform
     )
 
-    channel_output = bounded_specialist_call(
-        conn,
-        asset_id=asset_id,
-        agent_role=SMM_AGENT_ROLE,
-        level="channel",
-        ref_id=f"strategy:smm:channel:{asset_row.id}",
-        schema=ChannelStrategyOutput,
-        prompt="\n".join(
-            [
-                f"Narrow the asset strategy to the {channel_platform} channel.",
-                "",
-                "## Three constraints keys are REQUIRED and are read mechanically",
-                "`posts_per_week`: an integer from 1 to "
-                f"{MAX_POSTS_PER_WEEK}. The calendar is sized from this.",
-                "`vocabulary`: an object with exactly these SEVEN keys -- "
-                "hook_type, format, topic_cluster, cta_type, length_bucket, "
-                "time_block, format_lanes. The first six are each a non-empty "
-                "list of short lowercase identifiers. These are the ONLY "
-                "attribute values this channel's posts may use for the period. "
-                "Choose them now, before any outcome is known: an attribute "
-                "vocabulary chosen after the fact cannot support "
-                "attribute-level analysis.",
-                "`format_lanes`: an object mapping EVERY value in `format` to "
-                "either \"image\" or \"video\" -- exactly those two strings, "
-                "every format covered, nothing extra. This is which generator "
-                "makes the post, and the two cost very differently, so you "
-                "declare it for the formats you choose rather than leaving it "
-                "to be guessed from the name. A `reel` is \"video\"; a single "
-                "still is \"image\".",
-                "`content_attributes`: an object naming ONE or TWO of the six "
-                "attribute columns (hook_type, format, topic_cluster, "
-                "cta_type, length_bucket, time_block), each with ONE specific "
-                "value drawn from your own `vocabulary`. This is the "
-                "EXPERIMENT this strategy proposes -- the attribute "
-                "combination your leading hypothesis is a claim about -- and "
-                "the promotion gate selects this strategy's held-out evidence "
-                "BY it, so choose it now, before any outcome is known, and "
-                "prefer the single column most central to your leading "
-                "hypothesis: a narrower predicate accumulates evidence "
-                "faster. A strategy without one is rejected by the schema.",
-                *_platform_formats_block(channel_platform),
-                *playbook_block(playbook_context),
-                *_incumbent_vocabulary_block(incumbent_vocabulary),
-                *_directives_block(directives),
-                *_constraints_block(
-                    "Asset constraints (binding)", asset_row.constraints
-                ),
-            ]
+    base_prompt_lines = [
+        f"Narrow the asset strategy to the {channel_platform} channel.",
+        "",
+        "## Three constraints keys are REQUIRED and are read mechanically",
+        "`posts_per_week`: an integer from 1 to "
+        f"{MAX_POSTS_PER_WEEK}. The calendar is sized from this.",
+        "`vocabulary`: an object with exactly these SEVEN keys -- "
+        "hook_type, format, topic_cluster, cta_type, length_bucket, "
+        "time_block, format_lanes. The first six are each a non-empty "
+        "list of short lowercase identifiers. These are the ONLY "
+        "attribute values this channel's posts may use for the period. "
+        "Choose them now, before any outcome is known: an attribute "
+        "vocabulary chosen after the fact cannot support "
+        "attribute-level analysis.",
+        "`format_lanes`: an object mapping EVERY value in `format` to "
+        "either \"image\" or \"video\" -- exactly those two strings, "
+        "every format covered, nothing extra. This is which generator "
+        "makes the post, and the two cost very differently, so you "
+        "declare it for the formats you choose rather than leaving it "
+        "to be guessed from the name. A `reel` is \"video\"; a single "
+        "still is \"image\".",
+        "`content_attributes`: an object naming ONE or TWO of the six "
+        "attribute columns (hook_type, format, topic_cluster, "
+        "cta_type, length_bucket, time_block), each with ONE specific "
+        "value drawn from your own `vocabulary`. This is the "
+        "EXPERIMENT this strategy proposes -- the attribute "
+        "combination your leading hypothesis is a claim about -- and "
+        "the promotion gate selects this strategy's held-out evidence "
+        "BY it, so choose it now, before any outcome is known, and "
+        "prefer the single column most central to your leading "
+        "hypothesis: a narrower predicate accumulates evidence "
+        "faster. A strategy without one is rejected by the schema.",
+        *_platform_formats_block(channel_platform),
+        *playbook_block(playbook_context),
+        *_incumbent_vocabulary_block(incumbent_vocabulary),
+        *_directives_block(directives),
+        *_constraints_block(
+            "Asset constraints (binding)", asset_row.constraints
         ),
-        max_budget_usd=SMM_MAX_BUDGET_USD,
-        call_fn=call_fn,
-        context=context,
-    )
-    _require(channel_output, ChannelStrategyOutput, "channel")
-    _require_vocabulary_continuity(
-        channel_output, incumbent_vocabulary, channel_id=channel_id
-    )
+    ]
+
+    # D-73: a bounded retry on a vocabulary-continuity break. A hard cascade
+    # failure on the model's first imperfect carry-forward is too brittle for an
+    # unattended monthly run, so on a break we re-ask ONCE with the exact
+    # violations named, then fail if it still breaks. The guard's protection is
+    # intact -- a rename the model cannot fix still fails -- and the common case
+    # (one dropped value the model puts back when told) no longer kills the run.
+    correction = ""
+    for attempt in range(CONTINUITY_MAX_ATTEMPTS):
+        prompt_lines = base_prompt_lines + ([correction] if correction else [])
+        channel_output = bounded_specialist_call(
+            conn,
+            asset_id=asset_id,
+            agent_role=SMM_AGENT_ROLE,
+            level="channel",
+            ref_id=f"strategy:smm:channel:{asset_row.id}",
+            schema=ChannelStrategyOutput,
+            prompt="\n".join(prompt_lines),
+            max_budget_usd=SMM_MAX_BUDGET_USD,
+            call_fn=call_fn,
+            context=context,
+        )
+        _require(channel_output, ChannelStrategyOutput, "channel")
+        problems = _vocabulary_continuity_problems(
+            channel_output, incumbent_vocabulary, channel_id=channel_id
+        )
+        if not problems:
+            break
+        if attempt + 1 >= CONTINUITY_MAX_ATTEMPTS:
+            _raise_continuity_failure(problems, channel_id)
+        log_event(
+            conn,
+            "strategy.vocabulary_continuity_retry",
+            channel_id=channel_id,
+            attempt=attempt + 1,
+            problems=problems,
+        )
+        correction = _continuity_correction_block(problems)
+
     _require_directive_compliance(
         channel_output, directives, channel_id=channel_id
     )
@@ -1221,14 +1250,18 @@ def plan_from_constraints(channel: StrategyRow) -> ChannelPlan:
     return ChannelPlan(vocabulary=vocabulary, posts_per_week=raw_posts)
 
 
-def _require_vocabulary_continuity(
+def _vocabulary_continuity_problems(
     channel_output: StrategyOutput,
     incumbent_vocabulary: dict[str, Any] | None,
     *,
     channel_id: int,
-) -> None:
+) -> list[str]:
     """
-    Refuse a channel strategy that silently drops an incumbent vocabulary value.
+    The continuity breaks in a channel strategy, empty when it is continuous.
+
+    Returns a list of problem strings (each naming a dropped value) rather than
+    raising, so the cascade can retry once with them named before failing (D-73).
+    Refuses a channel strategy that silently drops an incumbent vocabulary value.
 
     EXACT MATCH IS THE TEST, AND CLOSENESS IS NOT. Every posterior and every
     playbook belief is keyed on the value STRING, and the quarter-scoped
@@ -1252,7 +1285,7 @@ def _require_vocabulary_continuity(
     discontinuous vocabulary never becomes a row.
     """
     if incumbent_vocabulary is None:
-        return
+        return []
     constraints = channel_output.constraints or {}
     returned = constraints.get("vocabulary")
     if not isinstance(returned, dict):
@@ -1260,7 +1293,7 @@ def _require_vocabulary_continuity(
         # make; continuity cannot be judged against an object that is not
         # there, and two modules refusing the same defect for two different
         # reasons is how an operator gets two dead letters for one mistake.
-        return
+        return []
     raw_retirements = constraints.get("vocabulary_retirements")
     retirements: dict[str, dict[str, Any]] = {}
     if raw_retirements is not None:
@@ -1318,16 +1351,45 @@ def _require_vocabulary_continuity(
                     f"vocabulary_retirements[{column!r}] retires {value!r}, "
                     f"which the incumbent vocabulary never declared"
                 )
-    if problems:
-        raise CascadeFailed(
-            f"the channel strategy for channel {channel_id} breaks vocabulary "
-            f"continuity: " + "; ".join(problems) + ". Every posterior is "
-            f"keyed on these exact strings, so a silent rename strands the "
-            f"accumulated evidence and restarts the quarter-scoped design -- "
-            f"carry values forward verbatim or retire them with a stated "
-            f"reason.",
-            level="channel",
-        )
+    return problems
+
+
+def _raise_continuity_failure(problems: list[str], channel_id: int) -> None:
+    """The continuity refusal, raised once the model has had its retry (D-73)."""
+    raise CascadeFailed(
+        f"the channel strategy for channel {channel_id} breaks vocabulary "
+        f"continuity: " + "; ".join(problems) + ". Every posterior is "
+        f"keyed on these exact strings, so a silent rename strands the "
+        f"accumulated evidence and restarts the quarter-scoped design -- "
+        f"carry values forward verbatim or retire them with a stated "
+        f"reason.",
+        level="channel",
+    )
+
+
+def _continuity_correction_block(problems: list[str]) -> str:
+    """
+    The retry instruction: name the EXACT continuity breaks the last answer had.
+
+    D-73. A hard cascade failure on the model's first imperfect carry-forward is
+    too brittle for an unattended monthly run -- an LLM will occasionally drop a
+    value it was told to keep. So the cascade retries once with this block
+    appended, naming each violation, before it fails. It preserves the guard's
+    protection (a rename the model cannot fix still fails) while removing the
+    single-imperfection dead cascade.
+    """
+    return "\n".join(
+        [
+            "",
+            "## Your previous answer broke vocabulary continuity -- FIX EXACTLY THIS",
+            "Each line below names a value from last period that you neither "
+            "carried forward verbatim nor retired with a reason. For every one, "
+            "either put the value back into its column's list VERBATIM, or add "
+            "it to `vocabulary_retirements[column]` with a non-blank reason. "
+            "Change nothing else.",
+            *(f"  - {p}" for p in problems),
+        ]
+    )
 
 
 def _require_directive_compliance(
