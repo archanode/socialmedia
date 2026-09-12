@@ -189,7 +189,7 @@ def a_generous_reserve_floor(monkeypatch):
     """
     from config import settings
 
-    monkeypatch.setattr(settings, "get_credit_reserve_floor", lambda: Decimal("100"))
+    monkeypatch.setattr(settings, "get_credit_reserve_floor", lambda **_: Decimal("100"))
 
 
 @pytest.fixture()
@@ -1601,7 +1601,12 @@ def test_generation_leaves_no_public_object_before_approval(
         db_conn, seeded, port, tmp_path, n=1, classifier=garbled_classifier
     )
 
-    assert len(refused["gate_failed"]) == 1
+    # TWO, not one, since the bounded stochastic-refusal re-render landed: a
+    # garbled render fails a STOCHASTIC gate, so the tick retries once and the
+    # retry -- still garbled under the same classifier -- is refused too. Both
+    # are gate_failed, and the point of THIS test is untouched by the retry:
+    # neither refused variant, original or retry, ever reached the upload seam.
+    assert len(refused["gate_failed"]) == 2
     assert calls == []
     # The bytes exist locally and the row points at them, so an operator can
     # still see what the gate refused.

@@ -545,12 +545,12 @@ def test_proximity_to_cap_is_computed_against_the_configured_invariant(db, monke
     _seed_spend(db, asset_id, "150.00")
 
     monkeypatch.setattr(
-        settings, "get_spend_cap", lambda: (Decimal("300"), 7)
+        settings, "get_spend_cap", lambda **_: (Decimal("300"), 7)
     )
     at_300 = performance.performance_rows(db)
 
     monkeypatch.setattr(
-        settings, "get_spend_cap", lambda: (Decimal("150"), 7)
+        settings, "get_spend_cap", lambda **_: (Decimal("150"), 7)
     )
     at_150 = performance.performance_rows(db)
 
@@ -569,10 +569,10 @@ def test_the_window_comes_from_the_cap_not_from_a_local_constant(db, monkeypatch
     _seed_spend(db, asset_id, "20.00", days_ago=0)
     _seed_spend(db, asset_id, "80.00", days_ago=14)
 
-    monkeypatch.setattr(settings, "get_spend_cap", lambda: (Decimal("300"), 7))
+    monkeypatch.setattr(settings, "get_spend_cap", lambda **_: (Decimal("300"), 7))
     inside_7 = performance.performance_rows(db)["assets"][0]["spend"]
 
-    monkeypatch.setattr(settings, "get_spend_cap", lambda: (Decimal("300"), 30))
+    monkeypatch.setattr(settings, "get_spend_cap", lambda **_: (Decimal("300"), 30))
     inside_30 = performance.performance_rows(db)["assets"][0]["spend"]
 
     assert inside_7 == Decimal("20.0000"), inside_7
@@ -595,7 +595,7 @@ def test_the_portfolio_total_equals_the_sum_the_breaker_sees(db, monkeypatch):
     _seed_spend(db, first, "12.34")
     _seed_spend(db, second, "7.66")
 
-    monkeypatch.setattr(settings, "get_spend_cap", lambda: (Decimal("300"), 7))
+    monkeypatch.setattr(settings, "get_spend_cap", lambda **_: (Decimal("300"), 7))
     result = performance.performance_rows(db)
 
     assert len(result["assets"]) == 2
@@ -614,7 +614,7 @@ def test_an_unset_cap_is_reported_as_a_refusal_not_as_an_empty_panel(client, db,
     """
     _seed_asset(db, "uncapped", "Uncapped Asset")
 
-    def _raise():
+    def _raise(**_):
         raise settings.InvariantNotSet("spend_cap_usd is null")
 
     monkeypatch.setattr(settings, "get_spend_cap", _raise)

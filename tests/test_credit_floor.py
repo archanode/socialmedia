@@ -52,7 +52,7 @@ PROVIDER = "higgsfield"
 @pytest.fixture()
 def floor_set(monkeypatch):
     """An operator who has set a reserve floor of 100 credits."""
-    monkeypatch.setattr(settings, "get_credit_reserve_floor", lambda: Decimal("100"))
+    monkeypatch.setattr(settings, "get_credit_reserve_floor", lambda **_: Decimal("100"))
     return Decimal("100")
 
 
@@ -134,7 +134,7 @@ def test_an_unset_floor_refuses(clean_ops_tables, db_conn, monkeypatch):
     governance decision, and a default would make it silently.
     """
 
-    def unset():
+    def unset(**_):
         raise settings.InvariantNotSet("higgsfield_credit_reserve_floor is null")
 
     monkeypatch.setattr(settings, "get_credit_reserve_floor", unset)

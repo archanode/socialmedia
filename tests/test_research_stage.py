@@ -305,7 +305,7 @@ def creative_center_client():
 def wired(clean_b5_tables, monkeypatch):
     """A DB with a two-platform competitor, a spend cap, and the store seeded."""
     conn = clean_b5_tables
-    monkeypatch.setattr(settings, "get_spend_cap", lambda: (Decimal("1000.00"), 7))
+    monkeypatch.setattr(settings, "get_spend_cap", lambda **_: (Decimal("1000.00"), 7))
     asset_id, competitor_id = seed_two_platform_competitor(conn)
     seed_default_selectors(conn)
     return conn, asset_id, competitor_id
@@ -1926,7 +1926,7 @@ def test_live_the_weekly_research_run_end_to_end(clean_b5_tables, monkeypatch):
         assert scrape_out["skipped_sources"][0]["reason"] == SCRAPE_SKIP_REASON_CODE
 
     # -- 3. score: the REAL classifier, bounded -------------------------------
-    monkeypatch.setattr(settings, "get_spend_cap", lambda: (Decimal("5.00"), 7))
+    monkeypatch.setattr(settings, "get_spend_cap", lambda **_: (Decimal("5.00"), 7))
     ledger_before = conn.execute("SELECT count(*) FROM cost_ledger").fetchone()[0]
 
     score_out = run_score(

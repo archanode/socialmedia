@@ -180,7 +180,11 @@ def run_pipeline(conn, item_id, generated_image, tmp_path, port, **kwargs):
         headline="Deal yourself in",
         cta="Free on the App Store",
         port=port,
-        classifier=passing_classifier,
+        # Default to the passing classifier, but let a caller override it --
+        # `kwargs.pop` here (evaluated before the `**kwargs` splat below) is what
+        # lets a test drive a failing/cost-reporting classifier without handing
+        # `generate_variant` the argument twice.
+        classifier=kwargs.pop("classifier", passing_classifier),
         # This module counts LEDGER ROWS. The sandbox writes one per persona, so
         # a real panel here would add fifteen `llm` rows to every assertion in
         # the file about generation spend -- and make fifteen live calls doing
@@ -411,7 +415,7 @@ def test_an_over_cap_ledger_refuses_before_any_platform_call(
     conn = clean_b5_tables
     asset_id, item_id = seed_asset_and_item(conn)
 
-    monkeypatch.setattr(settings, "get_spend_cap", lambda: (Decimal("1.00"), 7))
+    monkeypatch.setattr(settings, "get_spend_cap", lambda **_: (Decimal("1.00"), 7))
     conn.execute(
         "INSERT INTO cost_ledger "
         "(asset_id, agent_role, provider, category, amount_usd, ref_id) "
@@ -683,9 +687,14 @@ def test_a_carousel_item_is_refused_loudly_before_any_spend(
     """
     conn = clean_b5_tables
     asset_id, item_id = seed_asset_and_item(conn)
+    # Every attribute column is NOT NULL since migration 011, so a valid row
+    # supplies all six -- only `format` is load-bearing for this test; the rest
+    # are ordinary values the carousel refusal never reaches to read.
     conn.execute(
-        "INSERT INTO content_attributes (content_item_id, format) "
-        "VALUES (%s, 'carousel')",
+        "INSERT INTO content_attributes (content_item_id, hook_type, format, "
+        "topic_cluster, cta_type, length_bucket, time_block) "
+        "VALUES (%s, 'question', 'carousel', 'gameplay_moment', 'install', "
+        "'short', 'evening')",
         (item_id,),
     )
 

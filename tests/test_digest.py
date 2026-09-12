@@ -321,7 +321,7 @@ REFERENCE = re.compile(r"\[#(?:(?P<kind>post|posts|pub):)?(?P<ids>[\d,]+)\]$")
 
 def _full_digest(conn, monkeypatch, *, tag=True, score=True):
     """Seed, score, tag, and build the whole digest for the seeded asset."""
-    monkeypatch.setattr(settings, "get_spend_cap", lambda: (Decimal("1000.00"), 7))
+    monkeypatch.setattr(settings, "get_spend_cap", lambda **_: (Decimal("1000.00"), 7))
     seeded = seed_research(conn)
     if score:
         compute_outlier_scores(conn, seeded.asset_id, now=SEED_NOW, min_n=5)
@@ -448,7 +448,7 @@ def test_a_refused_partition_contributes_no_outliers(clean_b5_tables, monkeypatc
     the digest rather than present with a caveat.
     """
     conn = clean_b5_tables
-    monkeypatch.setattr(settings, "get_spend_cap", lambda: (Decimal("1000.00"), 7))
+    monkeypatch.setattr(settings, "get_spend_cap", lambda **_: (Decimal("1000.00"), 7))
     seeded = seed_research(conn)
     compute_outlier_scores(conn, seeded.asset_id, now=SEED_NOW, min_n=6)
     tag_posts(conn, seeded.asset_id, classifier=FakeClassifier(), now=SEED_NOW)

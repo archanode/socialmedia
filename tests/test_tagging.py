@@ -144,7 +144,7 @@ def _events(conn, category):
 
 def _cheap_cap(monkeypatch, cap="1000.00"):
     """A cap high enough that the tagging tests never trip the real one."""
-    monkeypatch.setattr(settings, "get_spend_cap", lambda: (Decimal(cap), 7))
+    monkeypatch.setattr(settings, "get_spend_cap", lambda **_: (Decimal(cap), 7))
 
 
 # ---------------------------------------------------------------------------
@@ -323,7 +323,7 @@ def test_an_over_cap_ledger_refuses_before_any_classifier_call(
 ):
     conn = clean_b5_tables
     seeded = seed_research(conn)
-    monkeypatch.setattr(settings, "get_spend_cap", lambda: (Decimal("1.00"), 7))
+    monkeypatch.setattr(settings, "get_spend_cap", lambda **_: (Decimal("1.00"), 7))
     conn.execute(
         "INSERT INTO cost_ledger "
         "(asset_id, agent_role, provider, category, amount_usd, ref_id) "
@@ -1020,7 +1020,7 @@ def test_the_spend_breaker_still_propagates_and_is_not_a_degradable_source(
     """
     conn = clean_b5_tables
     seeded = seed_research(conn)
-    monkeypatch.setattr(settings, "get_spend_cap", lambda: (Decimal("1.00"), 7))
+    monkeypatch.setattr(settings, "get_spend_cap", lambda **_: (Decimal("1.00"), 7))
     conn.execute(
         "INSERT INTO cost_ledger "
         "(asset_id, agent_role, provider, category, amount_usd, ref_id) "
