@@ -107,10 +107,25 @@ that run exists is precisely the "promote an unconfirmed claim to certainty"
 failure CLAUDE.md names as this project's most likely death — so this is a
 `/gsd:verify-work` pass after the first real cycle, not a test edit.
 
-This session fixed only the two *unambiguous* stale counts these files carried
-(the roster is eight agents now, so `AgentRole` and `critic_roles()` were
-corrected) and left this coordinated verification knot to the deliberate pass the
-suite is built to force.
+The **same tripwire pattern fires in three more files** for the other two keys
+you set on 2026-09-08, and they reconcile the same way:
+- `test_credit_floor.py::test_the_repo_ships_the_floor_unset_so_the_operator_must_decide`
+  — `higgsfield_credit_reserve_floor` is 300 now, not null.
+- `test_research_stage.py:1384` — `competitor_median_min_n` is 10 now, not null.
+- `test_strategy_cascade.py::test_the_calendar_stage_refuses_while_the_exploration_floor_is_unset`
+  — `exploration_floor` is 0.15 now; monkeypatch it null to keep testing the refusal.
+
+All of these are *guards that fire when a human ratifies a governance number* —
+which is exactly what you did on 2026-09-08 — so they are the system correctly
+reporting "a config decision was made, reconcile the tests," not defects. They
+are pre-existing (unchanged by this session) and reconcile as one pass with §1.
+
+This session fixed only the *unambiguous* stale counts these files carried (the
+roster is eight agents now, so `AgentRole` and `critic_roles()` were corrected)
+and the ~30 cross-cutting failures the invariants-hot-reload change caused (test
+doubles that didn't match the new `refresh=` signature — now fixed), and left
+this coordinated governance-verification knot to the deliberate pass the suite is
+built to force.
 
 ## 2. Turn the dark cadences on (same file)
 
