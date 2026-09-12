@@ -204,3 +204,17 @@ placeholders that fail loud-and-empty. Wiring one of them (Zernio's bundled inbo
 Meta Graph API comments edge for the page) is the go-live step — flagged ask-first in
 `community/ports.py` because both are paid/audited surfaces. Until then the first-hour-reply
 engagement lever from your guide is staged but not firing.
+
+## 10. Zernio analytics sync is stuck — the measurement loop is blind (URGENT)
+
+Measured live 2026-09-12: Zernio publishes fine but **never completes its analytics
+sync-back**. A live read for the 12-day-old live post returned `syncStatus: "pending"`,
+`analytics: null`, "try again in a few moments" — for every post, Instagram and Facebook.
+So `metrics_timeseries` is empty and the nightly `metrics.gap` pages fire. Our account/config
+and read path are correct; the fault is Zernio's.
+
+Until this is fixed the learning loop (goal 5) cannot run — it has nothing to score. Action:
+open a Zernio support ticket (analytics stuck pending 12+ days on published posts), verify the
+connected IG/FB accounts have Insights/analytics permissions in Zernio, and confirm the plan
+tier includes analytics read-back. This is the single highest-value operator item for the
+optimization goals, above the governance keys — those turn the loop on, this gives it eyes.
