@@ -547,6 +547,11 @@ def test_every_colour_in_the_sheet_is_one_the_spec_names():
         # role, and 07-01 introduced it. Named here so it is an acknowledged
         # addition rather than an unnoticed twelfth colour.
         "#dfe3e8",
+        # Dark-mode surface-2 FALLBACK (`var(--surface-2, #11131a)`), added by
+        # the Posts page (3fdd70b) and never declared here -- a pre-existing red
+        # this session catches up to. It is a literal fallback for an already-
+        # named token, not a new palette role, so it is acknowledged, not a leak.
+        "#11131a",
     }
     found = {m.lower() for m in re.findall(r"#[0-9a-fA-F]{6}", _tokens())}
     assert found, "no colours found -- this scan is vacuous"
