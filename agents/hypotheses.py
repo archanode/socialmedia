@@ -485,7 +485,19 @@ class TacticOutput(StageOutput):
     """
 
     owner_agent: AgentRole
-    description: str | None = Field(default=None, max_length=2000)
+    description: str | None = Field(
+        default=None,
+        max_length=2500,
+        description=(
+            "Optional supplementary detail. Keep it under ~1500 characters and "
+            "concise -- `mechanism` carries the substance, this is context. "
+            "Raised from a 2000 hard cap to 2500 on 2026-09-12 after the Opus "
+            "video_producer repeatedly landed at ~2030 and could not trim the "
+            "last 30 chars under retry pressure, failing the tactics stage; the "
+            "tactics.description column is TEXT, so the cap is a discipline "
+            "bound, not a storage one."
+        ),
+    )
     target_kpi: TargetKPI
     mechanism: NonBlank = Field(
         description="Concretely, what changes in the work. Not why."

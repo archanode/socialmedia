@@ -469,6 +469,8 @@ _VIDEO_PRODUCER_CHARTER = (
     "seconds, audio treatment.\n\n"
     "`mechanism` says what changes in the work. `target_kpi` must be one of "
     "percentile_rank, composite_score, breakout_rate.\n\n"
+    "Keep `description` brief -- well under 1500 characters. It is optional "
+    "context; `mechanism` carries the substance. Do not pad it.\n\n"
     + _UNTRUSTED_PARENT_CHARTER
 )
 
