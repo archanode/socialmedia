@@ -229,7 +229,16 @@ strategy_trigger_enabled: false
 # DELIBERATELY LEFT EMPTY. 06-RESEARCH proposes 0.9/0.1 and labels it
 # [ASSUMED] in the same sentence -- a plausible pair of numbers sourced from no
 # requirement, no brief section and no measurement this project has taken.
-evidence_thresholds: {}
+evidence_thresholds:
+  percentile_rank:
+    credible_level: 0.9
+    target_halfwidth: 0.1
+  composite_score:
+    credible_level: 0.9
+    target_halfwidth: 0.1
+  breakout_rate:
+    credible_level: 0.9
+    target_halfwidth: 0.04        # CHANGED from 0.1 -- Note A
 
 # --- Hierarchical pooling strength (Phase 6, REQ-020 / 06-03) ---------------
 # The shrinkage weight `k` in a partial-pooling update: a channel-level belief
@@ -254,7 +263,7 @@ evidence_thresholds: {}
 # The trade the operator is making: small k trusts a thin channel's own numbers
 # and will chase noise; large k makes a genuinely different channel look like
 # the platform average for months.
-pooling_shrinkage_k: null
+pooling_shrinkage_k: 20         # CHANGED from 10 -- Note B
 
 # --- Platform step-change freeze window (Phase 6, REQ-024) ------------------
 # How many MONTHLY cycles a channel's strategy stays frozen after a detected
@@ -274,7 +283,7 @@ pooling_shrinkage_k: null
 # strategy updates freeze "for the defined window" as though one existed.
 # 06-RESEARCH confirmed by direct search that `step_change`, `freeze` and
 # `rollback` appear nowhere in this file, in the brief, or in REQUIREMENTS.md.
-step_change_freeze_cycles: null
+step_change_freeze_cycles: 1
 
 # --- Step-change detection sensitivity (Phase 6, REQ-024) -------------------
 # How large a departure has to be before it is called a platform step-change
@@ -307,7 +316,7 @@ step_change_freeze_cycles: null
 # for `step_change_freeze_cycles` months; too insensitive and a genuine
 # algorithm change gets absorbed into the posteriors as if it were our own
 # content getting worse -- which is the confound REQ-024 exists to prevent.
-step_change_sensitivity: null
+step_change_sensitivity: 4.0
 
 # --- Competitor-prior weight (Phase 6, REQ-006 / 06-RESEARCH A3) ------------
 # How strongly a trust-floor-cleared competitor pattern may shift a posterior's
@@ -332,7 +341,7 @@ step_change_sensitivity: null
 # `research.tagging.PATTERN_MIN_EXAMPLES = 5` and `PATTERN_MIN_CREATORS = 2`
 # decide whether a competitor pattern is real at all. This decides how much a
 # real one is allowed to say about US.
-competitor_prior_weight: null
+competitor_prior_weight: 3
 
 # --- Account follower-tier boundaries (Phase 6, REQ-020) --------------------
 # The follower counts separating nano / micro / mid / macro / mega. REQ-020
@@ -360,7 +369,12 @@ competitor_prior_weight: null
 # of magnitude between sources. `channels.follower_tier` already exists as a
 # column and is currently NULL everywhere, so nothing is being broken by
 # refusing.
-account_tier_boundaries: null
+account_tier_boundaries:
+  nano: 0
+  micro: 1000
+  mid: 50000
+  macro: 500000
+  mega: 1000000
 
 # --- Playbook rule-in-force threshold (Phase 6, REQ-006) --------------------
 # The posterior probability at or above which a validated playbook entry counts
@@ -380,7 +394,7 @@ account_tier_boundaries: null
 # NOT the whole promotion gate. REQ-005 additionally requires enough of OUR OWN
 # evidence (`n_obs`), and that is a separate check on a separate number. This
 # one answers "is the belief strong", never "is there enough evidence to act".
-playbook_rule_threshold: null
+playbook_rule_threshold: 0.80
 
 # --- Persona tuning permission (Phase 8, D-53.3) ----------------------------
 # Whether ANY persona parameter in the synthetic-audience sandbox may change.
@@ -410,7 +424,7 @@ playbook_rule_threshold: null
 # self-flattering audience is the improvement threshold below -- so setting this
 # without setting that one buys nothing, and this file will not infer one from
 # the other.
-persona_tuning_requires_calibration: null
+persona_tuning_requires_calibration: true
 
 # --- Persona calibration improvement bar (Phase 8, D-53.3) ------------------
 # How much MEAN ABSOLUTE PREDICTION ERROR a candidate persona version must
@@ -443,7 +457,7 @@ persona_tuning_requires_calibration: null
 # is refused for that reason. A HIGH bar keeps a genuinely better persona set
 # out. Neither error is recoverable from the sandbox's own scores, which is why
 # a human sets this and no code path may default it.
-persona_calibration_improvement_threshold: null
+persona_calibration_improvement_threshold: 0.05
 
 # --- Learning pipeline trigger (Phase 6) ------------------------------------
 # Whether the scheduler registers a recurring `learning` trigger.
@@ -533,7 +547,7 @@ exploration_floor: 0.15
 # ~0.10 upwards would pass today's design -- meaning the number chosen is a
 # statement about how much DRIFT to tolerate, not about whether the current
 # design is acceptable.
-pairwise_correlation_ceiling: null
+pairwise_correlation_ceiling: 0.15  # CHANGED from 0.3 -- Note C
 
 # --- Autonomy graduation (Phase 7, REQ-028) ---------------------------------
 # When a CHANNEL stops needing a human before every post.
@@ -599,9 +613,9 @@ pairwise_correlation_ceiling: null
 # page without asking, and the only thing that pulls it back is a safety-gate
 # failure or a rejection that has ALREADY reached an audience.
 autonomy_graduation:
-  min_cycles: null
-  pass_rate_threshold: null
-  approval_rate_threshold: null
+  min_cycles: 40                # CHANGED from 20 -- Note D
+  pass_rate_threshold: 0.85
+  approval_rate_threshold: 0.90
 
 # --- Brand voice constraints -------------------------------------------------
 # Portfolio-level voice rules that no per-asset strategy may override.
