@@ -47,7 +47,9 @@ from strategy.allocator import (
     exploration_share,
     exploration_slot_indices,
     minimum_slots_for_in_band_share,
+    slot_planned_for,
 )
+from strategy.allocator import AUDIENCE_TZ, TIME_BLOCK_LOCAL_HOUR
 from strategy.cascade import MAX_POSTS_PER_WEEK
 from tests.seeded_strategy import (
     VOCABULARY,
@@ -1461,3 +1463,53 @@ def test_an_unsatisfiable_prior_degrades_to_design_order():
         exploit_format_priors=["format_nobody_declared"] * slots,
     )
     assert unmatched == plain
+
+
+# --- REQ-021: the posting time follows the agents' time_block ----------------
+#
+# The calendar used to schedule every slot at `week_start + index*168/slots`, a
+# mechanical spread across all 168 hours that ignored the `time_block` the
+# design had assigned -- so an item tagged `evening` went out at 04:00 and the
+# attribute the learning loop measures disagreed with when the post truly ran.
+# `slot_planned_for` now derives the clock time FROM that block. These are pure
+# (no DB), so they pin the behaviour without the Postgres round-trip the
+# build_week_calendar tests pay.
+
+MONDAY_UTC = dt.datetime(2026, 9, 14, 0, 0, tzinfo=dt.timezone.utc)
+
+
+def test_posting_time_follows_the_assigned_time_block():
+    """A slot's local hour is its block's hour, never a round-the-clock spread."""
+    for block, local_hour in TIME_BLOCK_LOCAL_HOUR.items():
+        planned = slot_planned_for(MONDAY_UTC, 0, 6, block)
+        assert planned.astimezone(AUDIENCE_TZ).hour == local_hour, block
+
+
+def test_every_slot_lands_in_daytime_not_the_dead_of_night():
+    """No slot of any legal week is scheduled between midnight and 6am local."""
+    for slots in range(1, MAX_POSTS_PER_WEEK + 1):
+        for index in range(slots):
+            for block in ("morning", "midday", "evening"):
+                local = slot_planned_for(MONDAY_UTC, index, slots, block).astimezone(
+                    AUDIENCE_TZ
+                )
+                assert local.hour >= 6, (slots, index, block, local)
+
+
+def test_slots_spread_one_per_day_and_stay_inside_the_week():
+    """Six slots land on six distinct days, all within [week_start, +7d)."""
+    slots = 6
+    times = [
+        slot_planned_for(MONDAY_UTC, i, slots, "evening") for i in range(slots)
+    ]
+    assert times == sorted(times), "slots must be ordered in time"
+    assert len({t.astimezone(AUDIENCE_TZ).date() for t in times}) == slots
+    assert all(MONDAY_UTC <= t < MONDAY_UTC + dt.timedelta(days=7) for t in times)
+
+
+def test_an_unknown_block_gets_a_sane_daytime_default_not_midnight():
+    """A block the map has never heard of still posts in daylight, not 00:00."""
+    local = slot_planned_for(MONDAY_UTC, 0, 6, "block_nobody_declared").astimezone(
+        AUDIENCE_TZ
+    )
+    assert 6 <= local.hour < 22

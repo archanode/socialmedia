@@ -172,6 +172,7 @@ import datetime as dt
 import itertools
 import math
 from typing import Any, Callable, Mapping, Sequence
+from zoneinfo import ZoneInfo
 
 from agents.hypotheses import ChannelVocabulary
 from db.client import log_event
@@ -238,6 +239,76 @@ DEFAULT_KIND = None
 PLANNED_STATUS = "planned"
 
 HOURS_PER_WEEK = 168
+
+#: The audience's local timezone -- the anchor that turns an assigned
+#: `time_block` into a wall-clock posting time. US-primary per
+#: `config/assets/ginrummysuper.yaml` (audience block: "United States
+#: (primary). Secondary EN-language: CA, UK, AU."). US Eastern is the
+#: single-anchor approximation for that spread: early-evening ET catches both
+#: US coasts and is late-evening in the UK. When a second asset with a
+#: different audience lands this becomes a per-asset field read from the asset
+#: config (the caller already holds `asset_id`), not a module constant. DST is
+#: handled by `ZoneInfo`, so "evening" stays evening across the shifts.
+AUDIENCE_TZ = ZoneInfo("America/New_York")
+
+#: Where each `time_block` attribute lands on the audience's clock. These fix
+#: only the representative hour WITHIN a block, nothing more: they are PRIORS,
+#: not learned facts. The cold-start system has no `post_scores` yet, and
+#: REQ-021's whole point is that the learning loop discovers which block wins
+#: from measured data -- "best time to post" numbers are [F] folklore and are
+#: deliberately NOT encoded here. What this map buys is only that a post the
+#: agents tagged `evening` actually goes out in the evening. Before it, the
+#: planned time was a mechanical even spread across all 168 hours (the 4am and
+#: midnight slots), which made the `time_block` the loop MEASURES disagree with
+#: when the post truly ran -- "an observation about nothing", per
+#: `ops/publish_tick.py`.
+TIME_BLOCK_LOCAL_HOUR = {
+    "morning": 9,
+    "midday": 13,
+    "afternoon": 15,
+    "evening": 19,
+    "night": 21,
+}
+
+#: The local hour for an assigned block with no entry above -- midday, the
+#: safest daytime default. A block the vocabulary invents without a clock
+#: anchor still gets a sane time rather than 00:00.
+DEFAULT_BLOCK_LOCAL_HOUR = 13
+
+
+def slot_planned_for(
+    week_start: dt.datetime, index: int, slots: int, time_block: str
+) -> dt.datetime:
+    """
+    When slot `index` of a `slots`-wide week actually posts, in UTC.
+
+    The DAY is an even spread across the week (`index * 7 // slots`), so a
+    six-post week lands one post on each of six days rather than bunching. The
+    TIME OF DAY is the audience-local hour for the slot's assigned `time_block`
+    (the agents' own choice), converted to UTC through `AUDIENCE_TZ` so DST is
+    handled. `minute = index` keeps timestamps distinct and ordered on the rare
+    dense week that puts two slots on one day.
+
+    This REPLACES the old `week_start + index * 168/slots` spread, which ignored
+    `time_block` entirely and scheduled posts around the clock (item 41 was
+    tagged `evening` and scheduled for 04:00). See `TIME_BLOCK_LOCAL_HOUR`. The
+    UTC date of `week_start + day_offset` is used as the local calendar date:
+    week_start is a midnight-UTC Monday, so this reads as "day N of the week at
+    evening-local", which is the intent, and keeps every slot inside
+    `[week_start, week_start + 7 days)` that `test_weekly_calendar` relies on.
+    """
+    day_offset = index * 7 // slots
+    local_hour = TIME_BLOCK_LOCAL_HOUR.get(time_block, DEFAULT_BLOCK_LOCAL_HOUR)
+    day = (week_start + dt.timedelta(days=day_offset)).astimezone(dt.timezone.utc)
+    local_dt = dt.datetime(
+        day.year,
+        day.month,
+        day.day,
+        local_hour,
+        index % 60,
+        tzinfo=AUDIENCE_TZ,
+    )
+    return local_dt.astimezone(dt.timezone.utc)
 
 
 class ExplorationFloorOutOfBand(ValueError):
@@ -703,8 +774,8 @@ def build_week_calendar(
 
     with conn.transaction():
         for index in range(slots):
-            planned_for = week_start + dt.timedelta(
-                hours=index * HOURS_PER_WEEK / slots
+            planned_for = slot_planned_for(
+                week_start, index, slots, combinations[index]["time_block"]
             )
             is_exploration = index in exploring
             # The lane is a property of THIS item's assigned format, not of the
