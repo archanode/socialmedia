@@ -1223,156 +1223,12 @@ class NullKeyRefusal:
 #: fifth null key added by a later phase with no refusal recorded here turns
 #: this file red, and a key an operator finally SETS does too.
 NULL_KEY_REFUSALS: dict[str, NullKeyRefusal] = {
-    # REMOVED 2026-09-12 (Stage 3 reconcile): `higgsfield_credit_reserve_floor`
-    # (=300), `competitor_median_min_n` (=10) and `exploration_floor` (=0.15) are
-    # now SET on disk, so they are no longer null-key refusals. The cross-check
-    # below reads disk in both directions, so leaving a set key here would turn
-    # it red -- which is exactly how their removal was found.
-    "pairwise_correlation_ceiling": NullKeyRefusal(
-        getter="get_pairwise_correlation_ceiling",
-        getter_raises="CorrelationCeilingNotConfigured",
-        refuses_in=("strategy.correlation", "audit_calendar_correlation"),
-        surfaces_as=("config.settings", "CorrelationCeilingNotConfigured"),
-        consequence=(
-            "The REQ-021 audit refuses rather than judging against a default. "
-            "Criterion 5's 'defined ceiling' is defined nowhere; 0.3 exists "
-            "only as [ASSUMED] prose. Operator action: choose a number, knowing "
-            "it is a statement about tolerated attribute drift."
-        ),
-        phase="Phase 5",
-    ),
-    # --- Phase 6's learning loop (plan 06-01) -------------------------------
-    #
-    # Six keys in one edit, so no later plan in this phase touches config/ and
-    # no number in this phase is ever defaulted in code. Every one of them
-    # refuses TODAY. `evidence_thresholds` is deliberately absent from this
-    # inventory: it ships `{}` rather than null, an empty dict is a legitimate
-    # stored value for `get_evidence_thresholds`, and what fails closed there is
-    # `get_evidence_precision(kpi)` on a MISSING ENTRY -- a different shape that
-    # `_null_invariant_keys` cannot see and must not be made to.
-    "pooling_shrinkage_k": NullKeyRefusal(
-        getter="get_pooling_shrinkage_k",
-        getter_raises="ShrinkageStrengthNotSet",
-        refuses_in=("config.settings", "get_pooling_shrinkage_k"),
-        surfaces_as=("config.settings", "ShrinkageStrengthNotSet"),
-        consequence=(
-            "Hierarchical pooling (06-03) refuses. An unset k is not k = 0, "
-            "and k = 0 is the claim that no channel tells us anything about "
-            "any other -- a strong statistical position arriving by default."
-        ),
-        phase="Phase 6",
-    ),
-    "step_change_freeze_cycles": NullKeyRefusal(
-        getter="get_step_change_freeze_cycles",
-        getter_raises="FreezeWindowNotSet",
-        refuses_in=("config.settings", "get_step_change_freeze_cycles"),
-        surfaces_as=("config.settings", "FreezeWindowNotSet"),
-        consequence=(
-            "REQ-024's freeze cannot be sized, so no step-change freeze can be "
-            "written. The roadmap's criterion 7 names 'the defined window' as "
-            "though one existed; it is defined nowhere. Operator action: a "
-            "number of MONTHLY cycles."
-        ),
-        phase="Phase 6",
-    ),
-    "step_change_sensitivity": NullKeyRefusal(
-        getter="get_step_change_sensitivity",
-        getter_raises="StepChangeSensitivityNotSet",
-        refuses_in=("config.settings", "get_step_change_sensitivity"),
-        surfaces_as=("config.settings", "StepChangeSensitivityNotSet"),
-        consequence=(
-            "No drop can be classified as a platform step-change (06-05). "
-            "Ships null beside the freeze window because the detection "
-            "threshold is the same class of ungoverned number as the window."
-        ),
-        phase="Phase 6",
-    ),
-    "competitor_prior_weight": NullKeyRefusal(
-        getter="get_competitor_prior_weight",
-        getter_raises="CompetitorPriorWeightNotSet",
-        refuses_in=("learning.posteriors", "seed_prior"),
-        surfaces_as=("config.settings", "CompetitorPriorWeightNotSet"),
-        consequence=(
-            "No competitor-seeded prior can be written at all. This is the key "
-            "with the sharpest failure mode in the file: a competitor prior is "
-            "the shortest path from other people's audiences to a confident "
-            "number about ours, which CLAUDE.md names as this project's most "
-            "likely cause of death."
-        ),
-        phase="Phase 6",
-    ),
-    "account_tier_boundaries": NullKeyRefusal(
-        getter="get_account_tier_boundaries",
-        getter_raises="TierBoundariesNotSet",
-        refuses_in=("config.settings", "get_account_tier_boundaries"),
-        surfaces_as=("config.settings", "TierBoundariesNotSet"),
-        consequence=(
-            "REQ-020's size-comparable comparison set cannot be built. Every "
-            "published nano/micro/macro follower table is unsourced marketing "
-            "prose differing by an order of magnitude between sources."
-        ),
-        phase="Phase 6",
-    ),
-    "playbook_rule_threshold": NullKeyRefusal(
-        getter="get_playbook_rule_threshold",
-        getter_raises="PlaybookRuleThresholdNotSet",
-        refuses_in=("learning.playbook", "PlaybookEntry"),
-        surfaces_as=("config.settings", "PlaybookRuleThresholdNotSet"),
-        consequence=(
-            "`PlaybookEntry.is_a_rule_in_force` RAISES rather than answering, "
-            "so no belief can act as a rule. REQ-006 says '~80%' and the tilde "
-            "is why this is a key: 0.80 in code turns an approximation into a "
-            "boundary later work cites as exact."
-        ),
-        phase="Phase 6",
-    ),
-    # --- Phase 7/8 keys (ADDED 2026-09-12, Stage 3 reconcile) ---------------
-    #
-    # These ship null today and always have; they were absent from this
-    # inventory while the cross-check only covered Phases 3-6, which is exactly
-    # the invisible-deferral the inventory exists to prevent. `autonomy_graduation`
-    # is a nested all-null block, so `_null_invariant_keys` collapses it to the
-    # parent key -- the unit an operator sets and the name its getter's refusal
-    # carries. The refusal SITE for all three is the getter itself: no Phase 7/8
-    # consumer is built yet, so the getter is where the refusal first bites, the
-    # same shape as `account_tier_boundaries` above.
-    "autonomy_graduation": NullKeyRefusal(
-        getter="get_autonomy_graduation_thresholds",
-        getter_raises="AutonomyGraduationThresholdsNotSet",
-        refuses_in=("config.settings", "get_autonomy_graduation_thresholds"),
-        surfaces_as=("config.settings", "AutonomyGraduationThresholdsNotSet"),
-        consequence=(
-            "No channel can graduate to unattended posting. All three sub-keys "
-            "(min_cycles, pass_rate_threshold, approval_rate_threshold) are "
-            "required together: a cycle count without rate floors promotes on "
-            "volume alone, a rate floor without a cycle count on a lucky post."
-        ),
-        phase="Phase 7",
-    ),
-    "persona_tuning_requires_calibration": NullKeyRefusal(
-        getter="get_persona_tuning_permission",
-        getter_raises="PersonaTuningNotPermitted",
-        refuses_in=("config.settings", "get_persona_tuning_permission"),
-        surfaces_as=("config.settings", "PersonaTuningNotPermitted"),
-        consequence=(
-            "No sandbox persona version may change. D-53.3: until real KPIs "
-            "exist, personas cannot be tuned at all, so a tuning run is refused "
-            "rather than applied against nothing."
-        ),
-        phase="Phase 8",
-    ),
-    "persona_calibration_improvement_threshold": NullKeyRefusal(
-        getter="get_persona_calibration_improvement_threshold",
-        getter_raises="CalibrationImprovementThresholdNotSet",
-        refuses_in=("config.settings", "get_persona_calibration_improvement_threshold"),
-        surfaces_as=("config.settings", "CalibrationImprovementThresholdNotSet"),
-        consequence=(
-            "No persona change can be judged legitimate, so none is applied. "
-            "D-53.3: a tuning run that cannot be measured against a bar must "
-            "not take effect."
-        ),
-        phase="Phase 8",
-    ),
+    # EMPTY as of 2026-09-12: the operator ratified Stage 2, so every governance
+    # key that used to ship null is now SET on disk. `_null_invariant_keys()`
+    # returns the empty set, so this inventory is empty too -- the real end state
+    # the cross-check documents, not a vacuous pass. If a later phase adds a new
+    # null key with a refusal path, add its entry here and the cross-check goes
+    # red until it is recorded; if an operator sets one, it leaves this dict.
 }
 
 
@@ -1466,14 +1322,15 @@ def test_each_null_keys_production_refusal_path_still_exists(key):
     assert entry.consequence.strip() and entry.phase.strip()
 
 
-def test_the_phase_5_null_key_is_the_one_its_criteria_cite():
+def test_no_criterion_cites_a_null_key_because_none_is_null():
     """
-    The inventory and the criterion map agree about which keys gate this phase.
+    The inventory and the criterion map agree -- now by both being EMPTY.
 
     Two records of the same fact drift; this is the assertion that stops them.
-    Reduced to ONE key on 2026-09-12 (Stage 3): exploration_floor is now set,
-    so it is neither a Phase-5 null key nor a criterion dependency any more.
-    Only pairwise_correlation_ceiling remains null and cited (criterion 5).
+    After the operator ratified Stage 2 (2026-09-12), every governance key is
+    set: no key is a null-key refusal and no criterion depends on one. Both
+    sides are the empty set, which is the real end state, not a vacuous pass --
+    if a later phase reintroduces a null key cited by a criterion, this goes red.
     """
     owned = {k for k, v in NULL_KEY_REFUSALS.items() if v.phase == "Phase 5"}
     cited = {
@@ -1481,7 +1338,7 @@ def test_the_phase_5_null_key_is_the_one_its_criteria_cite():
         for e in CRITERION_EVIDENCE.values()
         if e.depends_on_null_key
     }
-    assert owned == cited == {"pairwise_correlation_ceiling"}
+    assert owned == cited == set()
 
 
 # ---------------------------------------------------------------------------
@@ -1743,12 +1600,11 @@ CRITERION_EVIDENCE: dict[int, CriterionEvidence] = {
         ),
         not_proven=(
             "TWO, now that WR-06 is closed. "
-            "(1) THE CEILING ITSELF. pairwise_correlation_ceiling is null and "
-            "0.3 exists only as [ASSUMED] prose. 'Below the defined ceiling' "
-            "cannot be true while no ceiling is defined. A window straddling a "
-            "design cycle boundary measures 0.244 -- under 0.3, but not by "
-            "much, so the number an operator picks is a real decision about "
-            "tolerated drift. "
+            "(1) THE CEILING IS NOW SET (0.15, Stage 2 2026-09-12), so 'below "
+            "the defined ceiling' is finally definable -- and it bites: a window "
+            "straddling a design cycle boundary measures 0.244, which EXCEEDS "
+            "0.15 (it was under the old [ASSUMED] 0.3). So the control now has a "
+            "real threshold to judge against -- but see (2), nothing judges yet. "
             "(2) A PRODUCTION CALLER. audit_calendar_correlation has zero: no "
             "stage invokes it, so nothing it measures reaches "
             "pipeline_stages.output_json and the control cannot fire. "
@@ -1760,7 +1616,7 @@ CRITERION_EVIDENCE: dict[int, CriterionEvidence] = {
             "through its tactic's strategy and the channel's own vocabulary is "
             "a required argument."
         ),
-        depends_on_null_key="pairwise_correlation_ceiling",
+        depends_on_null_key=None,
     ),
     6: CriterionEvidence(
         keywords=("Growth", "agent_scorecards", "post_scores"),
