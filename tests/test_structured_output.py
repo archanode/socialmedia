@@ -464,3 +464,32 @@ def test_a_budget_refusal_becomes_a_failed_call_not_a_raw_sdk_error():
     # not just that something was refused.
     assert "0.05" in str(refusal.value)
     assert isinstance(refusal.value.__cause__, ResultError)
+
+
+def test_a_hung_model_call_becomes_a_failed_call_not_an_infinite_wedge():
+    """
+    A single SDK query that never returns is treated as a FAILED call.
+
+    Measured 2026-09-12: an SMM channel-strategy call hung indefinitely -- one
+    query that never yielded a ResultMessage and never ended -- reserving its
+    full budget, piling up orphaned subprocesses, and blocking the whole cascade
+    (and the unattended monthly run) forever, while the other channel's
+    identical call had just succeeded. `run_structured_call` now caps a single
+    call with `timeout_s`; a hang raises `StructuredCallFailed`, which every
+    caller already routes to a resumable dead letter instead of wedging.
+
+    Driven with a tiny timeout and an async query that sleeps far past it, so
+    the test proves the ceiling without waiting out the real 600s.
+    """
+    import asyncio
+
+    from orchestrator.agent_stage import StructuredCallFailed, run_structured_call
+
+    async def hanging_query(*, prompt, options):
+        await asyncio.sleep(3600)  # never returns within the test
+        yield  # pragma: no cover -- unreachable
+
+    with pytest.raises(StructuredCallFailed, match="did not return within"):
+        run_structured_call(
+            PROMPT, TracerReport, query_fn=hanging_query, timeout_s=0.3
+        )

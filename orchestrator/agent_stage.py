@@ -353,6 +353,20 @@ class StructuredCallFailed(RuntimeError):
     """A bounded structured call produced no usable output. Never a pass."""
 
 
+#: Hard ceiling on how long ONE bounded model call may run before it is treated
+#: as a FAILED call rather than allowed to hang. Added 2026-09-12 after the SMM
+#: channel-strategy call for the Facebook channel hung indefinitely: a single
+#: SDK query that never returned, reserving its full budget, accumulating
+#: orphaned subprocesses, and blocking the whole cascade -- and therefore the
+#: unattended monthly run -- forever. The other channel's identical call had
+#: just succeeded, so this is a transport/model hang, not a schema retry. 600s
+#: is far above any legitimate bounded call measured on this project (the
+#: slowest observed were ~400s) and far below "forever". A timeout raises
+#: `StructuredCallFailed`, which every caller already handles and which
+#: dead-letters the stage RESUMABLY instead of wedging it.
+STRUCTURED_CALL_TIMEOUT_S = 600.0
+
+
 def run_structured_call(
     prompt: str,
     schema: type[BaseModel],
@@ -362,6 +376,7 @@ def run_structured_call(
     max_budget_usd: float | None = None,
     query_fn: Callable[..., Any] | None = None,
     on_cost: Callable[[float | None], None] | None = None,
+    timeout_s: float = STRUCTURED_CALL_TIMEOUT_S,
 ) -> BaseModel:
     """
     One bounded, schema-constrained model call. No stage, no dead letter, no run.
@@ -466,8 +481,26 @@ def run_structured_call(
                 f"{exc.errors(include_url=False)}"
             ) from exc
 
+    async def _drive_with_timeout() -> BaseModel:
+        # A hung SDK query -- the async iterator that never yields a
+        # ResultMessage and never ends -- would otherwise block `asyncio.run`
+        # forever. `wait_for` cancels it at the ceiling and raises
+        # TimeoutError, converted below to the failure every caller handles.
+        return await asyncio.wait_for(_drive(), timeout=timeout_s)
+
     try:
-        return asyncio.run(_drive())
+        return asyncio.run(_drive_with_timeout())
+    except (asyncio.TimeoutError, TimeoutError) as exc:
+        # Treat a hang as a failed call, not a wedge. No ResultMessage arrived,
+        # so `on_cost` is not invoked -- the reservation stays at the ceiling,
+        # which is the conservative record of a call that burned time and may
+        # have burned tokens. The stage dead-letters and stays resumable.
+        raise StructuredCallFailed(
+            f"the call did not return within {timeout_s:.0f}s and was treated "
+            f"as a hang (no ResultMessage). A single bounded model call that "
+            f"runs this long is stuck, not slow; failing it keeps the cascade "
+            f"resumable instead of blocked forever."
+        ) from exc
     except ResultError as exc:
         # A BUDGET REFUSAL IS A FAILED CALL, and every caller already knows how
         # to handle one of those. The docstring above has always said a budget
