@@ -208,7 +208,9 @@ __all__ = [
     "METRICS_STATE_SYNC_STALLED",
     "METRICS_STATE_UNCONFIGURED",
     "METRICS_STATE_UNREADABLE",
+    "METRICS_STATE_WITHDRAWN",
     "RETENTION_DAYS",
+    "withdraw_publication",
     "TAPER_INTERVAL_DAYS",
     "check_metric_gaps",
     "collect_metrics",
@@ -356,7 +358,24 @@ METRICS_STATE_UNCONFIGURED = "unconfigured"
 #:     (`_clear_unconfigured`). Stopping polling would turn a five-minute
 #:     configuration repair into a repair plus a manual re-arm nobody is told
 #:     about.
-COLLECTION_ENDING_STATES = frozenset({METRICS_STATE_UNREADABLE})
+#: `publications.metrics_state` value 4 of 4 (migration 030).
+#:
+#: The OPERATOR set this: they deleted the post from the platform, an assertion
+#: the collector could never derive from the wire (a deleted post answers 202
+#: "still syncing", identical to a live one -- 013's own two rows prove it). So
+#: unlike `sync_stalled` and `unconfigured`, which keep polling because a 202 or
+#: a config fault might resolve, `withdrawn` STOPS polling: the object is gone,
+#: and every further fetch is spend that can never land a reading. Set via
+#: `withdraw_publication`; cleared by an operator UPDATE if they were wrong.
+METRICS_STATE_WITHDRAWN = "withdrawn"
+
+#: The states that end POLLING, as distinct from the states that end REPORTING.
+#: `unreadable` (Zernio's own 404) and `withdrawn` (the operator's assertion the
+#: post is deleted) both mean no future fetch can succeed; the other two states
+#: keep polling because their premise can still be falsified by a reading.
+COLLECTION_ENDING_STATES = frozenset(
+    {METRICS_STATE_UNREADABLE, METRICS_STATE_WITHDRAWN}
+)
 
 
 #: Stop calling when the provider says this much budget is left. `remaining` is
@@ -744,6 +763,58 @@ def _rate_limit_exhausted(result: AnalyticsResult) -> bool:
     """
     remaining = getattr(result.rate_limit, "remaining", None)
     return remaining is not None and remaining <= RATE_LIMIT_RESERVE
+
+
+def withdraw_publication(
+    conn: psycopg.Connection,
+    publication_id: int,
+    *,
+    reason: str = "operator confirmed the post was deleted from the platform",
+) -> str:
+    """
+    Stop all metrics activity for a publication the OPERATOR deleted.
+
+    The one thing the collector cannot derive from the wire (a deleted post
+    answers 202 "still syncing", identical to a live one), set by the human who
+    knows the post is gone. Writes `metrics_state = 'withdrawn'` (migration 030),
+    which is in `COLLECTION_ENDING_STATES`, so `_is_due` stops the retry cadence
+    AND `check_metric_gaps` stops re-deriving a finding -- no more nightly pages,
+    and no more fetches spent on an object that no longer exists.
+
+    Does NOT touch `publications.status`: the post WAS published (REQ-001's
+    idempotency vocabulary is not something a metrics decision may edit); it is
+    the METRICS lifecycle that ends here, not the publication record. Reversible
+    by an operator UPDATE setting `metrics_state = NULL` (migration 030's header
+    quotes it) if the post was reposted as the same object or the call was wrong.
+
+    Returns a one-line human summary. Raises `ValueError` if the id is unknown.
+    """
+    row = conn.execute(
+        "SELECT status, metrics_state, platform_post_id FROM publications "
+        "WHERE id = %s",
+        (publication_id,),
+    ).fetchone()
+    if row is None:
+        raise ValueError(f"no publication with id {publication_id}")
+    status, existing_state, post_id = row
+
+    conn.execute(
+        "UPDATE publications SET metrics_state = %s, metrics_state_reason = %s, "
+        "metrics_state_at = now() WHERE id = %s",
+        (METRICS_STATE_WITHDRAWN, reason, publication_id),
+    )
+    log_event(
+        conn,
+        "metrics.withdrawn",
+        publication_id=publication_id,
+        platform_post_id=post_id,
+        previous_metrics_state=existing_state,
+        reason=reason,
+    )
+    return (
+        f"publication {publication_id} (post {post_id!r}) withdrawn: metrics "
+        f"collection and alerts stopped. Was {existing_state or 'actively polled'}."
+    )
 
 
 def _stop_collecting(

@@ -233,15 +233,23 @@ def test_a_transient_platform_error_still_marks_nothing(clean_b5_tables):
 def test_unconfigured_is_not_a_collection_ending_state():
     """
     The vocabulary split, pinned the way `test_learning_maturation` pins it
-    for `sync_stalled`: every state ends REPORTING, only `unreadable` ends
-    POLLING. Putting 'unconfigured' in the frozenset would turn a five-minute
-    credential fix into permanent silence (REQ-016 makes the missed readings
-    unrecoverable), because nothing would ever poll to notice the repair.
+    for `sync_stalled`: every state ends REPORTING, only the states where no
+    future fetch can succeed end POLLING. Putting 'unconfigured' in the frozenset
+    would turn a five-minute credential fix into permanent silence (REQ-016 makes
+    the missed readings unrecoverable), because nothing would ever poll to notice
+    the repair. 'withdrawn' (migration 030) IS collection-ending: the operator
+    has asserted the post is deleted, so a fetch cannot land -- the opposite
+    premise from 'unconfigured', where the post is alive and the fetch is what
+    notices the fix.
     """
     assert (
         collector.METRICS_STATE_UNCONFIGURED
         not in collector.COLLECTION_ENDING_STATES
     )
+    assert (
+        collector.METRICS_STATE_SYNC_STALLED
+        not in collector.COLLECTION_ENDING_STATES
+    )
     assert collector.COLLECTION_ENDING_STATES == frozenset(
-        {collector.METRICS_STATE_UNREADABLE}
+        {collector.METRICS_STATE_UNREADABLE, collector.METRICS_STATE_WITHDRAWN}
     )
