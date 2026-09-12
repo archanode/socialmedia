@@ -1,6 +1,43 @@
 # HANDOFF — read this first when you come back
 
-**Written:** 2026-08-25 16:05 · **Updated:** 2026-09-10 · **Commits:** 528
+**Written:** 2026-08-25 16:05 · **Updated:** 2026-09-12 · **Commits:** 534
+
+**⚡ 2026-09-12 (evening): THE AUTONOMOUS LOOP IS UNBLOCKED END TO END — one render
+away from the first self-published post.** Four root blockers cleared today, in order:
+
+1. **LocalSystem could not authenticate the Claude CLI** — every generation call under
+   the NSSM service died `Not logged in · Please run /login` (deviation 3b/5's unproven
+   SYSTEM side, confirmed by `ops/canary_cli_as_system.py`). FIX (operator ran it):
+   `claude setup-token` → `setx /m CLAUDE_CODE_OAUTH_TOKEN "<token>"` (MACHINE scope, so
+   the service AND the SYSTEM-task canary both see it; per-service `AppEnvironmentExtra`
+   would NOT have reached the canary) → restart. Canary now `CALL OK`. It's a
+   credential-in-config; clean end-state is token-in-secret-store injected at startup
+   (no such plumbing yet — `ops/child_env.py` only allowlists the var, doesn't source it).
+2. **Posts were all future-dated AND timed at 4am/midnight** — the calendar spread slots
+   across all 168h and IGNORED the agents' own `time_block`. Fixed: `strategy/allocator.py
+   ::slot_planned_for` derives the clock time FROM the assigned block (morning 09:00 /
+   midday 13:00 / evening 19:00 ET via `AUDIENCE_TZ`), one post/day (commit e2e6474).
+   Existing pending items re-dated by hand to **9/13→9/20**; future weeks get it from code.
+3. **Video was paused** (the script-approval gate). Operator directive "unpause video too":
+   `GATED_LANES` emptied (commit 364da73) — video now auto-publishes like images, NO human
+   script read and NO budget pre-approval (operator accepted both costs; REQ-009 still caps).
+4. **Images kept gate-failing on D-68 text** — the image model garbles/omits the hook
+   sentence and `text_fidelity` correctly catches it; one retry wasn't enough. Operator
+   kept D-68 and RAISED the image retry budget: `MAX_STOCHASTIC_ATTEMPTS_BY_KIND =
+   {image: 4, video: 2}` (commit 722214f). ~94% success at a 50% per-try miss; video stays
+   at one retry (expensive).
+
+**WHERE IT STOPPED:** service restarted 21:39 UTC with all three commits live. Items **46**
+(clone of tonight's failed image, `planned_for = now`, the tonight-proof) and **47** (clone
+of 9/13's) were regenerated via `ops/regenerate.py` (fresh uuid, 0 variants, full 4-attempt
+budget). As of 22:10 UTC item 46 was still `planned` — the post-restart generation tick had
+not yet fired (last run 21:34, pre-restart). **No new post published tonight yet.**
+
+**FIRST THING TOMORROW:** check item 46 — did the cadence generate it, how many of its 4
+attempts ran, did one pass QA and auto-publish to IG+FB with a Telegram ping? Then confirm
+the daily feed (items 47, 37, 38, 39, 42-45 across 9/13→9/20) is flowing, video included.
+If item 46 exhausted all 4 tries (~6% case), read WHY before re-queuing. Full detail:
+memory `optimization-run-2026-09-11-status.md` (sections "final" through "final+3").
 
 **⚡ 2026-09-11: FIVE POSTS ARE LIVE AND THE NORTH-STAR SENSOR WORKS.** Five fully
 generated posts across Facebook and Instagram, including the first Story; `/g/<uuid>`
