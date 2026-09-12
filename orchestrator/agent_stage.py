@@ -53,6 +53,7 @@ is synchronous. `run_agent_stage_sync` is the bridge for the scheduler's thread.
 from __future__ import annotations
 
 import hashlib
+import logging
 from typing import Any, Callable, Iterable
 
 import psycopg
@@ -63,6 +64,8 @@ from agents.options import build_agent_options
 from agents.schemas import json_schema
 from db.client import log_event
 from orchestrator.state_machine import complete_stage, fail_stage
+
+logger = logging.getLogger(__name__)
 
 # Truncated to 16 hex chars: collision-free at any volume this system will ever
 # see, and short enough that nobody mistakes it for an identifier the SDK would
@@ -366,6 +369,18 @@ class StructuredCallFailed(RuntimeError):
 #: dead-letters the stage RESUMABLY instead of wedging it.
 STRUCTURED_CALL_TIMEOUT_S = 600.0
 
+#: How many extra attempts a HUNG call gets before it is failed for good.
+#: Measured 2026-09-12: the hang is TRANSIENT -- the same SMM call that stalled
+#: on one cascade run had succeeded on another, and the stall moved between
+#: calls (asset level one run, a channel the next). So a hung call is very
+#: likely to succeed on a fresh attempt, and a cascade makes enough calls (~6)
+#: that WITHOUT this retry it reliably hits one hang and fails. Retries apply
+#: ONLY to a timeout -- a budget refusal, a validation failure or a dead
+#: transport is final and is never retried here, because those do not get
+#: better by asking again. Each retry is a fresh SDK query; its cost is
+#: reported by `on_cost` only for the attempt that actually returns.
+STRUCTURED_CALL_HANG_RETRIES = 2
+
 
 def run_structured_call(
     prompt: str,
@@ -488,45 +503,66 @@ def run_structured_call(
         # TimeoutError, converted below to the failure every caller handles.
         return await asyncio.wait_for(_drive(), timeout=timeout_s)
 
-    try:
-        return asyncio.run(_drive_with_timeout())
-    except (asyncio.TimeoutError, TimeoutError) as exc:
-        # Treat a hang as a failed call, not a wedge. No ResultMessage arrived,
-        # so `on_cost` is not invoked -- the reservation stays at the ceiling,
-        # which is the conservative record of a call that burned time and may
-        # have burned tokens. The stage dead-letters and stays resumable.
-        raise StructuredCallFailed(
-            f"the call did not return within {timeout_s:.0f}s and was treated "
-            f"as a hang (no ResultMessage). A single bounded model call that "
-            f"runs this long is stuck, not slow; failing it keeps the cascade "
-            f"resumable instead of blocked forever."
-        ) from exc
-    except ResultError as exc:
-        # A BUDGET REFUSAL IS A FAILED CALL, and every caller already knows how
-        # to handle one of those. The docstring above has always said a budget
-        # refusal "surfaces as ResultError" -- raised out of the SDK's own
-        # iterator, so it never reached the `subtype != "success"` branch that
-        # converts every other unusable outcome into `StructuredCallFailed`. It
-        # therefore flew past `strategy.cascade.bounded_specialist_call`'s
-        # `except StructuredCallFailed`, past every caller's handler, and out
-        # through the stage.
-        #
-        # Measured 2026-09-10, not reasoned about: the first live per-post brief
-        # exceeded its ceiling, and instead of that item being recorded
-        # undirected and the tick moving on, the whole generation stage
-        # dead-lettered with `category=ResultError`. At MAX_ITEMS_PER_TICK = 1
-        # the item stays claimable, so the next tick picks the same item and
-        # dies the same way -- a permanently wedged queue from a per-item fact.
-        #
-        # Converted HERE rather than in each caller, because the alternative is
-        # every call site growing a second except clause for the one failure
-        # mode the shared seam declined to normalise, and the callers that
-        # forgot would be exactly the ones nobody tested against a real budget
-        # refusal. `on_cost` is deliberately not invoked: no ResultMessage
-        # arrived, so there is nothing measured, and inventing a zero would be
-        # the laundering this function's own docstring refuses.
-        raise StructuredCallFailed(
-            f"the call was refused by its own budget or aborted by the SDK "
-            f"before any ResultMessage arrived: {exc}. The ceiling handed to "
-            f"this call was max_budget_usd={max_budget_usd}."
-        ) from exc
+    last_timeout: BaseException | None = None
+    for attempt in range(STRUCTURED_CALL_HANG_RETRIES + 1):
+        try:
+            return asyncio.run(_drive_with_timeout())
+        except (asyncio.TimeoutError, TimeoutError) as exc:
+            # A hang is TRANSIENT (see STRUCTURED_CALL_HANG_RETRIES): retry on a
+            # fresh query rather than failing the whole cascade over one stuck
+            # call. No ResultMessage arrived, so `on_cost` is not invoked for
+            # the timed-out attempt -- the reservation stays at the ceiling,
+            # the conservative record of a call that burned time. Only a
+            # timeout loops; every other outcome below is final.
+            last_timeout = exc
+            remaining = STRUCTURED_CALL_HANG_RETRIES - attempt
+            logger.warning(
+                "structured call hung past %.0fs (attempt %d of %d)%s",
+                timeout_s,
+                attempt + 1,
+                STRUCTURED_CALL_HANG_RETRIES + 1,
+                "; retrying on a fresh query" if remaining else "; giving up",
+            )
+            continue
+        except ResultError as exc:
+            return _raise_budget_refusal(exc, max_budget_usd)
+    # Every attempt hung. Now it is a failed call -- the stage dead-letters and
+    # stays resumable rather than the run being blocked forever.
+    raise StructuredCallFailed(
+        f"the call did not return within {timeout_s:.0f}s on any of "
+        f"{STRUCTURED_CALL_HANG_RETRIES + 1} attempts -- treated as a hang. A "
+        f"bounded model call that runs this long is stuck, not slow."
+    ) from last_timeout
+
+
+def _raise_budget_refusal(exc: ResultError, max_budget_usd: float | None) -> BaseModel:
+    """
+    Convert a budget refusal / SDK abort into the failure every caller handles.
+
+    A BUDGET REFUSAL IS A FAILED CALL, and every caller already knows how to
+    handle one of those. A budget refusal "surfaces as ResultError" -- raised
+    out of the SDK's own iterator, so it never reached the `subtype != "success"`
+    branch that converts every other unusable outcome into `StructuredCallFailed`.
+    It therefore flew past `strategy.cascade.bounded_specialist_call`'s
+    `except StructuredCallFailed`, past every caller's handler, and out through
+    the stage.
+
+    Measured 2026-09-10, not reasoned about: the first live per-post brief
+    exceeded its ceiling, and instead of that item being recorded undirected and
+    the tick moving on, the whole generation stage dead-lettered with
+    `category=ResultError`. At MAX_ITEMS_PER_TICK = 1 the item stays claimable,
+    so the next tick picks the same item and dies the same way -- a permanently
+    wedged queue from a per-item fact.
+
+    Converted HERE rather than in each caller, because the alternative is every
+    call site growing a second except clause for the one failure mode the shared
+    seam declined to normalise. A budget refusal is NEVER retried (unlike a
+    timeout): asking again does not make a too-small ceiling bigger. `on_cost`
+    is deliberately not invoked: no ResultMessage arrived, so there is nothing
+    measured, and inventing a zero would be the laundering the docstring refuses.
+    """
+    raise StructuredCallFailed(
+        f"the call was refused by its own budget or aborted by the SDK "
+        f"before any ResultMessage arrived: {exc}. The ceiling handed to "
+        f"this call was max_budget_usd={max_budget_usd}."
+    ) from exc

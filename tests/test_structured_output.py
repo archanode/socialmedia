@@ -493,3 +493,34 @@ def test_a_hung_model_call_becomes_a_failed_call_not_an_infinite_wedge():
         run_structured_call(
             PROMPT, TracerReport, query_fn=hanging_query, timeout_s=0.3
         )
+
+
+def test_a_transient_hang_succeeds_on_a_fresh_retry():
+    """
+    The reason the timeout RETRIES rather than just failing (2026-09-12).
+
+    The hang is transient -- the same SMM call that stalled on one cascade run
+    succeeded on another -- and a cascade makes ~6 calls, so without a retry it
+    reliably hits one hang and fails. A call that hangs once and then answers
+    must come back as the answer, not as a failure.
+    """
+    import asyncio
+
+    from orchestrator.agent_stage import run_structured_call
+
+    calls = {"n": 0}
+
+    async def flaky_query(*, prompt, options=None, **kw):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            await asyncio.sleep(3600)  # hang the first attempt only
+            yield  # pragma: no cover -- unreachable
+        else:
+            for message in success_stream(VALID_PAYLOAD):
+                yield message
+
+    out = run_structured_call(
+        PROMPT, TracerReport, query_fn=flaky_query, timeout_s=0.3
+    )
+    assert isinstance(out, TracerReport)
+    assert calls["n"] == 2, "it should have hung once and then succeeded on retry"
