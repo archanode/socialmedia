@@ -158,7 +158,7 @@ competitor_median_min_n: 10
 # unattended job hammering an undocumented public endpoint on a schedule
 # nobody picked is how a source that needs no login today starts refusing us
 # tomorrow.
-research_trigger_enabled: false
+research_trigger_enabled: true   # Stage 4.1, operator 2026-09-12
 
 # --- Strategy cascade cadence (Phase 5, T-05-17) ----------------------------
 # Whether the scheduler registers a recurring monthly `strategy` trigger.
@@ -189,7 +189,7 @@ research_trigger_enabled: false
 # An EMERGENCY re-run does not need this flag: it is operator-initiated by
 # definition (orchestrator.main.trigger_emergency_strategy_rerun). The flag
 # gates the recurring cadence, not the ability to run a cascade.
-strategy_trigger_enabled: false
+strategy_trigger_enabled: true   # Stage 4.2, operator 2026-09-12
 
 # --- Evidence thresholds (REQ-005 / REQ-027 / the learning loop) ------------
 #
