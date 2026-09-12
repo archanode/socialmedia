@@ -18,10 +18,17 @@ canary calls `run_structured_call`, which is the same seam every agent uses and
 the only place `build_agent_options` is reached from.
 
     schtasks /create /tn media-cli-canary /ru SYSTEM /sc once /st 00:00 ^
-      /tr "cmd /c cd /d C:\\Users\\dangh\\Projects\\media && .venv\\Scripts\\python.exe ops\\canary_cli_as_system.py" /f
+      /tr "cmd /c cd /d C:\\Users\\dangh\\Projects\\media && .venv\\Scripts\\python.exe -m ops.canary_cli_as_system" /f
     schtasks /run /tn media-cli-canary
     type C:\\ProgramData\\media-system\\cli-canary.txt
     schtasks /delete /tn media-cli-canary /f
+
+    Run as `-m ops.canary_cli_as_system`, NOT as the script path
+    `ops\\canary_cli_as_system.py`: a script path puts `ops\\` on `sys.path`
+    (not the repo root), so `import ops.*` fails with ModuleNotFoundError before
+    the canary can test anything. `-m` runs it from the cwd set by `cd`, which
+    IS the repo root. (Measured 2026-09-12: the old script-path form died at
+    `No module named 'ops'` under SYSTEM.)
 
 It writes to a machine-scoped path rather than printing, because a scheduled
 task's stdout goes nowhere a human can read it.
