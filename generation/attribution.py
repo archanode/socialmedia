@@ -273,6 +273,46 @@ def attribution_for_post(
     return url, platform.strip().lower() in config.caption_link_platforms
 
 
+def ensure_cta_link(conn: Any, asset_slug: str, *, source: str = "fb_page_cta") -> str:
+    """
+    The durable non-post redirector link for a page-level CTA (Stage 1.2).
+
+    Idempotent: `cta_links.source` is UNIQUE, so the first call mints a uuid and
+    records it and every later call returns the same one -- the literal URL for a
+    Facebook page button (v2 §7.1) never changes once set. The uuid is not a
+    post's, so its clicks in `link_clicks` are attributable to the page CTA
+    rather than read as an orphan post. Returns the literal, pasteable URL.
+
+    The redirector needs no row to serve this (it redirects any uuid by
+    user-agent); the row is the RECORD of what this uuid is, so a click can be
+    explained. Uses the SAME base_url the per-post links use, so a later branded
+    domain (v2 §0.4) moves both together.
+    """
+    import uuid as _uuid
+
+    existing = conn.execute(
+        "SELECT post_uuid FROM cta_links WHERE source = %s", (source,)
+    ).fetchone()
+    if existing is not None:
+        post_uuid = str(existing[0])
+    else:
+        post_uuid = str(_uuid.uuid4())
+        conn.execute(
+            "INSERT INTO cta_links (source, post_uuid) VALUES (%s, %s) "
+            "ON CONFLICT (source) DO NOTHING",
+            (source, post_uuid),
+        )
+        # If two callers raced, the loser reads the winner's uuid back.
+        post_uuid = str(
+            conn.execute(
+                "SELECT post_uuid FROM cta_links WHERE source = %s", (source,)
+            ).fetchone()[0]
+        )
+
+    config = load_attribution_config(asset_slug)
+    return build_attribution_url(config.base_url, post_uuid, param=config.per_post_param)
+
+
 def attribution_url_for_variant(conn: Any, variant_id: int) -> str | None:
     """Read back what was stored. Small, but it keeps the column name in one place."""
     row = conn.execute(
