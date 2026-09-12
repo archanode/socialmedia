@@ -571,7 +571,16 @@ content_pillars:
 
 # -------------------------------------------------------- visual identity
 visual_identity:
-  status: PARTIAL          # reference library located; brand SPEC still missing
+  # CORRECTED 2026-09-12: the old comment ("brand SPEC still missing") was STALE
+  # and contradicted `brand_spec` below -- palette (11 colours, live via
+  # load_brand_kit) and type_stack (Lilita One / Montserrat) were RESOLVED
+  # 2026-09-10. Leaving it stale made the CMO draft a strategy claiming the spec
+  # was absent, which the critique correctly rejected (run 1565: art_director,
+  # designer, growth dissented, citing the resolved section) -- so no strategy
+  # activated and the whole content pipeline stayed blocked. What is genuinely
+  # still open is narrow: the LOGO (no SVG, 2 of 4 lockups) and the `open_rules`
+  # numbers. Status stays PARTIAL for those, NOT for palette/type.
+  status: PARTIAL          # palette + type RESOLVED 2026-09-10; only logo + open_rules pending
 
   # ==========================================================================
   # D-50 (operator, 2026-09-02) — MEDIA IS ALWAYS NEWLY GENERATED. HARD RULE.
