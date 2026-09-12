@@ -81,6 +81,7 @@ __all__ = [
     "ProvenanceLost",
     "approve_and_begin",
     "approve_and_begin_now",
+    "approve_and_publish_unattended",
     "begin_intents_for_decided",
     "drain_operator_decisions",
     "publish_item",
@@ -843,6 +844,56 @@ def approve_and_begin_now(
         content_item_id,
         channels,
         decided_via=decided_via,
+    )
+
+
+def approve_and_publish_unattended(
+    conn: psycopg.Connection,
+    content_item_id: int,
+    channels: Sequence[ChannelTarget],
+    *,
+    text: str | None = None,
+    media_path: str | None = None,
+) -> ApprovalOutcome:
+    """
+    The unattended twin of `approve_and_begin`: no operator, no poll, no page.
+
+    Used only when EVERY target channel is `unattended` (`ops.submit` makes that
+    check; this function does not re-decide policy, it executes a decision
+    already authorised by the operator setting the autonomy level). The two-step
+    shape is deliberate and is the SAME two steps the Telegram path takes, minus
+    the human in the middle:
+
+      1. `request_approval(..., notifier=None)` opens the pending `approvals`
+         row SILENTLY -- the docstring there names this exact caller. The
+         partial unique index still guarantees one pending row per item, so a
+         dashboard tab and this path cannot both open one.
+      2. `_finalize_decision(..., decided_via='auto')` writes the decision and
+         every per-channel `begin_intent` marker in ONE transaction -- REQ-001's
+         same-transaction guarantee, reached through the single site every
+         approval origin shares. `decided_via='auto'` is the audit record that
+         no human saw this one.
+
+    It does NOT publish: exactly like `approve_and_begin`, it returns the
+    `ApprovalOutcome` whose `attempts` the caller feeds to `publish_item`, so the
+    outbox and the crash-window idempotency are byte-identical to the gated path.
+    Raises `ApprovalAlreadyDecided` if the row already carries a decision, so a
+    re-run after a crash cannot double-post.
+    """
+    approval_id = request_approval(
+        conn,
+        content_item_id,
+        None,  # silent: there is no operator to page on this path
+        text=text,
+        channel_count=len(channels),
+        media_path=media_path,
+    )
+    return approve_and_begin_now(
+        conn,
+        approval_id,
+        content_item_id,
+        channels,
+        decided_via="auto",
     )
 
 

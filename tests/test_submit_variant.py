@@ -746,3 +746,177 @@ def test_every_key_submit_variant_reads_is_one_publishable_variant_returns():
         f"the return is incomplete -- and every hand-built stub in the suite is "
         f"now wrong too."
     )
+
+
+# ---------------------------------------------------------------------------
+# 3. The unattended auto-publish branch (2026-09-12)
+# ---------------------------------------------------------------------------
+#
+# When EVERY target channel is `unattended`, the operator authorised posting
+# without being asked. submit_variant then skips the Telegram round trip and
+# publishes on the autonomy decision, notifying AFTER the post. The outbox,
+# disclosure and crash-window idempotency are the SAME shared path the gated
+# post takes -- only the decider differs -- so these tests pin the two things
+# that are genuinely new: the branch condition, and the one notification that
+# is now the operator's only signal a post went out.
+
+
+class RecordingPager:
+    """
+    A notifier that records `page` calls and FAILS if the approval flow is
+    reached. On the unattended path `request_approval` is invoked with
+    `notifier=None` inside the orchestrator, so the notifier handed to
+    `submit_variant` must never have its `request_approval` touched -- raising
+    here turns "it quietly asked anyway" into a red test instead of a silent
+    Telegram prompt nobody wanted.
+    """
+
+    def __init__(self):
+        self.pages: list[dict] = []
+
+    def page(self, title, body, **meta):
+        self.pages.append({"title": title, "body": body, "meta": meta})
+
+    def request_approval(self, *a, **k):
+        raise AssertionError(
+            "the unattended path must not ask the operator for approval"
+        )
+
+
+def _set_unattended(conn, *channel_ids):
+    for cid in channel_ids:
+        conn.execute(
+            "UPDATE channels SET autonomy_level = 'unattended' WHERE id = %s", (cid,)
+        )
+
+
+def test_an_unattended_channel_auto_publishes_without_asking(generated):
+    """
+    The post goes out, the operator is NOT asked, and the decision is recorded
+    as `auto` -- the audit answer to "who approved this" is "the autonomy level
+    the operator set", not a human tap that never happened.
+    """
+    conn, _asset_id, channels, item_id, _variant_id = generated
+    channel_id = channels["instagram"]
+    _set_unattended(conn, channel_id)
+    fake = FakeZernioPublisher(platform="instagram")
+    pager = RecordingPager()
+
+    result = drive(
+        conn, item_id, handles=("@gen_ig",), adapters={channel_id: fake}, notifier=pager
+    )
+
+    # Published through the SAME path the gated post uses.
+    assert [r.status for r in result.results] == ["published"]
+    assert adapter_post_info(fake, item_id, channel_id)["caption"] == CAPTION
+    # REQ-002 disclosure is preserved on the auto path (shared construction site).
+    assert (
+        adapter_post_info(fake, item_id, channel_id)[DISCLOSURE_FIELDS["instagram"]]
+        is True
+    )
+
+    # The decision row says a machine decided it, in one transaction with the post.
+    decided_via, decision = conn.execute(
+        "SELECT decided_via, decision FROM approvals WHERE content_item_id = %s",
+        (item_id,),
+    ).fetchone()
+    assert (decided_via, decision) == ("auto", "approved")
+
+    pubs = conn.execute(
+        "SELECT status, ai_disclosed FROM publications WHERE content_item_id = %s",
+        (item_id,),
+    ).fetchall()
+    assert pubs == [("published", True)]
+
+
+def test_the_auto_publish_notification_is_the_operators_only_signal(generated):
+    """
+    A `page` fires after the post, naming the channel that reached the platform,
+    and a `publish.auto_published` event is the durable record behind it.
+    """
+    conn, _asset_id, channels, item_id, _variant_id = generated
+    channel_id = channels["instagram"]
+    _set_unattended(conn, channel_id)
+    pager = RecordingPager()
+
+    drive(
+        conn,
+        item_id,
+        handles=("@gen_ig",),
+        adapters={channel_id: FakeZernioPublisher(platform="instagram")},
+        notifier=pager,
+    )
+
+    assert len(pager.pages) == 1
+    assert "Auto-published" in pager.pages[0]["title"]
+    assert "instagram" in pager.pages[0]["body"]
+
+    ev = conn.execute(
+        "SELECT detail FROM events WHERE category = 'publish.auto_published'"
+    ).fetchone()
+    assert ev is not None
+    assert ev[0]["posted"] and ev[0]["posted"][0]["platform"] == "instagram"
+
+
+def test_a_failed_telegram_notification_does_not_undo_the_post(generated):
+    """
+    The post is a one-way door. If the notification send throws, the post still
+    happened and the publications row stands -- the notifier is best-effort,
+    downstream of the commit.
+    """
+    conn, _asset_id, channels, item_id, _variant_id = generated
+    channel_id = channels["instagram"]
+    _set_unattended(conn, channel_id)
+
+    class ExplodingPager(RecordingPager):
+        def page(self, title, body, **meta):
+            raise RuntimeError("telegram is down")
+
+    result = drive(
+        conn,
+        item_id,
+        handles=("@gen_ig",),
+        adapters={channel_id: FakeZernioPublisher(platform="instagram")},
+        notifier=ExplodingPager(),
+    )
+
+    assert [r.status for r in result.results] == ["published"]
+    assert conn.execute(
+        "SELECT count(*) FROM publications WHERE content_item_id = %s AND status='published'",
+        (item_id,),
+    ).fetchone()[0] == 1
+    # The durable record is still written even when the page throws.
+    assert conn.execute(
+        "SELECT count(*) FROM events WHERE category = 'publish.auto_published'"
+    ).fetchone()[0] == 1
+
+
+def test_a_mixed_autonomy_item_still_asks_the_operator(generated):
+    """
+    `all`, not `any`: one gated channel in the target set means a human still
+    owns the decision for the whole item. The operator IS asked, and the
+    decision records `telegram`, not `auto`.
+    """
+    conn, _asset_id, channels, item_id, _variant_id = generated
+    ig, fb = channels["instagram"], channels["facebook"]
+    _set_unattended(conn, ig)  # fb stays gated
+
+    notifier = ApprovalNotifier(decision="approve")
+    result = drive(
+        conn,
+        item_id,
+        handles=("@gen_ig", "@gen_fb"),
+        adapters={
+            ig: FakeZernioPublisher(platform="instagram"),
+            fb: FakeZernioPublisher(platform="facebook"),
+        },
+        notifier=notifier,
+    )
+
+    # It asked (the gated channel forced a human decision for the whole item).
+    assert len(notifier.requests) == 1
+    assert {r.status for r in result.results} == {"published"}
+    decided_via = conn.execute(
+        "SELECT decided_via FROM approvals WHERE content_item_id = %s", (item_id,)
+    ).fetchone()[0]
+    assert decided_via == "telegram"

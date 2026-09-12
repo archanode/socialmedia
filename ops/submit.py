@@ -64,6 +64,7 @@ import argparse
 import dataclasses
 import hashlib
 import json
+import logging
 import pathlib
 import sys
 from typing import Any, Callable, Mapping, Sequence
@@ -119,12 +120,15 @@ from publish.orchestrator import (  # noqa: E402
     ChannelTarget,
     approve_and_begin,
     approve_and_begin_now,
+    approve_and_publish_unattended,
     begin_intents_for_decided,
     publish_item,
 )
 from publish.upload import public_url_for, upload_asset  # noqa: E402
 from agents.hypotheses import formats_for
 from strategy.correlation import CATEGORICAL_COLUMNS  # noqa: E402
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
     "AccountNotConfigured",
@@ -1248,6 +1252,72 @@ def _variant_channel_plan(
     return refusals, adapters, publishable
 
 
+def _notify_auto_published(
+    conn: Any,
+    notifier: Any,
+    content_item_id: int,
+    item: dict,
+    publishable: Sequence[ChannelTarget],
+    results: Sequence[ChannelResult],
+) -> None:
+    """
+    Tell the operator an unattended post went out. The only signal they get.
+
+    Grounded in what REACHED the platform, not in intent: a channel counts as
+    posted iff it came back with a `platform_post_id`, so a caption that says
+    "posted to Facebook" is never written for a channel that failed. Both
+    halves are reported -- a silent failure on the unattended path is exactly
+    the 3am surprise this notification exists to prevent.
+
+    A `publish.auto_published` event is always written (the durable record);
+    the Telegram page is best-effort on top of it, because the post has already
+    happened and no notifier outage can or should undo it.
+    """
+    platform_by_channel = {t.channel_id: t.platform for t in publishable}
+    posted = [r for r in results if getattr(r, "platform_post_id", None)]
+    failed = [r for r in results if not getattr(r, "platform_post_id", None)]
+
+    log_event(
+        conn,
+        "publish.auto_published",
+        content_item_id=content_item_id,
+        content_uuid=item.get("content_uuid"),
+        posted=[
+            {"channel_id": r.channel_id, "platform": platform_by_channel.get(r.channel_id)}
+            for r in posted
+        ],
+        failed=[
+            {"channel_id": r.channel_id, "reason": r.reason or r.error}
+            for r in failed
+        ],
+    )
+
+    caption = (item.get("caption") or "").strip()
+    preview = caption if len(caption) <= 160 else caption[:157] + "..."
+    lines = [
+        f"✓ {platform_by_channel.get(r.channel_id, '?')} (post {r.platform_post_id})"
+        for r in posted
+    ] + [
+        f"✗ {platform_by_channel.get(r.channel_id, '?')}: {r.reason or r.error}"
+        for r in failed
+    ]
+    title = (
+        f"Auto-published item {content_item_id}"
+        if posted
+        else f"Auto-publish FAILED for item {content_item_id}"
+    )
+    body = "\n".join(lines) + (f"\n\n{preview}" if preview else "")
+
+    try:
+        notifier.page(title, body, content_item_id=content_item_id)
+    except Exception:  # noqa: BLE001
+        logger.exception(
+            "auto-publish notification failed for item %s; the post(s) still "
+            "went out and publish.auto_published records it",
+            content_item_id,
+        )
+
+
 def submit_variant(
     conn: Any,
     *,
@@ -1330,18 +1400,41 @@ def submit_variant(
             results=_in_request_order(resolved, refusals, []),
         )
 
-    approval = approve_and_begin(
-        conn,
-        content_item_id,
-        publishable,
-        notifier,
-        # `item['asset_path']` is the SELECTED variant's file -- the same one
-        # `publish.upload.upload_asset` is about to send -- so the operator
-        # approves the bytes, not a description of them.
-        text=approval_preview(content_item_id, item["caption"], publishable),
-        media_path=item["asset_path"],
-        max_polls=max_polls,
+    preview = approval_preview(content_item_id, item["caption"], publishable)
+
+    # AUTONOMY BRANCH (2026-09-12). If EVERY publishable target is `unattended`,
+    # the operator has authorised posting without being asked, so this skips the
+    # Telegram round trip and publishes on the autonomy decision. `all`, not
+    # `any`: a single gated channel in the set means a human still owns the
+    # decision for the whole item, and the conservative reading of a mixed set
+    # is to ask. An empty `publishable` cannot reach here (returned above), so
+    # `all(...)` over it is never a vacuous True.
+    all_unattended = all(
+        autonomy_level_for(conn, target.channel_id) == UNATTENDED
+        for target in publishable
     )
+
+    if all_unattended:
+        approval = approve_and_publish_unattended(
+            conn,
+            content_item_id,
+            publishable,
+            text=preview,
+            media_path=item["asset_path"],
+        )
+    else:
+        approval = approve_and_begin(
+            conn,
+            content_item_id,
+            publishable,
+            notifier,
+            # `item['asset_path']` is the SELECTED variant's file -- the same one
+            # `publish.upload.upload_asset` is about to send -- so the operator
+            # approves the bytes, not a description of them.
+            text=preview,
+            media_path=item["asset_path"],
+            max_polls=max_polls,
+        )
 
     conn.execute(
         "UPDATE content_items SET status = %s WHERE id = %s",
@@ -1357,6 +1450,17 @@ def submit_variant(
         crash_at=crash_at,
         attempts=approval.attempts,
     )
+
+    if all_unattended:
+        # The operator is not in the approval loop, so the ONLY signal a post
+        # went out is this notification. Best-effort: a Telegram outage must not
+        # undo a post that already happened (REQ-001's one-way door -- the post
+        # exists and cannot be unpublished), nor fail the tick for the siblings
+        # behind it, so a send failure is logged and swallowed.
+        _notify_auto_published(
+            conn, notifier, content_item_id, item, publishable, results
+        )
+
     return SubmitResult(
         content_item_id=content_item_id,
         content_uuid=item["content_uuid"],
