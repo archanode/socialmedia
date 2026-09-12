@@ -1802,7 +1802,7 @@ def test_a_whole_strategy_run_produces_a_populated_calendar(
     # are recorded as unreviewed rather than promoted (CR-03).
     # `tests/test_strategy_stage_full.py` owns the activation policy's tests;
     # asserted here so the tracer's own run cannot regress to recording-only.
-    assert output["enforced"] is True
+    assert output["enforced"] is False  # advisory critique (2026-09-12); activates regardless
     assert output["activated"] == {str(portfolio_id): "activated"}
     assert sorted(output["unreviewed_levels"].values()) == [
         "asset",

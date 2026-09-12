@@ -327,9 +327,11 @@ def test_the_seeded_cycle_carries_constructed_findings_to_a_populated_calendar(
     # says is every finding it was handed.
     assert sorted(portfolio[7] or []) == sorted(seed.finding_ids)
 
-    # -- five verdicts, recorded, and the round enforced ---------------------
+    # -- five verdicts, recorded, and the round ADVISORY ---------------------
+    # (2026-09-12: the critique records conflicts but no longer blocks; it
+    # activates regardless of approval. This scripted round approves anyway.)
     critique = stage_row(conn, ran.run_id, STAGE_CRITIQUE)["output"]
-    assert critique["enforced"] is True
+    assert critique["enforced"] is False
     assert [v["agent_role"] for v in critique["verdicts"]] == list(critic_roles())
     assert len(critique["verdicts"]) == len(critic_roles()) == 6
     assert critique["approved"] is True
@@ -1087,7 +1089,13 @@ def test_live_degraded_cycle_runs_on_the_research_phase_4_can_produce_today(
             (seed.asset_id,),
         ).fetchall()
     )
-    if critique["approved"] and cited_refs:
+    # CRITIQUE IS ADVISORY (2026-09-12): activation no longer obeys the round's
+    # verdict -- the portfolio draft activates whether or not the critics
+    # approved, and their conflicts travel as advice in the output. The ONE gate
+    # that still stands is REQ-006's evidence requirement inside
+    # `activate_strategy`: an unevidenced strategy cannot be promoted. So the
+    # consequence keys on `cited_refs`, not on `approved`.
+    if cited_refs:
         assert by_level["portfolio"] == "active"
         assert critique["activated"] == {str(portfolio[1]): "activated"}
         assert critique["unreviewed_levels"], (
@@ -1104,26 +1112,21 @@ def test_live_degraded_cycle_runs_on_the_research_phase_4_can_produce_today(
             assert critique["activation_refusals"][row_id].startswith(
                 "not_reviewed:"
             )
-    elif critique["approved"]:
-        # Approved, but the live CMO cited no research. An unevidenced strategy
-        # is not promotable, and `activate_strategy` says exactly that rather
-        # than letting the CHECK constraint surface as a Postgres error.
+    else:
+        # No research cited: `activate_strategy` refuses on REQ-006 evidence,
+        # independent of the critique verdict.
         assert set(by_level.values()) == {"draft"}
         assert critique["activation_refusals"][str(portfolio[1])].startswith(
             "no_evidence:"
         )
-    else:
-        assert set(by_level.values()) == {"draft"}, (
-            "the round blocked but a level was promoted anyway -- the critique "
-            "would then be a control that records rather than one that acts"
-        )
+
+    # The critics' conflicts are still RECORDED as advice even when they
+    # dissent -- advisory does not mean silent.
+    if not critique["approved"]:
         assert critique["blocked_by"]["conflicts"], (
-            "a blocked round with no recorded conflict gives an operator "
+            "a dissenting round with no recorded conflict gives an operator "
             "nothing to act on"
         )
-        assert critique["activation_refusals"] == {
-            "*": "critique blocked; every level stays draft and reviewable"
-        }
 
     # -- tactics and a calendar came out the other end -----------------------
     tactics = conn.execute(

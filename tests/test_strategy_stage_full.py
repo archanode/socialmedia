@@ -726,31 +726,42 @@ def _stream_with_channel_constraints(cited, constraints) -> RecordingQuery:
     return RecordingQuery(*streams)
 
 
-def test_a_blocked_critique_leaves_every_level_draft(clean_b5_tables, monkeypatch):
+def test_a_dissenting_critique_no_longer_blocks_activation(clean_b5_tables, monkeypatch):
+    """
+    ADVISORY critique (operator directive, 2026-09-12).
+
+    A round that does NOT approve no longer leaves the draft unactivated. The
+    portfolio activates anyway -- it is evidenced -- the critics' conflicts are
+    recorded as advice, and the unanimous-critic bar that blocked every cascade
+    from ever activating a strategy is gone. The draft is scripted WITH cited
+    evidence so the only thing that could stop activation is the critique; that
+    it activates proves the critique is advisory and not a gate.
+    """
     conn = clean_b5_tables
     seed, _ = seed_two_channel_asset(conn)
-    wire(monkeypatch, full_run_stream(2, approving=False))
+    wire(monkeypatch, full_run_stream(2, approving=False, cited=seed.finding_ids))
     run_id = open_run(conn, seed.asset_id)
 
-    assert resume_run(conn, run_id) == "completed", (
-        "a blocked critique is a legitimate cycle outcome, not a stage failure"
-    )
-    statuses = {
-        r[0]
-        for r in conn.execute(
-            "SELECT DISTINCT status FROM strategies WHERE asset_id = %s",
-            (seed.asset_id,),
-        ).fetchall()
-    }
-    assert statuses == {"draft"}
+    assert resume_run(conn, run_id) == "completed"
 
     output = stage_output(conn, run_id, STAGE_CRITIQUE)
-    assert output["approved"] is False
-    assert output["enforced"] is True
-    assert output["activated"] == {}
-    assert "critique blocked" in output["activation_refusals"]["*"]
+    assert output["approved"] is False, "the scripted critics dissented"
+    assert output["enforced"] is False, "the critique is advisory, not enforced"
 
-    # And the degraded cycle still produced reviewable work.
+    # Activated DESPITE the dissent -- the portfolio the round reviewed.
+    portfolio = conn.execute(
+        "SELECT id, status FROM strategies WHERE asset_id = %s AND level = 'portfolio'",
+        (seed.asset_id,),
+    ).fetchone()
+    assert output["activated"] == {str(portfolio[0]): "activated"}
+    assert portfolio[1] == "active"
+
+    # The conflicts are still RECORDED as advice -- advisory is not silent.
+    assert output["blocked_by"]["conflicts"], (
+        "a dissenting round must still record its conflicts for a human"
+    )
+
+    # And the cycle still produced reviewable work.
     assert conn.execute("SELECT count(*) FROM tactics").fetchone()[0] == 2 * len(
         tactic_roles()
     )

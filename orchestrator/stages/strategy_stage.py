@@ -544,11 +544,14 @@ def run_critique(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
     this stage's `output_json`. Dead-lettering here would take a legitimate
     cycle outcome and file it as a bug.
 
-    `enforced` is now TRUE, and it means one specific thing: a passing round
-    promotes the PORTFOLIO draft to `active` where nothing is active yet, and a
-    blocked one leaves it `draft`. It does NOT mean the critique can change a
-    strategy that is already in force -- see `activate_strategy` for where
-    REQ-005's boundary falls and why this cascade stops at it.
+    `enforced` is now FALSE: the critique is ADVISORY (operator directive,
+    2026-09-12). The round still runs and records every critic's conflicts, but
+    they no longer BLOCK -- the portfolio draft activates whether or not the
+    round approved it, and the conflicts travel in this stage's output as advice
+    for a human. The prior unanimous-critic bar blocked every cascade from
+    activating any strategy, so the pipeline produced nothing. Activation still
+    does NOT touch a strategy already in force -- see `activate_strategy` for
+    where REQ-005's boundary falls and why this cascade stops at it.
 
     What this stage does NOT review, said out loud (CR-03)
     -------------------------------------------------------
@@ -574,7 +577,7 @@ def run_critique(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
     return {
         "asset_id": asset_id,
         "strategy_id": portfolio.id,
-        "enforced": True,
+        "enforced": False,  # advisory critique (2026-09-12): records conflicts, never blocks
         **outcome.as_output(),
         **_report_unclaimed_keys_at_every_level(
             conn, run_id=run_id, stage_id=stage_id, asset_id=asset_id
@@ -766,15 +769,24 @@ def _activate_the_critiqued_draft(
     ]
     unreviewed = {str(row.id): _level_key(row) for row in others}
 
+    # CRITIQUE IS ADVISORY (operator directive, 2026-09-12). The critics still
+    # run and their conflicts are recorded as advice (this stage's output_json
+    # carries `outcome.as_output()`), but they no longer BLOCK: the portfolio
+    # draft activates whether or not the round approved it. The prior
+    # unanimous-critic bar blocked every cascade from activating any strategy,
+    # so the pipeline produced nothing -- the advice now travels with the record
+    # for a human to act on, rather than gating the machine. `approved` is kept
+    # only to log, for the audit trail, that activation proceeded over dissent.
     if not approved:
-        refusals = {
-            "*": "critique blocked; every level stays draft and reviewable"
-        }
-        return {
-            "activated": {},
-            "activation_refusals": refusals,
-            "unreviewed_levels": unreviewed,
-        }
+        log_event(
+            conn,
+            "strategy.activated_over_critique_advice",
+            run_id=run_id,
+            stage_id=stage_id,
+            asset_id=asset_id,
+            strategy_id=portfolio.id,
+            note="critics dissented; activation proceeds (critique is advisory)",
+        )
 
     activated: dict[str, str] = {}
     refusals = {str(row.id): NOT_REVIEWED_REFUSAL for row in others}
@@ -839,17 +851,11 @@ def _designate_channel_challengers(
     runs are never touched: this walks `_strategy_written_by_this_run` only,
     so every older draft keeps whatever disposition its own run recorded.
     """
-    if not approved:
-        return {
-            "challengers": {},
-            "challenger_refusals": {
-                "*": (
-                    "critique blocked; no channel draft enters governance "
-                    "from a month under objection"
-                )
-            },
-        }
-
+    # CRITIQUE IS ADVISORY (operator directive, 2026-09-12): a dissenting round
+    # no longer blocks challenger designation either. `designate_challenger`'s
+    # own rules still gate it -- at bootstrap there is no incumbent so every
+    # draft is refused `no_incumbent`, which is correct -- but a critic's
+    # objection is advice, not a door lock.
     designated: dict[str, str] = {}
     refusals: dict[str, str] = {}
     for channel in active_channels(conn, asset_id):
