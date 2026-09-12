@@ -990,3 +990,75 @@ def get_brand_voice() -> dict[str, Any]:
 def get_legal() -> dict[str, Any]:
     """Legal/compliance constraints. Empty dict is a legitimate value."""
     return dict(load_invariants().get("legal") or {})
+
+
+# --- Comment-reply go-live controls (Stage 1.5) ------------------------------
+# These govern whether the system SENDS automated replies to comments on its
+# own posts (REQ-003 permits only that, never outbound engagement). They live
+# here, with the other operator-owned controls, because a public brand page
+# speaking for players aged 45+ is a legal/safety surface, not an agent's to
+# tune -- REQ-008. And they are read with refresh=True at every reply attempt
+# (1.3), so a kill-switch flip takes effect on the next poll tick with no
+# restart -- unlike the scheduler's *_trigger_enabled flags.
+#
+# THE FAIL-CLOSED DIRECTION IS THE OPPOSITE OF THE OTHER GETTERS. The spend-cap
+# getters REFUSE when unset, because there is no safe default cap. Here the safe
+# default is "do not send": an absent `comment_replies` block means the kill
+# switch is engaged and the mode is dry-run, so a fresh install, a deleted key,
+# or a typo that parses to nothing all land on silence rather than on a brand
+# account posting unreviewed text. The operator OPTS IN to sending by writing
+# the block (v2 §7.5, after the mandatory 72-hour dry-run) -- the system never
+# opts itself in.
+
+#: Default per-hour send cap when the operator has not set one but HAS enabled
+#: sending. Conservative: the failure of a cap set too low is a reply that waits
+#: for the next tick; too high is a brand page visibly machine-gunning replies.
+DEFAULT_COMMENT_REPLY_HOURLY_CAP = 10
+
+
+def _comment_replies_block(*, refresh: bool = False) -> dict[str, Any]:
+    block = load_invariants(refresh=refresh).get("comment_replies")
+    return dict(block) if isinstance(block, dict) else {}
+
+
+def get_comment_replies_enabled(*, refresh: bool = False) -> bool:
+    """
+    The kill switch. True only when the operator has explicitly enabled sending.
+
+    Default FALSE (fail-closed): no `comment_replies` block, or no `enabled`
+    key, or any non-true value means nothing is sent -- drafting included. One
+    flip of this key to false stops every reply in flight, read fresh on the
+    next tick (1.3). This is the emergency off; `mode` is the staging axis.
+    """
+    return _comment_replies_block(refresh=refresh).get("enabled") is True
+
+
+def get_comment_reply_mode(*, refresh: bool = False) -> str:
+    """
+    'dry_run' (draft and log, never send) or 'live' (send). Default 'dry_run'.
+
+    Any value other than the literal 'live' resolves to 'dry_run', so a typo
+    ('Live', 'true', 'on') fails to the safe side rather than silently sending.
+    The kill switch (`enabled`) still has to be true for either mode to draft at
+    all; mode only decides whether an eligible draft is sent or merely logged.
+    """
+    value = _comment_replies_block(refresh=refresh).get("mode")
+    return "live" if str(value).strip().lower() == "live" else "dry_run"
+
+
+def get_comment_reply_hourly_cap(*, refresh: bool = False) -> int:
+    """
+    Max replies SENT per rolling hour, across all channels. Fail-closed to a
+    small positive default, never to unlimited.
+
+    A value <= 0 or unparseable resolves to the conservative default rather than
+    to "no cap": an operator who means "stop" uses the kill switch, so a
+    zero-ish cap here is far more likely a mistake than an intent to halt, and
+    the safe reading of a mistake is a low cap, not an open throttle.
+    """
+    raw = _comment_replies_block(refresh=refresh).get("hourly_cap")
+    try:
+        cap = int(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_COMMENT_REPLY_HOURLY_CAP
+    return cap if cap > 0 else DEFAULT_COMMENT_REPLY_HOURLY_CAP

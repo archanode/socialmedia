@@ -1635,6 +1635,22 @@ CASCADE_SCAN_EXEMPT = {
         "borrow-one-thing shape as the ops/submit.py exemption: it is "
         "otherwise the operator's frequency panel, and it makes no model call"
     ),
+    "ops/validate_invariants.py": (
+        "imports one name (agents.hypotheses.KPI_VOCABULARY) so the config "
+        "validator can type-check evidence precision against the real KPI list "
+        "rather than a restated copy. Same borrow-one-thing shape as the "
+        "ops/submit.py exemption. It is a READ-ONLY validation command that runs "
+        "the governance getters and prints -- it makes no model call, so there "
+        "is no cascade string-data seam for the scan to be about"
+    ),
+    "ops/publish_tick.py": (
+        "imports one constant (agents.hypotheses.PLATFORM_FORMATS) so the "
+        "publish tick routes a post by its platform's formats without restating "
+        "them. Same borrow-one-thing shape as ops/submit.py. It is otherwise the "
+        "publish path, whose job is to carry 'publish.*' categories -- the case "
+        "the CASCADE_PACKAGES comment already names as why publish/ stays out of "
+        "the narrow scan; it makes no cascade model call"
+    ),
     "publish/guard.py": (
         "imports one constant (strategy.correlation.CATEGORICAL_COLUMNS) so "
         "REQ-021's guard and REQ-021's audit agree about which six columns "

@@ -71,6 +71,12 @@ from community.ports import (
     FetchedComment,
 )
 from community.replies import ReplyRefused, reply_to_comment_on_own_post
+from community.reply_policy import screen_comment
+from config.settings import (
+    get_comment_replies_enabled,
+    get_comment_reply_hourly_cap,
+    get_comment_reply_mode,
+)
 from connectors.ports import PlatformError
 from db.client import log_event
 
@@ -114,6 +120,10 @@ class PollResult:
     comments_stored: int = 0
     replies_sent: int = 0
     replies_refused: int = 0
+    # Stage 1.5 outcomes, each a terminal or held state distinct from a send:
+    replies_dry_run: int = 0  # drafted and logged, not sent (mode = dry_run)
+    replies_queued: int = 0  # routed to a human (blocklist or escalation)
+    replies_held: int = 0  # left NULL for a later tick (kill switch or cap)
     source_unavailable: bool = False
 
 
@@ -266,63 +276,171 @@ def poll_own_post_comments(
         (now - dt.timedelta(hours=RECENT_WINDOW_HOURS), MAX_REPLIES_PER_TICK),
     ).fetchall()
 
-    replies_sent = replies_refused = 0
-    for comment_id, publication_id, platform_comment_id, body, caption in pending:
-        try:
-            draft = reply_to_comment_on_own_post(
-                conn,
-                publication_id=publication_id,
-                platform_comment_id=platform_comment_id,
-                comment_body=body,
-                port=reply_port,
-                post_caption=caption,
-                call_fn=call_fn,
-                context={"own_post_comment_id": comment_id},
-            )
-        except ReplyRefused as exc:
-            # Security and qualification refusals are FINAL for this comment.
-            replies_refused += 1
-            conn.execute(
-                "UPDATE own_post_comments SET reply_status = 'refused', "
-                "replied_at = %s, reply_detail = %s WHERE id = %s",
-                (now, f"{exc.reason}: {exc}", comment_id),
-            )
+    # ---- Stage 1.5 go-live gates, read fresh every tick (1.3) --------------
+    # The kill switch first: one config flip (comment_replies.enabled -> false)
+    # and NOTHING is drafted or sent this tick or any tick after, with no
+    # restart. The pending comments stay reply_status IS NULL, so they are
+    # reconsidered the moment it flips back -- a held comment is not a refused
+    # one. This is why "disabled" is not a reply_status.
+    replies_sent = replies_refused = replies_dry_run = replies_queued = 0
+    replies_held = 0
+    replies_enabled = get_comment_replies_enabled(refresh=True)
+    if not replies_enabled:
+        replies_held = len(pending)
+        if pending:
             log_event(
                 conn,
-                "community.reply_refused",
-                own_post_comment_id=comment_id,
-                publication_id=publication_id,
-                reason=exc.reason,
+                "community.replies_disabled",
+                held=replies_held,
+                detail="comment_replies.enabled is not true; nothing sent",
             )
-            continue
-        except (PlatformError, TimeoutError, ConnectionError) as exc:
-            # The transport failed AFTER a draft existed, and possibly after
-            # the platform accepted it -- a timeout and a reset are exactly
-            # the ambiguous cases. Marked 'refused' rather than left for
-            # retry: re-drafting and re-sending risks a double reply from a
-            # brand account, and a lost reply is the cheaper failure
-            # (REQ-001's crash-window reasoning, applied to replies).
-            replies_refused += 1
-            conn.execute(
-                "UPDATE own_post_comments SET reply_status = 'refused', "
-                "replied_at = %s, reply_detail = %s WHERE id = %s",
-                (now, f"send_failed: {type(exc).__name__}: {exc}", comment_id),
-            )
-            log_event(
-                conn,
-                "community.reply_send_failed",
-                own_post_comment_id=comment_id,
-                publication_id=publication_id,
-                detail=f"{type(exc).__name__}: {exc}",
-            )
-            continue
+    else:
+        mode = get_comment_reply_mode(refresh=True)
+        hourly_cap = get_comment_reply_hourly_cap(refresh=True)
+        # The per-hour cap is global across channels: count sends in the last
+        # rolling hour from the one table that records them, then keep counting
+        # this tick's own sends against the same ceiling.
+        sent_last_hour = conn.execute(
+            "SELECT count(*) FROM own_post_comments "
+            " WHERE reply_status = 'sent' AND replied_at >= %s",
+            (now - dt.timedelta(hours=1),),
+        ).fetchone()[0]
 
-        replies_sent += 1
-        conn.execute(
-            "UPDATE own_post_comments SET reply_status = 'sent', "
-            "replied_at = %s, escalated = %s WHERE id = %s",
-            (now, draft.escalate_to_human, comment_id),
-        )
+        for comment_id, publication_id, platform_comment_id, body, caption in pending:
+            # 1. Editorial screen, BEFORE any spend. A blocklisted topic
+            #    (money, account loss, abuse, minors) is never auto-answered --
+            #    it is queued for a human, terminally. Fail-closed and free.
+            verdict = screen_comment(body)
+            if not verdict.eligible:
+                replies_queued += 1
+                conn.execute(
+                    "UPDATE own_post_comments SET reply_status = 'queued_for_human', "
+                    "replied_at = %s, reply_detail = %s WHERE id = %s",
+                    (now, verdict.reason, comment_id),
+                )
+                log_event(
+                    conn,
+                    "community.reply_queued",
+                    own_post_comment_id=comment_id,
+                    publication_id=publication_id,
+                    reason=verdict.reason,
+                )
+                continue
+
+            # 2. Live send cap, checked BEFORE drafting so a reply we could not
+            #    send this hour does not cost a model call. Held (NULL), not
+            #    refused: the next tick with headroom picks it up. Dry-run never
+            #    sends, so the cap does not gate it.
+            may_send = mode == "live"
+            if may_send and sent_last_hour >= hourly_cap:
+                replies_held += 1
+                log_event(
+                    conn,
+                    "community.reply_held",
+                    own_post_comment_id=comment_id,
+                    publication_id=publication_id,
+                    reason=f"hourly_cap:{hourly_cap}",
+                )
+                continue
+
+            # 3. Draft, with the post-draft veto. The port is reached only for a
+            #    live, non-escalated reply under the cap; everything else comes
+            #    back as a draft that was NOT sent.
+            try:
+                draft = reply_to_comment_on_own_post(
+                    conn,
+                    publication_id=publication_id,
+                    platform_comment_id=platform_comment_id,
+                    comment_body=body,
+                    port=reply_port,
+                    post_caption=caption,
+                    call_fn=call_fn,
+                    context={"own_post_comment_id": comment_id},
+                    should_send=lambda d, _send=may_send: _send
+                    and not d.escalate_to_human,
+                )
+            except ReplyRefused as exc:
+                # Security and qualification refusals are FINAL for this comment.
+                replies_refused += 1
+                conn.execute(
+                    "UPDATE own_post_comments SET reply_status = 'refused', "
+                    "replied_at = %s, reply_detail = %s WHERE id = %s",
+                    (now, f"{exc.reason}: {exc}", comment_id),
+                )
+                log_event(
+                    conn,
+                    "community.reply_refused",
+                    own_post_comment_id=comment_id,
+                    publication_id=publication_id,
+                    reason=exc.reason,
+                )
+                continue
+            except (PlatformError, TimeoutError, ConnectionError) as exc:
+                # The transport failed AFTER a draft existed, and possibly after
+                # the platform accepted it -- a timeout and a reset are exactly
+                # the ambiguous cases. Marked 'refused' rather than left for
+                # retry: re-drafting and re-sending risks a double reply from a
+                # brand account, and a lost reply is the cheaper failure
+                # (REQ-001's crash-window reasoning, applied to replies).
+                replies_refused += 1
+                conn.execute(
+                    "UPDATE own_post_comments SET reply_status = 'refused', "
+                    "replied_at = %s, reply_detail = %s WHERE id = %s",
+                    (now, f"send_failed: {type(exc).__name__}: {exc}", comment_id),
+                )
+                log_event(
+                    conn,
+                    "community.reply_send_failed",
+                    own_post_comment_id=comment_id,
+                    publication_id=publication_id,
+                    detail=f"{type(exc).__name__}: {exc}",
+                )
+                continue
+
+            # 4. Classify what actually happened to the draft.
+            if draft.escalate_to_human:
+                # The drafter's read of the comment says a human should answer.
+                # Never sent -- queued, terminally, in both modes.
+                replies_queued += 1
+                conn.execute(
+                    "UPDATE own_post_comments SET reply_status = 'queued_for_human', "
+                    "replied_at = %s, escalated = true, reply_text = %s, "
+                    "reply_detail = %s WHERE id = %s",
+                    (now, draft.reply_text, "escalated", comment_id),
+                )
+                log_event(
+                    conn,
+                    "community.reply_queued",
+                    own_post_comment_id=comment_id,
+                    publication_id=publication_id,
+                    reason="escalated",
+                )
+            elif may_send:
+                # Live, eligible, under cap, not escalated -> it was sent.
+                replies_sent += 1
+                sent_last_hour += 1
+                conn.execute(
+                    "UPDATE own_post_comments SET reply_status = 'sent', "
+                    "replied_at = %s, escalated = false, reply_text = %s "
+                    "WHERE id = %s",
+                    (now, draft.reply_text, comment_id),
+                )
+            else:
+                # Dry-run: drafted and recorded, not sent. The 72-hour review
+                # reads reply_text to decide whether to go live (v2 §7.5).
+                replies_dry_run += 1
+                conn.execute(
+                    "UPDATE own_post_comments SET reply_status = 'dry_run', "
+                    "replied_at = %s, reply_text = %s WHERE id = %s",
+                    (now, draft.reply_text, comment_id),
+                )
+                log_event(
+                    conn,
+                    "community.reply_dry_run",
+                    own_post_comment_id=comment_id,
+                    publication_id=publication_id,
+                    chars=len(draft.reply_text),
+                )
 
     result = PollResult(
         publications_polled=polled,
@@ -330,6 +448,9 @@ def poll_own_post_comments(
         comments_stored=comments_stored,
         replies_sent=replies_sent,
         replies_refused=replies_refused,
+        replies_dry_run=replies_dry_run,
+        replies_queued=replies_queued,
+        replies_held=replies_held,
         source_unavailable=source_unavailable,
     )
     log_event(

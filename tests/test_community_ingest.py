@@ -44,6 +44,36 @@ from tests.test_community_replies import RecordingDrafter, seed_published_post
 NOW = dt.datetime(2026, 9, 11, 12, 0, 0, tzinfo=dt.timezone.utc)
 
 
+def _set_reply_policy(
+    monkeypatch, *, enabled: bool = True, mode: str = "live", cap: int = 1000
+) -> None:
+    """
+    Point the Stage 1.5 gates at a chosen policy for one test.
+
+    The getters are imported INTO `community.ingest`, so that is where they are
+    patched -- and not via invariants.yaml, which is human-edited (REQ-008) and
+    must never be written by a test. The default here is enabled + live + a high
+    cap, because this file's subject is the reply path ACTUALLY running; the
+    dedicated gate tests below override it to prove the held/dry-run/queued
+    states.
+    """
+    import community.ingest as ingest_module
+
+    monkeypatch.setattr(
+        ingest_module, "get_comment_replies_enabled", lambda **_: enabled
+    )
+    monkeypatch.setattr(ingest_module, "get_comment_reply_mode", lambda **_: mode)
+    monkeypatch.setattr(
+        ingest_module, "get_comment_reply_hourly_cap", lambda **_: cap
+    )
+
+
+@pytest.fixture(autouse=True)
+def _replies_live(monkeypatch):
+    """Enabled + live + effectively uncapped, unless a test re-patches."""
+    _set_reply_policy(monkeypatch)
+
+
 def _age_publication(conn, publication_id: int, *, hours: float) -> None:
     conn.execute(
         "UPDATE publications SET published_at = %s WHERE id = %s",
@@ -383,12 +413,19 @@ def test_a_failed_send_is_marked_and_not_retried(clean_b5_tables):
     assert again.replies_sent == 0
 
 
-def test_an_escalated_draft_is_sent_and_flagged_for_a_human(clean_b5_tables):
+def test_an_escalated_draft_is_queued_for_a_human_never_sent(clean_b5_tables):
+    """
+    Stage 1.5 changed this. The drafter escalating is the negative-sentiment
+    signal v2 §1.5 says must never be auto-answered: the reply is queued for a
+    human, NOT sent. The body is neutral so this exercises the escalation path
+    specifically, not the blocklist -- a harm allegation that the keyword screen
+    would have caught first is a different test below.
+    """
     conn = clean_b5_tables
     _asset, _channel, publication_id = seed_published_post(conn)
     _age_publication(conn, publication_id, hours=0.5)
     source = FakeCommentsSource(
-        {publication_id: [_comment("c-esc", "this game stole my money!!")]}
+        {publication_id: [_comment("c-esc", "can you explain how this works?")]}
     )
     port = FakeReplyTransport()
     drafter = RecordingDrafter(
@@ -399,10 +436,17 @@ def test_an_escalated_draft_is_sent_and_flagged_for_a_human(clean_b5_tables):
     result = poll_own_post_comments(
         conn, comments_port=source, reply_port=port, now=NOW, call_fn=drafter
     )
-    assert result.replies_sent == 1
+    assert result.replies_sent == 0
+    assert result.replies_queued == 1
+    assert port.calls == [], "an escalated reply must never reach the platform"
     rows = _rows(conn)
-    assert rows[0][1] == "sent"
+    assert rows[0][1] == "queued_for_human"
     assert rows[0][2] is True  # escalated
+    # The drafted words are kept for the human who picks it up.
+    reply_text = conn.execute(
+        "SELECT reply_text FROM own_post_comments WHERE platform_comment_id = 'c-esc'"
+    ).fetchone()[0]
+    assert reply_text == "We hear you -- an operator will follow up."
 
 
 def test_replies_per_tick_are_bounded_and_the_backlog_drains_in_order(
@@ -461,3 +505,135 @@ def test_a_comment_cannot_be_stored_against_a_post_we_never_published(
             "(publication_id, platform_comment_id, body) "
             "VALUES (424242, 'c-1', 'on somebody else''s post')"
         )
+
+
+# ---------------------------------------------------------------------------
+# Stage 1.5: the go-live safety gates
+# ---------------------------------------------------------------------------
+
+
+def test_the_kill_switch_holds_every_pending_comment_and_sends_nothing(
+    clean_b5_tables, monkeypatch
+):
+    """
+    enabled=false is the emergency off. Pending comments are HELD (left NULL),
+    never drafted or sent -- so the next tick after it flips back picks them up.
+    A held comment is not a refused one; refusing would retry-poison it.
+    """
+    _set_reply_policy(monkeypatch, enabled=False)
+    conn = clean_b5_tables
+    _asset, _channel, publication_id = seed_published_post(conn)
+    _age_publication(conn, publication_id, hours=0.5)
+    source = FakeCommentsSource(
+        {publication_id: [_comment("c-1", "nice one"), _comment("c-2", "love this")]}
+    )
+    port = FakeReplyTransport()
+    drafter = RecordingDrafter()
+
+    result = poll_own_post_comments(
+        conn, comments_port=source, reply_port=port, now=NOW, call_fn=drafter
+    )
+    assert result.replies_held == 2
+    assert result.replies_sent == 0
+    assert port.calls == []
+    assert drafter.calls == [], "the kill switch must prevent spend, not just the send"
+    assert [r[1] for r in _rows(conn)] == [None, None], "held stays reply_status NULL"
+
+
+def test_dry_run_drafts_and_records_the_reply_but_does_not_send(
+    clean_b5_tables, monkeypatch
+):
+    """
+    The 72-hour staging state. The draft is made (spend happens -- the review
+    reads generated text), reply_text is stored for the operator, and the port
+    is never called. Terminal: a dry_run comment is not re-sent when live.
+    """
+    _set_reply_policy(monkeypatch, mode="dry_run")
+    conn = clean_b5_tables
+    _asset, _channel, publication_id = seed_published_post(conn)
+    _age_publication(conn, publication_id, hours=0.5)
+    source = FakeCommentsSource({publication_id: [_comment("c-dry", "how do I play?")]})
+    port = FakeReplyTransport()
+    drafter = RecordingDrafter(
+        {"reply_text": "Tap Play to start a round!", "escalate_to_human": False}
+    )
+
+    result = poll_own_post_comments(
+        conn, comments_port=source, reply_port=port, now=NOW, call_fn=drafter
+    )
+    assert result.replies_dry_run == 1
+    assert result.replies_sent == 0
+    assert port.calls == [], "dry-run must not reach the platform"
+    assert len(drafter.calls) == 1, "dry-run still drafts, so there is text to review"
+    row = conn.execute(
+        "SELECT reply_status, reply_text FROM own_post_comments "
+        "WHERE platform_comment_id = 'c-dry'"
+    ).fetchone()
+    assert row == ("dry_run", "Tap Play to start a round!")
+
+
+def test_a_blocklisted_comment_is_queued_for_a_human_with_no_spend(
+    clean_b5_tables, monkeypatch
+):
+    """
+    Sensitive topics (money, account loss, abuse, minors) are screened BEFORE
+    the drafter -- so a refund complaint costs no model call and is routed to a
+    human, terminally, even in live mode.
+    """
+    _set_reply_policy(monkeypatch, mode="live")
+    conn = clean_b5_tables
+    _asset, _channel, publication_id = seed_published_post(conn)
+    _age_publication(conn, publication_id, hours=0.5)
+    source = FakeCommentsSource(
+        {publication_id: [_comment("c-ref", "I want a refund, you charged me twice")]}
+    )
+    port = FakeReplyTransport()
+    drafter = RecordingDrafter()
+
+    result = poll_own_post_comments(
+        conn, comments_port=source, reply_port=port, now=NOW, call_fn=drafter
+    )
+    assert result.replies_queued == 1
+    assert result.replies_sent == 0
+    assert port.calls == []
+    assert drafter.calls == [], "a blocklisted comment must be screened before spend"
+    status, detail = conn.execute(
+        "SELECT reply_status, reply_detail FROM own_post_comments "
+        "WHERE platform_comment_id = 'c-ref'"
+    ).fetchone()
+    assert status == "queued_for_human"
+    assert detail.startswith("blocklist:")
+
+
+def test_the_per_hour_cap_holds_sends_past_the_ceiling_for_the_next_tick(
+    clean_b5_tables, monkeypatch
+):
+    """
+    The cap bounds SENDS per rolling hour, globally. Comments past it are held
+    (NULL), not refused, and cost no draft -- the cap is checked before spend.
+    """
+    _set_reply_policy(monkeypatch, mode="live", cap=2)
+    conn = clean_b5_tables
+    _asset, _channel, publication_id = seed_published_post(conn)
+    _age_publication(conn, publication_id, hours=0.5)
+    source = FakeCommentsSource(
+        {
+            publication_id: [
+                _comment(f"c-{i}", f"great game number {i}") for i in range(5)
+            ]
+        }
+    )
+    port = FakeReplyTransport()
+    drafter = RecordingDrafter()
+
+    result = poll_own_post_comments(
+        conn, comments_port=source, reply_port=port, now=NOW, call_fn=drafter
+    )
+    assert result.replies_sent == 2
+    assert result.replies_held == 3
+    assert len(port.calls) == 2
+    assert len(drafter.calls) == 2, "capped comments must not be drafted"
+    held = conn.execute(
+        "SELECT count(*) FROM own_post_comments WHERE reply_status IS NULL"
+    ).fetchone()[0]
+    assert held == 3

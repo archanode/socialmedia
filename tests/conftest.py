@@ -152,6 +152,13 @@ B5_TABLES = (
     # Leftover rows would read in the next test as clicks on somebody else's
     # post, against the one sensor the north-star metric has.
     "link_clicks",
+    # Durable non-post CTA redirect links (migration 032). Listed in the commit
+    # that creates the table, the habit `link_clicks` above exists to enforce.
+    # FK-attached to NOTHING (like `link_clicks`), so nothing cascades to it and
+    # an explicit TRUNCATE is the only thing that empties it. `source` is UNIQUE,
+    # so a leftover `fb_page_cta` row would make the next test's mint read back a
+    # stale uuid instead of creating its own.
+    "cta_links",
     # Channel-grain follower observations (migration 025). Listed in the SAME
     # commit that creates the table -- the habit `link_clicks` above exists to
     # embarrass this file into keeping. FK-attached to `channels`, so CASCADE

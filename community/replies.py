@@ -322,6 +322,7 @@ def reply_to_comment_on_own_post(
     post_caption: str | None = None,
     call_fn: Callable[..., Any] | None = None,
     context: dict[str, Any] | None = None,
+    should_send: Callable[["ReplyDraft"], bool] | None = None,
 ) -> ReplyDraft:
     """
     Verify, draft, send. In that order, and the order is the contract.
@@ -331,12 +332,26 @@ def reply_to_comment_on_own_post(
     one place in this system where a mistake posts words to a public account
     under our name is not the place for an implicit default.
 
-    An escalated draft is still returned and still SENT. That is deliberate and
-    worth stating: the charter tells the model to keep an escalated draft
-    neutral and brief, so what goes out is an acknowledgement, and an operator
-    picks it up from the event trail. The alternative -- silently sending
-    nothing -- leaves a commenter alleging harm with no response at all while
-    the system records a success.
+    `should_send` is the post-draft veto (Stage 1.5). It is called with the
+    validated draft AFTER drafting and BEFORE the port, and the port is reached
+    only when it returns true. Default None means "send" -- so the security
+    primitive's own behaviour is unchanged and every test that injects no policy
+    still drafts and sends exactly once. The go-live policy layer
+    (`community/ingest.py`) passes one that withholds the send in dry-run mode,
+    when the drafter escalated to a human, or when the per-hour cap is reached.
+    The decision HAS to be post-draft because escalation is the model's read of
+    the comment, known only once the draft exists; that is also why dry-run
+    still spends to draft -- the 72-hour review reads generated text, which has
+    to be generated. When the send is withheld, NO `community.reply_sent` event
+    is written: that event is the one record that words went out, and the
+    per-hour cap counts on it, so a withheld reply must leave no trace of a send.
+    The caller gets the draft back and records the withholding itself.
+
+    A NON-withheld escalated draft is still returned and still SENT -- the
+    charter keeps it neutral and brief, an acknowledgement an operator then
+    picks up. That default stands for any caller that passes no `should_send`;
+    the go-live path overrides it, because on a live brand page an auto-answer
+    to a harm allegation is worse than a human answering a queued one.
     """
     context = context or {}
     asset_id, channel_id = _verify_own_post(conn, publication_id)
@@ -364,6 +379,13 @@ def reply_to_comment_on_own_post(
             f"real one does.",
             level="reply",
         )
+
+    if should_send is not None and not should_send(draft):
+        # Withheld by policy (dry-run, escalation, or the per-hour cap). No port
+        # call and no reply_sent event -- the caller records why and what the
+        # draft WOULD have said. The spend already happened; drafting is what
+        # the dry-run review reads.
+        return draft
 
     port.reply_to_comment_on_own_post(
         publication_id=publication_id,
