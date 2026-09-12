@@ -210,7 +210,9 @@ def test_the_scorer_applies_the_collectors_own_frozenset_by_identity():
     from learning import scoring
 
     assert scoring.COLLECTION_ENDING_STATES is collector.COLLECTION_ENDING_STATES
-    assert COLLECTION_ENDING_STATES == frozenset({METRICS_STATE_UNREADABLE})
+    assert COLLECTION_ENDING_STATES == frozenset(
+        {METRICS_STATE_UNREADABLE, collector.METRICS_STATE_WITHDRAWN}
+    )
     assert METRICS_STATE_SYNC_STALLED not in COLLECTION_ENDING_STATES
 
 

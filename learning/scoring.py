@@ -1172,7 +1172,8 @@ def _comparator_rows(
         "   AND p.status = 'published' "
         "   AND p.published_at IS NOT NULL "
         "   AND p.published_at >= %s "
-        "   AND p.id <> %s",
+        "   AND p.boosted_at IS NULL "  # Stage 1.1: a boosted post's paid reach
+        "   AND p.id <> %s",            # would inflate every other post's baseline
         (
             list(channels),
             candidate.kind,
@@ -1418,6 +1419,15 @@ def _unscored_candidates(conn: psycopg.Connection) -> list[int]:
     candidate set is deliberately wide: narrowing it here would make an
     exclusion out of a state that is merely quiet, and the whole point of the
     deferral branch is that a quiet publication comes back next run.
+
+    BOOSTED posts are the one deliberate exclusion (migration 031, Stage 1.1):
+    `boosted_at IS NULL`. A post the operator paid to amplify has organic
+    performance that can no longer be measured -- paid reach inflates the exact
+    engagement the loop ranks on -- so it never enters scoring, never reaches a
+    posterior, and never writes a playbook rule from paid lift misread as
+    quality. This narrowing is safe unconditionally (excluding contaminated data
+    always is), which is why it lives in the query rather than behind a
+    governance flag, and why it is the one filter here that is not "merely quiet".
     """
     rows = conn.execute(
         "SELECT p.id "
@@ -1426,6 +1436,7 @@ def _unscored_candidates(conn: psycopg.Connection) -> list[int]:
         " WHERE p.status = 'published' "
         "   AND p.published_at IS NOT NULL "
         "   AND s.publication_id IS NULL "
+        "   AND p.boosted_at IS NULL "
         " ORDER BY p.id"
     ).fetchall()
     return [int(row[0]) for row in rows]

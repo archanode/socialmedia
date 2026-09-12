@@ -1874,3 +1874,32 @@ def test_too_few_tier_mates_degrades_to_the_own_channel_percentile_with_a_label(
     assert benchmark.tier == "micro"
     assert "floor" in benchmark.reason
     assert outcome.as_output()["benchmarks"][0]["degraded"] is True
+
+
+def test_a_boosted_publication_is_excluded_from_the_learning_signal(clean_b5_tables):
+    """
+    Stage 1.1: a post the operator paid to boost never enters scoring.
+
+    Paid reach inflates the exact engagement the loop ranks on, so a boosted
+    post's organic performance can no longer be measured. `record_boost` sets
+    `boosted_at`, and `_unscored_candidates` excludes it -- provably absent from
+    the input set, so it never reaches a `post_score`, a posterior, or a playbook
+    rule built on paid lift misread as quality. An unboosted sibling is still
+    present, so the exclusion is the boost, not the channel.
+    """
+    from ops.boosts import record_boost
+
+    conn = clean_b5_tables
+    channel = construct_channel(conn)
+    unboosted = construct_publication(conn, channel, days_ago=11.0)
+    boosted = construct_publication(conn, channel, days_ago=11.0)
+    construct_reading(conn, boosted, 250.0, platform="tiktok")
+
+    before = set(scoring._unscored_candidates(conn))
+    assert boosted in before and unboosted in before, "both start as candidates"
+
+    record_boost(conn, publication_id=boosted, spend_usd="15.00")
+
+    after = set(scoring._unscored_candidates(conn))
+    assert boosted not in after, "a boosted post must not enter scoring"
+    assert unboosted in after, "the exclusion is the boost, not the channel"
