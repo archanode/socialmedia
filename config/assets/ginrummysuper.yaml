@@ -99,10 +99,22 @@ attribution:
   # CLICKS for 100% of traffic. Clicks are NOT installs -- that relationship is
   # an REQ-011 hypothesis the system must test, never one it inherits.
   #
-  # The old link is kept here, commented, because it is still the live bio CTA
-  # and still the only thing Singular can attribute at all:
-  #   https://gin.sng.link/D2ghj/1517/2ixb
-  base_url: "https://media-agency-ops.vercel.app/g/"
+  # REVERTED to the Singular link 2026-09-13, operator decision. D-70 chose the
+  # first-party /g/<uuid> redirector for its never-expiring, first-party click
+  # measurement. The operator has now chosen per-post SINGULAR attribution
+  # instead, knowingly accepting Singular's 30-day short-link expiry on an
+  # evergreen post and the loss of first-party link_clicks -- so `measured_via`
+  # above is now Singular, not first_party_link_clicks.
+  #
+  # No trailing slash: `build_attribution_url` reads a slash-terminated base as
+  # the /g PATH shape and a bare host+path as the QUERY shape, so this base
+  # yields the per-post link `https://gin.sng.link/D2ghj/1517/2ixb?pcrid=<uuid>`
+  # -- a distinct tracked link per post, placed in each post's FIRST COMMENT on
+  # both channels by the D-71 mechanism (operator kept that placement).
+  #
+  # The old first-party redirector base is kept commented for history:
+  #   https://media-agency-ops.vercel.app/g/
+  base_url: "https://gin.sng.link/D2ghj/1517/2ixb"
 
   # [V] Verified 2026-09-03 against Singular's own documentation, "Tracking Link
   # Parameters" (support.singular.net article 360018879491, fetched via the

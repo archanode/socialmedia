@@ -166,22 +166,22 @@ def test_an_empty_content_uuid_is_refused(empty):
 
 def test_the_real_asset_record_is_configured():
     """
-    D-70 moved `base_url` off Singular and onto the first-party redirector.
-
-    The Singular link attributed nothing organic -- 3 tracker clicks in 90 days,
-    measured 2026-09-10 -- so appending a per-post parameter to it decorated a
-    dead sensor. `per_post_param` is deliberately still configured: the parameter
-    is unused by the path-shaped link and is kept so that pointing `base_url`
-    back at a Singular link is a one-line change rather than a rediscovery.
+    REVERTED to Singular 2026-09-13, operator decision. D-70 had moved `base_url`
+    onto the first-party /g redirector (path shape); the operator has chosen
+    per-post SINGULAR attribution instead, accepting the 30-day short-link expiry
+    and the loss of first-party click counts. The base is now a bare host+path
+    Singular link (no trailing slash), which `build_attribution_url` reads as the
+    QUERY shape and completes with `?pcrid=<uuid>` -- a distinct link per post.
     """
     config = load_attribution_config(ASSET)
     assert config.provider == "singular"
     assert config.per_post_param == DEFAULT_PER_POST_PARAM
     assert config.base_url.startswith("https://")
-    # A trailing slash IS the path shape -- see `build_attribution_url`.
-    assert config.base_url.endswith("/"), (
-        "the redirector's base is a prefix waiting for the post's own segment; "
-        "without the trailing slash the builder falls back to ?pcrid="
+    assert "sng.link" in config.base_url, "the base is the Singular tracking link"
+    # No trailing slash -> the QUERY shape, so the builder appends ?pcrid=.
+    assert not config.base_url.endswith("/"), (
+        "a bare Singular host+path takes the per-post id as ?pcrid=; a trailing "
+        "slash would wrongly select the /g path shape"
     )
 
 
@@ -396,11 +396,10 @@ def test_a_facebook_caption_carries_the_per_post_link(clean_b5_tables, db_conn):
     from generation.copy import ATTRIBUTION_CALL_TO_ACTION
 
     assert UUID in result.caption
-    # D-70: the post identifier is a PATH SEGMENT now, not `?pcrid=`. The
-    # first-party redirector routes on the path -- a Vercel rewrite cannot see a
-    # query parameter -- so the shape is part of the mechanism rather than a
-    # formatting preference.
-    assert f"/g/{UUID}" in result.caption
+    # Singular reversal 2026-09-13: the post identifier is `?pcrid=<uuid>` on the
+    # Singular tracking link, a distinct link per post.
+    assert f"pcrid={UUID}" in result.caption
+    assert "gin.sng.link" in result.caption
     assert ATTRIBUTION_CALL_TO_ACTION in result.caption
     # And the disclosure is still there -- the link must not displace D-49.
     assert "made with ai" in result.caption.casefold()
@@ -428,9 +427,10 @@ def test_an_instagram_caption_now_carries_the_tracked_link(clean_b5_tables, db_c
     )
     assert UUID in result.caption
     assert ATTRIBUTION_CALL_TO_ACTION in result.caption
-    # The Singular link is gone from captions entirely: it is still the live
-    # bio CTA, and it is no longer what a post points at.
-    assert "sng.link" not in result.caption
+    # Singular reversal 2026-09-13: the per-post Singular tracking link is what a
+    # post points at again -- `gin.sng.link/...?pcrid=<uuid>`, distinct per post.
+    assert "gin.sng.link" in result.caption
+    assert f"pcrid={UUID}" in result.caption
 
 
 def test_the_link_does_not_trip_the_compliance_filter(clean_b5_tables, db_conn):
