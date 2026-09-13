@@ -447,3 +447,31 @@ def test_both_entry_points_share_one_renderer():
 
     for fn in (compositing.composite_image, compositing.composite_layout):
         assert "_render(" in inspect.getsource(fn)
+
+
+def test_a_scrim_darkens_the_text_region_on_a_bright_background(kit, tmp_path):
+    """
+    The contrast fix (2026-09-13). White headline text on a bright still used to
+    vanish -- the "white on a near-white plate" defect the D-68 A/B rejected.
+    `_scrim_behind` now lays a semi-transparent dark panel behind the text, so on
+    a PURE WHITE background the text region must contain a mass of dark pixels
+    (the scrim ~95L) that could only be the panel -- without it, white-on-white
+    leaves the region uniformly bright and the headline is invisible.
+    """
+    white = tmp_path / "white.png"
+    Image.new("RGB", (1536, 1536), (255, 255, 255)).save(white)
+    out = composite_image(
+        white,
+        tmp_path / "out.jpg",
+        brand_kit=kit,
+        headline="Read the discards before you knock",
+        cta="Play a hand now",
+    )
+    lum = Image.open(out).convert("L")
+    w, h = lum.size
+    top_band = lum.crop((0, 0, w, int(h * 0.5)))  # headline + CTA live up here
+    dark_pixels = sum(top_band.histogram()[:140])  # count luminance bins 0..139
+    assert dark_pixels > 2000, (
+        "no dark scrim behind the text on a white background -- the headline "
+        "would be invisible, which is exactly the defect the scrim prevents"
+    )

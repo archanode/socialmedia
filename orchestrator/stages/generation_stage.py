@@ -1516,10 +1516,16 @@ def art_directed_brief(conn: Any, item: dict[str, Any]) -> ItemBrief:
         hook_type=direction.hook_type,
         cta_type=direction.cta_type,
         length_bucket=direction.length_bucket,
-        # D-68, confirmed by the operator against a measured A/B on this
-        # asset's own brand: the image model draws the copy block whenever a
-        # still carries text. The logo is composited either way.
-        text_in_image=item["kind"] == "image",
+        # D-68 REVERTED 2026-09-13, operator directed, on production evidence.
+        # D-68 had the image model draw the headline/CTA into the frame (one A/B
+        # sample preferred its look). In production that failed `text_fidelity`
+        # about a dozen times running -- the model could not render the hook
+        # sentence -- so no image reached the feed for days. Compositing lays the
+        # text on with Pillow (100% legible, `text_fidelity` does not run), and
+        # `generation/compositing.py::_scrim_behind` fixes the contrast defect
+        # (white-on-near-white) that made the original A/B reject compositing.
+        # So text is composited for every still now; the logo always was.
+        text_in_image=False,
         text_treatment=direction.layout_tactic or None,
         # Mechanical values go LAST so they win over the Art Director's choice.
         #

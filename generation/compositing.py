@@ -245,8 +245,48 @@ def _draw_lines(
     return y
 
 
+def _scrim_behind(
+    canvas: Image.Image,
+    lines: list[str],
+    *,
+    font: ImageFont.FreeTypeFont,
+    left: int,
+    top: int,
+    line_gap_ratio: float,
+    alpha: int = 160,
+) -> None:
+    """
+    Paint a semi-transparent dark panel behind a text block, for GUARANTEED
+    contrast.
+
+    The 2px shadow in `_draw_lines` was the whole contrast defence, and it is
+    not enough: white headline text on a bright or busy region of a photographic
+    still stays illegible under a thin shadow -- the exact "white on a near-white
+    plate" defect the operator's D-68 A/B rejected, and the reason model-drawn
+    text was tried instead. Model-drawn text then failed `text_fidelity` in
+    production a dozen times over (2026-09-13), so composited text is back ON --
+    and this scrim is what makes it reliably readable regardless of what the
+    background does under it. A rounded dark panel sized to the wrapped block
+    (not a full-frame scrim, which would flatten the image), composited through
+    the block's own alpha so the picture still shows through at ~63%.
+    """
+    if not lines:
+        return
+    measure = ImageDraw.Draw(canvas)
+    step = _line_height(font, line_gap_ratio)
+    block_w = max((measure.textlength(line, font=font) for line in lines), default=0)
+    block_h = step * len(lines)
+    pad = max(8, int(getattr(font, "size", 24) * 0.35))
+    box = (left - pad, top - pad, int(left + block_w + pad), int(top + block_h + pad))
+    overlay = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    ImageDraw.Draw(overlay).rounded_rectangle(box, radius=pad, fill=(0, 0, 0, alpha))
+    # Paste through the overlay's own alpha so only the panel region darkens,
+    # blended onto the RGB canvas rather than painted as a solid box.
+    canvas.paste(overlay, (0, 0), overlay)
+
+
 def _draw_text_block(
-    draw: ImageDraw.ImageDraw,
+    canvas: Image.Image,
     text: str,
     *,
     kit: BrandKit,
@@ -260,7 +300,14 @@ def _draw_text_block(
     min_size: int,
     line_gap_ratio: float = 0.25,
 ) -> int:
-    """Fit `text` into the box and draw it. Returns the bottom y coordinate."""
+    """
+    Fit `text` into the box, lay a contrast scrim behind it, and draw it.
+
+    Takes the CANVAS rather than a `draw`: the scrim is an alpha panel pasted
+    onto the pixels before the text goes on top, which needs the image, not just
+    a draw handle. Returns the bottom y coordinate.
+    """
+    draw = ImageDraw.Draw(canvas)
     font, lines = _fit_text_block(
         draw,
         text,
@@ -272,6 +319,11 @@ def _draw_text_block(
         min_size=min_size,
         line_gap_ratio=line_gap_ratio,
     )
+    _scrim_behind(
+        canvas, lines, font=font, left=left, top=top, line_gap_ratio=line_gap_ratio
+    )
+    # Re-open the draw AFTER the scrim paste so the text lands on top of it.
+    draw = ImageDraw.Draw(canvas)
     return _draw_lines(
         draw,
         lines,
@@ -320,8 +372,6 @@ def _render(
     margin = int(min(width, height) * safe_margin_ratio)
     content_width = width - 2 * margin
 
-    draw = ImageDraw.Draw(canvas)
-
     # The headline gets the top third; the CTA gets a band under it. Reserving
     # the space UP FRONT rather than letting the headline take what it wants is
     # what stops a long headline from pushing the CTA off the canvas -- the CTA
@@ -330,7 +380,7 @@ def _render(
     cta_box_h = int(height * 0.14)
 
     bottom = _draw_text_block(
-        draw,
+        canvas,
         headline,
         kit=brand_kit,
         fill=brand_kit.color("headline", "#FFFFFF"),
@@ -342,7 +392,7 @@ def _render(
         min_size=max(12, int(height * MIN_HEADLINE_RATIO)),
     )
     _draw_text_block(
-        draw,
+        canvas,
         cta,
         kit=brand_kit,
         body=True,
