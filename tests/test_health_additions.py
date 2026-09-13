@@ -222,6 +222,33 @@ def test_an_approval_whose_post_never_published_fires_after_the_window(
 
 
 @pytest.mark.slow
+def test_an_approved_item_resolved_not_published_stops_re_alerting(clean_b5_tables):
+    """
+    The approved-half twin of the failed-half fix: an item approved long ago
+    whose only publication ATTEMPT was operator-resolved as not-published
+    (error 'resolved by operator%', status kept 'failed') has had its verdict
+    and must go quiet. This is item 3's exact shape -- approved 8/31, its upload
+    failed, resolved-not-published -- which re-paged approved_unpublished every
+    tick until this exclusion existed.
+    """
+    conn = clean_b5_tables
+    publication_id, _ = _seed_publication(conn, published_hours_ago=1)
+    conn.execute(
+        "UPDATE publications SET status = 'failed', published_at = NULL, "
+        "error = 'resolved by operator as not published: bucket not found' "
+        "WHERE id = %s",
+        (publication_id,),
+    )
+    item_id = conn.execute("SELECT id FROM content_items LIMIT 1").fetchone()[0]
+    conn.execute(
+        "INSERT INTO approvals (content_item_id, decision, decided_at, decided_via) "
+        "VALUES (%s, 'approved', now() - make_interval(hours => %s), 'telegram')",
+        (item_id, health.PUBLISH_STUCK_HOURS + 1),
+    )
+    assert health._publish_stuck(conn) == []
+
+
+@pytest.mark.slow
 def test_an_approved_and_published_item_is_quiet(clean_b5_tables):
     conn = clean_b5_tables
     _seed_publication(conn, published_hours_ago=1)

@@ -1201,8 +1201,21 @@ def _publish_stuck(conn: psycopg.Connection) -> list[Finding]:
                 WHERE p.content_item_id = a.content_item_id
                   AND p.status = 'published'
            )
+           -- The twin of the failed-publications exclusion above: an approved
+           -- item whose publication ATTEMPT was operator-resolved as
+           -- not-published (the same "resolved by operator" error marker,
+           -- status kept 'failed' by publish_recover._apply_not_published) has
+           -- already had its human verdict. Without this, item 3 -- approved
+           -- 8/31, its one upload failed 'Bucket not found', then
+           -- resolved-not-published -- re-pages every tick forever, which is
+           -- exactly what fired here.
+           AND NOT EXISTS (
+               SELECT 1 FROM publications p
+                WHERE p.content_item_id = a.content_item_id
+                  AND p.error LIKE %s
+           )
         """,
-        (PUBLISH_STUCK_HOURS,),
+        (PUBLISH_STUCK_HOURS, "resolved by operator%"),
     ).fetchone()
     stuck_count, oldest_decided, stuck_items = row
     if stuck_count:
