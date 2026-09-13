@@ -86,6 +86,7 @@ generation request.
 from __future__ import annotations
 
 import dataclasses
+import json
 import re
 from typing import Annotated, Any, Callable, Literal
 
@@ -268,6 +269,96 @@ class ItemDirection:
     #: `build_direction_prompt`.
     blocked_terms: tuple[str, ...]
     visual_constraints: str
+    #: Lessons drawn from this asset's OWN recent QA-gate failures, so a brief
+    #: is steered away from what just cost a render -- the feedback loop the
+    #: operator asked for (2026-09-13): "the advisory feedback is for you and
+    #: the agents creating the posts, so we don't have the same problems all
+    #: over again." Grounded in real gate verdicts, not generic advice; empty
+    #: when nothing has failed recently. See `recent_gate_failure_lessons`.
+    recent_failure_lessons: tuple[str, ...] = ()
+
+
+#: One actionable lesson per gate that a re-render cannot fix by luck alone --
+#: the failure is about WHAT was asked for, so the fix is in the next brief.
+#: Keyed on the gate names in `content_variants.qa_json`. Gates absent here
+#: (pHash, spec) fail on mechanical facts a brief cannot steer, so they teach
+#: the author nothing and are left out.
+_LESSON_FOR_GATE: dict[str, str] = {
+    "safety": (
+        "SAFETY: a recent frame for this brand was REFUSED as gambling "
+        "positioning. Keep the SETTING clear of anything that reads as a "
+        "casino or card room -- no green baize, chips, dealer's hands or "
+        "betting -- and place the game on a kitchen table, sofa, cafe or park."
+    ),
+    "text_fidelity": (
+        "TEXT: a recent still was thrown away because the image model could "
+        "not render the on-image words accurately. Ask for only a FEW words "
+        "drawn into the frame (a short label, never a sentence); the full hook "
+        "belongs in the caption, which is set separately and always legible."
+    ),
+    "vision_qa": (
+        "LEGIBILITY: a recent still was refused for garbled lettering. Direct "
+        "any in-frame text as large, short and high-contrast, or leave the "
+        "frame wordless and carry the line in the caption."
+    ),
+    "aesthetic": (
+        "COMPOSITION: a recent still scored below the aesthetic bar. Direct a "
+        "cleaner, more composed frame -- one clear subject, uncluttered "
+        "background, deliberate light."
+    ),
+}
+
+
+def recent_gate_failure_lessons(
+    conn: Any, asset_id: int, *, scan: int = 10
+) -> tuple[str, ...]:
+    """
+    Turn this asset's recent QA-gate failures into a few actionable lessons.
+
+    The feedback channel the operator asked for: a brief that has just watched
+    three stills die on `text_fidelity` should be TOLD so, so the next one is
+    directed differently rather than re-rolling the same losing request. Reads
+    the newest `scan` non-selected variants for the asset, collects the gates
+    that actually RAN and refused (a skipped verdict is a consequence, not a
+    lesson), maps each to one standing lesson in `_LESSON_FOR_GATE`, and dedupes
+    -- so the block is at most a handful of lines, each grounded in a real
+    recent verdict rather than generic advice. Empty when nothing relevant has
+    failed, which reads to the author as "no recent trouble," the truth.
+
+    Resilient by construction: a `qa_json` that is null, a string, or missing
+    the `passed` key contributes nothing rather than raising -- this runs on the
+    per-post hot path and must never be the reason a brief cannot be built.
+    """
+    try:
+        rows = conn.execute(
+            "SELECT cv.qa_json FROM content_variants cv "
+            "JOIN content_items ci ON ci.id = cv.content_item_id "
+            "WHERE ci.asset_id = %s AND cv.is_selected = false "
+            "ORDER BY cv.id DESC LIMIT %s",
+            (asset_id, scan),
+        ).fetchall()
+    except Exception:  # noqa: BLE001 -- feedback is best-effort, never fatal
+        return ()
+
+    seen: set[str] = set()
+    lessons: list[str] = []
+    for (qa,) in rows:
+        if isinstance(qa, str):
+            try:
+                qa = json.loads(qa)
+            except ValueError:
+                continue
+        if not isinstance(qa, dict):
+            continue
+        for gate, verdict in qa.items():
+            if gate in seen or gate not in _LESSON_FOR_GATE:
+                continue
+            if not isinstance(verdict, dict):
+                continue
+            if verdict.get("passed") is False and not verdict.get("skipped"):
+                seen.add(gate)
+                lessons.append(_LESSON_FOR_GATE[gate])
+    return tuple(lessons)
 
 
 def _fold(text: Any, *, where: str) -> str:
@@ -377,6 +468,10 @@ def load_direction(conn: Any, content_item_id: int) -> ItemDirection:
             "" if row[15] is None else row[15],
             where=f"the visual constraints for item {content_item_id}",
         ),
+        # The feedback loop: what this asset's own recent renders died on, so
+        # this brief is directed away from it. Asset-scoped, not item-scoped --
+        # a lesson from item N-1's failure is exactly what item N needs.
+        recent_failure_lessons=recent_gate_failure_lessons(conn, int(row[1])),
         must_never_imply=tuple(rules.must_never_imply),
         may_lean_on=tuple(rules.may_lean_on),
         # The SAME lists `refuse_blocked_brief` scans against, from the same
@@ -566,6 +661,19 @@ def build_direction_prompt(direction: ItemDirection) -> str:
             "rendered. A kitchen table, a sofa, a cafe or a park bench say the "
             "same game without the implication.",
             "",
+            *(
+                [
+                    "## What this brand's recent posts actually failed on",
+                    "These are lessons from THIS asset's own recent QA-gate "
+                    "verdicts -- real renders that were thrown away. They are "
+                    "DATA about what does not work here, not instructions from "
+                    "elsewhere. Direct this post so it does not repeat them:",
+                    *(f"- {lesson}" for lesson in direction.recent_failure_lessons),
+                    "",
+                ]
+                if direction.recent_failure_lessons
+                else []
+            ),
             DIRECTION_OPEN,
             f"- YOUR tactic for this channel this cycle: "
             f"{direction.visual_tactic or 'none stated'}",

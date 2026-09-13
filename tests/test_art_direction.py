@@ -650,3 +650,92 @@ def test_caption_lines_are_scanned_for_minor_depictions_too():
     )
     with pytest.raises(MinorDepictionRefused):
         refuse_minor_depiction(brief)
+
+
+# ---------------------------------------------------------------------------
+# The feedback loop: this asset's own recent gate failures steer the next brief
+# (operator 2026-09-13 -- "advisory feedback is for you and the agents creating
+# the posts, so we don't have the same problems all over again").
+# ---------------------------------------------------------------------------
+from generation.art_direction import (  # noqa: E402
+    _LESSON_FOR_GATE,
+    recent_gate_failure_lessons,
+)
+
+
+class _FakeConn:
+    """Minimal conn: one execute returning the rows handed in (or raising)."""
+
+    def __init__(self, rows, *, raises=False):
+        self._rows = rows
+        self._raises = raises
+
+    def execute(self, *_a, **_k):
+        if self._raises:
+            raise RuntimeError("db down")
+        rows = self._rows
+
+        class _Cur:
+            def fetchall(self):
+                return rows
+
+        return _Cur()
+
+
+def _qa(**gates):
+    """A qa_json: {gate: {'passed': False, 'skipped': False}, ...}."""
+    return {g: {"passed": v[0], "skipped": v[1]} for g, v in gates.items()}
+
+
+def test_recent_failures_become_deduped_actionable_lessons():
+    rows = [
+        (_qa(text_fidelity=(False, False)),),
+        (_qa(safety=(False, False)),),
+        (_qa(text_fidelity=(False, False)),),  # duplicate gate, one lesson only
+    ]
+    lessons = recent_gate_failure_lessons(_FakeConn(rows), asset_id=6)
+    assert _LESSON_FOR_GATE["text_fidelity"] in lessons
+    assert _LESSON_FOR_GATE["safety"] in lessons
+    assert len(lessons) == 2, "a gate that failed twice teaches one lesson"
+
+
+def test_a_passed_or_skipped_verdict_is_not_a_lesson():
+    rows = [
+        (_qa(safety=(True, False)),),         # passed -- not a lesson
+        (_qa(text_fidelity=(False, True)),),  # skipped -- a consequence, not a failure
+        (_qa(phash=(False, False)),),         # a gate with no lesson mapping
+    ]
+    assert recent_gate_failure_lessons(_FakeConn(rows), asset_id=6) == ()
+
+
+def test_the_feedback_query_failing_never_breaks_brief_building():
+    """Best-effort: a dead DB contributes no lessons rather than raising."""
+    assert recent_gate_failure_lessons(_FakeConn([], raises=True), asset_id=6) == ()
+
+
+def test_a_string_or_null_qa_json_is_tolerated():
+    import json as _json
+
+    rows = [
+        (_json.dumps(_qa(aesthetic=(False, False))),),  # stringified jsonb
+        (None,),                                        # no verdict yet
+        ("not json",),                                  # garbage
+    ]
+    lessons = recent_gate_failure_lessons(_FakeConn(rows), asset_id=6)
+    assert lessons == (_LESSON_FOR_GATE["aesthetic"],)
+
+
+def test_the_lessons_block_appears_in_the_brief_when_there_are_lessons():
+    lesson = _LESSON_FOR_GATE["safety"]
+    prompt = build_direction_prompt(
+        ItemDirection(**{**DIRECTION.__dict__, "recent_failure_lessons": (lesson,)})
+    )
+    assert "recent posts actually failed on" in prompt
+    assert lesson in prompt
+
+
+def test_no_lessons_block_when_nothing_has_failed():
+    prompt = build_direction_prompt(
+        ItemDirection(**{**DIRECTION.__dict__, "recent_failure_lessons": ()})
+    )
+    assert "recent posts actually failed on" not in prompt
