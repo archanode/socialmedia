@@ -395,8 +395,12 @@ def _render(
         canvas,
         cta,
         kit=brand_kit,
-        body=True,
-        fill=brand_kit.color("cta", "#F5C542"),
+        # Operator 2026-09-13: the CTA is styled like the HEADLINE -- white and
+        # bold -- not the amber body treatment. Same display font (body=False)
+        # and the headline colour, so the two read as one voice. The `cta` brand
+        # colour is intentionally no longer consulted here.
+        body=False,
+        fill=brand_kit.color("headline", "#FFFFFF"),
         max_width=content_width,
         max_height=cta_box_h,
         left=margin,
