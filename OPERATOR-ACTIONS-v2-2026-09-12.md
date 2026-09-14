@@ -32,22 +32,27 @@ put every multi-day lead-time item last and the highest-risk irreversible action
 
 ## Status board
 
+> **Verified against the code and the live database 2026-09-14.** The board shipped
+> with every box unchecked and stayed that way while the work was done; eight rows
+> below were already true on disk. Genuinely open: 4.3, Stage 0, Stage 3, 5.x, 6.x,
+> 7.x. Trust the code, not a tick.
+
 | # | Action | Blocks | Owner | Status |
 |---|---|---|---|---|
 | 0.1 | Meta app permissions + review | 7.1, 7.3, 7.5 | | ☐ |
 | 0.2 | TikTok dev app + brand account | 7.6 | | ☐ |
 | 0.3 | Proxy decision (incl. ToS risk gate) | 7.4 | | ☐ |
 | 0.4 | Branded short domain | 7.1 | | ☐ |
-| 1.1 | Boost-contamination flag (code) | 4.3 | Claude Code | ☐ |
-| 1.2 | Page-level CTA redirect row (code) | 7.1 | Claude Code | ☐ |
-| 1.3 | Resolve hot-reload vs restart | 4.x | Claude Code | ☐ |
-| 1.4 | Config validation command (code) | 2 | Claude Code | ☐ |
-| 1.5 | Comment dry-run + kill switch (code) | 7.5 | Claude Code | ☐ |
-| 2 | Ratify governance values | 3, 4 | Operator | ☐ |
+| 1.1 | Boost-contamination flag (code) | 4.3 | Claude Code |✅ 2026-09-12 — migration 031, ops/boosts.py, learning/scoring.py |
+| 1.2 | Page-level CTA redirect row (code) | 7.1 | Claude Code |✅ 2026-09-12 — migration 032; fb_page_cta row 8f543c1a-d5a1-42f4-b588-f4eea86405b2 |
+| 1.3 | Resolve hot-reload vs restart | 4.x | Claude Code |✅ answered in Open questions §1 |
+| 1.4 | Config validation command (code) | 2 | Claude Code |✅ 2026-09-12 — `python -m ops.validate_invariants` |
+| 1.5 | Comment dry-run + kill switch (code) | 7.5 | Claude Code |✅ 2026-09-12 — migration 033, community/ingest.py |
+| 2 | Ratify governance values | 3, 4 | Operator |✅ 2026-09-12 — all 18 getters resolve; 4 changed values accepted |
 | 3 | Reconcile governance-test knot | 4 | Claude Code + ratify | ☐ |
 | 4.0 | Pre-flight data + credit check | 4.1–4.3 | | ☐ |
-| 4.1 | research_trigger_enabled | 4.2 | | ☐ |
-| 4.2 | strategy_trigger_enabled | 5.2 | | ☐ |
+| 4.1 | research_trigger_enabled | 4.2 | |✅ 2026-09-12 — enabled, cadence observed firing |
+| 4.2 | strategy_trigger_enabled | 5.2 | |✅ 2026-09-12 — enabled, cadence observed firing |
 | 4.3 | learning_trigger_enabled | — | | ☐ |
 | 5.1 | Install-sensor end-to-end test | north-star decision | | ☐ |
 | 5.2 | First real cycle → `/gsd:verify-work` | criteria 1/3 | | ☐ |
