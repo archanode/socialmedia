@@ -273,3 +273,115 @@ def test_a_rejected_brief_is_claimable_so_the_loop_can_decline_it(
         db_conn, two_items["asset_id"], limit=1
     )
     assert [c["id"] for c in claimed] == [two_items["video"]]
+
+
+def test_health_only_reports_an_undecided_brief_on_a_GATED_lane(
+    two_items, db_conn, monkeypatch
+):
+    """
+    The health check has to agree with `_claimable_items` about what is
+    blocked, and the first LIVE run of it proved they disagreed: with video
+    ungated, item 37's undecided brief no longer stopped anything -- the stage
+    claims it and renders the stored script -- yet the check paged "a post that
+    will not be generated". A monitor that pages about work already in flight
+    is how a real page stops being read.
+    """
+    import ops.health as health
+
+    store_pending_brief(db_conn, two_items["video"], BRIEF)
+    # Backdate past the threshold; the check only looks at briefs left waiting.
+    db_conn.execute(
+        "UPDATE content_briefs SET requested_at = now() - make_interval(hours => %s) "
+        "WHERE content_item_id = %s",
+        (health.BRIEF_UNDECIDED_HOURS + 1, two_items["video"]),
+    )
+    db_conn.commit()
+
+    monkeypatch.setattr("ops.brief_gate.GATED_LANES", frozenset())
+    assert health._undecided_briefs(db_conn) == []
+
+    monkeypatch.setattr("ops.brief_gate.GATED_LANES", frozenset({"video"}))
+    findings = health._undecided_briefs(db_conn)
+    assert [f.kind for f in findings] == ["brief.undecided"]
+    assert two_items["video"] in findings[0].detail["content_item_ids"]
+
+
+# ---------------------------------------------------------------------------
+# PAUSED_LANES -- "image only for now", the cheap way
+# ---------------------------------------------------------------------------
+#
+# Operator directive 2026-09-14, after Higgsfield hit the credit reserve floor
+# mid-video: "please move to image only posts for now". A five-clip video is 50
+# credits; a still is 2.
+
+
+def test_a_paused_lane_is_never_started_and_does_not_eat_the_tick(
+    two_items, db_conn, monkeypatch
+):
+    """
+    The video is oldest, so before this it was what the tick claimed. Paused,
+    it drops out entirely and the still behind it is the work that runs.
+    """
+    from orchestrator.stages import generation_stage
+
+    monkeypatch.setattr(generation_stage, "PAUSED_LANES", frozenset({"video"}))
+    claimed = generation_stage._claimable_items(
+        db_conn, two_items["asset_id"], limit=1
+    )
+    assert [c["id"] for c in claimed] == [two_items["image"]]
+
+
+def test_pausing_a_lane_costs_nothing_because_no_brief_is_written(
+    two_items, db_conn, monkeypatch
+):
+    """
+    The DIFFERENCE from `GATED_LANES`, and the whole reason it is a separate
+    set. A gated lane pays for an art-direction call to produce the script that
+    then waits; a paused lane never touches the item. Asserted as the absence
+    of a `content_briefs` row, which is what an art-direction call would leave.
+    """
+    from orchestrator.stages import generation_stage
+
+    monkeypatch.setattr(generation_stage, "PAUSED_LANES", frozenset({"video"}))
+    generation_stage._claimable_items(db_conn, two_items["asset_id"], limit=5)
+    assert brief_record(db_conn, two_items["video"]) is None
+
+
+def test_an_empty_paused_set_pauses_nothing(two_items, db_conn, monkeypatch):
+    """Reopening the lane is emptying the set; the video is claimable again."""
+    from orchestrator.stages import generation_stage
+
+    monkeypatch.setattr(generation_stage, "PAUSED_LANES", frozenset())
+    claimed = generation_stage._claimable_items(
+        db_conn, two_items["asset_id"], limit=1
+    )
+    assert [c["id"] for c in claimed] == [two_items["video"]]
+
+
+def test_a_paused_lane_still_finishes_clips_already_paid_for(
+    two_items, db_conn, monkeypatch
+):
+    """
+    Pausing gates STARTING, never finishing. Items 37 and 38 held three
+    rendered Kling clips between them when the lane was paused, and abandoning
+    those would throw away credits already spent. `pending_variants` is the
+    resume pass's input and must not consult the pause at all.
+    """
+    from generation.pipeline import pending_variants
+    from orchestrator.stages import generation_stage
+
+    monkeypatch.setattr(generation_stage, "PAUSED_LANES", frozenset({"video"}))
+    variant_id = db_conn.execute(
+        "INSERT INTO content_variants (content_item_id, label) "
+        "VALUES (%s, 'v1') RETURNING id",
+        (two_items["video"],),
+    ).fetchone()[0]
+    db_conn.execute(
+        "INSERT INTO generation_jobs (variant_id, provider, model, "
+        "request_json, status) VALUES (%s, 'higgsfield', 'kling3_0_turbo', "
+        "'{}'::jsonb, 'running')",
+        (variant_id,),
+    )
+    db_conn.commit()
+
+    assert variant_id in pending_variants(db_conn, two_items["asset_id"])

@@ -1319,8 +1319,17 @@ def _undecided_briefs(conn: psycopg.Connection) -> list[Finding]:
     # Imported here, not at module scope: `metrics.collector` imports THIS
     # module, and `generation_stage` imports `metrics.collector` by way of
     # art direction, so a top-level import is a cycle.
+    from ops.brief_gate import GATED_LANES
     from orchestrator.stages.generation_stage import GENERATION_INPUT_STATUSES
 
+    # Scoped to GATED_LANES for the same reason `_claimable_items` is, and the
+    # first live run of this check is what proved the scoping is needed: with
+    # video ungated, item 37's undecided brief is no longer blocking anything
+    # -- the stage claims it and renders it from the stored script -- yet this
+    # check paged about "a post that will not be generated". An undecided brief
+    # on an ungated lane is a stale row, not a question anybody owes an answer
+    # to, and a monitor that pages about work already in flight is how a real
+    # page stops being read.
     row = conn.execute(
         """
         SELECT count(*), min(b.requested_at),
@@ -1329,9 +1338,14 @@ def _undecided_briefs(conn: psycopg.Connection) -> list[Finding]:
           JOIN content_items i ON i.id = b.content_item_id
          WHERE b.decision IS NULL
            AND i.status = ANY(%s)
+           AND i.kind = ANY(%s::text[])
            AND b.requested_at < now() - make_interval(hours => %s)
         """,
-        (list(GENERATION_INPUT_STATUSES), BRIEF_UNDECIDED_HOURS),
+        (
+            list(GENERATION_INPUT_STATUSES),
+            sorted(GATED_LANES),
+            BRIEF_UNDECIDED_HOURS,
+        ),
     ).fetchone()
     count, oldest, item_ids = row
     if not count:

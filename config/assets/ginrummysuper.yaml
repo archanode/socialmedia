@@ -388,6 +388,32 @@ competitors:
     better-supported one than when it rested on competitor absence alone.
 
 # ------------------------------------------------- generation budget (Higgsfield)
+# Operator target for how the week SPENDS, 2026-09-14: "keep videos/image
+# post at about 70% image posts 30% video posts". A still is 2 credits, a
+# five-clip video is 50 -- 25x -- so this is a budget instruction wearing a
+# creative one's clothes, which is why it sits beside the blueprint rather
+# than inside it.
+#
+# HOW IT ACTUALLY BINDS, and it is a PRIOR not a quota. The lane split is not
+# a dial anywhere in this system: it EMERGES from the SMM's `vocabulary.format`
+# list, because the balanced design draws uniformly across whatever that list
+# contains (deliberately -- uniform draws are what keep REQ-021's quarterly
+# decorrelation guarantee, and a weighted draw would quietly spend it). So the
+# only honest lever is the COMPOSITION of the vocabulary, and this target is
+# carried into the channel-SMM prompt to shape it.
+#
+# WHAT IS REACHABLE. Each platform's catalogue holds two image formats and two
+# video ones, so vocabulary ratios go 1:1 (50%), 2:1 (67%), 1:2 (33%). 70% is
+# NOT exactly reachable; 2 image formats to 1 video is 67% and is the nearest,
+# which is what "about 70%" buys. Recorded here so the next reader does not
+# find 67% in the data and take it for drift.
+#
+# It changes FUTURE cascades only. A week already designed is reused, never
+# rebuilt (`_week_already_planned`).
+lane_mix:
+  image: 0.7
+  video: 0.3
+
 generation_budget:
   provider: higgsfield_studio
   route: mcp_or_cli           # NOT the Cloud API SDK — see CLAUDE.md deviation 5
@@ -511,6 +537,7 @@ facebook_growth_directives:
   # which the frequency module refuses on band arithmetic. The SMM treats slots
   # as calendar priors, not a cage: exploration slots still explore.
   posts_per_week: 5
+
   weekly_blueprint:
     - day: monday
       format: reel

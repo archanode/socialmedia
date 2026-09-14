@@ -62,7 +62,7 @@ from strategy import (
     reserve_model_call,
     settle_reservation,
 )
-from strategy.directives import growth_directives_for
+from strategy.directives import growth_directives_for, lane_mix_for
 
 __all__ = [
     "ActivationRefused",
@@ -429,6 +429,49 @@ def _incumbent_vocabulary_block(vocabulary: dict[str, Any] | None) -> list[str]:
     ]
 
 
+def _lane_mix_block(mix: dict[str, float] | None) -> list[str]:
+    """
+    The operator's image/video spending target, aimed at the ONE thing that
+    can honour it: the composition of `vocabulary.format`.
+
+    WHY IT IS PHRASED AS A COUNT OF FORMATS rather than a percentage of posts.
+    The allocator draws uniformly across whatever `format` values this call
+    declares -- that uniformity is what keeps REQ-021's attribute analysis
+    valid -- so the ONLY lever on the realised split is how many image-lane
+    versus video-lane formats appear in the list. Asking for "70% image posts"
+    invites a model to promise a number it has no mechanism to deliver;
+    asking for two image formats per video format is a thing it can actually
+    do, and the arithmetic then produces the split by itself.
+
+    The reachable ratios are coarse and the prompt says so. Each platform
+    catalogue holds two image formats and two video ones, so a vocabulary can
+    be 1:1 (50%), 2:1 (67%) or 1:2 (33%) -- 70% is not reachable and 67% is
+    the nearest. Telling the model the target is unreachable is what stops it
+    inventing a format to hit the number.
+    """
+    if not mix:
+        return []
+    total = sum(mix.values())
+    image = mix.get("image", 0.0) / total
+    video = mix.get("video", 0.0) / total
+    return [
+        "",
+        "## Operator target for lane spend",
+        f"The operator wants roughly {image:.0%} of posts in the IMAGE lane "
+        f"and {video:.0%} in the VIDEO lane. A still costs about 2 credits "
+        f"and a multi-shot video about 50, so this is a budget instruction.",
+        "HOW TO HONOUR IT: the calendar draws uniformly across the `format` "
+        "values you declare, so the split is decided by HOW MANY image-lane "
+        "formats you list against how many video-lane ones -- not by any "
+        "percentage you could state. Choose the vocabulary whose ratio comes "
+        "closest.",
+        "The reachable ratios are coarse: 2 image formats to 1 video is 67% "
+        "image, 1:1 is 50%, 1:2 is 33%. Land on the nearest and do not invent "
+        "a format that is not in the catalogue above to hit the number "
+        "exactly.",
+    ]
+
+
 def _directives_block(directives: dict[str, Any] | None) -> list[str]:
     """
     The operator growth-directives region for this channel, when one exists.
@@ -728,6 +771,7 @@ def cascade_channel_level(
     incumbent_vocabulary = _incumbent_channel_vocabulary(
         conn, asset_id=asset_id, channel_id=channel_id
     )
+    lane_mix = lane_mix_for(conn, asset_id=asset_id)
     directives = growth_directives_for(
         conn, asset_id=asset_id, platform=channel_platform
     )
@@ -765,6 +809,7 @@ def cascade_channel_level(
         "hypothesis: a narrower predicate accumulates evidence "
         "faster. A strategy without one is rejected by the schema.",
         *_platform_formats_block(channel_platform),
+        *_lane_mix_block(lane_mix),
         *playbook_block(playbook_context),
         *_incumbent_vocabulary_block(incumbent_vocabulary),
         *_directives_block(directives),

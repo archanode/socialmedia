@@ -37,6 +37,7 @@ from config.settings import ASSETS_DIR
 
 __all__ = [
     "growth_directives_for",
+    "lane_mix_for",
 ]
 
 #: Which platforms have a directives block key in the asset schema today.
@@ -89,3 +90,70 @@ def growth_directives_for(
             f"nobody gave."
         )
     return dict(block)
+
+
+def lane_mix_for(conn: Any, *, asset_id: int) -> dict[str, float] | None:
+    """
+    The operator's target split between the image and video lanes, or None.
+
+    ASSET-LEVEL, not per platform, unlike `growth_directives_for`: a still is
+    2 credits and a five-clip video is 50, so this is a statement about how the
+    subscription is spent, and the subscription is not divided by channel.
+
+    A PRIOR, and the caller must keep it one. The lane split is not a dial
+    anywhere in this system -- it emerges from the SMM's `vocabulary.format`
+    list, because the balanced design draws UNIFORMLY across whatever that list
+    contains. That uniformity is load-bearing: it is what makes REQ-021's
+    quarterly attribute analysis valid, and a weighted draw would spend the
+    decorrelation guarantee to hit a budget number. So this value shapes the
+    vocabulary the SMM composes and nothing downstream of it.
+
+    Absence is the ordinary state and returns None. A block that exists but
+    cannot be read as two non-negative shares RAISES, for
+    `growth_directives_for`'s reason: an operator wrote something, and binding
+    the cascade to half of it executes a directive nobody gave.
+    """
+    row = conn.execute(
+        "SELECT slug FROM assets WHERE id = %s", (asset_id,)
+    ).fetchone()
+    if row is None:
+        return None
+    path = ASSETS_DIR / f"{str(row[0])}.yaml"
+    if not path.exists():
+        return None
+    parsed = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(parsed, dict):
+        return None
+    block = parsed.get("lane_mix")
+    if block is None:
+        return None
+    if not isinstance(block, dict):
+        raise ValueError(
+            f"{path.name}:lane_mix is {type(block).__name__}, not a mapping "
+            f"of lane name to share."
+        )
+    mix: dict[str, float] = {}
+    for lane in ("image", "video"):
+        if lane not in block:
+            raise ValueError(
+                f"{path.name}:lane_mix is missing {lane!r}. Both lanes must be "
+                f"named -- a half-stated split leaves the remainder to be "
+                f"guessed, and the guess is what the operator was avoiding."
+            )
+        try:
+            share = float(block[lane])
+        except (TypeError, ValueError):
+            raise ValueError(
+                f"{path.name}:lane_mix.{lane} is {block[lane]!r}, not a number."
+            ) from None
+        if share < 0:
+            raise ValueError(
+                f"{path.name}:lane_mix.{lane} is {share}, which is negative."
+            )
+        mix[lane] = share
+    if sum(mix.values()) <= 0:
+        raise ValueError(
+            f"{path.name}:lane_mix sums to {sum(mix.values())}, so it names no "
+            f"split at all."
+        )
+    return mix

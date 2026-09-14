@@ -181,6 +181,41 @@ STATUS_UNDIRECTED = "undirected"
 #: stalling. Raising this is a cadence decision that belongs with the calendar.
 MAX_ITEMS_PER_TICK = 1
 
+#: Lanes this stage will not START work on. Empty means every lane runs.
+#:
+#: EMPTY as of 2026-09-14. Built that morning when Higgsfield hit its credit
+#: reserve floor mid-video and the operator said "move to image only posts for
+#: now"; emptied hours later when they topped up 2,000 credits and re-enabled
+#: video. Kept because the lever is the cheap answer to "this lane costs too
+#: much this week" and rebuilding it under pressure is how it gets built wrong.
+#: Pause a lane by naming it here; a five-clip video is 50 credits, a still 2.
+#:
+#: WHY THIS IS NOT `GATED_LANES`, which also pauses a lane. That set means "a
+#: human must read the script first", so an item in it costs a full
+#: art-direction call to produce the script that then waits -- roughly $1-2.50
+#: of Opus per item, spent to park work nobody is going to approve while the
+#: credits are out, and leaving a queue of pending scripts to dismiss later.
+#: This set means "do not start this lane at all": the item stays `planned`,
+#: untouched and unpaid for, and resumes the day the lane reopens.
+#:
+#: Excluded at SELECTION for `MAX_ITEMS_PER_TICK`'s reason -- an item skipped
+#: inside the loop has still eaten the tick's only slot, which is exactly the
+#: freeze an undecided brief caused on 2026-09-13.
+#:
+#: IN-FLIGHT WORK IS NOT ABANDONED. This gates STARTING an item; the resume
+#: pass still finishes variants whose clips are already paid for -- items 37
+#: and 38 held 2 and 1 rendered clips when this was written, and stranding
+#: those would throw away credits already spent. Reopen by emptying the set.
+#:
+#: The LANE MIX is a different question and lives elsewhere: `lane_mix` in the
+#: asset record shapes how much video gets PLANNED. This one stops a planned
+#: lane from running at all.
+#:
+#: THIS DOES NOT STOP THE CALENDAR PLANNING VIDEO. The SMM still assigns video
+#: formats, so paused items accumulate as `planned` rather than never existing.
+#: Changing what gets PLANNED is a format-catalogue decision, not this one.
+PAUSED_LANES: frozenset[str] = frozenset()
+
 #: The gates whose refusal is a COIN FLIP about one render, not a judgement
 #: about the item: a re-render of the same brief can legitimately pass every
 #: one of them. Spelled out here because the retry below keys on the
@@ -1332,6 +1367,12 @@ def _claimable_items(
     already queued, which is what happened on 2026-09-12. With the set empty
     the subquery matches nothing and every item stays claimable.
 
+    `PAUSED_LANES` is the third exclusion and the cheapest: a paused lane's
+    items are never started at all, so they cost nothing while they wait. It
+    is a separate set from `GATED_LANES` because "too expensive to run right
+    now" and "a human must read this first" are different questions -- see
+    that constant's own note.
+
     One query, not a per-item lookup loop: over a networked Postgres per-row
     chatter is the dominant cost (D-03).
     """
@@ -1350,6 +1391,7 @@ def _claimable_items(
                     AND b.decision IS NULL
                     AND i.kind = ANY(%s::text[])
                )
+           AND NOT (i.kind = ANY(%s::text[]))
          ORDER BY COALESCE(i.planned_for, i.created_at), i.id
          LIMIT %s
         """,
@@ -1357,6 +1399,7 @@ def _claimable_items(
             asset_id,
             list(GENERATION_INPUT_STATUSES),
             sorted(GATED_LANES),
+            sorted(PAUSED_LANES),
             limit,
         ),
     ).fetchall()
