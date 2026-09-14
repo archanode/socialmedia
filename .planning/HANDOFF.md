@@ -1,6 +1,65 @@
 # HANDOFF — read this first when you come back
 
-**Written:** 2026-08-25 16:05 · **Updated:** 2026-09-12 · **Commits:** 534
+**Written:** 2026-08-25 16:05 · **Updated:** 2026-09-14 · **Commits:** 640
+
+**⚡ 2026-09-14: THE LOOP PUBLISHED THREE MORE POSTS — AND THEN FROZE SOLID FOR NINE
+HOURS WHILE `ops.health` PRINTED "Healthy: no findings".** Both halves matter. The
+autonomous path works: items 48, 36 and 49 went out to Instagram AND Facebook on
+2026-09-13 (publications 14-19), each through generation, five gates, sandbox, Telegram
+and Zernio, with `write_ahead_intents` back to 0. Metrics are flowing — 108
+`metrics_timeseries` rows, last collected 02:15 today — so the "Zernio never syncs"
+belief is dead for good. `/g/<uuid>` logged 45 clicks on 9/13.
+
+**THE FREEZE, and it is the most useful thing on this page.** From 2026-09-13 23:03,
+every single generation tick started nothing. `MAX_ITEMS_PER_TICK` is 1, and item 37's
+shot list — stored 2026-09-12 21:17, never decided — was claimed first every tick,
+`continue`d past, and the tick ended having spent its only slot. Six items queued behind
+it, today's first video included, were never going to render. The only trace anywhere was
+an `awaiting_brief: [37]` key inside a stage's `output_json`.
+
+**Root cause: the video unpause was half-applied.** 364da73 emptied `GATED_LANES` on
+09-12 so video would stop needing script approval. Item 37's brief was written MINUTES
+BEFORE that, and went on blocking a gate that no longer existed. Emptying the set did not
+reach the briefs already stored.
+
+**FIXED (e7c4d44), in two halves:**
+- `_claimable_items` excludes an undecided brief only when its lane is STILL in
+  `GATED_LANES`. Selection, not the loop body, is where an un-startable item has to be
+  dropped — the same reason `STATUS_UNDIRECTED` is kept out of
+  `GENERATION_INPUT_STATUSES`, which a pending brief never got.
+- An undecided brief on an UNGATED lane now proceeds on the STORED script. Not a fresh
+  art-direction call: that would render something nobody wrote and cost another Opus call.
+- Plus `ops/health._undecided_briefs`, the sensor that was missing. Verified against the
+  live DB, where it names item 37 and pages.
+
+**SECOND HOLE, larger and quieter: TWO WEEKS OF CALENDAR WERE DEAD.** Ten items covering
+9/21–9/29 sat in the terminal `undirected` status, ALL TEN parked on 2026-09-12 by the
+same recorded cause — `CascadeFailed -> "Not logged in · Please run /login"`, the
+LocalSystem CLI auth outage the operator fixed the same day. Nothing retries `undirected`
+by design, and `strategy/allocator._week_already_planned` will not re-plan a week that
+already has rows, so those two weeks would have published nothing and no alarm would have
+fired. Verified one by one against their recorded reasons and requeued to `planned`, with
+a `generation.undirected_requeued` event carrying the reasoning. Revert = set those ids
+back to `undirected`. The queue now holds **17 items in date order through 9/29**.
+
+**THE ONE THING THE OPERATOR MUST DO: restart `MediaSystemOrchestrator`.** The service
+imports the repo directly, so e7c4d44 is inert until it restarts and the queue is STILL
+FROZEN until then. After the restart item 37 is first, and it is a VIDEO — video has never
+produced a passing post in three attempts and its retry budget is 2. Watch that one.
+
+**The runbook's status board was lying by omission** and is fixed in 354ee5c: it shipped
+with every box unchecked and eight of them were already true on disk (1.1–1.5, Stage 2,
+4.1, 4.2 — all verified against code and the live DB, not against commit messages).
+Genuinely open: 4.3, Stage 0, Stage 3, 5.x, 6.x, 7.x.
+
+**`post_scores` is 0 and will STAY 0 until 4.3 is enabled** — scoring lives INSIDE the
+learning stage (`learning_stage.run_scoring`), which is dark. That is the whole
+measurement gap; it is not Zernio, which works.
+
+**Spend:** $159.57 on a rolling 7-day cap of $300, with 09-12 alone at $115.36 and art
+direction the biggest line ($64.90/week). Ten of the seventeen queued items are video. If
+the cap trips mid-queue the tick ends by design — correct, and another stall.
+
 
 **⚡ 2026-09-12 (evening): THE AUTONOMOUS LOOP IS UNBLOCKED END TO END — one render
 away from the first self-published post.** Four root blockers cleared today, in order:
