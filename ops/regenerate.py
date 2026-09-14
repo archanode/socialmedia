@@ -80,6 +80,11 @@ TERMINAL_STATUSES = (
     # A human judged publishable work not good enough. Terminal like the rest,
     # and the only one that means nothing is broken -- see `decline_item`.
     "declined",
+    # A human stopped generation while it was still IN FLIGHT, forfeiting the
+    # clips already rendered -- see `ops/cancel_item.py`. Terminal, and
+    # regenerating is the ordinary follow-on: the reason for cancelling is
+    # usually that the BRIEF was wrong, and a clone gets a fresh one.
+    "cancelled",
 )
 
 #: Statuses a clone can be in while it is still the live attempt. A parent with
