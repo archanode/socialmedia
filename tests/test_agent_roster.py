@@ -50,8 +50,14 @@ ROSTER_PATH = settings.REPO_ROOT / "agents" / "roster.py"
 #: Opus reserved and unused. The operator reassigned every role by name, so
 #: there is nothing to migrate -- three tiers, and all eight roles are named by
 #: the instruction rather than inferred from it.
-CLAUDE_MD_FABLE_ROLES = ("cmo",)
+# EMPTY as of 2026-09-14: the operator moved the CMO to Opus 5, collapsing the
+# one-role Fable tier. Kept as a tuple rather than deleted so the "every role
+# appears in exactly one tier" check below still reads as a partition.
+CLAUDE_MD_FABLE_ROLES: tuple[str, ...] = ()
 CLAUDE_MD_OPUS_5_ROLES = (
+    # Moved off Fable 5 by the operator on 2026-09-14. One model now runs the
+    # whole roster.
+    "cmo",
     "smm",
     "growth_analytics",
     # Moved up from a short-lived Opus 4.6 tier by the operator's same-day
@@ -117,6 +123,17 @@ def test_the_table_covers_every_role_with_no_role_in_two_tiers():
 
 def test_the_three_tiers_are_three_distinct_models():
     assert len({FABLE_MODEL, OPUS_MODEL, OPUS_46_MODEL}) == 3
+
+
+def test_no_role_is_assigned_the_retired_fable_tier():
+    """
+    Same standing `OPUS_46_MODEL` has had since its tier was collapsed: a
+    VERIFIED id with no call site, kept because re-establishing that it is real
+    costs a live call. Asserted so "it is unused" stays a fact rather than a
+    comment -- an unused constant that quietly acquires a user is how a tier
+    nobody decided on gets into the roster.
+    """
+    assert FABLE_MODEL not in {spec.model for spec in ROSTER}
 
 
 def test_the_copywriters_tier_is_the_one_its_call_site_actually_uses():

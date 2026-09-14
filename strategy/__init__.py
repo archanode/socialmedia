@@ -139,14 +139,83 @@ def settle_reservation(
     conn: Any, reservation: LedgerReservation, **context: Any
 ) -> None:
     """
-    Record what the call actually cost, or record that nothing measured it.
+    Record what the call actually cost, or that nothing measured it, or that
+    there was nothing to measure.
 
-    The unmeasured branch writes an event rather than staying silent. That event
-    is the only thing standing between "no measurement was available" and "a
-    plausible constant was quietly substituted", and the second of those is the
-    defect this whole shape exists to prevent.
+    THREE OUTCOMES, not two, and the third was added 2026-09-14 after the second
+    was found absorbing it:
+
+      * MEASURED -- the SDK reported a cost. The row already holds it.
+      * UNMEASURED -- a `ResultMessage` arrived but carried no cost. The call
+        HAPPENED, so the reservation stands at its ceiling: a measurement that
+        did not happen and a measurement of nothing are different facts, and
+        only one of them is safe to sum.
+      * RELEASED -- no `ResultMessage` ever arrived, so no exchange completed
+        and nothing was billed. The row is zeroed. Holding a ceiling here
+        charges an asset for work that did not occur.
+
+    Every branch writes an event rather than staying silent. Those events are
+    the only thing standing between "no measurement was available" and "a
+    plausible constant was quietly substituted", and the second is the defect
+    this whole shape exists to prevent.
     """
     if reservation.measured_usd is None:
+        # NO RESULTMESSAGE EVER ARRIVED, so no exchange completed and nothing
+        # was billed. Release the reservation instead of leaving the ceiling
+        # standing against the asset.
+        #
+        # `reported` is the reliable discriminator and it is already exact.
+        # `orchestrator/agent_stage.py` invokes `on_cost` the moment a
+        # `ResultMessage` exists -- deliberately BEFORE the failure branches, so
+        # a budget refusal or an error subtype still reports. The only paths
+        # that leave `reported` False are the ones that raise before any
+        # ResultMessage: a transport error, an auth or credit refusal, the
+        # 600s hang timeout. Its own comment says so: "No `ResultMessage` ever
+        # arrived, so `on_cost` is deliberately NOT invoked -- there is nothing
+        # measured to report."
+        #
+        # WHY THIS IS NOT A WEAKENING OF THE ERR-HIGH RULE. `reserve_model_call`
+        # argues the ledger must read HIGH rather than low, and that stands for
+        # every call that HAPPENED. This is the case where none did. Charging
+        # for it is not conservatism, it is a phantom, and phantoms compound in
+        # one direction: on 2026-09-14 a single Fable call refused with "out of
+        # usage credits" left $2.00 against word-match -- 21% of that asset's
+        # entire ledger, for zero tokens.
+        #
+        # And the compounding is the real hazard, not the $2. A sustained model
+        # outage reserves the full ceiling per attempt while consuming nothing,
+        # exhausts the monthly cap on calls that never ran, and then REQ-009's
+        # breaker keeps refusing every stage AFTER the outage clears. The
+        # failure sustains itself, and no operator watching spend would see a
+        # cause, because there is none to see.
+        #
+        # THE RESIDUAL RISK, stated rather than hidden: a crash mid-stream after
+        # tokens were consumed also leaves `reported` False, and this releases
+        # that too. The exposure is bounded by one partial call, against a
+        # failure mode that can drain a whole month.
+        #
+        # The row is ZEROED, never deleted. `ref_id` and `agent_role` survive,
+        # so "this call was attempted and cost nothing" stays visible and
+        # auditable -- deleting it would make an attempt that failed
+        # indistinguishable from one that never happened.
+        if not reservation.reported:
+            conn.execute(
+                "UPDATE cost_ledger SET amount_usd = 0 WHERE id = %s",
+                (reservation.ledger_id,),
+            )
+            log_event(
+                conn,
+                "strategy.model_cost_released",
+                agent_role=reservation.agent_role,
+                ref_id=reservation.ref_id,
+                released_usd=str(reservation.reserved_usd),
+                why=(
+                    "no ResultMessage arrived, so no exchange completed and "
+                    "nothing was billed"
+                ),
+                **context,
+            )
+            return
         log_event(
             conn,
             "strategy.model_cost_unmeasured",

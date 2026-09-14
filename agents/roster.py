@@ -180,6 +180,12 @@ OPUS_46_MODEL = "claude-opus-4-6"
 #: OpenAI model would mean a second transport behind the agent port, which is a
 #: paid service outside the brief and an "ask first" item. Fable 5 stands until
 #: that is decided.
+#: NO CALL SITE as of 2026-09-14 -- the operator moved the CMO to Opus 5, so
+#: nothing on the roster asks for Fable any more. Kept, not deleted, for the
+#: reason `OPUS_46_MODEL` is kept: it is a VERIFIED id (a real call answered on
+#: it, with a deliberately bad id as the control), and re-establishing that
+#: costs a live call. A test asserts it is unused, so this cannot rot into a
+#: model somebody thinks is wired.
 FABLE_MODEL = "claude-fable-5"
 
 __all__ = [
@@ -525,7 +531,12 @@ _COMMUNITY_MANAGER_CHARTER = (
 ROSTER: tuple[AgentSpec, ...] = (
     AgentSpec(
         agent_role="cmo",
-        model=FABLE_MODEL,
+        # OPUS, not Fable, operator 2026-09-14. The 2026-09-11 assignment put
+        # the CMO alone on Fable 5 and every other agent on Opus 5; this
+        # collapses that split, so one model now runs the whole roster.
+        # `FABLE_MODEL` is kept below as a verified id with no call site, the
+        # same standing `OPUS_46_MODEL` already has.
+        model=OPUS_MODEL,
         output_schema=StrategyOutput,
         system_prompt=_CMO_CHARTER,
     ),

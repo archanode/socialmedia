@@ -109,20 +109,26 @@ CMO_MODEL = spec_for(CMO_AGENT_ROLE).model
 #: 04-VERIFICATION caught. A monthly call is allowed to be expensive; this is
 #: the point past which it is a runaway rather than a strategy.
 #:
-#: RAISED 2026-09-11, and the reason is weaker than the others on this page.
-#: The operator moved the CMO to Fable 5 while every other agent went to Opus.
-#: The Opus ceilings around the codebase were rescaled by a known list-price
-#: ratio; this one could not be, because nothing in this session established
-#: what a Fable call costs. So the number is a hedge, not a ratio: 0.75 was
-#: already a bound rather than an estimate, and the asymmetry decides the
-#: direction. A ceiling set too LOW kills the whole cascade at its first call --
-#: the CMO's portfolio strategy is what every other level narrows from. A
-#: ceiling set too HIGH costs nothing on its own, because REQ-009's rolling-sum
+#: 2026-09-11 raised this to 2.00 as a HEDGE, not a ratio: the operator had put
+#: the CMO alone on Fable 5, every other ceiling had been rescaled by a known
+#: Opus list-price ratio, and nothing had established what a Fable call costs.
+#:
+#: 2026-09-14 the operator moved the CMO to Opus 5 with the rest of the roster,
+#: which removes the reason the hedge existed -- there is no longer an
+#: unpriced model in the roster. Aligned to 3.00, matching `SMM_MAX_BUDGET_USD`
+#: and `CRITIQUE_MAX_BUDGET_USD`: same model, and the CMO's portfolio prompt is
+#: the largest of the three.
+#:
+#: The asymmetry still decides the direction, and it is worth restating because
+#: it is why aligning UP is the safe move rather than the loose one. A ceiling
+#: set too LOW kills the whole cascade at its first call -- the CMO's portfolio
+#: strategy is what every other level narrows from, so a refusal there costs the
+#: month. A ceiling set too HIGH costs nothing on its own: REQ-009's rolling-sum
 #: breaker, not this constant, is what caps spend.
 #:
-#: Replace it with a measurement after the first Fable cascade. Until then it is
-#: explicitly a guess, labelled as one.
-CMO_MAX_BUDGET_USD = 2.00
+#: STILL NOT A MEASUREMENT. No CMO call has been measured on any model. Replace
+#: it with one after the first Opus cascade completes.
+CMO_MAX_BUDGET_USD = 3.00
 
 #: What goes in the ledger BEFORE the call. Identical to the ceiling by
 #: construction -- the SDK cannot exceed it, so the ledger reads high until the

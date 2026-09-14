@@ -218,13 +218,26 @@ is a licensing decision this project has not made. Full detail and the live-meas
 Temporal, Prefect, Dagster, Redis, any vector database, React or any frontend framework,
 Docker, WSL2, LangGraph, Midjourney, message brokers.
 
-**Model assignment — reset by the operator 2026-09-11, revised the same day.** Fable 5 for the CMO,
-and for the quarterly strategy reset when Phase 6 builds one. **Opus 5 for every other agent** — SMM,
-Growth, Copywriter, Art Director, Designer, Video Producer, Community Manager. (An intermediate
-revision put the five execution roles on Opus 4.6; the operator collapsed that. `OPUS_46_MODEL`
-survives in `agents/roster.py` as a verified id with no call site, asserted unused.) Haiku 4.5 stays on all
-classification, tagging, moderation and the QA gates: those are not roster agents and keep their own
-constants (`research/tagging.py`, `generation/qa_gates.py`, `sandbox/gates.py`).
+**Model assignment — ONE MODEL RUNS THE WHOLE ROSTER, operator 2026-09-14.** **Opus 5 for every
+roster agent** — CMO, SMM, Growth, Copywriter, Art Director, Designer, Video Producer, Community
+Manager. Haiku 4.5 stays on all classification, tagging, moderation and the QA gates: those are not
+roster agents and keep their own constants (`research/tagging.py`, `generation/qa_gates.py`,
+`sandbox/gates.py`).
+
+Two ids survive in `agents/roster.py` with no call site, each asserted unused by a test: `FABLE_MODEL`
+(the CMO's tier from 2026-09-11 until 2026-09-14) and `OPUS_46_MODEL` (a short-lived tier for the five
+execution roles). Both are kept rather than deleted for the same reason — each was VERIFIED by a real
+call with a deliberately bad id as the control, and re-establishing that costs a live call. The tests
+are what stop an unused constant quietly acquiring a user.
+
+**`CMO_MAX_BUDGET_USD` moved 2.00 → 3.00 with that change**, and the reasoning is worth keeping: 2.00
+was a HEDGE, chosen because the CMO was alone on an unpriced model while every other ceiling had been
+rescaled by a known Opus list-price ratio. With the CMO on Opus there is no unpriced model left, so it
+aligns to `SMM_MAX_BUDGET_USD` and `CRITIQUE_MAX_BUDGET_USD` — same model, and the CMO's portfolio
+prompt is the largest of the three. **Still not a measurement:** no CMO call has been measured on any
+model. The asymmetry is why aligning up is the safe direction — a ceiling set too low kills the whole
+cascade at its first call, while one set too high costs nothing, because REQ-009's rolling-sum breaker
+is what actually caps spend.
 
 The previous table (Sonnet for CMO/SMM/Copywriter/Growth, Haiku for Art Director/Video Producer,
 Opus reserved for quarterly resets) is superseded in full. `agents/roster.py` now OWNS the agent
@@ -246,7 +259,8 @@ them, so the ceilings are bounded from below by SDK overhead rather than by prom
 which routes through Claude Code and serves Anthropic models only — `astra`, `openai-astra` and
 `gpt-5` each returned `unrecognized_model` from a real call, the same error a deliberately fake
 Claude id gives. Reaching one would mean a second transport behind the agent port: a paid service
-outside the brief, and an ask-first item. The CMO stays on Fable 5 until that is decided.
+outside the brief, and an ask-first item. The CMO stays on an Anthropic model until that is decided
+(Opus 5 since 2026-09-14; it was Fable 5 when this paragraph was written).
 
 Structure every prompt static-content-first, variable-content-last so caching actually helps.
 
