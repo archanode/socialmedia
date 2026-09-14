@@ -56,6 +56,49 @@ Genuinely open: 4.3, Stage 0, Stage 3, 5.x, 6.x, 7.x.
 learning stage (`learning_stage.run_scoring`), which is dark. That is the whole
 measurement gap; it is not Zernio, which works.
 
+**⚡ 2026-09-14 (later): POSTING RATE RAISED TO 8/WEEK PER CHANNEL — and the number
+is not the one the operator asked for, on purpose.** Directive: "2 posts per day per
+channel ... later we can reduce it".
+
+**Every generated item publishes to EVERY compatible channel.** Verified on live rows:
+items 36, 48 and 49 each produced publications on channel 4 AND channel 5. So
+`posts_per_week` counts ITEMS PLANNED, and what a channel RECEIVES is the sum across
+channels. At the old 6/wk each that was 12 items/week, i.e. ~1.7 posts/day on EACH
+channel — not 6/week. Anyone reading that knob as "posts this channel makes" is off by
+the channel count.
+
+2/day/channel therefore needs 14 items/week TOTAL = **7 per channel, the one volume
+REQ-012's band refuses** (2/7 = 28.6% > 25%; 1/7 = 14.3% < 15%; arithmetic, not a bug —
+the previous operator hit the same wall on 09-12). **8 per channel is the closest
+band-valid setting at or above target:** 16 items/week, ~2.3 posts/day/channel, 25.0%
+exploration, exactly ON the band's upper bound, which `share > high` admits. Set through
+`strategy.frequency.set_frequency_override` (D-64, INSERT-only, supersession kept),
+override rows 3 and 4.
+
+**IT DOES NOT TAKE EFFECT UNTIL THE WEEK OF 2026-10-05.** `_week_already_planned` reuses
+a week that is already designed, and 9/14, 9/21 and 9/28 all are. The cadence plans one
+week each Thursday, so 10/01 is the first run that builds fresh at 8.
+
+**AND A DATED TIME BOMB, found while checking that: TWO WEEKS ARE TORN.**
+`_week_already_planned` RAISES `StrategyStageInputMissing` on `count != planned` — it
+refuses to top up on purpose ("a half-designed week is worse than no week"). Replayed
+against its own query:
+
+| week | ch4 | ch5 | verdict |
+|---|---|---|---|
+| 09-14 | 6 items vs 3 designed | 5 vs 1 | torn — but already past planning, never revisited |
+| 09-21 | 4 vs 4 | 5 vs 5 | intact, reused |
+| **09-28** | **2 vs 6** | **1 vs 6** | **torn — and Thursday 2026-09-24 plans exactly this week** |
+| 10-05 | 0, unplanned | 0 | builds fresh at 8/wk |
+
+So **the strategy cadence is scheduled to dead-letter on 2026-09-24**. 09-14 tore upward
+because `ops/regenerate.py` clones (46, 47, 48, 49) added items with no new
+`calendar_built` event; 09-28 tore DOWNWARD — 12 slots recorded, 3 items written — which
+the module says a crash cannot cause, so something removed them or the build was not
+atomic. **Left alone deliberately:** the code refuses to top up so a human decides, and
+rewriting the record would paper over whatever produced it. Ten days of warning; decide
+before 09-24.
+
 **Spend:** $159.57 on a rolling 7-day cap of $300, with 09-12 alone at $115.36 and art
 direction the biggest line ($64.90/week). Ten of the seventeen queued items are video. If
 the cap trips mid-queue the tick ends by design — correct, and another stall.
