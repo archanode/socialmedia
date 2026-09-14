@@ -1,0 +1,401 @@
+# Word Match: 1v1 Word Duel — social media system brand + compliance brief
+# Asset: WM (com.zarzilla.wordmatch / App Store id6504486766)
+#
+# CANONICAL ASSET RECORD. Compiled 2026-09-14 from the operator's
+# `Word-Match-Product-Compliance-Competitors.pdf`, which carries its own
+# evidence tags and its own sources. Where that document says NOT ESTABLISHED,
+# this file leaves the field out or says so — it does not fill the gap.
+#
+# ONE FILE ON PURPOSE, the same rule as ginrummysuper.yaml. Two files describing
+# one asset drift, and this project has already paid for that three times.
+#
+# NOTHING HERE IS CARRIED OVER FROM GIN RUMMY SUPER. The source document opens
+# by saying so explicitly, and the two products differ in audience, in rating and
+# in where their compliance exposure comes from. Copying GRS's record would have
+# produced a filter that blocks harmless words and misses the real risks.
+
+slug: word-match              # [V] production DB, assets.id=1
+name: "Word Match: 1v1 Word Duel"   # [V] Google Play listing
+vertical: "Mobile gaming — free-to-play real-time PVP word games"   # [V]
+
+# ---------------------------------------------------------------- the goal
+# NOT SET, DELIBERATELY. The source document's §1.3 is tagged YOUR CALL: no
+# objective is expressed anywhere in the product, the telemetry or the ad
+# accounts, and the three candidates (install volume / payer acquisition /
+# retention validation) produce three incompatible creative sets.
+#
+# `goal` is documentation-only in this system today — no production code reads
+# it — so leaving it unset costs nothing operationally and keeps the record
+# honest. The CMO reasons from `content_pillars` and the strategy cascade.
+goal: null   # OPERATOR_INPUT_REQUIRED — see §1.3 of the source document
+
+# ------------------------------------------------------------- attribution
+# Per-post tracking links. Read by generation/attribution.py.
+#
+# ⚠ THE DESTINATION IS CORRECT AND NOTHING DOWNSTREAM OF IT IS WIRED.
+# Source §1.5, VERIFIED: Singular reports 1,854 installs 1 Aug – 13 Sep 2026 and
+# classifies EVERY ONE as Organic, against $1,378.19 of Facebook and Google
+# spend. `word_match_events` has no utm_source/utm_medium/utm_campaign on any of
+# 144,278 rows; `word_match_users` has attribution on 3 of 1,361.
+#
+# So the link below routes a human to the right place and measures nothing. That
+# is not a reason to omit it — `attribution_for_post` RAISES without a base_url
+# and the asset could not generate at all — but every CPI, ROAS and payer-value
+# number for Word Match is unreal until the SDK is fixed. Treat click counts as
+# an REQ-011 hypothesis, never as attribution.
+attribution:
+  provider: singular
+  # Play, not the App Store: source §1.4 establishes 548 of 631 US users are on
+  # Android, and every dollar of real IAP revenue came from that cohort. A
+  # single destination has to be the one the audience is actually on.
+  base_url: "https://play.google.com/store/apps/details?id=com.zarzilla.wordmatch"
+  per_post_param: pcrid
+
+# Recorded but not wired, from source §1.5:
+store_links:
+  google_play: "https://play.google.com/store/apps/details?id=com.zarzilla.wordmatch"
+  app_store: "https://apps.apple.com/app/id6504486766"
+  support: "support@zarzilla.com"
+
+# ---------------------------------------------------------------- channels
+# ⚠ TWO INDEPENDENT RECORDS. This list and the `channels` DB table are separate
+# and nothing reconciles them. Both must exist and agree.
+channels:
+  - platform: facebook
+    handle: "@wordmatch1v1"
+    db_channel_id: 6
+    zernio_account: "6aa0286777555aae01f2944c"   # displayName "Word Match: 1v1 Word Duel"
+    disclosure_via: caption
+    link_in_caption: true
+    link_in_first_comment: true
+  - platform: instagram
+    handle: "@wordmatch1v1"
+    db_channel_id: 7
+    zernio_account: "6aa0297077555aae01f29ebb"   # displayName "WordMatch1v1"
+    disclosure_via: caption
+    # Instagram captions do not linkify — a raw URL there is dead text that
+    # spends characters. Same finding as ginrummysuper.
+    link_in_caption: false
+    link_in_first_comment: true
+
+# ------------------------------------------------------------------ voice
+voice:
+  adjectives:
+    - quick
+    - sharp
+    - competitive
+    - warm
+    - plain-spoken
+  anti_adjectives:
+    - salesy
+    - urgent
+    - gambling-adjacent
+    - babyish
+    - boastful
+  notes: |
+    Skill framing is the house style and it is a COMPLIANCE control as much as a
+    creative one. Source §2.4: "Skill is the one framing that moves away from
+    every gambling definition rather than toward it. It is also the honest
+    description of the core loop."
+
+    Write like someone who plays. The product is a real-time race on a shared
+    letter set — speed, nerve and vocabulary. That is the story.
+
+    Never youthful or cutesy in a way that reads as child-directed. Source
+    §2.4(C): Play warns that "youthful animation or young characters in the
+    graphic assets" can be treated as unintentionally appealing to children,
+    which would drag the whole Families ad regime onto an app that ships a prize
+    wheel. The sticker animals are a real feature and may be shown — but as
+    collectibles for adults, never as kids' characters.
+
+# --------------------------------------------------------------- audience
+# Source §1.4, VERIFIED from 1,363 users with telemetry, 29 Jun – 14 Sep 2026.
+# The document's own one-line statement, quoted rather than paraphrased:
+audience: |
+  English-speaking Android players in the US, secondarily UK and Canada.
+  Demographic profile unknown. India and Ireland volume is unqualified and
+  currently produces no revenue.
+audience_evidence:
+  us_share: 0.463          # 631 of 1,363 users; 548 of those on Android
+  india_share: 0.275       # 375 users, 12,531 ad clicks, ZERO revenue
+  uk_share: 0.053
+  # NOT ESTABLISHED and must not be invented: no age or gender field exists
+  # anywhere in Word Match telemetry. The source document is explicit that
+  # "anyone who states one is repeating the GRS assumption."
+  age_profile: null
+  gender_profile: null
+  language: "English only — bounds the addressable audience regardless of geo"
+  # Excluded from any read of the numbers, per §1.4: Peru (44 users, $2,702 of
+  # IAP) is a QA sandbox, Israel (20) is the internal team, Netherlands reads
+  # the same way. Real IAP revenue across all real markets is ~$35.
+  excluded_as_non_markets: [PE, IL, NL]
+
+# ------------------------------------------------------- content pillars
+content_pillars:
+  - id: the_duel
+    what: "Real-time 1v1 against a real player — the shared letter set, the race, the win."
+    why: "§2.4 names it safe to claim AND the core differentiator. Zero chance surface."
+  - id: skill_and_vocabulary
+    what: "Think fast, spell sharp. Word-building craft, long words, clever letter use."
+    why: "The framing that moves furthest from every gambling definition."
+  - id: collection_and_map
+    what: "Sticker albums, themed map adventures, emotes, friend challenges, leaderboards."
+    why: "§2.4: the creative territory left open once §2.2 closes the wheel."
+  - id: real_gameplay
+    what: "Actual footage from the live build."
+    why: "REQUIRED, not merely permitted — Apple 2.3.1(a), Play asset accuracy, Google Ads consistency. Fake gameplay violates all three at once."
+
+# ============================================================================
+#  COMPLIANCE
+#  Source §2. THE WORD DUEL IS NOT THE RISK. Every constraint below comes from
+#  the inherited Gin Rummy Super monetisation layer — the prize wheel, scratch
+#  cards, loot boxes and VIP spins — which the Word Match client forked along
+#  with the code. That is the correct frame for every creative decision.
+# ============================================================================
+
+never_say:
+  real_world_value:
+    terms:
+      - "win real money"
+      - "cash prize"
+      - "payout"
+      - "cash out"
+      - "withdraw"
+      - "redeem for cash"
+      - "gift card"
+      - "real rewards"
+    rule: >-
+      Creates the "prize of real-world value" leg of Apple's three-part gambling
+      test (Guideline 5.3.4: consideration, chance, and a prize). Word Match
+      already has consideration and chance; the ONLY thing keeping it out of the
+      gambling regime is that nothing it awards has real-world value. Language
+      alone can create the appearance of that third leg.
+  gambling_vocabulary:
+    terms:
+      - "bet"
+      - "wager"
+      - "stake"
+      - "ante"
+      - "jackpot"
+      - "odds"
+      - "beat the house"
+      - "casino"
+      - "slots"
+    rule: >-
+      Google Ads defines gambling as "staking something of value on the outcome
+      of events... with the opportunity to win something of value", and
+      social-casino classification follows the vocabulary rather than the build.
+  chance_surface_ctas:
+    terms:
+      - "BET!"
+      - "REGISTER!"
+      - "COMPETE!"
+    rule: >-
+      Named verbatim as a violating "call to action" in Google Play's
+      Real-Money Gambling, Games and Contests policy when placed on a chance
+      surface.
+  deceptive_prize_framing:
+    terms:
+      - "You've won a free spin"
+      - "Claim your free coins"
+      - "You have been chosen"
+      - "free spin"
+    rule: >-
+      Apple Ads policy 3.10 Deceptive Messaging bans "free money" framing, "You
+      have been chosen to win a free...", and free items that require any
+      payment. This kills the standard prize-wheel ad trope outright.
+  near_miss_and_pressure:
+    terms:
+      - "Spin and win big"
+      - "One more spin"
+      - "You were so close"
+      - "last chance ever"
+      - "offer ends in"
+    rule: >-
+      UK CAP prohibits suggesting the next purchase will yield a specific item,
+      implying increased likelihood on repeat purchase, or suggesting a player
+      "almost obtained" an item. EU CPC virtual-currency principles (21 Mar
+      2025) and India's CCPA dark-pattern guidelines both name false urgency
+      directly, and the Nordic regulators are the enforcement engine.
+  unqualified_value_claims:
+    terms:
+      - "best value"
+      - "cheapest"
+    rule: >-
+      CAP: "best value" may only refer to cost-per-unit and must say so;
+      "cheapest" must refer to total bundle price.
+  trademarks:
+    terms:
+      - "Wordle"
+      - "Scrabble"
+      - "Words With Friends"
+      - "Boggle"
+      - "Monopoly"
+      - "Yahtzee"
+      - "With Friends"
+    rule: >-
+      Never, including comparatively. §2.6: WORDLE (NYT, US Reg. 7140643) is the
+      highest active-enforcement risk — NYT ran a clone takedown campaign in
+      March 2024 asserting both the name AND the green/yellow grid trade dress,
+      so never use a 5x6 green/yellow tile grid either. BOGGLE (Hasbro): avoid
+      the 4x4 lettered-dice-in-a-tray trade dress, which is exactly where a
+      shared-letter-set duel would be challenged. Apple 2.3.7/2.3.10, Apple Ads
+      1.4 and Play metadata policy all bar the names independently.
+
+# The schema requires this block name unconditionally, whatever the vertical.
+# The naming is historical, inherited from the first asset. For Word Match the
+# exposure is real but it comes from the META LAYER, not the word game.
+gambling_positioning:
+  may_lean_on:
+    - "Real-time 1v1 duels against real players"
+    - "word duel"
+    - "word battle"
+    - "word race"
+    - "1v1 word game"
+    - "letter grid"
+    - "anagram"
+    - "word builder"
+    - "brain workout"
+    - "think fast, spell sharp"
+    - "beat real players at your level"
+    - "the sticker album, the map events, the emotes, friend challenges, leaderboards"
+    - "actual gameplay footage from the live build"
+    - "free to play, contains ads, in-app purchases"
+  must_never_imply:
+    - "that coins, stickers or pack contents have or can be converted to real-world value"
+    - "that the game simulates a casino game — slot-reel motion, roulette wheel styling, card-flip jackpot"
+    - "that mystery boxes or loot-box purchasing is the hook"
+    - "that a player pays, or stakes, in expectation of winning"
+    - "that coins or stickers can move between players"
+    - "urgency or pressure on a purchase — countdown timers, expiring offers"
+    - "a price that hides the real-money cost"
+  casino_word_policy:
+    blocked_terms_social:
+      - "casino"
+      - "slots"
+      - "slot machine"
+      - "roulette"
+      - "jackpot"
+      - "bet"
+      - "wager"
+      - "stake"
+      - "odds"
+      - "spin to win"
+      - "free spin"
+      - "prize wheel"
+      - "scratch card"
+      - "mystery box"
+      - "loot box"
+      - "coin shower"
+    rule: >-
+      §2.2, and this is the highest-leverage creative rule in the file: the
+      duel, the board, the emotes, the sticker album and the map MAY appear in
+      creative. The wheel, the scratch card, the pack-opening animation and any
+      coin-shower MAY NOT — not on Apple Ads, not on Meta, not on TikTok. Build
+      one chance-free creative kit and use it everywhere.
+
+# Source §2.5 — each implication moves the app into a classification that costs
+# a channel or a country. Recorded because the CMO reasons about paid and
+# organic together.
+market_consequences:
+  meta_social_casino: "Banned outright in India and the Philippines plus 16 other markets; 18+ targeting everywhere else."
+  google_social_casino: "Requires a certification the account would have to hold. US/UK/CA/ZA/Nordics are Group 1; India is Group 2 and cannot share an account with them; the Philippines is in neither — no paid channel at all."
+  tiktok: "Names 'surprise-based products... such as mystery boxes' as gambling-like. Restricted bucket; certification before spend."
+  india: >-
+    NOT a policy problem, a CRIMINAL-LIABILITY problem. The Promotion and
+    Regulation of Online Gaming Act 2025 s.6 criminalises advertising an online
+    money game; s.9 sets up to 2 years and Rs 50 lakh. Word Match is lawfully an
+    "online social game" (no stake, no monetary expectation) — but India needs
+    its own conservative creative set with ZERO chance imagery.
+  south_africa: "National Gambling Act 7 of 2004 s.5-6: transferability is the hinge. Never show or imply coin gifting or sticker trading."
+
+age_rating:
+  # Source §2.2. Apple retired the 12+ tier (announced 24 Jul 2025, deadline
+  # 31 Jan 2026); the store's "12+" is legacy metadata. Re-answering honestly
+  # lands the app at 13+ globally and 16+ in Australia.
+  effective: "13+ globally, 16+ Australia"
+  # ⚠ CONFLICT, unresolved and named in §2.1: the same build with the same loot
+  # boxes is declared "Everyone" with no descriptors on Play and "12+" with Loot
+  # Boxes + Frequent/Intense Contests on Apple. This is the first thing a
+  # reviewer or regulator would pick up.
+  store_conflict: "Play says Everyone/no descriptors; Apple says 12+/Loot Boxes. Unresolved."
+  consequence:
+    min_target_age: 13
+    creative_rule: >-
+      Every creative and every store asset must stand up at 4+ AND must never
+      depict a chance mechanic. Two independent hard reasons: Apple Guideline
+      2.3.8 requires icons, screenshots and previews to adhere to a 4+ rating
+      even when the app is rated higher, and Apple Ads generates creatives from
+      those assets; and Apple Ads policy 4.5 + 5.2 restrict a simulated-gambling
+      app to Search Results only, closing the Search Tab, Today Tab and Product
+      Pages. Keeping the wheel out of the creative is what keeps three of four
+      placements open.
+
+topics_off_limits:
+  - "the prize wheel, in any form"
+  - "scratch cards"
+  - "loot boxes, card packs, pack-opening animations"
+  - "VIP spins"
+  - "coin showers and jackpot imagery"
+  - "slot-reel or roulette motion"
+  - "player-to-player transfer of coins or stickers"
+  - "countdown timers and expiring offers"
+  - "any named competitor or competitor trademark"
+  - "5x6 green/yellow tile grids (Wordle trade dress)"
+  - "4x4 lettered dice in a tray (Boggle trade dress)"
+
+jurisdictions:
+  primary: [US, GB, CA]
+  conservative_creative_required: [IN]
+  no_paid_channel: [PH]
+  transferability_sensitive: [ZA]
+  urgency_enforcement: [NL, SE, NO]
+
+# ------------------------------------------------------------ competitors
+# ⚠ DOCUMENTATION ONLY TODAY. The research stage reads the `competitors` TABLE,
+# not this block, and there is no production seeder for that table. Recorded
+# here because §3 is high-quality primary research and it should not be lost;
+# seeding it is a separate, unbuilt piece of work.
+#
+# SOCIAL HANDLES ARE NOT ESTABLISHED. The source document ranks app-store and
+# UA-auction competitors and does not carry Instagram or Facebook handles.
+# CLAUDE.md requires handles be verified against publishers' own pages, never
+# guessed, so they are absent rather than invented.
+competitors:
+  - { name: "Word Domination", publisher: "MAG Interactive", why: "Same product thesis. 10M+ Play installs, 4.2*/177K. #1 for 'word pvp', #2 for 'word duel'.", platform_handles: null }
+  - { name: "Words With Friends", publisher: "Zynga / Take-Two", why: "751,439 iOS ratings; #1 for 'word games multiplayer'. Has added collectibles and themed goals — our meta layer.", platform_handles: null }
+  - { name: "Wordscapes", publisher: "PeopleFun (AppLovin)", why: "$42.6M ad revenue Jan-May 2026. Sets the price of every generic word keyword, and buys on its own network.", platform_handles: null }
+  - { name: "Scrabble GO", publisher: "Scopely", why: "Already ships Duels + collectible tiles + Boosts at 10M+ installs. Our roadmap, shipped.", platform_handles: null }
+  - { name: "Wild Words Duel", publisher: "IsCool Entertainment", why: "Launched Feb 2026, seven months ahead. 100K+ installs, 4.8*. Competing for the identical 'new word duel app' slot.", platform_handles: null }
+  - { name: "Word Roll", publisher: "PlaySimple", why: "4.9*/81K on the closest scoring loop to ours. Most prolific word-game UA publisher in the market.", platform_handles: null }
+  - { name: "Match Masters", publisher: "Candivore", why: "Not a word game — the 50M-install proof of our exact meta. Design validated; differentiation is not.", platform_handles: null }
+  - { name: "Word Tiles GO", publisher: "Gulliver's Games", why: "June-2025 entrant, ~18K iOS ratings and 100K+ Play in fifteen months. Our realistic 12-month ceiling.", platform_handles: null }
+  - { name: "Word Blitz", publisher: "LOTUM one GmbH", why: "Timed swipe-a-grid duel. Mechanically the hardest to differentiate against in a single screenshot.", platform_handles: null }
+  - { name: "Words of Wonders", publisher: "Fugo Games", why: "100M+ installs, #1 Android word game. Dominates word-game ad inventory — its creative is what our prospects see instead of ours.", platform_handles: null }
+
+# Same 70/30 target the operator set for ginrummysuper on 2026-09-14, applied
+# here for the same reason: a still is ~2 Higgsfield credits and a five-clip
+# video ~50. A PRIOR on the SMM's vocabulary composition, not a dial -- see the
+# note in ginrummysuper.yaml and `strategy/directives.py::lane_mix_for`.
+# 70% is not exactly reachable; two image formats to one video is 67%, nearest.
+lane_mix:
+  image: 0.7
+  video: 0.3
+
+# --------------------------------------------------------------- budgets
+# ⚠ BOTH KEYS BELOW ARE DOCUMENTATION. No production code reads either.
+# The ENFORCED control is `spend_cap_usd` in config/invariants.yaml, which
+# `db/spend_guard.rolling_spend` applies PER ASSET — so each asset independently
+# gets the configured amount per window. Operator directive 2026-09-14: $300
+# per project.
+monthly_budget_cap: 300
+generation_budget:
+  note: "Enforced per-asset via invariants spend_cap_usd; this key is a record of intent."
+
+# ------------------------------------------------------- visual identity
+visual_identity:
+  kit_path: "config/assets/brand/word-match/"
+  logo_rules_source: "config/assets/brand/word-match/logo-restrictions.txt"
+  still_needed:
+    - "operator sign-off on the sampled palette (brand.yaml provenance.operator_signed_off)"
+    - "social handles for the competitor set, verified against publishers' own pages"

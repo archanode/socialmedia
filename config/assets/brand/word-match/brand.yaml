@@ -1,0 +1,114 @@
+# =============================================================================
+#  Word Match: 1v1 Word Duel — brand palette.  AWAITING OPERATOR SIGN-OFF.
+# =============================================================================
+#
+# `generation.brand_kit.load_brand_kit("word-match")` reads this file. Its
+# presence is what completes the kit; without it the loader refuses by name with
+# `missing ['palette']`.
+#
+# PROVENANCE, and it is not uniform — the difference matters.
+#
+# Every value below was DERIVED by sampling the operator's delivered artwork:
+# every opaque pixel of `WM/Word_Match_PvP_Logos/Word_Match_PvP @1600.png`,
+# bucketed by colour family, the modal member of each family recorded. The same
+# method that produced the ginrummysuper palette.
+#
+# ONE DIFFERENCE FROM THAT ASSET, RECORDED BECAUSE IT WEAKENS THE EVIDENCE.
+# Gin Rummy Super's two delivered files agreed to within one 8-bit step on
+# every family they shared, which is why its values are `[V]` as measurements —
+# sampled separately, then compared. Word Match's two files DO NOT agree. The
+# logo lockup and `icon-1024-noalpha.png` share white and a red, but the icon
+# additionally carries a teal (#16D6C0) and a pink (#F7B4FF) that appear nowhere
+# in the logo, and its red (#BE1F18) is a different colour from the logo's
+# (#AC0000). So these are measurements of the LOGO, corroborated by nothing.
+# Treat them as `[M]` until the operator signs off.
+#
+# WHAT SAMPLING CAN AND CANNOT ESTABLISH, kept straight: it tells you what the
+# artwork CONTAINS. It does not tell you what the brand PERMITS. The operator's
+# sign-off is what converts the first into the second.
+#
+# NAMES COME FROM THE OPERATOR'S OWN RESTRICTIONS FILE, not from me. That file
+# names 'red "WORD"', 'yellow "MATCH"', 'cream/ivory "PVP"', 'the dark chocolate
+# stroke' and 'the white keyline' — five colours, and the sample found exactly
+# five dominant families in the logo plus the icon's teal. The agreement between
+# a document written by a designer and a histogram taken from pixels is the
+# strongest evidence in this file.
+
+palette:
+  # The "WORD" wordmark. 3.1% of opaque logo pixels across its family.
+  word_red: "#AC0000"
+  # The "MATCH" wordmark. The single most saturated family in the artwork.
+  match_yellow: "#FFD000"
+  # The "PVP" badge. Cream/ivory, very slightly cool (s=0.04), NOT pure white —
+  # the restrictions file distinguishes it from the keyline and so does the
+  # sample.
+  pvp_ivory: "#EBEDF4"
+  # The stroke around every letterform. The most common non-white colour in the
+  # logo at 8.3% once its near-identical neighbours are pooled.
+  stroke_cocoa: "#650E04"
+  # The keyline. Pure white, 18.3% — the largest single family.
+  keyline_white: "#FFFFFF"
+  # From the APP ICON only, and absent from the logo. Carried because it is the
+  # icon's ground and therefore the colour a store browser sees first; flagged
+  # here rather than silently promoted to a brand colour.
+  duel_teal: "#16D6C0"
+  # Not sampled. A near-black with a warm bias toward `stroke_cocoa`, for body
+  # text on light grounds where the cocoa stroke is too heavy. The one INVENTED
+  # value in this file, said so plainly.
+  ink: "#1B1210"
+
+roles:
+  headline: match_yellow      # on a cocoa or red ground
+  body: ink                   # on light grounds
+  ground_light: keyline_white
+  ground_dark: stroke_cocoa
+  accent: word_red
+  accent_alt: duel_teal
+
+contrast_standard: "WCAG 2.1, relative luminance, computed not estimated"
+
+# Every pair below clears AA (4.5) for normal text; AAA (7.0) marked.
+approved_pairs:
+  - { fg: keyline_white, bg: word_red,      ratio: 7.62,  level: AAA }
+  - { fg: keyline_white, bg: stroke_cocoa,  ratio: 12.98, level: AAA }
+  - { fg: pvp_ivory,     bg: word_red,      ratio: 6.52,  level: AA }
+  - { fg: pvp_ivory,     bg: stroke_cocoa,  ratio: 11.10, level: AAA }
+  - { fg: match_yellow,  bg: word_red,      ratio: 5.18,  level: AA }
+  - { fg: match_yellow,  bg: stroke_cocoa,  ratio: 8.82,  level: AAA }
+  - { fg: stroke_cocoa,  bg: duel_teal,     ratio: 7.05,  level: AAA }
+  - { fg: ink,           bg: duel_teal,     ratio: 10.01, level: AAA }
+  - { fg: ink,           bg: keyline_white, ratio: 18.41, level: AAA }
+
+# Pairs that FAIL, listed so nobody rediscovers them by shipping one.
+forbidden_pairs:
+  - { fg: match_yellow, bg: keyline_white, why: "1.47 — yellow on white is unreadable" }
+  - { fg: match_yellow, bg: pvp_ivory,     why: "1.40 — same failure, warmer ground" }
+  - { fg: word_red,     bg: stroke_cocoa,  why: "1.70 — two darks, no separation" }
+  - { fg: duel_teal,    bg: keyline_white, why: "1.84 — teal is a GROUND, never text on light" }
+
+# From `logo-restrictions.txt`, delivered with the kit. These bind the
+# COMPOSITOR, not the palette, and are repeated here because the compositor
+# reads this file and not that one.
+logo_rules:
+  aspect_ratio_locked: true        # 1:1 always; never stretch or compress
+  rotation_allowed: false          # the base of "MATCH"/"PVP" stays level
+  recolouring_allowed: false       # gradient map and colourways are fixed
+  cropping_allowed: false          # outer card tops, ribbon tips, neon frame
+  extra_effects_allowed: false     # no added shadows, glows, blurs or strokes
+  # The restrictions file's one CONDITIONAL rule, and the only one a generated
+  # background can violate by accident.
+  scrim_required_over: ["red", "orange", "dark brown"]
+
+provenance:
+  sampled_from: "WM/Word_Match_PvP_Logos/Word_Match_PvP @1600.png"
+  corroborated_by: null            # the icon DISAGREES — see the header
+  sampled_on: "2026-09-14"
+  method: "opaque pixels bucketed by colour family, modal member per family"
+  operator_signed_off: false       # ← flip when the operator confirms
+  fonts:
+    headline: "Luckiest Guy (Apache 2.0) — embeddable, attribution required"
+    body: "Montserrat SemiBold (SIL OFL 1.1) — embeddable"
+    # Delivered in the kit and deliberately NOT used: proprietary Microsoft /
+    # Monotype EULA, desktop-install only. The operator's own font guide says
+    # it must be licensed separately to embed, so it cannot ship in a render.
+    rejected: "Verdana — proprietary EULA, not embeddable"

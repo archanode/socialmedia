@@ -1,0 +1,21 @@
+Word Match PvP Logo Misuse & Restrictions
+
+What must never happen:
+
+Distortion & Scaling: Never stretch, compress, or scale horizontally or vertically out of proportion. Aspect ratio must always remain 1:1.
+
+Rotation & Skewing: Never rotate, tilt, or apply an artificial slant to the lockup; the foundational base of "MATCH" and "PVP" must stay level.
+
+Tile Separation & Modification: Never detach, rearrange, or delete the background letter tiles from the stacked primary logo. Do not attempt to add text, symbols, or different letters onto the blank tile faces.
+
+Recoloring & Shading Alterations: Never adjust the gradient map or colorways (red "WORD", yellow "MATCH", cream/ivory "PVP"). Do not alter the dark chocolate stroke, the white keyline, or the volumetric bevels and inner shadow.
+
+Layer Style Additions: Never apply arbitrary outer drop shadows, hard glows, blurs, or additional strokes over the existing white boundary keyline.
+
+Hierarchy & Arrangement Tweaks: Never reposition the "PVP" badge to the top or side, and never scale individual words independently within either lockup.
+
+Lockup Inconsistency: Never use the flat horizontal banner when the vertical stacked composition is required (such as store icons or main menus), and vice versa.
+
+Low-Contrast & Busy Backgrounds: Never place the logo directly against red, orange, or dark brown backgrounds without a contrasting background panel or scrim.
+
+Cropping: Never crop any portion of the outer card tops, ribbon tips, or neon border frame.

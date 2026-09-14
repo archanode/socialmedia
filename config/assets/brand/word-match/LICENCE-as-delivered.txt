@@ -1,0 +1,18 @@
+Word Match PvP Fonts
+
+Baloo Tammudu 2
+License Type: SIL Open Font License 1.1 (OFL)
+Usage Rights: Free for both personal and commercial use. You can bundle it in apps, embed it on the web, and use it across digital and print media, provided the font file itself is not sold on its own.
+
+Luckiest Guy
+License Type: Apache License, Version 2.0
+Usage Rights: Free for commercial and personal use. You can embed it in apps, use it on the web, modify it, and distribute it with your products, provided you include a copy of the Apache 2.0 license and attribution notice.
+
+Monserrat
+License Type: SIL Open Font License 1.1 (OFL)
+Usage Rights: Free for personal and commercial use across print, digital, web (@font-face), and mobile applications. Font files cannot be sold individually.
+
+Verdana
+License Type: Proprietary Commercial EULA (Microsoft / Monotype)
+Usage Rights: Not open source. Licensed for personal/business desktop use via Windows and macOS system installs. If you plan to embed it in apps, host it as a webfont (@font-face).
+

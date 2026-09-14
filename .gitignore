@@ -40,3 +40,12 @@ node_modules/
 # it to be absent. Its sibling hazard_luck_iconography.jpg depicts no people and
 # IS committed, so the luck proof costs nothing to re-run.
 tests/fixtures/generation/qa/hazard_minor.jpg
+
+# Operator-delivered source material, kept out of the repo: large binaries
+# (PSDs, icon sets) and a compliance reference with commercial figures in it.
+# The DERIVED artefacts are tracked -- config/assets/brand/word-match/ and
+# config/assets/word-match.yaml -- so nothing needed to render is lost.
+/WM/
+/GRS/
+/Word-Match-Product-Compliance-Competitors.pdf
+/Gin_Rummy_Super_Facebook_Viral_Guide.pdf
