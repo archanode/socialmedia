@@ -1,6 +1,121 @@
 # HANDOFF — read this first when you come back
 
-**Written:** 2026-08-25 16:05 · **Updated:** 2026-09-14 · **Commits:** 640
+**Written:** 2026-08-25 16:05 · **Updated:** 2026-09-14 (evening) · **Commits:** 649
+
+**⚡ 2026-09-14: THE FIRST VIDEO PUBLISHED, A SECOND ASSET WENT LIVE — AND THE SECOND
+ASSET IS WRITING GIN RUMMY CONTENT.** Read the last item first; it is the one that
+matters and it is not fixed.
+
+### 1. READ THIS FIRST — word-match strategies are contaminated with ginrummysuper's domain
+
+Word Match is a WORD GAME. Its channel tactics, written by this system today, say:
+
+> "Every hand_puzzle caption ... names the exact cards shown in the image, using rank
+> plus a bare suit symbol (7♥ 8♥ 9♣) ... 'Discarding the K♠ here is the wrong call.'"
+
+Topic clusters the SMM chose for it: `hand_puzzle`, `strategy_tip`, `game_moment`. The
+asset-level strategy contains the example "Which card would you discard?". There are no
+cards, melds or deadwood in Word Match.
+
+**ROOT CAUSE, and it is a design gap rather than a bad model call.** The strategy cascade
+reads almost NOTHING from the asset record. Its inputs are model-produced `strategies`
+rows plus exactly two YAML reads (`facebook_growth_directives`, `lane_mix`). `vertical`,
+`audience`, `content_pillars`, `voice`, `goal` and `never_say` are read by
+`generation/` at COPY time and by nothing in `strategy/`. So the CMO and SMM were never
+told what Word Match IS, and produced strategy for the only product this system has ever
+had.
+
+I told the operator earlier today that those keys are "real documentation with zero
+runtime effect" — true, and I framed it as harmless. It is not harmless: it is why a
+second asset inherits the first asset's domain. That correction is the most useful thing
+on this page.
+
+**DO NOT ACTIVATE THE WORD-MATCH STRATEGIES.** They are all `draft` (ids 35-38), which is
+where this is cheap. Activating them plans a week of card-game posts for a word game.
+
+The fix is upstream of a rewrite: the cascade needs the asset's identity in its prompt.
+`strategy/directives.py` is the established reader (`growth_directives_for`,
+`lane_mix_for`) and the obvious place to add a third — `identity_for(asset_id)` carrying
+vertical, audience, pillars and voice, injected beside `_lane_mix_block` in
+`cascade_channel_level` and into the CMO/asset prompts. Then re-run the cascade.
+
+### 2. Word Match copy calls are ALL blocked by an Opus 5 safety classifier
+
+Five items `gate_failed`, five dead letters, every one the same:
+
+> `API Error: Opus 5's safeguards flagged this message ... Details: [bio]`
+
+Not caused by today's model change — the copywriter has been on Opus 5 since 2026-09-11
+and ginrummysuper's copy calls work (it published today). So it is word-match-specific
+prompt content. NOT DIAGNOSED. The prompt is not stored, so diagnosis means bisecting the
+sections `generation/copy.py::build_copy_prompt` assembles. Worth doing AFTER item 1,
+since the contaminated tactic text is part of that prompt and may itself be the trigger.
+
+### 3. What went right, and is verified
+
+* **THE FIRST VIDEO PUBLISHED** — item 37, Instagram `6aa7f07b01fc16248e83d303` and
+  Facebook `6aa7f07e15494070cd79ce25`, 13:02 UTC. Three prior attempts never reached a
+  post. It was generated under the OLD art-direction charter, so it may carry the
+  card-flip defect; the operator has not confirmed either way.
+* **The queue freeze is fixed** (e7c4d44). An undecided brief was eating the single
+  per-tick slot; ~70 ticks started nothing while `ops.health` printed "Healthy".
+* **Ten items requeued** that were parked terminal by the since-fixed `/login` outage —
+  two weeks of calendar that would have published nothing, silently.
+* **word-match is live**: record built from the operator's compliance PDF, brand kit from
+  their WM folder (palette sampled from the logo, provisional — the icon disagrees), both
+  channels gated, 10 competitors seeded with publisher-verified handles.
+* **`lane_mix` works.** Both word-match channels independently chose two image formats to
+  one video — 67%, the nearest reachable value to the operator's 70/30.
+* **The critique caught a real defect**: Growth rejected a hypothesis whose median
+  `percentile_rank` sits near 0.5 by construction and therefore cannot fail. Advisory
+  since 2026-09-12, so it recorded the objection and did not block. Still unfixed.
+
+### 4. Spend, and a fix to how it is counted
+
+`spend_cap_usd: 300` / `spend_cap_window_days: 30`, **per asset** (`rolling_spend` scopes
+by `asset_id`; it was mis-stated as portfolio-wide earlier in the session). Today:
+ginrummysuper **$194.46** (65% of month, five days in — reaches the cap ~2026-09-22 at
+this rate), word-match **$8.72**.
+
+**A call that never happened no longer charges the asset** (1bd1f0d). A Fable call refused
+with "out of usage credits" left its full $2.00 ceiling against word-match — 21% of that
+asset's ledger for zero tokens. `settle_reservation` now has three outcomes: measured,
+unmeasured (ResultMessage arrived, no cost — ceiling STANDS, unchanged), released (no
+ResultMessage, nothing billed — row zeroed). The hazard was compounding: an outage
+reserves the ceiling per attempt, exhausts the cap on calls that never ran, and the
+breaker then refuses everything after the outage clears.
+
+**First real CMO measurement: $0.4586 on Opus 5** — seven times under the $3.00 ceiling
+set the same day. Both that and the $2.00 it replaced were guesses labelled as guesses.
+
+### 5. Model roster
+
+**One model runs the whole roster: Opus 5.** The CMO moved off Fable 5 (operator,
+2026-09-14) after Fable — and only Fable — hit "out of usage credits". `FABLE_MODEL`
+survives as a verified id with no call site, asserted unused, like `OPUS_46_MODEL`.
+
+I called that a system-wide outage. It was not: the CMO was the only agent on Fable, so it
+was the only thing that could fail that way. The operator's own account data corrected me.
+
+### 6. Open, not started
+
+* **`agent_runs` has never been written to — zero rows, all assets, ever.** Per-agent
+  scoring (REQ-007) has no data source. Deliberately not half-built today: doing it needs
+  tokens and duration off the `ResultMessage` in `agent_stage`, and `session_id` must not
+  be stored raw (REQ-031 is why `_failure_payload` builds its dict field by field).
+* **11 open dead letters**, most from item 2 above.
+* **Stage 3 test reconciliation**: 91 failed / 4394 passed on the full suite. Concentrated
+  in `test_playbook_writer` (23), `test_correlation_audit` (15), `test_learning_cycle`
+  (11), `test_spend_guard` (5). All governance-inventory drift owed since the operator
+  ratified those keys on 09-12. Verified today that the five spend-guard failures and
+  `test_live_one_strategy_cycle_end_to_end` are byte-identical to the morning baseline and
+  NOT caused by any of today's changes.
+* **ClickBid** — still a stub (`assets.id=8`, draft). Checklist artifact exists. Needs
+  Instagram connected in Zernio (Facebook is: `6aa508e1726ebfe037de5cee`), a brand kit and
+  the product facts.
+* `learning_trigger_enabled: false`, so `post_scores` stays 0 and nothing scores.
+
+
 
 **⚡ 2026-09-14: THE LOOP PUBLISHED THREE MORE POSTS — AND THEN FROZE SOLID FOR NINE
 HOURS WHILE `ops.health` PRINTED "Healthy: no findings".** Both halves matter. The
