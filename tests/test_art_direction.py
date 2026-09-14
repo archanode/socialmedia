@@ -578,7 +578,14 @@ def test_the_refusal_runs_inside_direct_one_post_not_only_as_a_helper():
 
     from generation.art_direction import direct_one_post
 
-    assert "refuse_minor_depiction(brief)" in inspect.getsource(direct_one_post)
+    src = inspect.getsource(direct_one_post)
+    # The GUARANTEE is that the refusal is invoked here, not the formatting of
+    # the call. The first version pinned the literal `refuse_minor_depiction(
+    # brief)` and broke the moment the call grew arguments -- reporting a
+    # missing safety check when the check was present and had merely gained the
+    # asset slug it needed to name the asset in its own error message.
+    assert "refuse_minor_depiction(" in src
+    assert "brief" in src.split("refuse_minor_depiction(", 1)[1][:200]
 
 
 def test_the_charter_tells_the_author_to_state_ages_explicitly():

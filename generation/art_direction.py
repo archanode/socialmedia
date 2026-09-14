@@ -756,7 +756,12 @@ class MinorDepictionRefused(ValueError):
     """The brief puts someone under 18 in the picture."""
 
 
-def refuse_minor_depiction(brief: Any) -> None:
+def refuse_minor_depiction(
+    brief: Any,
+    *,
+    asset_slug: str | None = None,
+    content_item_id: int | None = None,
+) -> None:
     """
     Refuse a brief that describes a minor, before a single credit is spent.
 
@@ -767,6 +772,22 @@ def refuse_minor_depiction(brief: Any) -> None:
     fix the SOURCE and leave the gate exactly as strict as it is -- which is the
     right way round: the gate is the last line, and a last line should not be
     weakened to compensate for scripts that walk into it.
+
+    APPLIES TO EVERY ASSET, and the message must not pretend otherwise. This
+    function takes no age rule and reads none: it is one word list, applied
+    identically everywhere. The first version's message asserted "this asset has
+    a hard 18+ rule", which is true of `ginrummysuper` and false of any asset
+    that is not 18+ -- and on 2026-09-14 it sent the operator looking for an
+    18+ rule on a 13+ asset that had not even generated yet.
+
+    Whether a lower-rated asset should be allowed to depict minors is a real
+    question and deliberately NOT answered here. For `word-match` the answer is
+    probably still no, for a reason its own compliance record spells out: Google
+    Play treats "youthful animation or young characters in the graphic assets"
+    as evidence an app appeals to children, which pulls it into the Families
+    regime -- and that regime prohibits ads for simulated gambling or contests
+    "even if free to enter", which is the wheel and loot boxes that asset ships.
+    Loosening this per asset would need that consequence written beside it.
 
     Scans the scene prompt and every shot prompt, which is where people are
     described. The occasion brief is scanned too: it reaches the copywriter, and
@@ -784,12 +805,21 @@ def refuse_minor_depiction(brief: Any) -> None:
     for text in fields:
         match = _MINOR_RE.search(str(text))
         if match:
+            where = ""
+            if asset_slug or content_item_id is not None:
+                parts = [p for p in (asset_slug,
+                                     f"item {content_item_id}"
+                                     if content_item_id is not None else None) if p]
+                where = f" [{', '.join(parts)}]"
             raise MinorDepictionRefused(
                 f"the brief names {match.group(0)!r}, which puts a minor in the "
-                f"frame. This asset has a hard 18+ rule with no override path, "
-                f"so a frame the safety gate reads as under-age is refused after "
-                f"the credits are spent. Rewrite with explicit adults -- 'two "
-                f"adults in their thirties' -- rather than softening the word."
+                f"frame{where}. NOTHING WAS SPENT -- this is a scan of the brief "
+                f"TEXT and it runs before any generation call, so no credit was "
+                f"used and none will be until the brief is rewritten. It exists "
+                f"because the downstream safety gate reads a single rendered "
+                f"frame, and by the time that refuses, the render is paid for. "
+                f"Rewrite with explicit adults -- 'two adults in their "
+                f"thirties' -- rather than softening the word."
             )
 
 
@@ -840,7 +870,11 @@ def direct_one_post(
     # is not a standard for an 18+ constraint with no override path. Raised
     # before the brief is returned, so nothing downstream ever sees it and no
     # credit is spent on it.
-    refuse_minor_depiction(brief)
+    refuse_minor_depiction(
+        brief,
+        asset_slug=getattr(direction, "asset_slug", None),
+        content_item_id=content_item_id,
+    )
     return brief
 
 
