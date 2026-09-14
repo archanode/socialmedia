@@ -955,6 +955,7 @@ BACKUPS_SUBJECT = "backups"
 METRICS_STREAM_SUBJECT = "metrics-stream"
 APPROVALS_SUBJECT = "approvals"
 LINK_CLICKS_SUBJECT = "link-clicks"
+BRIEFS_SUBJECT = "content-briefs"
 
 #: Two daily backup cadences plus nothing. One missed 03:30 backup is a blip
 #: -- the machine was off overnight, Windows Update owned the window. Two in
@@ -1289,6 +1290,74 @@ def _stale_approvals(conn: psycopg.Connection) -> list[Finding]:
     ]
 
 
+#: How long a stored script may wait on a human before it is a fault rather
+#: than a queue. Longer than `APPROVAL_UNANSWERED_HOURS` on purpose: a script
+#: is read once, at leisure, before anything is spent, where a publish approval
+#: is holding a finished post. A full day still catches it before the item's
+#: own `planned_for` slot has usually passed.
+BRIEF_UNDECIDED_HOURS = 24
+
+
+def _undecided_briefs(conn: psycopg.Connection) -> list[Finding]:
+    """
+    Scripts stored for a human read that nobody ever read.
+
+    WHY THIS EXISTS, measured 2026-09-14. Item 37's brief was stored
+    2026-09-12 21:17 UTC and left undecided. Nothing anywhere told anybody:
+    `store_pending_brief` logs one event and the Telegram ask for a brief is
+    not the publish-approval ask `_stale_approvals` watches, so the only trace
+    was `awaiting_brief: [37]` inside a stage's `output_json`. Meanwhile the
+    generation queue sat behind it for ~35 hours and this check's own module
+    printed "Healthy: no findings" throughout.
+
+    The FREEZE is fixed upstream -- `_claimable_items` no longer lets a pending
+    brief consume the tick's only slot -- so this is no longer a stall. It is
+    still a post that will never be made until somebody answers, and that
+    deserves to be said out loud rather than inferred from a queue that has
+    quietly stopped producing videos.
+    """
+    # Imported here, not at module scope: `metrics.collector` imports THIS
+    # module, and `generation_stage` imports `metrics.collector` by way of
+    # art direction, so a top-level import is a cycle.
+    from orchestrator.stages.generation_stage import GENERATION_INPUT_STATUSES
+
+    row = conn.execute(
+        """
+        SELECT count(*), min(b.requested_at),
+               array_agg(b.content_item_id ORDER BY b.id)
+          FROM content_briefs b
+          JOIN content_items i ON i.id = b.content_item_id
+         WHERE b.decision IS NULL
+           AND i.status = ANY(%s)
+           AND b.requested_at < now() - make_interval(hours => %s)
+        """,
+        (list(GENERATION_INPUT_STATUSES), BRIEF_UNDECIDED_HOURS),
+    ).fetchone()
+    count, oldest, item_ids = row
+    if not count:
+        return []
+    return [
+        Finding(
+            kind="brief.undecided",
+            subject=BRIEFS_SUBJECT,
+            title=f"{count} script(s) awaiting a read for over "
+            f"{BRIEF_UNDECIDED_HOURS}h",
+            body=(
+                f"Content item(s) {item_ids} have a stored shot list with no "
+                f"decision (oldest asked {oldest}). Each one is a post that "
+                f"will not be generated until it is approved or rejected -- "
+                f"nothing retries and nothing expires. Decide them from the "
+                f"dashboard, or unpause the lane by emptying GATED_LANES."
+            ),
+            detail={
+                "count": count,
+                "content_item_ids": item_ids,
+                "oldest_requested_at": oldest,
+            },
+        )
+    ]
+
+
 def _link_click_stream(conn: psycopg.Connection) -> list[Finding]:
     """
     Is the one sensor the north-star metric has actually sensing?
@@ -1539,6 +1608,7 @@ CHECKS = (
     _metrics_stream,
     _publish_stuck,
     _stale_approvals,
+    _undecided_briefs,
     _link_click_stream,
     _cadence_gaps,
 )

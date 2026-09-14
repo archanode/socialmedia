@@ -655,9 +655,21 @@ def run_generation_stage(
         # the text the operator approved would describe a video nobody
         # rendered. The stored brief is what gets generated, or nothing is.
         stored = brief_record(conn, item["id"])
-        if stored is not None and stored["decision"] is None:
+        if (
+            stored is not None
+            and stored["decision"] is None
+            and item["kind"] in GATED_LANES
+        ):
+            # Belt and braces: `_claimable_items` already filters these out, so
+            # reaching here means a caller passed a hand-built item list. Kept
+            # so the gate is enforced at the point of spending, not only at the
+            # point of selection.
             outcome.setdefault("awaiting_brief", []).append(item["id"])
             continue
+        # An undecided brief on a lane that is NO LONGER gated proceeds on the
+        # STORED script rather than a fresh art-direction call -- the operator
+        # unpaused the lane, not the brief, and re-deriving it would render
+        # something nobody wrote while costing another Opus call.
         if stored is not None and stored["decision"] == REJECTED:
             # Terminal, not retried. A loop against a human's "no" ends at
             # whatever wording finally tires them out -- `generate_copy` gives
@@ -1304,6 +1316,22 @@ def _claimable_items(
     already in flight -- the resume pass owns those, and picking one up here as
     well would generate it a second time at full price.
 
+    `NOT EXISTS (an undecided brief on a STILL-GATED lane)` is the same
+    exclusion for the other way an item can be un-startable, and it is here
+    rather than in the loop for the reason `MAX_ITEMS_PER_TICK = 1` makes
+    load-bearing: an item the loop `continue`s past has still consumed the
+    tick's only slot, so one video waiting on a human freezes every still
+    behind it. Measured, not hypothesised -- item 37's brief was stored
+    2026-09-12 21:17 UTC and the queue had not advanced past it since.
+    `STATUS_UNDIRECTED` is kept out of `GENERATION_INPUT_STATUSES` for exactly
+    this reason; a pending brief needed the same treatment and did not have it.
+
+    Scoped to `GATED_LANES` deliberately. Emptying that set is how the operator
+    unpauses a lane, and a brief stored while it was gated must then stop
+    blocking -- otherwise the unpause silently does not apply to the items
+    already queued, which is what happened on 2026-09-12. With the set empty
+    the subquery matches nothing and every item stays claimable.
+
     One query, not a per-item lookup loop: over a networked Postgres per-row
     chatter is the dominant cost (D-03).
     """
@@ -1316,10 +1344,21 @@ def _claimable_items(
            AND NOT EXISTS (
                  SELECT 1 FROM content_variants v WHERE v.content_item_id = i.id
                )
+           AND NOT EXISTS (
+                 SELECT 1 FROM content_briefs b
+                  WHERE b.content_item_id = i.id
+                    AND b.decision IS NULL
+                    AND i.kind = ANY(%s::text[])
+               )
          ORDER BY COALESCE(i.planned_for, i.created_at), i.id
          LIMIT %s
         """,
-        (asset_id, list(GENERATION_INPUT_STATUSES), limit),
+        (
+            asset_id,
+            list(GENERATION_INPUT_STATUSES),
+            sorted(GATED_LANES),
+            limit,
+        ),
     ).fetchall()
     return [
         {"id": r[0], "uuid": r[1], "kind": r[2], "status": r[3]} for r in rows
