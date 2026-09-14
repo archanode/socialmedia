@@ -739,3 +739,51 @@ def test_no_lessons_block_when_nothing_has_failed():
         ItemDirection(**{**DIRECTION.__dict__, "recent_failure_lessons": ()})
     )
     assert "recent posts actually failed on" not in prompt
+
+
+def test_the_prompt_says_a_card_has_a_back_AND_a_face():
+    """
+    Operator, 2026-09-14: generated clips showed a card with its patterned back
+    to camera, and the side revealed when it turned over was ALSO a patterned
+    back. Not a stylistic miss -- an object that cannot exist, obvious to
+    anyone who has held a deck.
+
+    THE CAUSE IS THE RULE ABOVE IT OVERSHOOTING, which is why this assertion
+    lives next to the legibility one rather than in its own module. "Compose so
+    the values are not legible" is right for a STILL, where one frame shows one
+    side. Applied to every shot of a video it becomes "never show a face", and
+    a model that still has to render the far side of a turning card renders the
+    only side it was told to draw. Nothing enforces continuity between shots
+    either -- each is generated separately, so two shots agreeing on a back is
+    two independent renders agreeing on the wrong thing.
+
+    The prompt must therefore carry BOTH halves: keep the values unreadable,
+    and never do it by making both sides a back.
+    """
+    from generation.art_direction import _DIRECTION_CHARTER
+
+    lowered = _DIRECTION_CHARTER.casefold()
+
+    # The object fact.
+    assert "exactly one side is the patterned back" in lowered
+    # The technique that is allowed, and the one that is not.
+    assert "motion blur across the turn" in lowered
+    assert "never by making both sides a back" in lowered
+    # The cheapest mitigation: a shot that never flips a card cannot get it
+    # wrong, so the prompt offers that shape rather than only prohibiting.
+    assert "cannot get this wrong" in lowered
+
+
+def test_the_card_physics_rule_does_not_cancel_the_legibility_rule():
+    """
+    The two constraints pull in opposite directions and BOTH have already
+    failed in production -- garbled ranks on 2026-09-11, back-to-back cards on
+    2026-09-14. A prompt that solved the second by dropping the first would
+    just walk back into the first, so the earlier rule must survive verbatim
+    alongside the new one.
+    """
+    from generation.art_direction import _DIRECTION_CHARTER
+
+    lowered = _DIRECTION_CHARTER.casefold()
+    assert "unreadable ranks, obvious cards" in lowered
+    assert "exactly one side is the patterned back" in lowered
