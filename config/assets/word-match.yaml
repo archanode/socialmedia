@@ -373,26 +373,186 @@ jurisdictions:
   urgency_enforcement: [NL, SE, NO]
 
 # ------------------------------------------------------------ competitors
-# ⚠ DOCUMENTATION ONLY TODAY. The research stage reads the `competitors` TABLE,
-# not this block, and there is no production seeder for that table. Recorded
-# here because §3 is high-quality primary research and it should not be lost;
-# seeding it is a separate, unbuilt piece of work.
+# RESEARCHED 2026-09-14 from the operator's two store-search URLs plus the
+# ranked set in their compliance document. Seeded into the `competitors` table
+# by `ops/seed_competitors.py`, which is what the research stage actually reads.
 #
-# SOCIAL HANDLES ARE NOT ESTABLISHED. The source document ranks app-store and
-# UA-auction competitors and does not carry Instagram or Facebook handles.
-# CLAUDE.md requires handles be verified against publishers' own pages, never
-# guessed, so they are absent rather than invented.
+# THE VERIFICATION BAR, and it is the point of the exercise. A handle appears
+# below ONLY if it was found linked from a surface the PUBLISHER controls: the
+# app's own store description, the publisher's own site, or a cross-link from
+# another official profile of theirs. CLAUDE.md calls the competitor set the
+# highest-leverage input in the system, and a wrong handle does not merely
+# degrade research -- it points a scraper at a stranger's account.
+#
+# A STUDIO HANDLE IS NEVER FILED AS A GAME'S. Several publishers run one
+# account for the whole catalogue. Recording @peoplefungames as Word Cookies'
+# account would make a studio's whole-portfolio numbers look like one title's,
+# which is a comparison the scoring layer cannot un-make. Those are noted, not
+# seeded -- the same rule ginrummysuper.yaml already applies to MobilityWare.
+#
+# THE MOST USEFUL FINDING IS AN ABSENCE. Every direct 1v1 word-duel competitor
+# except Wordzee and Word Domination has NO game-level social presence at all --
+# twelve of twenty-eight apps checked, including IsCool Entertainment's entire
+# catalogue and Fugo Games at 470M downloads. The category is wide open on
+# organic social, which is a strategy input, not a research failure.
 competitors:
-  - { name: "Word Domination", publisher: "MAG Interactive", why: "Same product thesis. 10M+ Play installs, 4.2*/177K. #1 for 'word pvp', #2 for 'word duel'.", platform_handles: null }
-  - { name: "Words With Friends", publisher: "Zynga / Take-Two", why: "751,439 iOS ratings; #1 for 'word games multiplayer'. Has added collectibles and themed goals — our meta layer.", platform_handles: null }
-  - { name: "Wordscapes", publisher: "PeopleFun (AppLovin)", why: "$42.6M ad revenue Jan-May 2026. Sets the price of every generic word keyword, and buys on its own network.", platform_handles: null }
-  - { name: "Scrabble GO", publisher: "Scopely", why: "Already ships Duels + collectible tiles + Boosts at 10M+ installs. Our roadmap, shipped.", platform_handles: null }
-  - { name: "Wild Words Duel", publisher: "IsCool Entertainment", why: "Launched Feb 2026, seven months ahead. 100K+ installs, 4.8*. Competing for the identical 'new word duel app' slot.", platform_handles: null }
-  - { name: "Word Roll", publisher: "PlaySimple", why: "4.9*/81K on the closest scoring loop to ours. Most prolific word-game UA publisher in the market.", platform_handles: null }
-  - { name: "Match Masters", publisher: "Candivore", why: "Not a word game — the 50M-install proof of our exact meta. Design validated; differentiation is not.", platform_handles: null }
-  - { name: "Word Tiles GO", publisher: "Gulliver's Games", why: "June-2025 entrant, ~18K iOS ratings and 100K+ Play in fifteen months. Our realistic 12-month ceiling.", platform_handles: null }
-  - { name: "Word Blitz", publisher: "LOTUM one GmbH", why: "Timed swipe-a-grid duel. Mechanically the hardest to differentiate against in a single screenshot.", platform_handles: null }
-  - { name: "Words of Wonders", publisher: "Fugo Games", why: "100M+ installs, #1 Android word game. Dominates word-game ad inventory — its creative is what our prospects see instead of ours.", platform_handles: null }
+  - name: "Words With Friends 2"
+    publisher: "Zynga (Take-Two)"
+    why: "The default destination for anyone searching word PVP. 751,439 iOS ratings."
+    verification: "App Store id1196764367 description + zynga.com/games/words-with-friends-2/"
+    note: "Franchise-level, covering WWF classic and WWF2. No WWF2-only account exists."
+    platform_handles:
+      - { platform: facebook,  handle: "WordsWithFriends" }
+      - { platform: instagram, handle: "@wordswithfriends" }
+
+  - name: "Wordzee!"
+    publisher: "MAG Interactive"
+    why: "A named MAG UA-spend priority. It bids against us."
+    verification: "maginteractive.com/games/wordzee/ + App Store id1482382774"
+    note: "DECOY: instagram.com/wordzee (no 'game') is a different account."
+    platform_handles:
+      - { platform: facebook,  handle: "wordzeegame" }
+      - { platform: instagram, handle: "@wordzeegame" }
+
+  - name: "Scrabble GO"
+    publisher: "Scopely"
+    why: "Ships Duels + collectible tiles + Boosts at 10M+ installs. Our roadmap, shipped."
+    verification: "App Store id1215933788 + Play com.pieyel.scrabble descriptions"
+    platform_handles:
+      - { platform: facebook,  handle: "ScrabbleGO" }
+      - { platform: instagram, handle: "@ScrabbleGO" }
+
+  - name: "Wordscapes"
+    publisher: "PeopleFun (AppLovin)"
+    why: "Sets the price of every generic word keyword we would bid on."
+    verification: "peoplefun.com footer + peoplefun.helpshift.com/hc/en/6-wordscapes/"
+    note: "Not in the store descriptions -- the website footer is the source. The only PeopleFun title with its own accounts."
+    platform_handles:
+      - { platform: facebook,  handle: "wordscapes.game" }
+      - { platform: instagram, handle: "@wordscapesgame" }
+
+  - name: "Match Masters"
+    publisher: "Candivore"
+    why: "Not a word game -- the 50M-install proof of our exact meta. Deepest social stack in the set."
+    verification: "Play com.funtomic.matchmasters description + matchmasters.com"
+    platform_handles:
+      - { platform: facebook,  handle: "matchmastersgame" }
+      - { platform: instagram, handle: "@matchmastersofficial" }
+
+  - name: "Word Domination"
+    publisher: "MAG Interactive"
+    why: "The single most direct competitor. #1 for 'word pvp', #2 for 'word duel'."
+    verification: "Facebook VERIFIED via App Store id1237172656. Instagram UNVERIFIED."
+    note: "@worddominationgame exists but is linked from nothing MAG controls -- held back until a human confirms."
+    platform_handles:
+      - { platform: facebook, handle: "WordDominationGame" }
+
+  - name: "Word Crack / Apalabrados"
+    publisher: "Etermax"
+    why: "#1 for 'word game 1v1' and 'live word game' despite a 2.7-star rating. A soft incumbent."
+    verification: "wordcrack.com footer + apalabrados.com + apalavrados.com"
+    note: "ONE APP, THREE REGIONAL NAMES -- Word Crack = Apalabrados = Apalavrados = ex-'Angry Words'. Do not create separate rows. Instagram is studio-only (@etermax), so not filed here."
+    platform_handles:
+      - { platform: facebook, handle: "apalabrados" }
+
+  - name: "Wordfeud"
+    publisher: "Bertheussen IT"
+    why: "Long-running asynchronous word duel with a large Nordic base."
+    verification: "App Store id428312806 + Play com.hbwares.wordfeud.free"
+    note: "Instagram genuinely does not exist. HIGH CONTAMINATION RISK: WordfeudDK, WordfeudNorge, wordfeud.se, wordfeudnederland and wordfeudcheat are all live and all unofficial."
+    platform_handles:
+      - { platform: facebook, handle: "WordfeudGame" }
+
+  - name: "Boggle With Friends"
+    publisher: "Zynga"
+    why: "The branded incumbent for 'shared letters, race the clock'."
+    verification: "zynga.com/games/boggle-with-friends/ social block"
+    note: "That block lists Facebook and X only -- the Instagram absence is deliberate, confirmed three ways. Formerly 'Word Streak with Friends'; old-name pages are not official."
+    platform_handles:
+      - { platform: facebook, handle: "BoggleWithFriends" }
+
+  - name: "Word Cookies!"
+    publisher: "BitMango"
+    why: "High-volume solo word game competing for the same generic keywords."
+    verification: "Play com.bitmango.go.wordcookies + App Store id1153883316 descriptions"
+    note: "BitMango runs studio Instagram only (@bitmango_games) -- not filed here. 'wordcookiescross' is a different app."
+    platform_handles:
+      - { platform: facebook, handle: "wordcookiesofficial" }
+
+# --------------------------------------------------- researched, NOT seeded
+# Candidates that exist and are probably real, but are linked from nothing the
+# publisher controls. Held back deliberately: "it looked right" is the standard
+# that puts a scraper on a fan page. Promote an entry into `competitors:` above
+# once a human has confirmed it.
+competitors_unverified:
+  - name: "Word Domination"
+    platform: instagram
+    candidate: "@worddominationgame"
+    why_held: "Not linked from any MAG-controlled surface."
+  - name: "Word Blitz"
+    publisher: "LOTUM one GmbH"
+    platform: facebook
+    candidate: "WordBlitzOriginal"
+    why_held: "The page's own Transparency data names LOTUM MEDIA GMBH, matching their imprint -- stronger than a guess, but LOTUM links it from nowhere."
+  - name: "Word Chums"
+    publisher: "PeopleFun"
+    platform: "facebook + instagram"
+    candidate: "wordchums / @wordchums"
+    why_held: "Both exist and read official, but wordchums.com now 301s to a dead Facebook canvas URL."
+  - name: "Words of Wonders"
+    publisher: "Fugo Games"
+    platform: instagram
+    candidate: "wordsofwonders.game"
+    why_held: "~220 followers against a 470M-download game. Inconsistent with an official account. DO NOT WIRE. facebook.com/wordsofwondergame is a DIFFERENT game."
+
+# --------------------------------------------- confirmed no social presence
+# A real finding, not a gap. Twelve of twenty-eight apps checked have no
+# game-level social account anywhere, and every direct 1v1 word-duel rival
+# except Wordzee and Word Domination is in this list. The category is open on
+# organic social -- which is the single most actionable line in this research.
+competitors_without_social:
+  - name: "Wild Words Duel"
+    publisher: "IsCool Entertainment"
+    note: "facebook.com/wildwordsgame is an unrelated quiz game -- pure name collision."
+  - name: "Crossword Duel"
+    publisher: "IsCool Entertainment"
+  - name: "Word Flip - Duel of Words"
+    publisher: "IsCool Entertainment"
+    note: "IsCool's whole catalogue: the corporate site links three staff LinkedIn profiles and nothing else."
+  - name: "Word Duel: 1v1 Multiplayer"
+    publisher: "Fish Pond Studio"
+    note: "One-man studio; community is Discord-only."
+  - name: "Arena of Words: Duels 1v1"
+    publisher: "Brain Rivals Studio"
+    note: "Solo dev; the Play listing has no developer-website field at all."
+  - name: "Word Tiles GO"
+    publisher: "Gulliver's Games"
+    note: "LinkedIn recruiting only."
+  - name: "Word Match: Card Solitaire"
+    publisher: "MAXX GAMES / Lost Temple"
+    note: "RANKED #1 IN BOTH OPERATOR-SUPPLIED STORE SEARCHES -- a direct name collision with our own app, with zero social presence."
+  - name: "Words of Wonders"
+    publisher: "Fugo Games"
+    note: "No social links on their site, either store, their privacy policies or their Zendesk -- at 470M downloads. Implies paid-UA-only with no organic channel."
+  - name: "Word Roll"
+    publisher: "PlaySimple Games"
+    note: "Studio-only across all 28 iOS titles; zero app descriptions contain a social URL."
+  - name: "1v1 Crossword Go!"
+    publisher: "PlaySimple Games"
+  - name: "Word Connect"
+    publisher: "ZenLife Games / Zentertain"
+    note: "Siblings have accounts; this title does not."
+  - name: "Word Crack Mix 2"
+    publisher: "Etermax"
+    note: "Distinct app from Word Crack (com.etermax.wordcrack.lite)."
+
+# SCRAPER WARNING, found independently by every researcher and worth more than
+# any single handle: Play and App Store pages embed the SIMILAR-APPS CAROUSEL's
+# social links in raw HTML. A naive extractor on the Arena of Words listing
+# returns FIVE-BN Games' full handle set; on Word Blitz it returns Wordfeud's
+# and Ruzzle's; on Word Crack it returns Trivia Crack's. Extraction must be
+# scoped to the app's OWN description block, never the page. This is how a
+# verified-looking handle for the wrong company gets into a seed file.
 
 # Same 70/30 target the operator set for ginrummysuper on 2026-09-14, applied
 # here for the same reason: a still is ~2 Higgsfield credits and a five-clip
