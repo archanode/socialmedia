@@ -110,6 +110,7 @@ __all__ = [
     "KPI_MEASUREMENT_SITES",
     "KPI_VOCABULARY",
     "MAX_CITED_FINDINGS",
+    "NARRATIVE_MAX_CHARS",
     "StrategyOutput",
     "TacticOutput",
     "TargetKPI",
@@ -332,6 +333,28 @@ THRESHOLD_RANGE = (0.0, 1.0)
 #: `tests/test_hypotheses.py` asserts the two agree, so the pair cannot drift.
 MAX_CITED_FINDINGS = 20
 
+#: Upper bound on `StrategyOutput.narrative`, in characters.
+#:
+#: NAMED 2026-09-15 after it killed a whole cascade. It was an inline
+#: `max_length=4000` on the field, stated nowhere the model could read it
+#: BEFORE answering, and a CMO call came back at 4119 -- 3% over -- on all five
+#: structured-output attempts. Each retry was told the length after the fact
+#: and regenerated prose of much the same size, which is the predictable
+#: outcome: a budget a writer learns only by exceeding it is not a budget.
+#:
+#: The cost of that trade is what makes it wrong rather than merely unlucky.
+#: `narrative` is OPTIONAL, explicitly never binding, and persisted to no
+#: `strategies` column at all -- it survives only in
+#: `pipeline_stages.output_json`. So an entire multi-call cascade, with its
+#: real spend, was thrown away over 119 characters of prose that nothing
+#: downstream reads.
+#:
+#: The number is unchanged. What changed is that the prompts now STATE it --
+#: `strategy.cmo.build_cmo_prompt` and `strategy.cascade`'s levels both read
+#: this constant, so there is one source of truth and the model is told the
+#: budget while it still has a choice about how to spend it.
+NARRATIVE_MAX_CHARS = 4000
+
 #: Free text that must be present and must not be whitespace. `strip_whitespace`
 #: before `min_length` is what makes `"   "` a refusal rather than a value.
 NonBlank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -461,8 +484,12 @@ class StrategyOutput(StageOutput):
     )
     narrative: str | None = Field(
         default=None,
-        max_length=4000,
-        description="Optional reasoning. Never binding, never a substitute.",
+        max_length=NARRATIVE_MAX_CHARS,
+        description=(
+            f"Optional reasoning. Never binding, never a substitute. HARD "
+            f"LIMIT {NARRATIVE_MAX_CHARS} characters -- over it, the whole "
+            f"answer is rejected."
+        ),
     )
     cited_finding_ids: tuple[int, ...] = Field(
         default=(),

@@ -68,7 +68,7 @@ from typing import Any, Callable, Sequence
 
 from pydantic import TypeAdapter
 
-from agents.hypotheses import StrategyOutput
+from agents.hypotheses import NARRATIVE_MAX_CHARS, StrategyOutput
 from agents.roster import spec_for
 from db.client import log_event
 from orchestrator.agent_stage import AgentStageFailed, run_agent_stage
@@ -306,6 +306,13 @@ def build_cmo_prompt(
         "## What you must return",
         "A constraints object and at least one falsifiable hypothesis, per the "
         "schema. Nothing else is a strategy.",
+        f"`narrative` is optional prose and is capped at "
+        f"{NARRATIVE_MAX_CHARS} characters -- a HARD limit, and going over it "
+        f"rejects the whole answer, constraints and hypotheses with it. Budget "
+        f"for it before you write: aim well under, because the reasoning that "
+        f"matters belongs in the constraints and the hypotheses, which are the "
+        f"only parts anything downstream reads. On 2026-09-14 a run was lost "
+        f"to a narrative 119 characters over.",
         "",
         "`cited_finding_ids` is the list of finding row ids you ACTUALLY used, "
         "drawn only from the ids shown below. It is written to this strategy's "

@@ -42,13 +42,14 @@ from __future__ import annotations
 import pytest
 import yaml
 
-from agents.hypotheses import StrategyOutput
+from agents.hypotheses import NARRATIVE_MAX_CHARS, StrategyOutput
 from config.settings import ASSETS_DIR
 from research.digest import DelimiterForgery
 from strategy import insert_strategy
 from strategy.cascade import (
     IDENTITY_CLOSE,
     IDENTITY_OPEN,
+    _narrative_budget_line,
     cascade_asset_level,
     cascade_channel_level,
     cascade_tactics,
@@ -403,3 +404,103 @@ def test_the_region_bounds_which_asset_directory_may_be_read():
     block = "\n".join(identity_block(WORD_GAME))
     assert "it bounds what you may READ" in block
     assert "config/assets/brand/<slug>/" in block
+
+
+# --------------------------------------------------------------------------
+# The narrative budget, stated where the model can still act on it
+# --------------------------------------------------------------------------
+
+
+def test_every_cascade_prompt_states_the_narrative_character_budget():
+    """
+    ADDED 2026-09-15, after it cost a whole cascade. `StrategyOutput.narrative`
+    has always been capped at `NARRATIVE_MAX_CHARS`, and the cap was visible to
+    a model only by breaking it: a CMO call came back at 4119 characters -- 3%
+    over -- on all five structured-output attempts, and took the run with it.
+    The retries were told the length AFTER each answer and regenerated prose of
+    much the same size, which is what a budget you learn by exceeding gets you.
+
+    What makes it the wrong trade rather than bad luck: `narrative` is
+    OPTIONAL, never binding, and persisted to no `strategies` column at all. A
+    multi-call cascade with real spend was discarded over 119 characters of
+    prose nothing downstream reads.
+    """
+    assert str(NARRATIVE_MAX_CHARS) in _narrative_budget_line()
+    assert "HARD limit" in _narrative_budget_line()
+
+
+def test_the_budget_line_reaches_the_asset_channel_and_tactic_prompts(
+    clean_b5_tables,
+):
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn)
+    portfolio = insert_strategy(
+        conn,
+        asset_id=seed.asset_id,
+        channel_id=None,
+        level="portfolio",
+        output=StrategyOutput.model_validate(portfolio_payload()),
+        created_by_agent="cmo",
+    )
+
+    asset_call = RecordingCall(asset_payload())
+    asset_row = cascade_asset_level(
+        conn, portfolio=portfolio, asset_id=seed.asset_id, call_fn=asset_call
+    )
+
+    channel_call = RecordingCall(channel_payload())
+    cascade_channel_level(
+        conn,
+        asset_row=asset_row,
+        asset_id=seed.asset_id,
+        channel_id=seed.channel_id,
+        channel_platform="tiktok",
+        call_fn=channel_call,
+    )
+
+    channel_row = insert_strategy(
+        conn,
+        asset_id=seed.asset_id,
+        channel_id=seed.channel_id,
+        level="channel",
+        output=StrategyOutput.model_validate(asset_payload()),
+        created_by_agent="smm",
+    )
+    tactic_call = RecordingCall(tactic_payload())
+    cascade_tactics(
+        conn,
+        channel=channel_row,
+        asset_id=seed.asset_id,
+        agent_role="copywriter",
+        call_fn=tactic_call,
+    )
+
+    for name, call in (
+        ("asset", asset_call),
+        ("channel", channel_call),
+        ("tactic", tactic_call),
+    ):
+        assert str(NARRATIVE_MAX_CHARS) in call.prompts[0], (
+            f"the {name} prompt does not state the narrative budget"
+        )
+
+
+def test_the_CMO_prompt_states_the_budget_too():
+    prompt = build_cmo_prompt(ASSET["slug"], [], identity=WORD_GAME)
+    assert str(NARRATIVE_MAX_CHARS) in prompt
+    assert "rejects the whole answer" in prompt
+
+
+def test_the_schema_and_the_prompts_read_ONE_constant():
+    """
+    The cap was an inline `max_length=4000` on the field. Two copies of a
+    number that must agree is how a prompt ends up promising a budget the
+    schema does not honour.
+    """
+    field = StrategyOutput.model_fields["narrative"]
+    limits = [
+        getattr(m, "max_length", None)
+        for m in field.metadata
+        if getattr(m, "max_length", None) is not None
+    ]
+    assert limits == [NARRATIVE_MAX_CHARS]

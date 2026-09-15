@@ -43,6 +43,7 @@ from typing import Any, Callable
 
 from agents.hypotheses import (
     CONTENT_ATTRIBUTE_COLUMNS,
+    NARRATIVE_MAX_CHARS,
     ChannelStrategyOutput,
     ChannelVocabulary,
     CritiqueVerdict,
@@ -444,6 +445,28 @@ def _incumbent_vocabulary_block(vocabulary: dict[str, Any] | None) -> list[str]:
     ]
 
 
+def _narrative_budget_line() -> str:
+    """
+    The `narrative` character budget, stated where the model can still act.
+
+    `StrategyOutput.narrative` has always been capped, and the cap was visible
+    to a model only by breaking it: on 2026-09-14 a CMO call came back 119
+    characters over on all five structured-output attempts and took a whole
+    multi-call cascade down with it, over OPTIONAL prose that is persisted to
+    no `strategies` column. Told the budget up front, a model can spend it.
+    Told the overrun afterwards, it rewrites at roughly the same length.
+
+    Static, so it stays inside the cached prefix.
+    """
+    return (
+        f"`narrative` is optional prose capped at {NARRATIVE_MAX_CHARS} "
+        f"characters. It is a HARD limit: over it, the entire answer is "
+        f"rejected, constraints and hypotheses included. Aim well under -- "
+        f"the reasoning that binds anything belongs in the constraints and "
+        f"the hypotheses, which are the only parts read downstream."
+    )
+
+
 def identity_block(identity: dict[str, Any] | None) -> list[str]:
     """
     The BRAND RECORD region: what this asset is, in every cascade prompt.
@@ -809,6 +832,7 @@ def cascade_asset_level(
         prompt="\n".join(
             [
                 "Narrow the portfolio strategy to this one brand asset.",
+                _narrative_budget_line(),
                 *identity_block(identity),
                 *_constraints_block(
                     "Portfolio constraints (from the CMO)", portfolio.constraints
@@ -899,6 +923,7 @@ def cascade_channel_level(
         "## Three constraints keys are REQUIRED and are read mechanically",
         "`posts_per_week`: an integer from 1 to "
         f"{MAX_POSTS_PER_WEEK}. The calendar is sized from this.",
+        _narrative_budget_line(),
         "`vocabulary`: an object with exactly these SEVEN keys -- "
         "hook_type, format, topic_cluster, cta_type, length_bucket, "
         "time_block, format_lanes. The first six are each a non-empty "
@@ -1030,6 +1055,7 @@ def cascade_tactics(
         prompt="\n".join(
             [
                 "Return ONE tactic for this channel.",
+                _narrative_budget_line(),
                 # The tactic level needs this as much as any level above it,
                 # and arguably more: a tactic is the most CONCRETE thing the
                 # cascade writes ("name the exact cards shown in the image"),
