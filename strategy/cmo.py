@@ -73,7 +73,8 @@ from agents.roster import spec_for
 from db.client import log_event
 from orchestrator.agent_stage import AgentStageFailed, run_agent_stage
 from research.digest import DelimiterForgery, SingleLine, refuse_delimiter_forgery
-from strategy.cascade import playbook_block
+from strategy.cascade import identity_block, playbook_block
+from strategy.directives import identity_for
 from strategy import (
     StrategyRow,
     cost_sink_for,
@@ -255,6 +256,7 @@ def build_cmo_prompt(
     findings: Sequence[FindingRef],
     *,
     playbook_context: str | None = None,
+    identity: dict[str, Any] | None = None,
 ) -> str:
     """
     Assemble the CMO prompt, static content first and variable content last.
@@ -276,6 +278,21 @@ def build_cmo_prompt(
     playbook_block`: an empty playbook says NO VALIDATED LEARNINGS YET, and a
     call that supplied no context says that instead -- the two must never read
     alike.
+
+    `identity` is the operator's brand record (`strategy.directives.
+    identity_for`), and until 2026-09-14 there was none: `asset_slug` was
+    accepted by this function and used by no line in it, so the CMO set a
+    portfolio strategy without being told which portfolio, for what, or for
+    whom. With a single asset that was invisible -- the model had seen the
+    product in the findings. With two it was not: the second asset got the
+    first one's domain. The region is per-asset and changes only when the
+    operator edits the record, so it sits AHEAD of the playbook and findings
+    in the prefix-cache ordering and behind the framing that never changes.
+
+    The slug is now stated too, and it is the fallback when the record is
+    unreadable: naming the asset the strategy is FOR is the least the prompt
+    can do, and it is what makes a missing record legible to whoever reads the
+    narrative afterwards.
     """
     lines = [
         "Set this month's portfolio strategy.",
@@ -296,6 +313,11 @@ def build_cmo_prompt(
         "strategy rests on and nothing else -- not every finding you were "
         "shown. An id that was not shown to you is refused outright, and a "
         "strategy that cites nothing is never promoted to active.",
+        "",
+        "## Which asset this is for",
+        f"The asset slug is `{asset_slug}`. Everything you return is a "
+        f"strategy for THIS asset and no other.",
+        *identity_block(identity),
         *playbook_block(playbook_context),
         "",
         "## Findings",
@@ -363,7 +385,10 @@ async def run_cmo_cascade(
 
     asset_slug = _asset_slug(conn, asset_id)
     prompt = build_cmo_prompt(
-        asset_slug, findings, playbook_context=playbook_context
+        asset_slug,
+        findings,
+        playbook_context=playbook_context,
+        identity=identity_for(conn, asset_id=asset_id),
     )
 
     reservation = reserve_model_call(

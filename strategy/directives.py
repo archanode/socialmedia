@@ -1,12 +1,23 @@
 """
-Operator growth directives, read from the asset's own YAML record.
+The strategy cascade's reader for the asset's own YAML record.
 
-`config/assets/<slug>.yaml` carries a `facebook_growth_directives` block --
-an operator-supplied growth guide (2026-09-11), admissible precisely BECAUSE it
-is an operator directive: every algorithm claim inside it is `[M]` at best (no
-primary source), so the asset file encodes each one as a TACTIC UNDER TEST with
-its REQ-011 hypothesis named, never as a fact about the algorithm. This module
-is the strategy cascade's reader for that block and nothing else.
+Three readers, and they answer three different questions. `identity_for` is
+WHAT THE ASSET IS -- name, vertical, goal, audience, voice, content pillars,
+off-limits topics -- and every level of the cascade needs it, because a
+strategy model with no subject writes strategy for whatever product it has
+seen before (see that function's docstring for the 2026-09-14 incident that
+added it). `growth_directives_for` and `lane_mix_for` are OPERATOR GUIDANCE,
+optional by nature: `config/assets/<slug>.yaml` carries a
+`facebook_growth_directives` block -- an operator-supplied growth guide
+(2026-09-11), admissible precisely BECAUSE it is an operator directive: every
+algorithm claim inside it is `[M]` at best (no primary source), so the asset
+file encodes each one as a TACTIC UNDER TEST with its REQ-011 hypothesis
+named, never as a fact about the algorithm.
+
+That difference decides how each treats absence. Missing guidance is the
+ordinary state and yields `None` quietly. A missing IDENTITY is a defect, and
+`strategy.cascade.identity_block` renders it as a loud region rather than an
+empty one.
 
 Why a third YAML reader exists rather than reusing an existing one
 --------------------------------------------------------------------
@@ -37,6 +48,7 @@ from config.settings import ASSETS_DIR
 
 __all__ = [
     "growth_directives_for",
+    "identity_for",
     "lane_mix_for",
 ]
 
@@ -157,3 +169,90 @@ def lane_mix_for(conn: Any, *, asset_id: int) -> dict[str, float] | None:
             f"split at all."
         )
     return mix
+
+
+#: The identity keys `identity_for` lifts out of the asset record, in the order
+#: they reach the prompt. A closed list, not "everything in the file": the
+#: record also holds attribution ids, budget caps, competitor handles and
+#: jurisdiction blocklists, none of which tell a strategy model what the
+#: product IS, and all of which would cost prompt bytes at every level of the
+#: cascade.
+#:
+#: `never_say` is deliberately ABSENT. It is a term blocklist enforced at COPY
+#: time by `generation/compliance.py`, where the words it forbids actually get
+#: written; carrying its full text through four cascade levels would spend
+#: bytes at every one of them to restate a rule that binds somewhere else.
+#: `topics_off_limits` IS here, because it binds at exactly this level -- the
+#: SMM chooses `vocabulary.topic_cluster`, and a cluster naming an off-limits
+#: topic is a bad strategy rather than a bad sentence.
+_IDENTITY_KEYS: tuple[str, ...] = (
+    "name",
+    "vertical",
+    "goal",
+    "audience",
+    "voice",
+    "content_pillars",
+    "topics_off_limits",
+)
+
+
+def identity_for(conn: Any, *, asset_id: int) -> dict[str, Any] | None:
+    """
+    What the asset IS -- name, vertical, goal, audience, voice, pillars, and
+    the topics it may not touch -- or None when the record cannot be read.
+
+    WHY THIS EXISTS, dated 2026-09-14. Until this reader, the strategy cascade
+    read almost nothing from the asset record: `growth_directives_for` and
+    `lane_mix_for`, two optional operator blocks, and nothing else. `vertical`,
+    `audience`, `content_pillars`, `voice` and `goal` were read by
+    `generation/` at copy time and by NOTHING in `strategy/`. So the CMO and
+    the SMM were never told what the asset was, and when a second asset
+    arrived they produced strategy for the only product the system had ever
+    had: Word Match, a WORD game, got channel tactics instructing captions to
+    "name the exact cards shown in the image, using rank plus a bare suit
+    symbol". There are no cards in Word Match. The model was not wrong so much
+    as unasked -- it had a portfolio strategy, a platform catalogue and no
+    subject.
+
+    SHAPE-TOLERANT ON PURPOSE, and this is the one design point worth
+    defending. `audience` is a plain string in `word-match.yaml` and a nested
+    mapping in `ginrummysuper.yaml`; `content_pillars` carries `what`/`why` in
+    one and `name`/`desc`/`target_mix` in the other. Both are correct records
+    written by operators at different times, and normalising them here would
+    mean inventing a schema that neither file was written against and dropping
+    whatever did not fit. Every value is passed through VERBATIM and rendered
+    as JSON data for a model to read -- the consumer of this is a language
+    model, which is the one consumer that does not need the shape regularised.
+
+    Returns None for every absence -- no asset row, no YAML file, a file that
+    is not a mapping, or a file holding none of `_IDENTITY_KEYS`. None is NOT
+    treated as the ordinary state the way `growth_directives_for`'s is:
+    `strategy.cascade.identity_block` renders an explicit "no brand record"
+    region for it rather than an empty string, because an asset that cannot
+    say what it is is a defect, and a silently empty region is precisely how
+    the 09-14 contamination stayed invisible.
+    """
+    row = conn.execute(
+        "SELECT slug FROM assets WHERE id = %s", (asset_id,)
+    ).fetchone()
+    if row is None:
+        return None
+    slug = str(row[0])
+
+    path = ASSETS_DIR / f"{slug}.yaml"
+    if not path.exists():
+        return None
+    parsed = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(parsed, dict):
+        return None
+
+    identity: dict[str, Any] = {"slug": slug}
+    for key in _IDENTITY_KEYS:
+        value = parsed.get(key)
+        if value is not None:
+            identity[key] = value
+    # `slug` alone is not an identity -- it is the key we looked the file up
+    # by. A record that carries nothing else has told the cascade nothing.
+    if len(identity) == 1:
+        return None
+    return identity
