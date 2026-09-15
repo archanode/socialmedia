@@ -228,3 +228,89 @@ def test_the_frequency_override_binds_the_tick_exactly_as_it_binds_the_stage(
     assert record["override_id"] is not None
     week = dt.datetime.fromisoformat(output["week_start"])
     assert len(week_items(conn, seed.asset_id, week)) == 4
+
+
+# ---------------------------------------------------------------------------
+# A retired strategy neither governs a week nor occupies one
+# ---------------------------------------------------------------------------
+
+
+def test_a_retired_strategy_does_not_govern_the_week(clean_b5_tables, floor):
+    """
+    REQ-023's `rolled_back` means "this must never take effect", and a whole
+    week of posts planned from a retired strategy is the most literal way for
+    it to take effect. The fallback read "the newest channel row of ANY
+    status", so retiring word-match's gin-rummy strategies and leaving this
+    alone would have had the tick plan a week of card-game posts for a word
+    game days after the strategy saying so was pulled.
+    """
+    conn = clean_b5_tables
+    seed, retired = seed_channel_strategy(conn, posts_per_week=4)
+    conn.execute(
+        "UPDATE strategies SET status = 'rolled_back' WHERE id = %s",
+        (retired.id,),
+    )
+
+    out = run_weekly_calendar_tick(conn, now=WEDNESDAY)
+
+    assert out["weeks_written"] == 0, (
+        "a week was planned from a strategy somebody explicitly retired"
+    )
+
+
+def test_items_of_a_retired_strategy_do_not_occupy_the_week(
+    clean_b5_tables, floor
+):
+    """
+    THE DEADLOCK THIS BREAKS, found 2026-09-15. Word-match's contaminated
+    strategies were retired and the cascade re-run clean -- and the calendar
+    stage then reported `weeks_reused: 2, weeks_written: 0`, because six items
+    built from the RETIRED strategies still filled the week. The corrected
+    strategies got no calendar at all: a channel with nothing to publish,
+    produced by the guard that exists to stop a channel publishing twice.
+    """
+    conn = clean_b5_tables
+    seed, old = seed_channel_strategy(conn, posts_per_week=4)
+
+    first = run_weekly_calendar_tick(conn, now=WEDNESDAY)
+    assert first["weeks_written"] == 1
+
+    # Re-running with the strategy still standing is a no-op -- the control,
+    # without which the assertion below proves nothing about retirement.
+    assert run_weekly_calendar_tick(conn, now=WEDNESDAY)["weeks_written"] == 0
+
+    conn.execute(
+        "UPDATE strategies SET status = 'rolled_back' WHERE id = %s",
+        (old.id,),
+    )
+    seed_channel_strategy(conn, posts_per_week=4, seed=seed)
+
+    out = run_weekly_calendar_tick(conn, now=WEDNESDAY)
+
+    assert out["weeks_written"] == 1, (
+        "the replacement strategy got no calendar: the retired strategy's "
+        "items are still holding the week"
+    )
+
+
+def test_an_ordinary_failed_item_DOES_still_occupy_the_week(
+    clean_b5_tables, floor
+):
+    """
+    The guard is not weakened -- only narrowed to the deliberate human act of
+    retirement. An item that merely failed still counts, because its strategy
+    still stands and the week it belongs to was still designed; re-planning
+    over it is exactly the doubling this function exists to prevent.
+    """
+    conn = clean_b5_tables
+    seed, strategy = seed_channel_strategy(conn, posts_per_week=4)
+    assert run_weekly_calendar_tick(conn, now=WEDNESDAY)["weeks_written"] == 1
+
+    conn.execute(
+        "UPDATE content_items SET status = 'gate_failed' WHERE asset_id = %s",
+        (seed.asset_id,),
+    )
+
+    out = run_weekly_calendar_tick(conn, now=WEDNESDAY)
+
+    assert out["weeks_written"] == 0

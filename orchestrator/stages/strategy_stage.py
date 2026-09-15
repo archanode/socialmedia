@@ -67,6 +67,7 @@ from orchestrator.state_machine import PIPELINES, STAGE_REGISTRY
 from strategy import StrategyRow
 from strategy.allocator import build_week_calendar
 from strategy.cascade import (
+    STATUS_ROLLED_BACK,
     ActivationRefused,
     activate_strategy,
     cascade_asset_level,
@@ -310,7 +311,7 @@ def _newest_channel_strategy(
     conn: Any, *, asset_id: int, channel_id: int
 ) -> StrategyRow | None:
     """
-    The newest channel-level row of ANY status. The weekly tick's fallback ONLY.
+    The newest channel-level row that was not RETIRED. The tick's fallback ONLY.
 
     This is, deliberately and visibly, the "newest" read UF-5 deleted -- so
     the burden of proof is on this docstring. UF-5's defect was a RUN reading
@@ -326,6 +327,14 @@ def _newest_channel_strategy(
     from the day it was written. A tick that refused at bootstrap would keep
     the calendar dark for the whole pre-activation era, which is the outage
     this function exists to end.
+
+    `rolled_back` IS EXCLUDED (2026-09-15), for the reason
+    `strategy.cascade._incumbent_channel_vocabulary` excludes it: REQ-023's
+    retirement means "this must never take effect", and a whole week of posts
+    planned from a retired strategy is the most literal way for it to take
+    effect. Retiring word-match's contaminated strategies and leaving this
+    reader on "any status" would have had the weekly tick plan a week of gin
+    rummy posts for a word game days after the strategy saying so was pulled.
     """
     row = conn.execute(
         "SELECT id, asset_id, channel_id, level, version, status, "
@@ -333,8 +342,9 @@ def _newest_channel_strategy(
         "       parent_version_id, run_id "
         "  FROM strategies "
         " WHERE asset_id = %s AND level = 'channel' AND channel_id = %s "
+        "   AND status <> %s "
         " ORDER BY id DESC LIMIT 1",
-        (asset_id, channel_id),
+        (asset_id, channel_id, STATUS_ROLLED_BACK),
     ).fetchone()
     return None if row is None else _strategy_row(row)
 
@@ -1064,6 +1074,24 @@ def _week_already_planned(
     no week for REQ-021's reason: the missing half is indistinguishable from a
     week that was simply smaller.
 
+    ITEMS OF A RETIRED STRATEGY DO NOT OCCUPY THE WEEK (2026-09-15), and this
+    is the third place REQ-023's `rolled_back` had to be honoured before the
+    retirement meant anything. Word-match's contaminated strategies were
+    retired and the cascade re-run clean -- and the calendar stage then
+    reported `weeks_reused: 2, weeks_written: 0`, because six items built from
+    the RETIRED strategies still filled the week. The corrected strategies got
+    no calendar at all: a channel with nothing to publish, produced by the
+    guard that exists to stop a channel publishing twice.
+
+    This does NOT weaken the guard. What it protects against is planning a
+    second week ON TOP of a live one and doubling the volume somebody sized.
+    Items whose strategy a human explicitly retired are not live by definition,
+    and none of them can ever publish -- `activate_strategy` refuses a
+    retired row, so nothing downstream of them will run again. An ordinary
+    failed or cancelled item still counts, because its strategy still stands;
+    the discriminator is the deliberate human act of retirement, not the item's
+    own fate.
+
     What "torn" is measured against, and why it is not `slots` (WR-01)
     -------------------------------------------------------------------
     The first version of this refused on `0 < count < slots`, and that argument
@@ -1097,8 +1125,14 @@ def _week_already_planned(
             "  JOIN tactics t ON t.id = ci.tactic_id "
             "  JOIN strategies s ON s.id = t.strategy_id "
             " WHERE s.channel_id = %s "
+            "   AND s.status <> %s "
             "   AND ci.planned_for >= %s AND ci.planned_for < %s",
-            (channel_id, week_start, week_start + dt.timedelta(days=7)),
+            (
+                channel_id,
+                STATUS_ROLLED_BACK,
+                week_start,
+                week_start + dt.timedelta(days=7),
+            ),
         ).fetchone()[0]
     )
     if count == 0:
