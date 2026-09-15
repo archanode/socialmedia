@@ -1001,3 +1001,86 @@ def test_the_attribute_glosses_carry_no_folklore_numbers():
                 f"the gloss for {value!r} contains a digit: {gloss!r}. "
                 f"Encoded numbers here become folklore-as-fact."
             )
+
+
+# ---------------------------------------------------------------------------
+# Brand voice, as the two shipped records actually write it
+# ---------------------------------------------------------------------------
+
+
+def test_a_voice_note_written_as_one_string_is_ONE_bullet(rules):
+    """
+    THE 2026-09-14 DEFECT. `voice.notes` is a LIST of three sentences in
+    `ginrummysuper.yaml` and a single multi-paragraph STRING in
+    `word-match.yaml` -- both ordinary YAML, written by operators at different
+    times. `for note in voice.get("notes") or ()` iterates a list by item and a
+    string BY CHARACTER, so word-match's copy prompt carried 807 bullets
+    reading "- S", "- k", "- i", "- l", "- l". Every word-match copy call came
+    back refused by a safety classifier, and the prompt is not stored, so
+    nothing pointed at the cause.
+    """
+    note = "Write like someone who plays. Speed, nerve and vocabulary."
+    prompt = build_copy_prompt(
+        rules,
+        platform="facebook",
+        occasion_brief=BRIEF,
+        voice={"notes": note},
+    )
+    assert f"- {note}" in prompt
+    assert "- W\n" not in prompt, (
+        "the note is being iterated character by character again"
+    )
+    # Measured as a DELTA against the same prompt with no notes at all: the
+    # compliance record contributes dozens of bullets of its own, so an
+    # absolute count would assert a fact about `ginrummysuper.yaml` rather
+    # than about this code. One note must add exactly one bullet.
+    bare = build_copy_prompt(
+        rules, platform="facebook", occasion_brief=BRIEF, voice={}
+    )
+    assert prompt.count("\n- ") - bare.count("\n- ") == 1, (
+        "the voice section exploded into one bullet per character"
+    )
+
+
+def test_a_voice_note_written_as_a_list_still_gets_one_bullet_each(rules):
+    prompt = build_copy_prompt(
+        rules,
+        platform="facebook",
+        occasion_brief=BRIEF,
+        voice={"notes": ["First rule.", "Second rule."]},
+    )
+    assert "- First rule." in prompt
+    assert "- Second rule." in prompt
+
+
+def test_adjectives_written_as_a_sentence_do_not_become_a_comma_salad(rules):
+    """
+    Both shipped records write these as lists today. The normalisation covers
+    them anyway, because a `', '.join` over a string spells it out letter by
+    letter the day an operator writes one as a phrase.
+    """
+    prompt = build_copy_prompt(
+        rules,
+        platform="facebook",
+        occasion_brief=BRIEF,
+        voice={"adjectives": "quick and sharp"},
+    )
+    assert "Sound: quick and sharp." in prompt
+    assert "q, u, i, c, k" not in prompt
+
+
+def test_the_shipped_word_match_voice_produces_a_sane_prompt():
+    """
+    The real record, read the way `generate_copy` reads it. An assertion about
+    a file rather than a fixture, because the file is what broke.
+    """
+    record = compliance.load_asset_record("word-match")
+    voice = record.get("voice") or {}
+    notes = copy_mod._voice_items(voice.get("notes"))
+    assert len(notes) == 1, f"word-match voice.notes became {len(notes)} items"
+    assert notes[0].startswith("Skill framing is the house style")
+
+
+def test_an_empty_voice_contributes_no_bullets(rules):
+    for value in (None, "", "   ", [], ["", "  "]):
+        assert copy_mod._voice_items(value) == []

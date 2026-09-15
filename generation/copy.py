@@ -289,6 +289,37 @@ LENGTH_BUCKET_GUIDANCE: dict[str, str] = {
 }
 
 
+def _voice_items(value: Any) -> list[str]:
+    """
+    One voice field as a list of lines, whether the record wrote one or many.
+
+    THE BUG THIS FIXES, 2026-09-14. `voice.notes` is a LIST of three sentences
+    in `ginrummysuper.yaml` and a single multi-paragraph STRING in
+    `word-match.yaml` -- both perfectly reasonable YAML, written by operators
+    at different times. The old line was `for note in voice.get("notes") or ()`,
+    which iterates a list by item and a string BY CHARACTER: word-match's copy
+    prompt carried 807 bullet points reading "- S", "- k", "- i", "- l", "- l".
+    Every word-match copy call then came back refused by a safety classifier,
+    which is what a prompt that looks like that deserves, and the prompt is not
+    stored so nothing showed the cause.
+
+    A string is ONE item, not a sequence of characters. That is the whole rule,
+    and it is applied to `adjectives` and `anti_adjectives` as well -- both are
+    lists in both shipped records today, and both would fail the same way the
+    day an operator writes one of them as a sentence.
+    """
+    if value is None:
+        return []
+    if isinstance(value, str):
+        text = value.strip()
+        return [text] if text else []
+    if isinstance(value, (list, tuple)):
+        return [str(item).strip() for item in value if str(item).strip()]
+    # A mapping or a number: one item, stringified, rather than silently
+    # dropped. The record said something and the prompt should carry it.
+    return [str(value)]
+
+
 def build_copy_prompt(
     rules: compliance.ComplianceRules,
     *,
@@ -321,13 +352,13 @@ def build_copy_prompt(
         "",
         "## Brand voice",
     ]
-    adjectives = voice.get("adjectives") or ()
-    anti = voice.get("anti_adjectives") or ()
+    adjectives = _voice_items(voice.get("adjectives"))
+    anti = _voice_items(voice.get("anti_adjectives"))
     if adjectives:
-        lines.append(f"Sound: {', '.join(str(a) for a in adjectives)}.")
+        lines.append(f"Sound: {', '.join(adjectives)}.")
     if anti:
-        lines.append(f"Never sound: {', '.join(str(a) for a in anti)}.")
-    for note in voice.get("notes") or ():
+        lines.append(f"Never sound: {', '.join(anti)}.")
+    for note in _voice_items(voice.get("notes")):
         lines.append(f"- {note}")
 
     lines += [
