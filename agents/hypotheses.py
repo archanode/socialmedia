@@ -604,6 +604,76 @@ class ChannelVocabulary(StageOutput):
     for the remainder, which is the behaviour being removed.
     """
 
+    time_block_hour: Mapping[NonBlank, int] = Field(default_factory=dict)
+    """
+    What hour of the AUDIENCE'S clock each `time_block` value means.
+
+    THE AGENT THAT INVENTS A TIME BLOCK DECLARES ITS HOUR -- `format_lanes`'
+    argument, applied to the other free-text vocabulary that drives machinery.
+    `time_block` is free text by design so the SMM can describe a channel's
+    rhythm honestly, and until 2026-09-15 the clock hour came from a module
+    constant naming five English words (`morning`, `midday`, `afternoon`,
+    `evening`, `night`). Anything else fell to `DEFAULT_BLOCK_LOCAL_HOUR`.
+
+    OBSERVED on the word-match calendar the same day. The SMM had named its
+    blocks `weekday_morning`, `weekday_evening` and `weekend_midday` -- better
+    descriptions of a real posting rhythm than the five words, and none of them
+    in the map. Every one silently became 13:00 local, so a post the loop
+    records as `weekday_evening` was scheduled for one in the afternoon. That
+    is precisely the failure `slot_planned_for` was written to END -- the
+    attribute the learning loop measures disagreeing with when the post truly
+    ran, "an observation about nothing" -- reintroduced through the door of an
+    unrecognised name rather than a missing feature.
+
+    A PRIOR, NOT A FINDING, and the distinction is load-bearing. The agent is
+    anchoring its own labels to a clock, not asserting when engagement peaks:
+    "best time to post" numbers are [F] folklore and are not encoded anywhere
+    in this system. Which block actually performs is REQ-021's question, and
+    only measured `post_scores` answer it. Keeping `time_block` a closed
+    CATEGORICAL is what leaves that question answerable -- a free clock time
+    per post would make the attribute continuous and there would be nothing to
+    compare.
+
+    OPTIONAL, and only because it arrived after strategies were already in
+    force. `strategy.cascade.plan_from_constraints` re-validates stored
+    constraints through this model on every calendar build, so a required field
+    would have failed every channel strategy written before today and stopped
+    the live asset posting. Absent, the named-word map still applies. The
+    cascade prompt asks for it, so new strategies carry it; when they do, the
+    validator below holds it to the same exactness as `format_lanes`.
+    """
+
+    @model_validator(mode="after")
+    def _block_hours_cover_blocks_exactly(self) -> "ChannelVocabulary":
+        if not self.time_block_hour:
+            return self
+        declared = set(self.time_block_hour)
+        blocks = set(self.time_block)
+        missing = sorted(blocks - declared)
+        extra = sorted(declared - blocks)
+        if missing or extra:
+            raise ValueError(
+                "time_block_hour, when given, must name an hour for every "
+                "time_block and nothing else. "
+                + (f"No hour declared for: {missing}. " if missing else "")
+                + (f"Hour declared for absent block(s): {extra}. " if extra else "")
+                + "A partially anchored vocabulary is worse than none: the "
+                "blocks it covers post when you meant, the rest fall back to "
+                "a default, and nothing in the record says which is which."
+            )
+        bad = sorted(
+            block
+            for block, hour in self.time_block_hour.items()
+            if not isinstance(hour, int) or isinstance(hour, bool)
+            or not 0 <= hour <= 23
+        )
+        if bad:
+            raise ValueError(
+                f"time_block_hour must be an hour of the audience's day, 0-23. "
+                f"Out of range or not an integer: {bad}."
+            )
+        return self
+
     @model_validator(mode="after")
     def _lanes_cover_formats_exactly(self) -> "ChannelVocabulary":
         declared = set(self.format_lanes)
@@ -622,11 +692,14 @@ class ChannelVocabulary(StageOutput):
             )
         return self
 
-    #: Fields that are NOT `content_attributes` columns. `format_lanes` is
-    #: metadata ABOUT the format vocabulary, not a seventh attribute to
-    #: decorrelate -- and `columns()` iterates `model_fields`, so without this
-    #: the map itself would be handed to the pairwise design as a category.
-    _NON_COLUMN_FIELDS = frozenset({"format_lanes"})
+    #: Fields that are NOT `content_attributes` columns. `format_lanes` and
+    #: `time_block_hour` are metadata ABOUT a vocabulary, not further
+    #: attributes to decorrelate -- and `columns()` iterates `model_fields`,
+    #: so without this the maps themselves would be handed to the pairwise
+    #: design as categories. Adding `time_block_hour` and forgetting this line
+    #: raised `KeyError: 0` out of the design loop, which is the failure mode
+    #: this set exists to prevent, demonstrated.
+    _NON_COLUMN_FIELDS = frozenset({"format_lanes", "time_block_hour"})
 
     def columns(self) -> dict[str, tuple[str, ...]]:
         """The vocabulary keyed by `content_attributes` column name."""

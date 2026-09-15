@@ -483,8 +483,19 @@ def test_the_vocabulary_columns_are_exactly_the_categorical_attribute_columns():
     # it is metadata ABOUT the format vocabulary, not a seventh category to
     # decorrelate, and handing a Mapping to the pairwise design would be a
     # category whose "levels" are its keys.
+    #
+    # `time_block_hour` joined it on 2026-09-15 and is the same kind of thing:
+    # metadata ABOUT the time_block vocabulary (what hour each of the agent's
+    # own labels means), not an eighth category. This tripwire caught it --
+    # the field was added without touching `_NON_COLUMN_FIELDS` and the
+    # pairwise design raised `KeyError: 0` trying to index a Mapping's levels.
+    # Widening this set is the RATIFICATION of that decision, not a way past
+    # the alarm.
     assert tuple(vocabulary.columns()) == ATTRIBUTE_COLUMNS
-    assert set(vocabulary.model_dump()) - set(ATTRIBUTE_COLUMNS) == {"format_lanes"}, (
+    assert set(vocabulary.model_dump()) - set(ATTRIBUTE_COLUMNS) == {
+        "format_lanes",
+        "time_block_hour",
+    }, (
         "a NEW field reached ChannelVocabulary without a decision about "
         "whether it is an attribute column; see columns() and _NON_COLUMN_FIELDS"
     )

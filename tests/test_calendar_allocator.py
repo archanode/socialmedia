@@ -47,6 +47,7 @@ from strategy.allocator import (
     exploration_share,
     exploration_slot_indices,
     minimum_slots_for_in_band_share,
+    block_local_hour,
     slot_planned_for,
 )
 from strategy.allocator import AUDIENCE_TZ, TIME_BLOCK_LOCAL_HOUR
@@ -1513,3 +1514,71 @@ def test_an_unknown_block_gets_a_sane_daytime_default_not_midnight():
         AUDIENCE_TZ
     )
     assert 6 <= local.hour < 22
+
+
+# ---------------------------------------------------------------------------
+# The agent anchors its own time blocks to the clock
+# ---------------------------------------------------------------------------
+
+
+def test_the_strategys_own_hour_beats_the_module_word_list():
+    """
+    THE DEFECT, 2026-09-15. `time_block` is free text so the SMM can describe a
+    real posting rhythm, and word-match's SMM named its blocks
+    `weekday_morning`, `weekday_evening`, `weekend_midday` -- better labels
+    than the five English words, and not one of them in
+    `TIME_BLOCK_LOCAL_HOUR`. Every one fell silently to the midday default, so
+    a post the learning loop records as `weekday_evening` was scheduled for one
+    in the afternoon: the attribute disagreeing with when the post truly ran,
+    which is the exact failure `slot_planned_for` was written to end.
+    """
+    assert block_local_hour("weekday_evening", {"weekday_evening": 19}) == (
+        19,
+        "strategy",
+    )
+    # The same label, unanchored, is how it used to behave -- the control.
+    assert block_local_hour("weekday_evening", None) == (13, "default")
+
+
+def test_a_named_block_still_works_for_strategies_written_before_the_field():
+    """
+    `plan_from_constraints` re-validates stored constraints on every calendar
+    build, so this had to stay optional: a required field would have failed
+    every strategy written before today and stopped the live asset posting.
+    """
+    assert block_local_hour("evening", None) == (19, "named_block")
+    assert block_local_hour("evening", {}) == (19, "named_block")
+
+
+def test_an_out_of_range_declared_hour_does_not_become_the_planned_time():
+    """
+    The schema refuses these, so this is the second line of defence -- for a
+    vocabulary assembled some other way, the same reason `lane_for` raises at
+    the point of USE as well as of construction.
+    """
+    assert block_local_hour("evening", {"evening": 99})[1] != "strategy"
+    assert block_local_hour("evening", {"evening": True})[1] != "strategy"
+
+
+def test_the_declared_hour_reaches_the_planned_timestamp():
+    planned = slot_planned_for(
+        MONDAY_UTC, 0, 3, "weekday_evening", {"weekday_evening": 20}
+    )
+    assert planned.astimezone(AUDIENCE_TZ).hour == 20
+
+
+def test_two_blocks_the_word_list_cannot_tell_apart_now_differ():
+    """
+    `weekday_evening` and `weekend_midday` both meant 13:00 before this: two
+    distinct attributes the loop measures separately, posting at the same hour,
+    so no comparison between them could ever have meant anything.
+    """
+    hours = {
+        "weekday_evening": 20,
+        "weekend_midday": 12,
+    }
+    evening = slot_planned_for(MONDAY_UTC, 0, 2, "weekday_evening", hours)
+    midday = slot_planned_for(MONDAY_UTC, 0, 2, "weekend_midday", hours)
+    assert evening.astimezone(AUDIENCE_TZ).hour == 20
+    assert midday.astimezone(AUDIENCE_TZ).hour == 12
+    assert evening != midday

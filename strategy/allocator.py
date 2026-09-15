@@ -270,14 +270,49 @@ TIME_BLOCK_LOCAL_HOUR = {
     "night": 21,
 }
 
-#: The local hour for an assigned block with no entry above -- midday, the
-#: safest daytime default. A block the vocabulary invents without a clock
-#: anchor still gets a sane time rather than 00:00.
+#: The local hour for an assigned block the STRATEGY did not anchor and the map
+#: above does not name -- midday, the safest daytime default.
+#:
+#: LAST RESORT, not the ordinary path, since 2026-09-15. The vocabulary now
+#: carries `time_block_hour`, where the agent that invents a block declares
+#: what hour it means, and the cascade prompt asks for it -- so reaching this
+#: constant means a strategy written before that field existed, or one whose
+#: block the five English words above do not cover. It stays because raising
+#: instead would stop a live channel posting over a label, and a post at midday
+#: is recoverable where a dark week is not; but it is LOGGED
+#: (`strategy.time_block_unanchored`) rather than taken silently, because
+#: silence is exactly how `weekday_evening` came to mean one in the afternoon.
 DEFAULT_BLOCK_LOCAL_HOUR = 13
 
 
+def block_local_hour(
+    time_block: str, time_block_hour: Mapping[str, int] | None = None
+) -> tuple[int, str]:
+    """
+    The audience-local hour for one block, and WHERE that hour came from.
+
+    Three sources, most specific first: the strategy's own
+    `vocabulary.time_block_hour` (the agent anchored its own label), the
+    five-word module map (a named block from before that field existed), and
+    the midday default. The source is returned rather than inferred by the
+    caller so the fall-through can be logged as what it is.
+    """
+    if time_block_hour:
+        declared = time_block_hour.get(time_block)
+        if isinstance(declared, int) and not isinstance(declared, bool):
+            if 0 <= declared <= 23:
+                return declared, "strategy"
+    if time_block in TIME_BLOCK_LOCAL_HOUR:
+        return TIME_BLOCK_LOCAL_HOUR[time_block], "named_block"
+    return DEFAULT_BLOCK_LOCAL_HOUR, "default"
+
+
 def slot_planned_for(
-    week_start: dt.datetime, index: int, slots: int, time_block: str
+    week_start: dt.datetime,
+    index: int,
+    slots: int,
+    time_block: str,
+    time_block_hour: Mapping[str, int] | None = None,
 ) -> dt.datetime:
     """
     When slot `index` of a `slots`-wide week actually posts, in UTC.
@@ -289,6 +324,12 @@ def slot_planned_for(
     handled. `minute = index` keeps timestamps distinct and ordered on the rare
     dense week that puts two slots on one day.
 
+    `time_block_hour` is the strategy's OWN anchor for its own labels and wins
+    over the module map -- see `ChannelVocabulary.time_block_hour`. Without it,
+    a block the five English words do not name fell silently to midday, which
+    is how a post the loop records as `weekday_evening` came to be scheduled
+    for one in the afternoon.
+
     This REPLACES the old `week_start + index * 168/slots` spread, which ignored
     `time_block` entirely and scheduled posts around the clock (item 41 was
     tagged `evening` and scheduled for 04:00). See `TIME_BLOCK_LOCAL_HOUR`. The
@@ -298,7 +339,7 @@ def slot_planned_for(
     `[week_start, week_start + 7 days)` that `test_weekly_calendar` relies on.
     """
     day_offset = index * 7 // slots
-    local_hour = TIME_BLOCK_LOCAL_HOUR.get(time_block, DEFAULT_BLOCK_LOCAL_HOUR)
+    local_hour, _source = block_local_hour(time_block, time_block_hour)
     day = (week_start + dt.timedelta(days=day_offset)).astimezone(dt.timezone.utc)
     local_dt = dt.datetime(
         day.year,
@@ -771,11 +812,26 @@ def build_week_calendar(
 
     item_ids: list[int] = []
     exploration_ids: list[int] = []
+    # Blocks that reached the midday default, collected across the week and
+    # logged ONCE rather than per slot. Silence is how `weekday_evening` came
+    # to mean one in the afternoon; a line per item would be noise nobody
+    # reads, which is the same silence wearing a different hat.
+    unanchored: dict[str, int] = {}
 
     with conn.transaction():
         for index in range(slots):
+            block = combinations[index]["time_block"]
+            _hour, hour_source = block_local_hour(
+                block, vocabulary.time_block_hour
+            )
+            if hour_source == "default":
+                unanchored[block] = unanchored.get(block, 0) + 1
             planned_for = slot_planned_for(
-                week_start, index, slots, combinations[index]["time_block"]
+                week_start,
+                index,
+                slots,
+                block,
+                vocabulary.time_block_hour,
             )
             is_exploration = index in exploring
             # The lane is a property of THIS item's assigned format, not of the
@@ -815,6 +871,23 @@ def build_week_calendar(
         # the next run at 4am with a diagnosis that is wrong about this
         # system's own work -- the single most expensive kind of error message
         # to be woken up by.
+        if unanchored:
+            log_event(
+                conn,
+                "strategy.time_block_unanchored",
+                asset_id=asset_id,
+                channel_id=channel_id,
+                week_start=week_start.isoformat(),
+                blocks=unanchored,
+                fell_back_to_local_hour=DEFAULT_BLOCK_LOCAL_HOUR,
+                note=(
+                    "These time_block values are not in the strategy's "
+                    "time_block_hour map and are not one of the five named "
+                    "blocks, so they posted at the midday default. The hour "
+                    "the calendar used and the attribute the learning loop "
+                    "records therefore disagree for these slots."
+                ),
+            )
         log_event(
             conn,
             "strategy.calendar_built",
