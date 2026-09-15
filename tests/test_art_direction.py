@@ -47,6 +47,7 @@ from generation.art_direction import (
     direct_one_post,
     load_direction,
 )
+from generation import compliance
 from orchestrator.stages import generation_stage
 from orchestrator.state_machine import STAGE_REGISTRY
 from research.digest import DelimiterForgery
@@ -94,6 +95,9 @@ DIRECTION = ItemDirection(
     # Real values from the asset record: the fixture asserting a prompt
     # names them is worthless if the fixture itself has none.
     blocked_terms=("casino", "wager", "stake"),
+    asset_name="Gin Rummy Super",
+    vertical="Mobile gaming -- free-to-play social card games",
+    topics_off_limits=("real-money gambling, sportsbooks, casinos",),
 )
 
 
@@ -794,3 +798,89 @@ def test_the_card_physics_rule_does_not_cancel_the_legibility_rule():
     lowered = _DIRECTION_CHARTER.casefold()
     assert "unreadable ranks, obvious cards" in lowered
     assert "exactly one side is the patterned back" in lowered
+
+
+# ---------------------------------------------------------------------------
+# The Art Director is told what the product is
+# ---------------------------------------------------------------------------
+
+
+def test_the_prompt_states_the_product_before_it_states_the_prohibitions():
+    """
+    ADDED 2026-09-15, the same defect the strategy cascade had one layer up.
+    The prompt described the asset only by what it may not imply -- a list of
+    prohibitions with no subject attached. A model told how to direct a post
+    and never told what the post is FOR fills the gap with whatever product it
+    has seen before, which is how a word game got a week of card-game tactics.
+    """
+    prompt = build_direction_prompt(DIRECTION)
+    assert "THE PRODUCT IS: Gin Rummy Super" in prompt
+    assert "social card games" in prompt
+    assert "never borrow one from a neighbouring vertical" in prompt
+
+
+def test_an_unnamed_product_reads_as_absent_rather_than_as_nothing():
+    """
+    Absence must READ as absence. An omitted line is indistinguishable from a
+    product with no properties, and the model answers either way.
+    """
+    prompt = build_direction_prompt(
+        ItemDirection(
+            **{**DIRECTION.__dict__, "asset_name": "", "vertical": ""}
+        )
+    )
+    assert "THE PRODUCT IS NOT STATED" in prompt
+    assert "do NOT infer the product from the topic cluster" in prompt
+
+
+def test_the_setting_warning_no_longer_assumes_the_product_has_cards():
+    """
+    The paragraph used to read: "Green baize, a dealer's hands, chips, a casino
+    table or a card room all read as gambling whatever THE CARDS are doing ...
+    A kitchen table, a sofa, a cafe or a park bench say THE SAME GAME without
+    the implication." Every asset got it, including a word game -- an
+    unconditional instruction about cards, handed to a product that has none.
+
+    The risk it names is real and stays: a gambling-reading ROOM is refused
+    whatever the subject does. What changes is that the subject is now the
+    asset's, and the card-game incident is attributed as an incident rather
+    than phrased as a fact about your product.
+    """
+    prompt = build_direction_prompt(DIRECTION)
+    assert "whatever your subject is doing in it" in prompt
+    assert "a card-game asset" in prompt, (
+        "the 2026-09-11 incident should still be cited, as an incident"
+    )
+    assert "whatever the cards are doing" not in prompt
+    assert "say the same game" not in prompt
+
+
+def test_the_assets_own_off_limits_list_reaches_the_prompt():
+    """
+    Per-asset, and previously unused here -- which is why the setting guidance
+    had to hardcode one asset's examples to say anything concrete at all.
+    """
+    prompt = build_direction_prompt(DIRECTION)
+    assert "off limits: real-money gambling, sportsbooks, casinos" in prompt
+
+
+def test_an_asset_with_no_off_limits_list_contributes_no_section():
+    prompt = build_direction_prompt(
+        ItemDirection(**{**DIRECTION.__dict__, "topics_off_limits": ()})
+    )
+    assert "off limits:" not in prompt
+    assert "SUBJECTS AND SETTINGS THIS ASSET MAY NOT SHOW" not in prompt
+
+
+def test_load_direction_carries_the_record_not_the_database_columns(
+    clean_b5_tables,
+):
+    """
+    Both `assets.vertical` and the record's `vertical` name the same fact. The
+    record's is the fuller text an operator wrote, and taking name and vertical
+    from the SAME reader as the compliance rules is what stops the Art
+    Director and the safety gate disagreeing about what the record says.
+    """
+    record = compliance.load_asset_record("ginrummysuper")
+    assert record.get("vertical"), "the record must state a vertical"
+    assert "card games" in record["vertical"]
