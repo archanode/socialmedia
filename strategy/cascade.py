@@ -510,6 +510,14 @@ def identity_block(identity: dict[str, Any] | None) -> list[str]:
         "substitute a familiar one.",
         "`topics_off_limits`, where present, is a hard exclusion: no topic "
         "cluster, hook or tactic you propose may name one.",
+        "`slug` is this asset's directory key, and it bounds what you may "
+        "READ. If you open a file at all, it must be this asset's own: "
+        "`config/assets/<slug>.yaml`, or something under "
+        "`config/assets/brand/<slug>/`. On 2026-09-14 a specialist writing a "
+        "tactic for one asset opened a DIFFERENT asset's `brand.yaml` and "
+        "cited its palette and contrast ratios as the source of its rules -- "
+        "the wrong brand, sourced and footnoted, which is harder to catch "
+        "than an invented one.",
         IDENTITY_OPEN,
         body,
         IDENTITY_CLOSE,

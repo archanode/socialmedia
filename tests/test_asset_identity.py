@@ -386,3 +386,20 @@ def test_a_missing_record_is_logged_as_an_event_not_only_as_prompt_text(
     ).fetchall()
     assert rows, "a cascade level ran with no idea what the asset was, silently"
 
+
+def test_the_region_bounds_which_asset_directory_may_be_read():
+    """
+    The second mechanism, found on 2026-09-15 in the word-match tactics that
+    prompted the fix. Tactic 58 -- the DESIGNER's, for a word game -- reads:
+    "Sources read, not assumed: config/assets/brand/ginrummysuper/brand.yaml
+    (the signed-off palette ...)". These specialists have file access, and a
+    model with no asset context went and read the only brand kit it could
+    find. Word Match has its own, at `config/assets/brand/word-match/`.
+
+    A wrong brand cited with a file path and a contrast ratio is harder to
+    catch than an invented one, which is why the bound is stated rather than
+    left to follow from the slug.
+    """
+    block = "\n".join(identity_block(WORD_GAME))
+    assert "it bounds what you may READ" in block
+    assert "config/assets/brand/<slug>/" in block
