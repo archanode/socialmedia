@@ -42,13 +42,21 @@ from __future__ import annotations
 import pytest
 import yaml
 
-from agents.hypotheses import NARRATIVE_MAX_CHARS, StrategyOutput
+from agents.hypotheses import (
+    NARRATIVE_MAX_CHARS,
+    ChannelStrategyOutput,
+    StrategyOutput,
+)
 from config.settings import ASSETS_DIR
 from research.digest import DelimiterForgery
 from strategy import insert_strategy
+from strategy import promotion
 from strategy.cascade import (
     IDENTITY_CLOSE,
     IDENTITY_OPEN,
+    INCUMBENT_VOCABULARY_OPEN,
+    STATUS_ROLLED_BACK,
+    _incumbent_channel_vocabulary,
     _narrative_budget_line,
     cascade_asset_level,
     cascade_channel_level,
@@ -504,3 +512,128 @@ def test_the_schema_and_the_prompts_read_ONE_constant():
         if getattr(m, "max_length", None) is not None
     ]
     assert limits == [NARRATIVE_MAX_CHARS]
+
+
+# --------------------------------------------------------------------------
+# A retired strategy's vocabulary is not carried forward
+# --------------------------------------------------------------------------
+
+
+def test_the_retirement_status_string_agrees_with_the_promotion_module():
+    """Two spellings of one status is how a filter silently stops filtering."""
+    assert STATUS_ROLLED_BACK == promotion.STATUS_ROLLED_BACK
+
+
+def test_a_rolled_back_strategy_is_not_the_incumbent_to_be_continuous_with(
+    clean_b5_tables,
+):
+    """
+    THE ONE CASE WHERE CONTINUITY IS THE WRONG INSTINCT, found 2026-09-15 by
+    watching the fix fail. Word-match's strategies were retired to
+    `rolled_back` because a subject-less cascade had written gin rummy
+    vocabulary into a word game. The corrected re-run then read those very rows
+    as its incumbent -- the fallback was "newest row of ANY status" -- and
+    `_incumbent_vocabulary_block` told it to carry every value forward VERBATIM
+    and that dropping one without a `vocabulary_retirements` entry fails
+    validation. It complied. `hand_puzzle` came straight back into a word game,
+    THROUGH the guard rather than past it.
+
+    `rolled_back` is REQ-023's "this was wrong and must never take effect". A
+    reader that hands its vocabulary to the next call as binding continuity
+    makes the retirement decorative.
+    """
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn)
+    contaminated = insert_strategy(
+        conn,
+        asset_id=seed.asset_id,
+        channel_id=seed.channel_id,
+        level="channel",
+        output=ChannelStrategyOutput.model_validate(channel_payload()),
+        created_by_agent="smm",
+    )
+    assert _incumbent_channel_vocabulary(
+        conn, asset_id=seed.asset_id, channel_id=seed.channel_id
+    ) is not None, "a draft predecessor IS an incumbent -- the control"
+
+    conn.execute(
+        "UPDATE strategies SET status = %s WHERE id = %s",
+        (STATUS_ROLLED_BACK, contaminated.id),
+    )
+
+    assert _incumbent_channel_vocabulary(
+        conn, asset_id=seed.asset_id, channel_id=seed.channel_id
+    ) is None, "a retired strategy is still being offered as the incumbent"
+
+
+def test_a_superseded_predecessor_IS_still_carried_forward(clean_b5_tables):
+    """
+    The filter is narrow on purpose. `superseded` is an ordinary predecessor
+    that was legitimately replaced, and continuity with it is the entire reason
+    this reader exists -- every playbook belief is keyed on those value
+    strings. Excluding it would make the learning loop pay a cold start every
+    time a strategy is promoted.
+    """
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn)
+    row = insert_strategy(
+        conn,
+        asset_id=seed.asset_id,
+        channel_id=seed.channel_id,
+        level="channel",
+        output=ChannelStrategyOutput.model_validate(channel_payload()),
+        created_by_agent="smm",
+    )
+    conn.execute(
+        "UPDATE strategies SET status = 'superseded' WHERE id = %s", (row.id,)
+    )
+
+    assert _incumbent_channel_vocabulary(
+        conn, asset_id=seed.asset_id, channel_id=seed.channel_id
+    ) is not None
+
+
+def test_the_channel_prompt_carries_no_continuity_region_when_all_are_retired(
+    clean_b5_tables,
+):
+    """
+    The end-to-end shape: nothing to be continuous with means no region at all,
+    not an empty one -- an empty region would invite the model to invent a
+    predecessor. The asset bootstraps a fresh vocabulary, which is what "must
+    never take effect" has to mean.
+    """
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn)
+    _write(WORD_GAME)
+    retired = insert_strategy(
+        conn,
+        asset_id=seed.asset_id,
+        channel_id=seed.channel_id,
+        level="channel",
+        output=ChannelStrategyOutput.model_validate(channel_payload()),
+        created_by_agent="smm",
+    )
+    conn.execute(
+        "UPDATE strategies SET status = %s WHERE id = %s",
+        (STATUS_ROLLED_BACK, retired.id),
+    )
+    asset_row = insert_strategy(
+        conn,
+        asset_id=seed.asset_id,
+        channel_id=None,
+        level="asset",
+        output=StrategyOutput.model_validate(asset_payload()),
+        created_by_agent="smm",
+    )
+    call = RecordingCall(channel_payload())
+
+    cascade_channel_level(
+        conn,
+        asset_row=asset_row,
+        asset_id=seed.asset_id,
+        channel_id=seed.channel_id,
+        channel_platform="tiktok",
+        call_fn=call,
+    )
+
+    assert INCUMBENT_VOCABULARY_OPEN not in call.prompts[0]

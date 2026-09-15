@@ -87,6 +87,7 @@ __all__ = [
     "PLAYBOOK_CLOSE",
     "PLAYBOOK_OPEN",
     "SMM_AGENT_ROLE",
+    "STATUS_ROLLED_BACK",
     "SPECIALIST_MAX_BUDGET_USD",
     "SMM_MAX_BUDGET_USD",
     "activate_strategy",
@@ -104,6 +105,12 @@ __all__ = [
 
 SMM_AGENT_ROLE = "smm"
 TRACER_SPECIALIST_ROLE = "copywriter"
+
+#: The retirement status, spelled once. Stated here rather than imported from
+#: `strategy/promotion.py` (which owns the promotion lifecycle and defines the
+#: same string) because that module imports this one; `tests/test_asset_
+#: identity.py` asserts the two agree, so the pair cannot drift.
+STATUS_ROLLED_BACK = "rolled_back"
 
 #: Per-call CEILINGS handed to the SDK and written to the ledger before the
 #: call. These are bounds, not price estimates, and nothing may read them as
@@ -369,14 +376,32 @@ def _incumbent_channel_vocabulary(
     The vocabulary the INCUMBENT channel strategy declared, or None at bootstrap.
 
     "Incumbent" here is the ACTIVE channel strategy when one exists, else the
-    newest channel-level row of any status -- which, at the moment this runs
-    (before this run's own channel row is written), is last period's draft.
-    That fallback is deliberate and is not the UF-5 defect: UF-5 was a RUN
-    reading somebody else's document and stamping it into its own artefacts as
-    its own work. This read asks a different question -- "what vocabulary was
-    this channel LAST bound to" -- to which the newest previous answer is the
-    only continuous one, and its answer binds nothing; it seeds a prompt and a
-    continuity check.
+    newest channel-level row that was not RETIRED -- which, at the moment this
+    runs (before this run's own channel row is written), is last period's
+    draft. That fallback is deliberate and is not the UF-5 defect: UF-5 was a
+    RUN reading somebody else's document and stamping it into its own artefacts
+    as its own work. This read asks a different question -- "what vocabulary
+    was this channel LAST bound to" -- to which the newest previous answer is
+    the only continuous one, and its answer binds nothing; it seeds a prompt
+    and a continuity check.
+
+    `rolled_back` IS EXCLUDED, and the reason is the one case where continuity
+    is the wrong instinct (2026-09-15). The fallback used to read "any status".
+    Word-match's strategies were retired to `rolled_back` because a
+    subject-less cascade had written gin rummy vocabulary into a word game --
+    `hand_puzzle`, among others. The corrected re-run then read those very rows
+    as its incumbent and was told, by `_incumbent_vocabulary_block`, to carry
+    every value forward VERBATIM and that dropping one without a
+    `vocabulary_retirements` entry fails validation. It complied. `hand_puzzle`
+    came straight back into a word game, through the guard rather than past it.
+
+    `rolled_back` is REQ-023's "this was wrong and must never take effect"; a
+    retired strategy's vocabulary is precisely what must NOT be carried
+    forward, and a reader that hands it to the next call as binding continuity
+    makes the retirement decorative. `superseded` still counts -- that is an
+    ordinary predecessor, legitimately replaced, and continuity with it is the
+    whole point. An asset whose only channel rows are retired correctly
+    bootstraps a fresh vocabulary, which is what "never take effect" means.
 
     WHY CONTINUITY MATTERS ENOUGH TO READ FOR (T-06 vocabulary fragmentation):
     every posterior and every playbook belief is keyed on these value STRINGS,
@@ -397,8 +422,9 @@ def _incumbent_channel_vocabulary(
         row = conn.execute(
             "SELECT constraints_json FROM strategies "
             " WHERE asset_id = %s AND level = 'channel' AND channel_id = %s "
+            "   AND status <> %s "
             " ORDER BY id DESC LIMIT 1",
-            (asset_id, channel_id),
+            (asset_id, channel_id, STATUS_ROLLED_BACK),
         ).fetchone()
     if row is None:
         return None

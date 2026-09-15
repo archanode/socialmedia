@@ -40,6 +40,14 @@ WHAT THIS DOES, and what it deliberately does not.
     It was already publishing nothing that week. Weeks from 2026-09-28 are
     unplanned and build fresh from the corrected cascade.
 
+A SECOND BATCH, 2026-09-15, and why the ids are now an argument. Retiring
+35-38 was not enough: `_incumbent_channel_vocabulary` read "the newest channel
+row of ANY status", so the corrected re-run took the RETIRED rows as the
+vocabulary it was told to carry forward verbatim, and `hand_puzzle` came
+straight back into a word game through the continuity guard. The reader now
+excludes `rolled_back`; strategies 41-42 (and their tactics 66-75), written by
+that re-run, are retired the same way so the next run bootstraps clean.
+
 Dry run by default. `--apply` is the only thing that writes.
 """
 
@@ -49,11 +57,14 @@ import argparse
 
 from db.client import get_conn, log_event
 
-#: The four `strategies` rows the 2026-09-14 cascade wrote for word-match:
-#: portfolio, asset, and one channel row each for Instagram and Facebook.
-#: Named explicitly rather than selected by a predicate -- a query like
-#: "every draft for this asset" would also sweep up whatever the NEXT run
-#: writes if this script is ever re-run by mistake.
+#: The default batch: the four `strategies` rows the 2026-09-14 cascade wrote
+#: for word-match -- portfolio, asset, and one channel row each for Instagram
+#: and Facebook.
+#:
+#: Ids are named EXPLICITLY, never selected by a predicate. "Every draft for
+#: this asset" would sweep up whatever the next run writes the moment anyone
+#: re-runs this by mistake, and the whole point of the script is that the
+#: operator can see exactly which rows it touches before it touches them.
 CONTAMINATED_STRATEGY_IDS = (35, 36, 37, 38)
 
 #: Carried into the event for the record, not acted on. See the module
@@ -69,10 +80,18 @@ REASON = (
     "2af2a21; these rows predate the fix and must never activate."
 )
 
-REVERT = (
-    "UPDATE strategies SET status = 'draft' WHERE id IN (35,36,37,38) "
-    "AND status = 'rolled_back'"
-)
+def revert_sql(ids) -> str:
+    """The exact statement that undoes this, printed and recorded in the event.
+
+    Built from the ids actually written rather than hardcoded: a revert line
+    naming a different batch than the one that ran is worse than none, because
+    it will be trusted.
+    """
+    listed = ",".join(str(i) for i in sorted(ids))
+    return (
+        f"UPDATE strategies SET status = 'draft' WHERE id IN ({listed}) "
+        f"AND status = 'rolled_back'"
+    )
 
 
 def main() -> int:
@@ -82,19 +101,29 @@ def main() -> int:
         action="store_true",
         help="actually write. Without it this prints what it would do.",
     )
+    parser.add_argument(
+        "ids",
+        nargs="*",
+        type=int,
+        help=(
+            "strategy ids to retire. Defaults to the 2026-09-14 batch "
+            f"{list(CONTAMINATED_STRATEGY_IDS)}."
+        ),
+    )
     args = parser.parse_args()
+    target_ids = tuple(args.ids) if args.ids else CONTAMINATED_STRATEGY_IDS
 
     with get_conn() as conn:
         rows = conn.execute(
             "SELECT id, asset_id, level, status FROM strategies "
             " WHERE id = ANY(%s) ORDER BY id",
-            (list(CONTAMINATED_STRATEGY_IDS),),
+            (list(target_ids),),
         ).fetchall()
 
-        if len(rows) != len(CONTAMINATED_STRATEGY_IDS):
+        if len(rows) != len(target_ids):
             found = sorted(r[0] for r in rows)
             print(
-                f"REFUSING: expected {list(CONTAMINATED_STRATEGY_IDS)}, found "
+                f"REFUSING: expected {list(target_ids)}, found "
                 f"{found}. These ids are specific to one incident on one "
                 f"database; a partial match means this is not that database."
             )
@@ -105,8 +134,8 @@ def main() -> int:
             print(f"  strategy {row[0]}  asset={row[1]}  {row[2]:<9} {row[3]}")
 
         already = [r[0] for r in rows if r[3] == "rolled_back"]
-        if already == list(CONTAMINATED_STRATEGY_IDS):
-            print("\nAll four are already rolled_back. Nothing to do.")
+        if already == sorted(target_ids):
+            print("\nAll of them are already rolled_back. Nothing to do.")
             return 0
 
         unexpected = [r for r in rows if r[3] not in ("draft", "rolled_back")]
@@ -129,28 +158,36 @@ def main() -> int:
         conn.execute(
             "UPDATE strategies SET status = 'rolled_back' "
             " WHERE id = ANY(%s) AND status = 'draft'",
-            (list(CONTAMINATED_STRATEGY_IDS),),
+            (list(target_ids),),
         )
         log_event(
             conn,
             "strategy.contaminated_drafts_retired",
             asset_id=int(rows[0][1]),
-            strategy_ids=list(CONTAMINATED_STRATEGY_IDS),
-            orphaned_tactic_ids=list(ORPHANED_TACTIC_IDS),
-            orphaned_content_items=list(ORPHANED_ITEM_IDS),
+            strategy_ids=list(target_ids),
+            orphaned_tactic_ids=(
+                list(ORPHANED_TACTIC_IDS)
+                if tuple(sorted(target_ids)) == CONTAMINATED_STRATEGY_IDS
+                else []
+            ),
+            orphaned_content_items=(
+                list(ORPHANED_ITEM_IDS)
+                if tuple(sorted(target_ids)) == CONTAMINATED_STRATEGY_IDS
+                else []
+            ),
             reason=REASON,
-            revert=REVERT,
+            revert=revert_sql(target_ids),
         )
         conn.commit()
 
         after = conn.execute(
             "SELECT id, status FROM strategies WHERE id = ANY(%s) ORDER BY id",
-            (list(CONTAMINATED_STRATEGY_IDS),),
+            (list(target_ids),),
         ).fetchall()
         print("\nWritten:")
         for row in after:
             print(f"  strategy {row[0]} -> {row[1]}")
-        print(f"\nRevert with:\n  {REVERT}")
+        print(f"\nRevert with:\n  {revert_sql(target_ids)}")
     return 0
 
 
