@@ -156,7 +156,7 @@ def _scrape_skip_detail() -> str:
         f"Competitor scraping did NOT run: no residential proxy is stored under "
         f"the secrets entry {PROXY_URL_ENTRY!r}, and REQ-013 forbids opening a "
         f"browser session without one for ANY target. Store one with "
-        f"`python -m ops.store_secret store {PROXY_URL_ENTRY}` and this "
+        f"`python -m ops.store_secret {PROXY_URL_ENTRY}` and this "
         f"sub-stage activates with no code change. Until then the competitor "
         f"sections rest on API-tier ingest only -- this is a missing purchase, "
         f"not a quiet week."

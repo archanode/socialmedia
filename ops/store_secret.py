@@ -116,6 +116,25 @@ KNOWN = {
         "`developerKey=` route puts it in the URL, where it lands in HttpError "
         "reprs and in a DEBUG log line on every successful call (measured)."
     ),
+    "instagram_graph_token": (
+        "Instagram Graph API access token for COMPETITOR READS via "
+        "business_discovery (research/instagram_graph.py). Needs "
+        "instagram_basic + pages_show_list on an app with the Instagram "
+        "product and Facebook Login for Business. This is a READ-ONLY "
+        "research credential and is NOT the publishing path -- publishing "
+        "goes through Zernio (D-29), and the two must not be merged: a token "
+        "that can post is a token whose leak posts. Long-lived tokens expire "
+        "in ~60 days; `--check` tells you it is present, not that it is still "
+        "valid, and only the live test in tests/test_instagram_graph.py can "
+        "say that."
+    ),
+    "instagram_business_account_id": (
+        "The numeric IG Business account id the business_discovery query is "
+        "made AS -- an edge on our own account, not a global lookup, which is "
+        "why it is required alongside the token. NOT the @handle and not the "
+        "Facebook Page id. `ops/discover_instagram_ids.py` finds it from a "
+        "token rather than having anyone read it off a dashboard."
+    ),
     "research_proxy_url": (
         "Residential proxy URL for the SCRAPER worker, with credentials -- "
         "http://user:pass@host:port (REQ-013 clause 1, plan 04-03). NOT YET "

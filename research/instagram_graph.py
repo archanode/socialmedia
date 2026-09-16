@@ -199,7 +199,7 @@ def get_credentials(
     raise InstagramGraphUnavailable(
         f"Instagram Graph competitor ingest needs {missing} in the secret "
         f"store and {'it is' if len(missing) == 1 else 'they are'} not there. "
-        f"Store with `python -m ops.store_secret store <entry>` (machine-scoped, "
+        f"Store with `python -m ops.store_secret <entry>` (machine-scoped, "
         f"never a .env file, never an environment variable). Refusing "
         f"fail-closed rather than calling and failing where the cause is "
         f"harder to see.",

@@ -455,7 +455,7 @@ PROXY_URL_ENTRY = "research_proxy_url"
 NO_PROXY_SKIP_REASON = (
     "REQ-013 clause 1 (live egress divergence) is UNVERIFIED: no residential "
     f"proxy is stored under the secrets entry {PROXY_URL_ENTRY!r}. Store one "
-    f"with `python -m ops.store_secret store {PROXY_URL_ENTRY}` and this check "
+    f"with `python -m ops.store_secret {PROXY_URL_ENTRY}` and this check "
     "becomes a live assertion with no code change. Until then REQ-013 is "
     "PARTIAL: clauses 2 and 3 are proven, clause 1 refuses fail-closed."
 )
