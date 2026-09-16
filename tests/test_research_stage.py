@@ -481,7 +481,7 @@ def test_the_scores_are_per_platform_at_the_integration_level(wired, monkeypatch
     medians = {
         r[0]: (r[1], r[2])
         for r in conn.execute(
-            "SELECT platform, median_views, sample_n FROM competitor_medians "
+            "SELECT platform, median_value, sample_n FROM competitor_medians "
             "WHERE competitor_id = %s",
             (competitor_id,),
         ).fetchall()

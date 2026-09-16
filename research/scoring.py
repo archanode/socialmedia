@@ -1,5 +1,11 @@
 """
-Competitor outlier scoring: `views / that account's median views, same window`.
+Competitor outlier scoring: `value / that account's median, same window`.
+
+WHICH VALUE depends on the platform and is recorded per partition -- see
+`METRIC_BY_PLATFORM`. Views everywhere a source reports them; ENGAGEMENT
+(likes + comments) on Instagram, whose `business_discovery` edge exposes no
+view count at all. Before 2026-09-16 this module was views-only, and the first
+175 competitor posts the system ever held scored nothing at all because of it.
 
 Criterion 4 in one line, and the whole file is about the two ways that line goes
 wrong quietly.
@@ -26,7 +32,7 @@ sibling scores.
 
 Structural note on how the refusal is implemented
 --------------------------------------------------
-A refused partition writes a `competitor_medians` row with `median_views` NULL,
+A refused partition writes a `competitor_medians` row with `median_value` NULL,
 and the score UPDATE divides by that column. So refusal falls out of the
 ARITHMETIC (`x / NULL IS NULL`) instead of out of a branch somebody has to
 remember to write on every future code path through this file.
@@ -73,7 +79,7 @@ logger = logging.getLogger(__name__)
 #: six weeks ago keep propping the denominator up. Neither is measured yet.
 WINDOW_DAYS = 90
 
-#: The one key `captured_json` must carry a view count under.
+#: The key `captured_json` carries a view count under, where the source has one.
 #:
 #: Deliberately ONE key with no alias list. The ingest seams (04-03/04-04's
 #: scrapers, 04-05's YouTube API) each know their own source's spelling and
@@ -82,6 +88,61 @@ WINDOW_DAYS = 90
 #: "no views" -- which is at least honest -- while a RIGHT guess for the wrong
 #: unit (impressions, plays, reach) reads as views and is not.
 VIEW_KEY = "views"
+
+#: The measurements a partition may be scored on, IN PREFERENCE ORDER.
+#:
+#: ADDED 2026-09-16, because a single hardcoded `VIEW_KEY` could not express
+#: Instagram. `business_discovery` reports `like_count` and `comments_count`
+#: and NOTHING about reach, impressions or plays, so the first 175 competitor
+#: posts this system ever held scored ZERO partitions -- every row skipped as
+#: "views missing", correctly, with the outlier machinery idle on a full table.
+#:
+#: NOT AN ALIAS TABLE, which the `VIEW_KEY` comment forbade in advance and was
+#: right to: engagement is not views, and an outlier computed on one and
+#: labelled the other is this project's top stated risk written into a column.
+#: The metric is chosen per partition, RECORDED on the `competitor_medians`
+#: row, and carried on the result object, so a 3.0 is always readable as 3x
+#: WHAT.
+#:
+#: RESOLVED FROM THE DATA, NOT FROM THE PLATFORM, and the first version of this
+#: change got that wrong. A platform map saying "instagram -> engagement" is
+#: false the moment 04-03's scraper runs: it CAN see view counts on Instagram
+#: reels, and mapping the platform would have thrown away the better metric and
+#: silently rescored a partition the day the source changed. What decides is
+#: what the rows actually carry.
+METRIC_PREFERENCE: tuple[str, ...] = (VIEW_KEY, "engagement")
+
+#: Why views first: it is the closest thing to reach these sources expose, and
+#: reach is what criterion 4's "breakout" means. Engagement is the fallback for
+#: a source that cannot report reach at all -- a real measurement of a
+#: different thing, not a proxy for the first one, which is why it is labelled
+#: rather than substituted.
+
+
+def resolve_partition_metric(
+    available: list[set[str]],
+) -> tuple[str | None, str | None]:
+    """
+    Which metric a partition scores on, given each row's available metrics.
+
+    Returns `(metric, None)` or `(None, reason)`. The rule is UNANIMITY: the
+    chosen metric must be present on EVERY usable row in the partition. A
+    median over a mixture of units is not a median of anything, and it would be
+    a float with decimal places that looks exactly like an honest one -- the
+    failure this module's header already calls "fabricated denominator", one
+    level down.
+
+    A partition whose rows share no metric REFUSES rather than falling back to
+    scoring the subset that happens to agree. Dropping rows to make a
+    denominator work changes the denominator, which is the one number the whole
+    score is calibrated against.
+    """
+    if not available:
+        return None, "no_usable_rows"
+    for metric in METRIC_PREFERENCE:
+        if all(metric in row for row in available):
+            return metric, None
+    return None, "no_metric_common_to_every_post"
 
 
 class _FromConfig:
@@ -171,7 +232,12 @@ class ScoredPartition:
 
     competitor_id: int
     platform: str
-    median_views: float
+    median_value: float
+    #: WHICH measurement `median_value` is a median of. Carried on the result
+    #: and not only in the database, because a caller reporting "median 412"
+    #: without it is reporting a number whose unit depends on a platform the
+    #: sentence no longer mentions.
+    metric: str
     sample_n: int
     scored: int
 
@@ -196,9 +262,16 @@ class ScoringResult:
 # ---------------------------------------------------------------------------
 
 
-def read_views(captured: Any) -> tuple[float | None, str | None]:
+def read_metric(
+    captured: Any, key: str = VIEW_KEY
+) -> tuple[float | None, str | None]:
     """
-    Return `(views, None)` or `(None, reason)`. Never guesses, never returns 0.
+    Return `(value, None)` or `(None, reason)`. Never guesses, never returns 0.
+
+    `key` names WHICH measurement -- see `METRIC_BY_PLATFORM`. One reader for
+    every metric rather than one per metric: the refusal rules below are about
+    numbers, not about views, and duplicating them per metric is how one copy
+    eventually stops rejecting booleans.
 
     A post with no usable view count is SKIPPED, not counted as zero. The
     difference is the whole module: a zero is a measurement that drags a median
@@ -211,9 +284,9 @@ def read_views(captured: Any) -> tuple[float | None, str | None]:
     """
     if not isinstance(captured, dict):
         return None, "missing"
-    if VIEW_KEY not in captured:
+    if key not in captured:
         return None, "missing"
-    value = captured[VIEW_KEY]
+    value = captured[key]
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None, "not_a_number"
     number = float(value)
@@ -222,6 +295,15 @@ def read_views(captured: Any) -> tuple[float | None, str | None]:
     if number < 0:
         return None, "negative"
     return number, None
+
+
+def read_views(captured: Any) -> tuple[float | None, str | None]:
+    """
+    `read_metric` for the views case. Kept because it is the name the rest of
+    this codebase and its tests already use, and because "views" remains the
+    metric for every source except Instagram.
+    """
+    return read_metric(captured, VIEW_KEY)
 
 
 # ---------------------------------------------------------------------------
@@ -304,11 +386,22 @@ def partition_median(
         ),
     ).fetchall()
 
-    values = []
+    available = []
     for (captured,) in rows:
-        views, _reason = read_views(captured)
-        if views is not None:
-            values.append(views)
+        present = {
+            metric
+            for metric in METRIC_PREFERENCE
+            if read_metric(captured, metric)[0] is not None
+        }
+        if present:
+            available.append(present)
+    key, _reason = resolve_partition_metric(available)
+    values = []
+    if key is not None:
+        for (captured,) in rows:
+            value, _r = read_metric(captured, key)
+            if value is not None:
+                values.append(value)
 
     median = _median_or_refuse(values, competitor_id, platform, floor)
     return median, len(values)
@@ -351,16 +444,24 @@ def compute_outlier_scores(
         (asset_id, cutoff, generated_at),
     ).fetchall()
 
-    # (competitor_id, platform) -> [(post_id, views)]
+    # (competitor_id, platform) -> [(post_id, captured, metrics present on it)]
+    # Collected BEFORE any metric is chosen, because the choice is a property
+    # of the partition and cannot be made one row at a time.
+    candidates: dict[tuple[int, str], list[tuple[int, Any, set[str]]]] = {}
+    # (competitor_id, platform) -> [(post_id, value)] in the resolved metric
     partitions: dict[tuple[int, str], list[tuple[int, float]]] = {}
-    # competitor_id -> [views] across ALL its platforms, for the display rollup
+    # competitor_id -> [value] across ALL its platforms, for the display rollup
     rollup: dict[int, list[float]] = {}
     unusable: list[int] = []
 
     for post_id, competitor_id, platform, captured, url in rows:
-        views, reason = read_views(captured)
+        present = {
+            metric
+            for metric in METRIC_PREFERENCE
+            if read_metric(captured, metric)[0] is not None
+        }
         rollup.setdefault(competitor_id, [])
-        if views is None:
+        if not present:
             unusable.append(post_id)
             log_event(
                 conn,
@@ -369,12 +470,57 @@ def compute_outlier_scores(
                 competitor_id=competitor_id,
                 platform=platform,
                 url=url,
-                reason=reason,
-                view_key=VIEW_KEY,
+                # The reason the PREFERRED metric was unusable. A post with no
+                # metric at all is almost always "missing", and the distinction
+                # between missing and not_a_number is what says whether the
+                # ingest is broken or the source is silent.
+                reason=read_metric(captured, VIEW_KEY)[1],
+                # Every key that was looked for, not one. A post skipped for
+                # want of `views` alone would send whoever reads this hunting
+                # for a broken ingest, when the truth is that its source
+                # reports neither of the metrics this module can use.
+                view_key="|".join(METRIC_PREFERENCE),
             )
             continue
-        partitions.setdefault((competitor_id, platform), []).append((post_id, views))
-        rollup[competitor_id].append(views)
+        candidates.setdefault((competitor_id, platform), []).append(
+            (post_id, captured, present)
+        )
+
+    # Second pass: one metric per partition, then the values in that metric.
+    partition_metric: dict[tuple[int, str], str] = {}
+    for key, entries in candidates.items():
+        metric, reason = resolve_partition_metric([present for _, _, present in entries])
+        if metric is None:
+            # Every post here HAS a usable number; what it lacks is a number
+            # the others share. Recorded as unusable for the same reason a
+            # missing metric is: a partition scored on a subset of its own
+            # posts has a denominator computed from a different population
+            # than the numerators, and nothing downstream could tell.
+            competitor_id, platform = key
+            for post_id, _captured, _present in entries:
+                unusable.append(post_id)
+            log_event(
+                conn,
+                "research.partition_metric_unresolved",
+                competitor_id=competitor_id,
+                platform=platform,
+                posts=len(entries),
+                reason=reason,
+                tried=list(METRIC_PREFERENCE),
+            )
+            continue
+        partition_metric[key] = metric
+        competitor_id, _platform = key
+        for post_id, captured, _present in entries:
+            value, _r = read_metric(captured, metric)
+            partitions.setdefault(key, []).append((post_id, float(value)))
+            # The display rollup pools ACROSS platforms and therefore across
+            # metrics. That was already true of a views-only rollup spanning
+            # YouTube and TikTok, and 006 records why it is tolerable: nothing
+            # in the scorer reads `competitors.median_views`, it is Brief
+            # §B5's display field. It is NOT a denominator, and this is the
+            # second reason it must never become one.
+            rollup[competitor_id].append(float(value))
 
     scored: list[ScoredPartition] = []
     refused: list[PartitionRefused] = []
@@ -403,10 +549,12 @@ def compute_outlier_scores(
         # below then produces NULL scores by arithmetic rather than by a branch.
         conn.execute(
             "INSERT INTO competitor_medians "
-            "(competitor_id, platform, median_views, sample_n, window_days, computed_at) "
-            "VALUES (%s, %s, %s, %s, %s, %s) "
+            "(competitor_id, platform, median_value, metric, sample_n, "
+            " window_days, computed_at) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s) "
             "ON CONFLICT (competitor_id, platform) DO UPDATE SET "
-            "median_views = EXCLUDED.median_views, "
+            "median_value = EXCLUDED.median_value, "
+            "metric = EXCLUDED.metric, "
             "sample_n = EXCLUDED.sample_n, "
             "window_days = EXCLUDED.window_days, "
             "computed_at = EXCLUDED.computed_at",
@@ -414,6 +562,7 @@ def compute_outlier_scores(
                 competitor_id,
                 platform,
                 median,
+                partition_metric[(competitor_id, platform)],
                 len(values),
                 WINDOW_DAYS,
                 generated_at,
@@ -425,7 +574,7 @@ def compute_outlier_scores(
         # which a cross-platform median could be substituted.
         conn.execute(
             "UPDATE competitor_posts AS p "
-            "SET outlier_score = v.views / cm.median_views "
+            "SET outlier_score = v.views / cm.median_value "
             "FROM unnest(%s::bigint[], %s::double precision[]) AS v(post_id, views), "
             "competitor_medians cm "
             "WHERE p.id = v.post_id "
@@ -443,7 +592,8 @@ def compute_outlier_scores(
                 ScoredPartition(
                     competitor_id=competitor_id,
                     platform=platform,
-                    median_views=median,
+                    median_value=median,
+                    metric=partition_metric[(competitor_id, platform)],
                     sample_n=len(values),
                     scored=len(posts),
                 )

@@ -21,6 +21,7 @@ returning plausible numbers nobody can check.
 from __future__ import annotations
 
 import ast
+import json
 import datetime as dt
 import pathlib
 import re
@@ -28,10 +29,12 @@ import re
 import pytest
 
 from research.scoring import (
+    METRIC_PREFERENCE,
     WINDOW_DAYS,
     InsufficientHistory,
     ScoringConfigNotSet,
     compute_outlier_scores,
+    resolve_partition_metric,
 )
 from tests.seeded_research import SEED_NOW, seed_research
 
@@ -118,7 +121,7 @@ def test_the_median_and_sample_size_are_recorded_at_the_platform_grain(clean_b5_
     rows = {
         (r[0], r[1]): (r[2], r[3], r[4])
         for r in conn.execute(
-            "SELECT competitor_id, platform, median_views, sample_n, window_days "
+            "SELECT competitor_id, platform, median_value, sample_n, window_days "
             "FROM competitor_medians"
         ).fetchall()
     }
@@ -337,7 +340,7 @@ def test_a_refused_partition_records_its_sample_size_with_a_null_median(clean_b5
     compute_outlier_scores(conn, seeded.asset_id, now=SEED_NOW, min_n=6)
 
     row = conn.execute(
-        "SELECT median_views, sample_n FROM competitor_medians "
+        "SELECT median_value, sample_n FROM competitor_medians "
         "WHERE competitor_id = %s AND platform = %s",
         (seeded.competitors["cross"], "youtube"),
     ).fetchone()
@@ -690,3 +693,146 @@ def test_another_assets_competitors_are_untouched(clean_b5_tables):
         ).fetchone()[0]
         == 0
     )
+
+
+def _seed_partition(conn, captured_list, platform="instagram"):
+    """
+    One competitor with hand-written `captured_json` bodies, in window.
+
+    Local to these tests because `seed_research` loads a fixture whose posts
+    all carry views -- the exact shape these tests exist to vary.
+    """
+    asset_id = conn.execute(
+        "INSERT INTO assets (slug, name, vertical, status) "
+        "VALUES ('metric-test', 'Metric Test', 'hobby', 'active') "
+        "RETURNING id"
+    ).fetchone()[0]
+    competitor_id = conn.execute(
+        "INSERT INTO competitors (asset_id, name, platform_handles) "
+        "VALUES (%s, 'Metric Co', '[]'::jsonb) RETURNING id",
+        (asset_id,),
+    ).fetchone()[0]
+    for index, captured in enumerate(captured_list):
+        conn.execute(
+            "INSERT INTO competitor_posts "
+            "(competitor_id, platform, url, captured_json, posted_at, scraped_at) "
+            "VALUES (%s, %s, %s, %s, now() - interval '2 days', now())",
+            (competitor_id, platform, f"https://example.test/{index}",
+             json.dumps(captured)),
+        )
+    return asset_id
+
+# ---------------------------------------------------------------------------
+# Which metric a partition is scored on
+# ---------------------------------------------------------------------------
+
+
+def test_views_wins_when_every_post_has_them():
+    """
+    Views first because it is the closest thing to REACH these sources expose,
+    and reach is what criterion 4's "breakout" means. Engagement is a real
+    measurement of a different thing, not a proxy for this one.
+    """
+    assert resolve_partition_metric([{"views"}, {"views", "engagement"}]) == (
+        "views",
+        None,
+    )
+
+
+def test_engagement_is_used_when_the_source_cannot_report_views():
+    """
+    Instagram's `business_discovery` edge exposes `like_count` and
+    `comments_count` and NOTHING about reach, impressions or plays. Before
+    this, the first 175 competitor posts this system ever held scored zero
+    partitions -- every row skipped as "views missing", correctly, with the
+    outlier machinery idle on a full table.
+    """
+    assert resolve_partition_metric([{"engagement"}, {"engagement"}]) == (
+        "engagement",
+        None,
+    )
+
+
+def test_a_partition_whose_posts_share_no_metric_REFUSES(clean_b5_tables):
+    """
+    UNANIMITY, not majority, and not "score the subset that agrees". A median
+    over a mixture of units is not a median of anything, and it would be a
+    float with decimal places indistinguishable on sight from an honest one --
+    the "fabricated denominator" this module's header names, one level down.
+
+    Dropping the rows that disagree is equally wrong: the denominator would
+    then be computed from a different population than the numerators, and
+    nothing downstream could tell.
+    """
+    metric, reason = resolve_partition_metric([{"views"}, {"engagement"}])
+    assert metric is None
+    assert reason == "no_metric_common_to_every_post"
+
+
+def test_a_mixed_partition_scores_NOTHING_rather_than_its_agreeing_subset(
+    clean_b5_tables,
+):
+    """The refusal, end to end, against the database."""
+    conn = clean_b5_tables
+    asset_id = _seed_partition(
+        conn, [{"views": 100}, {"engagement": 50}, {"views": 300}]
+    )
+    result = compute_outlier_scores(conn, asset_id, min_n=1)
+
+    scores = conn.execute(
+        "SELECT outlier_score FROM competitor_posts ORDER BY id"
+    ).fetchall()
+    assert all(row[0] is None for row in scores), (
+        "a partition with two units scored anyway"
+    )
+    assert result.skipped_posts == 3, (
+        "a mixed partition's posts must be counted as skipped, not "
+        "silently dropped from the run's own accounting"
+    )
+
+
+def test_the_metric_is_recorded_on_the_median_row(clean_b5_tables):
+    """
+    A 3.0 is only readable as "3x WHAT" if the row says which. Without this
+    column an engagement outlier and a view outlier are the same number in the
+    same place, and the difference is a claim about the world.
+    """
+    conn = clean_b5_tables
+    asset_id = _seed_partition(
+        conn, [{"engagement": 10}, {"engagement": 20}, {"engagement": 30}]
+    )
+    compute_outlier_scores(conn, asset_id, min_n=1)
+
+    metric, median = conn.execute(
+        "SELECT metric, median_value FROM competitor_medians "
+        " WHERE platform = 'instagram'"
+    ).fetchone()
+    assert metric == "engagement"
+    assert median == 20.0
+
+
+def test_an_engagement_partition_produces_real_scores(clean_b5_tables):
+    """The point of the whole change: Instagram posts get outlier scores."""
+    conn = clean_b5_tables
+    asset_id = _seed_partition(
+        conn, [{"engagement": 10}, {"engagement": 10}, {"engagement": 90}]
+    )
+    compute_outlier_scores(conn, asset_id, min_n=1)
+
+    scores = sorted(
+        row[0]
+        for row in conn.execute(
+            "SELECT outlier_score FROM competitor_posts"
+        ).fetchall()
+    )
+    assert scores[-1] == pytest.approx(9.0), "90 against a median of 10"
+    assert scores[0] == pytest.approx(1.0)
+
+
+def test_rows_written_before_the_metric_column_still_read_as_views():
+    """
+    The column defaults to 'views' so every row written before 2026-09-16 keeps
+    the meaning it was written with. A default that silently rescored history
+    would be the migration doing violence to the data it exists to preserve.
+    """
+    assert METRIC_PREFERENCE[0] == "views"
