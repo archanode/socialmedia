@@ -98,6 +98,87 @@ def _get(client: httpx.Client, path: str, token: str, **params: Any) -> dict:
         raise SystemExit(f"Graph API returned non-JSON for /{path}: {body[:300]}")
 
 
+def _diagnose_no_pages(client: httpx.Client, token: str) -> None:
+    """
+    `/me/accounts` was empty. Say WHY, from the API, instead of guessing.
+
+    "No Pages" has several causes that look identical from the outside and have
+    completely different fixes, so the old message -- "check that the token
+    carries pages_show_list" -- was a guess dressed as advice. The API knows:
+    `/me/permissions` reports every scope as granted or DECLINED, and a
+    declined scope is a different problem from one that was never requested.
+
+    Always raises. This is the end of the run either way; the only question is
+    whether the operator leaves with a diagnosis or a hunch.
+    """
+    print("      no Pages returned. Asking the API why...")
+    print()
+
+    try:
+        me = _get(client, "me", token, fields="id,name")
+        print(f"      token identifies: {me.get('name')} (id {me.get('id')})")
+    except SystemExit:
+        print("      /me failed too -- the token may not be a USER token")
+
+    granted: list[str] = []
+    declined: list[str] = []
+    try:
+        for row in _get(client, "me/permissions", token).get("data") or []:
+            name = str(row.get("permission"))
+            if row.get("status") == "granted":
+                granted.append(name)
+            else:
+                declined.append(name)
+    except SystemExit:
+        print("      could not read /me/permissions")
+
+    if granted:
+        print(f"      granted:  {', '.join(sorted(granted))}")
+    if declined:
+        print(f"      DECLINED: {', '.join(sorted(declined))}")
+
+    needed = {"pages_show_list", "instagram_basic"}
+    missing = sorted(needed - set(granted))
+
+    # A Business-Login app can hold its Pages under a Business rather than on
+    # the user, in which case /me/accounts is legitimately empty while the
+    # assets exist. Worth reporting before blaming scopes.
+    try:
+        businesses = _get(
+            client, "me/businesses", token, fields="id,name"
+        ).get("data")
+        if businesses:
+            names = ", ".join(str(b.get("name")) for b in businesses)
+            print(f"      businesses visible: {names}")
+    except SystemExit:
+        pass
+
+    print()
+    if missing:
+        raise SystemExit(
+            "      DIAGNOSIS: the token is missing " + repr(missing) + ".\n\n"
+            "      In the Graph API Explorer, tick those under 'Permissions'\n"
+            "      and press Generate Access Token AGAIN -- the box does not\n"
+            "      re-issue when you change the ticks, so it is easy to copy\n"
+            "      the old token back out. Approve the Page in the dialog that\n"
+            "      follows; 'Opt in to all' is the reliable choice."
+        )
+
+    raise SystemExit(
+        "      DIAGNOSIS: the scopes are granted and /me/accounts is still\n"
+        "      empty. The permissions are fine; this USER administers no Page\n"
+        "      the app can see. Two usual causes:\n\n"
+        "        * the Page was not selected during authorisation. Facebook\n"
+        "          Login for Business asks WHICH assets to share, and only\n"
+        "          those appear here -- re-authorise and opt the Page in.\n"
+        "        * the Page belongs to a Business the app has no access to.\n"
+        "          Add the app to that Business's assets, or authorise as a\n"
+        "          user with an admin role on the Page itself.\n\n"
+        "      This is NOT a code problem and NOT a missing purchase: the\n"
+        "      exchange above proves the app id, secret and token are correct."
+    )
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument(
@@ -167,12 +248,7 @@ def main() -> int:
         ).get("data") or []
 
         if not pages:
-            raise SystemExit(
-                "      this token can see NO Pages. business_discovery is an "
-                "edge on an IG Business account reached through a Page, so "
-                "there is nothing to query as. Check that the token carries "
-                "pages_show_list and that the user administers the Page."
-            )
+            _diagnose_no_pages(client, long_token)
 
         candidates = []
         for page in pages:
