@@ -1,6 +1,165 @@
 # HANDOFF — read this first when you come back
 
-**Written:** 2026-08-25 16:05 · **Updated:** 2026-09-14 (evening) · **Commits:** 649
+**Written:** 2026-08-25 16:05 · **Updated:** 2026-09-16 (evening) · **Commits:** 671
+
+**⚡ 2026-09-16: COMPETITOR RESEARCH PRODUCES SCORED INSIGHT FOR THE FIRST TIME — AND
+THE "ONE ASSET" BUG WAS FOUND IN SIX MORE PLACES.** 22 commits across 09-15/09-16.
+One thing is owed by the operator and nothing else is blocked on it.
+
+### 0. THE ONE ACTION OWED: restart the service
+
+`learning_trigger_enabled: true` is in `config/invariants.yaml` and the RUNNING service
+has not read it — the scheduler reads every `*_trigger_enabled` once, at startup.
+
+    Restart-Service MediaSystemOrchestrator      (Administrator PowerShell)
+
+`nssm` is not on PATH; it lives at `C:\nssm\nssm-2.24\win64\nssm.exe`, and
+`Restart-Service` does the same job. Confirm with **`python -m ops.cadence_status`**
+(NEW, 02f5cef), which is now the answer to "is this cadence actually on":
+
+    learning   ON   runs 0   never          <- file yes, service no
+
+`runs` stays 0 until the DAILY slot fires, so a zero tonight is not a failure. Then
+`post_scores` climbs from 0 toward the ~20–30 the playbook needs. 10 of 19 published
+posts have matured; roughly two weeks at the current rate.
+
+**`ops/validate_invariants.py` CANNOT confirm a trigger flag** and prints identical
+green output either way — it checks governance GETTERS, and the flags are not in that
+set. The operator read its green as confirmation today; that gap is what
+`cadence_status` closes.
+
+### 1. Competitor research is LIVE. 175 posts, 160 scored, 20 outliers at ≥2x.
+
+`competitor_posts` had held ZERO rows since the system was built, because
+`research_scrape` refuses without a residential proxy (REQ-013, correctly). The
+proxy was never bought and the operator proposed a browser extension instead —
+rejected with reasoning: an extension runs on the same network as the publishing
+identity and the ad account, tying a terms violation to an IDENTIFIED ACCOUNT rather
+than an address.
+
+**`research/instagram_graph.py` (779a8c8)** uses `business_discovery`, Meta's own
+authenticated read of a business account's public media. No browser, no proxy, no
+terms violated. Credentials stored and VERIFIED LIVE; `tests/test_instagram_graph.py`
+is 25 passed / 0 skipped, so the fake's grounding is wire-verified, not doc-only.
+
+What it can and cannot see, because it bounds what the loop may conclude: business
+and creator accounts only; caption, media type, permalink, timestamp, likes,
+comments. **No reach, no impressions.** The stored key is `engagement` and the
+`competitor_medians.metric` column records it, so nothing downstream can read it as
+reach.
+
+**Sample of what came back** (2x+ of each account's OWN median):
+
+    4.3x  Gin Rummy Stars    "Can you solve this one? ... Drop your answer below!"
+    3.9x  Wordscapes         "You know him. You love him. He's finally here."
+    3.1x  Words With Friends "petition to make this shimmering perfection a tile style"
+    2.0x  Skip-Bo            "CAN YOU GUESS WHAT THIS IS? We've zoomed in..."
+
+Consistent across both verticals, and it matches what the tagger found independently:
+**a visual puzzle plus a direct "answer below" prompt.** Now evidence in the CMO
+prompt rather than a hunch.
+
+**TWO CAVEATS, both real.** Gin Rummy Stars' median is **3 engagements**, so 4.3x is
+13 likes-plus-comments; Match Masters' median is **6,010**. `competitor_median_min_n`
+guards SAMPLE SIZE, not MEDIAN MAGNITUDE, so low-traffic accounts produce big-looking
+multipliers off noise. The ratios are right; their weight is not equal. A magnitude
+floor is unbuilt and worth building. Second: **Scrabble GO is unreachable** — code
+110, "cannot be found", i.e. the handle is wrong or the account is personal. Recorded
+BY NAME in `unreachable`, never as "empty", because a median over a silently thinned
+competitor set is wrong invisibly. Seven competitors are Facebook-only and this source
+cannot reach them at all.
+
+### 2. THE CLASS OF BUG: a constant that is right with one asset and wrong with two
+
+2026-09-14 found it in the strategy cascade. It was in SIX more places, every one
+found by RUNNING something and reading the output rather than by reading code:
+
+* **`6a9cf95`** the cascade read almost nothing from the asset record — `identity_for`
+  now injects name/vertical/goal/audience/voice/pillars/off-limits into all four
+  prompt levels. Absence emits a LOUD region, never an empty one.
+* **`2af2a21`** a specialist opened a DIFFERENT asset's `brand.yaml` and cited its
+  palette. Every roster agent has Read/Grep/Glob. The region now bounds which
+  directory may be read. **Prompt text, not a control** — a `PreToolUse` path filter
+  is the version that cannot be ignored and is UNBUILT.
+* **`e70fa2f`** the art director was handed a hardcoded card-table paragraph for every
+  asset, word game included.
+* **`b21360f`** `DEFAULT_TRENDS_TERMS` was a module constant — word-match was
+  corroborating against "gin rummy". Inert only because Trends is proxy-gated.
+* **`0665ec2`** my own instance: one global Instagram credential pair. Now
+  `<entry>__<asset-slug>` per asset, with the portfolio-wide pair as a DELIBERATE
+  fallback (it substitutes a querying identity, not data — business_discovery returns
+  the same numbers whoever asks).
+* **`b2f1606`** Creative Center returned `#dollyparton` and `#haydenpanettiere` for a
+  card game because `GAMES_INDUSTRY_ID` was None. It is **25000000000**, verified by
+  CONTENT across four windows, and the field is an **int** — it was typed `str`, and
+  setting it as the old TODO described would have taken the one working research
+  source DARK with an HTTP 400.
+
+### 3. Retirement now means something (found by watching the fix fail)
+
+Word-match's contaminated strategies were rolled back and the cascade re-run clean at
+the top — then the CHANNEL levels put `hand_puzzle` straight back. Not past the guard,
+THROUGH it: `_incumbent_channel_vocabulary` read "the newest row of ANY status" and
+the continuity rule bindingly requires carrying values forward.
+
+`rolled_back` is now excluded from three readers — vocabulary continuity (**d52a10d**),
+`_newest_channel_strategy` and `_week_already_planned` (**531e43d**). The last one
+broke a deadlock: the calendar reported `weeks_reused: 2, weeks_written: 0` because
+retired strategies' items still filled the week, so the corrected strategies got no
+calendar at all. **Nothing was deleted to fix it** — the operator ruled that out and
+the event log only ever grew.
+
+**word-match now has 14 clean items for the week of 09-21** — its first real calendar.
+Topics are `single_round_duel`, `letter_set_word_choice`,
+`sticker_album_or_leaderboard_progress`. Zero card terms across strategies and all ten
+tactics. The designer's tactic reads "Read only this asset's own files:
+config/assets/brand/**word-match**/brand.yaml" — the exact role that cited the wrong
+kit before.
+
+### 4. Other fixes worth knowing
+
+* **`1de4d48`** every word-match copy call was refused by a safety classifier because
+  `voice.notes` is a STRING in that record and a LIST in the other, and the loop
+  iterated it BY CHARACTER — 807 bullets reading "- S", "- k", "- i".
+* **`9dd6594`** a whole cascade died over 119 characters: `narrative` is capped at
+  4000, the cap was stated in no prompt, and five retries rewrote at the same length.
+  Now `NARRATIVE_MAX_CHARS`, stated in every prompt. The number is unchanged.
+* **`ff42135`** agents now declare what hour each `time_block` they invent MEANS.
+  `weekday_evening` and `weekend_midday` both silently became 13:00, so two attributes
+  the loop measures separately posted at the identical hour. Gin Rummy's Facebook
+  channel declaring `time_block: ["evening"]` — a ONE-VALUE vocabulary — is why every
+  post there is 23:00 UTC. That is the agent's own choice, now locked by continuity,
+  and changing it is a strategy decision.
+* **`ce2359f` + migration 034** outlier scoring is metric-aware. The FIRST version
+  mapped metric from PLATFORM and five tests caught it: the scraper CAN see views on
+  Instagram reels, so the SOURCE decides, not the platform. Resolved per partition,
+  views preferred, and **unanimity required** — a partition whose posts share no
+  metric refuses entirely rather than scoring the agreeing subset.
+
+### 5. Open, not started
+
+* **ClickBid** — not begun. `assets.id=8`, draft. It is **not a game**: it must declare
+  its own `research_terms` AND its own Creative Center industry id, or it inherits the
+  Games feed. That is the seventh instance of §2 waiting to happen.
+* **A magnitude floor on outliers** (see §1's caveat).
+* **A `PreToolUse` path filter** for per-asset file reads (§2).
+* **Scrabble GO's handle** is wrong or the account is personal.
+* **Stage 3 test reconciliation** still owed: ~91 failures, all governance-inventory
+  drift since the operator ratified those keys. Two show up in every scoring run
+  (`test_an_unset_floor_refuses_before_touching_any_row`,
+  `test_the_config_getter_is_still_unset`) and are NOT new breakage — verified against
+  a stash every time.
+* **`agent_runs` still has zero rows**, so REQ-007 per-agent scoring has no source.
+
+### 6. Numbers
+
+Spend, rolling 30d, per asset (cap $300): **ginrummysuper $209.03**, **word-match
+$50.05**. Word-match's day cost ~$36 of that across three cascade attempts — the
+second was spent discovering the continuity bug, and two runs died to machine memory
+(the box has ~1.1GB free of 7.9GB; long test runs get killed).
+
+19 publications. 175 competitor posts. 160 scored. 671 commits.
+
 
 **⚡ 2026-09-14: THE FIRST VIDEO PUBLISHED, A SECOND ASSET WENT LIVE — AND THE SECOND
 ASSET IS WRITING GIN RUMMY CONTENT.** Read the last item first; it is the one that
