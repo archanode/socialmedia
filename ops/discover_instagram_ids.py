@@ -49,8 +49,22 @@ The Page token is also the better one to keep: a Page token derived from a
 LONG-LIVED user token does not carry the user token's ~60-day clock, so this
 credential outlives the one it came from.
 
+ONE CREDENTIAL OR ONE PER ASSET. Without `--asset`, the pair is stored
+portfolio-wide and every asset's research uses it, which is usually the right
+choice: `business_discovery` returns the same public numbers about a target
+regardless of which business account asks, so the querying identity changes who
+made the call and nothing about the answer. With `--asset <slug>`, the pair is
+stored for that asset alone and takes precedence over the portfolio-wide one.
+
+Reach for `--asset` when the assets live under DIFFERENT Meta apps or Business
+portfolios -- which is the case the moment an asset is not owned by the same
+entity -- or when one asset's competitor set is big enough to deserve its own
+rate-limit budget, since limits meter per app and per account.
+
 Run:  python -m ops.discover_instagram_ids
-      python -m ops.discover_instagram_ids --dry-run     (discover, store nothing)
+      python -m ops.discover_instagram_ids --dry-run      (store nothing)
+      python -m ops.discover_instagram_ids --page-id 123  (skip /me/accounts)
+      python -m ops.discover_instagram_ids --asset word-match
 """
 
 from __future__ import annotations
@@ -67,6 +81,7 @@ from research.instagram_graph import (
     API_VERSION,
     GRAPH_BASE,
     TOKEN_ENTRY,
+    entry_names,
 )
 
 #: A probe target for step 3. Any public IG BUSINESS account works; this one is
@@ -234,7 +249,20 @@ def main() -> int:
             "by id."
         ),
     )
+    ap.add_argument(
+        "--asset",
+        help=(
+            "store this credential FOR ONE ASSET (its slug), instead of "
+            "portfolio-wide. Use it when assets live under different Meta "
+            "apps or Business portfolios, or when one asset's competitor set "
+            "is large enough to deserve its own rate-limit budget. Without "
+            "it, one credential serves every asset -- which is usually right, "
+            "because business_discovery returns the same public numbers about "
+            "a target no matter which business account asks."
+        ),
+    )
     args = ap.parse_args()
+    token_entry, account_entry = entry_names(args.asset)
 
     print(f"Graph API {API_VERSION}\n")
     print("Paste the SHORT-LIVED user token from the Graph API Explorer.")
@@ -431,17 +459,17 @@ def main() -> int:
     # -- 4. store ------------------------------------------------------------
     if args.dry_run:
         print("\n[4/4] --dry-run: nothing stored.")
-        print(f"      would store {TOKEN_ENTRY} and {ACCOUNT_ID_ENTRY}"
-              f" (= {account_id})")
+        print(f"      would store {token_entry}")
+        print(f"                 and {account_entry} (= {account_id})")
         return 0
 
     from ops.secrets import set_secret
 
     print("[4/4] storing...")
-    set_secret(TOKEN_ENTRY, page_token)
-    set_secret(ACCOUNT_ID_ENTRY, account_id)
-    print(f"      {TOKEN_ENTRY}: stored (not shown)")
-    print(f"      {ACCOUNT_ID_ENTRY}: {account_id}")
+    set_secret(token_entry, page_token)
+    set_secret(account_entry, account_id)
+    print(f"      {token_entry}: stored (not shown)")
+    print(f"      {account_entry}: {account_id}")
     print("\nVerify with:  python -m ops.store_secret --list")
     print("Then:         python -m pytest tests/test_instagram_graph.py -q")
     print(

@@ -56,6 +56,7 @@ __all__ = [
     "InstagramGraphUnavailable",
     "IngestResult",
     "MEDIA_FIELDS",
+    "entry_names",
     "get_credentials",
     "ingest_instagram_competitors",
     "instagram_handle_for",
@@ -162,47 +163,96 @@ def instagram_handle_for(platform_handles: Any) -> str | None:
     return None
 
 
+def entry_names(asset_slug: str | None) -> tuple[str, str]:
+    """
+    The two secret entry names for one asset, or the portfolio-wide pair.
+
+    `instagram_graph_token__ginrummysuper` when a slug is given, plain
+    `instagram_graph_token` when it is not. A double underscore because a slug
+    may contain a single one (`word-match` does not, but nothing stops one),
+    and a separator that can occur inside the thing it separates is a parser
+    waiting to be wrong.
+    """
+    if not asset_slug:
+        return TOKEN_ENTRY, ACCOUNT_ID_ENTRY
+    suffix = f"__{asset_slug.strip()}"
+    return TOKEN_ENTRY + suffix, ACCOUNT_ID_ENTRY + suffix
+
+
 def get_credentials(
     *,
+    asset_slug: str | None = None,
     required: bool = True,
     reader: Callable[[str], str | None] | None = None,
 ) -> tuple[str, str] | None:
     """
-    (token, ig_business_account_id) from the machine-scoped store, or refuse.
+    (page token, ig business account id) for one asset, or portfolio-wide.
 
-    `required=False` returns None so the live test and the ingest sub-stage can
-    take the SAME code path whether or not the operator has stored credentials
-    -- nothing about this module changes when they appear.
+    PER-ASSET FIRST, PORTFOLIO-WIDE SECOND, and the fallback is deliberate
+    here in a way it explicitly was NOT for `research_terms_for` two commits
+    ago. That fallback was a defect because it silently substituted ANOTHER
+    ASSET'S DATA -- a word game corroborated against a card game, producing
+    findings indistinguishable from real ones. This one substitutes another
+    asset's QUERYING IDENTITY, which is a different thing entirely:
+    `business_discovery` returns the same public numbers about a target
+    regardless of which business account asks, so a shared credential changes
+    who made the call and nothing about the answer.
 
-    `reader` is injected rather than imported for `research.youtube.get_api_key`'s
-    reason: a test must be able to drive the missing-credential refusal without
-    touching the operator's real store. No env-var fallback and no file
-    fallback; the store is the only sanctioned home (D-22).
+    That claim is the crux and it is checkable rather than assumed: the
+    verification probe in `ops/discover_instagram_ids.py` queries a seeded
+    competitor from whatever account the operator chose, so a portfolio-wide
+    credential that cannot read another asset's competitors fails there, at
+    setup, rather than silently returning less.
+
+    WHEN TO USE WHICH. One credential for the whole portfolio is the simpler
+    and usually correct choice -- the identity is invisible to the target, and
+    one token is one thing to renew. Per-asset is for when the assets live
+    under DIFFERENT Meta apps or Business portfolios, which is the case the
+    moment an asset is not owned by the same entity. Rate limits also meter
+    per app and per account, so an asset with many competitors can be given
+    its own budget by giving it its own identity.
+
+    Returns None when `required=False` and nothing is stored, so the ingest
+    and the live test take the same code path either way.
     """
     if reader is None:
         from ops.secrets import get_secret
 
         reader = get_secret
 
-    token = reader(TOKEN_ENTRY)
-    account_id = reader(ACCOUNT_ID_ENTRY)
-    if token and account_id:
-        return token, account_id
+    token_entry, account_entry = entry_names(asset_slug)
+    token = reader(token_entry)
+    account_id = reader(account_entry)
+
+    if (token and account_id) or asset_slug is None:
+        # A COMPLETE per-asset pair wins. An incomplete one falls through to
+        # the portfolio-wide pair rather than half-using itself: a token from
+        # one app with an account id from another is the error this whole
+        # function exists to make impossible, and it would fail at the call
+        # with an error about the account rather than about the setup.
+        if token and account_id:
+            return token, account_id
+
+    if asset_slug is not None:
+        token = reader(TOKEN_ENTRY)
+        account_id = reader(ACCOUNT_ID_ENTRY)
+        if token and account_id:
+            return token, account_id
+
     if not required:
         return None
 
-    missing = [
-        name
-        for name, value in ((TOKEN_ENTRY, token), (ACCOUNT_ID_ENTRY, account_id))
-        if not value
-    ]
+    tried = [token_entry, account_entry]
+    if asset_slug is not None:
+        tried += [TOKEN_ENTRY, ACCOUNT_ID_ENTRY]
     raise InstagramGraphUnavailable(
-        f"Instagram Graph competitor ingest needs {missing} in the secret "
-        f"store and {'it is' if len(missing) == 1 else 'they are'} not there. "
-        f"Store with `python -m ops.store_secret <entry>` (machine-scoped, "
-        f"never a .env file, never an environment variable). Refusing "
-        f"fail-closed rather than calling and failing where the cause is "
-        f"harder to see.",
+        f"no complete Instagram Graph credential pair is stored for "
+        f"{asset_slug or 'the portfolio'}. Looked for {tried}. Store one with "
+        f"`python -m ops.discover_instagram_ids"
+        + (f" --asset {asset_slug}" if asset_slug else "")
+        + "`, which derives the page token and the account id rather than "
+        "having anyone identify them by eye. Refusing fail-closed rather than "
+        "calling and failing where the cause is harder to see.",
         scope="source",
     )
 
@@ -356,7 +406,12 @@ def ingest_instagram_competitors(
     result = IngestResult()
 
     if credentials is None:
-        credentials = get_credentials()
+        slug_row = conn.execute(
+            "SELECT slug FROM assets WHERE id = %s", (asset_id,)
+        ).fetchone()
+        credentials = get_credentials(
+            asset_slug=str(slug_row[0]) if slug_row else None
+        )
     token, account_id = credentials
 
     if fetch is None:

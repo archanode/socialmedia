@@ -33,6 +33,7 @@ from research.instagram_graph import (
     ACCOUNT_ID_ENTRY,
     TOKEN_ENTRY,
     InstagramGraphUnavailable,
+    entry_names,
     get_credentials,
     ingest_instagram_competitors,
     instagram_handle_for,
@@ -460,3 +461,105 @@ def test_live_business_discovery_round_trip(db_conn):
     assert media, "the live edge answered with no media"
     assert "permalink" in media[0]
     assert "like_count" in media[0] or "comments_count" in media[0]
+
+
+# ---------------------------------------------------------------------------
+# One credential, or one per asset
+# ---------------------------------------------------------------------------
+
+
+GLOBAL_STORE = {
+    "instagram_graph_token": "GLOBAL_TOKEN",
+    "instagram_business_account_id": "GLOBAL_ACCOUNT",
+}
+
+
+def test_entry_names_are_suffixed_per_asset():
+    """
+    A DOUBLE underscore, because a slug may contain a single one and a
+    separator that can occur inside the thing it separates is a parser waiting
+    to be wrong.
+    """
+    assert entry_names("word-match") == (
+        "instagram_graph_token__word-match",
+        "instagram_business_account_id__word-match",
+    )
+    assert entry_names(None) == (TOKEN_ENTRY, ACCOUNT_ID_ENTRY)
+
+
+def test_a_per_asset_pair_beats_the_portfolio_wide_one():
+    store = dict(
+        GLOBAL_STORE,
+        **{
+            "instagram_graph_token__word-match": "WM_TOKEN",
+            "instagram_business_account_id__word-match": "WM_ACCOUNT",
+        },
+    )
+    assert get_credentials(asset_slug="word-match", reader=store.get) == (
+        "WM_TOKEN",
+        "WM_ACCOUNT",
+    )
+
+
+def test_an_asset_with_no_pair_of_its_own_uses_the_portfolio_one():
+    """
+    THE FALLBACK IS DELIBERATE HERE, unlike `research_terms_for`'s, and the
+    difference is what is being substituted. That one silently swapped in
+    another asset's DATA -- a word game corroborated against a card game,
+    producing findings indistinguishable from real ones. This swaps in another
+    asset's QUERYING IDENTITY, and `business_discovery` returns the same public
+    numbers about a target no matter who asks.
+    """
+    assert get_credentials(
+        asset_slug="ginrummysuper", reader=GLOBAL_STORE.get
+    ) == ("GLOBAL_TOKEN", "GLOBAL_ACCOUNT")
+
+
+def test_a_HALF_configured_asset_pair_is_not_mixed_with_the_global_one():
+    """
+    A token from one app with an account id from another is the error this
+    whole function exists to make impossible: it fails at the call site with a
+    message about the ACCOUNT, sending the operator to look at Instagram for a
+    problem that is in the secret store.
+    """
+    store = dict(GLOBAL_STORE, **{"instagram_graph_token__clickbid": "HALF"})
+    assert get_credentials(asset_slug="clickbid", reader=store.get) == (
+        "GLOBAL_TOKEN",
+        "GLOBAL_ACCOUNT",
+    )
+
+
+def test_the_refusal_names_every_entry_it_looked_for():
+    with pytest.raises(InstagramGraphUnavailable) as refusal:
+        get_credentials(asset_slug="clickbid", reader=lambda e: None)
+    message = str(refusal.value)
+    assert "instagram_graph_token__clickbid" in message
+    assert TOKEN_ENTRY in message
+    assert "--asset clickbid" in message, "the fix should be copy-pasteable"
+
+
+def test_the_ingest_resolves_credentials_by_the_assets_own_slug(
+    asset, db_conn, monkeypatch
+):
+    """
+    End to end: the ingest must look the asset up, not take whatever is
+    global. Otherwise a portfolio under two Meta apps silently researches
+    everything through one of them.
+    """
+    seen = {}
+
+    def spy(*, asset_slug=None, required=True, reader=None):
+        seen["slug"] = asset_slug
+        return CREDS
+
+    monkeypatch.setattr(
+        "research.instagram_graph.get_credentials", spy
+    )
+    add_competitor(
+        db_conn, asset, "Stars",
+        [{"platform": "instagram", "handle": "ginrummystars"}],
+    )
+    ingest_instagram_competitors(
+        db_conn, asset, fetch=FakeInstagramGraph().fetch_business_discovery
+    )
+    assert seen["slug"] == "ig-graph-test"

@@ -127,7 +127,13 @@ KNOWN = {
         "a long-lived user token outlives that user token's ~60-day clock, but "
         "is still revocable by a password change or a permissions edit; "
         "`--check` tells you it is present, not that it is still valid, and "
-        "only the live test in tests/test_instagram_graph.py can say that."
+        "only the live test in tests/test_instagram_graph.py can say that. "
+        "PER-ASSET VARIANTS: this entry with a `__<asset-slug>` suffix "
+        "overrides it for that asset. One credential normally serves the whole "
+        "portfolio -- business_discovery returns the same public numbers about "
+        "a target whoever asks -- so reach for a suffixed pair only when assets "
+        "sit under different Meta apps or Business portfolios, or when one "
+        "asset deserves its own rate-limit budget."
     ),
     "instagram_business_account_id": (
         "The numeric IG Business account id the business_discovery query is "
