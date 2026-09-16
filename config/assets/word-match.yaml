@@ -580,3 +580,17 @@ visual_identity:
   still_needed:
     - "operator sign-off on the sampled palette (brand.yaml provenance.operator_signed_off)"
     - "social handles for the competitor set, verified against publishers' own pages"
+
+# --- Research corroboration terms (2026-09-16) ------------------------------
+# What THIS asset's research corroborates against on Google Trends. Before this
+# block existed, word-match inherited gin rummy's terms from a module constant
+# and corroborated a WORD game against a card game. See
+# `strategy.directives.research_terms_for`.
+#
+# The product's literal name and its two containing categories, read off this
+# file's own `name` and `vertical` -- the same rule ginrummysuper.yaml follows.
+# An engineering seed, not a keyword list with a performance claim attached.
+research_terms:
+  - word games
+  - word game app
+  - word puzzle

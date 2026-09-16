@@ -73,6 +73,7 @@ import logging
 from typing import Any, Callable, Mapping, Sequence
 
 from db.client import log_event
+from strategy.directives import research_terms_for
 from notify import NotifierNotConfigured, NullNotifier, build_notifier
 from orchestrator.state_machine import PIPELINES, STAGE_REGISTRY
 from research.creative_center import CreativeCenterUnavailable, snapshot_trends
@@ -189,23 +190,28 @@ def _egress_skip_detail(exc: Exception, proxy_url: str) -> str:
     )
 
 
-#: Google Trends terms to corroborate with, per run.
+#: The SENTINEL meaning "read this asset's own terms from its record".
 #:
-#: SEEDED 2026-09-11 with the brand's own niche terms -- `[V]` in the only
-#: sense a search term can be: "gin rummy" is the product's literal name and
-#: "card games" / "rummy" its containing categories, read off
-#: `config/assets/ginrummysuper.yaml`. This is an engineering seed, not a
-#: folklore-derived keyword list; no performance claim rides on it, and
-#: `research/trends.py`'s whole contract is that an unanswerable term degrades
-#: to a recorded skip.
+#: WHAT THIS REPLACED, 2026-09-16. This was a literal tuple -- `("gin rummy",
+#: "card games", "rummy")` -- seeded on 2026-09-11 off
+#: `config/assets/ginrummysuper.yaml` when gin rummy was the only asset there
+#: was. It is a module constant, so the research tick applied it to EVERY
+#: asset. Driving the tick across both assets printed the proof twice: word
+#: match, a WORD game, corroborating its trends against "gin rummy".
+#:
+#: It was inert only because `research/trends.py`'s egress gate refuses without
+#: a residential proxy, so the three terms degraded to honest skips. The moment
+#: competitor research is switched on by any route, the wrong-product
+#: corroboration becomes real findings in the wrong asset's CMO prompt.
+#:
+#: Terms now come from `strategy.directives.research_terms_for`, which reads
+#: the asset's OWN `research_terms` block. An asset with none records a skip
+#: naming itself rather than borrowing another asset's market -- see that
+#: function for why the fallback is the defect rather than the safety net.
 #:
 #: This is still `research/trends.py`'s single sanctioned hook site (named in
-#: `tests/test_trends.py::ALLOWED_IMPORTERS`), and the module's own egress gate
-#: still refuses without the same residential proxy the scrape sub-stage waits
-#: on -- so with no proxy bought these terms cost nothing and surface as three
-#: honest `google_trends:<term>` skip entries rather than as silence. Once the
-#: proxy exists, corroboration activates with no code change.
-DEFAULT_TRENDS_TERMS: tuple[str, ...] = ("gin rummy", "card games", "rummy")
+#: `tests/test_trends.py::ALLOWED_IMPORTERS`).
+TRENDS_TERMS_FROM_ASSET_RECORD = object()
 
 
 # ---------------------------------------------------------------------------
@@ -277,7 +283,7 @@ def run_ingest(
     asset_id: int | None = None,
     snapshot: Callable[..., Any] | None = None,
     youtube: Callable[..., Any] | None = None,
-    trends_terms: Sequence[str] = DEFAULT_TRENDS_TERMS,
+    trends_terms: Sequence[str] | Any = TRENDS_TERMS_FROM_ASSET_RECORD,
     trends_snapshot: Callable[..., Any] | None = None,
 ) -> dict[str, Any]:
     """
@@ -339,6 +345,28 @@ def run_ingest(
         }
 
     # -- Google Trends: the optional corroborator, inert by default ----------
+    if trends_terms is TRENDS_TERMS_FROM_ASSET_RECORD:
+        trends_terms = research_terms_for(conn, asset_id=asset_id)
+        if not trends_terms:
+            # Named, not silent. A research run that corroborated against
+            # another asset's terms would produce findings indistinguishable
+            # from real ones; a skip that says which asset declared nothing is
+            # the honest version of the same absence.
+            slug_row = conn.execute(
+                "SELECT slug FROM assets WHERE id = %s", (asset_id,)
+            ).fetchone()
+            _record_unavailable(
+                conn,
+                outcome,
+                source=f"google_trends:{slug_row[0] if slug_row else asset_id}",
+                reason="NoResearchTermsDeclared",
+                detail=(
+                    "no `research_terms` block in this asset's record, so "
+                    "there is nothing to corroborate against. Add one to "
+                    "config/assets/<slug>.yaml. Borrowing another asset's "
+                    "terms is what this refusal exists to prevent."
+                ),
+            )
     if trends_terms:
         outcome["sources"]["google_trends"] = _run_trends(
             conn, terms=trends_terms, snapshot=trends_snapshot, outcome=outcome

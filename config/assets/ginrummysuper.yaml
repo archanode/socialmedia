@@ -1172,3 +1172,19 @@ topics_off_limits:
   - real people's likenesses, celebrity implication, AI-generated faces presented as real players
   - user financial hardship stories, spend bragging, whale/VIP-spend framing in public copy
   - anything sourced from player DMs or support tickets without written consent
+
+# --- Research corroboration terms (2026-09-16) ------------------------------
+# What THIS asset's research corroborates against on Google Trends. Moved here
+# from `orchestrator/stages/research_stage.py`, where the same three terms were
+# a module constant applied to every asset in the portfolio -- so word-match, a
+# word game, was corroborating against "gin rummy". Read
+# `strategy.directives.research_terms_for` for the full account.
+#
+# The product's literal name and its two containing categories, read off this
+# file's own `name` and `vertical`. An engineering seed, not a keyword list
+# with a performance claim attached: no finding is stronger for a term being
+# here, and an unanswerable term degrades to a recorded skip.
+research_terms:
+  - gin rummy
+  - card games
+  - rummy

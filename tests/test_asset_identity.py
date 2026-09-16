@@ -64,7 +64,7 @@ from strategy.cascade import (
     identity_block,
 )
 from strategy.cmo import FindingRef, build_cmo_prompt
-from strategy.directives import identity_for
+from strategy.directives import identity_for, research_terms_for
 from tests.seeded_strategy import (
     ASSET,
     asset_payload,
@@ -637,3 +637,81 @@ def test_the_channel_prompt_carries_no_continuity_region_when_all_are_retired(
     )
 
     assert INCUMBENT_VOCABULARY_OPEN not in call.prompts[0]
+
+
+# --------------------------------------------------------------------------
+# Research corroborates against THIS asset's terms
+# --------------------------------------------------------------------------
+
+
+def test_each_asset_declares_its_own_research_terms(clean_b5_tables):
+    """
+    THE 09-14 CONTAMINATION IN A THIRD PLACE, found 2026-09-16 by driving the
+    research tick across both assets and reading what it printed:
+
+        research source unavailable: google_trends:gin rummy
+        research source unavailable: google_trends:card games
+        research source unavailable: google_trends:rummy
+
+    once for gin rummy and once for word-match, a WORD game.
+    `DEFAULT_TRENDS_TERMS` was a module constant seeded off
+    `ginrummysuper.yaml` when gin rummy was the only asset in the system.
+    """
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn, with_findings=False)
+    _write(dict(WORD_GAME, research_terms=["word games", "word puzzle"]))
+
+    assert research_terms_for(conn, asset_id=seed.asset_id) == [
+        "word games",
+        "word puzzle",
+    ]
+
+
+def test_an_asset_with_no_terms_gets_NONE_not_another_assets(clean_b5_tables):
+    """
+    The fallback IS the defect, not the safety net. A research run that
+    corroborated against another asset's terms would produce findings
+    indistinguishable from real ones, and they would land in that asset's CMO
+    prompt as evidence.
+    """
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn, with_findings=False)
+    _write(WORD_GAME)  # no research_terms block
+    assert research_terms_for(conn, asset_id=seed.asset_id) is None
+
+
+def test_a_string_of_terms_is_refused_rather_than_spelled_out(clean_b5_tables):
+    """
+    The `voice.notes` shape bug (1de4d48) applied to search terms: a bare
+    string here would iterate character by character and query Google Trends
+    for "w", "o", "r", "d".
+    """
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn, with_findings=False)
+    _write(dict(WORD_GAME, research_terms="word games"))
+    with pytest.raises(ValueError, match="not a list"):
+        research_terms_for(conn, asset_id=seed.asset_id)
+
+
+def test_both_shipped_records_declare_terms_that_match_their_own_product():
+    """
+    The records themselves, not a fixture. A word game must not be corroborated
+    against a card game, which is the whole point.
+    """
+    import yaml as _yaml
+
+    from config.settings import ASSETS_DIR
+
+    gin = _yaml.safe_load(
+        (ASSETS_DIR / "ginrummysuper.yaml").read_text(encoding="utf-8")
+    )["research_terms"]
+    word = _yaml.safe_load(
+        (ASSETS_DIR / "word-match.yaml").read_text(encoding="utf-8")
+    )["research_terms"]
+
+    assert any("rummy" in t for t in gin)
+    assert any("word" in t for t in word)
+    assert not any("rummy" in t or "card" in t for t in word), (
+        "word-match is corroborating against a card game again"
+    )
+    assert set(gin).isdisjoint(set(word))

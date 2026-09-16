@@ -50,6 +50,7 @@ __all__ = [
     "growth_directives_for",
     "identity_for",
     "lane_mix_for",
+    "research_terms_for",
 ]
 
 #: Which platforms have a directives block key in the asset schema today.
@@ -256,3 +257,61 @@ def identity_for(conn: Any, *, asset_id: int) -> dict[str, Any] | None:
     if len(identity) == 1:
         return None
     return identity
+
+
+def research_terms_for(conn: Any, *, asset_id: int) -> list[str] | None:
+    """
+    The search terms THIS asset's research corroborates against, or None.
+
+    WHY THIS EXISTS, 2026-09-16, and it is the 09-14 contamination again in a
+    third place. `orchestrator.stages.research_stage.DEFAULT_TRENDS_TERMS` was
+    a MODULE CONSTANT -- `("gin rummy", "card games", "rummy")` -- seeded from
+    `ginrummysuper.yaml` and applied to every asset the research tick drives.
+    Running the tick for both assets on 2026-09-16 printed the proof twice:
+
+        research source unavailable: google_trends:gin rummy
+        research source unavailable: google_trends:card games
+        research source unavailable: google_trends:rummy
+
+    -- once for gin rummy, and once for word-match, a WORD game.
+
+    HARMLESS TODAY AND NOT TOMORROW, which is the only reason it survived
+    review this long. `research/trends.py`'s egress gate refuses without a
+    residential proxy, so all three terms currently degrade to honest skips and
+    nothing is actually queried. The moment competitor research is switched on
+    by any route, word-match starts corroborating its trends against a card
+    game and the findings land in its CMO prompt as evidence.
+
+    ABSENCE RETURNS None AND THE CALLER SKIPS, rather than falling back to
+    another asset's terms. That fallback is precisely the defect: a research
+    run that quietly corroborates against the wrong product produces findings
+    indistinguishable from real ones. A recorded skip naming the asset is worth
+    more than a confident answer about somebody else's market.
+
+    A malformed block RAISES, for `growth_directives_for`'s reason: an operator
+    wrote something and binding research to a misparse queries terms nobody
+    chose.
+    """
+    row = conn.execute(
+        "SELECT slug FROM assets WHERE id = %s", (asset_id,)
+    ).fetchone()
+    if row is None:
+        return None
+    path = ASSETS_DIR / f"{str(row[0])}.yaml"
+    if not path.exists():
+        return None
+    parsed = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(parsed, dict):
+        return None
+    block = parsed.get("research_terms")
+    if block is None:
+        return None
+    if not isinstance(block, (list, tuple)):
+        raise ValueError(
+            f"{path.name}:research_terms is {type(block).__name__}, not a list "
+            f"of search terms. A string here would be spelled out one letter "
+            f"per term -- the shape bug that put 807 bullet points in a copy "
+            f"prompt on 2026-09-14."
+        )
+    terms = [str(t).strip() for t in block if str(t).strip()]
+    return terms or None
