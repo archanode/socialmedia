@@ -101,6 +101,10 @@ from research.selectors import (
 )
 from research.tagging import TAGGING_SOURCE, TaggingUnavailable, tag_posts
 from research.worker_launch import launch_scrape_job
+from research.instagram_graph import (
+    InstagramGraphUnavailable,
+    ingest_instagram_competitors,
+)
 from research.youtube import YouTubeUnavailable, ingest_youtube_competitors
 
 logger = logging.getLogger(__name__)
@@ -283,6 +287,7 @@ def run_ingest(
     asset_id: int | None = None,
     snapshot: Callable[..., Any] | None = None,
     youtube: Callable[..., Any] | None = None,
+    instagram: Callable[..., Any] | None = None,
     trends_terms: Sequence[str] | Any = TRENDS_TERMS_FROM_ASSET_RECORD,
     trends_snapshot: Callable[..., Any] | None = None,
 ) -> dict[str, Any]:
@@ -303,6 +308,9 @@ def run_ingest(
     asset_id = _require_asset_id(conn, run_id, asset_id)
     fetch_trends = snapshot if snapshot is not None else snapshot_trends
     fetch_youtube = youtube if youtube is not None else ingest_youtube_competitors
+    fetch_instagram = (
+        instagram if instagram is not None else ingest_instagram_competitors
+    )
 
     outcome: dict[str, Any] = {"asset_id": asset_id, "sources": {}}
 
@@ -343,6 +351,29 @@ def run_ingest(
             "empty_channels": len(yt.empty_channels),
             "units_spent": yt.units_spent,
         }
+
+    # -- Instagram Graph: SANCTIONED competitor reads, no proxy needed -------
+    #
+    # This is the source that ended the drought. `research_scrape` below has
+    # refused every run since the system was built -- correctly, because
+    # REQ-013 forbids a browser session without a residential proxy -- so
+    # `competitor_posts` held zero rows and the outlier scoring downstream had
+    # nothing to score. `business_discovery` is Meta's own authenticated read
+    # of a business account's public media, so it needs no browser and no
+    # proxy and violates no terms.
+    try:
+        ig = fetch_instagram(conn, asset_id)
+    except InstagramGraphUnavailable as exc:
+        # Covers the missing credential pair (`get_credentials` refuses
+        # fail-closed), an expired page token, and app-level rate limits --
+        # every one of which is "no Instagram rows this week" and none of which
+        # is "stop the research run". A PER-COMPETITOR failure never reaches
+        # here: the ingest records those against the competitor and continues.
+        _record_unavailable(
+            conn, outcome, "instagram_graph", type(exc).__name__, str(exc)
+        )
+    else:
+        outcome["sources"]["instagram_graph"] = ig.as_output()
 
     # -- Google Trends: the optional corroborator, inert by default ----------
     if trends_terms is TRENDS_TERMS_FROM_ASSET_RECORD:
