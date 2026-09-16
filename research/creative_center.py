@@ -510,7 +510,7 @@ def fetch_trending_hashtags(
     country_code: str = "US",
     limit: int = 20,
     page: int = 1,
-    industry_id: str | None = None,
+    industry_id: int | None = None,
     client: httpx.Client | None = None,
     sleeper: Callable[[float], None] = time.sleep,
     conn: Any | None = None,
@@ -535,6 +535,21 @@ def fetch_trending_hashtags(
             f"period_days must be one of {VALID_PERIOD_DAYS} (the surface's own "
             f"enum); got {period_days!r}. Other values are answered with an "
             f"empty list and StatusCode 0, i.e. a silent nothing."
+        )
+
+    if industry_id is not None and not isinstance(industry_id, int):
+        # REFUSED HERE rather than sent, for `period_days`' reason one line up.
+        # The surface answers a string with HTTP 400, which this module turns
+        # into `CreativeCenterUnavailable` -- so a caller passing "25000000000"
+        # would take the whole source down and read it as the surface being
+        # unavailable. Measured 2026-09-16: `expected int, actual value:
+        # 25000000000 (string)`.
+        raise ValueError(
+            f"industry_id must be an int; got {industry_id!r} "
+            f"({type(industry_id).__name__}). The REQUEST field `industryID` "
+            f"is an integer, unlike the RESPONSE field `industryIDs` whose "
+            f"values are coerced to strings by this module's parser -- the "
+            f"two are not the same value space."
         )
 
     body: dict[str, Any] = {
@@ -596,22 +611,41 @@ KIND = "hashtag"
 #: entertainment noise a card-game asset can do nothing with. Filtering to the
 #: Games industry is what makes the three-row anonymous ceiling worth having.
 #:
-#: `None` UNTIL THE ID IS VERIFIED LIVE, deliberately. Only the FIELD is
-#: verified; no Games industry ID has ever been captured by this project, and
-#: the one example value in this file (22000000000, from the pydantic-coercion
-#: note) is a response observation, not a directory. Every public list of
-#: Creative Center industry ids is `[M]` vendor-blog material, and a wrong id
-#: here would come back as an empty `items` list with `StatusCode: 0` -- a
-#: 200-shaped nothing that would replace the working generic feed with silence.
-#: Loud silence (`research.empty_ingest` fires), but silence.
+#: VERIFIED LIVE 2026-09-16: 25000000000, and the TYPE was wrong.
 #:
-#: TODO(live verification -- CLAUDE.md "ask first" class): capture the industry
-#: directory off the live surface (the same bundle-walking that found
-#: GetHashtagList; the page's industry dropdown is populated from a sibling
-#: KnowledgeAPI route), confirm the Games id, and set it here. The plumbing
-#: below (`snapshot_trends(industry_id=...)` -> `fetch_trending_hashtags` ->
-#: request body) is already wired, so the fix is this one constant.
-GAMES_INDUSTRY_ID: str | None = None
+#: Two things were found by probing the surface, and the second is why setting
+#: this constant as the old TODO described would have BROKEN the source rather
+#: than filtered it.
+#:
+#: 1. `industryID` IS AN INT IN THE REQUEST. It was annotated `str` here and
+#:    passed through to the JSON body as a string, which the surface refuses
+#:    outright: `HTTP 400 {"code":"InvalidRequest","message":"... industryID:
+#:    invalid request value, expected int, actual value: 25000000000
+#:    (string)"}`. That 400 raises `CreativeCenterUnavailable`, so the one
+#:    source that works today would have gone dark the moment anyone filled
+#:    this in. The response field `industryIDs` IS a list of numbers -- the
+#:    pydantic-coercion note above is about that field -- and the request field
+#:    simply is not the same value space, which is exactly the trap of naming
+#:    them almost the same thing.
+#:
+#: 2. THE ID WAS IDENTIFIED BY CONTENT, NEVER BY A LIST. Enumerating N * 1e9
+#:    found fifteen live industries; 25000000000 returned `ocarinaoftime`,
+#:    `marvelrivals`, `2k27`, `mw4`, `fpl` and `goplay` across four independent
+#:    windows (7d/30d x US/GB). Its neighbours are unmistakably something else:
+#:    20000000000 is apps (`hypic`, `capcutpioneer`, `chatgptprompts`) and
+#:    22000000000 is fashion (`nyfw`, `ootdinspo`, `autumnfashion`). That
+#:    cross-window agreement is the evidence, and it is the standard this
+#:    comment previously demanded: a wrong id answers 200 with an empty list,
+#:    so "the number looked plausible" proves nothing.
+#:
+#: PER-ASSET FROM THE RECORD when an asset declares `research_industry_id`.
+#: Both assets in the portfolio today are mobile games, so this default is
+#: right for both -- and a constant that is right for every asset that exists
+#: today is precisely the shape of the bug that put gin rummy tactics in a word
+#: game (6a9cf95) and gin rummy search terms in its research (b21360f). A
+#: non-game asset MUST declare its own; ClickBid is not a game.
+GAMES_INDUSTRY_ID: int | None = 25_000_000_000
+
 
 
 def _existing_today(conn: Any, identifiers: Sequence[str]) -> set[str]:
@@ -640,7 +674,7 @@ def snapshot_trends(
     period_days: int = BASELINE_WINDOW_DAYS,
     country_code: str = "US",
     limit: int = 20,
-    industry_id: str | None = GAMES_INDUSTRY_ID,
+    industry_id: int | None = GAMES_INDUSTRY_ID,
     client: httpx.Client | None = None,
     sleeper: Callable[[float], None] = time.sleep,
     items: Sequence[TrendingHashtag] | None = None,
@@ -648,11 +682,13 @@ def snapshot_trends(
     """
     Fetch, stage, and persist one day's trending hashtags. Idempotent per day.
 
-    `industry_id` narrows the feed to one Creative Center industry; it defaults
-    to `GAMES_INDUSTRY_ID`, which is None until the Games id is verified live
-    (see that constant), so today's behaviour is unchanged and switching the
-    whole pipeline onto the Games feed is a one-constant change, not a plumbing
-    job.
+    `industry_id` narrows the feed to one Creative Center industry and
+    defaults to `GAMES_INDUSTRY_ID`, verified live on 2026-09-16 (see that
+    constant for how, and for the int-vs-str bug that would have made setting
+    it break the source). Unfiltered, this endpoint returns the three most
+    popular hashtags on all of TikTok -- which is how `#dollyparton` and
+    `#haydenpanettiere` came to be filed as research findings for a card
+    game.
 
     `items` short-circuits the fetch so tests can drive persistence from a
     captured envelope without HTTP. It is not a test-mode flag -- it is the

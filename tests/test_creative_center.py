@@ -30,6 +30,7 @@ from connectors.fakes.fake_creative_center import (
     FakeCreativeCenter,
     load_fixture,
 )
+from research import creative_center
 from research.creative_center import (
     BASE_URL,
     HASHTAG_LIST_PATH,
@@ -482,3 +483,66 @@ def test_live_creative_center_end_to_end(clean_b5_tables):
     assert stored[0] == "digest"
     assert stored[1] == body
     assert set(stored[2]) == set(model.row_ids)
+
+
+# ---------------------------------------------------------------------------
+# The Games industry filter
+# ---------------------------------------------------------------------------
+
+
+def test_the_industry_id_is_an_int_because_the_request_field_is():
+    """
+    THE BUG THAT MADE THE CONSTANT UNUSABLE, measured 2026-09-16. It was
+    annotated `str` and passed straight into the JSON body, and the surface
+    refuses that outright:
+
+        HTTP 400 {"code":"InvalidRequest","message":"... industryID: invalid
+        request value, expected int, actual value: 25000000000 (string)"}
+
+    A 400 becomes `CreativeCenterUnavailable` here, so filling in the constant
+    as the old TODO described would have taken the one working research source
+    DARK rather than filtering it. The response field `industryIDs` really is
+    coerced to strings by this module's parser -- the trap is that the request
+    field is named almost the same thing and is not the same value space.
+    """
+    assert isinstance(creative_center.GAMES_INDUSTRY_ID, int)
+
+
+def test_a_string_industry_id_is_refused_before_the_request_is_made():
+    """
+    Refused HERE, not by the surface -- `period_days`' rule one line up. A
+    caller that sent the string would read the resulting 400 as "Creative
+    Center is unavailable" and file a source outage that never happened.
+    """
+    with pytest.raises(ValueError, match="must be an int"):
+        creative_center.fetch_trending_hashtags(industry_id="25000000000")
+
+
+def test_the_games_id_is_the_one_verified_by_content_not_a_neighbour():
+    """
+    IDENTIFIED BY WHAT IT RETURNS, across four independent windows (7d/30d x
+    US/GB): `ocarinaoftime`, `marvelrivals`, `2k27`, `mw4`, `fpl`, `goplay`.
+    Its neighbours are unmistakably other industries -- 20000000000 is apps
+    (`hypic`, `capcutpioneer`, `chatgptprompts`) and 22000000000 is fashion
+    (`nyfw`, `ootdinspo`, `autumnfashion`).
+
+    This assertion is a REGRESSION GUARD on a measured value, not a claim that
+    the number is documented anywhere: a wrong id answers 200 with an empty
+    list, so it would fail silently rather than loudly, and the cross-window
+    agreement above is the only evidence there is.
+    """
+    assert creative_center.GAMES_INDUSTRY_ID == 25_000_000_000
+
+
+def test_the_snapshot_defaults_to_the_games_feed():
+    """
+    Unfiltered, this endpoint returns the three most popular hashtags on all of
+    TikTok. That is how `#dollyparton` and `#haydenpanettiere` were filed as
+    research findings for a card game on 2026-09-14.
+    """
+    import inspect
+
+    default = inspect.signature(
+        creative_center.snapshot_trends
+    ).parameters["industry_id"].default
+    assert default == creative_center.GAMES_INDUSTRY_ID
