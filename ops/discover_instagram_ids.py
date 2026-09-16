@@ -98,6 +98,37 @@ def _get(client: httpx.Client, path: str, token: str, **params: Any) -> dict:
         raise SystemExit(f"Graph API returned non-JSON for /{path}: {body[:300]}")
 
 
+def _app_secret_shape_warning(app_secret: str) -> str | None:
+    """
+    Whether the app secret LOOKS wrong, without ever showing it.
+
+    A hidden prompt cannot be proofread, and a paste that drops a character or
+    picks up a newline stays invisible until Graph answers "Bad signature" --
+    an error that names nothing and reads like a token problem, sending the
+    operator back to re-issue a token that was never wrong. Meta app secrets
+    are 32 hex characters, so the two failure modes a paste actually has,
+    wrong length and non-hex content, are both checkable here for free.
+
+    A WARNING, never a refusal: this is an observation about a format, not a
+    specification, and a script that refused on it would be unfixable the day
+    Meta changes it. The LENGTH is reported because it is the one fact that
+    separates a truncated paste from a genuinely wrong secret, and it
+    discloses nothing about the value.
+    """
+    if len(app_secret) != 32:
+        return (
+            f"that is {len(app_secret)} characters; Meta app secrets are "
+            f"normally 32. A short paste is the usual cause -- hidden prompts "
+            f"cannot be proofread."
+        )
+    if any(c not in "0123456789abcdefABCDEF" for c in app_secret):
+        return (
+            "that contains characters outside 0-9a-f; Meta app secrets are "
+            "normally hex. Check for a stray quote or a trailing newline."
+        )
+    return None
+
+
 def _diagnose_no_pages(client: httpx.Client, token: str) -> None:
     """
     `/me/accounts` was empty. Say WHY, from the API, instead of guessing.
@@ -208,6 +239,13 @@ def main() -> int:
         print("app id and secret are both required for the exchange; aborting.")
         return 2
 
+    shape = _app_secret_shape_warning(app_secret)
+    if shape is not None:
+        print(f"\n      NOTE: {shape}")
+        if input("      continue anyway? [y/N]: ").strip().lower() != "y":
+            print("      aborted; nothing was sent.")
+            return 2
+
     with httpx.Client(timeout=30, follow_redirects=True) as client:
         # -- 1. long-lived exchange ------------------------------------------
         print("\n[1/4] exchanging for a long-lived token...")
@@ -222,6 +260,24 @@ def main() -> int:
         )
         scrubbed = _scrub(exchange.text, short_token, app_secret)
         if exchange.status_code != 200:
+            if "Bad signature" in exchange.text:
+                # Worth its own message because the error names nothing and
+                # reads like a token problem, which sends the operator back to
+                # the Explorer to re-issue a token that was never wrong.
+                raise SystemExit(
+                    "      exchange failed: BAD SIGNATURE.\n\n"
+                    f"      That means exactly one thing -- the app secret does"
+                    f" not match\n"
+                    f"      app id {app_id}. It is NOT your token, which Graph"
+                    f" never got\n"
+                    f"      as far as checking.\n\n"
+                    "      App Settings > Basic > App Secret > Show, and copy"
+                    " the whole\n"
+                    "      value. A dropped character is the usual cause and is"
+                    " invisible\n"
+                    "      at a hidden prompt -- re-run and watch for the"
+                    " length warning."
+                )
             raise SystemExit(
                 f"      exchange failed (HTTP {exchange.status_code}):\n"
                 f"      {scrubbed[:500]}"
