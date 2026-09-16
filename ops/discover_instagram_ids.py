@@ -223,6 +223,17 @@ def main() -> int:
         help=f"competitor username to verify business_discovery with "
              f"(default: {DEFAULT_PROBE})",
     )
+    ap.add_argument(
+        "--page-id",
+        help=(
+            "address a Page DIRECTLY instead of enumerating /me/accounts. "
+            "Use this when the scopes are granted but the Page list comes "
+            "back empty -- Facebook Login for Business grants permissions and "
+            "ASSETS separately, so a Page can be administered and still be "
+            "absent from /me/accounts while remaining perfectly addressable "
+            "by id."
+        ),
+    )
     args = ap.parse_args()
 
     print(f"Graph API {API_VERSION}\n")
@@ -292,19 +303,50 @@ def main() -> int:
         )
 
         # -- 2. pages and their attached IG accounts -------------------------
-        print("[2/4] listing Pages this token can see...")
-        pages = _get(
-            client,
-            "me/accounts",
-            long_token,
-            fields=(
-                "id,name,access_token,"
-                "instagram_business_account{id,username}"
-            ),
-        ).get("data") or []
+        if args.page_id:
+            # DIRECT ADDRESSING, for the case /me/accounts cannot serve.
+            # Facebook Login for Business grants permissions and ASSETS
+            # separately: every scope can be granted while no Page is shared,
+            # and then the Page list is empty even though the Page is
+            # administered and perfectly addressable by id. Asking for it by
+            # name skips the enumeration that was never the point.
+            print(f"[2/4] addressing Page {args.page_id} directly...")
+            page = _get(
+                client,
+                args.page_id,
+                long_token,
+                fields="id,name,access_token,"
+                       "instagram_business_account{id,username}",
+            )
+            ig = page.get("instagram_business_account") or {}
+            if not ig.get("id"):
+                raise SystemExit(
+                    f"      Page {page.get('name')!r} is reachable, but has no\n"
+                    f"      instagram_business_account attached. That field\n"
+                    f"      appears only when an IG BUSINESS or CREATOR account\n"
+                    f"      is connected to the Page, which is exactly what\n"
+                    f"      business_discovery requires. Connect one in the\n"
+                    f"      Page's Linked Accounts settings.\n\n"
+                    f"      Reaching the Page at all proves the token and the\n"
+                    f"      asset grant are fine; this is a Page<->Instagram\n"
+                    f"      connection problem, not a credential one."
+                )
+            pages = [page]
+            print(f"      ok -- {page.get('name')}")
+        else:
+            print("[2/4] listing Pages this token can see...")
+            pages = _get(
+                client,
+                "me/accounts",
+                long_token,
+                fields=(
+                    "id,name,access_token,"
+                    "instagram_business_account{id,username}"
+                ),
+            ).get("data") or []
 
-        if not pages:
-            _diagnose_no_pages(client, long_token)
+            if not pages:
+                _diagnose_no_pages(client, long_token)
 
         candidates = []
         for page in pages:
