@@ -13,6 +13,7 @@ from connectors.fakes.base import FakeAdapterBase
 from connectors.fakes.fake_creative_center import FakeCreativeCenter
 from connectors.fakes.fake_generation import FakeGenerationBackend
 from connectors.fakes.fake_higgsfield import FakeHiggsfieldCLI
+from connectors.fakes.fake_instagram_graph import FakeInstagramGraph
 from connectors.fakes.fake_notification import FakeNotificationPort
 from connectors.fakes.fake_research import FakeResearchBackend
 from connectors.fakes.fake_tiktok import (
@@ -29,6 +30,7 @@ __all__ = [
     "FakeCreativeCenter",
     "FakeGenerationBackend",
     "FakeHiggsfieldCLI",
+    "FakeInstagramGraph",
     "FakeNotificationPort",
     "FakeResearchBackend",
     "FakeTikTokPublisher",

@@ -32,6 +32,7 @@ from connectors.fakes import (
     FakeNotificationPort,
     FakeResearchBackend,
     FakeTikTokPublisher,
+    FakeInstagramGraph,
     FakeYouTube,
     FakeZernioPublisher,
     get_tiktok_publisher,
@@ -151,6 +152,24 @@ FAKES = {
         # `data.query_id` in `fake_research` below, that shape was measured: it
         # is verbatim what the live surface returns for an unrecognised country
         # code, `items: []` with `BaseResp.StatusCode: 0`.
+        "id_path": ("result_count",),
+    },
+    "FakeInstagramGraph": {
+        "factory": FakeInstagramGraph,
+        "port": ResearchPort,
+        "primary": lambda fake: fake.fetch({"username": "ginrummystars"}),
+        # DOC-GROUNDED 2026-09-16, the same weaker claim FakeYouTube makes and
+        # for the same reason: composed from Meta's published
+        # `business_discovery` field set, not captured off the wire, because no
+        # token is stored on this machine yet.
+        #
+        # `result_count` rather than an id, for FakeCreativeCenter's reason --
+        # a read-only source has no id to null. The `partial_write` body is an
+        # ACCOUNT THAT RESOLVES AND THEN HAS NOTHING: HTTP 200 with
+        # `media.data: []`, which is what this edge returns for a business
+        # account that has posted nothing, and also what it would return if the
+        # edge quietly changed shape. The ingest treats those as the same
+        # LOUD outcome rather than as normal.
         "id_path": ("result_count",),
     },
     "FakeYouTube": {
