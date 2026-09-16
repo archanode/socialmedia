@@ -11,28 +11,43 @@ like a permissions problem. So this asks the API which is which.
 NOTHING SECRET IS EVER PRINTED OR PASSED ON argv. The short-lived token is read
 from a hidden prompt, for `ops/store_secret.py`'s reason -- a secret in argv is
 in your shell history and visible to any process that can list the process
-table. The long-lived token is written straight into the machine-scoped store
-and never shown. What IS printed is the discovery: which Pages the token can
+table. The stored token is written straight into the machine-scoped store and
+never shown. What IS printed is the discovery: which Pages the token can
 see, which of them have an Instagram account attached, and which one was
 chosen.
 
 WHAT IT DOES, in order:
 
-  1. Exchanges the short-lived token for a LONG-LIVED one (~60 days). A
-     short-lived token expires in about an hour, so storing one would give a
-     research source that works this afternoon and is dead tomorrow -- a
-     failure that looks like the API breaking rather than like a setup step
-     nobody finished.
-  2. Walks `/me/accounts` for Pages, and reads `instagram_business_account`
-     off each. That field is present only on a Page with an IG Business or
-     Creator account connected, which is exactly the precondition
-     `business_discovery` needs -- so its absence is the diagnosis, not a
-     mystery.
+  1. Exchanges the short-lived USER token for a long-lived one (~60 days). A
+     Graph Explorer token expires in about an hour, so an exchange is not
+     optional -- and the exchange has to happen on the USER token, which is
+     the only one `fb_exchange_token` accepts.
+  2. Walks `/me/accounts`, reading `access_token` and
+     `instagram_business_account` off each Page. That second field is present
+     only on a Page with an IG Business or Creator account connected, which is
+     exactly `business_discovery`'s precondition -- so its absence is the
+     diagnosis rather than a mystery.
   3. Confirms the chosen account can actually run a `business_discovery`
-     query, against a competitor handle from the database. This is the step
-     that matters: everything before it proves the credential EXISTS, and only
-     this proves it WORKS.
-  4. Stores `instagram_graph_token` and `instagram_business_account_id`.
+     query, USING THE PAGE TOKEN, against a competitor handle from our own
+     database. Everything before this proves the credential EXISTS; only this
+     proves it WORKS.
+  4. Stores the PAGE token and the IG account id.
+
+THREE TOKENS PASS THROUGH HERE AND ONLY ONE IS STORED, which is the thing most
+likely to be got wrong by hand:
+
+  * the SHORT-LIVED USER token you paste -- an input, discarded;
+  * the LONG-LIVED USER token -- used only to call `/me/accounts`, discarded;
+  * the PAGE token, read off that Page -- THE ONE THAT IS STORED.
+
+`business_discovery` is an edge on an IG Business account, and an IG Business
+account is reached through the Page it is connected to, so the Page token is
+the credential those calls take. Storing the user token instead would leave a
+setup that passes every check here and then fails on the first real ingest.
+
+The Page token is also the better one to keep: a Page token derived from a
+LONG-LIVED user token does not carry the user token's ~60-day clock, so this
+credential outlives the one it came from.
 
 Run:  python -m ops.discover_instagram_ids
       python -m ops.discover_instagram_ids --dry-run     (discover, store nothing)
@@ -145,7 +160,10 @@ def main() -> int:
             client,
             "me/accounts",
             long_token,
-            fields="id,name,instagram_business_account{id,username}",
+            fields=(
+                "id,name,access_token,"
+                "instagram_business_account{id,username}"
+            ),
         ).get("data") or []
 
         if not pages:
@@ -190,7 +208,17 @@ def main() -> int:
                 raise SystemExit("      not a listed choice; aborting.")
 
         account_id = str(ig["id"])
+        page_token = page.get("access_token")
+        if not page_token:
+            raise SystemExit(
+                "      this Page returned no access_token. business_discovery "
+                "is called with a PAGE token, not the user token -- see the "
+                "module docstring. The field is missing when the token lacks "
+                "pages_show_list, or when the user is not an admin of this "
+                "Page."
+            )
         print(f"      using @{ig.get('username')} (id {account_id})")
+        print(f"      page token derived from Page {page.get('id')}")
 
         # -- 3. the only step that proves it WORKS ---------------------------
         print(f"[3/4] verifying business_discovery against @{args.probe}...")
@@ -201,10 +229,12 @@ def main() -> int:
                     f"business_discovery.username({args.probe})"
                     f"{{followers_count,media.limit(1){{permalink,like_count}}}}"
                 ),
-                "access_token": long_token,
+                "access_token": page_token,
             },
         )
-        probe_body = _scrub(probe.text, long_token, short_token, app_secret)
+        probe_body = _scrub(
+            probe.text, page_token, long_token, short_token, app_secret
+        )
         if probe.status_code != 200:
             raise SystemExit(
                 f"      business_discovery FAILED (HTTP {probe.status_code}):\n"
@@ -234,7 +264,7 @@ def main() -> int:
     from ops.secrets import set_secret
 
     print("[4/4] storing...")
-    set_secret(TOKEN_ENTRY, long_token)
+    set_secret(TOKEN_ENTRY, page_token)
     set_secret(ACCOUNT_ID_ENTRY, account_id)
     print(f"      {TOKEN_ENTRY}: stored (not shown)")
     print(f"      {ACCOUNT_ID_ENTRY}: {account_id}")

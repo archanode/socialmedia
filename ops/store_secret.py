@@ -123,10 +123,11 @@ KNOWN = {
         "product and Facebook Login for Business. This is a READ-ONLY "
         "research credential and is NOT the publishing path -- publishing "
         "goes through Zernio (D-29), and the two must not be merged: a token "
-        "that can post is a token whose leak posts. Long-lived tokens expire "
-        "in ~60 days; `--check` tells you it is present, not that it is still "
-        "valid, and only the live test in tests/test_instagram_graph.py can "
-        "say that."
+        "that can post is a token whose leak posts. A Page token derived from "
+        "a long-lived user token outlives that user token's ~60-day clock, but "
+        "is still revocable by a password change or a permissions edit; "
+        "`--check` tells you it is present, not that it is still valid, and "
+        "only the live test in tests/test_instagram_graph.py can say that."
     ),
     "instagram_business_account_id": (
         "The numeric IG Business account id the business_discovery query is "
