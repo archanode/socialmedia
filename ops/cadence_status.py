@@ -1,0 +1,106 @@
+"""
+Which cadences are switched ON, and which have actually RUN.
+
+WHY THIS EXISTS. Every `*_trigger_enabled` flag is read ONCE, at service
+startup, when `orchestrator/scheduler.py` decides whether to register the job.
+So a flag is true in three quite different senses and an operator has had no
+way to tell them apart:
+
+  * true in `config/invariants.yaml`           -- you edited the file
+  * true in the RUNNING service                -- you also restarted it
+  * actually firing                            -- the cron slot has come round
+
+`ops/validate_invariants.py` answers none of these: it checks the governance
+GETTERS -- spend caps, thresholds, floors -- and the trigger flags are not in
+that set, so it prints an identical clean report whether a cadence is on or
+off. The gap was found on 2026-09-16 when an operator ran it immediately after
+editing `learning_trigger_enabled` and reasonably read the green output as
+confirmation.
+
+The scheduler logs nothing on registration either, so there is no event to
+query. What there IS, for every pipeline, is `pipeline_runs`: a row appears the
+first time the job fires. That is the only evidence that survives a restart and
+it is what this reads.
+
+READ-ONLY. It changes nothing and is safe to run at any time.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+
+from config import settings
+from db.client import get_conn
+
+#: (flag getter name, pipeline_type, roughly how often it should fire).
+#:
+#: The cadence text is for a human reading the output next to a "last run"
+#: timestamp -- it is documentation, not a check. Asserting a schedule here
+#: would be a second copy of the numbers that live beside each stage, and
+#: `research_stage.py`'s own rule is that two copies of a schedule disagree
+#: eventually and the wrong one is always the one nobody reads.
+CADENCES = (
+    ("generation_trigger_enabled", "generation", "every 30 min"),
+    ("research_trigger_enabled", "research", "weekly, Mondays"),
+    ("strategy_trigger_enabled", "strategy", "monthly + weekly calendar"),
+    ("learning_trigger_enabled", "learning", "daily"),
+)
+
+
+def main() -> int:
+    now = dt.datetime.now(dt.timezone.utc)
+    print(f"CADENCE STATUS  ({now:%Y-%m-%d %H:%M} UTC)")
+    print("=" * 74)
+    print(f"{'pipeline':<12} {'flag':<8} {'runs':>6}  {'last run':<22} status")
+    print("-" * 74)
+
+    with get_conn() as conn:
+        for getter_name, pipeline_type, cadence in CADENCES:
+            getter = getattr(settings, getter_name, None)
+            try:
+                # refresh=True so this reads the FILE, not a value cached in
+                # this process -- the whole question is what is on disk now.
+                enabled = getter(refresh=True) if getter else None
+            except TypeError:
+                enabled = getter()
+            except Exception as exc:  # a malformed file must not hide the rest
+                enabled = f"ERR {type(exc).__name__}"
+
+            row = conn.execute(
+                "SELECT count(*), max(started_at) FROM pipeline_runs "
+                " WHERE pipeline_type = %s",
+                (pipeline_type,),
+            ).fetchone()
+            runs, last = row[0], row[1]
+
+            latest_status = None
+            if last is not None:
+                latest_status = conn.execute(
+                    "SELECT status FROM pipeline_runs "
+                    " WHERE pipeline_type = %s ORDER BY id DESC LIMIT 1",
+                    (pipeline_type,),
+                ).fetchone()[0]
+
+            flag = "ON" if enabled is True else ("off" if enabled is False else str(enabled))
+            when = "never" if last is None else f"{last:%Y-%m-%d %H:%M} UTC"
+            print(
+                f"{pipeline_type:<12} {flag:<8} {runs:>6}  {when:<22} "
+                f"{latest_status or '-'}"
+            )
+            print(f"{'':<12} {cadence}")
+
+        print("-" * 74)
+        scores = conn.execute("SELECT count(*) FROM post_scores").fetchone()[0]
+        playbook = conn.execute("SELECT count(*) FROM playbook").fetchone()[0]
+        print(f"post_scores: {scores}    playbook entries: {playbook}")
+
+    print()
+    print("A flag reading ON with `runs: 0` means the file says yes and the")
+    print("RUNNING service has not been restarted since -- the scheduler reads")
+    print("these once, at startup. Restart, then look again after the cadence's")
+    print("next slot.")
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())
