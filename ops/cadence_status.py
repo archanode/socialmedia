@@ -31,19 +31,63 @@ import datetime as dt
 
 from config import settings
 from db.client import get_conn
+from orchestrator.scheduler import GENERATION_INTERVAL_MINUTES
+from orchestrator.stages.learning_stage import (
+    LEARNING_DAY_OF_MONTH,
+    LEARNING_HOUR,
+    LEARNING_MINUTE,
+)
+from orchestrator.stages.research_stage import (
+    RESEARCH_DAY_OF_WEEK,
+    RESEARCH_HOUR,
+    RESEARCH_MINUTE,
+)
+from orchestrator.stages.strategy_stage import (
+    STRATEGY_DAY_OF_MONTH,
+    STRATEGY_HOUR,
+    STRATEGY_MINUTE,
+)
 
-#: (flag getter name, pipeline_type, roughly how often it should fire).
+#: (flag getter name, pipeline_type, cadence text DERIVED from the scheduler's
+#: own constants).
 #:
-#: The cadence text is for a human reading the output next to a "last run"
-#: timestamp -- it is documentation, not a check. Asserting a schedule here
-#: would be a second copy of the numbers that live beside each stage, and
-#: `research_stage.py`'s own rule is that two copies of a schedule disagree
-#: eventually and the wrong one is always the one nobody reads.
+#: THIS USED TO BE FOUR HAND-WRITTEN STRINGS AND ONE OF THEM WAS WRONG. The
+#: original comment here said that asserting a schedule would be "a second copy
+#: of the numbers that live beside each stage" and that two copies "disagree
+#: eventually and the wrong one is always the one nobody reads" -- then wrote
+#: the second copy in prose anyway. Learning was labelled `daily`. It is
+#: MONTHLY: `LEARNING_DAY_OF_MONTH = "8"` at 05:15 UTC, one week clear of the
+#: cascade's day 1 so two governance writers never race for the same incumbent.
+#:
+#: The consequence was not cosmetic. An operator enabling `learning_trigger_
+#: enabled` and reading `daily` expects `post_scores` to start climbing
+#: tonight; the true answer on 2026-09-17 was "not before 2026-10-08". Found
+#: 2026-09-17 by reading `learning_stage.py` next to this table.
+#:
+#: So the strings are now IMPORTED and formatted, never retyped. One copy.
 CADENCES = (
-    ("generation_trigger_enabled", "generation", "every 30 min"),
-    ("research_trigger_enabled", "research", "weekly, Mondays"),
-    ("strategy_trigger_enabled", "strategy", "monthly + weekly calendar"),
-    ("learning_trigger_enabled", "learning", "daily"),
+    (
+        "generation_trigger_enabled",
+        "generation",
+        f"every {GENERATION_INTERVAL_MINUTES} min",
+    ),
+    (
+        "research_trigger_enabled",
+        "research",
+        f"weekly, {RESEARCH_DAY_OF_WEEK} {RESEARCH_HOUR:02d}:{RESEARCH_MINUTE:02d} UTC",
+    ),
+    (
+        "strategy_trigger_enabled",
+        "strategy",
+        f"monthly, day {STRATEGY_DAY_OF_MONTH} "
+        f"{STRATEGY_HOUR:02d}:{STRATEGY_MINUTE:02d} UTC (+ weekly calendar)",
+    ),
+    (
+        "learning_trigger_enabled",
+        "learning",
+        f"monthly, day {LEARNING_DAY_OF_MONTH} "
+        f"{LEARNING_HOUR:02d}:{LEARNING_MINUTE:02d} UTC",
+    ),
 )
 
 
@@ -94,11 +138,28 @@ def main() -> int:
         playbook = conn.execute("SELECT count(*) FROM playbook").fetchone()[0]
         print(f"post_scores: {scores}    playbook entries: {playbook}")
 
+        # THE RESTART IS EVIDENCE, NOT AN INFERENCE. The closing note here
+        # used to read "`runs: 0` means ... the RUNNING service has not been
+        # restarted since" as a flat statement. For a MONTHLY cadence that
+        # sentence is wrong 30 days out of 30 -- `runs: 0` on the 17th means
+        # the slot has not come round, and says nothing about restarts. The
+        # orchestrator emits `orchestrator.started` on boot, so the question
+        # has an actual answer and this reads it rather than guessing.
+        started = conn.execute(
+            "SELECT max(ts) FROM events WHERE category = 'orchestrator.started'"
+        ).fetchone()[0]
+
     print()
-    print("A flag reading ON with `runs: 0` means the file says yes and the")
-    print("RUNNING service has not been restarted since -- the scheduler reads")
-    print("these once, at startup. Restart, then look again after the cadence's")
-    print("next slot.")
+    if started is None:
+        print("service last started: NO `orchestrator.started` EVENT ON RECORD.")
+    else:
+        print(f"service last started: {started:%Y-%m-%d %H:%M} UTC")
+    print()
+    print("Read the two columns together. A flag is ON in the FILE; the service")
+    print("reads every flag once, at startup, so a flag edited after the start")
+    print("time above is not yet live. `runs: 0` on top of a live flag means")
+    print("only that the cadence's slot has not come round -- for a monthly")
+    print("pipeline that is the normal reading for most of the month.")
     return 0
 
 
