@@ -27,7 +27,11 @@
 
 name: ClickBid
 slug: clickbid
-status: draft
+# ACTIVE since 2026-09-17 (operator). All five pipelines select
+# `WHERE status = 'active'`, so from here ClickBid is enrolled in every
+# tick. `autonomy_level` stays null, which resolves to GATED -- every post
+# still waits for Telegram approval.
+status: active
 
 # --- What it is -------------------------------------------------------------
 # Read by `strategy.directives.identity_for` and injected into all four cascade

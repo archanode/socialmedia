@@ -389,14 +389,20 @@ def test_the_closest_competitor_absence_is_recorded_as_a_finding(record):
     assert "uncontested" in gravy["finding"].lower()
 
 
-def test_the_asset_stays_draft_until_the_open_questions_are_closed(record):
+def test_the_asset_is_active_and_still_gated(record):
     """
-    All five pipelines select `WHERE status = 'active'`. Flipping this early
-    enrols ClickBid in every tick against a record that still carries a
-    placeholder handle, which raises on each one.
+    Activated 2026-09-17, once the record, kit, both channels and the
+    competitor set were each verified by LOADING them rather than by being
+    written down.
+
+    `autonomy_level` stays null, and that is the half that matters now: NULL
+    resolves to GATED, so every ClickBid post waits for Telegram approval. Only
+    the exact string `unattended` publishes without asking -- no case folding,
+    no trimming. Active and unattended are different decisions and only one of
+    them has been made.
     """
-    assert record["status"] == "draft"
-    assert record["autonomy_level"] is None, "NULL resolves to gated, which is the right default"
+    assert record["status"] == "active"
+    assert record["autonomy_level"] is None, "active is not the same as unattended"
     open_ids = {q["id"] for q in record["open_questions"]}
     # Resolved 2026-09-17 and REMOVED rather than marked done -- an open list
     # that accumulates closed items stops being read.
