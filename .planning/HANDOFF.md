@@ -93,6 +93,75 @@ back to Games), and declares `research_industry_id: 25000000000` in both shipped
 records so nothing goes dark. Seventh instance of "a constant that is right with one
 asset and wrong with two", and the first one caught BEFORE the second asset hit it.
 
+### 3b. ClickBid IS BUILT. Third asset, first non-game. Still `draft`.
+
+`assets.id=8`, record at `config/assets/clickbid.yaml`, brand kit installed,
+both channels seeded (`channels.id=8` facebook, `id=9` instagram, both
+`@clickbidio`), two competitors seeded. 27 tests in
+`tests/test_clickbid_record.py` -- the "nothing validates an asset before it
+spends money" check the launch checklist said did not exist.
+
+**Three defects the operator's source document would have shipped**, all found
+by running the loaders rather than reading them:
+
+* **The record nearly denied its own best sentence.** Its `never_say` listed
+  bare `income`/`salary` while its approved framings are "Pocket money, not an
+  income" and "Anyone promising a salary from playing games is lying to you."
+  Banned in PHRASES only now. Proven: 18 approved lines, zero term hits.
+* **Every tracking link would have been a 404.** A trailing slash in
+  `attribution.base_url` is a MODE SWITCH -- it means "append the uuid as a
+  path segment", which is how ginrummysuper's redirector routes (`/g/<uuid>`).
+  clickbid.io has no such route. Nothing checks that a tracking URL resolves.
+* **The top risk is held by a model, not a regex.** `check_caption("Earn $50 a
+  day playing games")` returns ZERO hits -- an earnings figure tied to a time
+  unit is a pattern, not a phrase. It is caught by the safety gate, which reads
+  the prose rules. Defence in depth, and a weaker guarantee; the record says so.
+
+**Two measured negatives, both worth more than the values they replace:**
+
+* **The Creative Center has no rewards/coupons/loyalty industry.** All 19 live
+  industries enumerated and identified by content; the map is recorded beside
+  `GAMES_INDUSTRY_ID`. The two that look closest are the two positioning red
+  lines -- 13e9 Financial Services (`memecoins`, `moneygoals`) and 24e9
+  Business & Careers (`working9to5`, `businessowner`). Pointing either at this
+  asset would put the framings most likely to cost it its ad accounts in front
+  of the CMO weekly, labelled as evidence. `research_industry_id` stays absent.
+* **GravyPass -- the only true like-for-like -- has no social presence at all.**
+  Checked its site and its terms page directly. The wallet-pass rewards
+  category is uncontested on organic social. Swagbucks is NOT seeded: findable
+  and almost certainly genuine, but unreachable from a publisher-controlled
+  surface, and it runs regional pages plus fan groups.
+
+**One cross-asset hazard with no code behind it:** ClickBid may advertise Gin
+Rummy Super. If GRS offers run through ClickBid, `ginrummysuper.yaml`'s own
+`never_say` rules -- including `fair_play_and_opponents`, its self-declared
+highest-exposure item -- constrain what ClickBid may say about GRS. Two
+compliance records, no reconciliation anywhere.
+
+### 3c. THE STALE-BUILD CHECK TOOK TWO ATTEMPTS AND IS STILL UNPROVEN
+
+The 14:25 restart recorded `git_sha: null` AGAIN, after `005647e` had
+supposedly fixed it. Read that as the headline: two consecutive restarts
+produced a null and no explanation.
+
+`005647e` was right that LocalSystem could not find git by name, and
+insufficient. The repo is owned by `MOBILEDESK\dangh`; the service runs as
+LocalSystem; git refuses a repo owned by another user (`detected dubious
+ownership`, exit 128). `3d7107a` passes `-c safe.directory=<REPO_ROOT>` on the
+command line -- scoped, never `*`, never written to a gitconfig.
+
+**The deeper defect, and the transferable lesson:** `_current_git_sha` returned
+None on a non-zero exit with NO LOG LINE. So the first fix could not be
+evaluated at all -- the restart taught us only "still null". Every test the
+first round added mocked the function or checked a path that resolves on the
+operator's account, so not one ran the failure branch. Now the exit code and
+stderr are logged and the startup marker carries `git_sha_unavailable`.
+
+**STILL UNPROVEN and stated rather than implied:** no SYSTEM-context run has
+confirmed the ownership refusal was the cause. Evidence is circumstantial and
+consistent. **The next restart settles it** -- `orchestrator.started` will carry
+either a 40-char sha or a reason string. Check it.
+
 ### 4. Also found, not yet acted on
 
 * **`assets.id=9` is `voicecenter`, `draft`, with ZERO references anywhere in the
