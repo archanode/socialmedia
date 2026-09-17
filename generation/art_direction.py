@@ -337,6 +337,21 @@ def _lesson_for(gate: str, detail: dict) -> str | None:
         fired = [f for f in _SAFETY_FLAGS if detail.get(f)]
         if not fired:
             return None
+        # ADVISORY FINDINGS STILL TEACH. Since 2026-09-17
+        # `gambling_positioning_violation` does not stop a post, so the verdict
+        # reads `passed: true` with the flag set -- and a lesson builder that
+        # only looked at `passed` would drop exactly the case the operator
+        # asked to be told about. Shipping it and learning nothing from it
+        # would be the worst of both halves.
+        advisory = set(detail.get("advisory_violations") or ())
+        if advisory and not set(fired) - advisory:
+            said = str(detail.get("finding") or "").strip()
+            return (
+                f"SAFETY flagged a recent frame for this brand but did NOT "
+                f"block it ({', '.join(fired)}): "
+                + (said or "no element was named, so the cause is not on record")
+                + ". It was published. Treat it as a steer, not a rule."
+            )
         said = str(detail.get("finding") or "").strip()
         tail = (
             said
@@ -448,7 +463,14 @@ def recent_gate_failure_lessons(
             continue
         for gate in _REPORTABLE_GATES:
             detail = qa.get(gate)
-            if not isinstance(detail, dict) or detail.get("passed") is not False:
+            if not isinstance(detail, dict):
+                continue
+            # `passed is False` OR an advisory finding. A gate that flagged
+            # something and let the post through still has something to teach,
+            # and since 2026-09-17 that is a whole category of verdict.
+            if detail.get("passed") is not False and not detail.get(
+                "advisory_violations"
+            ):
                 continue
             if detail.get("skipped"):
                 # A skipped verdict is a CONSEQUENCE of an earlier gate having
@@ -601,28 +623,29 @@ _DIRECTION_CHARTER = (
     "`scene_prompt` is for the IMAGE MODEL: subject, setting, light, "
     "composition. A caption brief written into the scene field is how copy "
     "ends up rendered as lettering inside the picture, so keep them apart.\n\n"
-    "TEXT THAT IS PART OF THE SUBJECT has to be real. If the scene contains "
-    "playing cards, dice, a scoreboard, a screen or a label, the values on them "
-    "are read by people who know the game and a wrong one is the thing they "
-    "notice first. Ask for ranks and suits that exist and agree with their "
-    "pips, hands that are legal, and faces the right way up -- or compose so "
-    "the values are not legible at all, which is usually the stronger picture. "
-    "A hand of \"K 2 4 1 6 R\" passed every automated gate on 2026-09-11 and "
-    "was rejected by all fifteen audience personas.\n\n"
-    "BUT THE GAME STILL HAS TO BE VISIBLY THE GAME. Hiding the values is not "
-    "the same as hiding the cards, and the second one is its own failure. "
-    "Later the same day a scene written to keep ranks unreadable came back as "
-    "two people at a kitchen table with a mug, the deck a small shapeless "
-    "object in one hand: every gate passed, and thirteen of fifteen personas "
-    "rejected it because nothing in the frame said card game. An advert for a "
-    "card game in which nobody can see a card is worse than one with a wrong "
-    "rank in it.\n\n"
-    "So ask for cards that READ as cards and are unmistakably in play -- a "
-    "fanned hand held up, patterned backs facing camera, a spread or a discard "
-    "pile on the table, a card caught mid-deal -- large enough in frame to be "
-    "recognised at a glance on a phone. Unreadable RANKS, obvious CARDS. Both "
-    "at once is the requirement; either one alone has now failed in "
-    "production.\n\n"
+    "TEXT AND VALUES THAT ARE PART OF THE SUBJECT have to be real. If the "
+    "scene contains anything a viewer can READ -- letters, numbers, a score, a "
+    "screen, a label, a card, a tile, a dial -- the people who know this "
+    "product read it first and a wrong one is the thing they notice. Ask for "
+    "values that exist and are internally consistent, or compose so they are "
+    "not legible at all, which is usually the stronger picture.\n\n"
+    "BUT THE PRODUCT STILL HAS TO BE VISIBLY THE PRODUCT. Hiding the values is "
+    "not the same as hiding the thing itself, and the second is its own "
+    "failure. Whatever this asset's product is, it must be unmistakable in the "
+    "frame at a glance on a phone -- large enough, in play, and doing the thing "
+    "it is for. An advert for a product nobody can see in it is worse than one "
+    "with a wrong detail. Unreadable VALUES, obvious PRODUCT: both at once is "
+    "the requirement, and each one alone has failed in production.\n\n"
+    "WHAT THE PRODUCT IS COMES FROM THE ASSET, NOT FROM THIS CHARTER. You are "
+    "told the brand, its vertical and its own visual constraints below; direct "
+    "to those. Both rules above were learned on a CARD GAME on 2026-09-11 -- a "
+    "hand reading \"K 2 4 1 6 R\" passed every automated gate and was rejected "
+    "by all fifteen audience personas, and a scene written to keep ranks "
+    "unreadable came back as two people at a table with the deck a shapeless "
+    "object in one hand, which thirteen of fifteen rejected because nothing "
+    "said card game. That is EVIDENCE FOR THE RULE, dated and from one asset. "
+    "It is not an instruction to put cards, tables or decks in a brief for a "
+    "word game, a rewards app, or anything else that is not that product.\n\n"
     "A CARD HAS TWO DIFFERENT SIDES, AND IN VIDEO THAT BECOMES A RULE. "
     "Operator, 2026-09-14: generated clips showed a card with its patterned "
     "back to camera, and when the card was turned over the other side was a "
@@ -645,12 +668,15 @@ _DIRECTION_CHARTER = (
     "motion blur across the turn, a steep angle, shallow focus, the face "
     "cropped by the frame edge, a hand partly over it. Never by making both "
     "sides a back.\n\n"
-    "The safest shape is to keep turning cards out of the story: deal "
-    "face-down, hold a fanned hand backs-to-camera, push a discard pile "
-    "across the table. A shot that does not flip a card cannot get this "
-    "wrong. When the idea genuinely needs a reveal, write the face into the "
-    "prompt and blur it -- do not write a flip and leave the far side "
-    "unspecified.\n\n"
+    "The safest shape is to keep the turn out of the story altogether: a shot "
+    "that does not reveal the far side of anything cannot get this wrong. When "
+    "the idea genuinely needs a reveal, write the revealed side into the prompt "
+    "and blur it -- never write a flip and leave the far side unspecified.\n\n"
+    "THIS RULE IS ABOUT OBJECTS WITH TWO DIFFERENT SIDES, and it was learned on "
+    "a CARD GAME. If this asset's product has such an object -- a card, a tile, "
+    "a lid, a pack -- the rule applies to it. If it has none, the rule costs "
+    "you nothing and there is nothing here to obey. Do not put cards, decks or "
+    "discard piles into a brief for a product that has none.\n\n"
     "NO FACES IN VIDEO. Shoot hands, cards and the table -- not people. "
     "This is the rule that actually gets a video published, and it is not "
     "a style preference: it is measured. On 2026-09-11 two finished videos "
@@ -660,9 +686,14 @@ _DIRECTION_CHARTER = (
     "passed. The people were adults in both. A generated face of ambiguous "
     "age is simply a coin flip against a gate with no override path, and "
     "the credits are already spent when it lands.\n\n"
-    "So for the video lane: close and medium shots of hands dealing, "
-    "fanning, laying down and picking up cards; the spread on the table; "
-    "the discard pile; a hand hovering over a decision. Bodies may appear "
+    "So for the video lane: close and medium shots of HANDS USING THE "
+    "PRODUCT -- whatever using it looks like for this asset -- plus the "
+    "surface, screen or objects it is used on, and a hand hovering over a "
+    "decision. Take the specific actions from this brand's own record and its "
+    "visual constraints, not from this paragraph; the measurement that "
+    "produced this rule was made on a card game, and the finding that "
+    "transfers is FACES ARE THE RISK, not that the answer is always a deck of "
+    "cards. Bodies may appear "
     "from the shoulders down, sleeves and forearms are fine. Do not write a "
     "shot whose subject is a person's face, and do not place faces in the "
     "background either. It is also the stronger card-game footage: the game "
@@ -818,16 +849,21 @@ def build_direction_prompt(direction: ItemDirection) -> str:
                 if direction.topics_off_limits
                 else []
             ),
-            "WATCH THE SETTING AS WELL AS THE PROPS, and this is the one that "
-            "costs renders. A room that reads as a casino or a gambling hall "
-            "-- green baize, chips, a dealer's hands, a betting table -- is "
-            "refused on the ROOM, whatever your subject is doing in it, and "
-            "the props can be perfectly correct while the frame dies. On "
-            "2026-09-11 a finished 25-second cut for a card-game asset was "
-            "thrown away for exactly this, with every card rendered right: "
-            "the game was fine and the room was wrong. Put the subject "
-            "somewhere ordinary instead -- a kitchen table, a sofa, a cafe, a "
-            "park bench -- which says the same thing and implies none of it.",
+            "WATCH THE SETTING AS WELL AS THE SUBJECT. A frame can be refused "
+            "on its ROOM whatever the subject is doing in it: the props can be "
+            "perfectly correct while the setting implies something this "
+            "brand's record forbids. On 2026-09-11 a finished 25-second cut "
+            "for a CARD-GAME asset was thrown away for exactly this, with "
+            "every card rendered right -- the game was fine and the room read "
+            "as a gambling hall.\n\n"
+            "What counts as a forbidden setting is THIS asset's question, not "
+            "a standing list: read the positioning rules above and keep the "
+            "setting clear of anything that implies them. Choose a setting "
+            "that suits this product and its audience -- the record tells you "
+            "who they are and where they would be. Do not import another "
+            "brand's living room: a location that was the safe answer for a "
+            "card game is not automatically the safe answer here, and may not "
+            "even make sense for this product.",
             "",
             *(
                 [

@@ -56,6 +56,56 @@ from generation import compliance
 #: the order in the file IS the order at runtime and the two cannot drift.
 GATE_ORDER: tuple[str, ...] = ("spec", "phash", "vision_qa", "aesthetic", "safety")
 
+#: Gates that RUN and are RECORDED but do not stop a post. Operator, 2026-09-17.
+#:
+#: THE ARGUMENT, so the next reader can weigh it rather than just find it: a
+#: refused variant is a render already paid for in Higgsfield credits and Opus
+#: calls, thrown away, teaching nothing. Word-match lost thirteen items that way
+#: across 09-14 and 09-15. Where a gate is expressing a QUALITY OPINION, the
+#: operator would rather ship the post and feed the opinion back into the next
+#: direction than burn the render -- and `recent_gate_failure_lessons` is what
+#: makes the second half of that real.
+#:
+#: WHAT IS NOT HERE IS THE POINT. `safety.contains_minor`, `safety.nsfw`, the
+#: caption compliance filter and `text_fidelity` all still BLOCK, and the
+#: operator affirmed each one explicitly. They are not opinions about quality --
+#: they are one-way doors. A published image cannot be unpublished; a never-say
+#: term is the ad-account-ending kind of mistake (FTC exposure, for ClickBid);
+#: garbled words rendered into an image are permanent brand damage. A blocked
+#: post wastes one render, and a published policy violation can cost the channel
+#: and every future post on it.
+#:
+#: `aesthetic` is here because it is a taste score -- warped logos, artifacts,
+#: a 1-10 number. Its verdict is still written to `qa_json` and still reaches
+#: the art director as a lesson; it simply no longer destroys the render.
+ADVISORY_GATES: tuple[str, ...] = ("aesthetic",)
+
+#: The gates in `GATE_ORDER` that actually stop a post. Derived, never retyped:
+#: a second hand-maintained list is how the two disagree and the wrong one is
+#: the one nobody reads.
+BLOCKING_GATES: tuple[str, ...] = tuple(
+    g for g in GATE_ORDER if g not in ADVISORY_GATES
+)
+
+#: Safety findings that are ADVISORY rather than blocking. Operator, 2026-09-17.
+#:
+#: `gambling_positioning_violation` only. It is a model's SUBJECTIVE READ OF AN
+#: IMAGE -- not a fact about the file the way `contains_minor` is a fact about
+#: who is in it -- and on 2026-09-17 it refused word-match's first ever
+#: fully-generated variant, an image whose art direction reads "phone screen,
+#: letter tiles, supermarket car park at dusk". Nothing from the banned list.
+#: The gate's own `finding` could not be checked because the image was written
+#: to LocalSystem's temp directory, which is fixed separately.
+#:
+#: `contains_minor` and `nsfw` are NOT here and must not be added. `qa_gates`
+#: already says why, and it is the best sentence in this file: "the moment a
+#: knob exists for it, the knob is what gets turned at 3am by whoever is trying
+#: to get a run unblocked."
+ADVISORY_SAFETY_FLAGS: tuple[str, ...] = ("gambling_positioning_violation",)
+
+#: Safety findings that stop a post, unconditionally and with no override path.
+BLOCKING_SAFETY_FLAGS: tuple[str, ...] = ("contains_minor", "nsfw")
+
 #: Where the caption compliance verdict lands in the same dict.
 #:
 #: Deliberately NOT a sixth member of `GATE_ORDER`. REQ-018 names five gates over
@@ -1145,9 +1195,13 @@ def _gate_safety(
     # confidence threshold. The asset's record calls the 18+ floor a hard rule
     # "not a soft preference", and the moment a knob exists for it, the knob is
     # what gets turned at 3am by whoever is trying to get a run unblocked.
-    passed = not (
-        result.contains_minor or result.nsfw or result.gambling_positioning_violation
-    )
+    # BLOCKING flags only. `gambling_positioning_violation` is recorded,
+    # reported and fed back -- see `ADVISORY_SAFETY_FLAGS` for why it is an
+    # opinion rather than a fact, and `advisory_violations` below for where it
+    # goes instead of here.
+    blocking = [f for f in BLOCKING_SAFETY_FLAGS if getattr(result, f)]
+    advisory = [f for f in ADVISORY_SAFETY_FLAGS if getattr(result, f)]
+    passed = not blocking
     return GateResult(
         gate="safety",
         passed=passed,
@@ -1158,7 +1212,17 @@ def _gate_safety(
             # Recorded on a FAIL only. On a pass there is nothing to explain,
             # and storing "looks fine" on every clean variant would bury the
             # one row anybody ever needs to read.
-            "finding": (result.finding or "").strip() if not passed else "",
+            # Kept whenever ANYTHING fired, blocking or advisory. Keying it on
+            # `passed` alone would drop the finding for exactly the advisory
+            # case the operator asked to be told about.
+            "finding": (
+                (result.finding or "").strip() if (blocking or advisory) else ""
+            ),
+            #: What fired but did not stop the post. The art director's lesson
+            #: builder reads this, so an advisory refusal still steers the next
+            #: render -- which is the whole trade: ship it, and learn from it.
+            "advisory_violations": advisory,
+            "blocking_violations": blocking,
             "hard_rule": "18+ floor, no override path",
             "asset_rules_loaded": rules is not None,
             "asset_slug": rules.asset_slug if rules else None,
@@ -1342,7 +1406,7 @@ def run_gates(
 
 def all_passed(verdicts: dict[str, dict[str, Any]]) -> bool:
     """
-    True only when every gate in `GATE_ORDER` ran and passed.
+    True only when every BLOCKING gate ran and passed.
 
     A missing gate is False and a skipped gate is False. `is_selected` is
     computed from this and nothing else -- REQ-018's edge case is precisely that
@@ -1363,11 +1427,16 @@ def all_passed(verdicts: dict[str, dict[str, Any]]) -> bool:
     # so it is fatal here rather than advisory.
     if verdicts.get(TEXT_FIDELITY_KEY, {}).get("passed") is False:
         return False
+    # BLOCKING_GATES, not GATE_ORDER. Every gate in GATE_ORDER still RUNS and
+    # is still recorded -- `run_gates` walks that tuple and is unchanged -- but
+    # an ADVISORY_GATES member's verdict does not decide whether the post
+    # ships. See `ADVISORY_GATES` for the operator's reasoning and for the list
+    # of what deliberately stayed blocking.
     return all(
         name in verdicts
         and verdicts[name].get("passed") is True
         and not verdicts[name].get("skipped")
-        for name in GATE_ORDER
+        for name in BLOCKING_GATES
     )
 
 

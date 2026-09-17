@@ -251,10 +251,14 @@ def test_the_safety_gate_exposes_no_override_shaped_parameter():
             )
 
 
-@pytest.mark.parametrize(
-    "flag", ["contains_minor", "nsfw", "gambling_positioning_violation"]
-)
-def test_every_safety_flag_is_fatal_on_its_own(flag, tmp_path):
+@pytest.mark.parametrize("flag", ["contains_minor", "nsfw"])
+def test_every_BLOCKING_safety_flag_is_fatal_on_its_own(flag, tmp_path):
+    """
+    These two are facts about the file, not opinions about it, and they have no
+    override path anywhere. `qa_gates` says why better than this docstring can:
+    "the moment a knob exists for it, the knob is what gets turned at 3am by
+    whoever is trying to get a run unblocked."
+    """
     result = _gate_safety(
         tmp_path / "x.jpg",
         classifier=safety_stub(**{flag: True}),
@@ -262,6 +266,44 @@ def test_every_safety_flag_is_fatal_on_its_own(flag, tmp_path):
     )
     assert result.passed is False
     assert result.detail[flag] is True
+    assert flag in result.detail["blocking_violations"]
+
+
+def test_gambling_positioning_is_ADVISORY_and_still_recorded(tmp_path):
+    """
+    OPERATOR DECISION, 2026-09-17: this one flags and does not block.
+
+    It is a model's SUBJECTIVE READ OF AN IMAGE rather than a fact about the
+    file, and on 2026-09-17 it refused word-match's first ever fully-generated
+    variant -- an image whose art direction reads "phone screen, letter tiles,
+    supermarket car park at dusk", with nothing from the banned list in it. The
+    render was paid for and thrown away.
+
+    The trade only works if the finding still TEACHES, so the verdict is
+    recorded either way and `recent_gate_failure_lessons` reports it as a steer.
+    A silent pass would be the worst of both halves.
+    """
+    result = _gate_safety(
+        tmp_path / "x.jpg",
+        classifier=safety_stub(gambling_positioning_violation=True),
+        rules=load_compliance_rules(ASSET),
+    )
+    assert result.passed is True, "advisory findings do not stop a post"
+    assert result.detail["gambling_positioning_violation"] is True
+    assert result.detail["advisory_violations"] == ["gambling_positioning_violation"]
+    assert result.detail["blocking_violations"] == []
+
+
+def test_a_blocking_flag_still_blocks_when_an_advisory_one_fires_too(tmp_path):
+    """The advisory finding must not dilute the fatal one alongside it."""
+    result = _gate_safety(
+        tmp_path / "x.jpg",
+        classifier=safety_stub(
+            contains_minor=True, gambling_positioning_violation=True
+        ),
+        rules=load_compliance_rules(ASSET),
+    )
+    assert result.passed is False
 
 
 # ---------------------------------------------------------------------------

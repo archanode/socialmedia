@@ -249,7 +249,14 @@ def test_the_assets_positioning_rules_reach_the_art_director():
     # The SETTING is named, because a prop list alone did not catch a casino
     # table: the channel strategy said "no slot-machine or money iconography"
     # and the refused frame contained neither.
-    assert "baize" in prompt.casefold()
+    # NOT "baize". That word was this test pinning a CARD GAME's vocabulary
+    # into a charter every asset receives -- the bug fixed 2026-09-17. What
+    # must reach the art director is the asset's OWN positioning rules, which
+    # the loop above already asserts, plus a general instruction to watch the
+    # setting. The charter no longer names anybody's specific forbidden room.
+    lowered = prompt.casefold()
+    assert "watch the setting" in lowered
+    assert "do not import another brand" in lowered
 
 
 def test_the_designers_layout_direction_reaches_the_art_director():
@@ -878,7 +885,8 @@ def test_the_card_physics_rule_does_not_cancel_the_legibility_rule():
     from generation.art_direction import _DIRECTION_CHARTER
 
     lowered = _DIRECTION_CHARTER.casefold()
-    assert "unreadable ranks, obvious cards" in lowered
+    # The PRINCIPLE, not the card game's phrasing of it.
+    assert "unreadable values, obvious product" in lowered
     assert "exactly one side is the patterned back" in lowered
 
 
@@ -929,8 +937,8 @@ def test_the_setting_warning_no_longer_assumes_the_product_has_cards():
     than phrased as a fact about your product.
     """
     prompt = build_direction_prompt(DIRECTION)
-    assert "whatever your subject is doing in it" in prompt
-    assert "a card-game asset" in prompt, (
+    assert "whatever the subject is doing in it" in prompt
+    assert "a card-game asset" in prompt.casefold(), (
         "the 2026-09-11 incident should still be cited, as an incident"
     )
     assert "whatever the cards are doing" not in prompt
