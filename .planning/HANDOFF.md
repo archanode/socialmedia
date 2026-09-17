@@ -2,6 +2,116 @@
 
 **Written:** 2026-08-25 16:05 · **Updated:** 2026-09-16 (evening) · **Commits:** 671
 
+**⚡ 2026-09-17: THREE THINGS THIS FILE TOLD YOU WERE TRUE WERE NOT.** The service
+was restarted (08:40 UTC, confirmed). What that buys is smaller than the 09-16 entry
+below claims, and two sensors that existed to catch exactly this had never worked.
+
+### 0. CORRECTION — learning is MONTHLY. `post_scores` stays 0 until 2026-10-08.
+
+The 09-16 entry said a zero tonight is not a failure and `post_scores` would reach
+~20-30 in "roughly two weeks". Both halves were wrong, and they came from
+`ops/cadence_status.py` printing `daily` for the learning cadence. It is
+`LEARNING_DAY_OF_MONTH = "8"` at **05:15 UTC**, a week clear of the cascade's day 1
+so two governance writers never race for the same incumbent — deliberate, traced to
+Brief §B2's Stage 7 pyramid, and **not to be changed**.
+
+Scoring happens ONLY inside that monthly pipeline (`learning_stage` →
+`score_newly_matured`). Daily metrics collection is a different thing and is
+already running. So: **nothing scores before 2026-10-08 05:15 UTC.**
+
+Fixed in `594c9d1` — the cadence strings are now IMPORTED from the four stages
+instead of retyped, and the report prints the service's last start time instead of
+inferring "you have not restarted" from `runs: 0`, which for a monthly cadence is
+wrong 30 days out of 30.
+
+**The open design question this surfaces, NOT yet decided:** a post published 09-09
+matures 09-19 and is not scored until 10-08 — a 19-day lag. Brief §B2's pyramid has
+three tiers (24-72h safety triage, weekly tactic changes, monthly promotion) and this
+system has built only the monthly one. Whether the other two tiers are wanted is an
+operator call, not a bug.
+
+### 1. THE `[bio]` REFUSAL WAS ALMOST CERTAINLY FIXED ON 09-15 AND NEVER RE-TESTED.
+
+The 09-16 entry left word-match's copy failures undiagnosed. They are explained, and
+the explanation is a build-identity problem rather than a prompt problem.
+
+    fix 1de4d48 committed   2026-09-15 10:45 UTC   (voice.notes iterated by character)
+    service last started    2026-09-14 23:31 UTC
+    six copy failures       2026-09-15 15:02 - 18:32 UTC
+
+**Every one of those failures ran on a process started eleven hours before the fix.**
+The service imports the repo directly; the fix was on disk and not running. The 09-14
+hypothesis (contaminated card-game tactic text) is separately disproven — those runs
+used the CLEAN re-run tactics.
+
+Unproven until a word-match copy call runs on the current build. `config/assets/word-match.yaml`
+still writes `voice.notes` as one 807-character STRING and `ginrummysuper.yaml` writes
+a LIST of three, so the shape difference that caused it is still in the records — the
+fix is in the reader, which is the right place.
+
+**Word-match is producing nothing and nothing pages about it.** Its "first real
+calendar" (the 14 items of 09-21 → 09-26, ids 54-67) is **13 `gate_failed`, 1
+`undirected`, 0 publishable** — all of them. Nothing has been attempted since
+09-15 18:32 because nothing is claimable any more.
+
+To test the fix, clone ONE item with `ops.regenerate.regenerate_item` (it creates a
+new item with a new uuid and keeps the failed row as evidence — `gate_failed` is
+terminal on purpose and must stay that way). One item, not thirteen: it costs an Opus
+call plus generation credits, and if it fails there is no point paying twelve more times.
+
+### 2. THE STALE-BUILD DETECTOR HAS NEVER BEEN ABLE TO FIRE.
+
+`ops/health.check_build_identity` exists to say "the orchestrator is running older
+code than the checkout" — precisely the failure in §1. It returns `[]` on a null sha,
+and **every `orchestrator.started` event ever written carries `git_sha: null`.**
+
+Cause: `_current_git_sha` invoked `["git", "rev-parse", "HEAD"]` by BARE NAME with
+`os_utility_env()`, whose PATH is System32/Windows/Wbem and has no git. Windows
+resolves a bare name against the CALLING process's PATH, not the child's, so it
+answered for every human who tested it by hand and returned None under LocalSystem.
+Deviation 3b's shape exactly — unreachable by NAME, not by permission.
+
+All five existing tests monkeypatch `_current_git_sha`. They proved the comparison and
+stubbed the only broken part, so the suite was green throughout. Fixed in `005647e`
+with an absolute-path resolver, a test that the real function returns a real sha, and
+a tripwire on the call's spelling.
+
+**Verify after the next restart:** `orchestrator.started` should carry a 40-char
+`git_sha`. Until a restart happens it will still be null.
+
+### 3. ClickBid would have drawn the GAMES hashtag feed. Fixed before it could.
+
+`research/creative_center.py` carried a comment reading "PER-ASSET FROM THE RECORD
+when an asset declares `research_industry_id` ... ClickBid is not a game." **No reader
+for that key existed anywhere**, and `research_stage` called `snapshot_trends(conn)`
+with no argument, so `GAMES_INDUSTRY_ID` applied to every asset unconditionally. A
+comment describing a fix that was never built, which is worse than no comment because
+it stops the next reader looking.
+
+`e4b3f44` builds the reader, refuses by name when an asset declares none (never falls
+back to Games), and declares `research_industry_id: 25000000000` in both shipped
+records so nothing goes dark. Seventh instance of "a constant that is right with one
+asset and wrong with two", and the first one caught BEFORE the second asset hit it.
+
+### 4. Also found, not yet acted on
+
+* **`assets.id=9` is `voicecenter`, `draft`, with ZERO references anywhere in the
+  repo** — no YAML, no docs, no commits. Inserted directly into production. Harmless
+  while draft; nobody would have been told it exists.
+* **`config/invariants.yaml` comment disagrees with its own value:** the note says
+  `LOWERED 300 -> 200` and the value is `100`. Operator's file by REQ-008 — flagged,
+  not touched.
+* **25 unresolved dead letters**, oldest 2026-09-13 20:13.
+* **The operator's own `claude.exe` OAuth is expired** ("OAuth session expired and
+  could not be refreshed"). The SERVICE has its own credentials and is unaffected —
+  generation stages complete — but hand-run CLI reproduction needs a re-login.
+* **`.claude/settings.json` has three dead deny rules.** Only `Edit(path)` rules cover
+  file-editing tools, so the `Write`/`MultiEdit`/`NotebookEdit` entries match nothing
+  and the CLI warns on every start. REQ-008 is still enforced — `Edit(config/invariants.yaml)`
+  is present and is the one that works.
+
+---
+
 **⚡ 2026-09-16: COMPETITOR RESEARCH PRODUCES SCORED INSIGHT FOR THE FIRST TIME — AND
 THE "ONE ASSET" BUG WAS FOUND IN SIX MORE PLACES.** 22 commits across 09-15/09-16.
 One thing is owed by the operator and nothing else is blocked on it.
