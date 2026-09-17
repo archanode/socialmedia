@@ -90,6 +90,65 @@ def test_the_channel_block_exists_and_matches_a_reachable_publisher(record):
     channels = record["channels"]
     assert [c["platform"] for c in channels] == ["facebook"]
     assert channels[0]["zernio_account_id"] == "6aa508e1726ebfe037de5cee"
+    assert channels[0]["handle"] == "@clickbidio"
+
+
+def test_the_two_facebook_page_ids_are_recorded_as_one_page(record):
+    """
+    THE CHECK THAT LOOKED LIKE A CONFLICT AND WAS NOT.
+
+    The operator supplied `profile.php?id=61593021874558`; Zernio reports the
+    connected account against `1276245222239681`. Two numbers for one
+    destination is the shape of the 2026-08-31 wrong-platform publish, so it
+    was resolved by following Facebook's own redirect rather than by reasoning:
+    the legacy id redirects to `/people/ClickBidio/61593021874558/`.
+
+    Both are kept. Recording only the winner would leave the next person to
+    re-derive the same worry from the same two sources.
+    """
+    fb = record["channels"][0]
+    assert fb["page_id"] == "61593021874558"
+    assert fb["page_id_legacy"] == "1276245222239681"
+    assert "redirect" in fb["page_verified_by"].lower()
+
+
+def test_instagram_is_verified_but_kept_out_of_the_publishable_channels(record):
+    """
+    META BUSINESS VISIBILITY IS NOT ZERNIO CONNECTION, and conflating them is
+    how an item lands in a queue that can never drain.
+
+    The operator added @clickbidio to Meta Business on 2026-09-17, which grants
+    the Graph API reads `research/instagram_graph.py` uses. Publishing goes
+    through Zernio, whose account list returned no ClickBid Instagram on the
+    same day. So the identity is recorded and the channel is not.
+    """
+    assert "instagram" not in [c["platform"] for c in record["channels"]]
+    pending = record["instagram_pending_zernio"]
+    assert pending["handle"] == "@clickbidio"
+    assert pending["ig_business_account_id"] == "17841442729476042"
+    assert "not independently verified" in pending["id_provenance"].lower(), (
+        "the id is operator-supplied and could not be checked with the stored "
+        "credential; the record must not imply otherwise"
+    )
+
+
+def test_all_three_offer_networks_are_recorded_with_their_consequence(record):
+    """
+    Three networks, not one, and the compliance consequence is the point.
+
+    Red line 8 makes ClickBid inherit its offer networks' advertiser brand
+    rules. Three live networks means three sets bind at once and the binding
+    constraint is their union -- which is written down nowhere, so the record
+    has to at least say that it is not.
+    """
+    names = {n["name"] for n in record["offer_networks"]}
+    assert names == {"AdGate Media", "BitLabs", "RevU"}
+
+    consequences = record["offer_network_consequences"]
+    assert "permission" in consequences["creative_rule"].lower()
+    # The reverse binding is the one most likely to be forgotten: this
+    # portfolio contains an asset that may advertise ANOTHER asset in it.
+    assert "grs" in consequences["reverse_binding"].lower()
 
 
 def test_ai_disclosure_is_required_on_every_declared_channel(rules):
@@ -284,4 +343,9 @@ def test_the_asset_stays_draft_until_the_open_questions_are_closed(record):
     assert record["status"] == "draft"
     assert record["autonomy_level"] is None, "NULL resolves to gated, which is the right default"
     open_ids = {q["id"] for q in record["open_questions"]}
-    assert {"facebook_handle", "offer_network"} <= open_ids
+    # Resolved 2026-09-17 and REMOVED rather than marked done -- an open list
+    # that accumulates closed items stops being read.
+    assert "facebook_handle" not in open_ids
+    assert "offer_network" not in open_ids
+    # Still genuinely open.
+    assert {"research_industry_id", "instagram_zernio"} <= open_ids

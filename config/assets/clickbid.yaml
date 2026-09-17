@@ -438,11 +438,62 @@ topics_off_limits:
 # together when the account is connected.
 channels:
   - platform: facebook
-    handle: "@clickbid"          # UNVERIFIED PLACEHOLDER -- see `open_questions`
+    # `@clickbidio`, matching the Instagram handle -- the convention both other
+    # assets follow (word-match uses `@wordmatch1v1` on BOTH platforms). It is
+    # also the name in the page's own canonical URL, `/people/ClickBidio/`.
+    handle: "@clickbidio"
     disclosure_via: caption
     link_in_caption: true
     link_in_first_comment: true
     zernio_account_id: "6aa508e1726ebfe037de5cee"
+
+    # TWO PAGE IDS, ONE PAGE -- checked, not assumed, 2026-09-17.
+    #
+    # The operator supplied `facebook.com/profile.php?id=61593021874558`. Zernio
+    # reports this account's `platformUserId` as
+    # `3960622710741798:page:1276245222239681` and its `profileUrl` as
+    # `facebook.com/1276245222239681`. Two different numbers for what is
+    # supposed to be one destination is precisely the shape of the
+    # wrong-platform publish of 2026-08-31, so it was resolved rather than
+    # reasoned about: fetching the Zernio URL follows Facebook's OWN redirect to
+    #     https://www.facebook.com/people/ClickBidio/61593021874558/
+    # They are the same page. `61593021874558` is the new-style page id and
+    # `1276245222239681` the classic one.
+    page_id: "61593021874558"
+    page_id_legacy: "1276245222239681"
+    page_verified_by: "Facebook's own redirect, 2026-09-17"
+
+# INSTAGRAM IS VERIFIED BUT NOT YET PUBLISHABLE, and the distinction is the
+# whole reason it is not in `channels:` above.
+#
+# The operator added @clickbidio to the Meta Business portfolio on 2026-09-17.
+# That grants GRAPH API visibility -- which is what `research/instagram_graph.py`
+# uses -- and it is NOT the same as being connected in Zernio, which is what
+# PUBLISHING goes through. A live read of Zernio's account list on 2026-09-17
+# returned six accounts (Gin Rummy x3, Word Match x2, ClickBid facebook x1) and
+# no ClickBid Instagram.
+#
+# Listing it here before that connection exists would put items in a queue that
+# can never drain -- the same reason it was left out when the record was first
+# written.
+#
+# THE CONNECTION SHOULD BE CHEAP: the ClickBid Facebook token Zernio already
+# holds carries `instagram_basic`, `instagram_content_publish`,
+# `instagram_manage_comments` and `instagram_manage_insights`, so the scopes are
+# in place and only the account link is missing.
+instagram_pending_zernio:
+  handle: "@clickbidio"
+  ig_business_account_id: "17841442729476042"
+  id_provenance: >-
+    Operator-supplied 2026-09-17. NOT independently verified: the stored
+    portfolio Graph credential is a PAGE token for Gin Rummy's page, so it
+    cannot read another page's Instagram account and returned code 100 /
+    subcode 33 when asked. That is a permission boundary, not evidence the id
+    is wrong.
+  to_activate: >-
+    Connect Instagram in Zernio, confirm the new account id from the accounts
+    endpoint, then add the block to `channels:` AND seed the table row --
+    both, because nothing reconciles them.
 
 # --- Attribution ------------------------------------------------------------
 # Absolute https, trailing slash. A scheme-less host parses as a PATH and is
@@ -614,6 +665,52 @@ category_note:
     paid traffic is the number that decides whether this is a moat or a
     bottleneck, and it is cheap to learn. Do not resolve it from a document.
 
+# --- Offer networks ---------------------------------------------------------
+# RESOLVED by the operator 2026-09-17. The source document flagged this
+# UNVERIFIED -- it had observed AdGate's CDN serving artwork while the project
+# record said BitLabs -- and the answer is that it is not either/or.
+#
+# THREE ARE LIVE AT ONCE:
+offer_networks:
+  - name: "AdGate Media"
+    supplies: "Mistplay / myChips offers"
+    observed: "main-p.agmcdn.com serves the live homepage offer artwork"
+  - name: "BitLabs"
+    supplies: "Prodege offers"
+  - name: "RevU"
+    supplies: "not yet characterised in the source document"
+
+# WHY THIS IS A COMPLIANCE FACT AND NOT AN OPS DETAIL. Red line 8 says ClickBid
+# inherits its offer networks' advertiser brand rules. Three networks means
+# THREE SETS of advertiser restrictions bind ClickBid's creative
+# simultaneously, and they are not the same set -- so the binding constraint is
+# their UNION, and the union is not written down anywhere.
+#
+# THE PRACTICAL CONSEQUENCE, and it is the safe reading rather than a cautious
+# one: no ClickBid creative may name or show an advertiser's game without that
+# advertiser's permission, and with three networks in play the chance that any
+# given title is restricted by at least one of them is materially higher than
+# the source document assumed when it described a single feed. Treat
+# advertiser-specific creative as requiring per-title clearance, and lean on
+# the `the_mechanic` and `honest_scale` pillars, which name no advertiser at
+# all and are already substantiated by ClickBid's own page.
+#
+# THE REVERSE BINDS TOO, and it is the one most likely to be forgotten: if Gin
+# Rummy Super offers run through ClickBid, then GRS's own record -- including
+# its bot-segment rule, which it calls its HIGHEST EXPOSURE ITEM -- constrains
+# what ClickBid may say about GRS. Two assets in this portfolio, one
+# advertising the other, each with its own compliance record and no code path
+# that reconciles them.
+offer_network_consequences:
+  creative_rule: >-
+    Name or show an advertised title only with that advertiser's written
+    permission, cleared per title against whichever network supplies it.
+  union_note: "Three networks' advertiser restrictions bind at once; the union is not documented anywhere."
+  reverse_binding: >-
+    If GRS offers run through ClickBid, ginrummysuper.yaml's never_say rules --
+    including `fair_play_and_opponents`, its highest-exposure item -- constrain
+    ClickBid's copy about GRS. Nothing in code enforces this across assets.
+
 # --- Budget -----------------------------------------------------------------
 # Documentation only -- the ENFORCED cap is `spend_cap_usd` in
 # config/invariants.yaml, which is $300 per rolling 30 days and scoped PER
@@ -630,30 +727,15 @@ autonomy_level: null
 
 # --- What is owed before this asset can be set active -----------------------
 open_questions:
-  - id: offer_network
-    what: >-
-      Which offer networks are live? The homepage loads offer artwork from
-      main-p.agmcdn.com (AdGate Media's CDN) while the project record says the
-      native feed is BitLabs. Either it was switched or both are running.
-    why: >-
-      Red line 8 -- ClickBid inherits its offer networks' advertiser brand
-      rules, so which network is live determines which restrictions bind the
-      creative. Flagged UNVERIFIED by the source document itself.
-    blocks: "partner-facing claims; any creative that names or shows an advertiser's game"
-  - id: facebook_handle
-    what: "The real Facebook handle. `@clickbid` above is a PLACEHOLDER, not verified."
-    why: >-
-      The YAML channels block and the channels table must agree, and two
-      channels sharing a handle makes submit raise AmbiguousChannel rather than
-      guess -- a refusal that exists because of a real wrong-platform publish on
-      2026-08-31.
-    blocks: "seeding the channel row; publishing"
   - id: research_industry_id
     what: "The Creative Center industry id for consumer rewards, identified by content."
     why: "Without it the Creative Center tier records a named skip every weekly run. See the block above."
     blocks: "TikTok trend research for this asset only -- nothing else"
   - id: instagram_zernio
-    what: "Connect ClickBid's Instagram in Zernio, then add BOTH the yaml block and the table row."
+    what: >-
+      Connect @clickbidio in ZERNIO (adding it to Meta Business, done
+      2026-09-17, is a different thing and does not reach the publisher), then
+      add BOTH the yaml block and the table row.
     blocks: "Instagram publishing only. Facebook-only launch works."
   - id: monthly_budget_cap
     what: "What share of the $300/30d per-asset cap ClickBid should document."
