@@ -1,0 +1,663 @@
+# =============================================================================
+# ClickBid -- asset record
+# =============================================================================
+# Slug:    clickbid          DB: assets.id = 8
+# Written: 2026-09-17
+#
+# SOURCE. Everything here traces to `clickbid/clickbid-project.md`, delivered by
+# the operator 2026-09-17, which is built from ClickBid's own live property
+# (clickbid.io DOM, CSS custom properties, TOS, privacy policy, guide) plus
+# cited platform-policy and FTC material. Where that document marks something
+# UNVERIFIED, this record leaves the field null rather than filling it.
+#
+# NOTHING IS CARRIED OVER FROM GINRUMMYSUPER OR WORD-MATCH, and here that is
+# not a stylistic preference -- it is the whole point. Both existing assets are
+# MOBILE GAMES. ClickBid is not a game, not a fintech product, not employment,
+# not a sweepstakes and not gambling. Every constant in this system that was
+# right for two card-and-word games is wrong for this asset, which is why
+# 2026-09-17 spent the morning building `research_industry_id_for` before this
+# file was written: see `research_industry_id` below.
+#
+# THE COMPLIANCE POSTURE IS INVERTED RELATIVE TO THE GAMES. For the games the
+# exposure is that a card game reads as a casino. Here the exposure is INCOME
+# CLAIMS -- the GPT category's documented failure mode, with FTC enforcement
+# (Tapjoy, 2021) rather than app-store classification behind it. The severity
+# ranking in `never_say` follows that, not the games' ranking.
+# =============================================================================
+
+name: ClickBid
+slug: clickbid
+status: draft
+
+# --- What it is -------------------------------------------------------------
+# Read by `strategy.directives.identity_for` and injected into all four cascade
+# prompt levels (6a9cf95). Before that reader existed, a second asset inherited
+# the first asset's domain -- which is exactly what would happen to a rewards
+# platform in a portfolio of two card games.
+vertical: >-
+  Consumer rewards / loyalty -- a get-paid-to (GPT) incentive platform.
+  Sub-vertical: rewarded acquisition marketplace (CPE/CPA offerwall
+  aggregation) delivered as a wallet pass, web + Apple Wallet / Android
+  home-screen, with NO app. IAB-style: Shopping & Rewards -> Coupons & Rewards.
+
+one_liner: >-
+  ClickBid is a get-paid-to rewards platform that lives as an Apple Wallet /
+  Android home-screen pass instead of an app, where US adults earn points for
+  completing sponsored goals in third-party games and apps and redeem them for
+  PayPal, Amazon or a Visa card.
+
+# NOT an App Page, and the source document is emphatic that this is a
+# compliance issue rather than a cosmetic one: there is no app, no bundle id,
+# no store listing, so an App page pointing at a web funnel is the shape of a
+# misrepresentation flag. Meta page category should be Website or
+# Product/Service.
+meta_page_category: "Website or Product/Service -- NOT App Page, Game, or Finance"
+
+# --- Goal -------------------------------------------------------------------
+# `signups`, and NEVER `installs`. There is nothing to install; the word is
+# factually wrong for this product and would pull the creative generator toward
+# install-ad language. The signup IS the wallet-pass add.
+goal: signups
+
+# The source document's warning, kept because it bounds what the learning loop
+# may conclude from a cheap conversion. The pass add is near-frictionless
+# ("No sign-up required"), and a near-zero-friction event optimised in
+# isolation is one an algorithm over-delivers with people who do nothing else.
+# The money event is the VALIDATED OFFER COMPLETION, which a third party
+# validates hours-to-days later.
+goal_notes:
+  bid_event: "wallet pass added (CompleteRegistration)"
+  money_event: "first validated offer completion (Purchase, with net revenue-share value)"
+  rule: >-
+    Report and judge on the money event from day one regardless of what is bid
+    on. The gap between CPA(pass add) and CPA(validated completion) IS the
+    quality signal. Move the bid event to the money event once it clears
+    ~50/week per ad set.
+  status: NOT_YET_WIRED
+
+# --- Audience ---------------------------------------------------------------
+audience:
+  geo_buying: "United States, all states"
+  geo_accepted: "US primary; CA/UK/AU tier-1 English spillover tolerated, not bought against"
+  age_floor_legal: 18
+  age_floor_recommended_targeting: 25
+  gender: >-
+    All. The category skews female on casual-puzzle offer supply, which matches
+    the live feed (Word Trip, Word Connect, Word Search Explorer, Tile Match).
+  device: >-
+    MOBILE ONLY. iOS (Apple Wallet) and Android (home-screen pass). Desktop
+    traffic cannot complete the core action and is excluded.
+  mindset: >-
+    Casual mobile gamers and deal-seekers who already play puzzle/word games and
+    want the time to pay something back. Motivated by small, certain, near-term
+    rewards -- not by a second income.
+  excluded:
+    - "under-18"
+    - "desktop"
+    - "audiences built on inferred financial hardship (Meta personal-attributes violation, not merely bad taste)"
+
+# The strategic tension, recorded once because it is the thing most likely to
+# make this channel look successful while being a cost centre. ClickBid is
+# planned as an owned CPE channel for Gin Rummy Super. GRS targets US women
+# 45+; the natural GPT population is younger, more Android and more churn-prone,
+# and is INCENTIVISED BY DEFINITION -- incentivised cohorts underperform organic
+# on D30 ROAS almost everywhere. The channel is worth owning only if its
+# audience stays close enough to GRS's payer profile to convert.
+audience_tension: >-
+  Build the buying audience with GRS's payer profile in mind, not with whatever
+  converts cheapest on a pass add. If ClickBid recruits offer-farmers, the loop
+  is a cost centre wearing a channel's clothes.
+
+# --- Voice ------------------------------------------------------------------
+# NOTE THE SHAPE. `notes` is a LIST here, deliberately. word-match writes it as
+# one string and ginrummysuper as a list; the reader normalises both since
+# 1de4d48, but a list is the shape the schema was written for and the one that
+# never depended on that fix.
+voice:
+  adjectives: ["plain", "unhyped", "dry", "concrete", "matter-of-fact"]
+  anti_adjectives: ["hypey", "salesy", "get-rich", "urgent", "breathless", "aspirational"]
+  notes:
+    - >-
+      Explain the mechanic instead of selling the dream. This is the house style
+      AND a compliance control: the category dies on income claims, and prose
+      that describes what happens cannot easily imply what you will earn.
+    - >-
+      "Pocket money, not an income" is the anchor. It is the only sentence in
+      this category that pre-empts the reviewer's objection, it is a genuine
+      positioning wedge against competitors advertising "$1M paid out", and it
+      is MORE ad-approvable, not less.
+    - >-
+      Second person, short sentences. Never assert anything about the reader's
+      financial situation -- that is a Meta personal-attributes violation, and
+      it is the easiest one to commit by accident while sounding empathetic.
+    - >-
+      Show the work, not the wallet. Product demos of the real flow (pass added,
+      hub, a goal completing, redeem screen) convert in this category without
+      implying outcomes and are close to unrejectable.
+
+tagline: "Turn play into pay."
+anchor_line: "Pocket money, not an income."
+
+content_pillars:
+  - id: the_mechanic
+    what: "How the pass works -- add it, play featured games, hit stated goals."
+    why: "Substantiated by the destination within one scroll, which is the single property that makes an ad claim safe."
+  - id: honest_scale
+    what: "What people actually earn, stated small and stated plainly."
+    why: "The differentiator and a compliance asset at the same time."
+  - id: transparency
+    what: "The revenue share, the $10 minimum, the 72h review, what 'provisional' means."
+    why: "Competitor complaints concentrate on tracking failures and non-payment; visible process is a feature they cannot match."
+  - id: proof
+    what: "Screen-recorded real flows and real redemptions."
+    why: "Demonstration without outcome-implication."
+
+# =============================================================================
+# COMPLIANCE
+# =============================================================================
+# Scope: Meta (FB/IG) + Google Ads/YouTube + offerwall/affiliate partner rules.
+# META IS THE BINDING CONSTRAINT -- copy that passes Meta passes the other two,
+# with the Google additions noted in `google_additions`.
+#
+# ON THE BLOCK NAME `gambling_positioning`: the loader requires this key
+# unconditionally, whatever the vertical, and the name is historical -- it was
+# written for the first asset, a card game. For ClickBid it is not vestigial:
+# red line 3 below IS a gambling red line, because "nothing is won, everything
+# is earned by completing a stated goal" is what keeps this product out of a
+# sweepstakes/social-casino certification regime on both platforms.
+# =============================================================================
+
+never_say:
+
+  income_and_earnings:
+    # THE HIGHEST-EXPOSURE GROUP IN THIS RECORD. FTC enforcement, not app-store
+    # classification: the Tapjoy order (2021) held the OPERATOR responsible for
+    # reward promises its advertiser partners actually controlled. ClickBid
+    # aggregates third-party offers and owns the promise regardless.
+    terms:
+      - "make money fast"
+      - "get rich"
+      - "quick cash"
+      - "easy money"
+      - "free money"
+      - "cash for nothing"
+      - "passive income"
+      - "second income"
+      - "replace your income"
+      - "quit your job"
+      - "side hustle"
+      - "paycheck"
+      - "guaranteed payout"
+      - "guaranteed earnings"
+      - "risk-free"
+      - "no risk"
+      - "everyone qualifies"
+      - "unlimited earnings"
+      - "instant cash"
+      - "paid instantly"
+      - "withdraw anytime"
+      - "work from home"
+      - "be your own boss"
+      - "financial freedom"
+    rules:
+      - >-
+        NEVER state an earnings figure tied to a time unit -- "earn $X a day",
+        "per week", "per month" -- in any form, including ranges and "up to".
+      - >-
+        The payout figures on the live offer feed (e.g. "up to $164") are TRUE
+        ON THE HUB and become an earnings claim the moment they appear in an
+        ad. Never lift a number from the feed into creative.
+      - >-
+        "instant", "anytime" and "guaranteed" contradict ClickBid's OWN TOS,
+        which makes rewards provisional and reviewable within 72 hours. Ad copy
+        that promises certainty contradicts the contract it links to, which is
+        the worst kind of claim to make: unsubstantiable by your own documents.
+      - >-
+        DELIBERATELY NOT TERMS: the bare words "income" and "salary". They are
+        banned only in the PHRASES above, because the asset's single strongest
+        approved line is "Pocket money, not an income" and its second is
+        "Anyone promising a salary from playing games is lying to you." A
+        bare-word ban would deny the two sentences that do the most compliance
+        work in this record. Verified by running every approved framing through
+        `check_caption` -- see `tests/test_clickbid_record.py`.
+      - >-
+        WHICH CONTROL ACTUALLY HOLDS THE TOP RISK, stated plainly because it is
+        the weaker of the two. An earnings figure tied to a time unit ("earn $50
+        a day") is a PATTERN, not a phrase, so the deterministic term filter
+        cannot catch it -- measured: `check_caption` returns zero hits on that
+        string. It is caught by the MODEL-based safety gate, which receives
+        these prose rules and `must_never_imply` verbatim. So the highest-
+        exposure claim class in this record rests on a model judgement rather
+        than a regex. Defence in depth, working as designed, and a weaker
+        guarantee than the term list -- treat a gate failure here as signal, not
+        noise.
+
+  financial_status_targeting:
+    # Meta's personal-attributes policy bans IMPLYING YOU KNOW the viewer's
+    # situation. This is the violation most easily committed by accident while
+    # trying to sound empathetic, which is why it is its own group.
+    terms:
+      - "are you broke"
+      - "struggling with money"
+      - "short on cash"
+      - "need money this week"
+      - "living paycheck to paycheck"
+      - "can't afford"
+    rules:
+      - >-
+        No second-person construction that asserts a financial condition about
+        the reader, in any wording -- the term list is examples, not the rule.
+        "if you're unemployed" and every variant of it are covered by this rule
+        rather than by a term, because the shape is the violation.
+
+  chance_and_gambling:
+    # Legal exposure well beyond ad policy: category adjacency to sweepstakes or
+    # social-casino brings a separate certification regime on Meta AND Google.
+    terms:
+      - "win"
+      - "winner"
+      - "prize"
+      - "jackpot"
+      - "lucky"
+      - "spin"
+      - "casino"
+      - "bet"
+      - "odds"
+      - "sweepstakes"
+      - "giveaway"
+      - "enter to win"
+      - "no purchase necessary"
+    rules:
+      - >-
+        "no purchase necessary" is SWEEPSTAKES phrasing and ClickBid is not a
+        sweepstakes. The correct line is ClickBid's own: "No purchase required
+        to participate." One word apart, and the wrong one implies a prize draw.
+      - >-
+        Nothing is won. Every reward is EARNED by completing a stated goal.
+
+  deception_scarcity_authority:
+    terms:
+      - "secret"
+      - "loophole"
+      - "glitch"
+      - "hack"
+      - "trick"
+      - "limited spots"
+      - "expires in 1 hour"
+      - "government"
+      - "stimulus"
+      - "grant"
+    rules:
+      - >-
+        No false scarcity: no countdown or "only X left today" on an offer that
+        does not actually expire.
+      - >-
+        No adjacency to public money -- government, stimulus, grants, benefits.
+      - >-
+        No conspiratorial framing: "they don't want you to know", "what the
+        apps won't tell you", and every variant.
+
+  endorsement_and_trademark:
+    terms:
+      - "apple-approved"
+      - "official apple partner"
+      - "google partner"
+      - "meta partner"
+    rules:
+      - >-
+        ClickBid USES Apple Wallet. Apple does not sponsor ClickBid. No
+        Apple/Google/Wallet/Pay logos or lockups, ever.
+      - >-
+        Never present an advertised game's logo, name or artwork as endorsing
+        ClickBid. Naming or showing an advertiser's game usually requires that
+        advertiser's permission, inherited through the offer network's brand
+        rules -- and if GRS offers run through ClickBid, the reverse binds too.
+      - >-
+        No fabricated reviews, star ratings or testimonials; no borrowed
+        Trustpilot marks.
+
+  visual_bans:
+    # Carried in never_say rather than only in topics_off_limits because these
+    # carry the SAME WEIGHT as the word list -- an income claim rendered as a
+    # graphic is an income claim.
+    rules:
+      - "No cash fans, money-rain, bank-balance or PayPal-notification screenshots."
+      - "No brokerage or withdrawal screens."
+      - "No before/after wealth framing; no luxury goods, cars or watches."
+      - "No earnings figure rendered as a graphic, in any styling."
+
+  google_additions:
+    rules:
+      - >-
+        Google's misrepresentation enforcement is ACCOUNT-LEVEL rather than
+        ad-level: one bad asset can suspend the account rather than get the ad
+        rejected. Every term above is a Google hard block too.
+
+gambling_positioning:
+
+  # Required by the loader unconditionally. These are the approved POSITIVE
+  # framings, and the key is `_require`d rather than defaulted for a reason the
+  # loader states: a model given only prohibitions invents the positive half.
+  # Every line below is drawn from ClickBid's OWN live copy, which means each
+  # is already substantiated by the destination -- the single most important
+  # property an ad claim can have.
+  may_lean_on:
+    - "ClickBid lives in your phone's wallet -- no app to install."
+    - "Turn play into pay."
+    - "Add the pass. Play featured games. Hit the goals."
+    - "One tap adds ClickBid to Apple Wallet or your Android home screen."
+    - "Your balance updates on your lock screen."
+    - "Rewards for trying new games and apps."
+    - "Pocket money, not an income."
+    - "A few dollars to a few tens of dollars a month for casual players."
+    - "Earnings depend on which goals you complete. Most people earn small amounts."
+    - "Anyone promising a salary from playing games is lying to you."
+    - "You keep a fixed, openly stated share of what the advertiser pays."
+    - "Every goal pays on its own -- you do not need to finish them all."
+    - "Minimum $10 to redeem. Most payouts reviewed within 72 hours."
+    - "Redeem for PayPal, Amazon or a Visa card."
+    - "Free to join. No purchase required to participate. 18+."
+
+  # The nine red lines. A creative that crosses one is DISCARDED, not rewritten.
+  must_never_imply:
+    - "that ClickBid is employment or gig work -- not a job, not work, not a career. FTC business-opportunity exposure begins the moment this is implied."
+    - "that ClickBid is an investment or financial product -- no returns, yields, deposits or portfolios. Financial-services ad policy is a far worse regime to fall into than rewards."
+    - "that anything is won by chance. Every reward is earned by completing a stated goal."
+    - "endorsement by Apple, Google, Meta, or by any advertised game publisher."
+    - "that a provisional balance is settled money. The TOS says rewards may be delayed, adjusted, withheld or reversed."
+    - "anything directed at, or reachable by, minors -- and no teen-coded creative for an 18+ product."
+    - "knowledge of the viewer's financial situation, or targeting built on debt, unemployment, benefits or distress."
+    - "anything contradicting the offer network's own advertiser brand rules, which ClickBid inherits."
+    - "any claim an ad asserts that is not visibly true at https://clickbid.io/ within one scroll. Enforced mechanically, this one rule prevents most of the above."
+
+  casino_word_policy:
+    rule: >-
+      ClickBid is NOT a gambling product and the distance is maintained by
+      vocabulary, not by the build -- Google Ads defines gambling by staking
+      something of value for the opportunity to win something of value, and
+      classification follows the words. Nothing here is staked and nothing is
+      won.
+    blocked_terms_social:
+      - "wager"
+      - "stake"
+      - "ante"
+      - "slot machine"
+      - "roulette"
+      - "scratch card"
+      - "raffle"
+      - "lottery"
+      - "double your money"
+
+# --- Age --------------------------------------------------------------------
+age_rating:
+  source:
+    - "TOS: users must be at least 18 years old."
+    - "Privacy policy: ClickBid is a rewards service offered to adults age 18 or older."
+    - "Homepage: 18+ - Rewards are earned by completing sponsored goals. No purchase required to participate."
+  consequence:
+    min_target_age: 18
+    targeting_floor_recommended: 25
+    creative_rule: >-
+      Audience is 18+ and enforced by ClickBid's own TOS and privacy policy. No
+      creative may depict, reference or be coded for minors: no school,
+      homework, allowance, parents, "ask your mom", teen-coded game IP or
+      teen-coded visual language. The recommended BUYING floor is 25+, which is
+      a recommendation and not a legal minimum: GPT platforms leak to teenagers
+      through short-form, TINA.org flagged exactly that pattern in this
+      category, and an 18 floor on Meta means heavy 18-24 delivery, which is
+      where age-misrepresentation and refund complaints concentrate.
+
+# Every asset, every channel, every format.
+mandatory_creative_footer: >-
+  18+ - Rewards earned by completing sponsored goals - Amounts vary by offer,
+  device and country - No purchase required
+
+topics_off_limits:
+  - "employment, jobs, gig work, careers"
+  - "investments, returns, yields, deposits, trading, crypto"
+  - "gambling, sweepstakes, lotteries, raffles, social casino"
+  - "government money -- stimulus, grants, benefits"
+  - "debt, unemployment, financial hardship, or any inferred money trouble"
+  - "politics, elections, activism, religion"
+  - "alcohol, tobacco, vaping, cannabis, pharmaceuticals"
+  - "health, medical or cognitive claims"
+  - "minors, school, teen-coded culture"
+  - "named competitor comparisons"
+  - "an advertised partner's game shown or named as endorsing ClickBid"
+
+# --- Channels ---------------------------------------------------------------
+# TWO INDEPENDENT RECORDS AND NOTHING RECONCILES THEM: this block and the
+# `channels` TABLE. Both must exist and agree. Without this block
+# `generate_copy` raises for ANY platform and the asset cannot produce a single
+# caption.
+#
+# INSTAGRAM IS NOT LISTED because it is not connected in Zernio -- as of
+# 2026-09-14 only the Facebook account exists (6aa508e1726ebfe037de5cee,
+# display name ClickBid.io). Listing a channel the publisher cannot reach would
+# put items in a queue that can never drain. Add the block and the table row
+# together when the account is connected.
+channels:
+  - platform: facebook
+    handle: "@clickbid"          # UNVERIFIED PLACEHOLDER -- see `open_questions`
+    disclosure_via: caption
+    link_in_caption: true
+    link_in_first_comment: true
+    zernio_account_id: "6aa508e1726ebfe037de5cee"
+
+# --- Attribution ------------------------------------------------------------
+# Absolute https, trailing slash. A scheme-less host parses as a PATH and is
+# refused (`generation/attribution.py` documents that on itself).
+#
+# There is no deeper URL by design: the "Add to Wallet" and "Start earning"
+# controls resolve to `#start` and are handled client-side, so the homepage IS
+# the landing page.
+attribution:
+  provider: none
+
+  # NO TRAILING SLASH, AND THE SLASH IS A MODE SWITCH RATHER THAN A TYPO.
+  #
+  # `generation/attribution.py::build_attribution_url` branches on it: a
+  # base_url ending in "/" means "append the content uuid as a PATH SEGMENT",
+  # which is the shape ginrummysuper's first-party redirector routes on
+  # (`.../g/` -> `/g/<uuid>`). The source document specified a trailing slash
+  # on general web grounds, correctly and without knowing this convention.
+  #
+  # With it, every ClickBid link would have been `https://clickbid.io/<uuid>`
+  # -- a 404 on a domain with no such route, on every post, silently. Nothing
+  # in the pipeline checks that a tracking URL resolves; it is written to the
+  # variant row and put in a caption. Measured 2026-09-17 by building one.
+  #
+  # Without it, the uuid goes in a query parameter and the link lands on the
+  # real homepage, which is also the real landing page.
+  base_url: "https://clickbid.io"
+
+  # `utm_content`, not the `pcrid` default. `pcrid` is Singular's parameter and
+  # ginrummysuper uses it because ginrummysuper is attributed through Singular.
+  # ClickBid has no MMP -- it measures with a Meta pixel (see below) -- and
+  # `utm_content` is read natively by Meta and GA both. The loader APPENDS this
+  # parameter rather than replacing the query string, so it coexists with any
+  # UTMs the operator adds later; that is the append-vs-replace question the
+  # source document flagged, answered.
+  per_post_param: utm_content
+
+  # UPGRADE PATH, not required today. ginrummysuper routes through the
+  # first-party redirector at media-agency-ops.vercel.app, which logs every
+  # click into `link_clicks` -- the first checkpoint in the attribution chain
+  # and the only one that proves the link was tapped at all. ClickBid gets no
+  # such log while it points straight at its own domain. Moving it there means
+  # teaching the redirector a per-asset destination, which is real work and is
+  # not blocking first publish.
+  redirector_note: "ClickBid has no link_clicks telemetry until it routes through the first-party redirector."
+
+  known_paths:
+    tos: "https://clickbid.io/tos"
+    privacy: "https://clickbid.io/privacy"
+    support: "https://clickbid.io/support"
+    partners: "https://clickbid.io/partners"
+    guide: "https://clickbid.io/guides/earn-money-playing-games"
+  substantiation_url: "https://clickbid.io/"
+  meta_pixel: "814189871718542"
+  utm_note: >-
+    Do NOT bake UTMs into base_url unless the loader appends rather than
+    replaces. It replaces.
+  still_needed:
+    - "real landing paths (/start, /go/meta, /go/google) -- a single URL with no server-side variant cannot be split-tested"
+    - "measurement of the consent-gate bounce: the device-fingerprint banner renders BEFORE the hero, so it is the first thing paid traffic and a reviewer both see"
+
+# --- Research ---------------------------------------------------------------
+# Per-asset since b21360f. Read by `strategy.directives.research_terms_for`.
+# These are the product's own categories and the intent phrases the source
+# document names, NOT a keyword list with a performance claim attached.
+research_terms:
+  - "get paid to play games"
+  - "apps that pay you to play games"
+  - "gift cards for playing games"
+  - "rewards app"
+  - "wallet pass rewards"
+
+# --- TikTok Creative Center industry ----------------------------------------
+# DELIBERATELY ABSENT, and this is the most important line in the file for
+# anyone wiring research.
+#
+# `research_industry_id` narrows the trending-hashtag feed to one Creative
+# Center industry. Until 2026-09-17 no reader for it existed: `research_stage`
+# called `snapshot_trends(conn)` with no argument, so `GAMES_INDUSTRY_ID`
+# (25000000000) applied to EVERY asset unconditionally. ClickBid is NOT a game,
+# so it would have drawn the Games hashtag feed and those hashtags would have
+# reached its CMO prompt as evidence -- findings from somebody else's market,
+# formatted identically to real ones, with no downstream check able to catch it.
+#
+# The reader now refuses BY NAME when the key is absent, rather than falling
+# back to Games. So leaving this out is a deliberate, visible, recorded skip:
+# the weekly run will log
+#     research source unavailable: creative_center:clickbid
+#         (NoResearchIndustryIdDeclared)
+# which is the honest state and NOT a silently wrong feed.
+#
+# TO FILL IT the id must be identified BY CONTENT across independent windows,
+# never guessed -- a wrong id answers HTTP 200 with an EMPTY LIST, so "the
+# number looked plausible" proves nothing. Known neighbours, verified live
+# 2026-09-16: 20000000000 = apps, 22000000000 = fashion, 25000000000 = games.
+# Apps (20000000000) is the plausible candidate and is NOT recorded here
+# because it has not been checked, and the source document is explicit that
+# ClickBid is not an app.
+#
+# WRITE IT UNQUOTED. The request field `industryID` is an int; a quoted string
+# returns HTTP 400 and takes the one working research source dark.
+#
+# research_industry_id: <int>   # BLOCKED: needs live content identification
+
+# --- Competitors ------------------------------------------------------------
+# NOT SEEDED, and deliberately empty rather than approximate.
+#
+# `ops/seed_competitors.py` projects this block into the `competitors` table
+# and REFUSES to invent a handle from a company's name -- CLAUDE.md calls the
+# competitor set the highest-leverage input in the system, and a wrong handle
+# does not degrade the research, it points a scraper at a stranger's account.
+# The source document supplies DOMAINS, not publisher-verified social handles,
+# so nothing here clears that bar yet.
+#
+# The bar, unchanged from word-match: a handle is recorded only if it was found
+# linked from the product's own site, the publisher's own property, or a
+# cross-link from another official profile of theirs.
+competitors: []
+
+competitors_unverified:
+  - name: "GravyPass"
+    operator: "Atar Growth, Inc. (San Francisco)"
+    domain: "gravypass.com"
+    why: >-
+      The only true like-for-like -- same mechanic (wallet pass, no app), same
+      geo, same 18+ gate, a year of head start. Ahead on proof ($1M+ paid out,
+      Trustpilot ~4.5 over 850+ reviews); recurring weakness in reviews is
+      tracking failures and unpaid rewards.
+    handles_needed: ["facebook", "instagram"]
+  - name: "Mistplay"
+    domain: "mistplay.com"
+    why: "Play-to-earn at scale, AND an offer supplier to ClickBid -- so it is a competitor and a partner at once."
+    handles_needed: ["facebook", "instagram"]
+  - name: "Swagbucks (Prodege)"
+    domain: "swagbucks.com"
+    why: "Broadest and oldest GPT, survey-led. The category's incumbent."
+    handles_needed: ["facebook", "instagram"]
+  - name: "Freecash"
+    domain: "freecash.com"
+    why: "The 'no app' comparison point -- but a website, not a pass."
+    handles_needed: ["facebook", "instagram"]
+
+competitor_traps:
+  - >-
+    "Gravy Rewards" on the App Store (id6742050220) is published by Tail Risk
+    Inc and is a sports-betting-linked cashback app. DIFFERENT COMPANY,
+    different product. Never file it as a GravyPass data point.
+  - >-
+    `mygravypass.com` is a separate GravyPass funnel headlined "Earn up to
+    $74/day testing apps and games" -- a textbook income-claim violation,
+    copyright-footered to a third domain. It is a landing page built to be
+    burned, and must never be used as a model for ClickBid creative.
+
+# The category finding, which is a strategy input rather than a research
+# failure: a search for other wallet-pass reward programs found NO third
+# serious player. Everything else ships an app or a website. Two honest
+# readings, and both should be held at once.
+category_note:
+  bull: >-
+    No app means no store review, no 30% tax, no install friction, no ASO. The
+    pass on the lock screen is a re-engagement surface nobody else in rewards
+    owns -- a push channel that needs no notification permission.
+  bear: >-
+    Two players after several years is also what a category looks like when the
+    mechanic does not scale. Distribution depends entirely on Apple PassKit, a
+    surface Apple controls and has no commercial reason to protect.
+  resolve_by: >-
+    Instrument the pass-add step. The iOS add-to-wallet completion rate on cold
+    paid traffic is the number that decides whether this is a moat or a
+    bottleneck, and it is cheap to learn. Do not resolve it from a document.
+
+# --- Budget -----------------------------------------------------------------
+# Documentation only -- the ENFORCED cap is `spend_cap_usd` in
+# config/invariants.yaml, which is $300 per rolling 30 days and scoped PER
+# ASSET (`rolling_spend` scopes by asset_id). Adding ClickBid does not take
+# budget from the games.
+monthly_budget_cap: null   # operator decision -- see `open_questions`
+
+# --- Autonomy ---------------------------------------------------------------
+# Left unset on purpose. NULL resolves to `gated`, so every ClickBid post waits
+# for Telegram approval. Only the exact string `unattended` publishes without
+# asking. This is the right default for a THIRD asset in a system whose second
+# asset has published nothing.
+autonomy_level: null
+
+# --- What is owed before this asset can be set active -----------------------
+open_questions:
+  - id: offer_network
+    what: >-
+      Which offer networks are live? The homepage loads offer artwork from
+      main-p.agmcdn.com (AdGate Media's CDN) while the project record says the
+      native feed is BitLabs. Either it was switched or both are running.
+    why: >-
+      Red line 8 -- ClickBid inherits its offer networks' advertiser brand
+      rules, so which network is live determines which restrictions bind the
+      creative. Flagged UNVERIFIED by the source document itself.
+    blocks: "partner-facing claims; any creative that names or shows an advertiser's game"
+  - id: facebook_handle
+    what: "The real Facebook handle. `@clickbid` above is a PLACEHOLDER, not verified."
+    why: >-
+      The YAML channels block and the channels table must agree, and two
+      channels sharing a handle makes submit raise AmbiguousChannel rather than
+      guess -- a refusal that exists because of a real wrong-platform publish on
+      2026-08-31.
+    blocks: "seeding the channel row; publishing"
+  - id: research_industry_id
+    what: "The Creative Center industry id for consumer rewards, identified by content."
+    why: "Without it the Creative Center tier records a named skip every weekly run. See the block above."
+    blocks: "TikTok trend research for this asset only -- nothing else"
+  - id: instagram_zernio
+    what: "Connect ClickBid's Instagram in Zernio, then add BOTH the yaml block and the table row."
+    blocks: "Instagram publishing only. Facebook-only launch works."
+  - id: monthly_budget_cap
+    what: "What share of the $300/30d per-asset cap ClickBid should document."
+    blocks: "nothing -- documentation only"
+  - id: competitor_handles
+    what: "Publisher-verified social handles for the four competitors listed in `competitors_unverified`."
+    blocks: "competitor research for this asset"

@@ -1,0 +1,96 @@
+# config/assets/brand/clickbid/brand.yaml
+# Source of truth: live values extracted from https://clickbid.io (:root CSS custom
+# properties + computed styles), 2026-09-17. Regenerate if style.css version bumps.
+
+brand: clickbid
+display_name: ClickBid
+domain: clickbid.io
+updated: 2026-09-17
+
+palette:
+  # --- core (verbatim from :root) ---
+  ink:        "#14101F"   # --ink        page background, darkest surface
+  card:       "#1E1830"   # --card       primary raised surface
+  card_alt:   "#262040"   # --card2      secondary raised surface
+  line:       "#322A4E"   # --line       borders, dividers
+  gold:       "#FFC53D"   # --gold       PRIMARY accent / CTA fill
+  gold_deep:  "#E5A70F"   # --gold-deep  CTA pressed, gradient stop
+  green:      "#3DDC84"   # --green      success, "earned" / positive value
+  cream:      "#F5F1E8"   # --cream      primary text on dark
+  muted:      "#9C93B5"   # --muted      secondary text, captions
+
+  # --- roles (derived; keep these keys, the loader reads roles not raw names) ---
+  primary:      "#FFC53D"
+  primary_dark: "#E5A70F"
+  on_primary:   "#14101F"   # gold is bright: always use ink for text on gold
+  background:   "#14101F"
+  surface:      "#1E1830"
+  text:         "#F5F1E8"
+  text_muted:   "#9C93B5"
+  success:      "#3DDC84"
+  border:       "#322A4E"
+
+contrast_notes:
+  - "cream #F5F1E8 on ink #14101F = 16.6:1 (AAA)"
+  - "muted #9C93B5 on ink #14101F = 6.5:1 (AA, body-size safe)"
+  - "ink #14101F on gold #FFC53D = 11.8:1 (AAA; cream on gold is 1.4:1 - unreadable) - never put cream text on gold"
+  - "green #3DDC84 is a value/success colour only; do not use it as a CTA fill"
+
+typography:
+  headline:
+    family: "Bricolage Grotesque"
+    weights: [500, 700, 800]
+    default_weight: 800
+    license: "SIL Open Font License 1.1"
+    source: "https://fonts.google.com/specimen/Bricolage+Grotesque"
+    file: "fonts/headline.ttf"
+    tracking: "-0.02em"
+    case: "sentence case"
+  body:
+    # The live site declares `system-ui, -apple-system, "Segoe UI", sans-serif`,
+    # which is a stack, not a file. Inter is the closest freely-licensable file
+    # and is metrically near system-ui on Windows/Android.
+    family: "Inter"
+    weights: [400, 500, 600]
+    default_weight: 400
+    license: "SIL Open Font License 1.1"
+    source: "https://fonts.google.com/specimen/Inter"
+    file: "fonts/body.ttf"
+    substitutes_web_stack: 'system-ui, -apple-system, "Segoe UI", sans-serif'
+
+logo:
+  # Built 2026-09-17 from the live site reference:
+  #   <div class="logo">Click<b>Bid</b><span class="tick">▸</span></div>
+  #   Bricolage Grotesque 800, letter-spacing -0.02em
+  file: "logo.png"
+  vector: "logo.svg"          # outlined paths, no font dependency
+  wordmark: "ClickBid"
+  colour_split:
+    click: "#F5F1E8"          # cream
+    bid:   "#FFC53D"          # gold
+    tick:  "#3DDC84"          # green - the ▸ is a drawn shape, not a glyph
+  tracking: "-0.02em"
+  aspect_ratio: 3.81
+  clearspace: "0.5x cap height on all sides (already baked into the viewBox)"
+  min_width_px: 96
+  variants:
+    on_dark:      "logo.png / logo.svg"         # default
+    on_light:     "logo-on-light.png"           # Click set in ink
+    mono_cream:   "logo-mono-cream.png"         # single-colour, dark backgrounds
+    mono_ink:     "logo-mono-ink.png"           # single-colour, light backgrounds
+    icon:         "icon-1024.png"               # ink tile, C + tick
+    icon_gold:    "icon-gold-1024.png"          # gold tile - use for favicons
+  icon_sizes: [1024, 512, 192, 64, 32]
+  rules:
+    - "Never recolour the split: Click is always cream or ink, Bid is always gold."
+    - "Never place the full-colour lockup on gold - use mono_ink."
+    - "Below 96px wide use the icon, not the wordmark."
+  status: "complete"
+
+radius: "18px"
+
+voice:
+  tone: "plain, unhyped, slightly dry. Explains the mechanic instead of selling the dream."
+  anchor_line: "Pocket money, not an income."
+  tagline: "Turn play into pay."
+  subhead: "ClickBid lives in your phone's wallet - no app to install."
