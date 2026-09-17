@@ -60,7 +60,9 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import logging
+import os
 import pathlib
+import shutil
 import subprocess
 import sys
 from typing import Any
@@ -834,6 +836,56 @@ ORCHESTRATOR_STARTED_CATEGORY = "orchestrator.started"
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
+#: Operator override for an install this module cannot guess.
+GIT_PATH_ENV = "MEDIA_SYSTEM_GIT_PATH"
+
+#: Machine-wide install locations for `git.exe`, in preference order.
+#:
+#: WHY THESE ARE SPELLED OUT, measured 2026-09-17. `_current_git_sha` invoked
+#: `["git", "rev-parse", "HEAD"]` by BARE NAME with `os_utility_env()`, whose
+#: PATH is `C:\WINDOWS\System32;C:\WINDOWS;C:\WINDOWS\System32\Wbem` -- and git
+#: is on none of those. It worked from an interactive shell anyway, because
+#: Windows resolves a bare executable name against the CALLING process's PATH
+#: rather than the one handed to the child, and the operator's PATH has git.
+#: Under LocalSystem it does not, so the call failed, `_current_git_sha`
+#: returned None, and every `orchestrator.started` event has carried
+#: `git_sha: null` for its entire life.
+#:
+#: THE CONSEQUENCE IS THAT `check_build_identity` HAS NEVER BEEN ABLE TO FIRE.
+#: It returns [] on a null sha, so the one control designed to catch "the
+#: orchestrator is running older code than the checkout" has been inert since
+#: it shipped. That is not hypothetical: on 2026-09-15 six word-match copy
+#: calls failed against a classifier on a process started 2026-09-14 23:31,
+#: eleven hours before the commit that fixed the cause, and three sessions
+#: treated the failures as unexplained.
+#:
+#: DEVIATION 3b's SHAPE, NOT DEVIATION 3's -- the same distinction `cli_path`
+#: draws. git lives under `C:\Program Files`, is machine-wide, and SYSTEM can
+#: read and execute it. It is unreachable by NAME, not by permission, so
+#: handing over a path is the whole fix. Discovery rather than configuration,
+#: for that module's reason: a service that must be re-edited when an
+#: installer moves a file breaks silently at 3am.
+_GIT_PATHS = (
+    r"C:\Program Files\Git\cmd\git.exe",
+    r"C:\Program Files\Git\bin\git.exe",
+    r"C:\Program Files (x86)\Git\cmd\git.exe",
+)
+
+
+def _resolve_git() -> str | None:
+    """The git executable as an ABSOLUTE path, or None if it is not installed."""
+    override = os.environ.get(GIT_PATH_ENV)
+    if override and pathlib.Path(override).is_file():
+        return override
+    for candidate in _GIT_PATHS:
+        if pathlib.Path(candidate).is_file():
+            return candidate
+    # PATH last, not first: it answers for the operator and not for the
+    # service, so a hit here is the weakest of the three and must not mask a
+    # machine-wide install.
+    return shutil.which("git")
+
+
 def _current_git_sha() -> str | None:
     """
     The SHA on disk RIGHT NOW. `None` when git cannot answer.
@@ -856,8 +908,12 @@ def _current_git_sha() -> str | None:
         # minimal PATH git needs and nothing else, credential-scanned.
         from ops.child_env import os_utility_env
 
+        git = _resolve_git()
+        if git is None:
+            logger.info("git is not installed where this can find it")
+            return None
         completed = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
+            [git, "rev-parse", "HEAD"],
             cwd=str(REPO_ROOT),
             capture_output=True,
             text=True,

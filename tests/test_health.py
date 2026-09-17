@@ -1282,3 +1282,85 @@ def test_the_scheduler_registers_the_backup_and_health_jobs():
     assert {"trigger:tracer", "job:reaper", "job:backup", "job:health"} <= set(jobs)
     assert "interval[0:10:00]" in str(jobs["job:health"].trigger)
     assert jobs["job:backup"].trigger.__class__.__name__ == "CronTrigger"
+
+
+# ---------------------------------------------------------------------------
+# 8b. The build marker actually resolves git (2026-09-17)
+# ---------------------------------------------------------------------------
+#
+# EVERY TEST IN SECTION 8 MONKEYPATCHES `_current_git_sha`, which is exactly
+# why this went unseen: they prove the COMPARISON and stub out the only part
+# that was broken. In production `_current_git_sha` returned None on every
+# call, so `git_sha` was null in every `orchestrator.started` event and
+# `check_build_identity` -- which returns [] on a null sha -- has never been
+# able to fire. The tests were green the whole time.
+
+
+@pytest.mark.slow
+def test_the_build_marker_resolves_a_real_sha_rather_than_returning_none():
+    """
+    The half section 8 stubs. If this returns None the stale-build check is
+    decorative no matter how correct its comparison is.
+    """
+    sha = health._current_git_sha()
+    assert sha is not None, (
+        "git did not answer; the stale-build check cannot fire without a sha"
+    )
+    assert len(sha) == 40 and all(c in "0123456789abcdef" for c in sha)
+
+
+def test_git_is_never_invoked_by_bare_name():
+    """
+    TRIPWIRE, and it is the defect's exact spelling.
+
+    `subprocess.run(["git", ...], env=os_utility_env())` looks correct and
+    works from an interactive shell, because Windows resolves a bare
+    executable name against the CALLING process's PATH -- not the one handed
+    to the child. `os_utility_env()`'s PATH is System32/Windows/Wbem, which has
+    no git. So it answered for the operator and never for LocalSystem, which is
+    the one caller that matters here.
+    """
+    source = (REPO_ROOT / "ops" / "health.py").read_text(encoding="utf-8")
+    # Comments are stripped: the module DOCUMENTS the bare-name form as the
+    # bug it fixed, and a tripwire that trips on its own explanation would be
+    # removed by whoever hit it next.
+    code = chr(10).join(
+        line for line in source.splitlines() if not line.lstrip().startswith("#")
+    )
+    assert '["git", "rev-parse"' not in code
+    assert '[git, "rev-parse", "HEAD"]' in code, (
+        "git must be invoked through an absolute path resolved by _resolve_git"
+    )
+
+
+def test_a_machine_wide_git_is_preferred_over_whatever_is_on_PATH(monkeypatch):
+    """
+    PATH is checked LAST. It answers for the operator and not for the service,
+    so a hit there must never mask the machine-wide install that both can run.
+    """
+    monkeypatch.delenv(health.GIT_PATH_ENV, raising=False)
+    monkeypatch.setattr(health.shutil, "which", lambda _: r"C:\Users\someone\git.exe")
+
+    resolved = health._resolve_git()
+    assert resolved is not None
+    assert resolved in health._GIT_PATHS, (
+        f"fell through to PATH ({resolved}) with a machine-wide git installed"
+    )
+
+
+def test_an_operator_override_wins_when_it_points_at_a_real_file(monkeypatch, tmp_path):
+    """The escape hatch for an install this module cannot guess."""
+    stand_in = tmp_path / "git.exe"
+    stand_in.write_text("", encoding="utf-8")
+    monkeypatch.setenv(health.GIT_PATH_ENV, str(stand_in))
+
+    assert health._resolve_git() == str(stand_in)
+
+
+def test_an_override_pointing_at_nothing_falls_through_rather_than_breaking(monkeypatch):
+    """
+    A stale override is a typo, not an instruction to give up -- the same
+    posture `ops/cli_path.py` takes on its own env var.
+    """
+    monkeypatch.setenv(health.GIT_PATH_ENV, r"C:\nope\git.exe")
+    assert health._resolve_git() in health._GIT_PATHS
