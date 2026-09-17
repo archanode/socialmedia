@@ -669,7 +669,7 @@ def test_caption_lines_are_scanned_for_minor_depictions_too():
 # the posts, so we don't have the same problems all over again").
 # ---------------------------------------------------------------------------
 from generation.art_direction import (  # noqa: E402
-    _LESSON_FOR_GATE,
+    _lesson_for,
     recent_gate_failure_lessons,
 )
 
@@ -701,22 +701,102 @@ def _qa(**gates):
 def test_recent_failures_become_deduped_actionable_lessons():
     rows = [
         (_qa(text_fidelity=(False, False)),),
-        (_qa(safety=(False, False)),),
+        ({"safety": {"passed": False, "skipped": False, "nsfw": True}},),
         (_qa(text_fidelity=(False, False)),),  # duplicate gate, one lesson only
     ]
     lessons = recent_gate_failure_lessons(_FakeConn(rows), asset_id=6)
-    assert _LESSON_FOR_GATE["text_fidelity"] in lessons
-    assert _LESSON_FOR_GATE["safety"] in lessons
+    assert any("TEXT:" in lesson for lesson in lessons)
+    assert any("SAFETY" in lesson and "nsfw" in lesson for lesson in lessons)
     assert len(lessons) == 2, "a gate that failed twice teaches one lesson"
 
 
 def test_a_passed_or_skipped_verdict_is_not_a_lesson():
     rows = [
-        (_qa(safety=(True, False)),),         # passed -- not a lesson
-        (_qa(text_fidelity=(False, True)),),  # skipped -- a consequence, not a failure
-        (_qa(phash=(False, False)),),         # a gate with no lesson mapping
+        ({"safety": {"passed": True, "skipped": False}},),   # passed
+        (_qa(text_fidelity=(False, True)),),                 # skipped: a consequence
+        (_qa(spec=(False, False)),),                         # not a reportable gate
     ]
     assert recent_gate_failure_lessons(_FakeConn(rows), asset_id=6) == ()
+
+
+# ---------------------------------------------------------------------------
+# The lessons are GROUNDED and ASSET-NEUTRAL (2026-09-17)
+# ---------------------------------------------------------------------------
+
+
+def test_the_safety_lesson_quotes_the_gate_own_finding():
+    """
+    THE BUG THIS CLOSES. `_LESSON_FOR_GATE["safety"]` was one fixed string and
+    it was gin rummy's: "no green baize, chips, dealer's hands or betting --
+    place the game on a kitchen table, sofa, cafe or park." That was handed
+    unchanged to word-match, a WORD game, and would have gone to ClickBid,
+    which is not a game and has no table to put anything on.
+    """
+    lesson = _lesson_for(
+        "safety",
+        {
+            "passed": False,
+            "gambling_positioning_violation": True,
+            "finding": "a roulette wheel on the wall behind the player",
+        },
+    )
+    assert "roulette wheel on the wall" in lesson
+    assert "kitchen table" not in lesson
+    assert "green baize" not in lesson
+
+
+def test_the_safety_lesson_names_WHICH_flag_fired():
+    """
+    The old map returned the same sentence about casino settings whether the
+    gate had flagged a minor, nudity, or positioning. Being told a cause that
+    is not the cause is worse than being told nothing: the author directs
+    around the wrong thing and the real failure repeats.
+    """
+    minor = _lesson_for("safety", {"passed": False, "contains_minor": True})
+    positioning = _lesson_for(
+        "safety", {"passed": False, "gambling_positioning_violation": True}
+    )
+    assert "contains_minor" in minor
+    assert "contains_minor" not in positioning
+
+
+def test_an_unexplained_safety_refusal_says_so_rather_than_inventing_a_cause():
+    """
+    Rows written before the `finding` field existed carry no explanation. The
+    lesson says that plainly instead of substituting a plausible one -- and
+    tells the author not to treat one unexplained refusal as a rule.
+    """
+    lesson = _lesson_for("safety", {"passed": False, "nsfw": True})
+    assert "not on record" in lesson
+    assert "not as a rule" in lesson
+
+
+def test_no_lesson_prescribes_what_to_draw_instead():
+    """
+    DESCRIBED, NEVER PRESCRIBED. Turning one refusal into a standing ban is how
+    a quality control quietly narrows an account into sameness -- REQ-012's
+    diversity concern arriving through the back door. The asset's own record is
+    what says what it may show.
+    """
+    lessons = [
+        _lesson_for("safety", {"passed": False, "nsfw": True}),
+        _lesson_for("aesthetic", {"passed": False, "warped_logo": True}),
+        _lesson_for("compliance", {"passed": False, "hits": [{"term": "free money"}]}),
+        _lesson_for("phash", {"passed": False}),
+    ]
+    for lesson in lessons:
+        assert lesson
+        lowered = lesson.lower()
+        for prescription in ("place the", "put the subject", "ask for a", "instead --"):
+            assert prescription not in lowered, lesson
+
+
+def test_a_safety_verdict_with_no_flag_set_teaches_nothing():
+    """
+    `passed: False` with every flag false is a malformed row, not a lesson. The
+    old map would have produced the casino sentence for it.
+    """
+    assert _lesson_for("safety", {"passed": False}) is None
 
 
 def test_the_feedback_query_failing_never_breaks_brief_building():
@@ -733,11 +813,13 @@ def test_a_string_or_null_qa_json_is_tolerated():
         ("not json",),                                  # garbage
     ]
     lessons = recent_gate_failure_lessons(_FakeConn(rows), asset_id=6)
-    assert lessons == (_LESSON_FOR_GATE["aesthetic"],)
+    assert len(lessons) == 1 and lessons[0].startswith("QUALITY refused")
 
 
 def test_the_lessons_block_appears_in_the_brief_when_there_are_lessons():
-    lesson = _LESSON_FOR_GATE["safety"]
+    lesson = _lesson_for(
+        "safety", {"passed": False, "nsfw": True, "finding": "bare torso in frame"}
+    )
     prompt = build_direction_prompt(
         ItemDirection(**{**DIRECTION.__dict__, "recent_failure_lessons": (lesson,)})
     )

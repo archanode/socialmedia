@@ -297,30 +297,112 @@ class ItemDirection:
 #: Keyed on the gate names in `content_variants.qa_json`. Gates absent here
 #: (pHash, spec) fail on mechanical facts a brief cannot steer, so they teach
 #: the author nothing and are left out.
-_LESSON_FOR_GATE: dict[str, str] = {
-    "safety": (
-        "SAFETY: a recent frame for this brand was REFUSED as gambling "
-        "positioning. Keep the SETTING clear of anything that reads as a "
-        "casino or card room -- no green baize, chips, dealer's hands or "
-        "betting -- and place the game on a kitchen table, sofa, cafe or park."
-    ),
-    "text_fidelity": (
-        "TEXT: a recent still was thrown away because the image model could "
-        "not render the on-image words accurately. Ask for only a FEW words "
-        "drawn into the frame (a short label, never a sentence); the full hook "
-        "belongs in the caption, which is set separately and always legible."
-    ),
-    "vision_qa": (
-        "LEGIBILITY: a recent still was refused for garbled lettering. Direct "
-        "any in-frame text as large, short and high-contrast, or leave the "
-        "frame wordless and carry the line in the caption."
-    ),
-    "aesthetic": (
-        "COMPOSITION: a recent still scored below the aesthetic bar. Direct a "
-        "cleaner, more composed frame -- one clear subject, uncluttered "
-        "background, deliberate light."
-    ),
-}
+#: How each gate's verdict is turned into a sentence the author can act on.
+#:
+#: THIS USED TO BE FOUR CANNED STRINGS AND THEY WERE GIN RUMMY'S. The `safety`
+#: entry read, verbatim: "Keep the SETTING clear of anything that reads as a
+#: casino or card room -- no green baize, chips, dealer's hands or betting --
+#: and place the game on a kitchen table, sofa, cafe or park."
+#:
+#: That is advice about a CARD GAME. It was handed unchanged to word-match, a
+#: word game, and would have gone to ClickBid, which is not a game at all and
+#: has no table to put anything on. Eighth instance of the class of bug that put
+#: gin rummy tactics in a word game (6a9cf95), gin rummy search terms in its
+#: research (b21360f), a hardcoded card-table paragraph in its art direction
+#: (e70fa2f) and the Games hashtag feed on every asset (e4b3f44): a constant
+#: that is right while there is one asset and wrong the moment there are two.
+#:
+#: WORSE THAN WRONG-ASSET, IT WAS UNGROUNDED. The map was gate -> one fixed
+#: string, so a `contains_minor` refusal and an `nsfw` refusal both produced the
+#: sentence about green baize. The author was told a cause that was not the
+#: cause, which is more damaging than being told nothing -- they direct around
+#: the wrong thing and the real failure repeats.
+#:
+#: It is now grounded in the VERDICT. The safety gate records `finding` (added
+#: 2026-09-17) naming the element that tripped it, so the lesson can quote what
+#: actually happened to this asset's own image instead of describing what once
+#: happened to a different product's.
+#:
+#: DESCRIBED, NEVER PRESCRIBED. These say what was refused. They do not say what
+#: to draw instead -- the asset's own record already carries that, and turning
+#: one refusal into a standing ban is how a quality control quietly narrows an
+#: account into sameness, which is REQ-012's diversity concern arriving by the
+#: back door.
+_SAFETY_FLAGS = ("contains_minor", "nsfw", "gambling_positioning_violation")
+
+
+def _lesson_for(gate: str, detail: dict) -> str | None:
+    """One refused gate as a grounded sentence, or None if it has nothing to say."""
+    if gate == "safety":
+        fired = [f for f in _SAFETY_FLAGS if detail.get(f)]
+        if not fired:
+            return None
+        said = str(detail.get("finding") or "").strip()
+        tail = (
+            said
+            if said
+            else (
+                "the gate named no element, so the cause is not on record -- "
+                "treat this as one unexplained refusal, not as a rule"
+            )
+        )
+        return (
+            f"SAFETY refused a recent frame for this brand "
+            f"({', '.join(fired)}): {tail}"
+        )
+
+    if gate in ("aesthetic", "vision_qa"):
+        fired = [
+            f
+            for f in ("garbled_text", "warped_logo", "visible_artifacts")
+            if detail.get(f)
+        ]
+        if detail.get("brand_color_match") is False:
+            fired.append("brand colours did not match the kit")
+        score = detail.get("aesthetic_score")
+        what = ", ".join(fired) if fired else "it scored below the quality bar"
+        suffix = f" (score {score})" if score is not None else ""
+        return f"QUALITY refused a recent still: {what}{suffix}"
+
+    if gate == "text_fidelity":
+        return (
+            "TEXT: a recent still was thrown away because the words rendered "
+            "into the image did not match the words that were asked for. Ask "
+            "for FEWER words in the frame -- the caption is set separately and "
+            "is always legible."
+        )
+
+    if gate == "phash":
+        return (
+            "DUPLICATE: a recent still was refused as too near-identical to "
+            "one this asset already posted."
+        )
+
+    if gate == "compliance":
+        hits = detail.get("hits") or []
+        terms = [h.get("term") for h in hits if isinstance(h, dict) and h.get("term")]
+        if terms:
+            return (
+                "COPY: a recent caption used words this asset must never say: "
+                + ", ".join(str(t) for t in terms[:6])
+            )
+        return "COPY: a recent caption was refused by this asset's compliance filter."
+
+    return None
+
+
+#: Gates worth reporting. `spec` is excluded: dimensions and byte size are
+#: decided by the render pipeline rather than by the direction, so reporting
+#: them asks the author to fix something they do not control, and feedback
+#: nobody can act on teaches the reader to skim.
+_REPORTABLE_GATES = (
+    "safety",
+    "text_fidelity",
+    "vision_qa",
+    "aesthetic",
+    "compliance",
+    "phash",
+)
 
 
 def recent_gate_failure_lessons(
@@ -334,7 +416,7 @@ def recent_gate_failure_lessons(
     directed differently rather than re-rolling the same losing request. Reads
     the newest `scan` non-selected variants for the asset, collects the gates
     that actually RAN and refused (a skipped verdict is a consequence, not a
-    lesson), maps each to one standing lesson in `_LESSON_FOR_GATE`, and dedupes
+    lesson), turns each into a GROUNDED sentence via `_lesson_for`, and dedupes
     -- so the block is at most a handful of lines, each grounded in a real
     recent verdict rather than generic advice. Empty when nothing relevant has
     failed, which reads to the author as "no recent trouble," the truth.
@@ -364,14 +446,18 @@ def recent_gate_failure_lessons(
                 continue
         if not isinstance(qa, dict):
             continue
-        for gate, verdict in qa.items():
-            if gate in seen or gate not in _LESSON_FOR_GATE:
+        for gate in _REPORTABLE_GATES:
+            detail = qa.get(gate)
+            if not isinstance(detail, dict) or detail.get("passed") is not False:
                 continue
-            if not isinstance(verdict, dict):
+            if detail.get("skipped"):
+                # A skipped verdict is a CONSEQUENCE of an earlier gate having
+                # failed, never an independent lesson.
                 continue
-            if verdict.get("passed") is False and not verdict.get("skipped"):
-                seen.add(gate)
-                lessons.append(_LESSON_FOR_GATE[gate])
+            lesson = _lesson_for(gate, detail)
+            if lesson and lesson not in seen:
+                seen.add(lesson)
+                lessons.append(lesson)
     return tuple(lessons)
 
 
