@@ -363,13 +363,21 @@ def test_only_publisher_verified_competitors_are_seedable(record):
     is pointing a scraper at a regional page or a fan group.
     """
     seeded = {c["name"] for c in record["competitors"]}
-    assert seeded == {"Mistplay", "Freecash"}
+    assert seeded == {"Mistplay", "Freecash", "Swagbucks"}
     for c in record["competitors"]:
         assert c["verification"], "a seeded competitor must cite its surface"
         assert c["platform_handles"]
 
+    # Swagbucks MOVED from rejected to seeded on 2026-09-17, when the operator
+    # confirmed its About tab lists swagbucks.com -- a publisher-controlled
+    # surface. Facebook only: its Instagram was never checked by the same
+    # standard and is NOT inferred from the Facebook handle, because Mistplay
+    # in this very list uses different handles on the two platforms.
+    swag = [c for c in record["competitors"] if c["name"] == "Swagbucks"][0]
+    assert [h["platform"] for h in swag["platform_handles"]] == ["facebook"]
+    assert "About tab" in swag["verification"]
+
     rejected = {c["name"]: c for c in record["competitors_unverified"]}
-    assert "Swagbucks (Prodege)" in rejected
     assert "GravyPass" in rejected
     for c in rejected.values():
         assert c["status"] in (

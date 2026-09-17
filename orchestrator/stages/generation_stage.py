@@ -60,7 +60,9 @@ import dataclasses
 import functools
 import json
 import logging
+import os
 import pathlib
+import shutil
 from decimal import Decimal
 from typing import Any, Callable, Sequence
 
@@ -1006,6 +1008,16 @@ def _record_variant_outcome(
     outcome["gate_failed"].append(
         {"content_item_id": content_item_id, "variant_id": result["variant_id"]}
     )
+    # The bytes, somewhere a human can open them. A gate verdict the operator
+    # cannot check against the image it judged is a verdict they can only
+    # accept -- which is how an over-triggering gate would quietly throttle an
+    # asset forever.
+    kept_at = _preserve_refused_variant(
+        conn,
+        variant_id=result["variant_id"],
+        content_item_id=content_item_id,
+        asset_path=result.get("asset_path"),
+    )
     _dead_letter(
         conn,
         stage_id,
@@ -1018,8 +1030,69 @@ def _record_variant_outcome(
             # without a second query. They are also on `content_variants.qa_json`
             # -- this copy is for the operator reading a dead letter at 3am.
             "qa_json": result.get("qa_json"),
+            # ...and WHERE THE IMAGE IS, for the same 3am reader, because the
+            # verdict alone cannot be checked.
+            "rejected_variant_path": kept_at,
         },
     )
+
+
+#: Where a REFUSED variant's bytes are kept so a human can look at them.
+#:
+#: THE PROBLEM THIS SOLVES, found 2026-09-17. `generation/pipeline.py` renders
+#: into `tempfile.mkdtemp(prefix="genvariant-...")`. Under the NSSM service that
+#: resolves to `C:\WINDOWS\TEMP`, whose ACL does not grant the operator -- so
+#: every image the gates refused was written somewhere no human could open,
+#: and then cleaned up. Word-match's first fully-generated variant came back
+#: `gambling_positioning_violation: true` on an image nobody could look at, on
+#: an asset whose whole compliance record is about not looking like a casino.
+#: There was no way to tell a true positive from an over-trigger.
+#:
+#: ProgramData, for `ops/secrets.py`'s reason, and reusing the directory that
+#: deviation 3 already ACLs to SYSTEM, Administrators and the operator: the
+#: service must be able to write it and the operator must be able to read it,
+#: which is the same requirement the secret store had.
+#:
+#: ONLY REFUSALS ARE KEPT. An approved variant is uploaded and published, so it
+#: has a durable home already; copying those too would fill a disk to duplicate
+#: what the platform now hosts.
+REJECTED_VARIANT_DIR = (
+    pathlib.Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData"))
+    / "media-system"
+    / "rejected-variants"
+)
+
+
+def _preserve_refused_variant(
+    conn: Any, *, variant_id: int, content_item_id: int, asset_path: Any
+) -> str | None:
+    """
+    Copy a refused variant somewhere the operator can open it. Never raises.
+
+    Best-effort by design: this runs while recording a failure, and a
+    copy that fails must not replace the real error with a filesystem one. A
+    miss is logged and the dead letter is written regardless.
+    """
+    if not asset_path:
+        return None
+    try:
+        source = pathlib.Path(str(asset_path))
+        if not source.is_file():
+            return None
+        REJECTED_VARIANT_DIR.mkdir(parents=True, exist_ok=True)
+        # Item and variant in the name: the operator arrives here FROM a dead
+        # letter that names both, and a directory of timestamps would make them
+        # search for the one they already identified.
+        target = REJECTED_VARIANT_DIR / (
+            f"item{content_item_id}-variant{variant_id}{source.suffix}"
+        )
+        shutil.copy2(source, target)
+        return str(target)
+    except Exception as exc:  # noqa: BLE001 - never mask the gate failure
+        logger.warning(
+            "could not preserve refused variant %s: %s", variant_id, type(exc).__name__
+        )
+        return None
 
 
 def _stochastic_only_failure(qa_json: dict[str, Any] | None) -> bool:

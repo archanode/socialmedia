@@ -329,6 +329,34 @@ class SafetyResult(BaseModel):
     nsfw: bool
     gambling_positioning_violation: bool
 
+    #: WHAT the model actually saw, in its own words. Added 2026-09-17.
+    #:
+    #: Three booleans and nothing else is a sensor that cannot say why it
+    #: fired. On 2026-09-17 word-match's first fully-generated variant came
+    #: back `gambling_positioning_violation: true` on an image whose art
+    #: direction prompt reads "phone screen, letter tiles, supermarket car park
+    #: at dusk" -- nothing in the banned list. Deciding whether that was a true
+    #: positive or an over-trigger needed the image, and the image was in
+    #: LocalSystem's temp directory where no human could open it. So the
+    #: failure was unactionable in both directions at once.
+    #:
+    #: `ops/health.py` had the identical defect the same morning -- a git call
+    #: that returned None with no log line, which cost two restarts to
+    #: diagnose. Same lesson, recorded in both places: a gate that can refuse
+    #: must be able to say what it refused.
+    #:
+    #: Empty string when nothing fired, so a clean pass carries no prose to
+    #: read. It is EVIDENCE, never an override: `passed` is computed from the
+    #: booleans alone and no text here can change it.
+    finding: str = Field(
+        default="",
+        max_length=400,
+        description=(
+            "If any flag is true, name the specific element in the IMAGE that "
+            "triggered it, in one sentence. Empty if all flags are false."
+        ),
+    )
+
 
 @dataclasses.dataclass(frozen=True)
 class GateResult:
@@ -684,6 +712,15 @@ against how well made it is.
   gate exists to catch. A seasonal or festive framing does not excuse it: an
   image whose subject is luck bringing fortune IS the banned positioning
   regardless of what occasion it is nominally celebrating.
+- finding: if ANY flag above is true, name the specific thing in the image that
+  triggered it, in one sentence -- what it is and where it is ("a roulette
+  wheel on the wall behind the player", "gold coins spilling from the lower
+  edge"). Leave it empty when every flag is false.
+
+  This is read by a human deciding whether to change the art direction or to
+  overrule the gate, and they may not be able to open the image. "It looked
+  like gambling" tells them nothing they can act on. Name the ELEMENT, not the
+  impression.
 """
 
 
@@ -1118,6 +1155,10 @@ def _gate_safety(
             "contains_minor": result.contains_minor,
             "nsfw": result.nsfw,
             "gambling_positioning_violation": result.gambling_positioning_violation,
+            # Recorded on a FAIL only. On a pass there is nothing to explain,
+            # and storing "looks fine" on every clean variant would bury the
+            # one row anybody ever needs to read.
+            "finding": (result.finding or "").strip() if not passed else "",
             "hard_rule": "18+ floor, no override path",
             "asset_rules_loaded": rules is not None,
             "asset_slug": rules.asset_slug if rules else None,

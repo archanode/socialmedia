@@ -674,6 +674,34 @@ competitors:
       the same shape ClickBid's own page has. A numeric id here is the real
       handle, not a placeholder someone forgot to fill in.
 
+  - name: "Swagbucks"
+    publisher: "Prodege, LLC"
+    why: >-
+      The broadest and oldest GPT platform and the category's incumbent --
+      survey-led rather than wallet-pass, so it is the least mechanically
+      comparable of the set and the most comparable on audience.
+    verification: >-
+      facebook.com/swagbucks About tab lists swagbucks.com as its website,
+      confirmed by the operator 2026-09-17. The site itself renders
+      client-side and exposes no footer to a fetch, and prodege.com links the
+      PARENT company's accounts -- so the page's own About tab is the
+      publisher-controlled surface that closes it.
+    platform_handles:
+      - platform: facebook
+        handle: "swagbucks"
+    note: >-
+      FACEBOOK ONLY, deliberately. The Instagram handle was never verified by
+      the same standard and is not guessed from the Facebook one -- the two do
+      not have to match, and Mistplay in this very list proves it
+      (`mistplayapp` on Facebook, `mistplay` on Instagram).
+    trap: >-
+      Swagbucks runs REGIONAL pages -- SwagbucksUK, SwagbucksCA,
+      SwagbucksFrance -- plus a "Swaggernauts" community group and several
+      Swag-Code fan pages. `swagbucks` is the global brand page. Filing a
+      regional or fan page instead would pool somebody else's numbers as the
+      product's, the same trap Wordfeud's five unofficial pages set for
+      word-match.
+
 # --- Checked and NOT seeded, each for a different reason ---------------------
 # The bar, unchanged from word-match: a handle is recorded only if it was found
 # linked from the product's own site, the publisher's own property, or a
@@ -698,28 +726,6 @@ competitors_unverified:
       rewards category is uncontested on organic social, exactly as word-match
       found twelve of twenty-eight word games to be.
     handles_needed: ["facebook", "instagram"]
-
-  - name: "Swagbucks (Prodege)"
-    domain: "swagbucks.com"
-    status: UNVERIFIABLE_FROM_PUBLISHER_SURFACE
-    why: "Broadest and oldest GPT, survey-led. The category's incumbent."
-    finding: >-
-      A Facebook page at facebook.com/swagbucks with ~2.1M likes is easy to
-      find and is almost certainly genuine. It is NOT SEEDED because it could
-      not be reached from a publisher-controlled surface: swagbucks.com and its
-      help centre render client-side and returned no footer, the blog exposes
-      none, and prodege.com links PRODEGE's accounts (facebook.com/prodegeway,
-      instagram.com/prodege_llc) rather than Swagbucks'. A search result is not
-      verification -- that is the rule that exists so a scraper never lands on a
-      fan page.
-    trap: >-
-      Swagbucks runs REGIONAL pages -- SwagbucksUK, SwagbucksCA,
-      SwagbucksFrance -- plus a "Swaggernauts" community group and several
-      Swag-Code fan pages. Filing any of those as the brand's own would pool a
-      region's or a fan community's numbers as if they were the product's, the
-      same trap Wordfeud's five unofficial pages set for word-match.
-    handles_needed: ["facebook", "instagram"]
-    to_resolve: "One look at the page's own About tab, or a link from a Swagbucks email, closes this."
 
 competitor_traps:
   - >-
@@ -830,12 +836,12 @@ autonomy_level: null
 
 # --- What is owed before this asset can be set active -----------------------
 open_questions:
-  - id: swagbucks_handle
-    what: >-
-      A publisher-controlled confirmation of Swagbucks' own Facebook and
-      Instagram handles -- its site renders client-side and prodege.com links
-      the parent company's accounts, not the product's.
+  - id: swagbucks_instagram
+    what: "Swagbucks' Instagram handle, verified the same way its Facebook page was."
     why: >-
-      Regional pages (UK/CA/France) and fan groups exist, so an unverified pick
-      would pool somebody else's numbers as the brand's.
-    blocks: "nothing -- two competitors are seeded and research runs on them"
+      The Facebook page is confirmed and seeded; Instagram was not checked and
+      is NOT inferred from it. Mistplay uses different handles on the two
+      platforms, so inference is a guess wearing a verification's clothes.
+    blocks: >-
+      nothing. Instagram competitor research reads three seeded accounts
+      without it.
