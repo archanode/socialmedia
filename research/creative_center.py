@@ -654,6 +654,57 @@ KIND = "hashtag"
 #: own; ClickBid is not a game.
 GAMES_INDUSTRY_ID: int | None = 25_000_000_000
 
+#: THE INDUSTRY MAP, enumerated and identified BY CONTENT on 2026-09-17.
+#:
+#: Recorded because deriving it costs ~60 live calls and three sessions have now
+#: needed one id from it. Every label below is read off what the id RETURNED
+#: across independent windows (7d/US, 30d/US, 7d/GB) -- never from a published
+#: list, because TikTok publishes none and a wrong id answers HTTP 200 with an
+#: EMPTY LIST rather than an error. Ids not listed returned nothing at all.
+#:
+#:   10e9  Education           school, september2026
+#:   11e9  Holidays / events   happylaborday, september112001
+#:   12e9  Baby & maternity    babylist, babytime, newbornnights
+#:   13e9  FINANCIAL SERVICES  interestrates, stocks, moneygoals, memecoins
+#:   14e9  Beauty & personal   hygienetok, fallnails
+#:   15e9  Consumer electronics iphone18promax, iphone18pro, apple
+#:   16e9  Home appliances     bissell, sharkvacuum, cordlessvacuum
+#:   17e9  News & travel       krakatau, 911memorial
+#:   18e9  Home & living       pinkbedroom, fallhome, tiktokshopbacktoschoolsale
+#:   19e9  Pets                chimpanzee, perrostiktok
+#:   20e9  Apps & software     hypic, capcut, dynamicwallpaper, tiktoktutorial
+#:   21e9  DIY / home improv.  toolupgrade, girlsbedroom
+#:   22e9  Fashion             nyfw, fdoc
+#:   23e9  Entertainment       dollyparton, haydenpanettiere, timcurry
+#:   24e9  BUSINESS & CAREERS  linkedin, working9to5, businessowner, corporatelife
+#:   25e9  Games               valorantclips, marvelrivals, 2k27
+#:   27e9  Local events        mnstatefair
+#:   28e9  Sports              chadpowers, marruecos
+#:   29e9  Health & medical    erdoctor, hpv
+#:
+#: 23e9 is worth noting: `#dollyparton` and `#haydenpanettiere`, the two
+#: hashtags b2f1606 was written to stop reaching a card game, are Entertainment.
+#: An UNFILTERED request returns the most popular hashtags on all of TikTok,
+#: which is why it looked like a random celebrity feed.
+#:
+#: THERE IS NO REWARDS, COUPONS, LOYALTY OR GPT INDUSTRY. Measured, not
+#: assumed -- all 19 live ids are above. An asset in that category has no
+#: correct value to declare, and the two that look closest are ACTIVE HAZARDS
+#: rather than approximations:
+#:
+#:   * 13e9 Financial Services returns `memecoins`, `aistocks`, `moneygoals`.
+#:     A rewards platform must NEVER be positioned as an investment or
+#:     financial product -- it is a different and far worse ad-policy regime.
+#:   * 24e9 Business & Careers returns `working9to5`, `businessowner`. A GPT
+#:     platform must NEVER be positioned as employment or gig work; that is
+#:     where FTC business-opportunity exposure begins.
+#:
+#: A trend feed is an INPUT TO STRATEGY. Pointing one of those at such an asset
+#: would put the two framings most likely to cost it its ad accounts in front of
+#: the CMO every week, labelled as evidence about its own market. The absence is
+#: the correct state, and `research_industry_id_for` returning None produces a
+#: named skip rather than a wrong feed.
+
 
 
 def _existing_today(conn: Any, identifiers: Sequence[str]) -> set[str]:

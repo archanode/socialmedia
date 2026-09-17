@@ -88,9 +88,10 @@ def test_the_channel_block_exists_and_matches_a_reachable_publisher(record):
     reach fills a queue that can never drain.
     """
     channels = record["channels"]
-    assert [c["platform"] for c in channels] == ["facebook"]
-    assert channels[0]["zernio_account_id"] == "6aa508e1726ebfe037de5cee"
-    assert channels[0]["handle"] == "@clickbidio"
+    assert {c["platform"] for c in channels} == {"facebook", "instagram"}
+    assert {c["handle"] for c in channels} == {"@clickbidio"}
+    fb = [c for c in channels if c["platform"] == "facebook"][0]
+    assert fb["zernio_account_id"] == "6aa508e1726ebfe037de5cee"
 
 
 def test_the_two_facebook_page_ids_are_recorded_as_one_page(record):
@@ -112,24 +113,35 @@ def test_the_two_facebook_page_ids_are_recorded_as_one_page(record):
     assert "redirect" in fb["page_verified_by"].lower()
 
 
-def test_instagram_is_verified_but_kept_out_of_the_publishable_channels(record):
+def test_instagram_publishes_and_keeps_its_two_ids_apart(record):
     """
-    META BUSINESS VISIBILITY IS NOT ZERNIO CONNECTION, and conflating them is
-    how an item lands in a queue that can never drain.
+    TWO INSTAGRAM IDS, TWO ID SPACES, NEITHER WRONG.
 
-    The operator added @clickbidio to Meta Business on 2026-09-17, which grants
-    the Graph API reads `research/instagram_graph.py` uses. Publishing goes
-    through Zernio, whose account list returned no ClickBid Instagram on the
-    same day. So the identity is recorded and the channel is not.
+    Meta issues more than one identifier per Instagram account and they are not
+    interchangeable: 17841442729476042 is the IG BUSINESS ACCOUNT ID the Graph
+    API's `business_discovery` reads, and 39640507705548015 is Zernio's
+    `platformUserId` for publishing. Picking one and calling it "the Instagram
+    id" is how the wrong number lands in the right-looking field.
     """
-    assert "instagram" not in [c["platform"] for c in record["channels"]]
-    pending = record["instagram_pending_zernio"]
-    assert pending["handle"] == "@clickbidio"
-    assert pending["ig_business_account_id"] == "17841442729476042"
-    assert "not independently verified" in pending["id_provenance"].lower(), (
-        "the id is operator-supplied and could not be checked with the stored "
-        "credential; the record must not imply otherwise"
-    )
+    ig = [c for c in record["channels"] if c["platform"] == "instagram"][0]
+    assert ig["handle"] == "@clickbidio"
+    assert ig["zernio_account_id"] == "6aabd3448d284ffb210e2af4"
+    assert ig["ig_business_account_id"] == "17841442729476042"
+    assert ig["zernio_platform_user_id"] == "39640507705548015"
+    assert ig["ig_business_account_id"] != ig["zernio_platform_user_id"]
+
+
+def test_instagram_does_not_put_the_link_in_the_caption(record):
+    """
+    Instagram does not linkify caption URLs. A link there is unclickable text
+    that costs caption length and reads as spam to the ranker; the per-post
+    identifier still reaches the variant row, because only the CAPTION decision
+    is per-channel. Same split word-match uses.
+    """
+    by_platform = {c["platform"]: c for c in record["channels"]}
+    assert by_platform["facebook"]["link_in_caption"] is True
+    assert by_platform["instagram"]["link_in_caption"] is False
+    assert all(c["link_in_first_comment"] for c in record["channels"])
 
 
 def test_all_three_offer_networks_are_recorded_with_their_consequence(record):
@@ -307,6 +319,25 @@ def test_clickbid_declares_no_games_industry_id(record):
             "must be an UNQUOTED int -- a string returns HTTP 400 and takes "
             "the one working research source dark"
         )
+        # Measured 2026-09-17: these two are the positioning red lines, not
+        # approximations. See the industry map in research/creative_center.py.
+        assert value != 13_000_000_000, "Financial Services is red line 2"
+        assert value != 24_000_000_000, "Business and Careers is red line 1"
+
+
+def test_the_absent_industry_is_a_measured_conclusion_not_a_todo():
+    """
+    The full Creative Center industry list was enumerated and identified by
+    content on 2026-09-17. There is no rewards / coupons / loyalty industry, so
+    ClickBid has no correct value -- and the record has to say that, because a
+    key that merely LOOKS unfinished invites the next person to fill it in with
+    whatever is nearest.
+    """
+    text = (ASSETS_DIR / "clickbid.yaml").read_text(encoding="utf-8")
+    assert "NO REWARDS, COUPONS, LOYALTY OR GPT INDUSTRY" in text
+    assert "13000000000" in text and "24000000000" in text, (
+        "the two hazards must be named, or the next reader re-derives them"
+    )
 
 
 def test_clickbid_declares_its_own_research_terms(record):
@@ -321,17 +352,41 @@ def test_clickbid_declares_its_own_research_terms(record):
         assert foreign not in joined, f"{foreign!r} belongs to another asset"
 
 
-def test_the_competitor_block_is_empty_rather_than_approximate(record):
+def test_only_publisher_verified_competitors_are_seedable(record):
     """
-    `ops/seed_competitors.py` refuses to invent a handle from a company's name,
-    and the source document supplies DOMAINS, not publisher-verified social
-    handles. An empty list is the honest state; the candidates are parked in
-    `competitors_unverified` where nothing will seed them by accident.
+    THE BAR IS THE SURFACE THE HANDLE CAME FROM, not whether it looks right.
+
+    Mistplay and Freecash were read off their own site footers. Swagbucks was
+    not -- its site renders client-side and prodege.com links the PARENT
+    company's accounts -- so despite a findable 2.1M-like page it stays
+    unseeded, because a search result is not verification and the alternative
+    is pointing a scraper at a regional page or a fan group.
     """
-    assert record["competitors"] == []
-    assert record["competitors_unverified"], "the research should not be lost"
-    for candidate in record["competitors_unverified"]:
-        assert "handles_needed" in candidate
+    seeded = {c["name"] for c in record["competitors"]}
+    assert seeded == {"Mistplay", "Freecash"}
+    for c in record["competitors"]:
+        assert c["verification"], "a seeded competitor must cite its surface"
+        assert c["platform_handles"]
+
+    rejected = {c["name"]: c for c in record["competitors_unverified"]}
+    assert "Swagbucks (Prodege)" in rejected
+    assert "GravyPass" in rejected
+    for c in rejected.values():
+        assert c["status"] in (
+            "NO_SOCIAL_PRESENCE_FOUND",
+            "UNVERIFIABLE_FROM_PUBLISHER_SURFACE",
+        )
+
+
+def test_the_closest_competitor_absence_is_recorded_as_a_finding(record):
+    """
+    GravyPass -- the only true like-for-like -- carries no social link on its
+    own site or its terms page. That is a STRATEGY INPUT rather than a research
+    failure, and recording it as a plain absence would lose it.
+    """
+    gravy = [c for c in record["competitors_unverified"] if c["name"] == "GravyPass"][0]
+    assert gravy["status"] == "NO_SOCIAL_PRESENCE_FOUND"
+    assert "uncontested" in gravy["finding"].lower()
 
 
 def test_the_asset_stays_draft_until_the_open_questions_are_closed(record):
@@ -345,7 +400,12 @@ def test_the_asset_stays_draft_until_the_open_questions_are_closed(record):
     open_ids = {q["id"] for q in record["open_questions"]}
     # Resolved 2026-09-17 and REMOVED rather than marked done -- an open list
     # that accumulates closed items stops being read.
-    assert "facebook_handle" not in open_ids
-    assert "offer_network" not in open_ids
-    # Still genuinely open.
-    assert {"research_industry_id", "instagram_zernio"} <= open_ids
+    for closed in (
+        "facebook_handle",
+        "offer_network",
+        "instagram_zernio",
+        "research_industry_id",
+        "monthly_budget_cap",
+        "competitor_handles",
+    ):
+        assert closed not in open_ids, "resolved items must leave the open list"

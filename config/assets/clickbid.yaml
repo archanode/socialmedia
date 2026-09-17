@@ -462,38 +462,47 @@ channels:
     page_id: "61593021874558"
     page_id_legacy: "1276245222239681"
     page_verified_by: "Facebook's own redirect, 2026-09-17"
+    db_channel_id: 8
 
-# INSTAGRAM IS VERIFIED BUT NOT YET PUBLISHABLE, and the distinction is the
-# whole reason it is not in `channels:` above.
+  - platform: instagram
+    handle: "@clickbidio"
+    disclosure_via: caption
+    # FALSE, and not a copy-paste slip. Instagram does not linkify caption URLs,
+    # so a link there is unclickable text that still costs caption length and
+    # still reads as spam to the ranker. The per-post identifier reaches the
+    # variant row regardless -- `attribution_for_post` returns the URL for EVERY
+    # channel and only the caption decision is per-channel. Same split
+    # word-match uses.
+    link_in_caption: false
+    link_in_first_comment: true
+    zernio_account_id: "6aabd3448d284ffb210e2af4"
+    db_channel_id: 9
+
+    # TWO INSTAGRAM IDS, TWO ID SPACES, NEITHER WRONG. Meta issues more than one
+    # identifier per Instagram account and they are not interchangeable:
+    #   17841442729476042  IG BUSINESS ACCOUNT ID (operator-supplied). This is
+    #                      the id the Graph API wants -- `business_discovery`
+    #                      in research/instagram_graph.py reads this space.
+    #   39640507705548015  Zernio's `platformUserId` for the connected account,
+    #                      a different space, used for PUBLISHING.
+    # Recorded separately rather than reconciled, because picking one and
+    # calling it "the Instagram id" is how the wrong number ends up in the
+    # right-looking field.
+    ig_business_account_id: "17841442729476042"
+    zernio_platform_user_id: "39640507705548015"
+
+# INSTAGRAM WAS CONNECTED IN ZERNIO ON 2026-09-17 and the channel above is
+# live. The distinction that kept it out of this block for one commit is worth
+# keeping on the record, because it will recur for the next asset:
 #
-# The operator added @clickbidio to the Meta Business portfolio on 2026-09-17.
-# That grants GRAPH API visibility -- which is what `research/instagram_graph.py`
-# uses -- and it is NOT the same as being connected in Zernio, which is what
-# PUBLISHING goes through. A live read of Zernio's account list on 2026-09-17
-# returned six accounts (Gin Rummy x3, Word Match x2, ClickBid facebook x1) and
-# no ClickBid Instagram.
+#   Meta Business portfolio  ->  GRAPH API visibility. What
+#                                `research/instagram_graph.py` reads.
+#   Zernio account           ->  PUBLISHING. A separate connection.
 #
-# Listing it here before that connection exists would put items in a queue that
-# can never drain -- the same reason it was left out when the record was first
-# written.
-#
-# THE CONNECTION SHOULD BE CHEAP: the ClickBid Facebook token Zernio already
-# holds carries `instagram_basic`, `instagram_content_publish`,
-# `instagram_manage_comments` and `instagram_manage_insights`, so the scopes are
-# in place and only the account link is missing.
-instagram_pending_zernio:
-  handle: "@clickbidio"
-  ig_business_account_id: "17841442729476042"
-  id_provenance: >-
-    Operator-supplied 2026-09-17. NOT independently verified: the stored
-    portfolio Graph credential is a PAGE token for Gin Rummy's page, so it
-    cannot read another page's Instagram account and returned code 100 /
-    subcode 33 when asked. That is a permission boundary, not evidence the id
-    is wrong.
-  to_activate: >-
-    Connect Instagram in Zernio, confirm the new account id from the accounts
-    endpoint, then add the block to `channels:` AND seed the table row --
-    both, because nothing reconciles them.
+# Adding the account to Meta Business did not make it publishable, and a live
+# read of Zernio's account list is what settled it -- six accounts that morning
+# with no ClickBid Instagram, seven that afternoon with one. Verified by
+# calling, not by being told.
 
 # --- Attribution ------------------------------------------------------------
 # Absolute https, trailing slash. A scheme-less host parses as a PATH and is
@@ -567,36 +576,49 @@ research_terms:
   - "wallet pass rewards"
 
 # --- TikTok Creative Center industry ----------------------------------------
-# DELIBERATELY ABSENT, and this is the most important line in the file for
-# anyone wiring research.
+# DELIBERATELY ABSENT, and as of 2026-09-17 that is a MEASURED conclusion
+# rather than an unfinished task.
 #
-# `research_industry_id` narrows the trending-hashtag feed to one Creative
-# Center industry. Until 2026-09-17 no reader for it existed: `research_stage`
-# called `snapshot_trends(conn)` with no argument, so `GAMES_INDUSTRY_ID`
-# (25000000000) applied to EVERY asset unconditionally. ClickBid is NOT a game,
-# so it would have drawn the Games hashtag feed and those hashtags would have
-# reached its CMO prompt as evidence -- findings from somebody else's market,
-# formatted identically to real ones, with no downstream check able to catch it.
+# The full industry list was enumerated live and every id identified BY CONTENT
+# across three independent windows (7d/US, 30d/US, 7d/GB). Nineteen industries
+# exist; the map is recorded beside `GAMES_INDUSTRY_ID` in
+# `research/creative_center.py` so nobody pays the ~60 calls again.
 #
-# The reader now refuses BY NAME when the key is absent, rather than falling
-# back to Games. So leaving this out is a deliberate, visible, recorded skip:
-# the weekly run will log
+# THERE IS NO REWARDS, COUPONS, LOYALTY OR GPT INDUSTRY. ClickBid has no
+# correct value to declare, and the two that look closest are hazards rather
+# than approximations:
+#
+#   13000000000  Financial Services -> interestrates, stocks, moneygoals,
+#                memecoins, aistocks. This is positioning red line 2, the one
+#                that moves the asset into the financial-services ad regime.
+#   24000000000  Business & Careers -> linkedin, working9to5, businessowner,
+#                corporatelife. This is positioning red line 1, where FTC
+#                business-opportunity exposure begins.
+#
+# A trend feed is an INPUT TO STRATEGY. Either of those would put the two
+# framings most likely to cost ClickBid its ad accounts in front of the CMO
+# every week, labelled as evidence about its own market. "Somewhat relevant"
+# is not the test; "cannot be read as a red line" is.
+#
+# The two SAFE neighbours were checked and rejected on relevance rather than
+# risk: 20000000000 (Apps) returns photo-editing tools -- hypic, capcut,
+# dynamicwallpaper -- not app discovery, so it is not adjacent to a rewards
+# platform in any useful way; 25000000000 (Games) is where ClickBid's OFFER
+# SUPPLY lives but is the games' own feed, and ClickBid is not a game.
+#
+# SO THE ABSENCE STANDS. `research_industry_id_for` returns None and the weekly
+# run logs
 #     research source unavailable: creative_center:clickbid
 #         (NoResearchIndustryIdDeclared)
-# which is the honest state and NOT a silently wrong feed.
+# which is an honest recorded skip. ClickBid's research rests on the other
+# tiers -- YouTube, Instagram business_discovery, and its own `research_terms`
+# on Google Trends -- which are about its actual market rather than a category
+# TikTok does not model.
 #
-# TO FILL IT the id must be identified BY CONTENT across independent windows,
-# never guessed -- a wrong id answers HTTP 200 with an EMPTY LIST, so "the
-# number looked plausible" proves nothing. Known neighbours, verified live
-# 2026-09-16: 20000000000 = apps, 22000000000 = fashion, 25000000000 = games.
-# Apps (20000000000) is the plausible candidate and is NOT recorded here
-# because it has not been checked, and the source document is explicit that
-# ClickBid is not an app.
+# TO OVERRULE: add one unquoted int here. It is one line, and the reasoning
+# above is what should have to be argued with first.
 #
-# WRITE IT UNQUOTED. The request field `industryID` is an int; a quoted string
-# returns HTTP 400 and takes the one working research source dark.
-#
-# research_industry_id: <int>   # BLOCKED: needs live content identification
+# research_industry_id: <int>   # NO CORRECT VALUE EXISTS -- see above
 
 # --- Competitors ------------------------------------------------------------
 # NOT SEEDED, and deliberately empty rather than approximate.
@@ -611,30 +633,89 @@ research_terms:
 # The bar, unchanged from word-match: a handle is recorded only if it was found
 # linked from the product's own site, the publisher's own property, or a
 # cross-link from another official profile of theirs.
-competitors: []
+competitors:
+  - name: "Mistplay"
+    publisher: "Mistplay, Inc."
+    why: >-
+      Play-to-earn at scale and the category's best-known name. ALSO AN OFFER
+      SUPPLIER to ClickBid through AdGate -- a competitor and a partner at the
+      same time, which means its advertiser brand rules bind ClickBid's
+      creative (red line 8) while its posts are legitimate public research.
+    verification: "mistplay.com footer, fetched 2026-09-17"
+    platform_handles:
+      - platform: facebook
+        handle: "mistplayapp"
+      - platform: instagram
+        handle: "@mistplay"
+    note: >-
+      The handles DIFFER per platform -- `mistplayapp` on Facebook, `mistplay`
+      on Instagram. Recorded as the publisher writes them rather than
+      normalised to one spelling.
 
+  - name: "Freecash"
+    publisher: "Freecash.com"
+    why: >-
+      The 'no app' comparison point: an offerwall aggregator delivered on the
+      web rather than as an app. Closest to ClickBid on delivery friction,
+      furthest on the wallet-pass mechanic.
+    verification: "freecash.com footer, fetched 2026-09-17"
+    platform_handles:
+      - platform: facebook
+        handle: "61556014861974"
+      - platform: instagram
+        handle: "@freecash_com"
+    note: >-
+      The Facebook handle is a NEW-STYLE NUMERIC PAGE ID
+      (facebook.com/people/Freecash/61556014861974/), not a vanity username --
+      the same shape ClickBid's own page has. A numeric id here is the real
+      handle, not a placeholder someone forgot to fill in.
+
+# --- Checked and NOT seeded, each for a different reason ---------------------
+# The bar, unchanged from word-match: a handle is recorded only if it was found
+# linked from the product's own site, the publisher's own property, or a
+# cross-link from another official profile of theirs. "It looked right" is the
+# standard that points a scraper at a stranger's account.
 competitors_unverified:
   - name: "GravyPass"
     operator: "Atar Growth, Inc. (San Francisco)"
     domain: "gravypass.com"
+    status: NO_SOCIAL_PRESENCE_FOUND
     why: >-
       The only true like-for-like -- same mechanic (wallet pass, no app), same
       geo, same 18+ gate, a year of head start. Ahead on proof ($1M+ paid out,
       Trustpilot ~4.5 over 850+ reviews); recurring weakness in reviews is
       tracking failures and unpaid rewards.
+    finding: >-
+      AND THIS IS THE MOST USEFUL RESULT OF THE WHOLE SEARCH. Neither
+      gravypass.com nor gravypass.com/terms.html carries a single social link --
+      checked directly, 2026-09-17, not inferred from a search. The closest
+      competitor in the category runs no discoverable organic social presence
+      at all. That is a STRATEGY INPUT, not a research failure: the wallet-pass
+      rewards category is uncontested on organic social, exactly as word-match
+      found twelve of twenty-eight word games to be.
     handles_needed: ["facebook", "instagram"]
-  - name: "Mistplay"
-    domain: "mistplay.com"
-    why: "Play-to-earn at scale, AND an offer supplier to ClickBid -- so it is a competitor and a partner at once."
-    handles_needed: ["facebook", "instagram"]
+
   - name: "Swagbucks (Prodege)"
     domain: "swagbucks.com"
+    status: UNVERIFIABLE_FROM_PUBLISHER_SURFACE
     why: "Broadest and oldest GPT, survey-led. The category's incumbent."
+    finding: >-
+      A Facebook page at facebook.com/swagbucks with ~2.1M likes is easy to
+      find and is almost certainly genuine. It is NOT SEEDED because it could
+      not be reached from a publisher-controlled surface: swagbucks.com and its
+      help centre render client-side and returned no footer, the blog exposes
+      none, and prodege.com links PRODEGE's accounts (facebook.com/prodegeway,
+      instagram.com/prodege_llc) rather than Swagbucks'. A search result is not
+      verification -- that is the rule that exists so a scraper never lands on a
+      fan page.
+    trap: >-
+      Swagbucks runs REGIONAL pages -- SwagbucksUK, SwagbucksCA,
+      SwagbucksFrance -- plus a "Swaggernauts" community group and several
+      Swag-Code fan pages. Filing any of those as the brand's own would pool a
+      region's or a fan community's numbers as if they were the product's, the
+      same trap Wordfeud's five unofficial pages set for word-match.
     handles_needed: ["facebook", "instagram"]
-  - name: "Freecash"
-    domain: "freecash.com"
-    why: "The 'no app' comparison point -- but a website, not a pass."
-    handles_needed: ["facebook", "instagram"]
+    to_resolve: "One look at the page's own About tab, or a link from a Swagbucks email, closes this."
 
 competitor_traps:
   - >-
@@ -716,7 +797,25 @@ offer_network_consequences:
 # config/invariants.yaml, which is $300 per rolling 30 days and scoped PER
 # ASSET (`rolling_spend` scopes by asset_id). Adding ClickBid does not take
 # budget from the games.
-monthly_budget_cap: null   # operator decision -- see `open_questions`
+# DOCUMENTATION ONLY. This key is read by NO production code -- it records
+# intent so a human can see what an asset was expected to cost. The control
+# that actually refuses a stage launch is `spend_cap_usd` in
+# config/invariants.yaml: $300 per rolling 30 days, scoped PER ASSET
+# (`rolling_spend` scopes by asset_id), enforced by REQ-009's breaker.
+#
+# SET EQUAL TO THE ENFORCED CEILING rather than to a smaller "allowance",
+# because a documented number lower than the enforced one is a number nothing
+# honours -- ginrummysuper's record says `500 EUR` while the breaker stops it at
+# $300, and that disagreement has confused at least one session. Matching them
+# means this line can never be read as a second, softer limit.
+#
+# Adding ClickBid took no budget from the games: the cap is per asset.
+monthly_budget_cap: 300
+monthly_budget_currency: USD
+monthly_budget_note: >-
+  Documentation. The enforced control is spend_cap_usd in
+  config/invariants.yaml. Expected real burn is far below this -- ClickBid
+  starts Facebook-and-Instagram, gated, at a low post volume.
 
 # --- Autonomy ---------------------------------------------------------------
 # Left unset on purpose. NULL resolves to `gated`, so every ClickBid post waits
@@ -727,19 +826,12 @@ autonomy_level: null
 
 # --- What is owed before this asset can be set active -----------------------
 open_questions:
-  - id: research_industry_id
-    what: "The Creative Center industry id for consumer rewards, identified by content."
-    why: "Without it the Creative Center tier records a named skip every weekly run. See the block above."
-    blocks: "TikTok trend research for this asset only -- nothing else"
-  - id: instagram_zernio
+  - id: swagbucks_handle
     what: >-
-      Connect @clickbidio in ZERNIO (adding it to Meta Business, done
-      2026-09-17, is a different thing and does not reach the publisher), then
-      add BOTH the yaml block and the table row.
-    blocks: "Instagram publishing only. Facebook-only launch works."
-  - id: monthly_budget_cap
-    what: "What share of the $300/30d per-asset cap ClickBid should document."
-    blocks: "nothing -- documentation only"
-  - id: competitor_handles
-    what: "Publisher-verified social handles for the four competitors listed in `competitors_unverified`."
-    blocks: "competitor research for this asset"
+      A publisher-controlled confirmation of Swagbucks' own Facebook and
+      Instagram handles -- its site renders client-side and prodege.com links
+      the parent company's accounts, not the product's.
+    why: >-
+      Regional pages (UK/CA/France) and fan groups exist, so an unverified pick
+      would pool somebody else's numbers as the brand's.
+    blocks: "nothing -- two competitors are seeded and research runs on them"
