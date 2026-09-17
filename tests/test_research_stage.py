@@ -37,8 +37,10 @@ import re
 from decimal import Decimal
 
 import pytest
+import yaml
 
 from config import settings
+from config.settings import ASSETS_DIR
 from db.client import get_conn
 from orchestrator import state_machine
 from orchestrator.stages import research_stage
@@ -299,6 +301,36 @@ def creative_center_client():
 # ---------------------------------------------------------------------------
 # 1. The whole weekly run
 # ---------------------------------------------------------------------------
+
+
+#: The fixture asset's record on disk, written and removed per test.
+#:
+#: WHY A FILE AND NOT A MONKEYPATCH, 2026-09-17. The Creative Center tier now
+#: resolves its industry from the asset's OWN record via
+#: `strategy.directives.research_industry_id_for`, and refuses -- loudly, by
+#: name -- when the asset declares none, rather than inheriting the Games
+#: default that used to apply to every asset unconditionally. Stubbing the
+#: reader would leave the production resolution path untested in the one test
+#: that drives the whole weekly run through the real state machine, which is
+#: the only place it is exercised end to end.
+_FIXTURE_RECORD = ASSETS_DIR / "research-stage.yaml"
+
+
+@pytest.fixture(autouse=True)
+def _fixture_asset_record():
+    """
+    Every test in this module drives the asset `seed_two_platform_competitor`
+    creates, so every test needs its record on disk.
+    """
+    _FIXTURE_RECORD.write_text(
+        yaml.safe_dump({"research_industry_id": 25_000_000_000}),
+        encoding="utf-8",
+    )
+    try:
+        yield
+    finally:
+        if _FIXTURE_RECORD.exists():
+            _FIXTURE_RECORD.unlink()
 
 
 @pytest.fixture()
@@ -1918,7 +1950,11 @@ def test_live_the_weekly_research_run_end_to_end(clean_b5_tables, monkeypatch):
     live_trends = conn.execute("SELECT count(*) FROM trend_signals").fetchone()[0]
     creative_center_ran = "creative_center" in ingest_out["sources"]
     assert creative_center_ran or any(
-        s["source"] == "creative_center" for s in ingest_out.get("skipped_sources", [])
+        # `startswith`, because a refusal that names WHICH asset declared no
+        # industry is recorded as `creative_center:<slug>` -- the same shape
+        # `google_trends:<slug>` has used since 2026-09-16.
+        str(s["source"]).startswith("creative_center")
+        for s in ingest_out.get("skipped_sources", [])
     ), "Creative Center neither answered nor recorded why not"
     assert "youtube" not in ingest_out["sources"] or live_trends >= 0
 

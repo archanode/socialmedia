@@ -581,6 +581,22 @@ visual_identity:
     - "operator sign-off on the sampled palette (brand.yaml provenance.operator_signed_off)"
     - "social handles for the competitor set, verified against publishers' own pages"
 
+# --- TikTok Creative Center industry (2026-09-17) ---------------------------
+# Which Creative Center industry this asset's trending-hashtag feed is narrowed
+# to. Before this key existed, `research_stage` called `snapshot_trends(conn)`
+# with no argument and `GAMES_INDUSTRY_ID` applied to EVERY asset -- invisible
+# while every asset was a game, and wrong the moment one is not. See
+# `strategy.directives.research_industry_id_for`.
+#
+# 25000000000 is Games, identified BY CONTENT across four independent windows
+# (7d/30d x US/GB) and verified live 2026-09-16 -- see `GAMES_INDUSTRY_ID` in
+# `research/creative_center.py` for the evidence and for why a wrong id answers
+# 200 with an empty list rather than failing.
+#
+# UNQUOTED ON PURPOSE. The request field `industryID` is an int; a quoted
+# "25000000000" is a str, returns HTTP 400, and takes the source dark.
+research_industry_id: 25000000000
+
 # --- Research corroboration terms (2026-09-16) ------------------------------
 # What THIS asset's research corroborates against on Google Trends. Before this
 # block existed, word-match inherited gin rummy's terms from a module constant

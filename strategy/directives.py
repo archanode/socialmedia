@@ -50,6 +50,7 @@ __all__ = [
     "growth_directives_for",
     "identity_for",
     "lane_mix_for",
+    "research_industry_id_for",
     "research_terms_for",
 ]
 
@@ -315,3 +316,61 @@ def research_terms_for(conn: Any, *, asset_id: int) -> list[str] | None:
         )
     terms = [str(t).strip() for t in block if str(t).strip()]
     return terms or None
+
+
+def research_industry_id_for(conn: Any, *, asset_id: int) -> int | None:
+    """
+    The TikTok Creative Center industry THIS asset's trend feed is narrowed to.
+
+    WHY THIS EXISTS, 2026-09-17, and it is the 09-14 contamination in a fourth
+    place -- the one `research/creative_center.py` predicted in a comment and
+    then did not build. That comment read "PER-ASSET FROM THE RECORD when an
+    asset declares `research_industry_id`", which described a reader that
+    existed nowhere. `research_stage` called `snapshot_trends(conn)` with no
+    argument, so `GAMES_INDUSTRY_ID` applied to every asset unconditionally.
+
+    Both assets in the portfolio today are mobile games, so nobody could see
+    it. ClickBid is NOT a game, and would have silently drawn the Games
+    hashtag feed as its research input -- findings indistinguishable from real
+    ones, in the wrong market, landing in its CMO prompt as evidence. That is
+    `research_terms_for`'s failure mode exactly, and this is its answer.
+
+    ABSENCE RETURNS None AND THE CALLER RECORDS A SKIP. Not a fallback to
+    Games: an unfiltered feed returns the three most popular hashtags on all
+    of TikTok (the `#dollyparton` result b2f1606 fixed), and a Games feed for
+    a non-game asset is the bug being closed. A named refusal is the only
+    honest third option.
+
+    A NON-INT RAISES, and this is not defensive coding -- it is the exact trap
+    `GAMES_INDUSTRY_ID` documents. The REQUEST field `industryID` is an int;
+    passing the string "25000000000" returns
+    `HTTP 400 {"code":"InvalidRequest", ... expected int, actual value:
+    25000000000 (string)}`, which raises `CreativeCenterUnavailable` and takes
+    the one working research source dark. YAML writes an unquoted 25000000000
+    as an int and a quoted "25000000000" as a str, so the difference is one
+    pair of quotes in an operator's record. A bool is refused too: `bool` is a
+    subclass of `int` in Python, and `industryID: true` is not an industry.
+    """
+    row = conn.execute(
+        "SELECT slug FROM assets WHERE id = %s", (asset_id,)
+    ).fetchone()
+    if row is None:
+        return None
+    path = ASSETS_DIR / f"{str(row[0])}.yaml"
+    if not path.exists():
+        return None
+    parsed = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(parsed, dict):
+        return None
+    value = parsed.get("research_industry_id")
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(
+            f"{path.name}:research_industry_id is {type(value).__name__}, not "
+            f"an int. The Creative Center REQUEST field `industryID` is an "
+            f"int and refuses anything else with HTTP 400 -- a quoted "
+            f'"25000000000" in the record takes the whole source dark. '
+            f"Write it unquoted."
+        )
+    return value

@@ -64,7 +64,11 @@ from strategy.cascade import (
     identity_block,
 )
 from strategy.cmo import FindingRef, build_cmo_prompt
-from strategy.directives import identity_for, research_terms_for
+from strategy.directives import (
+    identity_for,
+    research_industry_id_for,
+    research_terms_for,
+)
 from tests.seeded_strategy import (
     ASSET,
     asset_payload,
@@ -715,3 +719,105 @@ def test_both_shipped_records_declare_terms_that_match_their_own_product():
         "word-match is corroborating against a card game again"
     )
     assert set(gin).isdisjoint(set(word))
+
+
+# --------------------------------------------------------------------------
+# Research narrows to THIS asset's industry
+# --------------------------------------------------------------------------
+
+
+def test_each_asset_declares_its_own_creative_center_industry(clean_b5_tables):
+    """
+    THE 09-14 CONTAMINATION IN A FOURTH PLACE, found 2026-09-17 -- and this
+    one had a comment claiming it was already fixed.
+    `research/creative_center.py` read "PER-ASSET FROM THE RECORD when an asset
+    declares `research_industry_id`" while no reader for that key existed
+    anywhere and `research_stage` called `snapshot_trends(conn)` with no
+    argument. Every asset therefore drew the Games feed.
+    """
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn, with_findings=False)
+    _write(dict(WORD_GAME, research_industry_id=25_000_000_000))
+
+    assert research_industry_id_for(conn, asset_id=seed.asset_id) == 25_000_000_000
+
+
+def test_an_asset_with_no_industry_gets_NONE_not_games(clean_b5_tables):
+    """
+    ClickBid is not a game. Defaulting it to Games would feed its CMO prompt
+    research findings from somebody else's market, indistinguishable from real
+    ones -- `research_terms_for`'s failure mode exactly.
+    """
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn, with_findings=False)
+    _write(WORD_GAME)  # no research_industry_id block
+    assert research_industry_id_for(conn, asset_id=seed.asset_id) is None
+
+
+def test_a_quoted_industry_id_is_refused_rather_than_sent(clean_b5_tables):
+    """
+    The REQUEST field `industryID` is an int and the surface refuses a string
+    with HTTP 400, which raises `CreativeCenterUnavailable` and takes the one
+    working research source dark. The difference is one pair of quotes in an
+    operator's YAML, so it is caught here rather than on the wire.
+    """
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn, with_findings=False)
+    _write(dict(WORD_GAME, research_industry_id="25000000000"))
+
+    with pytest.raises(ValueError) as excinfo:
+        research_industry_id_for(conn, asset_id=seed.asset_id)
+    assert "unquoted" in str(excinfo.value).lower()
+
+
+def test_a_boolean_industry_id_is_refused(clean_b5_tables):
+    """
+    `bool` is a subclass of `int` in Python, so a bare `isinstance(v, int)`
+    would accept `research_industry_id: true` and send `industryID: true`.
+    """
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn, with_findings=False)
+    _write(dict(WORD_GAME, research_industry_id=True))
+
+    with pytest.raises(ValueError):
+        research_industry_id_for(conn, asset_id=seed.asset_id)
+
+
+def test_both_shipped_records_declare_an_unquoted_industry_id():
+    """
+    The two records in the repo are both games, which is why nobody could see
+    the missing reader. They now say so explicitly, so the refusal above is a
+    statement about a NEW asset rather than a source that went dark.
+    """
+    import yaml
+
+    from config.settings import ASSETS_DIR
+
+    for slug in ("ginrummysuper", "word-match"):
+        record = yaml.safe_load(
+            (ASSETS_DIR / f"{slug}.yaml").read_text(encoding="utf-8")
+        )
+        value = record.get("research_industry_id")
+        assert value == 25_000_000_000, slug
+        assert isinstance(value, int) and not isinstance(value, bool), slug
+
+
+def test_the_research_stage_names_industry_id_at_its_call_site():
+    """
+    TRIPWIRE. `snapshot_trends` still defaults to `GAMES_INDUSTRY_ID` for
+    direct and manual callers, and the production path must never inherit that
+    default -- a module-level constant that is right for every asset that
+    exists today is the whole shape of this class of bug. Grep, because the
+    thing being defended is the SPELLING of one call, which no behavioural
+    test can pin.
+    """
+    import pathlib
+
+    source = pathlib.Path("orchestrator/stages/research_stage.py").read_text(
+        encoding="utf-8"
+    )
+    assert "fetch_trends(conn, industry_id=industry_id)" in source, (
+        "the research stage must pass industry_id explicitly; a bare "
+        "fetch_trends(conn) silently restores the Games default for every asset"
+    )
+    assert "fetch_trends(conn)" not in source

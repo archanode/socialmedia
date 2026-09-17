@@ -638,12 +638,20 @@ KIND = "hashtag"
 #:    comment previously demanded: a wrong id answers 200 with an empty list,
 #:    so "the number looked plausible" proves nothing.
 #:
-#: PER-ASSET FROM THE RECORD when an asset declares `research_industry_id`.
-#: Both assets in the portfolio today are mobile games, so this default is
-#: right for both -- and a constant that is right for every asset that exists
-#: today is precisely the shape of the bug that put gin rummy tactics in a word
-#: game (6a9cf95) and gin rummy search terms in its research (b21360f). A
-#: non-game asset MUST declare its own; ClickBid is not a game.
+#: PER-ASSET FROM THE RECORD, via `strategy.directives.research_industry_id_for`
+#: reading each asset's `research_industry_id`. BUILT 2026-09-17 -- until then
+#: this comment described that reader in the present tense and no such reader
+#: existed anywhere, while `research_stage` called `snapshot_trends(conn)` with
+#: no argument. So this constant WAS the per-asset value, for every asset. It
+#: was invisible because both assets in the portfolio are mobile games, which
+#: is precisely the shape of the bug that put gin rummy tactics in a word game
+#: (6a9cf95) and gin rummy search terms in its research (b21360f).
+#:
+#: THE DEFAULT BELOW IS FOR DIRECT AND MANUAL CALLS ONLY. The production path
+#: in `research_stage` passes `industry_id=` explicitly and records a named
+#: skip when the asset declares none -- it never falls back to this value. A
+#: tripwire test holds that call site to it. A non-game asset MUST declare its
+#: own; ClickBid is not a game.
 GAMES_INDUSTRY_ID: int | None = 25_000_000_000
 
 

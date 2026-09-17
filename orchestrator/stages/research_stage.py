@@ -73,7 +73,7 @@ import logging
 from typing import Any, Callable, Mapping, Sequence
 
 from db.client import log_event
-from strategy.directives import research_terms_for
+from strategy.directives import research_industry_id_for, research_terms_for
 from notify import NotifierNotConfigured, NullNotifier, build_notifier
 from orchestrator.state_machine import PIPELINES, STAGE_REGISTRY
 from research.creative_center import CreativeCenterUnavailable, snapshot_trends
@@ -315,24 +315,57 @@ def run_ingest(
     outcome: dict[str, Any] = {"asset_id": asset_id, "sources": {}}
 
     # -- TikTok Creative Center: anonymous, free, needs nothing bought --------
-    try:
-        result = fetch_trends(conn)
-    except CreativeCenterUnavailable as exc:
+    #
+    # `industry_id` IS PASSED EXPLICITLY, ALWAYS. `snapshot_trends` still
+    # defaults to GAMES_INDUSTRY_ID for direct and manual calls, and this
+    # production path never relies on that default -- a module-level default
+    # that is right for every asset that exists today is the exact shape of
+    # the bug that put gin rummy tactics in a word game (6a9cf95) and gin
+    # rummy search terms in its research (b21360f). A tripwire test asserts
+    # this call site keeps naming the argument.
+    industry_id = research_industry_id_for(conn, asset_id=asset_id)
+    if industry_id is None:
+        # Named, not silent, and NOT defaulted to Games -- `research_terms_for`
+        # made this same call for the same reason. An unfiltered feed returns
+        # the three most popular hashtags on all of TikTok, and a Games feed
+        # for a non-game asset is the defect being closed here, not the safe
+        # fallback.
+        slug_row = conn.execute(
+            "SELECT slug FROM assets WHERE id = %s", (asset_id,)
+        ).fetchone()
         _record_unavailable(
             conn,
             outcome,
-            "creative_center",
-            type(exc).__name__,
-            str(exc),
+            source=f"creative_center:{slug_row[0] if slug_row else asset_id}",
+            reason="NoResearchIndustryIdDeclared",
+            detail=(
+                "no `research_industry_id` in this asset's record, so there is "
+                "no industry to narrow the trend feed to. Add one to "
+                "config/assets/<slug>.yaml as an UNQUOTED int (games are "
+                "25000000000, verified live 2026-09-16). Borrowing another "
+                "asset's industry is what this refusal exists to prevent."
+            ),
         )
+        result = None
     else:
-        outcome["sources"]["creative_center"] = {
-            "fetched": result.fetched,
-            "written": len(result.written_ids),
-            "skipped_existing": len(result.skipped_existing),
-            "refused": len(result.refused),
-            "empty": result.empty,
-        }
+        try:
+            result = fetch_trends(conn, industry_id=industry_id)
+        except CreativeCenterUnavailable as exc:
+            _record_unavailable(
+                conn,
+                outcome,
+                "creative_center",
+                type(exc).__name__,
+                str(exc),
+            )
+        else:
+            outcome["sources"]["creative_center"] = {
+                "fetched": result.fetched,
+                "written": len(result.written_ids),
+                "skipped_existing": len(result.skipped_existing),
+                "refused": len(result.refused),
+                "empty": result.empty,
+            }
 
     # -- YouTube Data API: needs a key the operator has not created ----------
     try:
