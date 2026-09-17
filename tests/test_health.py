@@ -1328,7 +1328,12 @@ def test_git_is_never_invoked_by_bare_name():
         line for line in source.splitlines() if not line.lstrip().startswith("#")
     )
     assert '["git", "rev-parse"' not in code
-    assert '[git, "rev-parse", "HEAD"]' in code, (
+    assert '["git",' not in code, "git must never be argv[0] as a bare name"
+    # The absolute path resolved by _resolve_git is argv[0]. The rest of the
+    # argv is free to change -- `-c safe.directory=...` was added on
+    # 2026-09-17 -- so this pins the RESOLUTION, which is the defect, and not
+    # the whole command, which is not.
+    assert "[git," in code, (
         "git must be invoked through an absolute path resolved by _resolve_git"
     )
 
@@ -1364,3 +1369,94 @@ def test_an_override_pointing_at_nothing_falls_through_rather_than_breaking(monk
     """
     monkeypatch.setenv(health.GIT_PATH_ENV, r"C:\nope\git.exe")
     assert health._resolve_git() in health._GIT_PATHS
+
+# ---------------------------------------------------------------------------
+# 8c. When git fails, the reason survives (2026-09-17, second attempt)
+# ---------------------------------------------------------------------------
+#
+# THE FIRST FIX WAS NOT ENOUGH AND THE RESTART PROVED IT. Handing git an
+# absolute path made it resolvable, and `orchestrator.started` STILL recorded
+# `git_sha: null` after the 14:25 restart -- because the repo is owned by
+# MOBILEDESK\dangh, the service runs as LocalSystem, and git refuses a repo
+# owned by another user ("detected dubious ownership", exit 128).
+#
+# The deeper defect was not the ownership check. It was that a non-zero exit
+# returned None with NO LOG LINE, so the only thing a restart could teach us
+# was "still null". These tests exist because the previous round had no test
+# that ran the failure path at all.
+
+
+def test_a_failing_git_records_why_instead_of_returning_a_bare_none(monkeypatch):
+    """
+    A sensor that cannot say why it failed gets fixed by guessing, which is
+    how this one stayed inert for its entire life while the suite was green.
+    """
+    import subprocess
+
+    class Failed:
+        returncode = 128
+        stdout = ""
+        stderr = (
+            "fatal: detected dubious ownership in repository at "
+            "'C:/Users/dangh/Projects/media'"
+        )
+
+    monkeypatch.setattr(health, "_resolve_git", lambda: r"C:\git.exe")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: Failed())
+
+    assert health._current_git_sha() is None
+    reason = health.last_git_failure()
+    assert reason is not None
+    assert "128" in reason
+    assert "dubious ownership" in reason
+
+
+def test_a_missing_git_is_a_different_reason_from_a_failing_one(monkeypatch):
+    """
+    "Not installed" and "installed and refused" need different fixes, so they
+    must not collapse into the same null.
+    """
+    monkeypatch.setattr(health, "_resolve_git", lambda: None)
+    assert health._current_git_sha() is None
+    assert health.last_git_failure() == "git-not-found"
+
+
+def test_a_successful_read_clears_the_previous_reason(monkeypatch):
+    """
+    A stale reason left behind a later success would report a healthy service
+    as broken -- the mirror of the bug being fixed.
+    """
+    monkeypatch.setattr(health, "_resolve_git", lambda: None)
+    health._current_git_sha()
+    assert health.last_git_failure() is not None
+
+    monkeypatch.undo()
+    assert health._current_git_sha() is not None
+    assert health.last_git_failure() is None
+
+
+def test_the_ownership_exemption_is_scoped_to_this_repo_and_not_global():
+    """
+    TRIPWIRE. `safe.directory=*` would exempt every repository on the machine,
+    and writing the exemption into a global gitconfig would widen it for every
+    git command the machine ever runs -- both to fix one `rev-parse`. The flag
+    is passed on the command line, scoped to REPO_ROOT.
+    """
+    source = (REPO_ROOT / "ops" / "health.py").read_text(encoding="utf-8")
+    code = chr(10).join(
+        line for line in source.splitlines() if not line.lstrip().startswith("#")
+    )
+    assert 'f"safe.directory={REPO_ROOT}"' in code
+    assert "safe.directory=*" not in code
+    assert "--global" not in code
+
+
+def test_the_startup_marker_carries_the_reason_when_the_sha_is_absent():
+    """
+    `check_build_identity` returns [] on a null sha, so a null with no
+    explanation is a check that is off with nothing saying so. The marker now
+    records `git_sha_unavailable` alongside.
+    """
+    source = (REPO_ROOT / "orchestrator" / "main.py").read_text(encoding="utf-8")
+    assert "git_sha_unavailable" in source
+    assert "last_git_failure" in source

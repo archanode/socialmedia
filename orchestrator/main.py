@@ -294,16 +294,23 @@ def record_build_identity(conn) -> str | None:
     to silence; an exception here would stop the scheduler from starting at
     all, which trades a reporting gap for the outage it was meant to report.
     """
-    from ops.health import ORCHESTRATOR_STARTED_CATEGORY, _current_git_sha
+    from ops.health import (
+        ORCHESTRATOR_STARTED_CATEGORY,
+        _current_git_sha,
+        last_git_failure,
+    )
 
     try:
         git_sha = _current_git_sha()
-        log_event(
-            conn,
-            ORCHESTRATOR_STARTED_CATEGORY,
-            git_sha=git_sha,
-            pid=os.getpid(),
-        )
+        # THE REASON TRAVELS WITH THE ABSENCE. Every `orchestrator.started`
+        # event from 2026-09-14 to 2026-09-17 carried `git_sha: null` and
+        # nothing else, so `check_build_identity` -- which returns [] on a null
+        # sha -- was inert for its whole life and no record anywhere said why.
+        # A null with a reason beside it is a null somebody can act on.
+        detail = {"git_sha": git_sha, "pid": os.getpid()}
+        if git_sha is None:
+            detail["git_sha_unavailable"] = last_git_failure() or "unknown"
+        log_event(conn, ORCHESTRATOR_STARTED_CATEGORY, **detail)
         return git_sha
     except Exception:  # noqa: BLE001 - never break startup over a marker
         logger.exception("could not record the build identity")

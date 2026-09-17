@@ -872,6 +872,13 @@ _GIT_PATHS = (
 )
 
 
+#: Why the last git call failed, or None. A module-level slot rather than a
+#: return value because `_current_git_sha`'s contract -- "the SHA or None" --
+#: is relied on by five tests and by the health check, and widening it to a
+#: tuple to carry a diagnostic would change every call site to fix a log line.
+_GIT_FAILURE: dict[str, str | None] = {"reason": None}
+
+
 def _resolve_git() -> str | None:
     """The git executable as an ABSOLUTE path, or None if it is not installed."""
     override = os.environ.get(GIT_PATH_ENV)
@@ -910,10 +917,24 @@ def _current_git_sha() -> str | None:
 
         git = _resolve_git()
         if git is None:
-            logger.info("git is not installed where this can find it")
+            _GIT_FAILURE["reason"] = "git-not-found"
+            logger.warning("git is not installed where this can find it")
             return None
         completed = subprocess.run(
-            [git, "rev-parse", "HEAD"],
+            # `-c safe.directory=<repo>` PRE-EMPTS THE OWNERSHIP REFUSAL, and
+            # it is the reason this function still returned None after being
+            # handed an absolute path on 2026-09-17. The repo is owned by
+            # MOBILEDESK\dangh; the service runs as LocalSystem; git refuses a
+            # repo owned by another user with "detected dubious ownership" and
+            # exit code 128. That refusal is CORRECT in general -- it stops a
+            # privileged process running hooks from a repo it does not own --
+            # and this call runs no hooks: `rev-parse HEAD` reads a ref.
+            #
+            # Scoped to this one path, passed on the command line. NOT
+            # `safe.directory=*`, and NOT written into anyone's global config:
+            # a config edit would silently widen the exemption for every git
+            # command the machine ever runs, to fix one read.
+            [git, "-c", f"safe.directory={REPO_ROOT}", "rev-parse", "HEAD"],
             cwd=str(REPO_ROOT),
             capture_output=True,
             text=True,
@@ -921,13 +942,35 @@ def _current_git_sha() -> str | None:
             env=os_utility_env(),
             check=False,
         )
-    except Exception:  # noqa: BLE001 - git being unusable is not this job's problem
-        logger.info("git rev-parse was unusable; skipping the build-identity check")
+    except Exception as exc:  # noqa: BLE001 - git being unusable is not this job's problem
+        _GIT_FAILURE["reason"] = f"{type(exc).__name__}"
+        logger.warning("git rev-parse was unusable: %s", type(exc).__name__)
         return None
     if completed.returncode != 0:
+        # LOUD, and this is the whole lesson of 2026-09-17. The previous
+        # version returned None here with NO log line at all, so a restart
+        # produced `git_sha: null` and not one word about why -- which is how
+        # a check stayed inert for its entire life while every test passed.
+        # A sensor that cannot say why it failed is a sensor that gets fixed
+        # by guessing.
+        detail = (completed.stderr or completed.stdout or "").strip()
+        _GIT_FAILURE["reason"] = f"exit {completed.returncode}: {detail[:200]}"
+        logger.warning(
+            "git rev-parse failed (exit %s): %s", completed.returncode, detail[:400]
+        )
         return None
+    _GIT_FAILURE["reason"] = None
     sha = completed.stdout.strip()
     return sha or None
+
+
+def last_git_failure() -> str | None:
+    """
+    Why the most recent `_current_git_sha()` returned None, or None if it did
+    not. Read by `record_build_identity` so the startup marker carries the
+    REASON alongside the absent sha rather than an unexplained null.
+    """
+    return _GIT_FAILURE["reason"]
 
 
 def _build_identity(conn: psycopg.Connection) -> list[Finding]:
