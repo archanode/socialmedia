@@ -359,7 +359,7 @@ def _render(
     *,
     brand_kit: BrandKit,
     headline: str,
-    cta: str,
+    cta: str | None,
     safe_margin_ratio: float,
     logo_width_ratio: float,
 ) -> Image.Image:
@@ -367,6 +367,12 @@ def _render(
     Draw headline, CTA and logo onto `canvas` in place. Shared by both entry
     points, so a change to how text is laid out cannot apply to one and not the
     other.
+
+    `cta=None` means this post carries NO call to action -- the calendar's
+    `cta_type: none` -- and nothing is drawn in its band. A first-class case,
+    not an error: until 2026-09-18 every post had a CTA because the copywriter's
+    schema requires the field, so a post that was supposed to have none got the
+    model's note ABOUT having none composited onto it instead.
     """
     width, height = canvas.size
     margin = int(min(width, height) * safe_margin_ratio)
@@ -377,6 +383,10 @@ def _render(
     # what stops a long headline from pushing the CTA off the canvas -- the CTA
     # is the thing the post is for.
     headline_box_h = int(height * 0.34)
+    # RESERVED WHETHER OR NOT IT IS USED. A headline that expanded to fill the
+    # CTA's band on no-CTA posts and not on others would make the same brand's
+    # stills two different layouts, and `phash` would then be comparing posts
+    # that differ by policy rather than by content.
     cta_box_h = int(height * 0.14)
 
     bottom = _draw_text_block(
@@ -391,30 +401,36 @@ def _render(
         start_size=max(24, int(height * 0.065)),
         min_size=max(12, int(height * MIN_HEADLINE_RATIO)),
     )
-    _draw_text_block(
-        canvas,
-        cta,
-        kit=brand_kit,
-        # Operator 2026-09-13: the CTA is styled like the HEADLINE -- white and
-        # bold -- not the amber body treatment. Same display font (body=False)
-        # and the headline colour, so the two read as one voice. The `cta` brand
-        # colour is intentionally no longer consulted here.
-        body=False,
-        fill=brand_kit.color("headline", "#FFFFFF"),
-        max_width=content_width,
-        max_height=cta_box_h,
-        left=margin,
-        # The clamp is DEFENCE IN DEPTH, not the active control, and a mutation
-        # proved it: removing `min(...)` left all 31 compositing tests green,
-        # because `_fit_text_block` already clips the headline to its box so
-        # `bottom` can never exceed `margin + headline_box_h`. Kept because it
-        # is free and it is the thing that still holds if the clip regresses --
-        # but nobody should read it as the reason the CTA survives a long
-        # headline. That reason is the clip.
-        top=min(bottom + int(height * 0.02), margin + headline_box_h),
-        start_size=max(18, int(height * 0.038)),
-        min_size=max(10, int(height * MIN_CTA_RATIO)),
-    )
+    # NOTHING DRAWN when the post carries no call to action. `_wrap` calls
+    # `text.split()`, so a None here is an AttributeError several frames deep --
+    # which is exactly what it was on 2026-09-18 at 18:42, crashing word-match's
+    # generate stage with "'NoneType' object has no attribute 'split'" after
+    # `_cta_for_composite` correctly started returning None.
+    if cta:
+        _draw_text_block(
+            canvas,
+            cta,
+            kit=brand_kit,
+            # Operator 2026-09-13: the CTA is styled like the HEADLINE -- white and
+            # bold -- not the amber body treatment. Same display font (body=False)
+            # and the headline colour, so the two read as one voice. The `cta` brand
+            # colour is intentionally no longer consulted here.
+            body=False,
+            fill=brand_kit.color("headline", "#FFFFFF"),
+            max_width=content_width,
+            max_height=cta_box_h,
+            left=margin,
+            # The clamp is DEFENCE IN DEPTH, not the active control, and a mutation
+            # proved it: removing `min(...)` left all 31 compositing tests green,
+            # because `_fit_text_block` already clips the headline to its box so
+            # `bottom` can never exceed `margin + headline_box_h`. Kept because it
+            # is free and it is the thing that still holds if the clip regresses --
+            # but nobody should read it as the reason the CTA survives a long
+            # headline. That reason is the clip.
+            top=min(bottom + int(height * 0.02), margin + headline_box_h),
+            start_size=max(18, int(height * 0.038)),
+            min_size=max(10, int(height * MIN_CTA_RATIO)),
+        )
 
     _paste_logo(canvas, brand_kit, margin=margin, width_ratio=logo_width_ratio)
     return canvas

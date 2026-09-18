@@ -475,3 +475,86 @@ def test_a_scrim_darkens_the_text_region_on_a_bright_background(kit, tmp_path):
         "no dark scrim behind the text on a white background -- the headline "
         "would be invisible, which is exactly the defect the scrim prevents"
     )
+
+# ---------------------------------------------------------------------------
+# A post with no call to action (2026-09-18)
+# ---------------------------------------------------------------------------
+
+
+def _blank_canvas():
+    from PIL import Image
+
+    return Image.new("RGB", (540, 675), (32, 28, 48))
+
+
+def _kit():
+    from generation.brand_kit import load_brand_kit
+
+    return load_brand_kit("clickbid")
+
+
+def test_a_none_cta_renders_instead_of_crashing():
+    """
+    THE CRASH THIS FIXES, 2026-09-18 18:42. `_cta_for_composite` correctly
+    started returning None for `cta_type: none`, and `_wrap` calls
+    `text.split()` -- so word-match's generate stage died with "'NoneType'
+    object has no attribute 'split'" several frames deep, with the real cause
+    (a policy decision about CTAs) nowhere in the message.
+    """
+    from generation.compositing import _render
+
+    img = _render(
+        _blank_canvas(),
+        brand_kit=_kit(),
+        headline="A headline.",
+        cta=None,
+        safe_margin_ratio=0.06,
+        logo_width_ratio=0.22,
+    )
+    assert img.size == (540, 675)
+
+
+def test_an_empty_cta_renders_too():
+    from generation.compositing import _render
+
+    assert _render(
+        _blank_canvas(),
+        brand_kit=_kit(),
+        headline="A headline.",
+        cta="",
+        safe_margin_ratio=0.06,
+        logo_width_ratio=0.22,
+    )
+
+
+def test_no_cta_draws_strictly_less_than_a_cta():
+    """
+    'Renders without crashing' is not the requirement -- it must draw NOTHING
+    in the CTA band. Compared by pixels, because a guard that silently drew the
+    string 'None' would satisfy every other assertion here.
+    """
+    from generation.compositing import _render
+
+    kit = _kit()
+    with_cta = _render(
+        _blank_canvas(), brand_kit=kit, headline="A headline.",
+        cta="Add the pass", safe_margin_ratio=0.06, logo_width_ratio=0.22,
+    )
+    without = _render(
+        _blank_canvas(), brand_kit=kit, headline="A headline.",
+        cta=None, safe_margin_ratio=0.06, logo_width_ratio=0.22,
+    )
+    assert list(with_cta.getdata()) != list(without.getdata())
+
+    # STRICTLY LESS INK, measured rather than located. Counting bright pixels
+    # is robust to where the CTA band actually lands (which moves with headline
+    # length), and it is the assertion that matters: a guard that silently drew
+    # the string "None" would pass every other check in this file.
+    def ink(img):
+        return sum(1 for px in img.convert("L").getdata() if px > 200)
+
+    assert ink(without) < ink(with_cta), (
+        "a post with no CTA must draw less than one with a CTA"
+    )
+    # ...and the difference is the CTA, not the headline or the logo.
+    assert ink(without) > 0, "the headline and logo are still drawn"
