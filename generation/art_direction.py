@@ -420,6 +420,86 @@ _REPORTABLE_GATES = (
 )
 
 
+#: Guards that refuse a BRIEF, before a single credit is spent.
+#:
+#: WHY THESE NEEDED THEIR OWN READER, found 2026-09-18. `recent_gate_failure_
+#: lessons` learns from `content_variants.qa_json` -- and a brief refused BEFORE
+#: generation never creates a variant, so it leaves no qa_json and taught the
+#: Art Director nothing. The feedback loop had a hole exactly where the cheapest
+#: failures live.
+#:
+#: The trigger: on 2026-09-18 the Art Director wrote "watermark" into a ClickBid
+#: scene prompt and REQ-025's guard refused it, correctly -- generated lettering
+#: is how a garbled brand name reaches a live post. One Opus art-direction call
+#: spent, the item terminal, and the SAME agent would have been re-prompted with
+#: no mention of it. A guard that fires silently teaches the thing it guards
+#: nothing, which makes it a tax rather than a control.
+#:
+#: These are the BEST feedback in the system, not the worst: they fire before
+#: any credit is spent, they name the exact offending token, and the party that
+#: can fix them is the party being prompted.
+_BRIEF_REFUSALS: tuple[str, ...] = (
+    "GenerationBriefRefused",
+    "MinorDepictionRefused",
+)
+
+
+def recent_brief_refusals(conn: Any, asset_id: int, *, scan: int = 10) -> tuple[str, ...]:
+    """
+    Briefs of THIS asset's that were refused before generation, as lessons.
+
+    Reads `dead_letter` rather than `content_variants`, joined to the asset
+    through the stage that raised it -- the only route, since a refused brief
+    has no variant to hang a verdict on.
+
+    PER ASSET, like everything else in this file: a card game's refused brief is
+    not evidence about a rewards platform. Best-effort and never raises; this
+    runs on the per-post hot path and must not be the reason a brief cannot be
+    built.
+    """
+    try:
+        rows = conn.execute(
+            """
+            SELECT dl.error_payload
+              FROM dead_letter dl
+              JOIN pipeline_stages ps ON ps.id = dl.stage_id
+              JOIN pipeline_runs pr ON pr.id = ps.run_id
+             WHERE pr.asset_id = %s
+             ORDER BY dl.id DESC
+             LIMIT %s
+            """,
+            (asset_id, scan),
+        ).fetchall()
+    except Exception:  # noqa: BLE001 -- feedback is best-effort, never fatal
+        return ()
+
+    seen: set[str] = set()
+    lessons: list[str] = []
+    for (payload,) in rows:
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except ValueError:
+                continue
+        if not isinstance(payload, dict):
+            continue
+        error = str(payload.get("error") or "")
+        if not error.startswith(_BRIEF_REFUSALS):
+            continue
+        # The guard's OWN message, quoted rather than summarised. Those messages
+        # already name the offending token and say what to do instead -- they
+        # were written for a human reading a dead letter at 3am, and that reader
+        # and this one want the same sentence. Paraphrasing would be a second
+        # copy of a rule that already exists.
+        text = error.split("Diagnostics:")[0].strip()
+        key = text[:80]
+        if key in seen:
+            continue
+        seen.add(key)
+        lessons.append(f"BRIEF REFUSED BEFORE GENERATION: {text}")
+    return tuple(lessons)
+
+
 def recent_gate_failure_lessons(
     conn: Any, asset_id: int, *, scan: int = 10
 ) -> tuple[str, ...]:
@@ -480,7 +560,10 @@ def recent_gate_failure_lessons(
             if lesson and lesson not in seen:
                 seen.add(lesson)
                 lessons.append(lesson)
-    return tuple(lessons)
+    # Brief refusals ride the SAME return value, so `load_direction` and the
+    # prompt need no second channel and cannot learn about one kind of failure
+    # while staying blind to the other.
+    return tuple(lessons) + recent_brief_refusals(conn, asset_id, scan=scan)
 
 
 def _fold(text: Any, *, where: str) -> str:

@@ -974,3 +974,134 @@ def test_load_direction_carries_the_record_not_the_database_columns(
     record = compliance.load_asset_record("ginrummysuper")
     assert record.get("vertical"), "the record must state a vertical"
     assert "card games" in record["vertical"]
+
+# ---------------------------------------------------------------------------
+# Brief refusals reach the Art Director too (2026-09-18)
+# ---------------------------------------------------------------------------
+#
+# THE HOLE THIS CLOSES. `recent_gate_failure_lessons` learns from
+# `content_variants.qa_json`, and a brief refused BEFORE generation never
+# creates a variant -- so it left no qa_json and taught nothing. The feedback
+# loop was blind exactly where the CHEAPEST failures live.
+#
+# Trigger: 2026-09-18, the Art Director wrote "watermark" into a ClickBid scene
+# prompt, REQ-025's guard refused it correctly, one Opus call was spent, and the
+# same agent would have been re-prompted with no mention of it.
+
+
+class _RefusalConn:
+    """A conn whose one query returns the dead-letter payloads handed in."""
+
+    def __init__(self, payloads, *, raises=False):
+        self._payloads = [(p,) for p in payloads]
+        self._raises = raises
+
+    def execute(self, *_a, **_k):
+        if self._raises:
+            raise RuntimeError("db down")
+        rows = self._payloads
+
+        class _Cur:
+            def fetchall(self):
+                return rows
+
+        return _Cur()
+
+
+WATERMARK = {
+    "error": (
+        "GenerationBriefRefused: generation brief contains a text-render "
+        "instruction ('watermark'). REQ-025: all text, logo and CTA are "
+        "composited programmatically after generation."
+    )
+}
+MINOR = {
+    "error": (
+        "MinorDepictionRefused: the brief names 'children', which puts a minor "
+        "in the frame."
+    )
+}
+
+
+def test_a_refused_brief_becomes_a_lesson():
+    from generation.art_direction import recent_brief_refusals
+
+    lessons = recent_brief_refusals(_RefusalConn([WATERMARK]), asset_id=8)
+    assert len(lessons) == 1
+    assert "BRIEF REFUSED BEFORE GENERATION" in lessons[0]
+    # The guard's OWN words, which already name the offending token and say what
+    # to do instead. Paraphrasing would be a second copy of an existing rule.
+    assert "watermark" in lessons[0]
+    assert "REQ-025" in lessons[0]
+
+
+def test_the_same_refusal_twice_teaches_one_lesson():
+    from generation.art_direction import recent_brief_refusals
+
+    lessons = recent_brief_refusals(
+        _RefusalConn([WATERMARK, WATERMARK, WATERMARK]), asset_id=8
+    )
+    assert len(lessons) == 1
+
+
+def test_two_different_guards_teach_two_lessons():
+    from generation.art_direction import recent_brief_refusals
+
+    lessons = recent_brief_refusals(_RefusalConn([WATERMARK, MINOR]), asset_id=8)
+    assert len(lessons) == 2
+
+
+def test_an_unrelated_dead_letter_is_not_a_brief_lesson():
+    """
+    `dead_letter` holds every kind of failure. Only the guards that refuse a
+    BRIEF are the Art Director's business -- a credit-balance error or a copy
+    call refused by a classifier is somebody else's problem, and feedback nobody
+    can act on teaches the reader to skim.
+    """
+    from generation.art_direction import recent_brief_refusals
+
+    noise = [
+        {"error": "CreditBalanceExhausted: live higgsfield balance is 286.1"},
+        {"reason": "structured_call_failed", "schema": "CopySet"},
+        {"error": "AgentStageFailed: the agent stage produced no usable output"},
+    ]
+    assert recent_brief_refusals(_RefusalConn(noise), asset_id=8) == ()
+
+
+def test_a_dead_database_does_not_stop_a_brief_being_built():
+    """This runs on the per-post hot path; feedback is best-effort, never fatal."""
+    from generation.art_direction import recent_brief_refusals
+
+    assert recent_brief_refusals(_RefusalConn([], raises=True), asset_id=8) == ()
+
+
+def test_brief_refusals_ride_the_same_return_as_gate_lessons():
+    """
+    ONE channel, so `load_direction` and the prompt cannot learn about one kind
+    of failure while staying blind to the other -- which is the bug being fixed,
+    one level up.
+    """
+    import inspect
+
+    from generation import art_direction
+
+    source = inspect.getsource(art_direction.recent_gate_failure_lessons)
+    assert "recent_brief_refusals" in source
+
+
+def test_the_brief_reader_does_not_call_itself():
+    """
+    REGRESSION. The first cut of this merge replaced the wrong `return tuple(
+    lessons)` -- the one inside `recent_brief_refusals` -- so the function
+    recursed into itself and produced 256KB of duplicated lessons.
+    """
+    import inspect
+
+    from generation import art_direction
+
+    body = chr(10).join(
+        line
+        for line in inspect.getsource(art_direction.recent_brief_refusals).splitlines()
+        if not line.startswith("def ")
+    )
+    assert "recent_brief_refusals(" not in body
