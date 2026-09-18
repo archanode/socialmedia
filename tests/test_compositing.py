@@ -558,3 +558,99 @@ def test_no_cta_draws_strictly_less_than_a_cta():
     )
     # ...and the difference is the CTA, not the headline or the logo.
     assert ink(without) > 0, "the headline and logo are still drawn"
+
+# ---------------------------------------------------------------------------
+# The scrim is MEASURED, not unconditional (2026-09-18)
+# ---------------------------------------------------------------------------
+#
+# Operator: "I don't like the way you overlay text on image (with the white
+# text and the dark background which is blocking the image)." The panel was
+# painted over EVERY still, so a scene deliberately composed with a clean,
+# correctly-lit zone for the type got a box over that zone anyway. The
+# guarantee this gives is CONTRAST, not a panel.
+
+
+def _field(rgb, size=(600, 400)):
+    from PIL import Image
+
+    return Image.new("RGB", size, rgb)
+
+
+BOX = (40, 40, 520, 200)
+
+
+def test_a_dark_even_region_needs_no_scrim():
+    from generation.compositing import _region_carries_its_own_contrast
+
+    assert _region_carries_its_own_contrast(_field((18, 16, 30)), BOX) is True
+
+
+def test_a_near_white_region_still_gets_one():
+    """The exact defect the D-68 A/B rejected: white type on a near-white plate."""
+    from generation.compositing import _region_carries_its_own_contrast
+
+    assert _region_carries_its_own_contrast(_field((235, 232, 225)), BOX) is False
+
+
+def test_mid_grey_gets_one():
+    from generation.compositing import _region_carries_its_own_contrast
+
+    assert _region_carries_its_own_contrast(_field((128, 128, 128)), BOX) is False
+
+
+def test_a_dark_region_with_one_small_highlight_still_gets_one():
+    """
+    THE CASE THAT BROKE MY FIRST MEASURE. A 40x40 white spot is 0.73% of this
+    region -- a 99th-percentile ceiling never saw it, and the standard
+    deviation it moved was 20 against a threshold of 42. A spot that small is
+    still wider than a letter stroke, and a glyph landing on it is illegible.
+    Counting the bright FRACTION catches what a percentile is built to ignore.
+    """
+    from generation.compositing import _region_carries_its_own_contrast
+
+    img = _field((18, 16, 30))
+    for x in range(200, 240):
+        for y in range(80, 120):
+            img.putpixel((x, y), (255, 255, 255))
+    assert _region_carries_its_own_contrast(img, BOX) is False
+
+
+def test_an_unmeasurable_region_fails_CLOSED():
+    """
+    A scrim nobody needed costs a less attractive post. Skipping one that was
+    needed costs an unreadable one. Degenerate boxes take the scrim.
+    """
+    from generation.compositing import _region_carries_its_own_contrast
+
+    dark = _field((18, 16, 30))
+    assert _region_carries_its_own_contrast(dark, (10, 10, 10, 10)) is False
+    assert _region_carries_its_own_contrast(dark, (-50, -50, -40, -40)) is False
+    assert _region_carries_its_own_contrast(dark, ("x", 0, 10, 10)) is False
+
+
+def test_the_scrim_actually_disappears_on_a_clean_dark_scene():
+    """
+    End to end rather than on the predicate: the rendered pixels must show no
+    panel. Measured as darkening -- a scrim is a translucent BLACK rectangle, so
+    it can only push the region's mean luminance DOWN.
+    """
+    from generation.brand_kit import load_brand_kit
+    from generation.compositing import _render
+
+    kit = load_brand_kit("clickbid")
+
+    def mean_luma(img, box):
+        crop = img.crop(box).convert("L")
+        data = list(crop.getdata())
+        return sum(data) / len(data)
+
+    dark = _field((18, 16, 30), size=(1080, 1350))
+    rendered = _render(
+        dark.copy(), brand_kit=kit, headline="Two words.", cta=None,
+        safe_margin_ratio=0.06, logo_width_ratio=0.22,
+    )
+    # Sample a band inside the headline region but away from the glyphs.
+    band = (700, 70, 1000, 200)
+    assert abs(mean_luma(rendered, band) - mean_luma(dark, band)) < 2.0, (
+        "a clean dark scene was darkened, so a scrim was painted over it"
+    )

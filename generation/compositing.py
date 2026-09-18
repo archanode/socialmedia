@@ -245,6 +245,74 @@ def _draw_lines(
     return y
 
 
+#: How dark the region behind the type must already be to go without a scrim.
+#:
+#: White type is the fill everywhere in this module, so this is a ceiling on
+#: mean luminance, 0-255. 110 is comfortably below mid-grey: at that mean,
+#: white type clears the ~4.5:1 contrast ratio WCAG asks for body text with
+#: margin to spare, and the shadow in `_draw_lines` covers the rest.
+SCRIM_FREE_MAX_MEAN_LUMA = 110
+
+#: How UNIFORM it must be. A mean alone is blind to a small bright highlight
+#: sitting under one letter -- a lamp, a reflection, a patch of sky -- and that
+#: is exactly the "white on near-white" defect the D-68 A/B rejected. Standard
+#: deviation over the same region catches it.
+SCRIM_FREE_MAX_LUMA_STDDEV = 42
+
+#: Any pixel above this is too bright to carry white type.
+SCRIM_FREE_BRIGHT_CUTOFF = 170
+
+#: And how much of the region is allowed to be that bright: essentially none.
+#:
+#: A PERCENTILE DOES NOT WORK HERE, measured rather than reasoned. The first
+#: version of this used a 99th-percentile ceiling and passed a dark field
+#: carrying a 40x40 white highlight -- 0.73% of the region, so the 99th
+#: percentile never saw it, and the standard deviation it moved was 20 against
+#: a threshold of 42. A spot that small is still bigger than a letter stroke,
+#: and a glyph landing on it is illegible. Counting the bright FRACTION catches
+#: what a percentile is built to ignore.
+SCRIM_FREE_MAX_BRIGHT_FRACTION = 0.002
+
+
+def _region_carries_its_own_contrast(canvas: Image.Image, box: tuple) -> bool:
+    """
+    Is the area behind the text already dark and even enough for white type?
+
+    Three tests, all of which must pass, because each is blind to what the
+    others catch: a dark MEAN with a bright patch in it, an even region that is
+    uniformly too light, and a region whose mean and spread are both fine but
+    which holds one small specular highlight.
+
+    Fails CLOSED. Any error measuring -- a zero-area box, a mode that will not
+    convert, a crop outside the canvas -- returns False and the scrim is drawn.
+    The cost of a scrim nobody needed is a less attractive post; the cost of
+    skipping one that was needed is an unreadable one.
+    """
+    try:
+        left, top, right, bottom = (int(v) for v in box)
+        left, top = max(0, left), max(0, top)
+        right, bottom = min(canvas.width, right), min(canvas.height, bottom)
+        if right - left < 2 or bottom - top < 2:
+            return False
+        region = canvas.crop((left, top, right, bottom)).convert("L")
+        pixels = list(region.getdata())
+        if not pixels:
+            return False
+        n = len(pixels)
+        mean = sum(pixels) / n
+        variance = sum((px - mean) ** 2 for px in pixels) / n
+        stddev = variance ** 0.5
+        bright = sum(1 for px in pixels if px > SCRIM_FREE_BRIGHT_CUTOFF) / n
+    except Exception:  # noqa: BLE001 - an unmeasurable region gets the scrim
+        return False
+
+    return (
+        mean <= SCRIM_FREE_MAX_MEAN_LUMA
+        and stddev <= SCRIM_FREE_MAX_LUMA_STDDEV
+        and bright <= SCRIM_FREE_MAX_BRIGHT_FRACTION
+    )
+
+
 def _scrim_behind(
     canvas: Image.Image,
     lines: list[str],
@@ -256,8 +324,8 @@ def _scrim_behind(
     alpha: int = 160,
 ) -> None:
     """
-    Paint a semi-transparent dark panel behind a text block, for GUARANTEED
-    contrast.
+    Paint a semi-transparent dark panel behind a text block WHEN THE PICTURE
+    NEEDS ONE, for guaranteed contrast.
 
     The 2px shadow in `_draw_lines` was the whole contrast defence, and it is
     not enough: white headline text on a bright or busy region of a photographic
@@ -278,6 +346,27 @@ def _scrim_behind(
     block_h = step * len(lines)
     pad = max(8, int(getattr(font, "size", 24) * 0.35))
     box = (left - pad, top - pad, int(left + block_w + pad), int(top + block_h + pad))
+
+    # MEASURED, NOT ASSUMED. Operator, 2026-09-18: "I don't like the way you
+    # overlay text on image (with the white text and the dark background which
+    # is blocking the image)."
+    #
+    # They are describing this panel, and the complaint is right: it was
+    # UNCONDITIONAL. It painted over every still whether the picture needed it
+    # or not -- so a scene deliberately composed with a clean, correctly-lit
+    # zone for the type got a box over that zone anyway, and the composition was
+    # wasted. The guarantee this function exists to give is CONTRAST, not a
+    # panel, and where the photograph already provides the contrast the panel is
+    # pure occlusion.
+    #
+    # So: look at what is actually behind the words. Skip the scrim when that
+    # region is already dark enough for white type AND uniform enough that no
+    # part of a glyph lands on something bright. Both conditions, because a mean
+    # is blind to a bright highlight under one letter -- which is precisely how
+    # "white on near-white" happened in the D-68 A/B.
+    if _region_carries_its_own_contrast(canvas, box):
+        return
+
     overlay = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
     ImageDraw.Draw(overlay).rounded_rectangle(box, radius=pad, fill=(0, 0, 0, alpha))
     # Paste through the overlay's own alpha so only the panel region darkens,
