@@ -1884,3 +1884,71 @@ def test_a_video_brief_with_no_caption_lines_is_refused(monkeypatch):
     )
     with pytest.raises(DirectionInputMissing, match="caption lines"):
         generation_stage.art_directed_brief(None, {"id": 7, "kind": "video"})
+
+# ---------------------------------------------------------------------------
+# cta_type=none must not composite the copywriter's note (2026-09-18)
+# ---------------------------------------------------------------------------
+
+
+class _AttrConn:
+    def __init__(self, cta_type, *, missing=False, raises=False):
+        self._v, self._missing, self._raises = cta_type, missing, raises
+
+    def execute(self, *_a, **_k):
+        if self._raises:
+            raise RuntimeError("db down")
+        row = None if self._missing else (self._v,)
+
+        class _Cur:
+            def fetchone(self_inner):
+                return row
+
+        return _Cur()
+
+
+NOTE = "No ask here. Just the expectation, set plainly."
+
+
+def test_cta_type_none_composites_nothing():
+    """
+    MEASURED on ClickBid item 71. The calendar said `cta_type: none`; the
+    copywriter still had to fill a required `cta` field, so it wrote a note
+    ABOUT the absence -- and compositing rendered that note onto the creative as
+    a second text plate. It appears nowhere in the caption, so the compliance
+    filter, the approval preview and any human reading the caption would all
+    have missed it.
+    """
+    from orchestrator.stages.generation_stage import _cta_for_composite
+
+    assert _cta_for_composite(_AttrConn("none"), 71, NOTE) is None
+    assert _cta_for_composite(_AttrConn(""), 71, NOTE) is None
+    assert _cta_for_composite(_AttrConn(None), 71, NOTE) is None
+
+
+def test_a_real_cta_type_still_composites():
+    from orchestrator.stages.generation_stage import _cta_for_composite
+
+    assert _cta_for_composite(_AttrConn("link_in_bio"), 73, "Link in bio") == "Link in bio"
+
+
+def test_a_missing_attribute_row_fails_OPEN():
+    """
+    The failure being guarded against is a NOTE on a creative, not a missing
+    CTA. Inverting that trade would let a bookkeeping gap delete real copy.
+    """
+    from orchestrator.stages.generation_stage import _cta_for_composite
+
+    assert _cta_for_composite(_AttrConn(None, missing=True), 1, "Link in bio") == "Link in bio"
+    assert _cta_for_composite(_AttrConn(None, raises=True), 1, "Link in bio") == "Link in bio"
+
+
+def test_the_call_site_uses_the_guard_not_the_raw_field():
+    """TRIPWIRE: the defect is the spelling of one argument."""
+    import pathlib as _p
+
+    src = (_p.Path("orchestrator/stages/generation_stage.py")).read_text(encoding="utf-8")
+    code = chr(10).join(
+        l for l in src.splitlines() if not l.lstrip().startswith("#")
+    )
+    assert "cta=copy_set.cta," not in code
+    assert "_cta_for_composite(conn, item[" in code

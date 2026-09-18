@@ -868,7 +868,26 @@ def run_generation_stage(
                 hook_clip_index=brief.hook_clip_index,
                 caption_lines=brief.caption_lines,
                 headline=copy_set.hook,
-                cta=copy_set.cta,
+                # NOT `copy_set.cta` unconditionally. The calendar assigns each
+                # item a `cta_type`, and when that is `none` the post is meant
+                # to carry NO call to action -- but the copywriter still returns
+                # a `cta` field, because the schema requires one. Asked for a
+                # CTA on a post that must not have one, a model writes a note
+                # ABOUT the absence, and `compositing.py` renders whatever it is
+                # handed.
+                #
+                # MEASURED, 2026-09-18. ClickBid item 71 (`cta_type: none`)
+                # composited the sentence "No ask here. Just the expectation,
+                # set plainly." onto the creative as a second text plate. That
+                # is the copywriter talking to itself, printed on a live advert.
+                # It appears nowhere in the caption, so nothing downstream --
+                # the compliance filter, the approval preview, a human reading
+                # the caption -- would ever have shown it.
+                #
+                # Only the aesthetic gate caught it, by scoring the frame 5, and
+                # only because the rejected variant is now preserved somewhere a
+                # human can open it could anyone see WHY.
+                cta=_cta_for_composite(conn, item["id"], copy_set.cta),
                 caption=copy_set.caption,
                 platform=brief.platform,
                 attribution_url=attribution_url,
@@ -1093,6 +1112,37 @@ def _preserve_refused_variant(
             "could not preserve refused variant %s: %s", variant_id, type(exc).__name__
         )
         return None
+
+
+def _cta_for_composite(conn: Any, content_item_id: int, cta: str | None) -> str | None:
+    """
+    The CTA to burn into the image, or None when this post must not carry one.
+
+    `content_attributes.cta_type` is the calendar's decision and the copywriter
+    does not get to overrule it by filling a required schema field. `none` --
+    and any absence -- means no CTA is composited, whatever the model returned.
+
+    Fails OPEN on a missing attribute row: an item with no recorded cta_type
+    keeps the previous behaviour rather than silently losing a call to action
+    that was meant to be there. The failure this guards against is a note
+    rendered onto a creative, not a missing CTA, and inverting that trade would
+    make a bookkeeping gap delete real copy.
+    """
+    if not cta:
+        return None
+    try:
+        row = conn.execute(
+            "SELECT cta_type FROM content_attributes WHERE content_item_id = %s",
+            (content_item_id,),
+        ).fetchone()
+    except Exception:  # noqa: BLE001 - never fail a render over a lookup
+        return cta
+    if row is None:
+        return cta
+    declared = str(row[0] or "").strip().lower()
+    if declared in ("", "none"):
+        return None
+    return cta
 
 
 def _stochastic_only_failure(qa_json: dict[str, Any] | None) -> bool:

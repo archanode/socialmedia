@@ -1251,7 +1251,13 @@ def run_gates(
     expected_text: Sequence[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """
-    Run all five gates in `GATE_ORDER`, short-circuiting on the first failure.
+    Run all five gates in `GATE_ORDER`, short-circuiting on the first BLOCKING
+    failure.
+
+    An `ADVISORY_GATES` member that fails is recorded and the run CONTINUES.
+    Stopping on one would mark every later gate `skipped`, and `all_passed`
+    refuses a skipped blocking gate -- so an advisory failure would block by
+    proxy, which is what it did between 2026-09-17 and 2026-09-18.
 
     Returns the dict written verbatim to `content_variants.qa_json`. Every gate
     name in `GATE_ORDER` is present in the result whatever happened, because a
@@ -1367,8 +1373,26 @@ def run_gates(
     )
     record(vision)
     record(aesthetic)
-    if not (vision.passed and aesthetic.passed):
-        skip_rest("vision_qa" if not vision.passed else "aesthetic")
+    # AN ADVISORY GATE DOES NOT SHORT-CIRCUIT, and getting this wrong made the
+    # 2026-09-17 advisory change a no-op in production.
+    #
+    # `all_passed` was switched to read `BLOCKING_GATES`, which was necessary
+    # and not sufficient: this engine still stopped on the FIRST failure of any
+    # kind, so a failed `aesthetic` marked `safety` as
+    # `{"passed": False, "skipped": True}` -- and `all_passed` fails a blocking
+    # gate that was SKIPPED, exactly as it should, since "we never got around
+    # to checking" is not a pass. So aesthetic kept blocking by a second route
+    # and the operator's decision had no effect.
+    #
+    # Caught on 2026-09-18 by ClickBid item 71: aesthetic scored 5 against a
+    # threshold of 6, safety was never run, and the item went terminal --
+    # minutes after a restart that was supposed to have made aesthetic
+    # advisory.
+    #
+    # `vision_qa` still stops the run: it is in `BLOCKING_GATES`, so continuing
+    # past it would spend a safety call on a variant that is already refused.
+    if not vision.passed:
+        skip_rest("vision_qa")
         return verdicts
 
     reservation = _record_llm_cost(conn, asset_id, agent_role, llm_cost_usd, "safety")
