@@ -33,7 +33,7 @@ from config import settings
 from db.client import get_conn
 from orchestrator.scheduler import GENERATION_INTERVAL_MINUTES
 from orchestrator.stages.learning_stage import (
-    LEARNING_DAY_OF_MONTH,
+    LEARNING_DAY_OF_WEEK,
     LEARNING_HOUR,
     LEARNING_MINUTE,
 )
@@ -56,8 +56,10 @@ from orchestrator.stages.strategy_stage import (
 #: of the numbers that live beside each stage" and that two copies "disagree
 #: eventually and the wrong one is always the one nobody reads" -- then wrote
 #: the second copy in prose anyway. Learning was labelled `daily`. It is
-#: MONTHLY: `LEARNING_DAY_OF_MONTH = "8"` at 05:15 UTC, one week clear of the
-#: cascade's day 1 so two governance writers never race for the same incumbent.
+#: WEEKLY since 2026-09-18 (`LEARNING_DAY_OF_WEEK = "sun"` at 05:15 UTC); it
+#: was monthly on the 8th. Sunday is the widest gap the week has between the
+#: two governance writers -- three days before the Thursday calendar tick
+#: reads a strategy and four days after it last did.
 #:
 #: The consequence was not cosmetic. An operator enabling `learning_trigger_
 #: enabled` and reading `daily` expects `post_scores` to start climbing
@@ -85,7 +87,7 @@ CADENCES = (
     (
         "learning_trigger_enabled",
         "learning",
-        f"monthly, day {LEARNING_DAY_OF_MONTH} "
+        f"weekly, {LEARNING_DAY_OF_WEEK} "
         f"{LEARNING_HOUR:02d}:{LEARNING_MINUTE:02d} UTC",
     ),
 )
@@ -158,8 +160,8 @@ def main() -> int:
     print("Read the two columns together. A flag is ON in the FILE; the service")
     print("reads every flag once, at startup, so a flag edited after the start")
     print("time above is not yet live. `runs: 0` on top of a live flag means")
-    print("only that the cadence's slot has not come round -- for a monthly")
-    print("pipeline that is the normal reading for most of the month.")
+    print("only that the cadence's slot has not come round -- for a weekly")
+    print("or monthly pipeline that is the normal reading most of the time.")
     return 0
 
 

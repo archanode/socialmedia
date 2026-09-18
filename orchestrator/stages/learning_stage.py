@@ -191,7 +191,7 @@ from strategy.promotion import (
 logger = logging.getLogger(__name__)
 
 __all__ = [
-    "LEARNING_DAY_OF_MONTH",
+    "LEARNING_DAY_OF_WEEK",
     "LEARNING_HOUR",
     "LEARNING_MINUTE",
     "PIPELINE_TYPE",
@@ -241,25 +241,52 @@ STAGE_NAMES = [STAGE_SCORING, STAGE_POSTERIORS, STAGE_STEPCHECK, STAGE_PROMOTION
 #: is no promotion path.
 TRACER_CREDIBLE_LEVEL = 0.9
 
-#: The MONTHLY cadence, per the Brief §B2 Stage 7 pyramid: 24-72h safety triage
-#: only, weekly tactic changes, MONTHLY channel-level challenger promotion and
-#: demotion, quarterly prompt rewriting with human sign-off. This pipeline is
-#: the monthly tier and nothing else -- it promotes and demotes channel-level
-#: strategies, and it never touches an agent's instructions.
+#: WEEKLY since 2026-09-18, operator-directed: "I want the system to learn
+#: faster and adapt posts faster." It was MONTHLY (day 8), per the Brief §B2
+#: Stage 7 pyramid -- 24-72h safety triage, weekly tactic changes, monthly
+#: channel-level challenger promotion, quarterly prompt rewriting.
 #:
-#: The DAY is deliberately not `strategy_stage.STRATEGY_DAY_OF_MONTH` ("1").
-#: Both pipelines write governance: the cascade activates a new portfolio
-#: strategy and this one promotes a challenger over an incumbent, and both write
-#: `strategies.status`. Two governance writers firing in the same window would
-#: race for the same incumbent -- `_swap`'s CAS would refuse one of them, which
-#: is correct and also completely opaque to whoever reads the dead letter.
-#: Running on the 8th puts a week between them, so a cascade's output has
-#: settled before this reads it.
+#: WHAT THE CHANGE ACTUALLY BUYS, stated plainly because it is less than it
+#: sounds. Running weekly makes SCORING happen sooner: `post_scores` rows appear
+#: within days of a post maturing instead of up to five weeks later, so the
+#: dashboard and the step-change detector have something to read. It does NOT
+#: lower the bar for ACTING. REQ-005's evidence threshold -- roughly 20-30
+#: observations of the relevant attribute, computed from that attribute's own
+#: variance -- gates every strategy change, and checking four times as often
+#: does not make twenty observations arrive any sooner. Time-to-first-signal
+#: improves; time-to-first-CHANGE is bounded by post volume, not by cadence.
 #:
-#: A STRING, matching `STRATEGY_DAY_OF_MONTH`: APScheduler's `day=` takes cron
-#: field syntax and the string form is what the existing registration passes.
-LEARNING_DAY_OF_MONTH = "8"
-LEARNING_HOUR = 5
+#: SUNDAY, and every other slot on the calendar is why. The weekly calendar tick
+#: plans from the active strategy on THURSDAY 04:45
+#: (`strategy_stage.WEEKLY_CALENDAR_*`); the monthly cascade activates one on
+#: day 1 04:45; the research run is Monday 07:00. Both governance writers --
+#: the cascade activating a portfolio strategy and this promoting a challenger
+#: over an incumbent -- write `strategies.status`, and two of them in the same
+#: window race for the same incumbent. `_swap`'s CAS would refuse one, correctly
+#: and completely opaquely. Sunday 05:15 sits three days before the calendar
+#: reads a strategy and four days after it last did, which is the widest gap the
+#: week has.
+#:
+#: THE UNIT OF `step_change_freeze_cycles` CHANGED WITH THIS, and that is the
+#: one consequence a reader must not miss. That key is documented in
+#: config/invariants.yaml as "how many MONTHLY cycles a channel's strategy stays
+#: frozen", and `strategy_freezes.freeze_cycles` stores the same unit
+#: deliberately so a days-here/cycles-there mismatch cannot arise. A cycle is
+#: now a WEEK. At its shipped value of 1 the post-step-change safety freeze
+#: silently became seven days instead of about thirty -- a 4x weakening with no
+#: code change and no error anywhere. Restoring the intended window means
+#: setting it to 4, which is the operator's edit by REQ-008 and is flagged to
+#: them rather than made here.
+#: AND THE HOUR CARRIES THE SEPARATION, not the day, because the day cannot.
+#: The monthly cascade fires on day 1 at 04:45 and day 1 lands on a SUNDAY
+#: about one month in seven. At the old 05:15 that left thirty minutes between
+#: two governance writers -- and ClickBid's cascade on 2026-09-18 took ten, so
+#: thirty minutes is not a margin, it is a coin toss with a bad side. 11:15
+#: holds six and a half hours clear of the cascade whatever weekday the 1st
+#: falls on, and stays well clear of Thursday's calendar tick and Monday's
+#: research run.
+LEARNING_DAY_OF_WEEK = "sun"
+LEARNING_HOUR = 11
 LEARNING_MINUTE = 15
 
 

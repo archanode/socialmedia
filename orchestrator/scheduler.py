@@ -97,7 +97,7 @@ RESTORE_VERIFY_MINUTE = 0
 
 # The monthly retention sweep (ops/backup.retention_sweep_job). Day 15, in the
 # empty half of the month: STRATEGY_DAY_OF_MONTH is the 1st and
-# LEARNING_DAY_OF_MONTH the 8th, and a sweep that DELETEs from `events` and
+# LEARNING_DAY_OF_WEEK Sunday, and a sweep that DELETEs from `events` and
 # `pipeline_runs` must not share a window with the two governance writers that
 # read them. 02:10 sits before the 03:30 backup on purpose -- the last backup
 # taken before a sweep still holds everything the sweep is about to delete,
@@ -393,7 +393,7 @@ def build_scheduler(
     if register_learning:
         from orchestrator.main import trigger_learning_pipeline
         from orchestrator.stages.learning_stage import (
-            LEARNING_DAY_OF_MONTH,
+            LEARNING_DAY_OF_WEEK,
             LEARNING_HOUR,
             LEARNING_MINUTE,
         )
@@ -434,7 +434,10 @@ def build_scheduler(
         scheduler.add_job(
             trigger_learning_pipeline,
             trigger="cron",
-            day=LEARNING_DAY_OF_MONTH,
+            # `day_of_week=`, not `day=`. WEEKLY since 2026-09-18; passing the
+            # weekday to `day=` would be read as a day-of-MONTH and silently
+            # never fire on a string APScheduler cannot parse as one.
+            day_of_week=LEARNING_DAY_OF_WEEK,
             hour=LEARNING_HOUR,
             minute=LEARNING_MINUTE,
             id="trigger:learning",
@@ -701,7 +704,7 @@ def startup_catchup_job(notifier=None) -> dict[str, str]:
             trigger_strategy_pipeline,
         )
         from orchestrator.stages.learning_stage import (
-            LEARNING_DAY_OF_MONTH,
+            LEARNING_DAY_OF_WEEK,
             LEARNING_HOUR,
             LEARNING_MINUTE,
         )
@@ -742,8 +745,13 @@ def startup_catchup_job(notifier=None) -> dict[str, str]:
                 "learning",
                 settings.learning_trigger_enabled,
                 trigger_learning_pipeline,
-                _previous_monthly_fire(
-                    now, int(LEARNING_DAY_OF_MONTH), LEARNING_HOUR, LEARNING_MINUTE
+                # WEEKLY since 2026-09-18, so the catch-up anchor is the
+                # weekly helper. `int(LEARNING_DAY_OF_WEEK)` would raise on
+                # "sun" -- and this path runs at STARTUP, so the exception
+                # would take the whole missed-fire sweep down with it, on every
+                # boot, for every pipeline in the roster.
+                _previous_weekly_fire(
+                    now, LEARNING_DAY_OF_WEEK, LEARNING_HOUR, LEARNING_MINUTE
                 ),
             ),
         )

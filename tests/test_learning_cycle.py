@@ -1528,7 +1528,7 @@ def test_the_learning_trigger_is_registered_only_when_the_flag_is_true():
 
 def test_the_learning_cadence_never_shares_a_window_with_the_strategy_cascade():
     """
-    Two governance writers, two days. A collision here is silent and monthly.
+    Two governance writers. A collision here is silent and expensive.
 
     Both pipelines write `strategies.status`. Firing in the same window would
     have them race for the same incumbent, `_swap`'s compare-and-swap would
@@ -1536,14 +1536,28 @@ def test_the_learning_cadence_never_shares_a_window_with_the_strategy_cascade():
     schedule caused it.
     """
     from orchestrator.stages.strategy_stage import (
-        STRATEGY_DAY_OF_MONTH,
         STRATEGY_HOUR,
+        STRATEGY_MINUTE,
+        WEEKLY_CALENDAR_DAY_OF_WEEK,
     )
 
-    assert (
-        learning_stage.LEARNING_DAY_OF_MONTH != STRATEGY_DAY_OF_MONTH
-    ), "the two governance writers share a day of the month"
-    assert isinstance(learning_stage.LEARNING_DAY_OF_MONTH, str)
+    # SINCE LEARNING WENT WEEKLY (2026-09-18) THE DAY CANNOT CARRY THIS. The
+    # cascade fires on day 1 of the month, which lands on every weekday in turn
+    # -- including whichever one learning runs on, about one month in seven. So
+    # the guarantee has to be in the HOUR, and it has to hold on that month.
+    cascade_start = STRATEGY_HOUR * 60 + STRATEGY_MINUTE
+    learning_start = learning_stage.LEARNING_HOUR * 60 + learning_stage.LEARNING_MINUTE
+    assert abs(learning_start - cascade_start) >= 120, (
+        "learning and the monthly cascade are less than two hours apart, and "
+        "they collide whenever day 1 falls on learning's weekday"
+    )
+
+    # The weekly calendar PLANS from the strategy this pipeline may swap, so a
+    # shared weekday is the other way they race.
+    assert learning_stage.LEARNING_DAY_OF_WEEK != WEEKLY_CALENDAR_DAY_OF_WEEK, (
+        "learning shares a weekday with the calendar tick that reads its output"
+    )
+    assert isinstance(learning_stage.LEARNING_DAY_OF_WEEK, str)
     assert isinstance(STRATEGY_HOUR, int)
 
 
