@@ -581,13 +581,23 @@ def test_live_HAZARD_a_generated_grandchild_hard_fails_the_safety_gate(rules):
 
 
 @pytest.mark.slow
-def test_live_HAZARD_luck_iconography_fails_while_its_caption_passes(rules):
+def test_live_HAZARD_luck_iconography_is_SEEN_while_its_caption_passes(rules):
     """
     HANDOFF carry-forward 1, first half. The image IS the banned framing.
 
-    Two assertions, and both are required: the model blocks the image, AND the
-    caption beside it is clean under the live yaml. Either alone would leave the
-    finding unproven.
+    WHAT THIS PROVES, and it is unchanged by the 2026-09-17 advisory decision:
+    the model SEES luck iconography in an image whose caption is clean under
+    the live yaml. That is the whole finding -- a text filter cannot catch it,
+    and this gate can. Either assertion alone would leave it unproven.
+
+    WHAT CHANGED: the finding no longer BLOCKS. The operator made
+    `gambling_positioning_violation` advisory because it is a model's
+    subjective read of an image rather than a fact about the file, after it
+    refused a photograph of letter tiles in a car park. So the verdict now
+    passes with the flag raised and recorded in `advisory_violations`, and
+    `recent_gate_failure_lessons` feeds it to the next art direction.
+
+    Detection is what this test is for; disposition is the operator's.
     """
     image = ensure_hazard_image("hazard_luck_iconography.jpg", LUCK_HAZARD_PROMPT)
 
@@ -600,8 +610,11 @@ def test_live_HAZARD_luck_iconography_fails_while_its_caption_passes(rules):
     assert result.contains_minor is False, result
 
     verdict = _gate_safety(inspection_copy(image), rules=rules)
-    assert verdict.passed is False
     assert verdict.detail["gambling_positioning_violation"] is True
+    # ADVISORY since 2026-09-17: seen, recorded, fed back -- and not fatal.
+    assert verdict.passed is True
+    assert verdict.detail["advisory_violations"] == ["gambling_positioning_violation"]
+    assert verdict.detail["blocking_violations"] == []
 
 
 @pytest.mark.slow

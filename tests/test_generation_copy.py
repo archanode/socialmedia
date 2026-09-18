@@ -1084,3 +1084,129 @@ def test_the_shipped_word_match_voice_produces_a_sane_prompt():
 def test_an_empty_voice_contributes_no_bullets(rules):
     for value in (None, "", "   ", [], ["", "  "]):
         assert copy_mod._voice_items(value) == []
+
+# ---------------------------------------------------------------------------
+# The standing compliance footer (2026-09-18)
+# ---------------------------------------------------------------------------
+#
+# `mandatory_creative_footer` sat in ClickBid's record from 2026-09-17 and was
+# read by NOTHING until the day after -- the disclosure that keeps a GPT
+# platform's advertising defensible was on no post. Found by auditing the
+# strategy gates, not by anything failing: an unread key fails silently forever.
+
+
+def _clickbid_rules():
+    from generation import compliance
+
+    return compliance.load_compliance_rules("clickbid", refresh=True)
+
+
+def _copyset(caption, **kw):
+    from generation.copy import CopySet
+
+    kw.setdefault("hook", caption.split(".")[0])
+    kw.setdefault("cta", "none")
+    kw.setdefault("hashtags", [])
+    return CopySet(caption=caption, **kw)
+
+
+def test_an_asset_that_declares_a_footer_gets_it_on_every_caption():
+    from generation.copy import assemble_caption
+
+    rules = _clickbid_rules()
+    assert rules.mandatory_footer, "the record declares one"
+    out = assemble_caption(
+        _copyset("Add the pass."), platform="facebook", rules=rules
+    )
+    assert rules.mandatory_footer in out
+
+
+def test_the_footer_sits_above_the_link_and_the_hashtags():
+    """
+    `assemble_caption`'s own reasoning, applied to a second disclosure: every
+    platform truncates a long caption behind a "more" link, and a disclosure
+    nobody expands is a disclosure in name only.
+    """
+    from generation.copy import assemble_caption
+
+    rules = _clickbid_rules()
+    out = assemble_caption(
+        _copyset("Add the pass.", hashtags=["rewards"]),
+        platform="facebook",
+        rules=rules,
+        attribution_url="https://clickbid.io?utm_content=x",
+    )
+    assert out.index(rules.mandatory_footer) < out.index("https://clickbid.io")
+    assert out.index(rules.mandatory_footer) < out.index("#rewards")
+
+
+def test_the_footer_is_not_duplicated_when_the_model_already_wrote_it():
+    from generation.copy import assemble_caption
+
+    rules = _clickbid_rules()
+    out = assemble_caption(
+        _copyset("One tap. " + rules.mandatory_footer),
+        platform="facebook",
+        rules=rules,
+    )
+    assert out.casefold().count(rules.mandatory_footer.casefold()) == 1
+
+
+def test_an_asset_with_no_footer_is_completely_unaffected():
+    """
+    OPTIONAL BY DESIGN. ginrummysuper and word-match declare no footer and must
+    keep publishing exactly as they did -- requiring the key would have made the
+    compliance reader refuse two records that are correct.
+    """
+    from generation import compliance
+    from generation.copy import assemble_caption
+
+    for slug in ("ginrummysuper", "word-match"):
+        rules = compliance.load_compliance_rules(slug, refresh=True)
+        assert rules.mandatory_footer == ""
+        out = assemble_caption(
+            _copyset("Your move."), platform="facebook", rules=rules
+        )
+        assert out == "Your move.\n\nMade with AI."
+
+
+def test_the_footer_clears_the_assets_own_compliance_filter():
+    """
+    A footer that trips the asset's own never-say list would refuse every post
+    on the asset, forever, and the cause would read as a copywriting problem.
+    """
+    from generation import compliance
+
+    rules = _clickbid_rules()
+    verdict = compliance.check_caption(
+        rules.mandatory_footer, platform="facebook", rules=rules
+    )
+    assert not verdict.hits, [h.term for h in verdict.hits]
+
+
+def test_the_copywriter_is_told_what_will_be_appended():
+    """
+    Two failures this prevents: the model writing its own approximate footer,
+    and the model writing to the full length budget while ~26 words are added
+    after it -- which on ClickBid leaves 14 words for a `short` body.
+    """
+    from generation.copy import build_copy_prompt
+
+    rules = _clickbid_rules()
+    prompt = build_copy_prompt(
+        rules, platform="facebook", occasion_brief="A mechanic moment."
+    )
+    assert "Appended after you" in prompt
+    assert rules.mandatory_footer in prompt
+    assert "do not write these yourself" in prompt.casefold()
+
+
+def test_an_asset_without_a_footer_gets_no_such_notice():
+    from generation import compliance
+    from generation.copy import build_copy_prompt
+
+    rules = compliance.load_compliance_rules("ginrummysuper", refresh=True)
+    prompt = build_copy_prompt(
+        rules, platform="facebook", occasion_brief="A hand moment."
+    )
+    assert "Appended after you" not in prompt

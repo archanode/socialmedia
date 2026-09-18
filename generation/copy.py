@@ -445,6 +445,36 @@ def build_copy_prompt(
             f"Assigned caption length: {length_bucket}. "
             + (f"{gloss}." if gloss else "Target that length for the caption body.")
         )
+    # WHAT WILL BE ADDED AFTER YOU. Told to the copywriter because it is the
+    # only party that can act on it, and because not telling it produced two
+    # distinct failures waiting to happen:
+    #
+    #   1. It writes the footer itself, in its own words, and the exact wording
+    #      that is being relied on for compliance becomes approximate -- the
+    #      same argument the module docstring makes about the AI disclosure.
+    #   2. It writes to the full length budget, `assemble_caption` appends ~26
+    #      words of disclosure, footer and link, and the finished caption busts
+    #      the length bucket the strategy recorded for it. On ClickBid that
+    #      leaves 14 words for the body of a `short` caption, which nobody
+    #      could have guessed from the brief.
+    if rules.mandatory_footer:
+        lines += [
+            "",
+            "## Appended after you -- do not write these yourself",
+            "This caption will have the following added to it verbatim, in "
+            "this order, AFTER your text:",
+            "",
+            f"1. the AI disclosure: {DISCLOSURE_SENTENCE}",
+            f"2. this brand's standing compliance footer: {rules.mandatory_footer}",
+            "3. the tracking link, where the channel allows one",
+            "",
+            "Do not reproduce any of them in your caption -- they are added "
+            "structurally and a second copy is what the reader sees. Do budget "
+            "for them: together they are roughly 26 words, and they count "
+            "toward the length the brief asked you for. Write the BODY to fit "
+            "what is left.",
+        ]
+
     lines.append(occasion_brief.strip())
     return "\n".join(lines)
 
@@ -573,7 +603,8 @@ def assemble_caption(
     """
     Build the exact string that gets published, from the copy object's fields.
 
-    Order is deliberate: body, then disclosure, then link, then hashtags. The
+    Order is deliberate: body, disclosure, the asset's standing compliance
+    footer (when it declares one), then link, then hashtags. The
     disclosure sits high because every platform truncates a long caption behind
     a "more" link, and a disclosure nobody expands is a disclosure in name only.
     The hashtags sit last because that is where they are conventionally read and
@@ -610,6 +641,27 @@ def assemble_caption(
         not in copy_set.caption.casefold()
     ):
         parts.append(DISCLOSURE_SENTENCE)
+
+    # THE ASSET'S STANDING COMPLIANCE FOOTER, if it declares one.
+    #
+    # INJECTED STRUCTURALLY, NOT REQUESTED, for the reason the module docstring
+    # already gives about the AI disclosure: "a model that writes its own
+    # disclosure produces a different one every time". A footer whose exact
+    # wording is the thing being relied on cannot be left to a model that is
+    # also trying to be interesting.
+    #
+    # PLACED HIGH, above the link and the hashtags, on this function's own
+    # stated logic: every platform truncates a long caption behind a "more"
+    # link, and a disclosure nobody expands is a disclosure in name only. The
+    # same sentence that put the AI disclosure here puts this here.
+    #
+    # IDEMPOTENT, matching the disclosure's rule: a copywriter that has already
+    # written the footer -- the prompt shows it the approved framings, so it
+    # can -- does not get a second copy.
+    if rules.mandatory_footer and rules.mandatory_footer.casefold() not in (
+        copy_set.caption.casefold()
+    ):
+        parts.append(rules.mandatory_footer)
 
     if attribution_url:
         # "Play Now: <url>", not a bare URL. D-70, operator 2026-09-11: "for the

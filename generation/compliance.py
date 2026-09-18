@@ -156,6 +156,22 @@ class ComplianceRules:
     topics_off_limits: tuple[str, ...]
     min_target_age: int
     creative_rule: str
+    #: A standing disclosure this asset must carry on EVERY caption, or "".
+    #:
+    #: OPTIONAL, via `.get` rather than `_require`, and the asymmetry is the
+    #: point: ginrummysuper and word-match declare no footer and must keep
+    #: publishing exactly as they do. An asset that needs one says so in its own
+    #: record. Requiring the key would make this reader refuse two records that
+    #: are correct.
+    #:
+    #: ClickBid is the asset that needs one. Its source document mandates
+    #: "18+ - Rewards earned by completing sponsored goals - Amounts vary by
+    #: offer, device and country - No purchase required" on every asset, every
+    #: channel, every format -- because a GPT platform's creative is defensible
+    #: only while the terms of the reward are on the face of it. The key sat in
+    #: the record from 2026-09-17 and was read by NOTHING until 2026-09-18: the
+    #: disclosure that keeps this asset's advertising defensible was on no post.
+    mandatory_footer: str
     caption_disclosure_platforms: frozenset[str]
     known_platforms: frozenset[str]
     term_sources: Mapping[str, str]
@@ -388,6 +404,7 @@ def load_compliance_rules(
         ),
         min_target_age=int(age.get("min_target_age", 18)),
         creative_rule=str(age.get("creative_rule", "")),
+        mandatory_footer=str(parsed.get("mandatory_creative_footer") or "").strip(),
         caption_disclosure_platforms=frozenset(caption_platforms),
         known_platforms=frozenset(known_platforms),
         term_sources=dict(sources),
