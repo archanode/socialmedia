@@ -75,6 +75,7 @@ from generation import (
     brand_kit as brand_kit_module,
     pipeline,
 )
+from generation import text_overlays
 from generation.qa_gates import COMPLIANCE_KEY, GATE_ORDER, TEXT_FIDELITY_KEY
 from sandbox.gates import SANDBOX_BLOCK_KEY
 from ops.brief_gate import (
@@ -862,7 +863,17 @@ def run_generation_stage(
                 job_type=brief.job_type,
                 scene_prompt=brief.scene_prompt,
                 kind=brief.kind,
-                text_in_image=brief.text_in_image,
+                # THE LENGTH GUARD, applied here because this is the first
+                # point the actual strings exist. An archetype that wants
+                # model-rendered lettering only gets it when the copy is short
+                # and plain; otherwise this falls back to composited, which is
+                # a quieter layout rather than a refusal. D-68 was reverted on
+                # 2026-09-13 because the model "could not render the hook
+                # sentence" -- so the guard is on sentences.
+                text_in_image=(
+                    brief.text_in_image
+                    and text_overlays.may_model_render(copy_set.hook, copy_set.cta)
+                ),
                 text_treatment=brief.text_treatment,
                 clip_prompts=brief.clip_prompts,
                 hook_clip_index=brief.hook_clip_index,
@@ -1730,8 +1741,30 @@ def art_directed_brief(conn: Any, item: dict[str, Any]) -> ItemBrief:
         # `generation/compositing.py::_scrim_behind` fixes the contrast defect
         # (white-on-near-white) that made the original A/B reject compositing.
         # So text is composited for every still now; the logo always was.
-        text_in_image=False,
-        text_treatment=direction.layout_tactic or None,
+        # THE FOUR OVERLAY ARCHETYPES, rotating A/B/C/D per item, and the
+        # guard that decides whether this one's lettering is drawn by the image
+        # model or composited afterwards.
+        #
+        # A and C are composited: their direction shapes the SCENE (a built
+        # negative-space zone, or an inset with a margin band) so the type has
+        # somewhere to live, and `_scrim_behind` now measures that region and
+        # skips its panel when the picture already carries the contrast.
+        #
+        # B and D need the model to draw the lettering, which is the flag D-68
+        # reverted on 2026-09-13. `may_model_render` is why that is not simply
+        # being undone: it attempts lettering only for short, plain strings --
+        # the failure then was a SENTENCE -- and falls back to composited
+        # otherwise. A fallback, never a refusal.
+        # What the ARCHETYPE wants. The length guard cannot run here -- the
+        # copy has not been written yet at brief-construction time -- so it is
+        # applied at the `generate()` call below, where `copy_set` exists.
+        text_in_image=(
+            text_overlays.archetype_for(item["id"]).id
+            in text_overlays.MODEL_RENDERED_ARCHETYPES
+        ),
+        text_treatment=text_overlays.treatment_for(
+            item["id"], direction.layout_tactic
+        ),
         # Mechanical values go LAST so they win over the Art Director's choice.
         #
         # A video cut has to be 9:16 to survive the spec gate. A STORY has to be

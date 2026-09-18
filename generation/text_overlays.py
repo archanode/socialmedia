@@ -38,8 +38,12 @@ import dataclasses
 __all__ = [
     "ARCHETYPES",
     "FIDELITY_RULES",
+    "MAX_MODEL_RENDERED_CHARS",
+    "MODEL_RENDERED_ARCHETYPES",
+    "MAX_MODEL_RENDERED_WORDS",
     "TextOverlayArchetype",
     "archetype_for",
+    "may_model_render",
     "treatment_for",
 ]
 
@@ -202,3 +206,68 @@ def treatment_for(content_item_id: int, designer_tactic: str | None = None) -> s
             + designer_tactic.strip()
         )
     return " ".join(parts)
+
+
+# ---------------------------------------------------------------------------
+# When the image model may draw the lettering
+# ---------------------------------------------------------------------------
+#
+# D-68 WAS REVERTED ON 2026-09-13 AND THIS IS WHY THE GUARD EXISTS. Model-drawn
+# text failed `text_fidelity` "about a dozen times running -- the model could
+# not render the hook sentence -- so no image reached the feed for days." That
+# is the measured history, operator-directed, and it is not overturned by
+# anything here.
+#
+# What changed enough to try again, and it is two things rather than optimism:
+#
+#   1. ROTATION MEANS HALF THE OUTPUT IS SAFE BY CONSTRUCTION. In September
+#      every still was model-rendered, so a run of fidelity failures was a run
+#      of lost posts. Archetypes A and C are composited; only B and D ask the
+#      model for lettering. A bad streak now costs half the posts, not all of
+#      them, and the other half keeps the feed alive while it is diagnosed.
+#
+#   2. THE GUARD TARGETS THE MEASURED CAUSE. The failure was a SENTENCE. These
+#      ceilings are deliberately tight -- a few short words, the kind of string
+#      image models render reliably -- so B and D attempt lettering only where
+#      the evidence says it works, and fall back to composited otherwise.
+#
+# The fallback is the important half: failing the guard is not a refusal, it is
+# a quieter layout. Nothing is lost, and `text_fidelity` still checks whatever
+# does get rendered.
+#: The two archetypes whose type is a thing IN the scene, so only these ask
+#: the image model for lettering. A and C are composited and always ship --
+#: which is what makes a fidelity streak cost half the output instead of all
+#: of it, the way it did in September.
+MODEL_RENDERED_ARCHETYPES: frozenset[str] = frozenset(
+    {"type_as_object", "depth_sandwich"}
+)
+
+MAX_MODEL_RENDERED_CHARS = 32
+MAX_MODEL_RENDERED_WORDS = 5
+
+
+def may_model_render(headline: str | None, cta: str | None = None) -> bool:
+    """
+    Is this copy short enough to hand to the image model?
+
+    Both strings are measured, not just the headline: `RenderText` sends both
+    and `expected_strings()` checks both, so a short headline with a long CTA
+    fails fidelity just as surely.
+
+    Refuses anything with a character the model has to interpret rather than
+    draw -- a curly quote, an em dash, an ellipsis glyph. Those are where
+    "spelled exactly as written" quietly stops being true, and the fidelity gate
+    then fails on a difference no human would have called a misspelling.
+    """
+    strings = [s for s in (headline, cta) if s and s.strip()]
+    if not strings:
+        return False
+    for text in strings:
+        text = text.strip()
+        if len(text) > MAX_MODEL_RENDERED_CHARS:
+            return False
+        if len(text.split()) > MAX_MODEL_RENDERED_WORDS:
+            return False
+        if any(ord(ch) > 127 for ch in text):
+            return False
+    return True
