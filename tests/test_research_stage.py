@@ -32,6 +32,7 @@ from __future__ import annotations
 import ast
 import datetime as dt
 import json
+import math
 import pathlib
 import re
 from decimal import Decimal
@@ -68,7 +69,7 @@ from orchestrator.state_machine import (
     create_run,
     resume_run,
 )
-from research import identity, scrape_ingest, selectors, youtube as yt
+from research import identity, scrape_ingest, selectors, tagging, youtube as yt
 from research.creative_center import CreativeCenterUnavailable, SnapshotResult
 from research.scrape_ingest import ScrapeJob
 from research.selector_heal import HealAttempts, SelectorFix
@@ -2072,6 +2073,18 @@ def test_live_the_weekly_research_run_end_to_end(clean_b5_tables, monkeypatch):
         assert scrape_out["skipped_sources"][0]["reason"] == SCRAPE_SKIP_REASON_CODE
 
     # -- 3. score: the REAL classifier, bounded -------------------------------
+    #
+    # COUNTED FROM THE DATABASE, NOT HARD-CODED. This asserted `posts_tagged ==
+    # 3` and `tagging_calls == 1`, which were the right numbers on the day it
+    # was written: three untagged competitor posts existed, and three fit in one
+    # batch of `BATCH_SIZE` (8).
+    #
+    # Both numbers come from LIVE API responses, so neither was ever a property
+    # of the code. Once the Instagram ingest started populating
+    # `competitor_posts` (65b0bce) the same run had 53 posts to tag, which is
+    # seven batches -- and the test failed while the stage did exactly what it
+    # is supposed to do. The relationships below hold whatever the live sources
+    # return today.
     monkeypatch.setattr(settings, "get_spend_cap", lambda **_: (Decimal("5.00"), 7))
     ledger_before = conn.execute("SELECT count(*) FROM cost_ledger").fetchone()[0]
 
@@ -2081,12 +2094,42 @@ def test_live_the_weekly_research_run_end_to_end(clean_b5_tables, monkeypatch):
     assert state_machine.claim_stage(conn, _stage_id(conn, run_id, STAGE_SCORE))
     state_machine.complete_stage(conn, _stage_id(conn, run_id, STAGE_SCORE), score_out)
 
-    assert score_out["posts_tagged"] == 3, score_out
-    assert score_out["tagging_calls"] == 1, "one bounded batch, not a call per post"
+    # HOW MANY POSTS EXIST IS NOT A PROPERTY OF THE CODE, so nothing here
+    # asserts a count. It asserted `posts_tagged == 3` and `tagging_calls == 1`,
+    # which were the right numbers the day it was written -- three untagged
+    # competitor posts, and three fit in one batch of `BATCH_SIZE` (8). Both
+    # came from live API responses. Once the Instagram ingest started populating
+    # `competitor_posts` (65b0bce) the same run had 53 to tag, which is seven
+    # batches, and the test failed while the stage did exactly its job.
+    #
+    # A count measured from the database here is no better, and the attempt to
+    # do that is worth recording: `tags_json IS NULL` looks like the tagger's
+    # selection and is not it. The tagger selects
+    # `jsonb_typeof(p.tags_json) <> 'object'` inside a posted_at window, so a
+    # test-side count either re-implements the query -- and then asserts its own
+    # copy of it -- or silently measures a different set, which is what happened
+    # (0 by one predicate, 53 by the other, in the same run).
+    #
+    # What IS a property of the code is the relationship between the numbers the
+    # stage reports and the money it spent.
+    tagged = score_out["posts_tagged"]
+    calls = score_out["tagging_calls"]
+
+    # BATCHED, and the arithmetic says by how much. "One bounded batch, not a
+    # call per post" was the original claim; with a batch size it is a formula,
+    # and the formula is what stops a regression to per-post calls passing here.
+    # It also covers the quiet week: nothing to tag is zero calls, and a stage
+    # that called a model with nothing to classify would be spending on an empty
+    # prompt.
+    expected_calls = math.ceil(tagged / tagging.BATCH_SIZE)
+    assert calls == expected_calls, (
+        f"{tagged} posts at BATCH_SIZE={tagging.BATCH_SIZE} is "
+        f"{expected_calls} call(s), got {calls}"
+    )
     assert (
         conn.execute("SELECT count(*) FROM cost_ledger").fetchone()[0]
-        == ledger_before + 1
-    ), "REQ-009: exactly one ledger row for one model call"
+        == ledger_before + calls
+    ), "REQ-009: exactly one ledger row per model call, no more and no fewer"
     role, provider, category, amount = conn.execute(
         "SELECT agent_role, provider, category, amount_usd FROM cost_ledger "
         "ORDER BY id DESC LIMIT 1"
