@@ -34,6 +34,7 @@ import pathlib
 from decimal import Decimal
 
 import pytest
+import yaml
 
 from config import settings
 from db import spend_guard
@@ -96,22 +97,46 @@ def registered_stage(monkeypatch):
 
 
 @pytest.fixture()
-def inject_cap(monkeypatch):
+def inject_cap(monkeypatch, tmp_path):
     """
     Override the operator's invariants for the duration of one test.
 
-    Patches the settings CACHE rather than settings.get_spend_cap, so the real
-    accessor -- including its fail-closed raise on a null value -- is the code
-    actually under test. A monkeypatched get_spend_cap would let a broken
-    accessor pass.
+    Points settings at a TEMPORARY invariants.yaml rather than monkeypatching
+    `get_spend_cap`, so the real accessor -- its parse, its Decimal conversion
+    and its fail-closed raise on a null value -- is the code actually under
+    test. A monkeypatched getter would let a broken accessor pass.
+
+    WHY NOT THE CACHE, which is what this fixture patched until 2026-09-19 and
+    why five tests in this module were quietly dead. `_inject` set
+    `settings._cache` directly; then `_configured_cap` acquired
+    `get_spend_cap(refresh=True)` -- correctly, so a 3am cap edit takes effect
+    at the next stage launch without a restart -- and `refresh=True` re-reads
+    the FILE and overwrites the cache. Every injected cap was discarded before
+    it was read, and the five tests that assert a REFUSAL ran against the real
+    $300 cap with an empty ledger, so nothing refused and they failed. The
+    tests that assert a launch is PERMITTED kept passing, for the wrong reason.
+    That is the worse half: a breaker whose refusal tests are red and whose
+    permission tests are green reports as "5 known failures" and stops being
+    read.
+
+    The temp file is a COPY of the operator's real invariants with the two keys
+    overridden, not a two-key stub, because the launch path reads other
+    governance keys from the same cache and a stub would fail them for an
+    unrelated reason.
     """
+    real = yaml.safe_load(settings.INVARIANTS_PATH.read_text(encoding="utf-8"))
 
     def _inject(cap_usd, window_days):
-        monkeypatch.setattr(
-            settings,
-            "_cache",
-            {"spend_cap_usd": cap_usd, "spend_cap_window_days": window_days},
-        )
+        doc = dict(real)
+        doc["spend_cap_usd"] = None if cap_usd is None else str(cap_usd)
+        doc["spend_cap_window_days"] = window_days
+        path = tmp_path / "invariants.yaml"
+        path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+        monkeypatch.setattr(settings, "INVARIANTS_PATH", path)
+        # Cleared, not set: the next read repopulates it from the temp file
+        # through the real loader. Setting it would reintroduce exactly the
+        # bypass this fixture was rewritten to remove.
+        monkeypatch.setattr(settings, "_cache", None)
 
     return _inject
 
