@@ -94,7 +94,7 @@ from pydantic import Field, StringConstraints, TypeAdapter
 
 from agents.roster import spec_for
 from agents.schemas import StageOutput
-from generation import compliance, guides
+from generation import compliance, guides, text_overlays
 from research.digest import SingleLine, refuse_delimiter_forgery
 from strategy.cascade import bounded_specialist_call
 
@@ -908,6 +908,65 @@ _DIRECTION_CHARTER = (
 )
 
 
+def _overlay_archetype_block(direction: ItemDirection) -> str:
+    """
+    This post's assigned text-overlay layout, as direction for the SCENE.
+
+    WHY THIS IS HERE AND NOT ONLY IN `RenderText.treatment`, which is where it
+    was first wired on 2026-09-18 and where HALF OF IT WAS DEAD. `treatment` is
+    read only inside `RenderText`, and `RenderText` is built only when
+    `text_in_image` is true -- so the two archetypes whose type is COMPOSITED
+    (Negative-Space Field and Framed Inset) had their direction computed on
+    every post and then discarded. Two of the operator's four layouts were
+    decorative, and a rotation in which half the options do nothing is not a
+    rotation.
+
+    The mistake was treating all four as typography. They are not: every one of
+    them is an instruction about how to BUILD THE PHOTOGRAPH -- where the
+    subject sits, where a clean zone is, whether the frame is an inset, which
+    depth plane the words occupy. That is the Art Director's decision and it has
+    to reach the Art Director. Only B and D additionally need the image model to
+    draw the lettering, and that half still travels through `treatment`.
+
+    VARIABLE CONTENT, so it sits at the END of the prompt with the item's own
+    attributes rather than up with the playbook. It changes per post by
+    construction -- that is what a rotation is.
+    """
+    archetype = text_overlays.archetype_for(direction.content_item_id)
+    model_draws = archetype.id in text_overlays.MODEL_RENDERED_ARCHETYPES
+    lines = [
+        "## The layout this post is assigned",
+        "",
+        f"{archetype.name}. Compose the SCENE for it -- this is a decision "
+        f"about the photograph, not about typography.",
+        "",
+        archetype.direction,
+        "",
+    ]
+    if model_draws:
+        lines.append(
+            "On this layout the words are part of the picture, so the image "
+            "model may be asked to draw them -- but only when the copy is "
+            "short and plain enough to survive it. If it is not, the same "
+            "scene is composited instead, so build a frame that works either "
+            "way: somewhere the type can sit that is not already busy."
+        )
+    else:
+        lines.append(
+            "On this layout the words are COMPOSITED after generation, in the "
+            "brand's own font. Do not ask the image model for any lettering. "
+            "Your job is to leave it somewhere to live: a genuinely clean, "
+            "evenly lit region big enough for a headline, so nothing has to be "
+            "painted over the picture to make the type readable."
+        )
+    lines += [
+        "",
+        "The rotation is assigned, not chosen. Direct THIS layout well rather "
+        "than reaching for the one you would have picked.",
+    ]
+    return "\n".join(lines)
+
+
 def build_direction_prompt(direction: ItemDirection) -> str:
     """
     Assemble the prompt, static content first and variable content last.
@@ -1065,6 +1124,8 @@ def build_direction_prompt(direction: ItemDirection) -> str:
             f"- visual constraints: "
             f"{direction.visual_constraints or 'none stated'}",
             DIRECTION_CLOSE,
+            "",
+            _overlay_archetype_block(direction),
         ]
     )
     prompt = "\n".join(lines)

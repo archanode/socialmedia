@@ -1244,3 +1244,99 @@ def test_which_state_to_pick_is_the_assets_call():
 
     assert "THE ASSET'S CALL" in charter
     assert "own record and playbook tell you which situation you are in" in charter
+
+# ---------------------------------------------------------------------------
+# All four archetypes reach the Art Director (2026-09-19)
+# ---------------------------------------------------------------------------
+
+
+def _prompt_for_item(item_id):
+    """A direction prompt for a synthetic item with the given id."""
+    import dataclasses
+
+    from generation.art_direction import build_direction_prompt
+
+    return build_direction_prompt(dataclasses.replace(DIRECTION, content_item_id=item_id))
+
+
+def test_every_archetype_in_the_rotation_reaches_the_prompt():
+    """
+    THE GAP THIS CLOSES, and it was mine. The rotation was wired into
+    `RenderText.treatment` on 2026-09-18 -- and `treatment` is read ONLY inside
+    `RenderText`, which is built ONLY when `text_in_image` is true. So the two
+    COMPOSITED archetypes had their direction computed on every post and then
+    thrown away. Two of the operator's four layouts were decorative, and a
+    rotation where half the options do nothing is not a rotation.
+
+    The mistake was treating all four as typography. Each is an instruction
+    about how to BUILD THE PHOTOGRAPH, which is the Art Director's decision.
+    """
+    from generation import text_overlays as t
+
+    seen = set()
+    for item_id in range(600, 604):
+        archetype = t.archetype_for(item_id)
+        prompt = _prompt_for_item(item_id)
+        assert "## The layout this post is assigned" in prompt
+        assert archetype.name in prompt, archetype.id
+        assert archetype.direction in prompt, archetype.id
+        seen.add(archetype.id)
+    assert len(seen) == len(t.ARCHETYPES), "four consecutive items must cover all four"
+
+
+def test_a_composited_layout_is_told_not_to_ask_for_lettering():
+    """
+    A and C are composited in the brand font. The Art Director's job on those
+    is to leave the type somewhere to live -- which is also what stops
+    `_scrim_behind` having to paint a panel over the picture.
+    """
+    from generation import text_overlays as t
+
+    item_id = next(
+        i for i in range(600, 640)
+        if t.archetype_for(i).id not in t.MODEL_RENDERED_ARCHETYPES
+    )
+    prompt = _prompt_for_item(item_id)
+    assert "COMPOSITED after generation" in prompt
+    assert "Do not ask the image model for any lettering" in prompt
+
+
+def test_a_model_rendered_layout_is_told_the_fallback_exists():
+    """
+    B and D may get model-drawn lettering, but only when the copy clears the
+    length guard -- so the frame has to work either way. An Art Director that
+    believed the words were guaranteed would compose a scene with nowhere for
+    composited type to go.
+    """
+    from generation import text_overlays as t
+
+    item_id = next(
+        i for i in range(600, 640)
+        if t.archetype_for(i).id in t.MODEL_RENDERED_ARCHETYPES
+    )
+    prompt = _prompt_for_item(item_id)
+    assert "the same scene is composited instead" in prompt
+    assert "works either way" in prompt
+
+
+def test_the_assignment_is_stated_as_assigned():
+    """
+    The allocator assigns the rotation; the Art Director executes it. Without
+    saying so, a model reads a menu and picks its favourite, and the rotation
+    collapses onto whichever layout the model likes.
+    """
+    prompt = _prompt_for_item(601)
+    assert "assigned, not chosen" in prompt
+
+
+def test_the_layout_block_is_variable_content_and_sits_last():
+    """
+    It changes per post by construction -- that is what a rotation is -- so it
+    belongs at the END, after the playbook and the static framing, where it
+    cannot break the prefix cache.
+    """
+    from generation.guides import PLAYBOOK_CLOSE
+
+    prompt = _prompt_for_item(601)
+    if PLAYBOOK_CLOSE in prompt:
+        assert prompt.index(PLAYBOOK_CLOSE) < prompt.index("## The layout this post")
