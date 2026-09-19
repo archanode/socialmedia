@@ -1484,7 +1484,12 @@ def _publishable_variant(conn: Any, content_item_id: int) -> dict:
     # publish-path dependency; a top-level generation import would make the
     # hand-written `run_submit` path depend on the generation package being
     # loadable, which is a coupling the CLI does not need.
-    from generation.qa_gates import COMPLIANCE_KEY, GATE_ORDER, all_passed
+    from generation.qa_gates import (
+        BLOCKING_GATES,
+        COMPLIANCE_KEY,
+        GATE_ORDER,
+        all_passed,
+    )
 
     row = conn.execute(
         """
@@ -1569,9 +1574,29 @@ def _publishable_variant(conn: Any, content_item_id: int) -> dict:
             f"case is that 'we did not get around to checking' must not read as "
             f"a pass."
         )
+    # BLOCKING_GATES, not GATE_ORDER -- the same set `all_passed` reads.
+    #
+    # THE BUG THIS FIXES, 2026-09-18 23:28. This enumeration iterated every gate
+    # in GATE_ORDER, so an ADVISORY failure refused the publish. word-match item
+    # 76's variant was generated, scored, SELECTED by `all_passed` (which had
+    # already been switched to the blocking set), and then refused here three
+    # times until `publish.gave_up` marked the item terminal. A paid render,
+    # chosen by the pipeline and thrown away by the publisher, because the two
+    # halves disagreed about what "passed" means.
+    #
+    # The comment below calls `all_passed` "the single authority, checked last".
+    # That was not true while this list could raise first, and this is what
+    # makes it true again: the enumeration is for the operator's MESSAGE and
+    # must never be able to refuse something the authority would allow.
+    #
+    # `missing` above still reads GATE_ORDER, deliberately. An advisory gate is
+    # allowed to FAIL; it is not allowed to be absent. A verdict that was never
+    # recorded is a gate that never ran, and REQ-018's edge case is that "we did
+    # not get around to checking" must not read as a pass -- for the advisory
+    # ones too, since their findings are what feed the art direction.
     refused = [
         gate
-        for gate in GATE_ORDER
+        for gate in BLOCKING_GATES
         if verdicts[gate].get("passed") is not True or verdicts[gate].get("skipped")
     ]
     if refused:

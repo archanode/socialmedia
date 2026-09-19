@@ -486,15 +486,44 @@ def test_refused_when_a_gate_was_SKIPPED_rather_than_failed(generated):
     so a skipped expensive gate is the normal companion of a failure -- and if
     skipped read as pass here, the one artifact whose cheap gate refused would
     be the one that sailed through.
+
+    THE EXAMPLE MOVED FROM `aesthetic` TO `safety` ON 2026-09-18, and the reason
+    is the point rather than a detail: `aesthetic` became ADVISORY, so a skipped
+    one is no longer a refusal and this test would have been asserting the
+    opposite of the rule. The property it defends -- skipped is not passed --
+    is unchanged for every gate that still blocks.
     """
     conn, asset_id, _channels, _item, _variant = generated
     item_id = _refusal_case(
         conn,
         asset_id,
-        qa_json=passing_verdicts(aesthetic={"passed": True, "skipped": True}),
+        qa_json=passing_verdicts(safety={"passed": True, "skipped": True}),
     )
-    with pytest.raises(VariantGateFailed, match="aesthetic"):
+    with pytest.raises(VariantGateFailed, match="safety"):
         drive(conn, item_id, handles=("@gen_ig",), adapters={})
+
+
+def test_a_skipped_ADVISORY_gate_does_not_refuse_the_publish(generated):
+    """
+    The other side of the boundary, so it is documented rather than implied.
+    An advisory gate may fail and may be skipped; neither stops a post. What it
+    may NOT be is absent -- `missing` still reads GATE_ORDER, because a verdict
+    that was never recorded is a gate that never ran, and the advisory findings
+    are what feed the art direction.
+    """
+    conn, asset_id, _channels, _item, _variant = generated
+    item_id = _refusal_case(
+        conn,
+        asset_id,
+        qa_json=passing_verdicts(aesthetic={"passed": False, "skipped": True}),
+    )
+    # No VariantGateFailed: it gets past the gate check entirely.
+    try:
+        drive(conn, item_id, handles=("@gen_ig",), adapters={})
+    except VariantGateFailed as exc:  # pragma: no cover - the regression
+        raise AssertionError(f"an advisory gate refused the publish: {exc}")
+    except Exception:
+        pass  # anything further downstream is not what this test is about
 
 
 def test_refused_when_the_caption_failed_compliance(generated):
@@ -920,3 +949,77 @@ def test_a_mixed_autonomy_item_still_asks_the_operator(generated):
         "SELECT decided_via FROM approvals WHERE content_item_id = %s", (item_id,)
     ).fetchone()[0]
     assert decided_via == "telegram"
+import pathlib
+
+
+# ---------------------------------------------------------------------------
+# The publish path and the selector must agree on "passed" (2026-09-18)
+# ---------------------------------------------------------------------------
+
+
+def test_the_publish_gate_check_reads_the_same_set_as_all_passed():
+    """
+    THE BUG, and it cost a post. `ops/submit.py` enumerated every gate in
+    GATE_ORDER and raised on any that had not passed. `all_passed` had already
+    been switched to BLOCKING_GATES when `aesthetic` became advisory -- so
+    generation SELECTED word-match item 76's variant and the publisher then
+    refused it three times until `publish.gave_up` marked the item terminal.
+    A paid render, chosen by the pipeline and thrown away by the publisher,
+    because the two halves disagreed about what "passed" means.
+
+    Grep, because what is being defended is which CONSTANT the enumeration
+    iterates -- and a behavioural test would pass just as happily against a
+    hand-copied tuple that drifts next month.
+    """
+    src = pathlib.Path("ops/submit.py").read_text(encoding="utf-8")
+    code = chr(10).join(
+        line for line in src.splitlines() if not line.lstrip().startswith("#")
+    )
+    assert "for gate in BLOCKING_GATES" in code
+    assert "for gate in GATE_ORDER" in code, (
+        "the MISSING check must still read GATE_ORDER: an advisory gate may "
+        "fail, but it may not be absent"
+    )
+
+
+def test_an_advisory_failure_does_not_refuse_the_publish():
+    """Item 76's verdict shape, exactly as it was recorded."""
+    from generation.qa_gates import BLOCKING_GATES, all_passed
+
+    verdicts = {
+        "spec": {"passed": True},
+        "phash": {"passed": True},
+        "vision_qa": {"passed": True},
+        "aesthetic": {"passed": False, "aesthetic_score": 5},
+        "safety": {"passed": True},
+        "compliance": {"passed": True},
+    }
+    refused = [
+        g
+        for g in BLOCKING_GATES
+        if verdicts[g].get("passed") is not True or verdicts[g].get("skipped")
+    ]
+    assert refused == []
+    assert all_passed(verdicts) is True
+
+
+def test_a_blocking_failure_still_refuses_the_publish():
+    from generation.qa_gates import BLOCKING_GATES, all_passed
+
+    for blocking in ("safety", "vision_qa", "spec", "phash"):
+        verdicts = {
+            "spec": {"passed": True},
+            "phash": {"passed": True},
+            "vision_qa": {"passed": True},
+            "aesthetic": {"passed": True},
+            "safety": {"passed": True},
+            "compliance": {"passed": True},
+        }
+        verdicts[blocking] = {"passed": False}
+        refused = [
+            g
+            for g in BLOCKING_GATES
+            if verdicts[g].get("passed") is not True or verdicts[g].get("skipped")
+        ]
+        assert refused == [blocking], blocking
+        assert all_passed(verdicts) is False, blocking
