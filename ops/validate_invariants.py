@@ -53,6 +53,20 @@ _GETTERS: tuple[tuple[str, Callable[[], Any], type | tuple[type, ...]], ...] = (
 )
 
 
+#: Getters whose VALUE is never printed -- only whether it resolved.
+#:
+#: REQ-028's bar is the one governance number an agent must not be able to read
+#: off a tool's output. Everything else here is a constraint the system operates
+#: under; this one is the score an agent would be graded against to be handed
+#: more autonomy, and a printed copy of it is a printed copy of the target.
+#: `tests/test_invariants_guard.py::test_the_graduation_bar_is_read_from_
+#: exactly_one_module` is what forced the question, and this is the answer: the
+#: tool needs to know the getter RESOLVES and returns the right type, which is
+#: its whole job. It does not need to say what the numbers are, and an operator
+#: who wants them reads `config/invariants.yaml`, where they live.
+_VALUE_WITHHELD = frozenset({"autonomy_graduation"})
+
+
 def _check_evidence_precision(problems: list[str]) -> None:
     """`evidence_thresholds` resolves per KPI, so each is checked by name."""
     from agents.hypotheses import KPI_VOCABULARY
@@ -88,7 +102,12 @@ def validate() -> int:
             continue
         type_ok = expected is object or isinstance(value, expected)
         flag = "ok      " if type_ok else "TYPE?   "
-        print(f"  {flag} {name} -> {value!r} ({type(value).__name__})")
+        shown = (
+            "<set; value withheld -- see config/invariants.yaml>"
+            if name in _VALUE_WITHHELD
+            else repr(value)
+        )
+        print(f"  {flag} {name} -> {shown} ({type(value).__name__})")
         if not type_ok:
             type_problems.append(f"{name}: got {type(value).__name__}, expected {expected}")
 

@@ -388,16 +388,31 @@ def thresholds(monkeypatch):
     return _set
 
 
-def test_the_shipped_file_sets_no_graduation_bar():
+def test_the_graduation_bar_is_set_whole_or_not_at_all():
     """
-    D-54, asserted against the file rather than trusted.
+    THE OPERATOR SET THE BAR, which the test this replaces said they would.
 
-    This system has published ONE real post. There is no cohort to calibrate a
-    pass rate against, so writing a plausible 0.9/0.9/10 into invariants.yaml
-    would be inventing a governance constant from nothing and letting later work
-    cite it as settled -- CLAUDE.md's `[M]`-into-fact failure, arriving through
-    a YAML key. If a future operator sets these deliberately they will also
-    delete this test, which is the point: it has to be an explicit act.
+    It used to assert every value was null, and the reasoning was sound at the
+    time: the system had published ONE post, there was no cohort to calibrate a
+    pass rate against, and writing a plausible 0.9/0.9/10 would have invented a
+    governance constant from nothing for later work to cite as settled. Its own
+    docstring named the exit: "if a future operator sets these deliberately they
+    will also delete this test, which is the point: it has to be an explicit
+    act." That act happened on 2026-09-19.
+
+    WHAT IS STILL WORTH GUARDING is the block's SHAPE, and it is the sharper
+    half. `get_autonomy_graduation_thresholds` fails closed on a wholly-null
+    block, and the tests below prove it fails closed when any ONE value is null
+    too -- so a half-filled block is refused rather than half-applied. This
+    asserts the file is on one side of that line or the other, never straddling
+    it, and that each number is in a range where it can actually be met: a
+    rate outside 0..1 is unreachable, and `min_cycles` below 1 is no bar at all.
+
+    The VALUES are deliberately not pinned. Restating 40/0.85/0.9 here would
+    make the test a shadow copy of the governance file, so the next operator
+    edit would read as a test failure and get argued with instead of applied --
+    and REQ-028's bar is exactly the number an operator should be free to raise
+    after watching a cohort.
     """
     block = settings.load_invariants(refresh=True).get("autonomy_graduation")
     assert isinstance(block, dict), "the autonomy_graduation block must exist"
@@ -406,7 +421,19 @@ def test_the_shipped_file_sets_no_graduation_bar():
         "pass_rate_threshold",
         "approval_rate_threshold",
     }
-    assert all(value is None for value in block.values()), block
+
+    values = list(block.values())
+    assert all(v is None for v in values) or all(v is not None for v in values), (
+        f"the graduation bar is half-set, which the getter refuses rather than "
+        f"half-applies: {block}"
+    )
+    if block["min_cycles"] is None:
+        return
+
+    assert int(block["min_cycles"]) >= 1, "a bar of zero cycles is not a bar"
+    for key in ("pass_rate_threshold", "approval_rate_threshold"):
+        rate = float(block[key])
+        assert 0.0 < rate <= 1.0, f"{key} outside (0, 1] can never be met: {rate}"
 
 
 def test_the_getter_raises_when_the_whole_block_is_null(monkeypatch):

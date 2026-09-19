@@ -653,7 +653,19 @@ def test_the_graduation_bar_is_read_from_exactly_one_module():
     surface reachable by an agent? Making that an explicit edit is the entire
     value of this test.
     """
-    permitted = {"config/settings.py", "ops/graduation.py"}
+    # `ops/validate_invariants.py` added 2026-09-19, having answered the
+    # question this test exists to force. It is an operator CLI that calls every
+    # governance getter to report whether it RESOLVES and returns the right
+    # type -- it never writes, and it is not reachable from an agent's tool
+    # permissions. It also does not print this particular value: the getter is
+    # in that module's `_VALUE_WITHHELD`, so the bar an agent would be graded
+    # against does not appear in the output even for the operator, who reads it
+    # from the governance file instead.
+    permitted = {
+        "config/settings.py",
+        "ops/graduation.py",
+        "ops/validate_invariants.py",
+    }
     offenders = []
 
     for path in sorted(REPO_ROOT.rglob("*.py")):
