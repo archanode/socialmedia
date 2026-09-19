@@ -885,8 +885,10 @@ def test_the_card_physics_rule_does_not_cancel_the_legibility_rule():
     from generation.art_direction import _DIRECTION_CHARTER
 
     lowered = _DIRECTION_CHARTER.casefold()
-    # The PRINCIPLE, not the card game's phrasing of it.
-    assert "unreadable values, obvious product" in lowered
+    # The PRINCIPLE, not the card game's phrasing of it -- and reworded on
+    # 2026-09-19, because "unreadable values" recommended a state the
+    # `garbled_text` gate refuses. Correct values, or none at all.
+    assert "correct values (or none at all) and an obvious product" in lowered
     assert "exactly one side is the patterned back" in lowered
 
 
@@ -1181,3 +1183,64 @@ def test_the_measured_ban_itself_is_untouched():
     charter = _charter()
     assert "NO FACES IN VIDEO" in charter
     assert "refused as possibly under-age" in charter
+
+# ---------------------------------------------------------------------------
+# Legibility has two safe states, not three (2026-09-19)
+# ---------------------------------------------------------------------------
+
+
+def test_the_charter_does_not_recommend_deliberate_blur():
+    """
+    THE CONTRADICTION THIS REMOVES, measured. The charter said "compose so they
+    are not legible at all, which is usually the stronger picture" -- a screen
+    or card IN frame with its values smeared. `garbled_text` asks whether any
+    lettering is "misspelled, malformed, nonsensical, or composed of invented
+    glyphs" and explicitly covers text printed on OBJECTS IN THE SCENE, so
+    blurred letters ARE malformed letters.
+
+    Three word-match renders were refused in a row on exactly this: the Art
+    Director wrote "keep every letter and number blurred and not legible" and
+    "so no character or digit resolves anywhere". The direction was followed
+    faithfully and the gate was right. The instruction was wrong.
+    """
+    from generation.art_direction import _DIRECTION_CHARTER as charter
+
+    # The old sentence still APPEARS -- quoted, inside the explanation of why
+    # it was withdrawn. What must not survive is it standing as direction, so
+    # the check is that the quote is introduced as a former recommendation.
+    idx = charter.find("not legible at all, which is usually the stronger picture")
+    assert idx != -1, "the withdrawn sentence should be quoted, not erased"
+    assert "used to recommend" in charter[max(0, idx - 400) : idx]
+    assert "Unreadable VALUES" not in charter
+
+
+def test_the_charter_names_exactly_two_safe_states():
+    from generation.art_direction import _DIRECTION_CHARTER as charter
+
+    assert "TWO safe answers" in charter
+    assert "NO LETTERING IN FRAME AT ALL" in charter
+    assert "WHAT IS NOT AN OPTION IS THE MIDDLE" in charter
+
+
+def test_it_explains_why_blur_cannot_be_asked_for():
+    """
+    The reason has to be in the charter, not only in a commit message: a rule
+    whose justification is elsewhere is a rule the next agent argues with.
+    """
+    from generation.art_direction import _DIRECTION_CHARTER as charter
+
+    assert "indistinguishable in the finished pixels" in charter
+    assert "garbled_text" in charter
+
+
+def test_which_state_to_pick_is_the_assets_call():
+    """
+    A word game's letters ARE the post's subject, so hiding them throws the
+    subject away; a card game's ranks are a liability an expert reads first.
+    The charter must not answer that for every product at once -- the tenth
+    instance of that bug would be a portfolio-wide rule about letters.
+    """
+    from generation.art_direction import _DIRECTION_CHARTER as charter
+
+    assert "THE ASSET'S CALL" in charter
+    assert "own record and playbook tell you which situation you are in" in charter
