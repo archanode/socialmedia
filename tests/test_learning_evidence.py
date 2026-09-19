@@ -560,16 +560,42 @@ def test_a_verdict_has_no_truthiness_to_read():
 # ---------------------------------------------------------------------------
 
 
-def test_consulting_the_rule_with_no_precision_target_set_refuses():
+def _unset(monkeypatch, key, value=None):
     """
-    THE PRODUCTION PATH TODAY. `evidence_thresholds` is `{}` on disk, so a
-    verdict asked for without an explicit precision refuses -- absent is
-    "nobody has said how precise is precise enough", never "any precision will
-    do".
+    Put ONE governance key back in its unset state for this test.
+
+    Injected rather than read off disk, since 2026-09-19: the operator ratified
+    every Phase 6 number that day and every test reaching a refusal by finding a
+    null file went red at once. The fail-closed behaviour has not changed and
+    has not stopped mattering -- a number can be cleared and a fresh deployment
+    starts with none of them set -- so the state under test is now supplied.
+
+    Patching the parsed cache is sound for these paths because none of them
+    launches a pipeline stage. A stage launch calls `get_spend_cap(refresh=True)`
+    which RE-READS THE FILE and discards this patch; where that happens, the
+    temp-file form in `tests/test_learning_cycle.py::withhold_governance` is the
+    one to copy.
+    """
+    settings.load_invariants(refresh=True)
+    patched = dict(settings.load_invariants())
+    patched[key] = value
+    monkeypatch.setattr(settings, "_cache", patched)
+
+
+def test_consulting_the_rule_with_no_precision_target_set_refuses(monkeypatch):
+    """
+    A verdict asked for without an explicit precision REFUSES when no target is
+    configured -- absent is "nobody has said how precise is precise enough",
+    never "any precision will do".
+
+    `evidence_thresholds` was `{}` on disk until the operator filled in all
+    three KPIs on 2026-09-19, so the empty map is injected now. Still the live
+    case rather than a museum piece: a KPI added to the vocabulary tomorrow has
+    no entry until somebody writes one, and this is what happens then.
 
     This is the only test in this file that does not pass `precision=`.
     """
-    settings.load_invariants(refresh=True)
+    _unset(monkeypatch, "evidence_thresholds", {})
     assert settings.get_evidence_thresholds() == {}
     with pytest.raises(EvidencePrecisionNotSet):
         evidence_verdict(constructed_evidence(successes=50, failures=0), kpi=KPI)
@@ -609,18 +635,30 @@ def test_the_precision_getter_has_exactly_one_caller_in_production():
                 key = str(path.relative_to(REPO_ROOT)).replace("\\", "/")
                 callers.setdefault(key, []).append(ast.unparse(node))
 
-    # TWO deliberate callers now, not one: Phase 8's validity report
-    # (sandbox/validity_report.py, added pre-session by 1d7f21c) consults the
-    # same precision target for VALIDITY_KPI. Both are single, explicit calls --
-    # the discipline this test guards (no try/except fallback to the forbidden
-    # constant) holds at each. This assertion said one caller until 2026-09-12,
-    # a stale census that outlived the second call site.
+    # THREE deliberate callers now. The census has been wrong twice by being
+    # left behind, so each entry says what it is and why it does not weaken the
+    # discipline this test guards -- which is NOT "few callers" but "no caller
+    # defaults, mistypes, or falls back to the constant REQ-005 forbids".
+    #
+    #   learning/evidence.py      -- the consultation point itself.
+    #   sandbox/validity_report.py -- Phase 8's validity report, consulting the
+    #     same target for VALIDITY_KPI (added by 1d7f21c; the assertion said one
+    #     caller until 2026-09-12, a census that outlived the second call site).
+    #   ops/validate_invariants.py -- the operator CLI added 2026-09-19, whose
+    #     whole purpose is to call every governance getter and report whether it
+    #     RESOLVES. It catches `InvariantNotSet` and records the key as a
+    #     problem, which is the OPPOSITE of the fallback this test exists to
+    #     prevent: it never consumes the value for a decision, it prints whether
+    #     one is readable. A tool that could not call the getter could not
+    #     answer the question it was built to answer.
     assert sorted(callers) == [
         "learning/evidence.py",
+        "ops/validate_invariants.py",
         "sandbox/validity_report.py",
     ], callers
     assert len(callers["learning/evidence.py"]) == 1, callers
     assert len(callers["sandbox/validity_report.py"]) == 1, callers
+    assert len(callers["ops/validate_invariants.py"]) == 1, callers
 
 
 # ---------------------------------------------------------------------------

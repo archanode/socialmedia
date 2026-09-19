@@ -594,15 +594,41 @@ def test_seeding_a_prior_twice_is_refused(clean_b5_tables, monkeypatch):
         )
 
 
+def _unset(monkeypatch, key, value=None):
+    """
+    Put ONE governance key back in its unset state for this test.
+
+    Injected rather than read off disk, since 2026-09-19: the operator ratified
+    every Phase 6 number that day and every test reaching a refusal by finding a
+    null file went red at once. The fail-closed behaviour has not changed and
+    has not stopped mattering -- a number can be cleared and a fresh deployment
+    starts with none of them set -- so the state under test is now supplied.
+
+    Patching the parsed cache is sound for these paths because none of them
+    launches a pipeline stage. A stage launch calls `get_spend_cap(refresh=True)`
+    which RE-READS THE FILE and discards this patch; where that happens, the
+    temp-file form in `tests/test_learning_cycle.py::withhold_governance` is the
+    one to copy.
+    """
+    settings.load_invariants(refresh=True)
+    patched = dict(settings.load_invariants())
+    patched[key] = value
+    monkeypatch.setattr(settings, "_cache", patched)
+
+
 def test_no_competitor_prior_can_be_seeded_while_the_weight_is_null(
-    clean_b5_tables,
+    clean_b5_tables, monkeypatch
 ):
     """
-    The null key with a real production refusal path. Today nothing can seed a
-    competitor prior at all, which is the intended state and not an oversight.
+    The null key with a real production refusal path.
+
+    Until 2026-09-19 nothing could seed a competitor prior at all, and this test
+    reached that by reading the file. The operator has since set
+    `competitor_prior_weight`, so the unset state is injected -- the refusal is
+    a property of `seed_prior`, not of what the operator had got round to.
     """
     conn = clean_b5_tables
-    settings.load_invariants(refresh=True)
+    _unset(monkeypatch, "competitor_prior_weight")
     with pytest.raises(settings.CompetitorPriorWeightNotSet):
         seed_prior(
             conn,
@@ -702,11 +728,19 @@ def test_every_retrieval_returns_typed_records_not_floats_or_dicts():
             )
 
 
-def test_is_a_rule_in_force_refuses_while_the_bar_is_unset(clean_b5_tables):
+def test_is_a_rule_in_force_refuses_while_the_bar_is_unset(
+    clean_b5_tables, monkeypatch
+):
     """
     A belief cannot be "in force" under a bar nobody has set. Refusing IS the
-    current behaviour and this pins it -- the direction a default would fail in
-    is a hypothesis behaving like a rule.
+    behaviour and this pins it -- the direction a default would fail in is a
+    hypothesis behaving like a rule.
+
+    The unset bar is injected; the operator set `playbook_rule_threshold` on
+    2026-09-19. Note the ORDER: the injection has to come after the write, since
+    `settings.load_invariants(refresh=True)` used to sit here and would discard
+    it -- the same refresh-versus-cache trap that silently disarmed five tests
+    in `tests/test_spend_guard.py`.
     """
     conn = clean_b5_tables
     entry = write_playbook_entry(
@@ -720,7 +754,7 @@ def test_is_a_rule_in_force_refuses_while_the_bar_is_unset(clean_b5_tables):
         evidence_source=EVIDENCE_SOURCE_OWN,
         status="validated",
     )
-    settings.load_invariants(refresh=True)
+    _unset(monkeypatch, "playbook_rule_threshold")
     with pytest.raises(settings.PlaybookRuleThresholdNotSet):
         _ = entry.is_a_rule_in_force
 
@@ -975,20 +1009,24 @@ def test_the_tracer_turns_constructed_matured_posts_into_a_typed_belief(
 
     # --- the two governance stages recorded what they did NOT do ----------
     #
-    # UPDATED BY 06-05, which widened both bodies. They no longer report "this
-    # arrives in a later plan"; they report the REFUSAL that stops them today,
-    # which is a stronger statement and a different one. `stepcheck` refuses
-    # because `step_change_sensitivity` is null, so it judged nothing; the
-    # promotion stage completes with no challenger to consider, because this
-    # tracer constructs none.
+    # UPDATED BY 06-05, which widened both bodies: they report what stopped
+    # them rather than "this arrives in a later plan".
+    #
+    # UPDATED AGAIN 2026-09-19. This used to assert `stepcheck` REFUSED, naming
+    # `step_change_sensitivity` -- true while that key was null, and the
+    # operator has now set it. So the stage runs, and what it reports is that it
+    # had nothing to judge: this tracer constructs no step-change candidate, and
+    # `checked == 0` is the assertion that was always about the TRACER rather
+    # than about the governance file.
+    #
+    # The refusal path is not lost with it. It is owned by
+    # `tests/test_learning_cycle.py::test_the_pipeline_completes_with_every_
+    # governance_key_null_and_names_each_refusal`, which withholds every key
+    # deliberately -- a better home for it than a tracer that reached the
+    # refusal by accident of what nobody had configured yet.
     by_name = _stage_outputs(conn, run_id)
     stepcheck = by_name["learning_stepcheck"]
     assert stepcheck["checked"] == 0
-    assert "step_change_sensitivity" in stepcheck["refusals"]
-    assert (
-        stepcheck["refusals"]["step_change_sensitivity"]["exception"]
-        == "StepChangeSensitivityNotSet"
-    )
     promotion = by_name["learning_promotion"]
     assert promotion["promoted"] == 0
     assert promotion["challengers"] == []
@@ -1773,13 +1811,18 @@ def test_the_numerator_fields_are_the_providers_own_spellings():
 # --- REQ-020: tiers and the benchmark they select --------------------------
 
 
-def test_the_tier_path_refuses_while_the_boundaries_are_unset(clean_b5_tables):
+def test_the_tier_path_refuses_while_the_boundaries_are_unset(
+    clean_b5_tables, monkeypatch
+):
     """
-    FAIL-CLOSED, on the production path. `account_tier_boundaries` is null on
-    disk, and an unset boundary set is not one tier containing everybody.
+    FAIL-CLOSED, on the production path: an unset boundary set is not one tier
+    containing everybody.
+
+    `account_tier_boundaries` was null on disk until the operator set the five
+    tiers on 2026-09-19, so the null is injected now rather than borrowed.
     """
     conn = clean_b5_tables
-    settings.load_invariants(refresh=True)
+    _unset(monkeypatch, "account_tier_boundaries")
     channel = construct_channel(conn)
     with pytest.raises(settings.TierBoundariesNotSet):
         scoring.retier_channel(conn, channel.channel_id, follower_count=25_000)

@@ -106,16 +106,23 @@ def _seeded_learning_run(conn):
 
 
 def test_the_audit_is_skipped_by_name_while_the_ceiling_is_null(
-    clean_b5_tables,
+    clean_b5_tables, monkeypatch
 ):
     """
-    Fail-open RECORDING: the ceiling is unset on disk (the getter raises), so
-    the audit cannot judge -- and "could not judge" lands in `output_json`
-    and the event trail by name instead of silently not happening, which is
-    what zero callers used to mean.
+    Fail-open RECORDING: with no ceiling the audit cannot judge -- and "could
+    not judge" lands in `output_json` and the event trail BY NAME instead of
+    silently not happening, which is what zero callers used to mean.
+
+    The null is injected. `pairwise_correlation_ceiling` was unset on disk until
+    the operator chose 0.15 on 2026-09-19, and a test that reached this path by
+    reading the file was testing the operator's to-do list. The recording
+    behaviour is what matters and it is unchanged: the companion test below
+    covers the ceiling-set direction.
     """
     conn = clean_b5_tables
-    settings.load_invariants(refresh=True)
+    patched = dict(settings.load_invariants())
+    patched["pairwise_correlation_ceiling"] = None
+    monkeypatch.setattr(settings, "_cache", patched)
     seed, run_id = _seeded_learning_run(conn)
 
     output = learning_stage.run_promotion(run_id, 0, conn)

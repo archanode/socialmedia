@@ -82,9 +82,23 @@ from learning.posteriors import (
 TEST_SHRINKAGE_K = 25.0
 
 #: The same collective statement `tests/test_calendar_allocator.py` carries
-#: about the exploration floor, for the pooling number.
+#: about the exploration floor, for the pooling number -- REWRITTEN 2026-09-19,
+#: because the caveat it used to carry stopped being true that day.
+#:
+#: It read: "NO POOLED RATE HERE HAS EVER BEEN COMPUTED BY CODE THAT READ THE
+#: INVARIANT". That was accurate while `pooling_shrinkage_k` was null -- reading
+#: it raised, so every pooled number in this file came from an explicitly
+#: supplied `k` and none of them proved the production resolution path worked at
+#: all. The operator set k on 2026-09-19, and
+#: `test_the_production_path_pools_using_the_operators_k` now computes one
+#: pooled rate through the getter, which is what closes that gap.
+#:
+#: The distinction the rest of the file still depends on is unchanged: a test
+#: that passes `k=TEST_SHRINKAGE_K` is asserting the MATHS, not ratifying the
+#: operator's number, and `TEST_SHRINKAGE_K` is still a test value that nothing
+#: writes anywhere.
 POOLING_PROVEN_ONLY_UNDER_AN_EXPLICIT_K = (
-    "NO POOLED RATE HERE HAS EVER BEEN COMPUTED BY CODE THAT READ THE INVARIANT"
+    "EXCEPT FOR THE ONE PRODUCTION-PATH TEST, EVERY POOLED RATE HERE SUPPLIES K"
 )
 
 
@@ -503,7 +517,7 @@ def test_pooling_refuses_when_neither_side_holds_one_own_observation(
 
 
 def test_the_production_path_refuses_while_pooling_shrinkage_k_is_null(
-    clean_b5_tables,
+    clean_b5_tables, monkeypatch
 ):
     """
     No explicit `k` means the invariant, and the invariant is null.
@@ -530,17 +544,75 @@ def test_the_production_path_refuses_while_pooling_shrinkage_k_is_null(
         failures=91,
     )
 
-    assert settings.load_invariants()["pooling_shrinkage_k"] is None, (
-        "pooling_shrinkage_k has been SET. Every test in this file supplies k "
-        "explicitly and says so; run one pooled rate with no explicit k and "
-        "rewrite POOLING_PROVEN_ONLY_UNDER_AN_EXPLICIT_K rather than leaving a "
-        "stale caveat."
-    )
+    # The unset state, injected. This used to assert the file still held a null
+    # and refuse to run otherwise -- a tripwire that fired correctly on
+    # 2026-09-19 and told the next reader exactly what to do about it:
+    # "run one pooled rate with no explicit k and rewrite
+    # POOLING_PROVEN_ONLY_UNDER_AN_EXPLICIT_K rather than leaving a stale
+    # caveat." Both halves done; the companion test below is the pooled rate.
+    patched = dict(settings.load_invariants())
+    patched["pooling_shrinkage_k"] = None
+    monkeypatch.setattr(settings, "_cache", patched)
+
     with pytest.raises(ShrinkageStrengthNotSet) as refusal:
         shrunk_rate(
             conn, attribute="hook_type", value="question", scope="channel"
         )
     assert "pooling_shrinkage_k" in str(refusal.value)
+
+
+def test_the_production_path_pools_using_the_operators_k(clean_b5_tables):
+    """
+    ONE POOLED RATE COMPUTED BY CODE THAT READ THE INVARIANT. The gap the old
+    caveat named, closed the day it became closeable.
+
+    Every other pooled number in this file is computed under an explicitly
+    supplied `k`, which proves the MATHS and says nothing about whether
+    `shrunk_rate` resolves the governance number correctly when no `k` is given.
+    While the key was null that could not be tested at all -- the path raised.
+    The operator set it on 2026-09-19, so this calls the production path with no
+    `k` and asserts it produces a rate that is actually SHRUNK: strictly between
+    the channel's own noisy rate and the global one it is pulled toward.
+
+    The operator's VALUE is not asserted. A different k moves the number and
+    must not move this test; what is asserted is that a number was read and
+    used, which is the property the caveat was about.
+    """
+    conn = clean_b5_tables
+    constructed_belief(
+        conn,
+        scope="channel",
+        attribute="hook_type",
+        value="question",
+        successes=11,
+        failures=1,
+    )
+    constructed_belief(
+        conn,
+        scope="global",
+        attribute="hook_type",
+        value="question",
+        successes=9,
+        failures=91,
+    )
+
+    settings.load_invariants(refresh=True)
+    if settings.load_invariants().get("pooling_shrinkage_k") is None:
+        pytest.skip("pooling_shrinkage_k is unset; the refusal test covers it")
+
+    result = shrunk_rate(
+        conn, attribute="hook_type", value="question", scope="channel"
+    )
+    # `ShrunkRate`, not a bare float -- deliberately, so a pooled number cannot
+    # be separated from what produced it. `raw_rate` is the channel's own view
+    # (~0.92 here), `pooled_rate` the global one it is pulled toward (~0.09),
+    # and `shrunk` the answer.
+    assert result.k == settings.get_pooling_shrinkage_k(), (
+        "the production path must resolve k through the getter, not invent one"
+    )
+    # Strictly BETWEEN the two, which is what shrinkage means: at the endpoints
+    # the number would be ignoring one input or the other entirely.
+    assert result.pooled_rate < result.shrunk < result.raw_rate, result
 
 
 def test_a_set_k_would_be_read_from_the_invariant(clean_b5_tables, monkeypatch):

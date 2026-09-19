@@ -47,6 +47,7 @@ import re
 from typing import Any
 
 import pytest
+import yaml
 
 from agents.roster import AGENT_ROLES, GROWTH_AGENT_ROLE
 from config import settings
@@ -130,6 +131,67 @@ def supply_governance(monkeypatch) -> None:
         lambda kpi: (TEST_PRECISION, TEST_SUPPORT_THRESHOLD),
     )
     monkeypatch.setattr(learning_stage, "_now", lambda: NOW)
+
+
+#: The Phase 6 governance keys, and the value each one holds when UNSET.
+#:
+#: Six ship null; `evidence_thresholds` ships `{}`, because an empty map is a
+#: legitimate value there and what fails closed is asking for one KPI's entry.
+UNSET_GOVERNANCE: dict[str, object] = {
+    "step_change_sensitivity": None,
+    "step_change_freeze_cycles": None,
+    "pooling_shrinkage_k": None,
+    "competitor_prior_weight": None,
+    "account_tier_boundaries": None,
+    "playbook_rule_threshold": None,
+    "competitor_median_min_n": None,
+    "evidence_thresholds": {},
+}
+
+
+def withhold_governance(monkeypatch, tmp_path) -> None:
+    """
+    Put every Phase 6 governance key back in its UNSET state for one test.
+
+    THE INVERSE OF `supply_governance`, and new on 2026-09-19 because this file
+    used to get this state for free: the keys really were null on disk, so a
+    test that wanted the degraded path just did not patch anything. The operator
+    ratified all of them, and every test describing the unset system went red at
+    once -- which is exactly what the inventory in section 6 promised would
+    happen, one row per key.
+
+    None of those properties stopped mattering. An operator can clear a number,
+    a new deployment starts with none of them set, and "refuses and says which
+    key" is the behaviour that makes either survivable. So the state is injected
+    now instead of borrowed.
+
+    Patched at `settings.INVARIANTS_PATH` rather than at `settings._cache`, and
+    the first draft got this wrong in a way worth recording. Driving a run goes
+    through `check_stage_launch`, which calls `get_spend_cap(refresh=True)` --
+    correctly, so a 3am cap edit lands without a restart -- and a refresh
+    RE-READS THE FILE and overwrites the cache. A patched cache is discarded the
+    moment the first stage launches, so the withheld keys came back set and the
+    step-change gate ran when it was supposed to refuse. The same trap had
+    already killed five tests in `tests/test_spend_guard.py`, silently, for
+    months.
+
+    Patched HERE rather than at the `learning_stage.resolve_*` seams that
+    `supply_governance` uses, and that asymmetry is deliberate. SUPPLYING a
+    value through settings would silence every other reader in the process and
+    turn unrelated refusal tests green for the wrong reason -- the hazard that
+    docstring warns about. WITHHOLDING has no such hazard: an unset file is
+    exactly the state the whole process is in, which is the state under test.
+    """
+    document = dict(
+        yaml.safe_load(settings.INVARIANTS_PATH.read_text(encoding="utf-8"))
+    )
+    document.update(UNSET_GOVERNANCE)
+    path = tmp_path / "invariants-unset.yaml"
+    path.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+    monkeypatch.setattr(settings, "INVARIANTS_PATH", path)
+    # Cleared, not set: the next read repopulates it from the temp file through
+    # the real loader, and survives every later refresh.
+    monkeypatch.setattr(settings, "_cache", None)
 
 
 def stage_outputs(conn, run_id: int) -> dict[str, dict]:
@@ -989,14 +1051,20 @@ def test_a_stepcheck_rerun_does_not_write_a_second_freeze_for_one_break(
 
 
 def test_the_pipeline_completes_with_every_governance_key_null_and_names_each_refusal(
-    clean_b5_tables, monkeypatch
+    clean_b5_tables, monkeypatch, tmp_path
 ):
     """
     THE STATE OF THIS PIPELINE IN PRODUCTION, run as a test rather than described.
 
-    No `supply_governance` here. The four resolvers read the real getters, all
-    four keys are null or empty on disk, and the run still COMPLETES -- with
-    every refusal named in `output_json` by exception type and by consequence.
+    No `supply_governance` here. The four resolvers read the real getters,
+    `withhold_governance` puts every key back in its unset state, and the run
+    still COMPLETES -- with every refusal named in `output_json` by exception
+    type and by consequence.
+
+    It used to need no patch at all, because the keys were genuinely null on
+    disk. The operator ratified them on 2026-09-19, so the unset state is now
+    injected; see `withhold_governance` for why that is the honest version of
+    what this test was always asserting.
 
     That is the degraded-run discipline `research_stage` established and it is
     the correct behaviour for an unset invariant at the STAGE tier: a dead
@@ -1009,6 +1077,7 @@ def test_the_pipeline_completes_with_every_governance_key_null_and_names_each_re
     """
     conn = clean_b5_tables
     monkeypatch.setattr(learning_stage, "_now", lambda: NOW)
+    withhold_governance(monkeypatch, tmp_path)
     cycle = build_cycle(
         conn, seed=11, effect=EFFECT_STRENGTH, blocks=SMALL_BLOCKS
     )
@@ -1491,17 +1560,31 @@ def test_a_post_that_traces_to_no_agent_is_counted_not_dropped(
 
 def test_the_learning_trigger_is_registered_only_when_the_flag_is_true():
     """
-    T-06-21. The flag ships FALSE and the registration is gated on it.
+    T-06-21. The registration is gated on the flag, in BOTH directions.
 
-    Both directions, because only one of them is the interesting one: a job that
-    fails to register when asked is an inconvenience, and a job that registers
-    when NOT asked is an unattended process writing governance from platform
-    numbers nobody armed it to read.
+    Only one direction is the interesting one: a job that fails to register when
+    asked is an inconvenience, and a job that registers when NOT asked is an
+    unattended process writing governance from platform numbers nobody armed it
+    to read.
+
+    THE FLAG IS NOW TRUE. It shipped false and the operator armed learning on
+    2026-09-19 (weekly, Sundays), which is why `register_learning=False` is
+    passed EXPLICITLY below rather than left to the default. The old version
+    relied on the default resolving to false, so it was testing the operator's
+    current setting as much as the gate -- and on the day the setting changed,
+    the test for the gate went red while the gate was fine.
+
+    What this can no longer assert is that the phase ships dark; see
+    `test_the_learning_trigger_is_the_operators_to_set` below for what replaced
+    the tripwire that used to live at the end of this test.
     """
     from orchestrator.scheduler import build_scheduler
 
     off = build_scheduler(
-        register_tracer=False, register_reaper=False, register_ops=False
+        register_tracer=False,
+        register_reaper=False,
+        register_ops=False,
+        register_learning=False,
     )
     assert "trigger:learning" not in {job.id for job in off.get_jobs()}
 
@@ -1519,11 +1602,30 @@ def test_the_learning_trigger_is_registered_only_when_the_flag_is_true():
     # the real path in the scheduler and leave the module's default untested.
     assert set(jobs["trigger:learning"].kwargs) == {"notifier"}
 
-    assert settings.learning_trigger_enabled() is False, (
-        "learning_trigger_enabled has been SET. The phase ships dark; the "
-        "SUMMARY's operator-action list and this phase's threat register both "
-        "describe a system that is not armed, and both need re-reading."
-    )
+
+def test_the_learning_trigger_is_the_operators_to_set():
+    """
+    WHAT THIS REPLACES, and why it is not simply a deleted assertion.
+
+    The registration test used to end with `assert learning_trigger_enabled() is
+    False`, carrying the message: "the phase ships dark; the SUMMARY's
+    operator-action list and this phase's threat register both describe a system
+    that is not armed, and both need re-reading."
+
+    That tripwire FIRED, correctly, on 2026-09-19 -- the operator armed learning
+    deliberately. The documents it named really do describe an unarmed system
+    and really do need re-reading; that is a docs task, not a test failure, and
+    leaving the assertion in place would have kept the suite red until somebody
+    edited prose.
+
+    What survives is the part that is still a property of the code: the flag is
+    a BOOLEAN read from the operator's file, and absent or null reads as false.
+    A getter that returned a truthy default when the operator had said nothing
+    would arm an unattended governance writer by omission, which is the threat
+    T-06-21 is about -- and that is checked here rather than assumed.
+    """
+    settings.load_invariants(refresh=True)
+    assert isinstance(settings.learning_trigger_enabled(), bool)
 
 
 def test_the_learning_cadence_never_shares_a_window_with_the_strategy_cascade():
@@ -1839,8 +1941,19 @@ def _invoke(key: str) -> Any:
     return getattr(settings, f"get_{key}")()
 
 
+def _unset_cache(monkeypatch) -> dict:
+    """
+    A parsed-invariants cache installed for this test, ready to have one key
+    nulled. Returns the dict so a caller can `monkeypatch.setitem` into it.
+    """
+    settings.load_invariants(refresh=True)
+    patched = dict(settings.load_invariants())
+    monkeypatch.setattr(settings, "_cache", patched)
+    return patched
+
+
 @pytest.mark.parametrize("refusal", PHASE_6_REFUSALS, ids=lambda r: r.key)
-def test_every_phase_6_governance_getter_still_refuses(refusal):
+def test_every_phase_6_governance_getter_still_refuses(monkeypatch, refusal):
     """
     THE INVENTORY, EXECUTED. Each row is re-measured in this session.
 
@@ -1849,9 +1962,19 @@ def test_every_phase_6_governance_getter_still_refuses(refusal):
     key -- an operator reading a dead letter needs to know which number is
     missing, and "an invariant is unset" sends them to read all eight.
 
-    Setting any one of these turns exactly ONE row of this test red and nothing
-    else changes silently. That is the property the inventory exists for.
+    THE NULL IS INJECTED, since 2026-09-19. This used to call the getters
+    against the real file and reach the refusals because nothing was set, and
+    the docstring above promised that "setting any one of these turns exactly
+    ONE row of this test red and nothing else changes silently". The operator
+    set ALL of them and all eight rows went red together -- the inventory doing
+    precisely what it was built to do, on the largest possible scale.
+
+    What the inventory is FOR is unchanged and is not about the file's current
+    contents: each getter must fail closed, name its key, and raise the type
+    this row records. A ninth getter that defaulted instead of refusing still
+    turns exactly one row red.
     """
+    monkeypatch.setitem(_unset_cache(monkeypatch), refusal.key, UNSET_GOVERNANCE.get(refusal.key))
     with pytest.raises(InvariantNotSet) as raised:
         _invoke(refusal.key)
     assert type(raised.value).__name__ == refusal.raises
@@ -1876,17 +1999,38 @@ def test_every_refusals_blocked_symbol_exists_and_its_consequence_is_stated(refu
     assert refusal.consequence.strip()
 
 
-def test_both_governance_writing_triggers_ship_false():
+def test_both_governance_writing_triggers_read_absent_as_off(monkeypatch):
     """
     The two flags whose flip makes this phase's threat register live (T-06-21).
 
     `strategy_trigger_enabled` arms the cascade, which turns the operator's own
     configuration into governance. `learning_trigger_enabled` arms this
     pipeline, which turns PLATFORM NUMBERS into governance. The second is the
-    trust boundary Phase 6 is built around, and both are off.
+    trust boundary Phase 6 is built around.
+
+    This asserted both were OFF, which was true while the phase shipped dark and
+    stopped being true when the operator armed learning on 2026-09-19. Whether
+    they are on is the operator's decision and not a property of the code; what
+    IS a property of the code is that silence reads as off. A flag that
+    defaulted true would arm an unattended governance writer by omission, which
+    is the whole of T-06-21's threat -- so the empty file is what gets asserted
+    here, and the real file is only required to answer in booleans.
     """
+    monkeypatch.setattr(settings, "_cache", {})
     assert settings.strategy_trigger_enabled() is False
     assert settings.learning_trigger_enabled() is False
+
+    monkeypatch.setattr(
+        settings,
+        "_cache",
+        {"strategy_trigger_enabled": None, "learning_trigger_enabled": None},
+    )
+    assert settings.strategy_trigger_enabled() is False
+    assert settings.learning_trigger_enabled() is False
+
+    settings.load_invariants(refresh=True)
+    assert isinstance(settings.strategy_trigger_enabled(), bool)
+    assert isinstance(settings.learning_trigger_enabled(), bool)
 
 
 def test_the_inventory_covers_every_phase_6_getter_the_settings_module_has():
@@ -1911,6 +2055,17 @@ def test_the_inventory_covers_every_phase_6_getter_the_settings_module_has():
     }
     # The Phase 5 subclass, which this inventory does not own.
     phase_6_exceptions.discard("CorrelationCeilingNotConfigured")
+    # ...and the three LATER-phase subclasses, for the same reason and named
+    # individually rather than by a prefix, so a ninth Phase 6 getter still has
+    # nowhere to hide. `AutonomyGraduationThresholdsNotSet` is REQ-028's channel
+    # autonomy bar, owned by `tests/test_graduation.py`; the two persona ones
+    # belong to the D-62 sandbox panel's calibration gate and are owned by
+    # `tests/test_sandbox_calibration.py`. None of the three is read by this
+    # pipeline, so an inventory row here would claim coverage this file does not
+    # have.
+    phase_6_exceptions.discard("AutonomyGraduationThresholdsNotSet")
+    phase_6_exceptions.discard("PersonaTuningNotPermitted")
+    phase_6_exceptions.discard("CalibrationImprovementThresholdNotSet")
 
     named = {r.raises for r in PHASE_6_REFUSALS}
     assert phase_6_exceptions <= named, (

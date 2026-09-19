@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-09-11T17:22:51.613361Z",
+  "created_at": "2026-09-19T18:14:39.958801Z",
   "display_name": "Higgsfield Soul 2.0",
-  "id": "2a5a8283-dc4d-49db-a219-38b52dedd7dd",
+  "id": "fe4413fa-0cfe-48dd-8084-188dee4c54d1",
   "job_type": "text2image_soul_v2",
   "min_result_url": null,
   "params": {
@@ -10,7 +10,7 @@
     "height": 2048,
     "prompt": "an autumn card table still life, worn wooden table, warm afternoon light through a window, a fanned deck of playing cards face down, a cup of tea, amber and forest-green palette, soft depth of field, no people",
     "quality": "1080p",
-    "seed": 832996,
+    "seed": 456435,
     "style": {
       "id": "3db34ab5-3439-4317-9e03-08dc30852e69",
       "name": "General",

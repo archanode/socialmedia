@@ -1,6 +1,6 @@
 {
   "kind": "youtube#channelListResponse",
-  "etag": "AbCdEfGhIjKlMnOpQrStUvWxYz0",
+  "etag": "j72WphQ5FyjxZoJc4BfQA6RVTxQ",
   "pageInfo": {
     "totalResults": 1,
     "resultsPerPage": 5
@@ -8,33 +8,33 @@
   "items": [
     {
       "kind": "youtube#channel",
-      "etag": "0zYxWvUtSrQpOnMlKjIhGfEdCbA",
+      "etag": "myN9eaBBiLTcHNIcIpQb2svyJPY",
       "id": "UC_x5XG1OV2P6uZZ5FSM9Ttw",
       "snippet": {
         "title": "Google for Developers",
-        "description": "Subscribe to join a community of creative developers and learn the latest in Google technology.",
+        "description": "Subscribe to join a community of creative developers and learn the latest in Google technology — from AI and cloud, to mobile and web.\n\nExplore more at developers.google.com\n",
         "customUrl": "@googledevelopers",
         "publishedAt": "2007-08-23T00:34:43Z",
         "thumbnails": {
           "default": {
-            "url": "https://yt3.ggpht.com/example=s88-c-k-c0x00ffffff-no-rj",
+            "url": "https://yt3.ggpht.com/Jrfy3VrP1QDikidneCoruk9MmhsQsEAgeQSELZtL2fn1pKxCjh2ohk7derV33UpetVZwt-DuRQ=s88-c-k-c0x00ffffff-no-rj",
             "width": 88,
             "height": 88
           },
           "medium": {
-            "url": "https://yt3.ggpht.com/example=s240-c-k-c0x00ffffff-no-rj",
+            "url": "https://yt3.ggpht.com/Jrfy3VrP1QDikidneCoruk9MmhsQsEAgeQSELZtL2fn1pKxCjh2ohk7derV33UpetVZwt-DuRQ=s240-c-k-c0x00ffffff-no-rj",
             "width": 240,
             "height": 240
           },
           "high": {
-            "url": "https://yt3.ggpht.com/example=s800-c-k-c0x00ffffff-no-rj",
+            "url": "https://yt3.ggpht.com/Jrfy3VrP1QDikidneCoruk9MmhsQsEAgeQSELZtL2fn1pKxCjh2ohk7derV33UpetVZwt-DuRQ=s800-c-k-c0x00ffffff-no-rj",
             "width": 800,
             "height": 800
           }
         },
         "localized": {
           "title": "Google for Developers",
-          "description": "Subscribe to join a community of creative developers and learn the latest in Google technology."
+          "description": "Subscribe to join a community of creative developers and learn the latest in Google technology — from AI and cloud, to mobile and web.\n\nExplore more at developers.google.com\n"
         },
         "country": "US"
       },
@@ -45,10 +45,10 @@
         }
       },
       "statistics": {
-        "viewCount": "225836355",
-        "subscriberCount": "2400000",
+        "viewCount": "357810215",
+        "subscriberCount": "2670000",
         "hiddenSubscriberCount": false,
-        "videoCount": "6069"
+        "videoCount": "6093"
       }
     }
   ]

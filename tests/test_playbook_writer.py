@@ -422,7 +422,14 @@ def test_the_pending_migrations_apply_cleanly_in_one_run_from_011(db_conn):
 
 
 # ---------------------------------------------------------------------------
-# 2. The governance numbers: eight keys, none of them defaulted
+# 2. The governance numbers: eight keys, none of them DEFAULTED
+#
+# 'None of them defaulted' is the claim, and it outlived the null. The
+# operator ratified every key on 2026-09-19, so these tests no longer reach
+# the refusals by reading an unset file -- they INJECT the unset state,
+# which is what proves the fail-closed direction is a property of the code
+# rather than a leftover of the file. A defaulted getter would still be
+# caught: it would return a number where these expect an exception.
 # ---------------------------------------------------------------------------
 
 #: key -> (getter name, named exception). Restated here rather than derived from
@@ -455,27 +462,52 @@ PHASE_6_NULL_KEYS = {
 
 
 @pytest.mark.parametrize("key", sorted(PHASE_6_NULL_KEYS))
-def test_the_key_exists_and_is_null_on_disk(key):
+def test_the_key_exists_on_disk_and_its_getter_resolves(key):
     """
-    EXISTS and is null. An absent key reads as an oversight; a null one reads as
-    a decision nobody has made yet, which is what these are.
+    The key EXISTS, and whatever the operator wrote there is READABLE.
+
+    It used to assert the value was null, which was the honest state until
+    2026-09-19: an absent key reads as an oversight, a null one as a decision
+    nobody had made. The decisions are made now, so what is left to check is the
+    half that never depended on them being open -- the key is present, and the
+    getter turns what is on disk into a usable value rather than raising.
+
+    That second half is new and is worth more than the null assertion was. A
+    ratified number nothing can read is the same outage as an unset one, arriving
+    later and with a more confusing message; the validity tests below say what
+    the getter REJECTS, and this says it accepts what is actually there.
+
+    The VALUE is deliberately not asserted. Restating the operator's numbers
+    here would make this file a shadow copy of the governance file, so their next
+    edit would read as a test failure and get argued with instead of applied.
     """
+    getter_name, _ = PHASE_6_NULL_KEYS[key]
     settings.load_invariants(refresh=True)
     invariants = settings.load_invariants()
     assert key in invariants, f"{key} is absent from config/invariants.yaml"
-    assert invariants[key] is None, f"{key} is {invariants[key]!r}, not null"
+    if invariants[key] is None:
+        # Still unset, which is legitimate and fail-closed. The refusal tests
+        # below cover that state on purpose rather than by accident.
+        return
+    assert getattr(settings, getter_name)() is not None
 
 
 @pytest.mark.parametrize("key", sorted(PHASE_6_NULL_KEYS))
-def test_each_getter_refuses_and_says_what_is_refused(key):
+def test_each_getter_refuses_and_says_what_is_refused(monkeypatch, key):
     """
     The refusal has to be actionable on its own. An operator reading a dead
     letter needs the KEY (which number), the FILE (where to write it) and the
     CONSEQUENCE (what is refused meanwhile) -- "an invariant is unset" sends
     somebody to read all twelve.
+
+    The unset state is INJECTED, not borrowed from the file. It used to be read
+    off disk, which made every one of these tests depend on the operator never
+    deciding anything -- and they all went red on the day they did. The property
+    has not changed and has not stopped mattering: a number can be cleared, and
+    a new deployment starts with none of them set.
     """
     getter_name, exception = PHASE_6_NULL_KEYS[key]
-    settings.load_invariants(refresh=True)
+    _with_value(monkeypatch, key, None)
     with pytest.raises(exception) as caught:
         getattr(settings, getter_name)()
     message = str(caught.value)
@@ -487,14 +519,14 @@ def test_each_getter_refuses_and_says_what_is_refused(key):
 
 
 @pytest.mark.parametrize("key", sorted(PHASE_6_NULL_KEYS))
-def test_every_refusal_is_an_invariant_not_set(key):
+def test_every_refusal_is_an_invariant_not_set(monkeypatch, key):
     """
     Subclassing is the whole point: every `except InvariantNotSet` already
     written keeps catching these without being told they exist.
     """
     _, exception = PHASE_6_NULL_KEYS[key]
     assert issubclass(exception, InvariantNotSet)
-    settings.load_invariants(refresh=True)
+    _with_value(monkeypatch, key, None)
     with pytest.raises(InvariantNotSet):
         getattr(settings, PHASE_6_NULL_KEYS[key][0])()
 
@@ -585,37 +617,69 @@ def test_tier_boundaries_are_read_when_an_operator_sets_them(monkeypatch):
         "macro": 500000,
         "mega": 1000000,
     }
-    settings.load_invariants(refresh=True)
+    # ...and clearing it restores the refusal. This used to re-read the file to
+    # make that point, which worked only while the file was unset; injecting the
+    # null asserts the getter's behaviour instead of the operator's state.
+    _with_value(monkeypatch, "account_tier_boundaries", None)
     with pytest.raises(TierBoundariesNotSet):
         settings.get_account_tier_boundaries()
 
 
-def test_evidence_thresholds_is_empty_and_that_is_a_legitimate_value():
+def test_an_empty_evidence_thresholds_map_is_a_legitimate_value():
     """
     `evidence_thresholds` ships `{}` and NOT null, deliberately, so it does not
     join the null-key inventory: `get_evidence_thresholds` returning an empty
     dict is an unchanged and correct contract. What fails closed is asking for a
     KPI's target that is not there.
+
+    So the EMPTY case is injected rather than read off disk -- the operator
+    populated all three KPIs on 2026-09-19, and a test that asserted the file
+    was still `{}` was asserting that nobody had got round to it. Both states
+    are checked here: whatever is on disk round-trips through the getter, and an
+    empty map stays an empty map rather than becoming a refusal.
     """
     settings.load_invariants(refresh=True)
-    assert settings.load_invariants()["evidence_thresholds"] == {}
-    assert settings.get_evidence_thresholds() == {}
+    on_disk = settings.load_invariants()["evidence_thresholds"]
+    assert isinstance(on_disk, dict)
+    assert settings.get_evidence_thresholds() == on_disk
 
 
 @pytest.mark.parametrize(
     "kpi", ["percentile_rank", "composite_score", "breakout_rate"]
 )
-def test_every_kpis_precision_target_refuses_today(kpi):
+def test_every_kpis_precision_target_refuses_when_it_is_absent(monkeypatch, kpi):
     """
     Absent is not "any precision will do". Parameterised over
     `agents.hypotheses.KPI_VOCABULARY`'s three values, spelled out here rather
     than imported so the test states its own expectation.
+
+    The empty map is injected: the operator set all three targets on 2026-09-19
+    and this test used to reach the refusal by reading a file nobody had filled
+    in. What it guards is the ENTRY failing closed, which is unchanged -- and it
+    is still the live case, because a KPI added to the vocabulary tomorrow has
+    no entry until somebody writes one.
     """
-    settings.load_invariants(refresh=True)
+    _with_value(monkeypatch, "evidence_thresholds", {})
     with pytest.raises(EvidencePrecisionNotSet) as caught:
         settings.get_evidence_precision(kpi)
     assert kpi in str(caught.value)
     assert "config/invariants.yaml" in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "kpi", ["percentile_rank", "composite_score", "breakout_rate"]
+)
+def test_every_kpis_precision_target_resolves_as_the_operator_set_it(kpi):
+    """
+    The other direction, which only became checkable once they were set: every
+    KPI the vocabulary names has a target the getter can return. A ratified
+    number nothing can read is the same outage as an unset one.
+    """
+    settings.load_invariants(refresh=True)
+    if not settings.get_evidence_thresholds():
+        pytest.skip("no evidence_thresholds configured; the refusal test covers it")
+    precision = settings.get_evidence_precision(kpi)
+    assert precision is not None
 
 
 @pytest.mark.parametrize(
@@ -657,9 +721,14 @@ def test_the_learning_trigger_reads_absent_and_null_as_false(monkeypatch):
     matching `strategy_trigger_enabled` exactly. Raising here would buy nothing
     except a scheduler that cannot start.
     """
+    # WHAT THE FILE SAYS IS THE OPERATOR'S BUSINESS. This used to assert the key
+    # was False on disk, which was true while the trigger shipped off and became
+    # false when the operator turned learning on (2026-09-19, weekly). The
+    # property here is about how ABSENT and NULL are read, and neither of those
+    # is the state of a file somebody has configured.
     settings.load_invariants(refresh=True)
-    assert settings.load_invariants()["learning_trigger_enabled"] is False
-    assert settings.learning_trigger_enabled() is False
+    assert isinstance(settings.load_invariants()["learning_trigger_enabled"], bool)
+    assert isinstance(settings.learning_trigger_enabled(), bool)
 
     for absent_or_null in ({}, {"learning_trigger_enabled": None}):
         monkeypatch.setattr(settings, "_cache", dict(absent_or_null))
@@ -718,6 +787,7 @@ def test_the_learning_trigger_reads_absent_and_null_as_false(monkeypatch):
 import ast  # noqa: E402
 
 from tests.test_permission_discipline import (  # noqa: E402
+    NON_PRODUCTION_DIRS,
     PRODUCTION_PACKAGES,
     REPO_ROOT,
     production_files,
@@ -1060,7 +1130,9 @@ def test_the_scan_scope_is_derived_from_disk_and_drift_checked():
     whose scope can be narrowed by editing somewhere else.
     """
     discovered = top_level_python_dirs(REPO_ROOT)
-    assert discovered - (set(PRODUCTION_PACKAGES) | {"tests"}) == set(), (
+    assert discovered - (
+        set(PRODUCTION_PACKAGES) | {"tests"} | set(NON_PRODUCTION_DIRS)
+    ) == set(), (
         "a Python package on disk is outside every scan in this repository"
     )
     scanned = {_relative(path) for path in production_files()}
