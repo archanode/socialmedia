@@ -306,14 +306,35 @@ def _permit_tuning(monkeypatch, *, threshold=None):
 
     `config/invariants.yaml` is read-only to agents (REQ-008) and no test in this
     repository writes it. `tests/test_correlation_audit.py` established this
-    shape; the assertion that the file is still null afterwards lives in
-    `test_the_two_governance_keys_ship_null`, which reloads from disk.
+    shape.
     """
     settings.load_invariants(refresh=True)
     patched = dict(settings.load_invariants())
     patched["persona_tuning_requires_calibration"] = True
-    if threshold is not None:
-        patched["persona_calibration_improvement_threshold"] = threshold
+    patched["persona_calibration_improvement_threshold"] = threshold
+    monkeypatch.setattr(settings, "_cache", patched)
+
+
+def _withhold_tuning_config(monkeypatch, *, permitted=None, threshold=None):
+    """
+    Put the two calibration keys back in a chosen state -- `None` meaning UNSET.
+
+    NEW 2026-09-19, because this file used to get the unset state for free: both
+    keys really were null on disk, so a test that wanted a refusal just called
+    the production function. The operator set them that day
+    (`persona_tuning_requires_calibration: true`,
+    `persona_calibration_improvement_threshold: 0.05`) and three tests here went
+    red at once.
+
+    Neither property stopped mattering. The two keys are INDEPENDENT decisions
+    and neither may be inferred from the other, so "permitted but unthresholded"
+    has to stay reachable and separately named -- an operator can clear either
+    one, and a new deployment starts with both unset.
+    """
+    settings.load_invariants(refresh=True)
+    patched = dict(settings.load_invariants())
+    patched["persona_tuning_requires_calibration"] = permitted
+    patched["persona_calibration_improvement_threshold"] = threshold
     monkeypatch.setattr(settings, "_cache", patched)
 
 
@@ -322,19 +343,41 @@ def _permit_tuning(monkeypatch, *, threshold=None):
 # ---------------------------------------------------------------------------
 
 
-def test_the_two_governance_keys_ship_null():
+def test_the_two_governance_keys_exist_and_are_set_together_or_not_at_all():
     """
-    The keys must EXIST and be null. An absent key reads as an oversight; a null
-    one reads as a decision nobody has made yet.
+    The keys must EXIST. An absent key reads as an oversight.
+
+    They shipped NULL -- "a decision nobody has made yet" -- and the operator
+    made both on 2026-09-19. What is still worth asserting is the pairing: the
+    permission and the bar are independent decisions, but a configuration
+    holding one without the other is a state where tuning is allowed and
+    nothing says how much improvement counts. That refuses at the second key
+    (`test_permitted_but_unthresholded_refuses_by_the_other_name`), which is
+    correct behaviour and a poor thing to discover from a dead letter.
+
+    The VALUES are not asserted. A bar an operator raises after watching a
+    calibration set is exactly the number that must not live in two places.
     """
     settings.load_invariants(refresh=True)
     invariants = settings.load_invariants()
-    for key in (
+    keys = (
         "persona_tuning_requires_calibration",
         "persona_calibration_improvement_threshold",
-    ):
+    )
+    for key in keys:
         assert key in invariants, f"{key} is absent from invariants.yaml"
-        assert invariants[key] is None, f"{key} is {invariants[key]!r}, not null"
+
+    values = [invariants[key] for key in keys]
+    assert all(v is None for v in values) or all(v is not None for v in values), (
+        f"the calibration keys are half-set: "
+        f"{dict(zip(keys, values))}. Tuning is then permitted with no bar, and "
+        f"the refusal arrives at the second key instead of the first."
+    )
+    if invariants[keys[1]] is not None:
+        assert 0.0 < float(invariants[keys[1]]) <= 1.0, (
+            "an improvement bar outside (0, 1] can never be cleared by a score "
+            "difference"
+        )
 
 
 def test_todays_null_configuration_refuses_every_tuning_attempt(
@@ -358,8 +401,9 @@ def test_todays_null_configuration_refuses_every_tuning_attempt(
         baseline=BASELINE_SCORES,
         candidate=HONEST_SCORES,
     )
-    settings.load_invariants(refresh=True)
-    monkeypatch.setattr(settings, "_cache", dict(settings.load_invariants()))
+    # Both keys withheld: the state this test has always been about, injected
+    # now that the operator has configured them.
+    _withhold_tuning_config(monkeypatch)
 
     evidence = calibration_evidence(
         conn,
@@ -396,7 +440,9 @@ def test_permitted_but_unthresholded_refuses_by_the_other_name(
         baseline=BASELINE_SCORES,
         candidate=HONEST_SCORES,
     )
-    _permit_tuning(monkeypatch)  # permission only; threshold stays null
+    # Permission granted, bar withheld -- the half-configured state, which is
+    # reachable whenever an operator sets one key and not the other.
+    _withhold_tuning_config(monkeypatch, permitted=True)
 
     evidence = calibration_evidence(
         conn,

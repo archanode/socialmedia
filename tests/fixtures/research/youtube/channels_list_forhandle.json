@@ -1,6 +1,6 @@
 {
   "kind": "youtube#channelListResponse",
-  "etag": "j72WphQ5FyjxZoJc4BfQA6RVTxQ",
+  "etag": "896Yrxqpu-Yf1nOTo8ZmMRHCwgs",
   "pageInfo": {
     "totalResults": 1,
     "resultsPerPage": 5
@@ -8,7 +8,7 @@
   "items": [
     {
       "kind": "youtube#channel",
-      "etag": "myN9eaBBiLTcHNIcIpQb2svyJPY",
+      "etag": "8toKhEDPqe5RBTljlkjVdvztjLo",
       "id": "UC_x5XG1OV2P6uZZ5FSM9Ttw",
       "snippet": {
         "title": "Google for Developers",
@@ -45,10 +45,10 @@
         }
       },
       "statistics": {
-        "viewCount": "357810215",
+        "viewCount": "358804291",
         "subscriberCount": "2670000",
         "hiddenSubscriberCount": false,
-        "videoCount": "6093"
+        "videoCount": "6095"
       }
     }
   ]

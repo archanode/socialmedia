@@ -28,6 +28,8 @@ import re
 
 import pytest
 
+from config import settings
+
 from research.scoring import (
     METRIC_PREFERENCE,
     WINDOW_DAYS,
@@ -392,13 +394,37 @@ def test_insufficient_history_carries_the_partition_when_raised(clean_b5_tables)
 # ---------------------------------------------------------------------------
 
 
-def test_an_unset_floor_refuses_before_touching_any_row(clean_b5_tables):
+def _unset_min_n(monkeypatch):
     """
-    `competitor_median_min_n` ships null and REFUSES. The test does not default
-    it in -- the refusal IS the behaviour under test (REQ-005/REQ-008).
+    Put `competitor_median_min_n` back to null for one test.
+
+    It shipped null and the refusal below reached it by reading the file. The
+    operator set it to 10 on 2026-09-19, so the unset state is injected now --
+    the refusal is a property of `compute_outlier_scores`, not of what the
+    operator had got round to.
+
+    Patching the parsed cache is enough here: nothing on this path launches a
+    pipeline stage, and a stage launch is what re-reads the file (via
+    `get_spend_cap(refresh=True)`) and would discard the patch.
+    """
+    settings.load_invariants(refresh=True)
+    patched = dict(settings.load_invariants())
+    patched["competitor_median_min_n"] = None
+    monkeypatch.setattr(settings, "_cache", patched)
+
+
+def test_an_unset_floor_refuses_before_touching_any_row(
+    clean_b5_tables, monkeypatch
+):
+    """
+    An unset `competitor_median_min_n` REFUSES. The test does not default it in
+    -- the refusal IS the behaviour under test (REQ-005/REQ-008) -- and it
+    refuses BEFORE writing anything, which is the half the row counts below
+    check.
     """
     conn = clean_b5_tables
     seeded = seed_research(conn)
+    _unset_min_n(monkeypatch)
 
     with pytest.raises(ScoringConfigNotSet):
         compute_outlier_scores(conn, seeded.asset_id, now=SEED_NOW)
@@ -426,15 +452,39 @@ def test_a_floor_below_one_is_refused(clean_b5_tables):
         compute_outlier_scores(conn, seeded.asset_id, now=SEED_NOW, min_n=0)
 
 
-def test_the_config_getter_is_still_unset():
+def test_the_injected_null_is_what_makes_the_refusal_tests_mean_anything(
+    monkeypatch,
+):
     """
-    Guards the two tests above against becoming vacuous. If an operator sets
-    `competitor_median_min_n`, they pass for the wrong reason and nobody notices.
+    Guards the refusal tests above against becoming vacuous.
+
+    It used to do that by asserting the operator had not set
+    `competitor_median_min_n` -- a real hazard, since those tests would pass for
+    the wrong reason the day somebody did. The operator set it to 10 on
+    2026-09-19 and this fired exactly as designed.
+
+    The vacuity risk moved rather than disappeared: the tests now INJECT the
+    null, so what has to hold is that the injection reaches the getter. If
+    `_unset_min_n` ever stopped working -- a getter that starts refreshing from
+    disk would do it, which has silently disarmed tests three times in this
+    repository -- the refusals would come from a configured floor being
+    mis-read, or not at all.
+
+    So this asserts both directions through the same door: injected null
+    refuses, real file resolves.
     """
     from config.settings import InvariantNotSet, get_competitor_median_min_n
 
+    _unset_min_n(monkeypatch)
     with pytest.raises(InvariantNotSet):
         get_competitor_median_min_n()
+
+    settings.load_invariants(refresh=True)
+    if settings.load_invariants().get("competitor_median_min_n") is None:
+        return
+    assert get_competitor_median_min_n() >= 1, (
+        "a configured floor below one is not a floor"
+    )
 
 
 # ---------------------------------------------------------------------------

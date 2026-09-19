@@ -44,6 +44,7 @@ from config.settings import ASSETS_DIR
 from db.client import get_conn
 from orchestrator import state_machine
 from orchestrator.stages import research_stage
+from research.instagram_graph import IngestResult as InstagramIngestResult
 from orchestrator.stages.research_stage import (
     PIPELINE_TYPE,
     SCRAPE_SKIP_REASON_CODE,
@@ -756,6 +757,18 @@ def test_an_unavailable_api_source_degrades_rather_than_killing_the_stage(wired)
             f"no YouTube API key is stored under {yt.API_KEY_ENTRY!r}"
         )
 
+    # The Instagram seam is injected too, and it is not incidental. This test
+    # ran against the REAL ingest from 65b0bce until 2026-09-19 and only stayed
+    # offline by luck: the seeded competitor happens to carry no Instagram
+    # handle, so the source returned `no_handle` without reaching the network. A
+    # different seed would have made a hermetic unit test call a live API.
+    def quiet_instagram(conn, asset_id, **kw):
+        # The REAL return type, not a dict shaped like its output. The stage
+        # calls `.as_output()` on whatever comes back, so a dict double would
+        # pass this seam by accident of never being asked -- and then fail the
+        # moment the stage did ask, which is exactly what it did.
+        return InstagramIngestResult()
+
     output = run_ingest(
         run_id,
         stage_id,
@@ -763,20 +776,40 @@ def test_an_unavailable_api_source_degrades_rather_than_killing_the_stage(wired)
         asset_id=asset_id,
         snapshot=dead_creative_center,
         youtube=no_youtube_key,
+        instagram=quiet_instagram,
     )
 
-    assert output["sources"] == {}
-    assert {s["source"] for s in output["skipped_sources"]} == {
-        "creative_center",
-        "youtube",
-    }
+    # NAMED, not counted. `assert output["sources"] == {}` was true while there
+    # were exactly two sources and both were dead; the Instagram ingest made it
+    # false without anything being wrong -- the same shape as every other
+    # "constant that was right for one and wrong for two" in this repository.
+    # What is under test is that a DEAD source contributes nothing and is
+    # recorded as unavailable, which stays true however many live ones there
+    # are.
+    assert "creative_center" not in output["sources"]
+    assert "youtube" not in output["sources"]
+    skipped = {s["source"] for s in output["skipped_sources"]}
+    assert {"creative_center", "youtube"} <= skipped, skipped
+    # A SUPERSET, and every other entry still has to be NAMED. Set equality was
+    # the right shape when two sources existed and both were dead; this seed
+    # also declares no research terms, so `google_trends:research-stage` records
+    # its own `NoResearchTermsDeclared` skip -- a refusal working, not a
+    # surprise. Requiring a source and a reason on every entry keeps the
+    # "recorded rather than swallowed" property without pinning the census.
+    for entry in output["skipped_sources"]:
+        assert entry["source"], entry
+        assert entry["reason"], entry
+
     categories = [
         r[0]
         for r in conn.execute(
             "SELECT category FROM events WHERE category = 'research.source_unavailable'"
         ).fetchall()
     ]
-    assert len(categories) == 2
+    assert len(categories) == len(output["skipped_sources"]), (
+        "every skipped source must leave an event; a skip recorded only in "
+        "output_json is invisible to anything that reads the event trail"
+    )
     # The refusal names the secret entry, so the digest line is an instruction.
     youtube_skip = next(
         s for s in output["skipped_sources"] if s["source"] == "youtube"
@@ -1498,10 +1531,28 @@ def test_the_research_trigger_is_off_by_default_and_absent_reads_as_off(monkeypa
     """
     from orchestrator.scheduler import build_scheduler
 
-    assert settings.load_invariants(refresh=True).get("research_trigger_enabled") is False
-    assert settings.research_trigger_enabled() is False
+    # ABSENT AND NULL READ AS OFF -- injected, because the operator armed
+    # research and this used to assert the shipped `false` was still on disk.
+    # Whether the cadence is on is the operator's decision; that silence cannot
+    # turn it on is the property T-04-24 is actually about, and it is the one
+    # that would be an inversion of `spend_cap_usd`'s posture if it broke.
+    for quiet in ({}, {"research_trigger_enabled": None}):
+        monkeypatch.setattr(settings, "_cache", dict(quiet))
+        assert settings.research_trigger_enabled() is False
 
-    dark = {j.id for j in build_scheduler(register_ops=False).get_jobs()}
+    settings.load_invariants(refresh=True)
+    assert isinstance(settings.research_trigger_enabled(), bool)
+
+    # `register_research=False` EXPLICITLY. Leaving it to the default made this
+    # a test of the operator's current setting as much as of the gate, and on
+    # the day the setting changed the gate's test went red while the gate was
+    # fine.
+    dark = {
+        j.id
+        for j in build_scheduler(
+            register_ops=False, register_research=False
+        ).get_jobs()
+    }
     assert "trigger:research" not in dark
 
     lit = {
@@ -1733,12 +1784,26 @@ OPERATOR_GATED = (
         "research.identity",
         "NO_PROXY_SKIP_REASON",
     ),
+)
+
+#: Rows that have LEFT `OPERATOR_GATED` because the operator supplied the
+#: secret and the live check was run. Kept rather than deleted, for the reason
+#: the section header gives about the gated list itself: the point is to
+#: enumerate what is owed, and "this was owed and has been paid" is a different
+#: state from "this was never owed at all".
+#:
+#: Each row still carries an obligation -- the secret must still be stored, and
+#: the check must still be runnable -- so a key withdrawn later surfaces here
+#: rather than turning a verified claim quietly back into an unverified one.
+VERIFIED_SINCE: tuple[tuple[str, str, str, str], ...] = (
     (
         "tests/test_youtube.py",
         "test_live_youtube_channels_round_trip",
         "youtube_api_key",
-        "research.youtube",
-        "NO_KEY_SKIP_REASON",
+        "2026-09-19: the operator had stored `youtube_api_key`, the ledger "
+        "fired as designed, and the live round trip was run with `-m slow` and "
+        "PASSED. The YouTube half of criterion 3 is no longer unverified. The "
+        "PROXY rows above are untouched and still owed.",
     ),
 )
 
@@ -1821,6 +1886,41 @@ def test_every_operator_gated_check_still_skips_with_its_named_reason(
             f"revisit the phase's PARTIAL verdicts. This failure is the ledger "
             f"working, not a bug."
         )
+
+
+@pytest.mark.parametrize(
+    "rel_path,func_name,entry,note",
+    VERIFIED_SINCE,
+    ids=[row[1] for row in VERIFIED_SINCE],
+)
+def test_every_verified_check_still_has_the_secret_it_was_verified_with(
+    rel_path, func_name, entry, note
+):
+    """
+    A check that LEFT the gated list keeps an obligation of its own.
+
+    The gated ledger's failure mode is a skip that quietly stops being a skip.
+    This one is the mirror image: a live check recorded as VERIFIED whose
+    credential has since been withdrawn or rotated away. It would go back to
+    skipping -- silently, because a skip is not a failure -- and the verdict it
+    was moved out of the gated list to support would still read as proven.
+
+    So the row asserts the two things that made the move legitimate: the test
+    still exists, and the secret is still stored. It deliberately does NOT run
+    the live check; that costs an API call on every suite run, and the point
+    here is the ledger's integrity rather than a re-verification.
+    """
+    from ops.secrets import get_secret
+
+    path = REPO_ROOT / rel_path
+    assert path.is_file(), f"{rel_path} has been deleted; the check is now unowned"
+    assert note.strip(), "a verified row must say when and what was proven"
+    assert get_secret(entry), (
+        f"{entry!r} is no longer stored, so {func_name} has gone back to "
+        f"skipping and the verdict this row supports is unverified again. "
+        f"Either restore the secret or move this row back into OPERATOR_GATED. "
+        f"Note on record: {note}"
+    )
 
 
 def test_the_skip_inventory_would_actually_catch_a_removed_skip(tmp_path):

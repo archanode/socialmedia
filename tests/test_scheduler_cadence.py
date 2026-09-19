@@ -18,6 +18,7 @@ import pytest
 
 from orchestrator.scheduler import (
     CRON_MISFIRE_GRACE_SECONDS,
+    JOB_DEFAULTS,
     _previous_monthly_fire,
     _previous_weekly_fire,
     build_scheduler,
@@ -60,9 +61,36 @@ def test_cron_jobs_carry_the_long_grace_and_interval_jobs_the_default():
 
     # Interval jobs keep the one-hour default -- they re-fire minutes later
     # anyway, and a dropped misfire costs one period, not a cadence.
+    #
+    # ASSERTED AS THE CHAIN, not as an attribute, and the difference is a fact
+    # about APScheduler rather than about this scheduler. `BaseScheduler.
+    # add_job` sets `misfire_grace_time` on a Job only when the CALLER passes
+    # one; the `job_defaults` are filled in by `_real_add_job`, which runs when
+    # the scheduler STARTS. Before then a default-carrying job has no such
+    # attribute at all -- `Job` uses `__slots__`, so reading it raises
+    # AttributeError rather than returning None.
+    #
+    # This test cannot start the scheduler to get past that: `build_scheduler`
+    # returns a BlockingScheduler, whose `start()` runs the main loop and does
+    # not return. So what is checked is the two links that produce the outcome
+    # -- the interval jobs override NOTHING, and the defaults they will inherit
+    # carry the hour.
+    #
+    # Worth recording that the assertion this replaces had NEVER passed. It was
+    # written in 7127e29 alongside JOB_DEFAULTS itself, expecting the default to
+    # be readable at build time, and went unnoticed because every other test in
+    # the module is green.
     for job_id in ("trigger:tracer", "job:reaper", "job:health",
                    "trigger:generation", "trigger:publish"):
-        assert jobs[job_id].misfire_grace_time == 3600, job_id
+        assert not hasattr(jobs[job_id], "misfire_grace_time"), (
+            f"{job_id} now sets its own misfire_grace_time, so it no longer "
+            f"inherits JOB_DEFAULTS and this test is not describing it"
+        )
+    assert JOB_DEFAULTS["misfire_grace_time"] == 3600
+    assert scheduler._job_defaults["misfire_grace_time"] == 3600, (
+        "the scheduler was not built with JOB_DEFAULTS, so nothing would "
+        "supply the interval grace at startup"
+    )
 
 
 # ---------------------------------------------------------------------------

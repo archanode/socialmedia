@@ -272,6 +272,69 @@ def test_b5_table_exists(db_conn, table):
     assert exists, f"§B5 table {table!r} is missing from the database"
 
 
+#: Columns this schema has grown SINCE the brief, each with the migration that
+#: added it and what it is for.
+#:
+#: WHY THIS EXISTS RATHER THAN A SUBSET CHECK. The test below is a SET EQUALITY
+#: on purpose -- its own docstring says a subset check "would pass while the
+#: port quietly grew columns the brief does not document, which is precisely how
+#: a schema stops being described by its own specification". That argument is
+#: right and is not weakened here: growth is still refused by default, and a new
+#: column still turns this test red until somebody writes down what it is. The
+#: list is the place to write it.
+#:
+#: What changed is that three migrations have since added columns for reasons
+#: the brief could not have anticipated, and leaving the test red would have
+#: meant either deleting the equality or living with a permanent failure. Both
+#: are worse than an inventory that has to be maintained deliberately.
+ADDED_AFTER_THE_BRIEF: dict[str, dict[str, str]] = {
+    "playbook": {
+        "superseded_by": (
+            "029_playbook_lifecycle.sql. The playbook became a LEDGER with one "
+            "live row per belief. It was INSERT-only, so every monthly "
+            "posteriors run wrote a fresh row per (scope, hypothesis) with "
+            "nothing marking which was current -- and because nothing could "
+            "update a row, nothing could write status='validated' either, "
+            "leaving REQ-006's `is_a_rule_in_force` structurally False forever. "
+            "This column is what points a retired row at the one that replaced "
+            "it."
+        ),
+    },
+    "post_scores": {
+        "engagement_rate": (
+            "024_post_scores_engagement.sql. `score_publication` computed "
+            "REQ-020's engagement rate and then wrote a row that did not "
+            "contain it -- the one durable record of how a post did held only "
+            "the reach-rank family."
+        ),
+        "engagement_basis": (
+            "024_post_scores_engagement.sql. WHICH denominator the rate was "
+            "computed against. A rate whose basis is unrecorded cannot be "
+            "compared across platforms that count reach differently."
+        ),
+        "comparators": (
+            "024_post_scores_engagement.sql. How many posts the percentile was "
+            "ranked against. `MIN_COMPARATORS` gates the score and the count "
+            "travelled on the dataclass, so the row could not answer 'was that "
+            "0.8 composite ranked against 2 posts or 30?'."
+        ),
+    },
+    "publications": {
+        "boosted_at": (
+            "031_publications_boost.sql, Stage 1.1 of OPERATOR-ACTIONS-v2. The "
+            "operator manually boosts posts the dashboard flags at high "
+            "engagement, while the learning loop ranks posts BY engagement -- "
+            "so paid reach inflates exactly the posts the loop already believes "
+            "are winners and the loop reads the inflation as confirmation. A "
+            "boosted post is excluded from the learning signal entirely, and "
+            "these three columns are how a row says it was boosted."
+        ),
+        "boost_spend": ("031_publications_boost.sql, with `boosted_at`."),
+        "boost_ended_at": ("031_publications_boost.sql, with `boosted_at`."),
+    },
+}
+
+
 @pytest.mark.parametrize("table", sorted(B5_SCHEMA))
 def test_b5_column_names_match_the_brief(db_conn, table):
     """
@@ -282,11 +345,38 @@ def test_b5_column_names_match_the_brief(db_conn, table):
     how a schema stops being described by its own specification.
     """
     actual = frozenset(_columns(db_conn, table))
-    expected = B5_SCHEMA[table]
+    expected = B5_SCHEMA[table] | frozenset(ADDED_AFTER_THE_BRIEF.get(table, {}))
     assert actual == expected, (
         f"{table}: missing={sorted(expected - actual)} "
-        f"unexpected={sorted(actual - expected)}"
+        f"unexpected={sorted(actual - expected)}. A column the brief does not "
+        f"document needs a row in ADDED_AFTER_THE_BRIEF naming the migration "
+        f"that added it and what it is for."
     )
+
+
+@pytest.mark.parametrize("table", sorted(ADDED_AFTER_THE_BRIEF))
+def test_no_post_brief_column_is_recorded_that_does_not_exist(db_conn, table):
+    """
+    The inventory cannot outlive its columns.
+
+    A row left behind after a migration dropped its column is standing
+    permission to reintroduce an undocumented name -- the same rot
+    `tests/test_permission_discipline.py::test_no_exemption_is_stale` exists to
+    stop, applied to this list. Each entry must also carry a reason: an
+    inventory of blank strings would satisfy the equality above while
+    documenting nothing.
+    """
+    actual = frozenset(_columns(db_conn, table))
+    for column, reason in ADDED_AFTER_THE_BRIEF[table].items():
+        assert column in actual, (
+            f"{table}.{column} is recorded in ADDED_AFTER_THE_BRIEF but is not "
+            f"in the database; delete the entry rather than leaving it"
+        )
+        assert column not in B5_SCHEMA[table], (
+            f"{table}.{column} IS in the brief -- recording it as an addition "
+            f"hides it from the equality that guards the brief's own columns"
+        )
+        assert reason.strip(), f"{table}.{column} is recorded with no reason"
 
 
 # ---------------------------------------------------------------------------
