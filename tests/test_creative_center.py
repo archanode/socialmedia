@@ -334,8 +334,17 @@ def test_rerunning_the_same_day_writes_no_duplicate_rows(clean_b5_tables):
 def test_an_unmeasurable_identifier_gets_no_row_and_a_logged_refusal(clean_b5_tables):
     """
     The load-bearing refusal, driven by a REAL envelope: the captured 90-day
-    response contains a hashtag whose curve is 62 points long. It gets no stage
-    row, and the skip is written to the event log where it can be counted.
+    response contains a hashtag whose curve is SHORT of the window. It gets no
+    stage row, and the skip is written to the event log where it can be counted.
+
+    The length is READ FROM THE FIXTURE rather than written here. It used to be
+    the literal 62, which was true of the capture taken at the time and stopped
+    being true when the envelope was re-captured (the same hashtag came back
+    with 77 points). That assertion was pinning the recording, not the property:
+    what has to hold is that the refusal reports the length it actually measured
+    and that the length is short of the window it was asked for. A hard-coded
+    number tests neither, and turns every future re-capture into a failure that
+    looks like a regression.
     """
     conn = clean_b5_tables
     fake = FakeCreativeCenter(envelope=load_fixture(LONG_WINDOW_FIXTURE))
@@ -355,7 +364,18 @@ def test_an_unmeasurable_identifier_gets_no_row_and_a_logged_refusal(clean_b5_ta
     assert len(logged) == 1
     assert logged[0][0]["identifier"] == "quietonthecreek"
     assert logged[0][0]["reason"] == "baseline_window_incomplete"
-    assert logged[0][0]["series_length"] == 62
+    # The curve this identifier actually carries, out of the envelope itself.
+    curve = next(
+        item
+        for item in load_fixture(LONG_WINDOW_FIXTURE)["items"]
+        if item["hashtagName"] == "quietonthecreek"
+    )["popularityCurve"]
+    assert logged[0][0]["series_length"] == len(curve)
+    assert len(curve) < 90, (
+        "this identifier is the fixture's SHORT one -- if the re-captured "
+        "envelope gave it a full 90-day curve, the refusal it demonstrates has "
+        "no subject and the fixture needs a different one"
+    )
 
 
 def test_a_non_thirty_day_window_does_not_claim_a_thirty_day_count(clean_b5_tables):

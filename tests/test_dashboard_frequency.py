@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import ast
 import inspect
+import textwrap
 
 import pytest
 from fastapi.testclient import TestClient
@@ -61,6 +62,29 @@ def channel(clean_b5_tables, clean_ops_tables, db_conn):
 # ---------------------------------------------------------------------------
 
 
+def _code_of(function) -> str:
+    """
+    One function's CODE, with its docstring and comments stripped.
+
+    A positional assertion over `inspect.getsource` is really an assertion about
+    prose as much as about code, and the prose wins: `_plan_channel_week`'s
+    docstring names `_week_already_planned` while explaining what the function
+    does, so `.index()` found the sentence about the call roughly 1,100
+    characters before the call. The test failed while the property it checks was
+    perfectly true.
+
+    Round-tripping through `ast.unparse` leaves exactly the statements. It also
+    normalises formatting, which is why the needles below are call expressions
+    (`name(`) rather than bare identifiers -- a bare name would match an
+    argument, an attribute or a keyword just as happily.
+    """
+    tree = ast.parse(textwrap.dedent(inspect.getsource(function)))
+    definition = tree.body[0]
+    if ast.get_docstring(definition) is not None:
+        definition.body = definition.body[1:]
+    return ast.unparse(definition)
+
+
 def test_run_calendar_resolves_the_override_immediately_after_the_cascade_value():
     """
     ORDER matters: one resolution path, not two sources of truth.
@@ -69,17 +93,29 @@ def test_run_calendar_resolves_the_override_immediately_after_the_cascade_value(
     nothing reads a weekly volume between `plan_from_constraints` and the
     override resolution -- if something did, it would size a week from the
     cascade's answer while the rest of the function used the operator's.
+
+    READ OFF `_plan_channel_week`, which is where the per-channel planning body
+    now lives; it used to be inline in `run_calendar`. The extraction moved the
+    code without changing the order, and this test pointed at the old address,
+    so it failed with "substring not found" -- loudly, which is the right
+    failure, but it says nothing about the property. The delegation assertion at
+    the end is what keeps that honest: if a second planning path ever appears in
+    `run_calendar` itself, the ordering proven here stops covering it.
     """
-    source = inspect.getsource(strategy_stage.run_calendar)
+    source = _code_of(strategy_stage._plan_channel_week)
     plan_at = source.index("plan_from_constraints(channel_strategy)")
     resolve_at = source.index("resolve_effective_frequency(")
     effective_at = source.index("effective_posts_per_week")
-    assert plan_at < resolve_at < source.index("_week_already_planned")
+    assert plan_at < resolve_at < source.index("_week_already_planned(")
     assert effective_at > resolve_at
 
     # And the cascade's own value is NOT reassigned -- D-63.2.
     assert "plan.posts_per_week =" not in source
     assert "cascade_posts_per_week" in source
+
+    # One planning body, reached through the stage entry point. Without this,
+    # the ordering above could be proven about a helper nothing calls.
+    assert "_plan_channel_week(" in inspect.getsource(strategy_stage.run_calendar)
 
 
 def test_the_effective_value_is_the_override_when_one_exists(channel, db_conn):

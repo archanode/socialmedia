@@ -482,7 +482,18 @@ def test_the_scan_covers_every_package_that_can_build_a_payload():
         for p in (
             q.relative_to(REPO_ROOT)
             for q in REPO_ROOT.rglob("*payload*.py")
-            if ".venv" not in q.parts and "tests" not in q.parts
+            # Dot-prefixed directories are tooling, not source. `.venv` was
+            # always excluded by name; `.claude/worktrees/` is the one that
+            # broke this -- a git worktree is a FULL SECOND CHECKOUT of this
+            # repo living inside it, so every payload builder in the project
+            # appeared a second time under a package called `.claude` and the
+            # inclusion check reported a package that cannot be imported and
+            # does not ship. Excluding the whole dot-prefix class rather than
+            # `.claude` by name, because the next tool to put a checkout in the
+            # tree will pick its own directory: no Python package here can be
+            # dot-prefixed, since the import system cannot address one.
+            if not any(part.startswith(".") for part in q.parts)
+            and "tests" not in q.parts
         )
     ]
     assert builders, "no payload builders found -- this check is not checking"

@@ -652,9 +652,45 @@ def test_the_reservation_is_written_before_the_call_and_reconciled(
     assert amount == Decimal("0.0031")
 
 
-def test_a_failed_draft_still_leaves_its_ledger_row_at_the_ceiling(
+class ReportsThenFails(RecordingDrafter):
+    """
+    A drafter that REPORTS a cost and then fails -- the budget-refusal shape.
+
+    `RecordingDrafter` raises before touching `on_cost`, which models the other
+    failure: a transport error or an auth refusal, where no exchange completed.
+    The two settle differently and a test that only has one double can only ever
+    prove one of them.
+    """
+
+    def __call__(self, prompt, schema, **kwargs):
+        self.calls.append({"prompt": prompt, "schema": schema, **kwargs})
+        on_cost = kwargs.get("on_cost")
+        if on_cost is not None:
+            on_cost(self._scripted)
+        raise StructuredCallFailed("refused after the exchange was billed")
+
+
+def test_a_failed_draft_that_never_reached_the_model_is_released_to_zero(
     clean_b5_tables,
 ):
+    """
+    THE RULE CHANGED UNDER THIS TEST, 2026-09-14, and it was right to.
+
+    This asserted that any failed draft leaves its row standing at the ceiling.
+    `settle_reservation` then grew a third outcome, and the reason is measured
+    rather than theoretical: one Fable call refusing with "out of usage credits"
+    left $2.00 against word-match, 21% of that asset's entire ledger, for zero
+    tokens. Worse than the $2 is the compounding -- a sustained model outage
+    reserves the full ceiling per attempt while consuming nothing, exhausts the
+    monthly cap on calls that never ran, and then REQ-009's breaker keeps
+    refusing every stage after the outage clears, with no cause an operator
+    could see.
+
+    So the discriminator is no longer failure-vs-success, it is whether an
+    exchange HAPPENED: no `ResultMessage`, no bill, row zeroed. The row is
+    zeroed rather than deleted, so an attempt that cost nothing stays
+    distinguishable from one that never happened.
+    """
     conn = clean_b5_tables
     _a, _c, publication_id = seed_published_post(conn)
     with pytest.raises(Exception):
@@ -665,6 +701,60 @@ def test_a_failed_draft_still_leaves_its_ledger_row_at_the_ceiling(
             comment_body="hi",
             port=FakeReplyTransport(),
             call_fn=RecordingDrafter(StructuredCallFailed("refused")),
+        )
+    role, amount = conn.execute(
+        "SELECT agent_role, amount_usd FROM cost_ledger"
+    ).fetchone()
+    assert amount == Decimal("0")
+    assert role == COMMUNITY_AGENT_ROLE, "the attempt stays auditable"
+
+
+def test_a_failed_draft_that_was_already_billed_keeps_what_it_reported(
+    clean_b5_tables,
+):
+    """
+    The other half, and the reason the release above is not a hole.
+
+    A budget refusal reports its cost and THEN raises -- `cost_sink_for` fires
+    from inside the call for exactly this -- so the money it really spent stays
+    on the row. Releasing on every failure would lose it.
+    """
+    conn = clean_b5_tables
+    _a, _c, publication_id = seed_published_post(conn)
+    with pytest.raises(Exception):
+        reply_to_comment_on_own_post(
+            conn,
+            publication_id=publication_id,
+            platform_comment_id="c-1",
+            comment_body="hi",
+            port=FakeReplyTransport(),
+            call_fn=ReportsThenFails(0.0031),
+        )
+    amount = conn.execute("SELECT amount_usd FROM cost_ledger").fetchone()[0]
+    assert amount == Decimal("0.0031")
+
+
+def test_a_draft_that_happened_but_measured_nothing_stands_at_the_ceiling(
+    clean_b5_tables,
+):
+    """
+    The third outcome, and the one the ceiling rule still protects.
+
+    A `ResultMessage` arrived carrying no cost: the exchange HAPPENED and
+    nothing measured it. That is a different fact from "measured zero", and only
+    one of them is safe to sum, so the reservation stands at its ceiling -- err
+    high, because the alternative is an unmeasured call reading as free.
+    """
+    conn = clean_b5_tables
+    _a, _c, publication_id = seed_published_post(conn)
+    with pytest.raises(Exception):
+        reply_to_comment_on_own_post(
+            conn,
+            publication_id=publication_id,
+            platform_comment_id="c-1",
+            comment_body="hi",
+            port=FakeReplyTransport(),
+            call_fn=ReportsThenFails(None),
         )
     amount = conn.execute("SELECT amount_usd FROM cost_ledger").fetchone()[0]
     assert amount == Decimal(str(REPLY_MAX_BUDGET_USD))
