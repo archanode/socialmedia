@@ -38,6 +38,8 @@ from typing import Any
 
 import pytest
 
+from config import settings
+
 from config.settings import FreezeWindowNotSet, StepChangeSensitivityNotSet
 from learning.step_change import (
     CLASSIFICATION_CHANNEL,
@@ -836,26 +838,54 @@ def test_record_freeze_refuses_a_verdict_that_is_not_a_break(clean_b5_tables):
 # ---------------------------------------------------------------------------
 
 
-def test_detection_refuses_while_the_sensitivity_is_unset(clean_b5_tables):
+def _unset(monkeypatch, key, value=None):
     """
-    The PRODUCTION path, today. `step_change_sensitivity` is null on disk.
+    Put ONE governance key back in its unset state for this test.
+
+    Injected rather than read off disk, since 2026-09-19: the operator ratified
+    the whole governance layer that day and every test reaching a refusal by
+    finding a null file went red at once. The fail-closed behaviour has not
+    changed and has not stopped mattering -- a number can be cleared, and a
+    fresh deployment starts with none of them set.
+
+    Patching the parsed cache is enough on these paths: none of them launches a
+    pipeline stage, and a stage launch is what re-reads the file (via
+    `get_spend_cap(refresh=True)`) and would discard the patch.
+    """
+    settings.load_invariants(refresh=True)
+    patched = dict(settings.load_invariants())
+    patched[key] = value
+    monkeypatch.setattr(settings, "_cache", patched)
+
+
+def test_detection_refuses_while_the_sensitivity_is_unset(
+    clean_b5_tables, monkeypatch
+):
+    """
+    The PRODUCTION path with no sensitivity configured.
 
     Called with no explicit multiplier, which is what a production caller would
     do. An unset sensitivity is not a sensitivity of zero -- that would call
     every dip a platform step-change and freeze the channel for it.
+
+    The null is injected; the operator set `step_change_sensitivity` to 4.0 on
+    2026-09-19.
     """
     conn = clean_b5_tables
     broken_channel(conn, slug="constructed-failclosed-sens")
+    _unset(monkeypatch, "step_change_sensitivity")
     with pytest.raises(StepChangeSensitivityNotSet):
         detect_step_changes(conn, metric_name=METRIC, now=SERIES_NOW)
 
 
-def test_freezing_refuses_while_the_window_is_unset(clean_b5_tables):
+def test_freezing_refuses_while_the_window_is_unset(clean_b5_tables, monkeypatch):
     """
-    The PRODUCTION path, today. `step_change_freeze_cycles` is null on disk.
+    The PRODUCTION path with no freeze window configured.
 
     06-RESEARCH searched the whole tree and found criterion 7's "the defined
-    window" defined nowhere. Nothing here invents one.
+    window" defined nowhere, and nothing here invents one. The operator defined
+    it on 2026-09-19 (4 cycles), so the unset state is injected -- the refusal
+    is a property of `record_freeze`, not of an empty key.
     """
     conn = clean_b5_tables
     _, channel_id = broken_channel(conn, slug="constructed-failclosed-window")
@@ -865,6 +895,7 @@ def test_freezing_refuses_while_the_window_is_unset(clean_b5_tables):
         ),
         channel_id,
     )
+    _unset(monkeypatch, "step_change_freeze_cycles")
     with pytest.raises(FreezeWindowNotSet):
         record_freeze(conn, verdict=verdict, now=SERIES_NOW)
     assert (

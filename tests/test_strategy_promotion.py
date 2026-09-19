@@ -43,6 +43,8 @@ from typing import Any
 
 import pytest
 
+from config import settings
+
 from config.settings import EvidencePrecisionNotSet, PlaybookRuleThresholdNotSet
 from db.client import log_event
 from learning.evidence import own_evidence
@@ -926,16 +928,42 @@ def test_demotion_refuses_when_it_would_leave_the_level_ungoverned(
     assert status_of(conn, only) == "active"
 
 
-def test_both_directions_refuse_while_the_support_bar_is_unset(clean_b5_tables):
+def _unset(monkeypatch, key, value=None):
     """
-    The PRODUCTION path, today. `playbook_rule_threshold` is null on disk.
+    Put ONE governance key back in its unset state for this test.
+
+    Injected rather than read off disk, since 2026-09-19: the operator ratified
+    the whole governance layer that day and every test reaching a refusal by
+    finding a null file went red at once. The fail-closed behaviour has not
+    changed and has not stopped mattering -- a number can be cleared, and a
+    fresh deployment starts with none of them set.
+
+    Patching the parsed cache is enough on these paths: none of them launches a
+    pipeline stage, and a stage launch is what re-reads the file (via
+    `get_spend_cap(refresh=True)`) and would discard the patch.
+    """
+    settings.load_invariants(refresh=True)
+    patched = dict(settings.load_invariants())
+    patched[key] = value
+    monkeypatch.setattr(settings, "_cache", patched)
+
+
+def test_both_directions_refuse_while_the_support_bar_is_unset(
+    clean_b5_tables, monkeypatch
+):
+    """
+    The PRODUCTION path with no support bar configured.
 
     Called with no explicit bar, which is what a production caller would do.
     REQ-006's "~80%" is a target and an unset bar is not a bar of zero -- which
     would make every sufficiently-evidenced proposal supported, in both
     directions at once.
+
+    The null is injected; the operator set `playbook_rule_threshold` to 0.8 on
+    2026-09-19.
     """
     conn = clean_b5_tables
+    _unset(monkeypatch, "playbook_rule_threshold")
     lineage = constructed_lineage(conn)
     with pytest.raises(PlaybookRuleThresholdNotSet):
         promote_challenger(
@@ -963,16 +991,22 @@ def test_both_directions_refuse_while_the_support_bar_is_unset(clean_b5_tables):
 
 
 def test_both_directions_refuse_while_the_precision_target_is_unset(
-    clean_b5_tables,
+    clean_b5_tables, monkeypatch
 ):
     """
-    The other production refusal. `evidence_thresholds` is `{}` on disk.
+    The other production refusal: no precision target for this KPI.
 
-    Two null governance numbers stand between this module and a live promotion,
-    and both are the operator's. Neither is a defect and neither has a default.
+    Two governance numbers stand between this module and a live promotion and
+    both are the operator's -- neither is a defect and neither has a default.
+    They were both unset until 2026-09-19, so the empty map is injected now.
+
+    Still the live case rather than a museum piece: a KPI added to the
+    vocabulary tomorrow has no entry until somebody writes one, and this is what
+    happens then.
     """
     conn = clean_b5_tables
     lineage = constructed_lineage(conn)
+    _unset(monkeypatch, "evidence_thresholds", {})
     with pytest.raises(EvidencePrecisionNotSet):
         promote_challenger(
             conn,

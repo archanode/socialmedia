@@ -781,14 +781,107 @@ def test_the_reservation_is_written_before_the_call_and_reconciled(clean_b5_tabl
     assert amounts == {Decimal("0.0123")}, "reservations were not reconciled down"
 
 
-def test_a_failed_critic_still_leaves_its_ledger_row(clean_b5_tables):
-    """A call that failed still burned tokens. The row stays at the ceiling."""
+class ReportsThenFailsCritic(RecordingCritic):
+    """
+    A critic that REPORTS a cost and then raises -- the budget-refusal shape.
+
+    `RecordingCritic` raises before it reaches `on_cost`, which models the other
+    failure: a transport error or an auth refusal, where no exchange completed.
+    The two settle differently and one double can only ever prove one of them.
+    """
+
+    def __init__(self, role: str, reported):
+        super().__init__()
+        self._role = role
+        self._reported = reported
+
+    def __call__(self, prompt, schema, **kwargs):
+        if f"the string {self._role}." in kwargs.get("system_prompt", ""):
+            on_cost = kwargs.get("on_cost")
+            if on_cost is not None:
+                on_cost(self._reported)
+            raise StructuredCallFailed("refused after the exchange was billed")
+        return super().__call__(prompt, schema, **kwargs)
+
+
+def test_a_critic_that_never_reached_the_model_is_released_to_zero(
+    clean_b5_tables,
+):
+    """
+    THE RULE CHANGED UNDER THIS TEST, 2026-09-14, and it was right to.
+
+    It asserted that a failed critic leaves its row AT THE CEILING, on the
+    ground that "a call that failed still burned tokens". `settle_reservation`
+    then grew a third outcome, for a measured reason: one Fable call refusing
+    with "out of usage credits" left $2.00 against word-match -- 21% of that
+    asset's entire ledger, for zero tokens -- and a sustained model outage would
+    reserve the full ceiling per attempt while consuming nothing, exhaust the
+    monthly cap on calls that never ran, and keep REQ-009's breaker refusing
+    every stage after the outage cleared.
+
+    So the discriminator is no longer failure-versus-success but whether an
+    exchange HAPPENED. No `ResultMessage`, no bill, row zeroed -- and zeroed
+    rather than deleted, so an attempt that cost nothing stays distinguishable
+    from one that never happened.
+    """
     conn = clean_b5_tables
     asset_id, row = seeded_draft(conn)
     critic = RecordingCritic(
-        verdicts={"copywriter": StructuredCallFailed("refused at the ceiling")}
+        verdicts={"copywriter": StructuredCallFailed("refused before the call")}
     )
     critique_draft(conn, strategy=row, asset_id=asset_id, call_fn=critic)
+
+    amount = conn.execute(
+        "SELECT amount_usd FROM cost_ledger WHERE agent_role = 'copywriter'"
+    ).fetchone()[0]
+    assert amount == Decimal("0")
+    released = conn.execute(
+        "SELECT count(*) FROM events WHERE category = "
+        "'strategy.model_cost_released'"
+    ).fetchone()[0]
+    assert released == 1, "a released reservation must be recorded AS a release"
+
+
+def test_a_critic_that_was_already_billed_keeps_what_it_reported(clean_b5_tables):
+    """
+    The other half, and the reason the release above is not a hole: a budget
+    refusal reports its cost and THEN raises, so the money it really spent stays
+    on the row. Releasing on every failure would lose it.
+    """
+    conn = clean_b5_tables
+    asset_id, row = seeded_draft(conn)
+    critique_draft(
+        conn,
+        strategy=row,
+        asset_id=asset_id,
+        call_fn=ReportsThenFailsCritic("copywriter", 0.0123),
+    )
+
+    amount = conn.execute(
+        "SELECT amount_usd FROM cost_ledger WHERE agent_role = 'copywriter'"
+    ).fetchone()[0]
+    assert amount == Decimal("0.0123")
+
+
+def test_a_critic_that_happened_but_measured_nothing_stands_at_the_ceiling(
+    clean_b5_tables,
+):
+    """
+    The third outcome, and the one the ceiling rule still protects.
+
+    A `ResultMessage` arrived carrying no cost: the exchange HAPPENED and
+    nothing measured it. That is a different fact from "measured zero" and only
+    one of them is safe to sum, so the reservation stands at its ceiling -- err
+    high, because the alternative is an unmeasured call reading as free.
+    """
+    conn = clean_b5_tables
+    asset_id, row = seeded_draft(conn)
+    critique_draft(
+        conn,
+        strategy=row,
+        asset_id=asset_id,
+        call_fn=ReportsThenFailsCritic("copywriter", None),
+    )
 
     amount = conn.execute(
         "SELECT amount_usd FROM cost_ledger WHERE agent_role = 'copywriter'"

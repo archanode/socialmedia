@@ -1780,13 +1780,28 @@ def test_the_strategy_trigger_is_off_by_default_and_absent_reads_as_off(
     """
     from orchestrator.scheduler import build_scheduler
 
-    assert (
-        settings.load_invariants(refresh=True).get("strategy_trigger_enabled")
-        is False
-    )
-    assert settings.strategy_trigger_enabled() is False
+    # SILENCE READS AS OFF -- injected, because the operator armed the cascade
+    # and this used to assert the shipped `false` was still on disk. Whether the
+    # cadence runs is the operator's decision; that a MISSING key cannot switch
+    # on an unattended, spending, governance-writing cadence is the property
+    # T-05-17 is about, and it is the one that would be an inversion of
+    # `spend_cap_usd`'s posture if it broke.
+    for quiet in ({}, {"strategy_trigger_enabled": None}):
+        monkeypatch.setattr(settings, "_cache", dict(quiet))
+        assert settings.strategy_trigger_enabled() is False
 
-    dark = {j.id for j in build_scheduler(register_ops=False).get_jobs()}
+    settings.load_invariants(refresh=True)
+    assert isinstance(settings.strategy_trigger_enabled(), bool)
+
+    # `register_strategy=False` EXPLICITLY. Left to the default this was a test
+    # of the operator's current setting as much as of the gate, and the gate's
+    # test went red on the day the setting changed while the gate was fine.
+    dark = {
+        j.id
+        for j in build_scheduler(
+            register_ops=False, register_strategy=False
+        ).get_jobs()
+    }
     assert "trigger:strategy" not in dark
 
     lit = {
@@ -1868,6 +1883,14 @@ def test_the_emergency_rerun_needs_no_flag_and_resumes_rather_than_duplicating(
     wire(monkeypatch, full_run_stream(2))
     monkeypatch.setattr(orchestrator_main, "build_notifier", lambda: None)
 
+    # THE FLAG IS FORCED OFF, not read. This asserted the shipped `false` was
+    # still on disk, so it tested the operator's setting rather than the
+    # property -- and it went red the day the operator armed the cascade, while
+    # the property ("a re-run somebody asked for is attended by definition, so
+    # it does not consult the cadence flag") was untouched. Forcing the flag off
+    # is the sharper version anyway: with it on, a rerun that DID consult the
+    # flag would pass this test by accident.
+    monkeypatch.setattr(settings, "_cache", {"strategy_trigger_enabled": False})
     assert settings.strategy_trigger_enabled() is False
     status = orchestrator_main.trigger_emergency_strategy_rerun(seed.asset_id)
     assert status == "completed"

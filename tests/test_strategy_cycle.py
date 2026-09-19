@@ -447,14 +447,57 @@ def test_the_cycles_exploration_quota_is_the_one_the_calendar_stage_recorded(
         (seed.asset_id,),
     ).fetchall()
     assert len(rows) == slots
-    assert [int(r[0]) for r in rows] == [int(i) for i in by_channel["content_item_ids"]]
 
-    exploring_now = {index for index, row in enumerate(rows) if row[1]}
-    assert len(exploring_now) == recorded_exploring, (
+    # SET EQUALITY, not sequence equality, and the difference is a fact about
+    # the allocator rather than a relaxation.
+    #
+    # `content_item_ids` is recorded in ALLOCATION order -- slot 0, slot 1, ...
+    # -- and this query reads them back in SCHEDULE order. Those agreed while
+    # every slot's hour came from its position in the week. They stopped
+    # agreeing once each slot's `time_block` decided its hour
+    # (`strategy.allocator.block_local_hour`): slot 0 drawing `evening` and
+    # slot 1 drawing `morning` on the same day puts slot 1 first on the
+    # calendar. The observed list opened `[2, 1, 3, 5, 4, ...]`, which is that
+    # swap happening twice, not a lost or duplicated item.
+    #
+    # What the assertion is for survives intact: the stage recorded exactly the
+    # items that exist, with nothing missing, nothing extra and nothing counted
+    # twice. Ordering is asserted where it means something -- `planned_for` is
+    # what the publisher reads, and the exploration count below is positional
+    # only in how it is gathered, not in what it compares.
+    recorded = [int(i) for i in by_channel["content_item_ids"]]
+    assert len(recorded) == len(set(recorded)), (
+        f"the stage recorded a duplicate content_item_id: {recorded}"
+    )
+    assert {int(r[0]) for r in rows} == set(recorded)
+
+    # BY ID, THROUGH THE ALLOCATION ORDER -- not by position in this query.
+    #
+    # `exploration_slot_indices` returns ALLOCATION slot indices: which of slots
+    # 0..N-1 explore, spread evenly so the quota is not a Monday phenomenon.
+    # `rows` is in `planned_for` order, and the two stopped coinciding once each
+    # slot's `time_block` decided its hour -- slot 0 drawing `evening` and slot
+    # 1 drawing `morning` on the same day puts slot 1 earlier on the calendar.
+    # Enumerating this query therefore compared schedule POSITIONS against
+    # allocation INDICES and reported {1, 5} != {0, 5}: the right two items,
+    # read through the wrong index.
+    #
+    # `recorded` IS the allocation order, so indexing it turns a slot index into
+    # the item id that slot produced, and the comparison becomes id-to-id.
+    exploring_ids = {int(r[0]) for r in rows if r[1]}
+    assert len(exploring_ids) == recorded_exploring, (
         "the database disagrees with what the calendar stage recorded at "
         "completion time -- a flag was changed after construction"
     )
-    assert exploring_now == set(exploration_slot_indices(slots, recorded_exploring))
+    expected_ids = {
+        recorded[index]
+        for index in exploration_slot_indices(slots, recorded_exploring)
+    }
+    assert exploring_ids == expected_ids, (
+        f"exploration is on the wrong slots: allocation indices "
+        f"{sorted(exploration_slot_indices(slots, recorded_exploring))} should "
+        f"be items {sorted(expected_ids)}, database says {sorted(exploring_ids)}"
+    )
 
 
 def test_every_content_item_the_cycle_wrote_has_its_attributes_row(
@@ -625,12 +668,24 @@ def test_the_cycles_own_quarter_passes_a_supplied_ceiling_and_refuses_without_on
     clean_b5_tables, monkeypatch
 ):
     """
-    The pass and the null-state refusal asserted SIDE BY SIDE, deliberately.
+    The pass and the unset-state refusal asserted SIDE BY SIDE, deliberately.
 
-    Apart, the first reads as "criterion 5 is met". Together they say what is
-    actually true: the design measures well below the assumed ceiling, and there
-    is no ceiling on the production path to measure it against, because nobody
-    has ever chosen one.
+    Apart, the first reads as "criterion 5 is met". Together they said what was
+    actually true when this was written: the design measures well below the
+    assumed ceiling, and there was no ceiling on the production path to measure
+    it against, because nobody had chosen one.
+
+    THE SECOND HALF OF THAT IS NO LONGER TRUE. The operator chose 0.15 on
+    2026-09-19 -- the tight end of the range the invariants file lays out, and
+    comfortably above the 0.03-0.07 the allocator measures, so it is a statement
+    about how much DRIFT to tolerate rather than a verdict on today's design.
+    Criterion 5 now has a ceiling on the production path.
+
+    What the two halves prove has shifted accordingly, and the refusal half is
+    still worth having: it is the fail-closed direction, reached by injecting
+    the unset state rather than by reading a file nobody had filled in. An
+    operator can clear the number and a new deployment starts without one, and
+    an unset ceiling must never read as a ceiling of 1.0.
 
     The quarter is grown from the cycle's OWN week -- same channel, same tactic,
     same vocabulary -- extended across the design cycle that week belongs to, so
@@ -694,7 +749,13 @@ def test_the_cycles_own_quarter_passes_a_supplied_ceiling_and_refuses_without_on
     assert audit.passed
     assert audit.worst is not None and audit.worst.value < TEST_CORRELATION_CEILING
 
-    # ...and the same audit, same rows, with nothing supplied.
+    # ...and the same audit, same rows, with nothing supplied AND nothing
+    # configured. The injection is what makes this the fail-closed test it was
+    # always meant to be rather than an observation about the operator's file.
+    patched = dict(settings.load_invariants())
+    patched["pairwise_correlation_ceiling"] = None
+    monkeypatch.setattr(settings, "_cache", patched)
+
     with pytest.raises(CorrelationCeilingNotConfigured) as refusal:
         audit_calendar_correlation(
             conn,
@@ -705,10 +766,6 @@ def test_the_cycles_own_quarter_passes_a_supplied_ceiling_and_refuses_without_on
             end=quarter_end,
         )
     assert "pairwise_correlation_ceiling" in str(refusal.value)
-    assert settings.load_invariants()["pairwise_correlation_ceiling"] is None, (
-        "the ceiling has been set -- this test's framing, and criterion 5's "
-        "entry in CRITERION_EVIDENCE, both need rewriting"
-    )
 
 
 # ---------------------------------------------------------------------------
