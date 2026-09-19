@@ -40,7 +40,11 @@ import re
 import pytest
 
 from config import settings
-from generation.attribution import attribution_for_post, build_attribution_url
+from generation.attribution import (
+    attribution_for_post,
+    build_attribution_url,
+    load_attribution_config,
+)
 
 REDIRECTOR = settings.REPO_ROOT / "site" / "api" / "g.js"
 VERCEL_JSON = settings.REPO_ROOT / "site" / "vercel.json"
@@ -81,11 +85,36 @@ def test_the_singular_query_shape_still_works_for_a_base_without_a_slash():
 
 
 def test_every_channel_gets_the_link_in_its_caption():
-    """D-70 reversed D-51 for Instagram. Both channels now carry it."""
+    """
+    D-70 reversed D-51 for Instagram: both channels carry the link in-caption.
+
+    THE URL SHAPE IS NOT ASSERTED HERE ANY MORE, and that is the point of this
+    note. This test used to end `assert url.endswith(f"/g/{UUID}")`, pinning
+    D-70's first-party redirector -- and on 2026-09-13 the operator REVERTED the
+    base to the per-post Singular link, knowingly accepting a 30-day short-link
+    expiry and the loss of first-party `link_clicks` in exchange for Singular
+    attribution. The asset record says so at length. So the test failed while
+    describing a decision that had been superseded three days after it was
+    written, and it would fail again on the next base_url the operator picks.
+
+    Which SHAPE a link takes is the asset record's call, and
+    `build_attribution_url` is where that choice is executed -- tested directly
+    by the two cases above, on both the path and the query form. What belongs
+    here is the per-channel CAPTION policy and the fact that the link carries
+    this post's identity, both of which hold whatever base the operator chooses.
+    """
     for platform in ("instagram", "facebook"):
         url, in_caption = attribution_for_post(ASSET, UUID, platform=platform)
         assert in_caption is True, platform
-        assert url.endswith(f"/g/{UUID}"), platform
+        # The post's own identity is in the link, so Stage 6 can read a click
+        # back to a post -- the property every base_url has to preserve.
+        assert UUID in url, platform
+        # ...and it is the link the record's own configuration produces, not a
+        # second opinion assembled here.
+        config = load_attribution_config(ASSET)
+        assert url == build_attribution_url(
+            config.base_url, UUID, param=config.per_post_param
+        ), platform
 
 
 # ---------------------------------------------------------------------------

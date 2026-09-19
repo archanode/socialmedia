@@ -248,6 +248,19 @@ NON_PERMISSION_LITERALS: dict[str, dict[str, str]] = {
             "test_an_exempted_file_has_no_permission_machinery_at_all."
         ),
     },
+    "strategy/allocator.py": {
+        "default": (
+            "`block_local_hour` returns (hour, source) where source is one of "
+            "'strategy' | 'named_block' | 'default' -- WHERE the audience-local "
+            "hour for a time block came from, most specific first. The third "
+            "value names the midday fall-through, and `plan_week` reads it back "
+            "(`if hour_source == 'default'`) only to count blocks the strategy "
+            "left unanchored so the fall-through can be logged as what it is. "
+            "It is a two-place enum inside one module, never passed out of it "
+            "and never near the SDK. The ground is checked by "
+            "test_an_exempted_file_has_no_permission_machinery_at_all."
+        ),
+    },
     "publish/orchestrator.py": {
         "auto": (
             "`DECIDED_VIA` is the `approvals.decided_via` vocabulary, copied "
@@ -1301,6 +1314,32 @@ def test_the_production_scan_covers_the_modules_it_claims_to():
 # makes the assertion an equality instead of a subset check.
 
 
+#: Top-level directories that hold Python source and are NOT production code.
+#:
+#: Named here rather than filtered out inside `top_level_python_dirs`, for the
+#: reason the comment above gives about `tests`: naming them keeps the assertion
+#: an equality rather than a subset check, so a directory can only leave the
+#: scans by somebody writing down why.
+NON_PRODUCTION_DIRS: dict[str, str] = {
+    "clickbid": (
+        "OPERATOR-SUPPLIED BRAND MATERIAL for the clickbid asset, dropped in "
+        "the tree on 2026-09-17: brand.yaml, the logo PNG, the project brief, "
+        "and a brand kit. It is an INPUT directory, the same kind of thing as "
+        "`guides/`, and it holds exactly one .py -- "
+        "`clickbid-brand-kit/build_logo.py`, a one-shot script that draws the "
+        "logo lockup with fontTools and cairosvg. Checkable grounds, both "
+        "verified rather than asserted: nothing in the repository imports it "
+        "(no `build_logo` reference exists outside that folder), and it imports "
+        "no SDK, no database and no connector -- it reads a font and writes an "
+        "SVG. There is nothing here for the REQ-003 engagement scan, the "
+        "REQ-010 permission-mode scan or the SQL-composition scan to find.\n\n"
+        "If this directory ever grows a module the pipeline imports, it stops "
+        "being material and becomes a package -- move it into one and delete "
+        "this entry rather than widening the reason."
+    ),
+}
+
+
 def top_level_python_dirs(root: pathlib.Path) -> set[str]:
     """
     Every top-level directory under `root` that contains Python source.
@@ -1335,7 +1374,7 @@ def test_the_production_package_list_covers_every_package_on_disk():
     a future session in a hurry.
     """
     discovered = top_level_python_dirs(REPO_ROOT)
-    expected = set(PRODUCTION_PACKAGES) | {"tests"}
+    expected = set(PRODUCTION_PACKAGES) | {"tests"} | set(NON_PRODUCTION_DIRS)
 
     unlisted = discovered - expected
     assert not unlisted, (
@@ -1595,6 +1634,21 @@ CASCADE_EXTRA_MODULES = (
     # It satisfies both narrow claims already: every call here goes through
     # `run_structured_call` with a schema, and it carries no gated tool name.
     "generation/copy.py",
+    # The research stage body, which joined on 2026-09-19 when it started
+    # reading `strategy.directives.research_industry_id_for` alongside
+    # `research_terms_for` -- both pure per-asset DB reads that exist because a
+    # MODULE CONSTANT used to answer for every asset and sent gin rummy's search
+    # terms into word-match's research.
+    #
+    # LISTED RATHER THAN EXEMPTED even though it makes no model call at all
+    # today, which is the stronger of the two answers here. An exemption reading
+    # "borrows two functions and is otherwise something else" would be true now
+    # and would silently stop being true the first time this stage grows a
+    # specialist call -- and a research stage calling a model is a plausible
+    # next step, not a hypothetical. Listing costs nothing while the module has
+    # no calls (it passes both narrow claims vacuously) and starts covering them
+    # the moment they exist.
+    "orchestrator/stages/research_stage.py",
 )
 
 #: Cascade participants deliberately OUT of the narrow scan, each with a reason.

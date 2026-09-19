@@ -719,6 +719,17 @@ def test_the_scanned_package_list_has_not_drifted():
         # Revisit if a browser driver ever hands scraped text to a renderer
         # inside the worker rather than returning it.
         "worker_scraper",
+        # Operator-supplied brand material for the clickbid asset, not a
+        # package: brand.yaml, a logo, a project brief, and one one-shot script
+        # (`clickbid-brand-kit/build_logo.py`) that draws the logo lockup with
+        # fontTools and cairosvg. Irrelevant on the same checkable ground this
+        # tripwire uses elsewhere -- nothing in the repository imports it, and
+        # it reaches no model: it reads a font and writes an SVG, so it cannot
+        # compose a generation prompt even by accident.
+        #
+        # Revisit if anything under it is ever imported by the pipeline; at
+        # that point it is a package and belongs in a scan, not in this list.
+        "clickbid",
     }
     unaccounted = on_disk - set(SCANNED_PACKAGES) - irrelevant
     assert not unaccounted, (
