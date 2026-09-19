@@ -404,44 +404,101 @@ def test_levels_derived_from_observations_cover_exactly_what_was_seen():
 
 
 # ---------------------------------------------------------------------------
-# 3. The ceiling is the operator's, and it is null
+# 3. The ceiling is the operator's, and the operator has now set it
 # ---------------------------------------------------------------------------
 
 
-def test_the_invariants_key_exists_and_is_null():
+@pytest.fixture()
+def ceiling_in_force(monkeypatch):
+    """
+    Put a chosen `pairwise_correlation_ceiling` in force for one test -- `None`
+    meaning UNSET.
+
+    THE STATE THIS FIXTURE REPLACES, 2026-09-19. Until today the key really was
+    null in `config/invariants.yaml`, so the fail-closed tests below could reach
+    the refusal just by reading the operator's file. The operator has now made
+    the decision the null was waiting for (0.15, the tight end of the range the
+    key's own comment lays out), and every test that reached the refusal through
+    the real file started failing -- not because the refusal broke, but because
+    the precondition did.
+
+    The fail-closed property has not stopped mattering: the operator can clear
+    the number again, and a fresh asset's file starts unset. So the unset state
+    is INJECTED here instead of borrowed from disk, which is what it should
+    always have been -- a test that depends on a governance file holding one
+    particular value is a test that breaks when governance happens.
+
+    Patching the parsed cache is sound for THIS getter specifically:
+    `get_pairwise_correlation_ceiling` reads `load_invariants()` with no
+    refresh. `get_spend_cap` does refresh, and the same trick was silently dead
+    there for months -- see `tests/test_spend_guard.py::inject_cap`.
+    """
+
+    def _force(value):
+        settings.load_invariants(refresh=True)
+        patched = dict(settings.load_invariants())
+        patched["pairwise_correlation_ceiling"] = value
+        monkeypatch.setattr(settings, "_cache", patched)
+
+    return _force
+
+
+def test_the_invariants_key_exists_and_carries_the_operators_number():
+    """
+    The key EXISTS and holds a number an operator chose.
+
+    Both halves were load-bearing when the value was null -- an absent key reads
+    as an oversight, a null one as a decision not yet made -- and the second
+    half is what changed: the decision has been made. What is asserted is the
+    RANGE, not the number. Pinning 0.15 here would make the test a second,
+    shadow copy of the governance value, so the next operator edit would "fail
+    the suite" and get argued with instead of applied.
+
+    Cramer's V is defined on (0, 1]: a ceiling of 0 would refuse every calendar
+    including a perfectly balanced one, and there is nothing above 1 to permit.
+    """
     settings.load_invariants(refresh=True)
     invariants = settings.load_invariants()
     assert "pairwise_correlation_ceiling" in invariants, (
-        "the key must EXIST and be null; an absent key reads as an oversight, "
-        "a null one reads as a decision not yet made"
+        "the key must EXIST; an absent key reads as an oversight rather than "
+        "as a decision"
     )
-    assert invariants["pairwise_correlation_ceiling"] is None
+    ceiling = invariants["pairwise_correlation_ceiling"]
+    assert ceiling is not None, (
+        "null means the governance decision has not been made and the audit "
+        "refuses; if that is deliberate, this assertion is the place to say so"
+    )
+    assert 0.0 < float(ceiling) <= 1.0
 
 
-def test_the_getter_refuses_while_the_ceiling_is_unset():
-    settings.load_invariants(refresh=True)
+def test_the_getter_refuses_while_the_ceiling_is_unset(ceiling_in_force):
+    ceiling_in_force(None)
     with pytest.raises(CorrelationCeilingNotConfigured) as caught:
         settings.get_pairwise_correlation_ceiling()
     assert "invariants.yaml" in str(caught.value)
 
 
-def test_the_refusal_is_an_invariant_not_set_so_existing_handlers_still_work():
+def test_the_refusal_is_an_invariant_not_set_so_existing_handlers_still_work(
+    ceiling_in_force,
+):
     """
     Subclassing is the whole point: every `except InvariantNotSet` already
     written -- in the stage bodies, in the spend guard's callers -- keeps
     catching this without being told about a new exception type.
     """
     assert issubclass(CorrelationCeilingNotConfigured, InvariantNotSet)
-    settings.load_invariants(refresh=True)
+    ceiling_in_force(None)
     with pytest.raises(InvariantNotSet):
         settings.get_pairwise_correlation_ceiling()
 
 
-def test_the_audit_refuses_when_no_ceiling_is_supplied(clean_b5_tables):
+def test_the_audit_refuses_when_no_ceiling_is_supplied(
+    clean_b5_tables, ceiling_in_force
+):
     conn = clean_b5_tables
     seed = seed_strategy_inputs(conn)
     _write_quarter(conn, seed, slots=10, weeks=1)
-    settings.load_invariants(refresh=True)
+    ceiling_in_force(None)
     with pytest.raises(CorrelationCeilingNotConfigured):
         audit_calendar_correlation(
             conn,
@@ -470,19 +527,24 @@ def test_a_ceiling_outside_cramers_vs_range_is_refused(clean_b5_tables, bad):
 
 
 @pytest.mark.parametrize("value", [0.3, "0.3", 1.0])
-def test_a_configured_ceiling_would_be_read_but_none_is_configured(monkeypatch, value):
+def test_the_getter_reads_whatever_the_operator_configured(ceiling_in_force, value):
     """
-    The getter WORKS -- it just has nothing to read. Proven by injecting a value
-    into the parsed cache rather than by writing one to the governance file,
-    which no test in this repository may do.
+    The getter reads the operator's number, whatever it is, and a string parses.
+
+    Injected rather than written to the governance file, which no test in this
+    repository may do -- REQ-008 makes that file read-only to agents, and a test
+    that edits it is an agent editing it.
+
+    The string case is not a curiosity: a YAML value can come back quoted, and a
+    getter that returned '0.15' to a `<` comparison would raise deep inside the
+    audit rather than here.
     """
-    settings.load_invariants(refresh=True)
-    patched = dict(settings.load_invariants())
-    patched["pairwise_correlation_ceiling"] = value
-    monkeypatch.setattr(settings, "_cache", patched)
+    ceiling_in_force(value)
     assert settings.get_pairwise_correlation_ceiling() == float(value)
-    # And the file on disk is untouched.
-    settings.load_invariants(refresh=True)
+
+    # And clearing it restores the refusal -- the fail-closed direction is a
+    # property of the getter, not a leftover of the file having been null.
+    ceiling_in_force(None)
     with pytest.raises(CorrelationCeilingNotConfigured):
         settings.get_pairwise_correlation_ceiling()
 
@@ -758,6 +820,42 @@ OTHER_VOCABULARY = {
     "cta_type": ["b_follow", "b_comment"],
     "length_bucket": ["b_short", "b_medium"],
     "time_block": ["b_morning", "b_midday", "b_evening"],
+    # REQUIRED on the model since the allocator's lane fix, and not optional
+    # here just because this file only cares about correlation: every format
+    # declares the lane it generates on, so a vocabulary that skips it is one
+    # the cascade could never have produced. Deliberately NOT all one value,
+    # for the reason `seeded_strategy.VOCABULARY` states -- a double where
+    # every format is `video` lets the allocator collapse to a constant and
+    # still pass, which is the defect the field exists to stop.
+    "format_lanes": {
+        "b_talking_head": "video",
+        "b_broll": "video",
+        "b_screen": "image",
+    },
+}
+
+
+#: `VOCABULARY` with the metadata stripped: what `declared_levels` is actually
+#: for.
+#:
+#: THE DISTINCTION THIS FILE LOST, 2026-09-19. `seeded_strategy.VOCABULARY` is a
+#: MODEL-OUTPUT DOUBLE -- the payload a live SMM call has to produce -- and it
+#: grew `format_lanes` when the allocator learned to route formats to a
+#: generation lane. `declared_levels` takes something else: a mapping of the six
+#: CATEGORICAL columns to their levels. The two were the same object only while
+#: the payload happened to contain exactly those six keys, and handing one to
+#: the other stopped working the moment it did not.
+#:
+#: `declared_levels` is RIGHT to refuse the extra key -- a level list nothing
+#: reads is a level list somebody will trust -- and production never hands it
+#: one: `learning_stage` filters to `CATEGORICAL_COLUMNS` before the call, and
+#: `ChannelVocabulary.columns()` excludes `_NON_COLUMN_FIELDS`. This constant is
+#: the same filter, so the mapping path is exercised with the shape production
+#: actually passes it.
+VOCABULARY_COLUMNS = {
+    column: values
+    for column, values in VOCABULARY.items()
+    if column in CATEGORICAL_COLUMNS
 }
 
 
@@ -1048,7 +1146,7 @@ def test_declaring_the_levels_does_not_move_an_honest_calendars_number(slots, wo
     design change that moved them would otherwise leave that entry quietly
     wrong.
     """
-    levels = declared_levels(VOCABULARY)
+    levels = declared_levels(VOCABULARY_COLUMNS)
     observations = []
     for week in range(DESIGN_CYCLE_WEEKS):
         index = design_week_index(QUARTER_START + dt.timedelta(weeks=week))
@@ -1097,7 +1195,7 @@ def test_the_declared_vocabulary_accepts_the_model_the_cascade_produces():
     this file is where it is noticed rather than at the first production call.
     """
     from_model = declared_levels(vocabulary())
-    from_mapping = declared_levels(VOCABULARY)
+    from_mapping = declared_levels(VOCABULARY_COLUMNS)
     assert from_model == from_mapping
     assert set(from_model) == set(CATEGORICAL_COLUMNS)
     assert from_model["hook_type"] == tuple(VOCABULARY["hook_type"])
@@ -1202,10 +1300,26 @@ def test_the_literal_scanner_does_not_flag_a_settings_read_or_a_range_check():
     )
 
 
-def test_the_only_place_zero_point_three_appears_is_prose():
+def test_the_ceiling_lives_in_invariants_and_never_as_a_literal_in_strategy():
     """
-    0.3 is `[ASSUMED]`. It may live in the invariants comment and in this test
-    file's explicit argument, and nowhere in `strategy/` at all.
+    The tripwire that outlived the null: 0.3 is `[ASSUMED]` and may not be code.
+
+    05-RESEARCH proposes Cramer's V at 0.3 and labels it Assumption A1 in the
+    same sentence -- a general-statistics convention, sourced from no
+    requirement, no brief section and no measurement this project has taken.
+    The danger was never the number itself; it was the number reaching
+    `strategy/` as a float literal, where later work would cite it as settled.
+    That is the [M]-into-fact failure CLAUDE.md names as this project's most
+    likely cause of death, and this half of the test is unchanged.
+
+    WHAT CHANGED 2026-09-19: the key is no longer null. It used to assert
+    `pairwise_correlation_ceiling: null`, which was a statement about a decision
+    being OPEN -- and the operator has now closed it. Asserting a specific value
+    in its place would just move the shadow copy, so what is asserted is that
+    the ceiling lives in the governance file at all, which is the property that
+    has to hold whatever number it holds. The recommendation and its `[ASSUMED]`
+    label stay required in the file: an operator revisiting the number needs to
+    read that 0.3 was a textbook default and not a finding.
     """
     for path in PRODUCTION_STRATEGY_FILES:
         source = path.read_text(encoding="utf-8")
@@ -1216,7 +1330,10 @@ def test_the_only_place_zero_point_three_appears_is_prose():
     invariants = (STRATEGY_DIR.parent / "config" / "invariants.yaml").read_text(
         encoding="utf-8"
     )
-    assert "pairwise_correlation_ceiling: null" in invariants
+    assert "pairwise_correlation_ceiling:" in invariants, (
+        "the ceiling belongs in the governance file -- if it is not there, "
+        "something has moved it into code"
+    )
     assert "0.3" in invariants, "the recommendation must be recorded for the operator"
     assert "Assumption A1" in invariants
 
