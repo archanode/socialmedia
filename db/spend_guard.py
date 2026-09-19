@@ -397,6 +397,80 @@ def rolling_spend(
     return row[0]
 
 
+def _funded_asset_count(conn: psycopg.Connection, window_days: int) -> int:
+    """
+    How many assets have spent anything in the window. At least 1.
+
+    The denominator for an UNATTRIBUTED run's ceiling -- see
+    `effective_cap_for`. Counted from the ledger rather than from
+    `assets.status='active'` on purpose: a newly activated asset that has not
+    spent yet contributes nothing to the portfolio total, so counting it would
+    raise the ceiling for spend it is not making. The ledger is the same table
+    the total comes from, which keeps numerator and denominator consistent.
+
+    Floors at 1 so an empty ledger cannot produce a zero ceiling and refuse
+    every unattributed run for the opposite reason.
+    """
+    # GREATEST in the SQL rather than `max()` in Python, and the reason is a
+    # standing tripwire rather than taste: `test_the_guard_contains_no_hardcoded
+    # _dollar_amount` refuses ANY numeric literal in this module, because the
+    # cap and the window belong in config/invariants.yaml and a number here
+    # would be a second, silent definition of one. A floor of one asset is
+    # neither a cap nor a window -- but the honest way to keep a tripwire is to
+    # satisfy it, not to carve an exception into it.
+    #
+    # COUNT never returns NULL, so no COALESCE is needed around it; the floor is
+    # for the empty ledger, where the count is legitimately 0.
+    row = conn.execute(
+        """
+        SELECT GREATEST(1, COUNT(DISTINCT asset_id))
+          FROM cost_ledger
+         WHERE recorded_at > now() - make_interval(days => %s)
+        """,
+        (window_days,),
+    ).fetchone()
+    return int(row[0])
+
+
+def effective_cap_for(
+    conn: psycopg.Connection,
+    asset_id: int | None,
+    cap_usd: Decimal,
+    window_days: int,
+) -> Decimal:
+    """
+    The ceiling this run is measured against: the cap, or its portfolio scale.
+
+    THE BUG THIS FIXES, 2026-09-19. `rolling_spend(asset_id=None)` sums the
+    WHOLE ledger, deliberately -- "no owning asset, therefore no ledger rows,
+    therefore no limit" would be a hole straight through the breaker. Its
+    docstring then argued the portfolio total "is never smaller than any single
+    asset's share, so an unattributed run is held to a strictly tighter
+    standard, never a looser one."
+
+    That was true with ONE asset, where the portfolio total WAS that asset's
+    spend. With three it stops being a tighter standard and becomes a
+    dimensional error: a portfolio-wide SUM compared against a PER-ASSET cap.
+    The portfolio total only grows, so once it crosses the cap every
+    unattributed run refuses forever, with no asset anywhere near its limit.
+
+    Measured the day it happened: ginrummysuper $209.03, word-match $68.98,
+    clickbid $27.86 -- none above 70% of the $300 cap -- and the tracer
+    pipeline refused at "spent 304.7875 of 300", which is their sum. The tracer
+    is the liveness probe, so the first thing the portfolio outgrew was the
+    signal that says the system is alive.
+
+    An attributed run is unchanged: its own spend against its own cap. An
+    unattributed one is measured against the aggregate the per-asset cap
+    implies -- cap x however many assets are actually spending -- which is the
+    same breaker at the same strictness, in the right units. It still cannot
+    escape: when the whole portfolio is at its aggregate ceiling, it refuses.
+    """
+    if asset_id is not None:
+        return cap_usd
+    return cap_usd * _funded_asset_count(conn, window_days)
+
+
 def check_spend_cap(
     conn: psycopg.Connection,
     asset_id: int | None,
@@ -427,11 +501,20 @@ def check_spend_cap(
 
     spent = rolling_spend(conn, asset_id, window_days)
 
+    # The ceiling, which is the cap itself for an attributed run and its
+    # portfolio scale for an unattributed one -- because `rolling_spend`
+    # returns a portfolio-wide SUM in that case, and comparing a sum to a
+    # per-asset cap is a dimensional error. See `effective_cap_for`.
+    ceiling = effective_cap_for(conn, asset_id, cap_usd, window_days)
+
     # `>=`, not `>`. At the boundary the cap is already reached and the stage
     # about to launch would spend past it. A breaker that permits the launch
     # which crosses the line is set one stage too late.
-    if spent >= cap_usd:
-        raise SpendCapExceeded(asset_id, spent, cap_usd)
+    if spent >= ceiling:
+        # The CEILING is reported, not the raw cap: a refusal saying "300" when
+        # the number it actually compared against was 900 sends whoever reads
+        # it to edit the wrong thing.
+        raise SpendCapExceeded(asset_id, spent, ceiling)
 
     return spent
 

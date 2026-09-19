@@ -502,3 +502,110 @@ def test_the_guard_returns_the_amount_spent_when_it_permits(
     conn = clean_b5_tables
     seed_spend(asset_id, "4.25")
     assert check_spend_cap(conn, asset_id, Decimal("10.00"), 7) == Decimal("4.2500")
+
+# ---------------------------------------------------------------------------
+# An unattributed run is measured in the right units (2026-09-19)
+# ---------------------------------------------------------------------------
+
+
+class _LedgerConn:
+    """Answers the two queries the guard makes: the SUM, then the asset count."""
+
+    def __init__(self, total, funded_assets):
+        self._total = Decimal(str(total))
+        self._funded = funded_assets
+        self.calls = 0
+
+    def execute(self, sql, *_a, **_k):
+        self.calls += 1
+        value = self._funded if "COUNT(DISTINCT" in sql else self._total
+        row = (value,)
+
+        class _Cur:
+            def fetchone(self):
+                return row
+
+        return _Cur()
+
+
+def test_an_attributed_run_is_measured_against_the_cap_itself():
+    from db.spend_guard import effective_cap_for
+
+    conn = _LedgerConn(0, 3)
+    assert effective_cap_for(conn, 6, Decimal("300"), 30) == Decimal("300")
+    assert conn.calls == 0, "an attributed run needs no asset count"
+
+
+def test_an_unattributed_run_is_measured_against_the_portfolio_scale():
+    """
+    THE BUG, 2026-09-19. `rolling_spend(asset_id=None)` returns a
+    portfolio-wide SUM -- deliberately, so an unattributed run cannot escape
+    the breaker. Comparing that sum to a PER-ASSET cap was fine with one asset,
+    where the two were the same number. With three it became a dimensional
+    error: the portfolio total only grows, so once it crossed $300 every
+    unattributed run refused forever with no asset above 70% of its limit.
+
+    Measured that day: ginrummysuper $209.03, word-match $68.98, clickbid
+    $27.86, and the tracer refusing at "spent 304.7875 of 300" -- their sum.
+    """
+    from db.spend_guard import effective_cap_for
+
+    assert effective_cap_for(_LedgerConn(0, 3), None, Decimal("300"), 30) == Decimal("900")
+    assert effective_cap_for(_LedgerConn(0, 1), None, Decimal("300"), 30) == Decimal("300")
+
+
+def test_an_empty_ledger_cannot_produce_a_zero_ceiling():
+    """
+    Flooring at one asset matters in the opposite direction: a zero denominator
+    would refuse every unattributed run on a brand-new system with no spend at
+    all -- the same permanent refusal, arrived at from the other side.
+
+    ASSERTED ON THE SQL, because that is where the floor lives. It was `max(1,
+    ...)` in Python until the standing no-numeric-literals tripwire refused it,
+    correctly: the cap and the window belong in config/invariants.yaml, and the
+    honest way to keep that tripwire is to satisfy it rather than carve an
+    exception. A fake connection returns whatever it is told, so it cannot
+    exercise a database-side GREATEST.
+    """
+    import inspect
+
+    from db import spend_guard
+
+    source = inspect.getsource(spend_guard._funded_asset_count)
+    assert "GREATEST(1, COUNT(DISTINCT asset_id))" in source
+
+
+def test_the_breaker_still_bites_on_an_unattributed_run():
+    """
+    The property the whole design exists for: an unattributed run must not
+    escape the cap. It refuses when the PORTFOLIO reaches its aggregate
+    ceiling -- the same breaker, at the same strictness, in the right units.
+    """
+    from db.spend_guard import SpendCapExceeded, check_spend_cap
+
+    # Three assets, $900 aggregate ceiling, $899 spent: permitted.
+    assert check_spend_cap(_LedgerConn(899, 3), None, Decimal("300"), 30)
+
+    with pytest.raises(SpendCapExceeded):
+        check_spend_cap(_LedgerConn(900, 3), None, Decimal("300"), 30)
+
+
+def test_an_attributed_run_is_unaffected_by_what_other_assets_spend():
+    from db.spend_guard import SpendCapExceeded, check_spend_cap
+
+    # `rolling_spend` scopes to the asset, so the conn returns ITS spend.
+    assert check_spend_cap(_LedgerConn(209, 3), 6, Decimal("300"), 30)
+    with pytest.raises(SpendCapExceeded):
+        check_spend_cap(_LedgerConn(300, 3), 6, Decimal("300"), 30)
+
+
+def test_the_refusal_names_the_ceiling_it_actually_used():
+    """
+    A refusal saying "300" when it compared against 900 sends whoever reads it
+    to edit the wrong number in invariants.yaml.
+    """
+    from db.spend_guard import SpendCapExceeded, check_spend_cap
+
+    with pytest.raises(SpendCapExceeded) as excinfo:
+        check_spend_cap(_LedgerConn(900, 3), None, Decimal("300"), 30)
+    assert "900" in str(excinfo.value)
