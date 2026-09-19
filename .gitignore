@@ -49,3 +49,8 @@ tests/fixtures/generation/qa/hazard_minor.jpg
 /GRS/
 /Word-Match-Product-Compliance-Competitors.pdf
 /Gin_Rummy_Super_Facebook_Viral_Guide.pdf
+
+# The delivered playbook PDFs. The extracted markdown in
+# config/assets/guides/ is what the system reads and IS tracked; the source
+# PDFs are large binaries and follow the same rule as the brand-kit PSDs.
+guides/**/*.pdf

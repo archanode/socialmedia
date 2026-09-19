@@ -94,7 +94,7 @@ from pydantic import Field, StringConstraints, TypeAdapter
 
 from agents.roster import spec_for
 from agents.schemas import StageOutput
-from generation import compliance
+from generation import compliance, guides
 from research.digest import SingleLine, refuse_delimiter_forgery
 from strategy.cascade import bounded_specialist_call
 
@@ -849,7 +849,24 @@ def build_direction_prompt(direction: ItemDirection) -> str:
     def shown(value: str | None) -> str:
         return "unassigned" if value in (None, "") else str(value)
 
-    lines = [
+    lines = []
+
+    # THE PLAYBOOK FIRST, and first for two reasons rather than one.
+    #
+    # It is the operator's own bible for this brand and this lane (2026-09-19)
+    # and should frame everything below it rather than arrive as an afterthought
+    # -- an agent that reads the item's attributes first has already decided
+    # what it is making by the time the playbook appears.
+    #
+    # And it is STATIC per asset and lane while everything after it varies per
+    # post, which is CLAUDE.md's standing prompt rule: static content first,
+    # variable content last, so the prefix cache makes the 11-22k tokens of
+    # playbook nearly free after the first call of each pair.
+    playbook = guides.guide_block(direction.asset_slug, direction.kind)
+    if playbook:
+        lines += [playbook, ""]
+
+    lines += [
         "Direct one scheduled post.",
         "",
         "## What you are given",
@@ -981,8 +998,17 @@ def build_direction_prompt(direction: ItemDirection) -> str:
     # that emits the markers -- so this is where "the prompt carries exactly one
     # of each" has to hold. The two the builder itself emits are removed before
     # the check, so what is left is whatever the interpolated text contributed.
+    # THE PLAYBOOK'S TWO MARKERS ARE THE BUILDER'S TOO, so they are removed on
+    # the same terms and for the same reason (2026-09-19). `guides.guide_block`
+    # has already run this same check over the playbook TEXT, so the document
+    # cannot have contributed a marker; these two are ours, emitted here, and
+    # exactly one of each. What is left after all four removals is still
+    # whatever the interpolated text contributed, which is the property.
     refuse_delimiter_forgery(
-        prompt.replace(DIRECTION_OPEN, "", 1).replace(DIRECTION_CLOSE, "", 1),
+        prompt.replace(DIRECTION_OPEN, "", 1)
+        .replace(DIRECTION_CLOSE, "", 1)
+        .replace(guides.PLAYBOOK_OPEN, "", 1)
+        .replace(guides.PLAYBOOK_CLOSE, "", 1),
         where=(
             f"the assembled direction prompt for item "
             f"{direction.content_item_id}"

@@ -65,7 +65,7 @@ from pydantic import BaseModel, Field, ValidationError
 from config import settings
 from db.spend_guard import check_spend_cap
 from agents.roster import spec_for
-from generation import compliance
+from generation import compliance, guides
 
 #: `cost_ledger.agent_role` for every row this module writes. Declared BEFORE
 #: `COPY_MODEL` because the model is now read off it.
@@ -346,7 +346,23 @@ def build_copy_prompt(
     function takes loaded `rules` rather than a slug.
     """
     voice = voice or {}
-    lines: list[str] = [
+    lines: list[str] = []
+
+    # THE IMAGE-AND-TEXT PLAYBOOK, whatever lane this post is on, and the
+    # asymmetry is deliberate. That document is the one carrying hooks, CTAs,
+    # emoji rules and banned vocabulary -- caption concerns, which is this
+    # agent's entire job. The VIDEO playbook governs shot lists, beat
+    # structures and runtimes, and goes to the Art Director, who is the one
+    # making those decisions. Handing the copywriter a shot list would spend
+    # tokens on instructions it cannot act on and bury the ones it can.
+    #
+    # First in the prompt, for `art_direction`'s reason: static per asset while
+    # the occasion brief below varies per post, so the prefix cache carries it.
+    playbook = guides.guide_block(rules.asset_slug, "image")
+    if playbook:
+        lines += [playbook, ""]
+
+    lines += [
         "You are the copywriter for a social media account. Write the words for "
         "ONE post. Return only the structured object the schema asks for.",
         "",

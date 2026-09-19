@@ -439,6 +439,27 @@ def test_no_blocked_term_appears_in_the_PERMISSIVE_half_of_the_prompt(rules):
     close_at = prompt.index(PROHIBITION_CLOSE)
     permissive = prompt[:open_at] + prompt[close_at + len(PROHIBITION_CLOSE) :]
 
+    # THE OPERATOR'S PLAYBOOK IS A THIRD THING, neither half, and it is cut out
+    # by POSITION rather than by anyone remembering to.
+    #
+    # Those documents carry their own banned-vocabulary sections -- "no chips,
+    # casinos, cash pots, betting odds, slot reels" -- so they contain
+    # forbidden words BY DESIGN, in a prohibitive context this positional test
+    # cannot read. Leaving them in would make the test fail on the operator's
+    # own prohibitions, and the only way to pass would be to stop sending the
+    # playbook or to paraphrase it, which are both worse than the thing being
+    # guarded against.
+    #
+    # What the property still defends, unchanged: no blocked term appears in
+    # the permissive half of the prompt THIS REPOSITORY GENERATES -- the
+    # approved framings, the brand voice, the per-post brief.
+    from generation.guides import PLAYBOOK_CLOSE, PLAYBOOK_OPEN
+
+    if PLAYBOOK_OPEN in permissive:
+        p_open = permissive.index(PLAYBOOK_OPEN)
+        p_close = permissive.index(PLAYBOOK_CLOSE) + len(PLAYBOOK_CLOSE)
+        permissive = permissive[:p_open] + permissive[p_close:]
+
     offenders = [
         (term, compliance.term_pattern(term).search(permissive).group(0))
         for term in (*rules.deny_terms, *rules.review_terms)
