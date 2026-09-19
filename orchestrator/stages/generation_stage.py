@@ -653,7 +653,9 @@ def run_generation_stage(
             continue
 
         outcome["resumed"].append(result["variant_id"])
-        _record_variant_outcome(conn, stage_id, result, outcome)
+        _record_variant_outcome(
+            conn, stage_id, result, outcome, retry_may_follow=True
+        )
         # One bounded re-render if ONLY stochastic gates refused it. The video
         # lane reaches its gate verdicts through this resume pass (the submit
         # tick ends at GenerationPending), so without this line here the retry
@@ -978,7 +980,9 @@ def run_generation_stage(
             continue
 
         outcome["started"].append(result["variant_id"])
-        _record_variant_outcome(conn, stage_id, result, outcome)
+        _record_variant_outcome(
+            conn, stage_id, result, outcome, retry_may_follow=True
+        )
         # The image lane completes synchronously under a fast port, so its
         # stochastic refusals surface here rather than in the resume pass.
         _maybe_retry_stochastic(
@@ -1004,7 +1008,12 @@ def run_generation_stage(
 
 
 def _record_variant_outcome(
-    conn: Any, stage_id: int, result: dict[str, Any], outcome: dict[str, Any]
+    conn: Any,
+    stage_id: int,
+    result: dict[str, Any],
+    outcome: dict[str, Any],
+    *,
+    retry_may_follow: bool = False,
 ) -> None:
     """
     A finished variant: selected, or dead-lettered with its verdicts.
@@ -1014,6 +1023,33 @@ def _record_variant_outcome(
     stage failed, take it out of the resumable set and page an operator about
     the safety gate working. What it must NOT do is leave the item eligible for
     another tick -- regenerating an item the gates refused is a spend loop.
+
+    `retry_may_follow` -- THE DEAD LETTER WAITS FOR THE LAST ATTEMPT.
+    ------------------------------------------------------------------
+    A dead letter means A HUMAN MUST LOOK AT THIS: it is the row that says a run
+    stopped and was never finished. That is false while `_maybe_retry_stochastic`
+    is about to re-render the same brief on its own, and the cost of saying it
+    anyway is not cosmetic. `orchestrator/main.py` benches an entire asset after
+    three unresolved dead letters in six hours, and with
+    `MAX_STOCHASTIC_ATTEMPTS_BY_KIND["image"] == 4` a SINGLE item working
+    through its own retry ladder could write three.
+
+    Measured 2026-09-19: word-match was skipped at 20:02 and 20:32 local with
+    "3 unresolved dead letters in the last 6h" while gin rummy and clickbid kept
+    ticking -- and two of the three had already been re-rolled automatically,
+    one of them IN FLIGHT at the moment the backoff benched the asset that was
+    going to collect it. The backoff is right and is untouched; a pipeline that
+    keeps dying must not get a new run and a new spend every thirty minutes.
+    What was wrong is the record it counts.
+
+    ONLY THE CALL SITES THAT ACTUALLY RETRY AFTERWARDS pass it. The two stage
+    passes call `_maybe_retry_stochastic` on the next line, so a deferral there
+    is a promise something keeps. The retry's OWN outcome (the recursive call at
+    the end of `_maybe_retry_stochastic`) does not: one tick performs one retry,
+    so a retry that fails synchronously is the end of the road even with budget
+    left on paper, and defaulting to False is what keeps that failure visible.
+    The default is the safe direction -- a caller that says nothing gets the
+    dead letter.
     """
     content_item_id = _content_item_of(conn, result["variant_id"])
     if result.get("is_selected"):
@@ -1048,6 +1084,27 @@ def _record_variant_outcome(
         content_item_id=content_item_id,
         asset_path=result.get("asset_path"),
     )
+
+    # THE BYTES ARE KEPT EITHER WAY, above; this decides only whether a human is
+    # told. `_stochastic_retry_plan` is the same call `_maybe_retry_stochastic`
+    # makes a moment from now, so the two cannot disagree about whether anything
+    # will follow. The `gate_failed` status and the tick's own `gate_failed`
+    # list are written regardless, so a deferred refusal is still visible on the
+    # item and in the stage output -- it just does not page anyone.
+    if retry_may_follow and _stochastic_retry_plan(conn, result) is not None:
+        log_event(
+            conn,
+            "generation.refusal_retryable",
+            content_item_id=content_item_id,
+            variant_id=result["variant_id"],
+            rejected_variant_path=kept_at,
+            why=(
+                "a stochastic gate refusal with attempts remaining -- the "
+                "re-render is automatic, so nothing here needs a human yet"
+            ),
+        )
+        return
+
     _dead_letter(
         conn,
         stage_id,
@@ -1184,6 +1241,59 @@ def _stochastic_only_failure(qa_json: dict[str, Any] | None) -> bool:
     )
 
 
+def _stochastic_retry_plan(
+    conn: Any, result: dict[str, Any]
+) -> dict[str, Any] | None:
+    """
+    The replay context an automatic re-render would use, or None if none will.
+
+    THE SINGLE ANSWER TO "WILL THIS BE RETRIED", consulted by the two places
+    that both used to decide it for themselves: `_record_variant_outcome`, which
+    must not page a human about a failure the system is about to handle, and
+    `_maybe_retry_stochastic`, which does the handling. Two copies of this
+    decision that disagreed would either lose a failure silently or restore the
+    defect this replaces.
+
+    Returns the resume context rather than a bool, so the caller that acts on it
+    does not load it twice and so "the replay record is missing" is decided in
+    one place: without it a retry would have to reconstruct the brief, and
+    reconstructed words are not the words the gates judged or the operator
+    approved.
+    """
+    if result.get("is_selected"):
+        return None
+    if not _stochastic_only_failure(result.get("qa_json")):
+        return None
+    failed_variant_id = int(result["variant_id"])
+    content_item_id = _content_item_of(conn, failed_variant_id)
+    attempts = int(
+        conn.execute(
+            "SELECT count(*) FROM content_variants WHERE content_item_id = %s",
+            (content_item_id,),
+        ).fetchone()[0]
+    )
+    kind = conn.execute(
+        "SELECT kind FROM content_items WHERE id = %s", (content_item_id,)
+    ).fetchone()[0]
+    max_attempts = _max_stochastic_attempts(kind)
+    if attempts >= max_attempts:
+        return None
+    try:
+        context = pipeline.resume_context(conn, failed_variant_id)
+    except LookupError:
+        # No replay record. A retry would have to reconstruct the brief, and
+        # reconstructed words are not the words the operator approved --
+        # the same refusal the resume pass makes for the same reason.
+        return None
+    return {
+        "context": context,
+        "content_item_id": content_item_id,
+        "failed_variant_id": failed_variant_id,
+        "attempts": attempts,
+        "max_attempts": max_attempts,
+    }
+
+
 def _maybe_retry_stochastic(
     conn: Any,
     stage_id: int,
@@ -1234,31 +1344,17 @@ def _maybe_retry_stochastic(
     variant, and a refusal before any variant row leaves the item at the
     terminal status the first failure already wrote.
     """
-    if result.get("is_selected"):
+    plan = _stochastic_retry_plan(conn, result)
+    if plan is None:
+        # Nothing to do, and nothing to record either: the outcome pass that
+        # ran a moment ago consulted THE SAME plan, found it None, and wrote
+        # the dead letter itself.
         return
-    if not _stochastic_only_failure(result.get("qa_json")):
-        return
-    failed_variant_id = int(result["variant_id"])
-    content_item_id = _content_item_of(conn, failed_variant_id)
-    attempts = int(
-        conn.execute(
-            "SELECT count(*) FROM content_variants WHERE content_item_id = %s",
-            (content_item_id,),
-        ).fetchone()[0]
-    )
-    kind = conn.execute(
-        "SELECT kind FROM content_items WHERE id = %s", (content_item_id,)
-    ).fetchone()[0]
-    max_attempts = _max_stochastic_attempts(kind)
-    if attempts >= max_attempts:
-        return
-    try:
-        context = pipeline.resume_context(conn, failed_variant_id)
-    except LookupError:
-        # No replay record. A retry would have to reconstruct the brief, and
-        # reconstructed words are not the words the operator approved --
-        # the same refusal the resume pass makes for the same reason.
-        return
+    context = plan["context"]
+    content_item_id = plan["content_item_id"]
+    failed_variant_id = plan["failed_variant_id"]
+    attempts = plan["attempts"]
+    max_attempts = plan["max_attempts"]
 
     failed_gates = [
         gate

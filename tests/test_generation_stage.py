@@ -908,17 +908,39 @@ def test_a_gate_failure_dead_letters_the_variant_and_the_stage_completes(
     assert qa["vision_qa"]["passed"] is False
     assert all(r[1] is False for r in rows)
 
-    payload = db_conn.execute(
+    # ONE dead letter, for the LAST attempt -- not one per refused render.
+    #
+    # A dead letter means a human must look at this, and that is false while the
+    # system is about to re-render the same brief itself. The first refusal logs
+    # `generation.refusal_retryable` and stays silent; the retry's refusal is
+    # the end of the road, so it is the one that pages. Before 2026-09-19 both
+    # wrote one, and three of those in six hours bench an entire asset through
+    # `orchestrator/main.py`'s failure backoff -- which a single image item
+    # working through its four attempts can do on its own.
+    letters = db_conn.execute(
         "SELECT error_payload FROM dead_letter WHERE stage_id = %s ORDER BY id",
         (seeded["stage_id"],),
-    ).fetchone()[0]
+    ).fetchall()
+    assert len(letters) == 1, letters
+    payload = letters[0][0]
     if isinstance(payload, str):
         payload = json.loads(payload)
     assert payload["reason"] == "qa_gates_failed"
-    assert payload["variant_id"] == variant_id
+    assert payload["variant_id"] == rows[-1][0]
     # The verdicts travel WITH the dead letter, so an operator reading it at 3am
     # learns which gate refused without a second query.
     assert payload["qa_json"]["vision_qa"]["passed"] is False
+
+    # The deferred one is not lost, it is just not a page: the event records
+    # which render was refused and where its bytes were kept.
+    deferred = db_conn.execute(
+        "SELECT detail FROM events WHERE category = 'generation.refusal_retryable'"
+    ).fetchall()
+    assert len(deferred) == 1
+    detail = deferred[0][0]
+    if isinstance(detail, str):
+        detail = json.loads(detail)
+    assert detail["variant_id"] == variant_id
 
     assert db_conn.execute(
         "SELECT status FROM content_items WHERE id = %s", (seeded["item_id"],)
@@ -1095,6 +1117,18 @@ def test_a_safety_refusal_is_never_retried(seeded, db_conn, background, tmp_path
     assert count == 1
     assert db_conn.execute(
         "SELECT count(*) FROM events WHERE category = 'generation.stochastic_retry'"
+    ).fetchone()[0] == 0
+
+    # And it PAGES on the first refusal, because nothing will follow it. The
+    # deferral added 2026-09-19 is conditional on a retry actually coming; a
+    # deliberate refusal has none, so the dead letter is written immediately and
+    # no `refusal_retryable` event is logged.
+    assert db_conn.execute(
+        "SELECT count(*) FROM dead_letter WHERE stage_id = %s",
+        (seeded["stage_id"],),
+    ).fetchone()[0] == 1
+    assert db_conn.execute(
+        "SELECT count(*) FROM events WHERE category = 'generation.refusal_retryable'"
     ).fetchone()[0] == 0
 
 
