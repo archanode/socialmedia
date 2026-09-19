@@ -49,6 +49,7 @@ __all__ = [
     "RegenerationParentNotTerminal",
     "RegenerationAlreadyLive",
     "RegenerationReasonRequired",
+    "RegenerationParentRetired",
     "TERMINAL_STATUSES",
     "decline_item",
     "regenerate_item",
@@ -92,6 +93,64 @@ TERMINAL_STATUSES = (
 LIVE_STATUSES = ("planned", "draft", "generated", "approved")
 
 
+class RegenerationParentRetired(ValueError):
+    """
+    The parent hangs off a strategy that was rolled back. Cloning it would
+    republish the reasoning that was retired.
+    """
+
+
+def _refuse_retired_parent(conn: Any, parent_item_id: int) -> None:
+    """
+    Refuse to clone an item whose tactic belongs to a `rolled_back` strategy.
+
+    WHY THIS EXISTS, and it is my own mistake on 2026-09-18 rather than a
+    hypothetical. Word-match's `gate_failed` pile holds items from TWO eras: six
+    from the contaminated 2026-09-14 cascade that wrote gin rummy tactics for a
+    word game (strategies 37 and 38, rolled back), and eight from the clean
+    re-run (45 and 46). They are indistinguishable by status -- every one reads
+    `gate_failed` -- and I cloned item 54 out of the contaminated half without
+    looking, producing item 76 with `topic_cluster: hand_puzzle` for a game that
+    has no hands and no cards.
+
+    It never reached a page, and not because anything here stopped it: the
+    publish-side gate check refused it over an unrelated advisory-gate bug. A
+    post is not kept off a brand page by luck twice.
+
+    THE PATTERN THIS COMPLETES. `rolled_back` was already excluded from three
+    readers on 2026-09-15 -- vocabulary continuity (d52a10d), `_newest_channel_
+    strategy` and `_week_already_planned` (531e43d) -- each time because
+    something downstream was resurrecting retired reasoning. This is the fourth
+    reader, and the only one a HUMAN drives, which is exactly why it needed the
+    refusal rather than a note in a docstring.
+
+    An item with no tactic or no strategy is ALLOWED: `run_submit`'s hand-made
+    items have no lineage, and refusing them would be refusing a shape this
+    function is meant to serve. Only a strategy that is explicitly rolled back
+    is a refusal.
+    """
+    row = conn.execute(
+        "SELECT s.id, s.status FROM content_items i "
+        "JOIN tactics t ON t.id = i.tactic_id "
+        "JOIN strategies s ON s.id = t.strategy_id "
+        "WHERE i.id = %s",
+        (parent_item_id,),
+    ).fetchone()
+    if row is None:
+        return
+    strategy_id, status = int(row[0]), str(row[1] or "")
+    if status != "rolled_back":
+        return
+    raise RegenerationParentRetired(
+        f"item {parent_item_id} hangs off strategy {strategy_id}, which is "
+        f"ROLLED BACK. Regenerating it would re-run reasoning somebody "
+        f"deliberately retired -- and a retired strategy is retired because its "
+        f"content was wrong for this asset, not because the render failed. "
+        f"Clone an item from a live strategy, or re-run the cascade if the "
+        f"whole week needs replacing."
+    )
+
+
 def regenerate_item(
     conn: Any,
     parent_item_id: int,
@@ -115,6 +174,8 @@ def regenerate_item(
             "parent failed. An item in the calendar with no account of why it "
             "is there cannot be explained by whoever finds it next."
         )
+
+    _refuse_retired_parent(conn, parent_item_id)
 
     parent = conn.execute(
         "SELECT id, asset_id, tactic_id, kind, planned_for, is_exploration, status "

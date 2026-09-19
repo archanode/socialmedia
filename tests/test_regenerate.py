@@ -302,3 +302,75 @@ def test_declined_is_spelled_differently_from_every_other_ending():
 
     assert len({STATUS_DECLINED, STATUS_GATE_FAILED, "refused"}) == 3
     assert STATUS_DECLINED in TERMINAL_STATUSES
+
+# ---------------------------------------------------------------------------
+# A retired parent is never cloned (2026-09-19)
+# ---------------------------------------------------------------------------
+
+
+class _LineageConn:
+    """Returns one (strategy_id, status) row, or None for no lineage."""
+
+    def __init__(self, row):
+        self._row = row
+
+    def execute(self, *_a, **_k):
+        row = self._row
+
+        class _Cur:
+            def fetchone(self):
+                return row
+
+        return _Cur()
+
+
+def test_an_item_from_a_rolled_back_strategy_is_refused():
+    """
+    MY OWN MISTAKE, 2026-09-18. Word-match's `gate_failed` pile holds two eras
+    that are indistinguishable by status: six items from the contaminated
+    09-14 cascade that wrote gin rummy tactics for a WORD GAME (strategies 37
+    and 38, rolled back), and eight from the clean re-run. I cloned item 54 out
+    of the contaminated half without looking and produced item 76 with
+    `topic_cluster: hand_puzzle` -- for a game with no hands and no cards.
+
+    It never reached a page, and not because anything stopped it on purpose:
+    the publish-side gate check refused it over an unrelated advisory-gate bug.
+    A post is not kept off a brand page by luck twice.
+    """
+    from ops.regenerate import RegenerationParentRetired, _refuse_retired_parent
+
+    with pytest.raises(RegenerationParentRetired) as excinfo:
+        _refuse_retired_parent(_LineageConn((37, "rolled_back")), 54)
+    assert "ROLLED BACK" in str(excinfo.value)
+    assert "37" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("status", ["draft", "active", "superseded"])
+def test_a_live_strategy_is_cloneable(status):
+    from ops.regenerate import _refuse_retired_parent
+
+    _refuse_retired_parent(_LineageConn((45, status)), 60)  # must not raise
+
+
+def test_an_item_with_no_lineage_is_allowed():
+    """
+    `run_submit`'s hand-made items have no tactic and no strategy. Refusing
+    them would refuse a shape this function exists to serve -- only an
+    explicitly rolled-back strategy is a refusal.
+    """
+    from ops.regenerate import _refuse_retired_parent
+
+    _refuse_retired_parent(_LineageConn(None), 1)  # must not raise
+
+
+def test_the_guard_runs_before_the_parent_is_read():
+    """
+    Ordering, because a refusal that happens after the clone has been shaped is
+    a refusal that can be skipped by a future reordering.
+    """
+    import inspect
+
+    from ops import regenerate
+
+    src = inspect.getsource(regenerate.regenerate_item)
+    assert src.index("_refuse_retired_parent") < src.index("SELECT id, asset_id")
