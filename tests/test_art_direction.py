@@ -1105,3 +1105,79 @@ def test_the_brief_reader_does_not_call_itself():
         if not line.startswith("def ")
     )
     assert "recent_brief_refusals(" not in body
+
+# ---------------------------------------------------------------------------
+# Recognition without a face (2026-09-19)
+# ---------------------------------------------------------------------------
+#
+# The operator weighed the Art Director's measured no-faces rule against the
+# GRS playbook, which calls a recognisable face the strongest scroll-stopper
+# there is, and kept the rule: "FIND DIFFERENT WAYS TO ACHIEVE THE SAME
+# RECOGNITION EFFECT ... SO THE TARGET MARKET AUDIENCE USER FEELS THESE POSTS
+# AND VIDEOS REALLY RELATE WITH THEM."
+#
+# A ban with no craft attached produces stock footage, which is the failure
+# these assert against.
+
+
+def _charter():
+    from generation.art_direction import _DIRECTION_CHARTER
+
+    return _DIRECTION_CHARTER
+
+
+def test_the_charter_answers_HOW_and_not_only_what_is_forbidden():
+    charter = _charter()
+    assert "RECOGNITION WITHOUT A FACE" in charter
+    # Six named vectors, because one substitution repeated is a style, not a
+    # technique -- and the good frames use several at once.
+    for vector in (
+        "HANDS CARRY AGE",
+        "THE ROOM IS A PORTRAIT",
+        "SHOOT FROM HER POSITION",
+        "THE SCREEN IS THE FACE",
+        "THE BODY SPEAKS",
+        "THE WORDS ARE THE VOICE",
+    ):
+        assert vector in charter, vector
+
+
+def test_it_names_what_a_faceless_frame_must_NOT_become():
+    """
+    The failure mode is not "a face got in"; it is a frame that is faceless AND
+    person-less -- anonymous hands on a white surface, a floating phone, a set
+    nobody lives in. Thirteen of fifteen audience personas rejected exactly
+    that frame on 2026-09-11, so this is measured rather than asserted.
+    """
+    charter = _charter()
+    assert "WHAT THIS RULES OUT" in charter
+    assert "person-less" in charter
+
+
+def test_it_binds_both_lanes_because_the_charter_is_one_system_prompt():
+    """
+    `_DIRECTION_CHARTER` is the system prompt for EVERY art-direction call, so
+    this reaches stills as well as video. The wording has to be true in both:
+    a face is refused outright on video and merely the weaker choice on a still.
+    """
+    charter = _charter()
+    assert "BOTH lanes" in charter
+    assert "explicit adult age" in charter
+
+
+def test_the_recognition_cues_defer_to_the_asset_rather_than_naming_one_audience():
+    """
+    The technique is portfolio-wide; WHICH mug, WHICH room and WHOSE hands are
+    the asset's business. A charter that named a 45-year-old woman's kitchen
+    would be the one-asset bug again -- ClickBid's audience is not hers.
+    """
+    charter = _charter()
+    assert "from this asset's own record and playbook" in charter
+    assert "wallpaper to another" in charter
+
+
+def test_the_measured_ban_itself_is_untouched():
+    """The craft is added BESIDE the rule, never in place of it."""
+    charter = _charter()
+    assert "NO FACES IN VIDEO" in charter
+    assert "refused as possibly under-age" in charter
