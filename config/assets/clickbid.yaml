@@ -515,6 +515,28 @@ channels:
 # There is no deeper URL by design: the "Add to Wallet" and "Start earning"
 # controls resolve to `#start` and are handled client-side, so the homepage IS
 # the landing page.
+# ------------------------------------------------------------- gameplay
+# The REAL product on the screen, for any scene showing a phone or a laptop.
+#
+# OPERATOR RULING, 2026-09-20: "same concept like what we did in gin rummy super
+# and word match ... if you see hands holding phone and interacting with it,
+# they show in it the clickbid.io content".
+#
+# `orientation: any` -- and the difference from the two games is the point.
+# They are landscape GAMES, so a vertical phone is wrong about the product and
+# is refused. ClickBid is a web product used on a phone in the hand and on a
+# laptop at a desk, so neither orientation is wrong and enforcing one would
+# refuse good renders for no reason.
+#
+# What each creative SHOWS lives in `config/assets/creatives/clickbid.yaml`,
+# because these are UI fragments whose meaning is not visible from a filename --
+# and because the referral creative carries a link the caption is required to
+# repeat.
+gameplay:
+  screenshots_dir: "creatives/clickbid.io"
+  orientation: any
+  fit: contain
+
 attribution:
   provider: none
 

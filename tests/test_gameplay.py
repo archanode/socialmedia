@@ -266,11 +266,175 @@ def test_the_same_item_always_shows_the_same_moment():
     assert first == screenshot_for(4242, "ginrummysuper")
 
 
-def test_an_asset_with_no_gameplay_block_is_not_configured_rather_than_broken():
+def test_an_asset_with_no_block_is_not_configured_rather_than_broken():
     """
-    clickbid has no game, so it has no block and no phone-screen rule. That is a
-    legitimate state, distinct from an asset that shows gameplay and has none.
+    "This asset shows no screen" and "this asset shows a screen and has nothing
+    to put on it" are different states with different fixes, and only the second
+    is a gap.
+
+    Checked against an asset that HAS no record, because all three live assets
+    now declare a block -- clickbid gained one on 2026-09-20 when the operator
+    supplied creatives for it, which is the whole point of the block being
+    config rather than code.
     """
-    assert gameplay_config("clickbid") is None
+    assert gameplay_config("no-such-asset") is None
     with pytest.raises(GameplayUnavailable):
-        screenshots_for("clickbid")
+        screenshots_for("no-such-asset")
+
+
+@pytest.mark.parametrize("slug", ["ginrummysuper", "word-match"])
+def test_both_games_have_landscape_captures(slug):
+    """
+    The operator's own captures, checked as the evidence they are.
+
+    Every one is 2048x945 -- 2.17:1 -- which is what a modern phone held
+    HORIZONTALLY produces. That measurement is the reason for the landscape
+    rule rather than a restatement of it, and it holds for both games.
+
+    Word Match's arrived on 2026-09-20 while this module was being built; until
+    they did, the asset refused by name rather than falling back to inventing a
+    screen, which is the behaviour a future empty folder still gets.
+    """
+    shots = screenshots_for(slug)
+    assert len(shots) >= 8, f"{slug} has only {len(shots)} captures"
+    for path in shots:
+        with Image.open(path) as image:
+            assert image.width > image.height, f"{path.name} is not landscape"
+            assert image.width / image.height > 2.0, (
+                f"{path.name} is {image.width}x{image.height}; a phone held "
+                f"horizontally gives about 2.17:1"
+            )
+
+
+# ---------------------------------------------------------------------------
+# 5. ClickBid: creatives with MEANING, and a link the caption must repeat
+# ---------------------------------------------------------------------------
+
+
+def test_every_clickbid_creative_carries_a_description_written_from_the_image():
+    """
+    "first understand the content of the image so the post copy will be
+    relevant to it."
+
+    A folder of PNGs tells a copywriter nothing. A caption written beside
+    "Screenshot 2026-09-20 111243.png" is written blind and would talk about
+    earning money next to a picture of a loyalty tier -- so every entry carries
+    a description, and every described file exists.
+    """
+    from generation.gameplay import manifest_for
+
+    entries = manifest_for("clickbid")
+    assert len(entries) >= 14, entries
+    for creative in entries:
+        assert creative.path.is_file(), f"{creative.path} is described but absent"
+        assert len(creative.description) > 40, (
+            f"{creative.shows} has no real description; the copywriter would be "
+            f"writing blind"
+        )
+        assert creative.shows, creative.path.name
+
+
+def test_the_refer_a_friend_creative_requires_its_own_link_in_the_caption():
+    """
+    THE OPERATOR'S EXPLICIT INSTRUCTION, 2026-09-20: "if you are using the refer
+    a friend image there, you have to include in the text the actual referral
+    link that shows in the image."
+
+    The link is PRINTED IN THE PICTURE, so a post carrying the image without it
+    shows somebody a link they can read and cannot click. Enforced before the
+    render is composited, and the required string is the one really in the
+    image -- read off it, not invented.
+    """
+    from generation.gameplay import manifest_for
+
+    referral = next(
+        c for c in manifest_for("clickbid") if c.shows == "refer_a_friend"
+    )
+    assert referral.must_include == ("https://clickbid.io/r/CB-16798BFE",)
+    assert referral.missing_from("Refer a friend and get $1.") == (
+        "https://clickbid.io/r/CB-16798BFE",
+    )
+    assert referral.missing_from(
+        "Share it: https://clickbid.io/r/CB-16798BFE and you both win."
+    ) == ()
+    assert referral.missing_from(None) == referral.must_include
+
+
+def test_clickbid_is_not_held_to_the_games_landscape_rule():
+    """
+    The two games are landscape GAMES, so a vertical phone is wrong about the
+    product. ClickBid is a web product used on a phone in the hand and a laptop
+    at a desk, so enforcing an orientation would refuse renders that are not
+    wrong.
+    """
+    from generation.gameplay import gameplay_config
+
+    assert gameplay_config("clickbid").requires_landscape is False
+    assert gameplay_config("ginrummysuper").requires_landscape is True
+    assert gameplay_config("word-match").requires_landscape is True
+
+
+def test_a_wide_page_section_asks_for_a_wide_surface():
+    """
+    MEASURED FROM THE CREATIVES THEMSELVES. ClickBid's page sections run 1.15:1
+    to 5.75:1 -- strips cut from a desktop layout. Contained on a portrait phone
+    a 4.94:1 strip is an unreadable sliver between two black bands, which is a
+    worse advertisement than no screen at all. The offer tiles are 0.80-0.99 and
+    belong in a hand.
+    """
+    from generation.gameplay import manifest_for
+
+    by_name = {c.shows: c for c in manifest_for("clickbid")}
+    assert by_name["refer_a_friend"].suits_surface == "desktop"
+    assert by_name["popular_offers_live_feed"].suits_surface == "desktop"
+    assert by_name["offer_beast_go"].suits_surface == "phone"
+    # An explicit declaration always wins over the ratio: this creative says
+    # "You're on a computer" in its own copy, which no aspect ratio knows.
+    assert by_name["add_the_pass_steps"].surface == "desktop"
+
+
+def test_a_fragment_is_contained_rather_than_stretched(tmp_path):
+    """
+    Warping a 4.94:1 strip across a 16:10 screen would show a ClickBid nobody
+    has ever seen -- the same failure as inventing one. Contained, the fragment
+    keeps its proportions and the padding is its own background colour, so it
+    reads as more of the page.
+    """
+    from generation.gameplay import manifest_for
+
+    referral = next(
+        c for c in manifest_for("clickbid") if c.shows == "refer_a_friend"
+    )
+    with Image.open(referral.path) as source:
+        source_aspect = source.width / source.height
+
+    quad = [(120, 450), (960, 450), (960, 980), (120, 980)]
+    scene = scene_with_screen(tmp_path, quad, name="laptop.jpg")
+    out = place_gameplay(
+        scene, referral.path, tmp_path / "out.jpg", require_landscape=False, fit="contain"
+    )
+    placed = np.asarray(Image.open(out).convert("RGB"))
+
+    # The strip keeps its shape: its own background pads above and below it, so
+    # the screen's vertical middle carries content and its top band does not.
+    assert source_aspect > 4, "this test is about a WIDE fragment"
+    middle = placed[700:740, 200:900].astype(int)
+    top_band = placed[470:500, 200:900].astype(int)
+    assert middle.std() > top_band.std(), (
+        "the fragment appears stretched to fill -- the padded bands should be "
+        "flatter than the content"
+    )
+
+
+def test_no_key_colour_survives_around_the_edge_of_a_placed_screen(tmp_path):
+    """
+    The key's outer rim is antialiased against the bezel, so those pixels are
+    half magenta, fail the chroma test, and `np.where` leaves them -- drawing a
+    magenta HAIRLINE around the finished screen. Growing the mask covers it.
+    """
+    quad = [(150, 500), (930, 500), (930, 860), (150, 860)]
+    scene = scene_with_screen(tmp_path, quad, name="rim.jpg")
+    out = place_gameplay(scene, corner_pattern(tmp_path), tmp_path / "out.jpg")
+    assert not _key_mask(np.asarray(Image.open(out).convert("RGB"))).any(), (
+        "key colour survived in the output -- a magenta hairline will publish"
+    )

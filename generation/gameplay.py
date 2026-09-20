@@ -49,10 +49,14 @@ from generation import compliance
 __all__ = [
     "GAMEPLAY_KEY",
     "GAMEPLAY_KEY_HEX",
+    "CaptionMissingRequiredText",
+    "Creative",
     "GameplayUnavailable",
     "ScreenNotFound",
     "ScreenWrongOrientation",
+    "creative_for",
     "gameplay_config",
+    "manifest_for",
     "place_gameplay",
     "screenshot_for",
     "screenshots_for",
@@ -109,6 +113,10 @@ _MIN_KEY_LEVEL = 120
 #: it is a magenta object, a colour fringe, or a compression artifact.
 MIN_SCREEN_FRACTION = 0.004
 
+#: How far to grow the key mask before compositing, in pixels. See
+#: `_largest_region` -- this covers the antialiased rim, not the screen.
+_RIM_DILATION = 3
+
 #: The asset-record block naming this asset's gameplay materials.
 GAMEPLAY_KEY_NAME = "gameplay"
 
@@ -152,14 +160,163 @@ class ScreenNotFound(RuntimeError):
     """
 
 
+#: Where a per-asset creative manifest lives, if it has one.
+MANIFEST_DIR = (
+    pathlib.Path(__file__).resolve().parents[1] / "config" / "assets" / "creatives"
+)
+
+
+class CaptionMissingRequiredText(ValueError):
+    """
+    A caption omits something the creative it is placed beside REQUIRES.
+
+    THE CASE THAT CREATED THIS, operator 2026-09-20: "if you are using the refer
+    a friend image there, you have to include in the text the actual referral
+    link that shows in the image." The link is PRINTED IN THE PICTURE, so a post
+    that carries the image without the link shows somebody a link they can read
+    and cannot click.
+
+    Refused rather than patched. Appending the link to a caption the operator
+    already approved would publish words they did not read -- the same argument
+    `generation/copy.py` makes about the AI disclosure.
+    """
+
+
+@dataclass(frozen=True)
+class Creative:
+    """
+    One screen creative, with the description that makes a caption about it.
+
+    `description` is the load-bearing field and it is why a manifest exists at
+    all. A folder of PNGs tells a copywriter nothing: a caption written beside
+    "Screenshot 2026-09-20 111243.png" is written blind, and would talk about
+    earning money next to a picture of a loyalty tier. Every description in the
+    shipped manifest was written by READING the image.
+    """
+
+    path: pathlib.Path
+    shows: str
+    description: str
+    #: Strings the caption MUST contain when this creative is used.
+    must_include: tuple[str, ...] = ()
+    #: `offer` marks the single-offer tiles, which are for posts about one
+    #: specific offer rather than about the product.
+    category: str = "site"
+    #: `phone`, `desktop`, or `any` -- some creatives are framed for one.
+    surface: str = "any"
+
+    @property
+    def suits_surface(self) -> str:
+        """
+        The device this creative belongs on, from its own proportions.
+
+        MEASURED, NOT ASSUMED, and the measurement is what makes it necessary:
+        ClickBid's page sections run from 1.15:1 to 5.75:1 -- they are wide
+        strips cut from a desktop layout. Contained on a portrait phone screen a
+        4.94:1 strip is a legible-at-nothing sliver with black above and below
+        it, which is a worse advertisement than no screen at all.
+
+        So a wide creative asks for a WIDE surface: a laptop, or a phone held
+        landscape. The offer tiles are 0.80-0.99 and suit a phone in the hand.
+        An explicit `surface` in the manifest always wins -- the add-the-pass
+        creative literally says "You're on a computer", which no ratio knows.
+        """
+        if self.surface != "any":
+            return self.surface
+        try:
+            with Image.open(self.path) as image:
+                ratio = image.width / image.height
+        except OSError:
+            return "any"
+        return "desktop" if ratio >= 1.6 else "phone"
+
+    def missing_from(self, caption: str | None) -> tuple[str, ...]:
+        """Which required strings this caption does not carry."""
+        text = caption or ""
+        return tuple(item for item in self.must_include if item not in text)
+
+
+def manifest_for(asset_slug: str) -> tuple[Creative, ...]:
+    """
+    The asset's creative manifest, or empty when it has none.
+
+    Empty is a legitimate state: the two games have full-screen captures where
+    the picture IS the description -- a gin rummy hand is a gin rummy hand --
+    and no per-file copy guidance is needed. ClickBid's creatives are UI
+    fragments whose meaning is not visible from a filename, so they have one.
+    """
+    import yaml
+
+    path = MANIFEST_DIR / f"{asset_slug}.yaml"
+    if not path.is_file():
+        return ()
+    parsed = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    entries = parsed.get("creatives")
+    if not isinstance(entries, list):
+        return ()
+
+    config = gameplay_config(asset_slug)
+    root = config.directory if config else pathlib.Path(".")
+    out: list[Creative] = []
+    for entry in entries:
+        if not isinstance(entry, dict) or not entry.get("file"):
+            continue
+        required = entry.get("must_include") or ()
+        out.append(
+            Creative(
+                path=root / str(entry["file"]),
+                shows=str(entry.get("shows") or ""),
+                description=" ".join(str(entry.get("description") or "").split()),
+                must_include=tuple(str(v) for v in required),
+                category=str(entry.get("category") or "site"),
+                surface=str(entry.get("surface") or parsed.get("surface_default") or "any"),
+            )
+        )
+    return tuple(out)
+
+
+def creative_for(content_item_id: int, asset_slug: str) -> Creative | None:
+    """
+    Which creative this post uses, deterministically. None without a manifest.
+
+    Same seed rule as `screenshot_for` -- the same item always shows the same
+    thing, so a regenerated post is the post that was approved.
+    """
+    entries = tuple(c for c in manifest_for(asset_slug) if c.path.is_file())
+    if not entries:
+        return None
+    seed = int.from_bytes(
+        hashlib.sha256(f"{asset_slug}:creative:{content_item_id}".encode()).digest()[
+            :8
+        ],
+        "big",
+    )
+    return entries[seed % len(entries)]
+
+
 @dataclass(frozen=True)
 class GameplayConfig:
     """One asset's gameplay materials, as its record declares them."""
 
     #: Where the screenshots live, relative to the repository root.
     directory: pathlib.Path
-    #: How the phone is held when this game is played.
+    #: How the phone is held when this game is played. `any` for a product that
+    #: is legitimately used both ways.
     orientation: str
+    #: `fill` for a full-screen capture, `contain` for a UI fragment.
+    fit: str = "fill"
+
+    @property
+    def requires_landscape(self) -> bool:
+        """
+        Only a LANDSCAPE declaration is enforced.
+
+        The two games are landscape games, so a vertical phone is wrong about
+        the product. ClickBid is a web product used on a phone in the hand and a
+        laptop at a desk, so `any` enforces nothing -- refusing an orientation
+        that is not wrong would throw away good renders.
+        """
+        return self.orientation.strip().lower() in ("landscape", "horizontal")
 
     @property
     def is_landscape(self) -> bool:
@@ -190,6 +347,7 @@ def gameplay_config(asset_slug: str) -> GameplayConfig | None:
     return GameplayConfig(
         directory=root / str(directory),
         orientation=str(block.get("orientation") or "landscape"),
+        fit=str(block.get("fit") or "fill"),
     )
 
 
@@ -284,12 +442,20 @@ def _largest_region(mask: np.ndarray) -> np.ndarray:
     sizes = ndimage.sum(mask, labelled, range(1, count + 1))
     largest = labelled == (int(np.argmax(sizes)) + 1)
 
+    # GROWN BY A FEW PIXELS. The key's outer rim is antialiased against the
+    # phone's bezel, so those pixels are half magenta and fail the chroma test
+    # -- and `np.where` then leaves them untouched, drawing a magenta HAIRLINE
+    # around the finished screen. Dilating covers the rim with placed content;
+    # the cost is the creative bleeding a pixel or two onto the bezel, which is
+    # invisible, against a fringe that is not.
     # HOLES ARE SCREEN. A specular highlight on a rendered screen washes toward
     # white and stops being saturated enough to key, leaving a blank island in
     # the middle of the region -- which would be left as raw magenta-ish pixels
     # in the finished image. Anything fully enclosed by screen IS screen, so it
     # is filled rather than tested.
-    return ndimage.binary_fill_holes(largest)
+    return ndimage.binary_dilation(
+        ndimage.binary_fill_holes(largest), iterations=_RIM_DILATION
+    )
 
 
 def _corners(mask: np.ndarray) -> list[tuple[float, float]]:
@@ -377,12 +543,44 @@ def _perspective_coefficients(
     )
 
 
+def _quad_aspect(corners: list[tuple[float, float]]) -> float:
+    """The screen's own width-to-height ratio, along its own edges."""
+    top = np.hypot(corners[1][0] - corners[0][0], corners[1][1] - corners[0][1])
+    left = np.hypot(corners[3][0] - corners[0][0], corners[3][1] - corners[0][1])
+    return float(top / left) if left else 1.0
+
+
+def _contained(shot: Image.Image, *, aspect: float) -> Image.Image:
+    """
+    Letterbox `shot` onto a ground of its own colour, at the screen's aspect.
+
+    The ground is sampled from the creative's top-left pixel rather than set to
+    black: ClickBid's sections are cut from a near-black page, and padding with
+    that exact value makes the fragment read as part of a page instead of as a
+    picture pasted onto a screen.
+    """
+    if aspect <= 0:
+        return shot
+    width, height = shot.size
+    if width / height > aspect:
+        canvas_size = (width, max(1, int(round(width / aspect))))
+    else:
+        canvas_size = (max(1, int(round(height * aspect))), height)
+    canvas = Image.new("RGB", canvas_size, shot.getpixel((0, 0)))
+    canvas.paste(
+        shot,
+        ((canvas_size[0] - width) // 2, (canvas_size[1] - height) // 2),
+    )
+    return canvas
+
+
 def place_gameplay(
     scene_path: str | pathlib.Path,
     screenshot_path: str | pathlib.Path,
     out_path: str | pathlib.Path,
     *,
     require_landscape: bool = True,
+    fit: str = "fill",
 ) -> pathlib.Path:
     """
     Put the real screenshot on the key-coloured screen in `scene_path`.
@@ -411,6 +609,22 @@ def place_gameplay(
 
     corners = _corners(mask)
     shot = Image.open(screenshot_path).convert("RGB")
+
+    # CONTAIN, NOT STRETCH, when the creative is not a full screen.
+    #
+    # The games' captures fill a phone: 2048x945 into a 2.17:1 screen is the
+    # same picture. ClickBid's creatives are UI FRAGMENTS cut from a page --
+    # aspect ratios from 0.80 to 5.75 -- and warping a 5.75:1 strip across a
+    # whole screen would show a ClickBid nobody has ever seen, which is the same
+    # failure as inventing one.
+    #
+    # So a fragment is letterboxed onto a ground sampled from its OWN corner
+    # pixel. Every ClickBid creative sits on the site's near-black ground, so
+    # the padding reads as more of the page rather than as a border.
+    if fit == "contain":
+        shot = _contained(shot, aspect=_quad_aspect(corners))
+    elif fit != "fill":
+        raise ValueError(f"fit must be 'fill' or 'contain', not {fit!r}")
 
     # THE PHONE IS HELD HORIZONTALLY, checked rather than assumed. Both games
     # are landscape games; a portrait screen means the render ignored the

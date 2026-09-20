@@ -1,0 +1,164 @@
+# =============================================================================
+#  ClickBid screen creatives — what each one SHOWS, so the copy can be about it.
+# =============================================================================
+#
+# OPERATOR RULING, 2026-09-20:
+#
+#   "if you see hands holding phone and interacting with it, they show in it
+#    the clickbid.io content ... when using creatives from the clickbid.io
+#    folder first understand the content of the image so the post copy will be
+#    relevant to it, and if you are using the refer a friend image there, you
+#    have to include in the text the actual referral link that shows in the
+#    image."
+#
+# THIS FILE IS WHY THAT IS POSSIBLE. A folder of PNGs tells the copywriter
+# nothing — a caption written beside "Screenshot 2026-09-20 111243.png" is
+# written blind, and the post would talk about earning money next to a picture
+# of a loyalty tier. Every `description` below was written by READING the image,
+# not by guessing from the filename, and it is what travels into the copy call.
+#
+# `must_include` is ENFORCED, not advisory. A caption that omits a required
+# string is REFUSED before it can be composited, the same way a missing AI
+# disclosure is. The referral image is the case the operator named: the link is
+# printed in the picture, so a post using it that does not carry the link is a
+# post showing somebody a link they cannot click.
+#
+# FIT: these are UI FRAGMENTS, not full screens — aspect ratios run from 0.80 to
+# 5.75 — so they are CONTAINED on the screen rather than stretched to fill it,
+# padded with their own background. Stretching a 5.75:1 strip over a phone
+# screen would show a ClickBid nobody has ever seen, which is the same failure
+# as inventing one.
+
+surface_default: any
+
+creatives:
+  # ---------------------------------------------------------------- headline
+  - file: "Screenshot 2026-09-20 110524.png"
+    shows: nav_hero
+    description: >-
+      The site's top strip: the line "Play games. Earn real money." with three
+      tabs beside it — Games & Apps, Surveys, Offers. It is the shortest,
+      plainest statement of what ClickBid is, and it names all three ways to
+      earn rather than only the games.
+
+  - file: "Screenshot 2026-09-20 110951.png"
+    shows: hero_turn_play_into_pay
+    description: >-
+      The hero: "Turn play into pay." beside a phone showing the ClickBid
+      wallet pass — EARNED SO FAR $2.45, POINTS 1,050, with "balance updates on
+      your lock screen" underneath. The body copy says ClickBid lives in the
+      phone's wallet with no app to install. The no-install point is the
+      differentiator here; the pass is the product.
+
+  # ------------------------------------------------------------- how it works
+  - file: "Screenshot 2026-09-20 111018.png"
+    shows: how_it_works_three_steps
+    description: >-
+      "How it works" in three steps — STEP 1, 10 SECONDS: add the pass to Apple
+      Wallet or the Android home screen, welcome credit lands instantly. STEP 2,
+      THE FUN PART: open the earning hub, pick a featured game, reach the listed
+      milestone (install, level 10, first win). STEP 3, PAYDAY: points land
+      automatically and are redeemed from the hub. Use it when the post has to
+      answer "what would I actually have to do".
+
+  - file: "Screenshot 2026-09-20 111208.png"
+    shows: add_the_pass_steps
+    description: >-
+      The two-step onboarding as seen ON A COMPUTER — Step 1 says the hub works
+      right there with no pass needed, and offers a QR code to add the wallet
+      pass to a phone on the same account. Step 2 is a large "Open your earning
+      hub" button. The footer reads "18+ · One account per person."
+      The desktop framing and the QR are the point: this one is for a scene at a
+      laptop, not in a hand.
+    surface: desktop
+
+  # ------------------------------------------------------------------ earning
+  - file: "Screenshot 2026-09-20 111044.png"
+    shows: popular_offers_live_feed
+    description: >-
+      "Popular Offers Right Now" — six live offers with their real payouts:
+      Word Trip $164, Word Connect $127, Eatventure $119, Word Search Explorer
+      $90.66, Tile Match Puzzle $58.60, Crossword Go! $52.52. The subhead says
+      every goal pays on its own and you do not need to finish them all. The
+      spread of amounts is the story: this is the strongest proof the payouts
+      are specific and real rather than a promise.
+
+  - file: "Screenshot 2026-09-20 110607.png"
+    shows: balance_and_cashout_progress
+    description: >-
+      The balance card: BALANCE $1.00, 1,000 pts, with the conversion stated
+      plainly — 1,000 pts = $1, minimum cashout $10 — a progress bar, and
+      "$9.00 to cash out" beneath it. A "Cash out" button sits to the right.
+      This is the honest early-account view: a real balance, a real distance to
+      go, and the maths visible.
+
+  - file: "Screenshot 2026-09-20 111110.png"
+    shows: cashout_methods
+    description: >-
+      "Cash out your way" — PayPal, Amazon and Visa card, with "minimum $10 ·
+      most payouts reviewed within 72h". Use it when the post's question is
+      "how do I actually get the money out", which is the objection that stops
+      most sign-ups.
+
+  - file: "Screenshot 2026-09-20 110647.png"
+    shows: clickbid_club_tier
+    description: >-
+      The ClickBid Club loyalty card at the ROOKIE tier: ten empty mission
+      punches, "10 missions to BRONZE", and the reward for getting there —
+      "+2% on every mission · 60h cashouts". Zero missions punched, so it is a
+      picture of the beginning rather than of somebody already winning.
+
+  # ------------------------------------------------------------------ welcome
+  - file: "Screenshot 2026-09-20 111146.png"
+    shows: welcome_credit
+    description: >-
+      The post-signup confirmation — "You're in!" with a party emoji, and
+      "Your $1.00 welcome credit is on the pass. Add it to your wallet, then
+      open the hub to start earning." A small, concrete first reward rather
+      than a headline number.
+
+  # -------------------------------------------------------------- referral
+  - file: "Screenshot 2026-09-20 111243.png"
+    shows: refer_a_friend
+    description: >-
+      The Refer a friend panel: "Share your link — when a friend joins, you get
+      $1. Every friend. Automatically." with the real referral link in a field
+      beside Copy and Share buttons.
+    # THE OPERATOR'S EXPLICIT INSTRUCTION. The link is PRINTED IN THE PICTURE,
+    # so a post carrying this creative and not the link shows somebody a link
+    # they can read and cannot click. Enforced before compositing.
+    must_include:
+      - "https://clickbid.io/r/CB-16798BFE"
+
+  # ------------------------------------------------------------ offer tiles
+  - file: "offers/Screenshot 2026-09-20 110447.png"
+    shows: offer_beast_go
+    category: offer
+    description: >-
+      A single offer tile: BEAST GO, a multiplayer board game, "earn up to
+      $65.96" across 9 goals, with a "Play & earn" button. The highest-paying
+      tile in the set.
+
+  - file: "offers/Screenshot 2026-09-20 1104474.png"
+    shows: offer_merge_islanders
+    category: offer
+    description: >-
+      A single offer tile: Merge Islanders, a magic puzzle game, "earn up to
+      $29.46" across 7 goals, with a "Play & earn" button.
+
+  - file: "offers/Screenshot 2026-09-20 110847.png"
+    shows: offer_coin_fantasy_go
+    category: offer
+    description: >-
+      A single offer tile: Coin Fantasy: GO!, "earn up to $14.82" across 14
+      goals — "Spin and Build, Create Your Fairy Tale World". The most goals of
+      any tile, so it is the one for a post about a longer run rather than a
+      quick win.
+
+  - file: "offers/Screenshot 2026-09-20 110815.png"
+    shows: offer_epic_blast_3d
+    category: offer
+    description: >-
+      A single offer tile: Epic Blast 3D, "Match and Collapse colorful blocks!",
+      "earn up to $7.54" across 8 goals. The smallest payout in the set, which
+      makes it the honest one for a post about starting small.

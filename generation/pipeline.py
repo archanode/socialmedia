@@ -873,12 +873,19 @@ def generate_variant(
     # out of shot on that lane rather than invent one.
     gameplay_source = downloaded[0] if downloaded else None
     if shows_gameplay and kind != "video":
+        slug = _asset_slug_for_id(conn, asset_id)
+        config = gameplay.gameplay_config(slug)
+        # A manifest entry wins over a bare screenshot pick: it is the same file
+        # list, chosen by the same seed, but it also carries what the picture
+        # SHOWS -- and the copywriter was briefed from that description, so the
+        # words and the picture have to be about the same creative.
+        chosen = gameplay.creative_for(content_item_id, slug)
         gameplay_source = gameplay.place_gameplay(
             downloaded[0],
-            gameplay.screenshot_for(
-                content_item_id, _asset_slug_for_id(conn, asset_id)
-            ),
+            chosen.path if chosen else gameplay.screenshot_for(content_item_id, slug),
             work / f"gameplay-{job_id}.jpg",
+            require_landscape=bool(config and config.requires_landscape),
+            fit=(config.fit if config else "fill"),
         )
 
     if kind == "video":

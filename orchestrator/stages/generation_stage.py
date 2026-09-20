@@ -74,6 +74,7 @@ from generation import (
     attribution,
     brand_kit as brand_kit_module,
     compliance,
+    gameplay,
     pipeline,
 )
 from generation import text_overlays
@@ -833,12 +834,39 @@ def run_generation_stage(
         attribution_url, link_in_caption = attribution.attribution_for_post(
             asset_slug, item["uuid"], platform=brief.platform
         )
+        # WHAT THE SCREEN SHOWS, BEFORE THE WORDS ARE WRITTEN.
+        #
+        # Operator ruling 2026-09-20: "first understand the content of the image
+        # so the post copy will be relevant to it". A caption written beside a
+        # filename is written blind -- it would talk about earning money next to
+        # a picture of a loyalty tier. The manifest's description is what the
+        # copywriter is told, and the SAME creative is placed downstream, so the
+        # words and the picture are about the same thing by construction.
+        creative = (
+            gameplay.creative_for(item["id"], asset_slug)
+            if brief.shows_gameplay
+            else None
+        )
+        occasion_brief = brief.occasion_brief
+        if creative is not None and creative.description:
+            occasion_brief = (
+                f"{brief.occasion_brief}\n\n"
+                f"ON THE SCREEN IN THIS POST: {creative.description}"
+            )
+            if creative.must_include:
+                required = "; ".join(creative.must_include)
+                occasion_brief += (
+                    f"\n\nTHE CAPTION MUST CONTAIN, VERBATIM: {required}. "
+                    f"It is printed in the picture, so a caption without it "
+                    f"shows the reader something they can read and cannot click."
+                )
+
         try:
             copy_set = write_copy(
                 conn,
                 asset_slug=asset_slug,
                 platform=brief.platform,
-                occasion_brief=brief.occasion_brief,
+                occasion_brief=occasion_brief,
                 # WR-04. `attribution_for_post` returns two things and the
                 # second is not decoration: an EXPLICIT `attribution_url`
                 # OVERRIDES the per-channel policy in `generate_copy` -- the
@@ -893,6 +921,28 @@ def run_generation_stage(
                 {"content_item_id": item["id"], "why": f"{type(exc).__name__}: {exc}"}
             )
             continue
+
+        # ...AND THE CAPTION IS CHECKED AGAINST IT. Refused rather than
+        # patched: appending the link afterwards would publish words the
+        # operator never approved, which is `generate_copy`'s own argument about
+        # the AI disclosure. One item's problem, so the tick survives it.
+        if creative is not None:
+            missing = creative.missing_from(copy_set.caption)
+            if missing:
+                conn.execute(
+                    "UPDATE content_items SET status = %s WHERE id = %s",
+                    (STATUS_GATE_FAILED, item["id"]),
+                )
+                outcome["gate_failed"].append(
+                    {
+                        "content_item_id": item["id"],
+                        "why": (
+                            f"the caption omits {list(missing)}, which "
+                            f"{creative.shows!r} prints in the picture"
+                        ),
+                    }
+                )
+                continue
 
         try:
             result = generate(
