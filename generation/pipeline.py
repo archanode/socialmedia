@@ -1490,6 +1490,231 @@ def generate_puzzle_variant(
     }
 
 
+#: `generation_jobs.model` for a cut made from a real screen recording.
+EXPLAINER_JOB_TYPE = "explainer_cut"
+
+
+def generate_explainer_variant(
+    conn: Any,
+    *,
+    content_item_id: int,
+    brand_kit: BrandKit,
+    recording: pathlib.Path,
+    window: tuple[float, float],
+    caption_lines: Sequence[str] = (),
+    caption: str | None = None,
+    platform: str | None = None,
+    attribution_url: str | None = None,
+    label: str = "v1",
+    classifier: Callable[..., Any] | None = None,
+    sandbox_personas: Sequence[PersonaRecord] | None = None,
+    sandbox_classifier: Callable[..., Any] | None = None,
+    work_dir: pathlib.Path | None = None,
+    max_seconds: float = assembly.MAX_DURATION_S,
+) -> dict[str, Any]:
+    """
+    A video post whose content IS the operator's screen recording.
+
+    OPERATOR, 2026-09-20: "you can use these videos not just inside a phone but
+    as a standalone video for explainer videos."
+
+    The puzzle card's argument, on the video lane: the most convincing thing
+    this system can show is the product actually working, and it does not need a
+    generated scene wrapped around it. A rules tutorial -- melds, deadwood,
+    forming words from a letter set -- explains the game better than any
+    photograph of somebody holding a phone, and costs no generation credits.
+
+    WHAT IS REUSED RATHER THAN REBUILT. `assembly.assemble` already scales and
+    PADS any source into 1080x1920 (`force_original_aspect_ratio=decrease`, then
+    pad), so a 2.21:1 landscape recording letterboxes into a 9:16 frame with no
+    new video code -- and it already burns captions, cuts the cover frame and
+    enforces the duration bounds. The cut is one clip instead of several; every
+    other step is the one the vendor lane takes.
+
+    THE WINDOW IS REQUIRED, for `gameplay_video.RecordingNotReviewed`'s reason:
+    two of the nine supplied recordings are paid prize wheels, and a lane that
+    took a whole file would publish one. The trim happens BEFORE anything else
+    touches the bytes, so no unapproved second ever reaches the encoder.
+    """
+    asset_id = _asset_id_for_item(conn, content_item_id)
+    _refuse_unsupported_format(conn, content_item_id)
+
+    cap_usd, window_days = settings.get_spend_cap()
+    check_spend_cap(conn, asset_id, cap_usd, window_days)
+
+    start, end = window
+    if not end > start:
+        raise GenerationFailed(
+            f"the approved window for {recording.name} is ({start}, {end}), "
+            f"which is not a window"
+        )
+    # BOUNDED BY THE APPROVAL FIRST and the format second. A cut may be shorter
+    # than the approved range but never longer, so the clamp is on the window's
+    # own length -- taking `max_seconds` from the start of a 9-second approval
+    # would run 21 seconds past it.
+    seconds = min(end - start, max_seconds)
+    if seconds < assembly.MIN_DURATION_S:
+        raise GenerationFailed(
+            f"{recording.name}'s approved window is {end - start:.1f}s and the "
+            f"lane's floor is {assembly.MIN_DURATION_S:.0f}s. Widen the review "
+            f"or use a different recording -- padding it to length would repeat "
+            f"footage to satisfy a number."
+        )
+
+    work = pathlib.Path(
+        work_dir or tempfile.mkdtemp(prefix=f"explainer-{content_item_id}-")
+    )
+    work.mkdir(parents=True, exist_ok=True)
+
+    variant_id = conn.execute(
+        "INSERT INTO content_variants (content_item_id, label, qa_json, is_selected) "
+        "VALUES (%s, %s, %s, false) RETURNING id",
+        (content_item_id, label, "{}"),
+    ).fetchone()[0]
+
+    request = {
+        "job_type": EXPLAINER_JOB_TYPE,
+        "recording": recording.name,
+        "window": [start, end],
+        "seconds": seconds,
+        "cost": {"credits": "0", "amount_usd": "0", "why": "operator footage"},
+    }
+    generation_job_id = conn.execute(
+        "INSERT INTO generation_jobs "
+        "(variant_id, provider, model, request_json, status, started_at) "
+        "VALUES (%s, %s, %s, %s, 'running', now()) RETURNING id",
+        (variant_id, LOCAL_PROVIDER, EXPLAINER_JOB_TYPE, _json(request)),
+    ).fetchone()[0]
+    conn.execute(
+        "INSERT INTO cost_ledger "
+        "(asset_id, agent_role, provider, category, amount_usd, ref_id) "
+        "VALUES (%s, %s, %s, 'generation', %s, %s)",
+        (
+            asset_id,
+            AGENT_ROLE,
+            LOCAL_PROVIDER,
+            Decimal("0"),
+            f"generation_job:{generation_job_id}",
+        ),
+    )
+
+    trimmed = gameplay_video.trim(recording, work / f"cut-{variant_id}.mp4",
+                                 start=start, seconds=seconds)
+
+    plan = assembly.AssemblyPlan(
+        clips=(trimmed,),
+        hook_index=0,
+        audio_source=assembly.SILENT,
+        captions=(),
+        cover_ts=min(1.0, seconds / 2),
+        font_path=brand_kit.font_path,
+    )
+    if caption_lines:
+        plan = dataclasses.replace(
+            plan,
+            captions=assembly.even_caption_windows(list(caption_lines), seconds),
+        )
+    assembled = assembly.assemble(
+        plan, work / f"explainer-{variant_id}.mp4", work_dir=work / "assembly"
+    )
+    rendered = assembled.video
+
+    verdicts = qa_gates.run_gates(
+        rendered,
+        conn=conn,
+        asset_id=asset_id,
+        caption=caption,
+        platform=platform,
+        asset_slug=(
+            _asset_slug_for_id(conn, asset_id) if caption is not None else None
+        ),
+        classifier=classifier,
+        brand_colors=", ".join(f"{k}={v}" for k, v in brand_kit.palette.items()),
+        # Nothing asked a model to render text, so there is no request for D-68
+        # to compare pixels against. The words on screen are the GAME's own.
+        expected_text=None,
+    )
+    selected = qa_gates.all_passed(verdicts)
+
+    # The panel judges a video from its COVER STILL -- it cannot open an mp4,
+    # and every sandbox verdict recorded for a video before that was understood
+    # was an artifact of handing it one.
+    sandbox_run = run_sandbox(
+        variant_id,
+        qa_gates.video_still(rendered),
+        default_panel() if sandbox_personas is None else sandbox_personas,
+        conn=conn,
+        asset_id=asset_id,
+        classifier=sandbox_classifier,
+        caption=caption,
+    )
+    if sandbox_run.aggregate is not None:
+        verdicts[SANDBOX_KEY] = qa_json_entry(sandbox_run.aggregate)
+
+    # D-69 DOES fire here. Video is a blocking lane, and this lane produces
+    # video -- a unanimous panel reject stops it exactly as it stops a generated
+    # cut. The footage being real does not make it the right post.
+    if blocks_publication(sandbox_run.aggregate, kind="video"):
+        selected = False
+        verdicts[SANDBOX_BLOCK_KEY] = {
+            "blocked": True,
+            "lane": "video",
+            "n_reject": sandbox_run.aggregate.n_reject,
+            "n_personas": sandbox_run.aggregate.n_personas,
+            "rank_score": sandbox_run.aggregate.rank_score,
+            "rule": "unanimous panel reject on a blocking lane (D-69)",
+        }
+
+    signed = c2pa_embed.embed_manifest(
+        rendered,
+        work / f"final-{variant_id}{rendered.suffix}",
+        model=EXPLAINER_JOB_TYPE,
+        # The provenance of this cut is the FILE and the seconds taken from it,
+        # which is the whole of what it is. A prompt digest would point at a
+        # prompt nobody wrote.
+        prompt_digest=c2pa_embed.digest_prompt(
+            f"{EXPLAINER_JOB_TYPE}:{recording.name}:{start}:{end}:{seconds}"
+        ),
+    )
+
+    conn.execute(
+        "UPDATE content_variants SET asset_path = %s, cover_path = %s, "
+        "caption_text = %s, attribution_url = %s, qa_json = %s, is_selected = %s, "
+        "generation_job_id = %s WHERE id = %s",
+        (
+            str(signed),
+            str(assembled.cover) if assembled.cover else None,
+            caption,
+            attribution_url,
+            _json(verdicts),
+            selected,
+            generation_job_id,
+            variant_id,
+        ),
+    )
+    conn.execute(
+        "UPDATE generation_jobs SET status = 'completed', completed_at = now(), "
+        "cost_usd = %s WHERE id = %s",
+        (Decimal("0"), generation_job_id),
+    )
+
+    return {
+        "variant_id": variant_id,
+        "generation_job_id": generation_job_id,
+        "generation_job_ids": [generation_job_id],
+        "job_id": None,
+        "job_ids": [],
+        "kind": "video",
+        "asset_path": str(signed),
+        "cover_path": str(assembled.cover) if assembled.cover else None,
+        "duration_s": assembled.duration_s,
+        "qa_json": verdicts,
+        "is_selected": selected,
+        "credits": Decimal("0"),
+        "cost_usd": Decimal("0"),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Resume: reading a variant's work back off the durable rows
 # ---------------------------------------------------------------------------

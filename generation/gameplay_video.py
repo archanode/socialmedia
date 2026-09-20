@@ -49,6 +49,7 @@ __all__ = [
     "RecordingNotReviewed",
     "place_gameplay_clip",
     "recording_for",
+    "trim",
 ]
 
 #: How strongly each frame's own measurement pulls the smoothed corner.
@@ -174,6 +175,44 @@ def recording_for(content_item_id: int, asset_slug: str) -> pathlib.Path | None:
         "big",
     )
     return clips[seed % len(clips)]
+
+
+def trim(
+    recording: pathlib.Path,
+    out_path: pathlib.Path,
+    *,
+    start: float,
+    seconds: float,
+) -> pathlib.Path:
+    """
+    Cut `seconds` from `start` of an approved recording.
+
+    THE FIRST THING THAT TOUCHES THE BYTES, so no unapproved second reaches an
+    encoder, a gate, a panel or a signature. Two of the nine recordings the
+    operator supplied are paid prize wheels; a lane that trimmed later would
+    have them in memory the whole way down.
+
+    Re-encoded rather than stream-copied. A copy can only cut on a keyframe, so
+    it would silently move the start of the window -- and the whole point of the
+    window is that its edges were chosen by somebody watching.
+    """
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    result = subprocess.run(
+        [
+            str(FFMPEG), "-v", "error", "-y",
+            "-ss", f"{start:.3f}", "-i", str(recording),
+            "-t", f"{seconds:.3f}",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18",
+            "-an", str(out_path),
+        ],
+        capture_output=True, text=True, timeout=600,
+    )
+    if result.returncode != 0 or not out_path.is_file():
+        raise ClipUnreadable(
+            f"could not trim {recording.name} at {start:.1f}s: "
+            f"{result.stderr[:300]}"
+        )
+    return out_path
 
 
 def _frames(
