@@ -1178,6 +1178,249 @@ def generate_variant(
     }
 
 
+#: `generation_jobs.provider` for a card this machine drew.
+#:
+#: NOT "higgsfield", and the distinction is the forensic record rather than
+#: bookkeeping: D-50 publishes only media with a `generation_jobs` row, and a
+#: row claiming a vendor produced bytes the vendor never saw would make that
+#: lineage a lie in exactly the column an audit reads.
+LOCAL_PROVIDER = "local"
+
+#: `generation_jobs.model` for the same. Names the renderer, so a row says what
+#: drew it rather than only that a machine did.
+PUZZLE_JOB_TYPE = "puzzle_card"
+
+
+def generate_puzzle_variant(
+    conn: Any,
+    *,
+    content_item_id: int,
+    brand_kit: BrandKit,
+    letters: str,
+    headline: str,
+    cta: str | None = None,
+    answer_slots: int | None = None,
+    layout: str = "feed",
+    caption: str | None = None,
+    platform: str | None = None,
+    attribution_url: str | None = None,
+    label: str = "v1",
+    classifier: Callable[..., Any] | None = None,
+    sandbox_personas: Sequence[PersonaRecord] | None = None,
+    sandbox_classifier: Callable[..., Any] | None = None,
+    work_dir: pathlib.Path | None = None,
+) -> dict[str, Any]:
+    """
+    One puzzle card, DRAWN, taken to a selected `content_variants` row.
+
+    The same destination as `generate_variant` and the same return shape, by a
+    path with no vendor in it: no brief, no pricing, no submit, no poll, no
+    download. `generation/puzzle_card.py` carries why this format is drawn
+    rather than generated -- in short, the image model garbled Word Match's
+    letters 41% of the time and the operator's own playbook asks for a template.
+
+    WHY THIS IS A SIBLING AND NOT A BRANCH IN `generate_variant`. That function
+    is where every live post in this system is made, and its first 230 lines are
+    REQ-025's brief gate, REQ-009's per-clip cap re-check and REQ-014's
+    resume-never-resubmits rule -- the three controls that stop an agent
+    smuggling text to a model, a shot list overshooting the cap, and a crash
+    paying twice. A local render needs none of them and satisfies all three
+    vacuously, so wrapping that span in a conditional would put a bypass through
+    the middle of the safety machinery to serve a path that has nothing to
+    bypass.
+
+    WHAT IS DUPLICATED, AND IT IS DELIBERATE: the gates, the sandbox, the D-69
+    block, the C2PA signature and the record write are the same sequence in the
+    same order as the vendor lane's tail. That is real duplication with a real
+    cost -- a change to gate ordering has to be made twice -- and it is the
+    lesser of the two risks available today, because the alternative is
+    extracting a tail that `test_the_sandbox_call_sits_between_the_gates_and_
+    the_selectable_write` guards BY LINE POSITION, in a session that cannot
+    afford to be wrong about it. If a third lane ever appears, extract then.
+
+    THE CAP IS STILL CHECKED even though the render is free, and that is not
+    ceremony: the gates below make model calls and the sandbox panel makes
+    fifteen. "No generation spend" is not "no spend".
+    """
+    from generation.puzzle_card import render_puzzle_card
+
+    asset_id = _asset_id_for_item(conn, content_item_id)
+    _refuse_unsupported_format(conn, content_item_id)
+
+    cap_usd, window_days = settings.get_spend_cap()
+    check_spend_cap(conn, asset_id, cap_usd, window_days)
+
+    work = pathlib.Path(
+        work_dir or tempfile.mkdtemp(prefix=f"puzzle-{content_item_id}-")
+    )
+    work.mkdir(parents=True, exist_ok=True)
+
+    variant_id = conn.execute(
+        "INSERT INTO content_variants (content_item_id, label, qa_json, is_selected) "
+        "VALUES (%s, %s, %s, false) RETURNING id",
+        (content_item_id, label, "{}"),
+    ).fetchone()[0]
+
+    # The request, recorded before the work, in the shape the vendor lane uses.
+    # It IS the whole specification of the picture -- there is no prompt whose
+    # interpretation could differ from the result, which is the property that
+    # makes this lane worth having.
+    request = {
+        "job_type": PUZZLE_JOB_TYPE,
+        "letters": letters,
+        "headline": headline,
+        "cta": cta,
+        "answer_slots": answer_slots,
+        "layout": layout,
+        "cost": {"credits": "0", "amount_usd": "0", "why": "drawn locally"},
+    }
+    generation_job_id = conn.execute(
+        "INSERT INTO generation_jobs "
+        "(variant_id, provider, model, request_json, status, started_at) "
+        "VALUES (%s, %s, %s, %s, 'running', now()) RETURNING id",
+        (variant_id, LOCAL_PROVIDER, PUZZLE_JOB_TYPE, _json(request)),
+    ).fetchone()[0]
+
+    # A ZERO ROW, not an absent one. The ledger is how spend is read back, and
+    # a lane that wrote nothing would be indistinguishable from a lane that
+    # never ran -- so the saving this format makes would be invisible in the
+    # one place somebody would look for it.
+    conn.execute(
+        "INSERT INTO cost_ledger "
+        "(asset_id, agent_role, provider, category, amount_usd, ref_id) "
+        "VALUES (%s, %s, %s, 'generation', %s, %s)",
+        (
+            asset_id,
+            AGENT_ROLE,
+            LOCAL_PROVIDER,
+            Decimal("0"),
+            f"generation_job:{generation_job_id}",
+        ),
+    )
+
+    rendered = render_puzzle_card(
+        work / f"puzzle-{variant_id}.jpg",
+        layout=layout,
+        brand_kit=brand_kit,
+        letters=letters,
+        headline=headline,
+        cta=cta,
+        answer_slots=answer_slots,
+    )
+
+    # -- Gates, unchanged in kind and in order --------------------------------
+    #
+    # RUN IN FULL, on a picture whose text cannot be wrong. That is not wasted:
+    # `spec` still checks the bytes are the format the platform will accept,
+    # `phash` still catches a card identical to one already published (a real
+    # hazard here -- a template plus a repeated letter set is a duplicate post),
+    # and `compliance` still reads the CAPTION, which a model wrote.
+    #
+    # `expected_text` is None: D-68's comparison exists to catch a model
+    # misspelling what it was asked to render, and nothing here asked a model
+    # for anything. The letters are asserted by construction, and
+    # `tests/test_puzzle_card.py` is where that claim lives.
+    verdicts = qa_gates.run_gates(
+        rendered,
+        conn=conn,
+        asset_id=asset_id,
+        caption=caption,
+        platform=platform,
+        asset_slug=(
+            _asset_slug_for_id(conn, asset_id) if caption is not None else None
+        ),
+        classifier=classifier,
+        brand_colors=", ".join(f"{k}={v}" for k, v in brand_kit.palette.items()),
+        expected_text=None,
+    )
+    selected = qa_gates.all_passed(verdicts)
+
+    sandbox_run = run_sandbox(
+        variant_id,
+        rendered,
+        default_panel() if sandbox_personas is None else sandbox_personas,
+        conn=conn,
+        asset_id=asset_id,
+        classifier=sandbox_classifier,
+        caption=caption,
+    )
+    if sandbox_run.aggregate is not None:
+        verdicts[SANDBOX_KEY] = qa_json_entry(sandbox_run.aggregate)
+
+    # D-69 blocks a unanimous panel reject on a blocking LANE. A card is a
+    # still, and `BLOCKING_LANES` does not include stills, so this cannot fire
+    # today -- it is called anyway so the two lanes cannot drift on the one
+    # question where drifting would publish something a panel unanimously
+    # rejected.
+    if blocks_publication(sandbox_run.aggregate, kind="image"):
+        selected = False
+        verdicts[SANDBOX_BLOCK_KEY] = {
+            "blocked": True,
+            "lane": "image",
+            "n_reject": sandbox_run.aggregate.n_reject,
+            "n_personas": sandbox_run.aggregate.n_personas,
+            "rank_score": sandbox_run.aggregate.rank_score,
+            "rule": "unanimous panel reject on a blocking lane (D-69)",
+        }
+
+    # -- C2PA, last write to these bytes --------------------------------------
+    #
+    # SIGNED LIKE ANY OTHER RENDER, and the disclosure posture is deliberately
+    # unchanged. The picture is not model-generated, but the post still is in
+    # part -- the caption was written by a model -- and REQ-002's rule is that
+    # the flag is always set. Over-disclosing carries no documented penalty
+    # anywhere; under-disclosing is the only one that does.
+    #
+    # `prompt_digest` is taken over the CARD SPEC rather than a scene prompt,
+    # because that is the thing this picture was made from. A digest of a prompt
+    # nobody used would be provenance pointing at the wrong artifact.
+    signed = c2pa_embed.embed_manifest(
+        rendered,
+        work / f"final-{variant_id}{rendered.suffix}",
+        model=PUZZLE_JOB_TYPE,
+        prompt_digest=c2pa_embed.digest_prompt(
+            f"{PUZZLE_JOB_TYPE}:{layout}:{letters}:{headline}:{cta or ''}"
+            f":{answer_slots or 0}"
+        ),
+    )
+
+    conn.execute(
+        "UPDATE content_variants SET asset_path = %s, caption_text = %s, "
+        "attribution_url = %s, qa_json = %s, is_selected = %s, "
+        "generation_job_id = %s WHERE id = %s",
+        (
+            str(signed),
+            caption,
+            attribution_url,
+            _json(verdicts),
+            selected,
+            generation_job_id,
+            variant_id,
+        ),
+    )
+    conn.execute(
+        "UPDATE generation_jobs SET status = 'completed', completed_at = now(), "
+        "cost_usd = %s WHERE id = %s",
+        (Decimal("0"), generation_job_id),
+    )
+
+    return {
+        "variant_id": variant_id,
+        "generation_job_id": generation_job_id,
+        "generation_job_ids": [generation_job_id],
+        "job_id": None,
+        "job_ids": [],
+        "kind": "image",
+        "asset_path": str(signed),
+        "cover_path": None,
+        "duration_s": None,
+        "qa_json": verdicts,
+        "is_selected": selected,
+        "credits": Decimal("0"),
+        "cost_usd": Decimal("0"),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Resume: reading a variant's work back off the durable rows
 # ---------------------------------------------------------------------------
