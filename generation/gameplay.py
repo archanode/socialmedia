@@ -1,0 +1,470 @@
+"""
+Real gameplay on the phone screen, instead of a screen the model invented.
+
+THE OPERATOR'S RULING, 2026-09-20, and it is two rules:
+
+    whenever you show someone holding a phone and using a game ... that phone
+    should [be held] horizontally and not vertically (both Gin Rummy Super and
+    Word Match 1v1 are horizontal games)
+
+    whenever you show hands holding a phone and playing either game I don't
+    want you to invent what's on the phone screen ... I want showing the actual
+    gameplay screenshot of the relevant game ... we want in our images posts and
+    video/story/reel posts to show people interacting with the actual game and
+    not just random ai content
+
+The charter already said "THE SCREEN IS THE FACE -- what is on the phone carries
+the whole emotional beat". It was right, and it was being satisfied with a
+picture of a card game the model made up: invented suits, invented scores,
+invented UI. For a product nobody has heard of, the screen is the ONLY place a
+viewer learns what the thing actually looks like, so an invented one teaches
+them something false about the product it is advertising.
+
+HOW IT WORKS, and why it is not "ask the model for a nice screen". The scene is
+generated with the phone's screen rendered as a FLAT KEY COLOUR and nothing on
+it. The screen region is then found by colour, and the real screenshot is
+perspective-warped into that exact quadrilateral. Same argument as
+`generation/puzzle_card.py`: the model is asked for the thing it is reliable at
+-- light, hands, a room, a device at an angle -- and the thing it is unreliable
+at is placed exactly by code.
+
+THE GLARE SURVIVES. A flat paste reads as a sticker, because a real screen in a
+photograph carries reflections, falloff and the room's light across it. So the
+key region's own brightness variation is measured against the pure key colour
+and applied to the warped screenshot as a multiplier -- whatever the model drew
+as glare stays as glare, on top of real gameplay.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import pathlib
+from dataclasses import dataclass
+
+import numpy as np
+from PIL import Image
+
+from generation import compliance
+
+__all__ = [
+    "GAMEPLAY_KEY",
+    "GAMEPLAY_KEY_HEX",
+    "GameplayUnavailable",
+    "ScreenNotFound",
+    "ScreenWrongOrientation",
+    "gameplay_config",
+    "place_gameplay",
+    "screenshot_for",
+    "screenshots_for",
+]
+
+#: The chroma key the phone screen is rendered in.
+#:
+#: MAGENTA, chosen against both delivered palettes rather than by habit. Gin
+#: Rummy Super's nearest colour is `purple #7402A7` and Word Match's is
+#: `word_red #AC0000`; neither is within reach of pure magenta at the tolerance
+#: below, so no brand surface in a scene can be mistaken for a screen. Green --
+#: the film industry's default -- would have been the worst possible choice
+#: here: Gin Rummy Super's table felt IS green, and so is its `cta` swatch.
+GAMEPLAY_KEY: tuple[int, int, int] = (255, 0, 255)
+GAMEPLAY_KEY_HEX = "#FF00FF"
+
+#: The key test is a CHROMA test, not a distance in RGB, and the first draft of
+#: this module got that wrong in a way worth recording.
+#:
+#: A euclidean ball around pure magenta looks reasonable and fails on the one
+#: thing a real render always has: light. A glare streak across the screen comes
+#: back around (255, 150, 255), which is 150 away from the key -- outside any
+#: tolerance tight enough to be safe -- so the glare was NOT counted as screen
+#: and stayed RAW MAGENTA in the finished image. A demo against a hand-painted
+#: highlight produced exactly that: real gameplay on two thirds of the phone and
+#: a magenta blob on the rest.
+#:
+#: What actually identifies magenta under any lighting is its CHROMA: red and
+#: blue both well above green, and red and blue close to each other. Lighting
+#: scales all three channels and shifts green far less than it shifts that
+#: relationship, so the same test catches a shadowed screen and a blown-out one.
+#:
+#: `_MIN_KEY_SPREAD` -- how far red and blue must stand above green.
+#:
+#: CALIBRATED AGAINST THE GAME'S OWN ART, which is the case that set it. Gin
+#: Rummy Super's UI is full of mid purples like (150, 85, 175); at a spread of
+#: 60 those read as key, so a purple cushion or a branded surface in a scene
+#: could compete with the screen for the largest-region vote. At 80 the game's
+#: purples fail and every lighting state of real magenta still passes -- pure
+#: (255), glare (105), dim (180), shadowed (130).
+#:
+#: A blown-out highlight around (255, 180, 255) falls below this and is
+#: recovered by hole-filling instead: it is enclosed by key, so it is a hole in
+#: the mask rather than a region outside it.
+_MIN_KEY_SPREAD = 80
+#: `_MAX_KEY_IMBALANCE` -- how far red and blue may differ. Magenta is balanced
+#: by definition; that same purple is 51 apart and a violet further still.
+_MAX_KEY_IMBALANCE = 70
+#: `_MIN_KEY_LEVEL` -- the key is a LIT screen. A dark violet in a shadow is not
+#: one, and this is what separates them once the two tests above agree.
+_MIN_KEY_LEVEL = 120
+
+#: A key region smaller than this fraction of the frame is not a phone screen --
+#: it is a magenta object, a colour fringe, or a compression artifact.
+MIN_SCREEN_FRACTION = 0.004
+
+#: The asset-record block naming this asset's gameplay materials.
+GAMEPLAY_KEY_NAME = "gameplay"
+
+
+class GameplayUnavailable(RuntimeError):
+    """
+    This asset has no gameplay screenshots, so a phone screen cannot be filled.
+
+    A REFUSAL RATHER THAN A FALLBACK, and the fallback is the thing being
+    removed: letting the model's invented screen through is exactly what the
+    operator ruled against. An asset whose creatives folder is empty must not
+    silently go back to inventing.
+    """
+
+
+class ScreenWrongOrientation(RuntimeError):
+    """
+    The phone is held the wrong way round for this game.
+
+    ENFORCED RATHER THAN HOPED FOR. The operator's rule is that Gin Rummy Super
+    and Word Match 1v1 are both played with the phone HORIZONTAL, so a portrait
+    phone in a scene is wrong about the product regardless of how good the
+    photograph is. The charter asks for landscape; this is what happens when the
+    model does not comply.
+
+    Squashing a 2.17:1 screenshot into a portrait screen is specifically NOT the
+    answer: it would distort real gameplay into something that never appears on
+    anyone's phone, which is the same lie as an invented screen with extra
+    steps. Stochastic, so it is worth re-rolling.
+    """
+
+
+class ScreenNotFound(RuntimeError):
+    """
+    The render carries no key-coloured screen region.
+
+    Means the image model did not follow the direction -- it drew a phone with
+    a picture on it, or no phone at all. Stochastic, so it is worth re-rolling
+    rather than terminal; what it must never be is ignored, because ignoring it
+    publishes the invented screen.
+    """
+
+
+@dataclass(frozen=True)
+class GameplayConfig:
+    """One asset's gameplay materials, as its record declares them."""
+
+    #: Where the screenshots live, relative to the repository root.
+    directory: pathlib.Path
+    #: How the phone is held when this game is played.
+    orientation: str
+
+    @property
+    def is_landscape(self) -> bool:
+        return self.orientation.strip().lower() in ("landscape", "horizontal")
+
+
+def gameplay_config(asset_slug: str) -> GameplayConfig | None:
+    """
+    The asset's `gameplay:` block, or None when it declares none.
+
+    Declared in the asset record rather than derived from the slug because the
+    operator's folder names are not slugs -- "Gin Rummy Super" and "word match"
+    -- and a mapping in code would be a second place the truth lives. An asset
+    with no block is one where no phone-in-hand rule applies, which is the
+    correct state for a brand with no game.
+    """
+    try:
+        record = compliance.load_asset_record(asset_slug)
+    except Exception:  # noqa: BLE001 -- a missing record is "not configured"
+        return None
+    block = record.get(GAMEPLAY_KEY_NAME) if isinstance(record, dict) else None
+    if not isinstance(block, dict):
+        return None
+    directory = block.get("screenshots_dir")
+    if not directory:
+        return None
+    root = pathlib.Path(__file__).resolve().parents[1]
+    return GameplayConfig(
+        directory=root / str(directory),
+        orientation=str(block.get("orientation") or "landscape"),
+    )
+
+
+def screenshots_for(asset_slug: str) -> tuple[pathlib.Path, ...]:
+    """
+    Every gameplay screenshot this asset has, sorted for determinism.
+
+    AN EMPTY DIRECTORY RAISES. It is the difference between "this asset does not
+    show gameplay" (no block, handled above by returning None) and "this asset
+    shows gameplay and has none to show", which is a configuration gap that must
+    be visible rather than a quiet return to invented screens.
+    """
+    config = gameplay_config(asset_slug)
+    if config is None:
+        raise GameplayUnavailable(
+            f"asset {asset_slug!r} declares no `gameplay.screenshots_dir`, so "
+            f"there is nothing to put on a phone screen. Add the block, or do "
+            f"not direct a scene with the game visible."
+        )
+    if not config.directory.is_dir():
+        raise GameplayUnavailable(
+            f"{config.directory} does not exist. {asset_slug!r} declares "
+            f"gameplay screenshots that are not there."
+        )
+    shots = tuple(
+        sorted(
+            path
+            for path in config.directory.iterdir()
+            if path.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp")
+        )
+    )
+    if not shots:
+        raise GameplayUnavailable(
+            f"{config.directory} holds no screenshots. Until the operator adds "
+            f"gameplay captures, a scene showing this game's screen cannot be "
+            f"made honestly -- and inventing one is the thing this module "
+            f"exists to stop."
+        )
+    return shots
+
+
+def screenshot_for(content_item_id: int, asset_slug: str) -> pathlib.Path:
+    """
+    Which screenshot this post uses. Same item, same shot, always.
+
+    Seeded through SHA-256 for `letter_sets.letter_set_for`'s reason: `hash()`
+    is randomised per process, so a regenerated item would show a different
+    moment of the game than the one that was approved.
+    """
+    shots = screenshots_for(asset_slug)
+    seed = int.from_bytes(
+        hashlib.sha256(f"{asset_slug}:{content_item_id}".encode()).digest()[:8],
+        "big",
+    )
+    return shots[seed % len(shots)]
+
+
+def _key_mask(pixels: np.ndarray) -> np.ndarray:
+    """
+    Boolean mask of pixels that are the key colour under ANY lighting.
+
+    Three tests, and each one is doing separate work: red and blue both well
+    above green (it is magenta, not a neutral), red and blue close together (it
+    is magenta, not a violet or a pink), and both bright (it is a lit screen,
+    not a dark purple object in shadow). See `_MIN_KEY_SPREAD` for what a
+    distance test got wrong.
+    """
+    channels = pixels.astype(np.int32)
+    red, green, blue = channels[:, :, 0], channels[:, :, 1], channels[:, :, 2]
+    return (
+        (np.minimum(red, blue) - green >= _MIN_KEY_SPREAD)
+        & (np.abs(red - blue) <= _MAX_KEY_IMBALANCE)
+        & (np.minimum(red, blue) >= _MIN_KEY_LEVEL)
+    )
+
+
+def _largest_region(mask: np.ndarray) -> np.ndarray:
+    """
+    The biggest connected run of key pixels, and only it.
+
+    A generated scene can carry stray key-ish pixels -- a colour fringe on a
+    bright edge, a reflection of the screen in a table. Taking the whole mask
+    would stretch the warp to include them and skew the screen's corners, which
+    is a subtler failure than not finding the screen at all: the screenshot
+    would land, slightly wrong, and look like a mistake nobody made on purpose.
+    """
+    from scipy import ndimage
+
+    labelled, count = ndimage.label(mask)
+    if count == 0:
+        return mask
+    sizes = ndimage.sum(mask, labelled, range(1, count + 1))
+    largest = labelled == (int(np.argmax(sizes)) + 1)
+
+    # HOLES ARE SCREEN. A specular highlight on a rendered screen washes toward
+    # white and stops being saturated enough to key, leaving a blank island in
+    # the middle of the region -- which would be left as raw magenta-ish pixels
+    # in the finished image. Anything fully enclosed by screen IS screen, so it
+    # is filled rather than tested.
+    return ndimage.binary_fill_holes(largest)
+
+
+def _corners(mask: np.ndarray) -> list[tuple[float, float]]:
+    """
+    The quad's four corners as (top-left, top-right, bottom-right, bottom-left).
+
+    THE ORDER IS THE WHOLE JOB, because it is what decides whether the
+    screenshot lands the right way up. Map the screenshot's top-left to the
+    screen's top-right and the gameplay comes out MIRRORED -- a picture of a
+    game that does not exist, which is worse than the invented screen this
+    module replaces, because it looks real.
+
+    Candidates come from the extremes of x+y and x-y: for a rectangle seen in
+    perspective the corner nearest the origin minimises x+y, the opposite one
+    maximises it, and the other two are the extremes of x-y. That is cheap and
+    needs no geometry library.
+
+    BUT THOSE LABELS ARE ONLY RELIABLE NEAR AXIS-ALIGNED. A phone tilted far
+    enough -- and a hand holding one always tilts it -- can put the visually
+    top-right corner at the minimum of x+y, and the naive labelling then hands
+    back a rotated or reflected ordering. So the four points are RE-SORTED by
+    angle around their own centroid, which fixes the winding regardless of
+    rotation, and the list is then rotated to start at the point nearest the
+    frame's top-left. Winding plus a known start is a unique, unflippable
+    ordering.
+    """
+    ys, xs = np.nonzero(mask)
+    total, diff = xs + ys, xs - ys
+    candidates = [
+        (float(xs[total.argmin()]), float(ys[total.argmin()])),
+        (float(xs[diff.argmax()]), float(ys[diff.argmax()])),
+        (float(xs[total.argmax()]), float(ys[total.argmax()])),
+        (float(xs[diff.argmin()]), float(ys[diff.argmin()])),
+    ]
+
+    centre_x = sum(x for x, _ in candidates) / 4.0
+    centre_y = sum(y for _, y in candidates) / 4.0
+    # Image coordinates put y DOWNWARD, so increasing atan2 walks the points
+    # clockwise as a viewer sees them -- which is the TL, TR, BR, BL order once
+    # the start is pinned below.
+    ordered = sorted(
+        candidates,
+        key=lambda point: np.arctan2(point[1] - centre_y, point[0] - centre_x),
+    )
+    start = min(
+        range(4), key=lambda i: ordered[i][0] + ordered[i][1]
+    )
+    return ordered[start:] + ordered[:start]
+
+
+def _is_landscape(corners: list[tuple[float, float]]) -> bool:
+    """
+    Is this screen wider than it is tall, along its OWN axes?
+
+    Measured edge-to-edge rather than from the bounding box, because a tilted
+    landscape phone has a nearly square bounding box and would read as portrait
+    from it. The top edge and the left edge are the quad's own width and height.
+    """
+    top = np.hypot(corners[1][0] - corners[0][0], corners[1][1] - corners[0][1])
+    left = np.hypot(corners[3][0] - corners[0][0], corners[3][1] - corners[0][1])
+    return top >= left
+
+
+def _perspective_coefficients(
+    destination: list[tuple[float, float]],
+    source: list[tuple[float, float]],
+) -> list[float]:
+    """
+    The eight coefficients Pillow's PERSPECTIVE transform wants.
+
+    Pillow maps OUTPUT pixels back to INPUT pixels, so the system is solved in
+    that direction -- destination corners against source corners. Getting this
+    backwards produces a warp that is visibly almost right, which is worse than
+    one that is obviously wrong.
+    """
+    matrix = []
+    for (x, y), (u, v) in zip(destination, source):
+        matrix.append([x, y, 1, 0, 0, 0, -u * x, -u * y])
+        matrix.append([0, 0, 0, x, y, 1, -v * x, -v * y])
+    return list(
+        np.linalg.solve(
+            np.array(matrix, dtype=float),
+            np.array(source, dtype=float).reshape(8),
+        )
+    )
+
+
+def place_gameplay(
+    scene_path: str | pathlib.Path,
+    screenshot_path: str | pathlib.Path,
+    out_path: str | pathlib.Path,
+    *,
+    require_landscape: bool = True,
+) -> pathlib.Path:
+    """
+    Put the real screenshot on the key-coloured screen in `scene_path`.
+
+    Raises `ScreenNotFound` when the render carries no key region big enough to
+    be a screen, and `ScreenWrongOrientation` when it found one but the phone is
+    held vertically. Both mean the model ignored the direction, and both are
+    conditions for re-rolling rather than for publishing what it drew instead.
+
+    `require_landscape` exists so an asset whose game is genuinely portrait can
+    turn it off in one place. It defaults ON because both games this system
+    advertises today are landscape, and a default that matched neither of them
+    would be a setting nobody sets correctly.
+    """
+    scene = Image.open(scene_path).convert("RGB")
+    pixels = np.asarray(scene)
+
+    mask = _largest_region(_key_mask(pixels))
+    if mask.sum() < MIN_SCREEN_FRACTION * mask.size:
+        raise ScreenNotFound(
+            f"no key-coloured screen ({GAMEPLAY_KEY_HEX}) covering at least "
+            f"{MIN_SCREEN_FRACTION:.1%} of the frame. The render did not put a "
+            f"blank screen in shot, so there is nowhere to place real gameplay "
+            f"-- and the alternative is publishing a screen the model invented."
+        )
+
+    corners = _corners(mask)
+    shot = Image.open(screenshot_path).convert("RGB")
+
+    # THE PHONE IS HELD HORIZONTALLY, checked rather than assumed. Both games
+    # are landscape games; a portrait screen means the render ignored the
+    # direction, and filling it would either distort the screenshot or crop the
+    # game out of its own advertisement.
+    if require_landscape and not _is_landscape(corners):
+        raise ScreenWrongOrientation(
+            "the screen in this render is taller than it is wide, so the phone "
+            "is being held vertically. Both games are played with the phone "
+            "HORIZONTAL, and a real gameplay capture is "
+            f"{shot.width}x{shot.height} -- it cannot go into a portrait screen "
+            "without distorting into something no player has ever seen."
+        )
+
+    warped = shot.transform(
+        scene.size,
+        Image.PERSPECTIVE,
+        _perspective_coefficients(
+            corners,
+            [
+                (0.0, 0.0),
+                (float(shot.width - 1), 0.0),
+                (float(shot.width - 1), float(shot.height - 1)),
+                (0.0, float(shot.height - 1)),
+            ],
+        ),
+        Image.BICUBIC,
+    )
+
+    # THE GLARE, CARRIED OVER. A flat paste reads as a sticker: a real screen in
+    # a photograph has the room's light falling across it and the model drew
+    # that light onto the key. Measuring each key pixel's brightness against the
+    # pure key colour recovers it as a multiplier, so a screen the model lit
+    # from the left stays lit from the left over real gameplay.
+    #
+    # Clipped at 1.35 rather than left open: an overexposed highlight would
+    # otherwise multiply the screenshot into a white blob, losing the thing the
+    # whole module exists to show.
+    # Measured against the key region's OWN MEDIAN rather than against pure
+    # magenta. The model never renders the key exactly, so a fixed reference
+    # makes every screen uniformly too dark or too bright -- the median is what
+    # this particular render considers an unlit part of this screen, which is
+    # the only sensible baseline for "how much brighter is the glare".
+    weights = np.array((0.299, 0.587, 0.114), dtype=np.float32)
+    scene_luma = pixels.astype(np.float32) @ weights
+    baseline = float(np.median(scene_luma[mask])) or 1.0
+    shading = np.clip(scene_luma / baseline, 0.35, 1.35)[:, :, None]
+
+    lit = np.clip(np.asarray(warped).astype(np.float32) * shading, 0, 255)
+    composited = np.where(mask[:, :, None], lit, pixels.astype(np.float32))
+
+    destination = pathlib.Path(out_path)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(composited.astype(np.uint8)).save(
+        destination, format="JPEG", quality=92
+    )
+    return destination

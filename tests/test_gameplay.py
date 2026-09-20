@@ -1,0 +1,276 @@
+"""
+Real gameplay on the phone screen: placement, orientation, and not being flipped.
+
+THE OPERATOR'S TWO RULES, 2026-09-20, are what this file checks:
+
+  * the phone is held HORIZONTALLY, because both games are landscape games;
+  * what is on the screen is a real gameplay capture, "and make sure the image
+    is aligned correctly, not flipped".
+
+The second half of that sentence is the sharpest test in the file. A mirrored
+screenshot is worse than the invented screen it replaces, because an invented
+screen looks like a game nobody made, while a mirrored one looks like THIS game
+and is wrong -- and nobody reviewing a thumbnail would catch it.
+"""
+
+from __future__ import annotations
+
+import pathlib
+
+import numpy as np
+import pytest
+from PIL import Image, ImageDraw
+
+from generation.gameplay import (
+    GAMEPLAY_KEY,
+    GameplayUnavailable,
+    ScreenNotFound,
+    ScreenWrongOrientation,
+    _key_mask,
+    gameplay_config,
+    place_gameplay,
+    screenshot_for,
+    screenshots_for,
+)
+
+#: A pattern whose four corners are four different colours, so a placement that
+#: is rotated or mirrored is visible as a colour in the wrong corner rather than
+#: as "it looks a bit odd".
+CORNERS = {
+    "top_left": (255, 0, 0),
+    "top_right": (0, 200, 0),
+    "bottom_right": (0, 0, 255),
+    "bottom_left": (255, 220, 0),
+}
+
+
+def corner_pattern(tmp_path, width=2048, height=945) -> pathlib.Path:
+    image = Image.new("RGB", (width, height), (30, 30, 30))
+    draw = ImageDraw.Draw(image)
+    bw, bh = width // 4, height // 4
+    draw.rectangle((0, 0, bw, bh), fill=CORNERS["top_left"])
+    draw.rectangle((width - bw, 0, width, bh), fill=CORNERS["top_right"])
+    draw.rectangle((width - bw, height - bh, width, height), fill=CORNERS["bottom_right"])
+    draw.rectangle((0, height - bh, bw, height), fill=CORNERS["bottom_left"])
+    path = tmp_path / "pattern.jpg"
+    image.save(path)
+    return path
+
+
+def scene_with_screen(tmp_path, quad, *, name="scene.jpg", glare=None) -> pathlib.Path:
+    image = Image.new("RGB", (1080, 1350), (90, 80, 70))
+    draw = ImageDraw.Draw(image)
+    draw.polygon(quad, fill=GAMEPLAY_KEY)
+    if glare is not None:
+        draw.polygon(glare, fill=(255, 150, 255))
+    path = tmp_path / name
+    image.save(path)
+    return path
+
+
+def sample_near(image, quad, corner_index, inset=0.22):
+    """The colour just inside one corner of the quad, toward its centre."""
+    cx = sum(p[0] for p in quad) / 4.0
+    cy = sum(p[1] for p in quad) / 4.0
+    x, y = quad[corner_index]
+    return image[
+        int(y + (cy - y) * inset), int(x + (cx - x) * inset)
+    ]
+
+
+# ---------------------------------------------------------------------------
+# 1. Alignment -- the rule the operator stated twice
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "quad,label",
+    [
+        ([(150, 500), (930, 500), (930, 860), (150, 860)], "square-on"),
+        ([(180, 520), (900, 430), (940, 760), (215, 850)], "tilted right"),
+        ([(210, 430), (930, 530), (900, 860), (170, 770)], "tilted left"),
+        ([(150, 500), (930, 470), (900, 880), (190, 840)], "keystoned"),
+    ],
+)
+def test_the_screenshot_lands_unflipped_at_any_tilt(tmp_path, quad, label):
+    """
+    "make sure the image is aligned correctly, not flipped."
+
+    Checked at four tilts, because the failure is specifically a TILT failure.
+    The corner labels come from extremes of x+y and x-y, which are only reliable
+    near axis-aligned -- a phone tilted far enough puts the visually top-right
+    corner at the minimum of x+y, and the naive labelling then returns a
+    rotated or reflected ordering. Re-sorting by angle around the centroid is
+    what fixes it, and this is what proves the fix.
+    """
+    scene = scene_with_screen(tmp_path, quad, name=f"{label}.jpg")
+    out = place_gameplay(scene, corner_pattern(tmp_path), tmp_path / "out.jpg")
+    placed = np.asarray(Image.open(out).convert("RGB")).astype(int)
+
+    for index, name in enumerate(
+        ("top_left", "top_right", "bottom_right", "bottom_left")
+    ):
+        got = sample_near(placed, quad, index)
+        want = CORNERS[name]
+        # Generous per-channel tolerance: the warp resamples and the shading
+        # multiplier scales, so the exact value moves. What cannot move is
+        # WHICH corner colour is here.
+        assert max(abs(int(g) - w) for g, w in zip(got, want)) < 70, (
+            f"{label}: {name} of the screen shows {tuple(int(c) for c in got)}, "
+            f"expected {want} -- the placement is rotated or mirrored"
+        )
+
+
+# ---------------------------------------------------------------------------
+# 2. Orientation -- both games are landscape games
+# ---------------------------------------------------------------------------
+
+
+def test_a_portrait_screen_is_refused_rather_than_filled(tmp_path):
+    """
+    A vertical phone is wrong about the product, however good the photograph is.
+
+    Refused rather than squashed: a 2.17:1 capture forced into a portrait screen
+    would distort real gameplay into something no player has ever seen, which is
+    the same lie as an invented screen with extra steps.
+    """
+    portrait = [(400, 350), (700, 350), (700, 1000), (400, 1000)]
+    scene = scene_with_screen(tmp_path, portrait, name="portrait.jpg")
+    with pytest.raises(ScreenWrongOrientation) as refusal:
+        place_gameplay(scene, corner_pattern(tmp_path), tmp_path / "out.jpg")
+    assert "horizontal" in str(refusal.value).lower()
+
+
+def test_a_tilted_landscape_screen_still_reads_as_landscape(tmp_path):
+    """
+    Measured along the quad's OWN edges, not its bounding box.
+
+    A landscape phone tilted 30 degrees has a nearly square bounding box and
+    would read as portrait from it -- so the check would fire on exactly the
+    natural, hand-held angles the charter asks for.
+    """
+    tilted = [(180, 520), (900, 430), (940, 760), (215, 850)]
+    scene = scene_with_screen(tmp_path, tilted, name="tilted.jpg")
+    assert place_gameplay(
+        scene, corner_pattern(tmp_path), tmp_path / "out.jpg"
+    ).is_file()
+
+
+# ---------------------------------------------------------------------------
+# 3. Finding the screen at all
+# ---------------------------------------------------------------------------
+
+
+def test_no_key_screen_refuses_rather_than_passing_the_render_through(tmp_path):
+    """
+    A render with no key region means the model drew its OWN screen.
+
+    That is the exact thing being removed, so it cannot be a silent pass-through
+    -- the invented screen would publish. Stochastic, so it is worth re-rolling.
+    """
+    plain = tmp_path / "plain.jpg"
+    Image.new("RGB", (1080, 1350), (90, 80, 70)).save(plain)
+    with pytest.raises(ScreenNotFound):
+        place_gameplay(plain, corner_pattern(tmp_path), tmp_path / "out.jpg")
+
+
+def test_glare_on_the_key_becomes_glare_on_the_gameplay(tmp_path):
+    """
+    A blown highlight must not survive as raw magenta, and it did in the first
+    draft: a euclidean ball around the key missed (255, 150, 255) entirely, so
+    the finished image carried real gameplay on two thirds of the phone and a
+    magenta blob on the rest. The chroma test catches every lighting state of
+    magenta; hole-filling catches the near-white core of a specular highlight.
+    """
+    quad = [(150, 500), (930, 500), (930, 860), (150, 860)]
+    glare = [(200, 505), (430, 500), (330, 855), (170, 855)]
+    scene = scene_with_screen(tmp_path, quad, name="glared.jpg", glare=glare)
+    out = place_gameplay(scene, corner_pattern(tmp_path), tmp_path / "out.jpg")
+
+    placed = np.asarray(Image.open(out).convert("RGB"))
+    # Inside the screen, nothing may still be key-coloured.
+    inside = np.zeros(placed.shape[:2], dtype=bool)
+    inside[520:840, 170:910] = True
+    assert not (_key_mask(placed) & inside).any(), (
+        "key colour survived inside the screen -- the glare was not treated as "
+        "screen and will publish as a magenta blob"
+    )
+
+
+def test_a_small_magenta_object_is_not_mistaken_for_a_screen(tmp_path):
+    """
+    The largest-region rule, and the size floor under it.
+
+    A colour fringe or a magenta object in shot is not a phone, and treating one
+    as the screen would stretch the warp across the frame -- a subtler failure
+    than finding nothing, because the screenshot would land slightly wrong and
+    look like a mistake nobody made on purpose.
+    """
+    speck = [(500, 600), (540, 600), (540, 630), (500, 630)]
+    scene = scene_with_screen(tmp_path, speck, name="speck.jpg")
+    with pytest.raises(ScreenNotFound):
+        place_gameplay(scene, corner_pattern(tmp_path), tmp_path / "out.jpg")
+
+
+@pytest.mark.parametrize(
+    "colour,why",
+    [
+        ((116, 2, 167), "ginrummysuper purple"),
+        ((62, 0, 127), "ginrummysuper purple_deep"),
+        ((172, 0, 0), "word-match red"),
+        ((22, 214, 192), "word-match teal"),
+        ((150, 85, 175), "the game's own UI purple"),
+    ],
+)
+def test_no_brand_or_game_colour_reads_as_the_key(colour, why):
+    """
+    THE KEY MUST NOT COLLIDE WITH THE BRANDS IT SERVES, and the last row is the
+    one that set the threshold: Gin Rummy Super's interface is full of mid
+    purples around (150, 85, 175), which passed a looser test. A purple surface
+    in a scene competing with the screen for the largest-region vote is how a
+    warp lands on a cushion.
+
+    Green -- the film default -- would have been worse still: this game's table
+    felt IS green.
+    """
+    pixel = np.array([[list(colour)]], dtype=np.uint8)
+    assert not _key_mask(pixel)[0, 0], f"{why} reads as the chroma key"
+
+
+# ---------------------------------------------------------------------------
+# 4. The screenshot library
+# ---------------------------------------------------------------------------
+
+
+def test_gin_rummys_screenshots_are_present_and_landscape():
+    """
+    The operator's own captures, checked as the evidence they are.
+
+    All eight are 2048x945 -- 2.17:1 -- which is what a modern phone held
+    HORIZONTALLY produces, and is the measurement behind the landscape rule
+    rather than a restatement of it.
+    """
+    shots = screenshots_for("ginrummysuper")
+    assert len(shots) >= 1
+    for path in shots:
+        with Image.open(path) as image:
+            assert image.width > image.height, f"{path.name} is not landscape"
+
+
+def test_the_same_item_always_shows_the_same_moment():
+    """
+    Seeded through SHA-256, so a regenerated post shows the frame that was
+    approved rather than a different one.
+    """
+    first = screenshot_for(4242, "ginrummysuper")
+    assert first == screenshot_for(4242, "ginrummysuper")
+
+
+def test_an_asset_with_no_gameplay_block_is_not_configured_rather_than_broken():
+    """
+    clickbid has no game, so it has no block and no phone-screen rule. That is a
+    legitimate state, distinct from an asset that shows gameplay and has none.
+    """
+    assert gameplay_config("clickbid") is None
+    with pytest.raises(GameplayUnavailable):
+        screenshots_for("clickbid")

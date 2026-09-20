@@ -53,6 +53,33 @@ north_star_metric:            # [V] operator — and the dependency is now RESOL
     below for the parameter and its citation. The remaining unknown is not the
     link, it is the READ path — see that block's `unverified` note.
 
+# ------------------------------------------------------------- gameplay
+# The REAL game, for any scene that shows a phone being played.
+#
+# OPERATOR RULING, 2026-09-20, and it is two rules in one block:
+#
+#   "whenever you show someone holding a phone and using a game ... that phone
+#    should [be held] horizontally and not vertically (both Gin Rummy Super and
+#    Word Match 1v1 are horizontal games)"
+#
+#   "whenever you show hands holding a phone and playing either game I don't
+#    want you to invent what's on the phone screen ... I want showing the actual
+#    gameplay screenshot of the relevant game ... we want in our images posts and
+#    video/story/reel posts to show people interacting with the actual game and
+#    not just random ai content"
+#
+# Read by `generation/gameplay.py`. The scene is generated with the phone's
+# screen as a flat magenta key and nothing on it; the screen is then found by
+# colour and a real capture is perspective-warped into that exact quad.
+#
+# `orientation: landscape` is ENFORCED, not advisory -- a portrait screen in a
+# render raises `ScreenWrongOrientation` rather than having a 2.17:1 capture
+# squashed into it, which would distort real gameplay into something no player
+# has ever seen.
+gameplay:
+  screenshots_dir: "creatives/Gin Rummy Super"
+  orientation: landscape
+
 # ------------------------------------------------------------- attribution
 # Per-post tracking links (D-51). Read by generation/attribution.py.
 attribution:
