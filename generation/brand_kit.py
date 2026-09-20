@@ -215,6 +215,32 @@ class BrandKit:
     font_path: pathlib.Path | None = None
     body_font_path: pathlib.Path | None = None
     palette: dict[str, str] = dataclasses.field(default_factory=dict)
+    #: `brand.yaml`'s `roles:` block -- semantic name -> PALETTE KEY, e.g.
+    #: `{"headline": "match_yellow", "ground_dark": "stroke_cocoa"}`.
+    #:
+    #: WHY IT IS SEPARATE FROM `palette` AND WHY IT WAS MISSING. `color()` looks
+    #: a name up in `palette` directly, so `kit.color("headline", "#FFFFFF")`
+    #: against word-match's kit found no key called `headline` and returned the
+    #: hardcoded white -- while the same file's `roles:` block says the headline
+    #: is `match_yellow`. Two of the three delivered kits carry a roles block and
+    #: neither was being read, so every composited headline in this system has
+    #: been the fallback colour rather than the brand's.
+    #:
+    #: Loaded as a SEPARATE field rather than merged into `palette`, because
+    #: merging would make `color("headline")` work by accident and hide which
+    #: layer answered. `role_color()` is the explicit resolver.
+    roles: dict[str, str] = dataclasses.field(default_factory=dict)
+    #: `forbidden_pairs:` -- (foreground palette key, background palette key)
+    #: combinations the brand has measured and rejected, with the reason.
+    #: Empty for a kit that declares none; a renderer must not read an empty
+    #: list as "everything is approved".
+    forbidden_pairs: tuple[tuple[str, str, str], ...] = ()
+    #: `approved_pairs:` -- the same shape, for combinations measured and
+    #: cleared, carrying the WCAG level rather than a reason.
+    approved_pairs: tuple[tuple[str, str, str], ...] = ()
+    #: `logo_rules:` -- the delivered restrictions file, as data. The one rule a
+    #: generated ground can violate by accident is `scrim_required_over`.
+    logo_rules: dict[str, Any] = dataclasses.field(default_factory=dict)
     #: True only for a kit that came off disk through `load_brand_kit`.
     #: Lets a caller distinguish a kit somebody assembled from one the brand
     #: actually specifies, without inspecting paths.
@@ -222,6 +248,37 @@ class BrandKit:
 
     def color(self, role: str, default: str) -> str:
         return self.palette.get(role, default)
+
+    def role_color(self, role: str, default: str) -> str:
+        """
+        Resolve a SEMANTIC role to a hex colour: role -> palette key -> hex.
+
+        Falls back to `color()` so a kit with no roles block behaves exactly as
+        before -- clickbid declares none, and a resolver that refused there
+        would break a working asset to fix a different one.
+
+        `default` is returned when neither layer answers, and that is a real
+        outcome rather than a formality: a role naming a palette key that does
+        not exist is a brand file disagreeing with itself, and the composite
+        should look plainly wrong rather than subtly off-brand.
+        """
+        key = self.roles.get(role)
+        if key is not None and key in self.palette:
+            return self.palette[key]
+        return self.color(role, default)
+
+    def pair_is_forbidden(self, foreground: str, background: str) -> str | None:
+        """
+        The brand's own reason this pair was rejected, or None.
+
+        Keys are PALETTE names, not hexes, because that is how `brand.yaml`
+        writes them and translating to hex here would make two spellings of the
+        same colour look like different colours.
+        """
+        for fg, bg, why in self.forbidden_pairs:
+            if fg == foreground and bg == background:
+                return why
+        return None
 
     def body_font(self) -> pathlib.Path | None:
         return self.body_font_path or self.font_path
@@ -286,12 +343,17 @@ def load_brand_kit(
     _probe_image(slug, directory, "logo", found["logo"])
 
     palette = _load_palette(found["palette"])
+    extras = _load_brand_extras(found["palette"])
 
     return BrandKit(
         logo_path=found["logo"],
         font_path=found["headline_font"],
         body_font_path=found["body_font"],
         palette=palette,
+        roles=extras["roles"],
+        forbidden_pairs=extras["forbidden_pairs"],
+        approved_pairs=extras["approved_pairs"],
+        logo_rules=extras["logo_rules"],
         loaded_from_disk=True,
     )
 
@@ -409,6 +471,102 @@ def _load_palette(path: pathlib.Path) -> dict[str, str]:
         raise BrandKitIncomplete(path.parent.name, path.parent, ["palette"])
 
     return {str(k): str(v) for k, v in palette.items()}
+
+
+#: The spellings a delivered brand.yaml uses for a contrast pair's two sides.
+#:
+#: TWO, because the two kits that declare pairs disagree: word-match writes
+#: `{fg, bg, ratio, level}` and ginrummysuper writes `{text, on, ratio, use}`.
+#: Neither is wrong -- they were written by different hands at different times,
+#: and a loader that accepted only the first silently read ginrummysuper's
+#: thirteen measured pairs as zero, which is indistinguishable from a kit that
+#: never measured any.
+#:
+#: Accepted rather than normalised in the files, because the files are the
+#: OPERATOR'S: rewriting a delivered brand document to match a parser is the
+#: wrong direction of accommodation.
+#: `True` is not a typo. `on` is a YAML 1.1 BOOLEAN, so `safe_load` turns
+#: ginrummysuper's `{ text: white, on: ink }` into `{"text": "white", True:
+#: "ink"}` -- the key is the bool, and `entry.get("on")` finds nothing. All
+#: thirteen of that kit's measured pairs read as zero pairs, which is
+#: indistinguishable from a brand that never measured any.
+_PAIR_KEYS: tuple[tuple[str, Any], ...] = (("fg", "bg"), ("text", True))
+
+#: Likewise for the field carrying WHY -- a rejected pair explains itself, an
+#: approved one names its WCAG level or its permitted use.
+_REASON_KEYS: tuple[str, ...] = ("why", "level", "use")
+
+
+def _pairs(block: Any) -> tuple[tuple[str, str, str], ...]:
+    """
+    A contrast-pair block as `((foreground, background, reason), ...)`.
+
+    Entries missing either side are DROPPED rather than half-read: a pair with
+    one side is not a pair, and carrying it with an empty string would make
+    `pair_is_forbidden("", bg)` match something.
+    """
+    if not isinstance(block, list):
+        return ()
+    out: list[tuple[str, str, str]] = []
+    for entry in block:
+        if not isinstance(entry, dict):
+            continue
+        fg = bg = None
+        for fg_key, bg_key in _PAIR_KEYS:
+            if entry.get(fg_key) and entry.get(bg_key):
+                fg, bg = entry[fg_key], entry[bg_key]
+                break
+        if not fg or not bg:
+            continue
+        reason = next(
+            (str(entry[k]) for k in _REASON_KEYS if entry.get(k)), ""
+        )
+        out.append((str(fg), str(bg), reason))
+    return tuple(out)
+
+
+def _load_brand_extras(path: pathlib.Path) -> dict[str, Any]:
+    """
+    `brand.yaml`'s OPTIONAL blocks: roles, the two pair lists, the logo rules.
+
+    Optional in the strict sense -- clickbid's kit declares none of them and
+    must keep loading. Absence returns empties, and the empties are meaningful:
+    a renderer reading `forbidden_pairs == ()` as "every pair is approved" would
+    be inventing a clearance the brand never gave, so the refusal a renderer
+    makes has to be keyed on what IS declared.
+
+    Re-reads the file rather than threading the parse through `_load_palette`:
+    that function raises `BrandKitIncomplete` on a bad parse and is the
+    load-bearing one, and a second reader that can only ever ADD optional data
+    is not worth complicating it for. The cost is one file read per kit load.
+    """
+    try:
+        parsed = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError:
+        # Unreachable in practice: `_load_palette` ran first and raised on any
+        # parse error. Handled anyway, because "unreachable" is a claim about
+        # call order that a later edit can quietly falsify.
+        parsed = None
+    if not isinstance(parsed, dict):
+        return {
+            "roles": {},
+            "forbidden_pairs": (),
+            "approved_pairs": (),
+            "logo_rules": {},
+        }
+
+    roles = parsed.get("roles")
+    logo_rules = parsed.get("logo_rules")
+    return {
+        "roles": (
+            {str(k): str(v) for k, v in roles.items()}
+            if isinstance(roles, dict)
+            else {}
+        ),
+        "forbidden_pairs": _pairs(parsed.get("forbidden_pairs")),
+        "approved_pairs": _pairs(parsed.get("approved_pairs")),
+        "logo_rules": dict(logo_rules) if isinstance(logo_rules, dict) else {},
+    }
 
 
 def palette_from_asset_record(record: dict[str, Any]) -> dict[str, str]:

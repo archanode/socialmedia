@@ -1,0 +1,599 @@
+"""
+Word Match's flagship post, drawn rather than generated.
+
+WHY THIS EXISTS, and it is the operator's own playbook rather than an
+optimisation somebody thought of. `config/assets/guides/word-match/image.md`
+describes archetype 1, The Daily Puzzle, as the format that carries the account:
+
+    Visual: Seven letter tiles, large, clean, high contrast, on a flat
+    background. Nothing else in frame except a small mark in a fixed corner.
+    The hook sits above the tiles; the tiles occupy roughly half the canvas.
+
+and says plainly how it is made:
+
+    One template plus a letter set equals a post. ... the variable -- the
+    letters -- can be generated programmatically from the game's own
+    dictionary. No photo shoots, no renders, no writers.
+
+The system was doing the opposite. Every Word Match still went to an image model
+with a scene description that asked it to DRAW the letters -- "one row of five
+large cream rounded tiles, each bearing a single bold near-black uppercase
+letter, spelling MATCH" -- and the model got them wrong 41% of the time.
+
+THE NUMBER, measured 2026-09-19 over every judged image render:
+
+    word-match     5 of 12 garbled   (41%)
+    ginrummysuper  2 of 28           ( 7%)
+    clickbid       0 of  6           ( 0%)
+
+Six times gin rummy's rate, and not by chance: gin rummy keeps its cards out of
+shot, clickbid has no text-bearing product surface, and Word Match's product
+surface IS letters. Item 86 took three renders to land -- v86 garbled, v87
+garbled, v88 clean -- and each re-roll costs the image credits plus about $0.58
+of model calls, because the fifteen-persona sandbox panel re-runs per variant.
+
+So this module draws the card. No image model, no credits, no dice roll, and
+the letters are correct by construction because Pillow put them there. That is
+REQ-025's own argument -- text is composited in the brand's font rather than
+requested from a generator -- applied to the product surface rather than only to
+the headline.
+
+WHAT THIS MODULE DOES NOT DO. It does not choose the letters. The playbook wants
+sets generated from the game's own dictionary, with a difficulty rule ("an
+obvious four-letter word in under ten seconds and a satisfying six or seven
+letter word for people who keep looking"), and no dictionary exists in this
+repository. Inventing a word list here would be exactly the [M]-into-fact
+failure CLAUDE.md names: a made-up corpus dressed as the game's. The letters are
+an INPUT, and where they come from is a separate, operator-blocked decision.
+"""
+
+from __future__ import annotations
+
+import pathlib
+import string
+from dataclasses import dataclass
+from typing import Any
+
+from PIL import Image, ImageDraw, ImageFont
+
+from generation.brand_kit import BrandKit
+from generation.compositing import (
+    JPEG_QUALITY,
+    LAYOUTS,
+    Layout,
+    _draw_text_block,
+    _font,
+)
+
+__all__ = [
+    "LETTERS_MAX",
+    "LETTERS_MIN",
+    "PuzzleCardRefused",
+    "render_puzzle_card",
+]
+
+
+class PuzzleCardRefused(ValueError):
+    """
+    The card cannot be drawn as asked, and the reason names what to change.
+
+    A `ValueError` rather than a bespoke hierarchy because every case is the
+    same shape: a caller handed this function something it must not render. It
+    refuses instead of rendering something almost right, for the reason the
+    whole module exists -- an almost-right letter tile is what the image model
+    was already producing.
+    """
+
+
+#: Tile-count bounds. The playbook's flagship is SEVEN letters; The Longest Word
+#: and the theme-world variants use the same row at other lengths.
+#:
+#: The floor is 3 because two tiles is not a puzzle. The ceiling is 9 because
+#: past it the tiles stop being "large, clean, high contrast" at 1080px wide --
+#: nine tiles across a feed post's content width is already a 100px tile, and
+#: the playbook's whole claim for this format is that it is legible at thumbnail
+#: size to a literate stranger.
+LETTERS_MIN = 3
+LETTERS_MAX = 9
+
+#: Gap between tiles, as a fraction of the tile's own edge.
+_TILE_GAP_RATIO = 0.14
+
+#: Corner radius, likewise. The playbook calls them "tiles", and a tile with
+#: square corners reads as a table cell.
+_TILE_RADIUS_RATIO = 0.18
+
+#: A tile never taller than this fraction of the canvas, so a three-letter set
+#: does not produce three enormous slabs. Width still decides below the cap.
+_TILE_MAX_HEIGHT_RATIO = 0.20
+
+#: The tile row gets a NARROWER side margin than the type does, as a fraction
+#: of the canvas's short edge.
+#:
+#: The playbook asks for tiles that are "large, clean, high contrast" and says
+#: they "occupy roughly half the canvas". At a feed post's 6% text margin, seven
+#: tiles come out about 130px on a 1080px canvas and read as a thin strip in a
+#: large empty field -- correct, legible, and plainly not what was asked for.
+#: The row is width-limited, so the only way to make the tiles bigger is to give
+#: them more width.
+#:
+#: Type keeps the wider margin, because the two have different reasons for
+#: having one: type is inset for READING comfort and for platform chrome, a
+#: tile is inset only so it does not look glued to the edge.
+_TILE_SIDE_MARGIN_RATIO = 0.035
+
+#: Where the tile row's centre sits, as a fraction of canvas height. Slightly
+#: below the middle, because the hook above it is heavier than the CTA below and
+#: an optically centred row sits a little low of the geometric centre.
+_TILE_CENTRE_RATIO = 0.52
+
+#: The glyph occupies this much of the tile. Leaves the optical padding that
+#: makes a letter look set IN a tile rather than cropped by it.
+_GLYPH_FIT_RATIO = 0.60
+
+#: Relative luminance at or below which a ground counts as DARK. Used only to
+#: decide whether the logo needs a plate behind it -- see `_logo_needs_plate`.
+_DARK_GROUND_LUMA = 0.45
+
+
+@dataclass(frozen=True)
+class _Palette:
+    """The four colours one card is drawn from, already resolved to hex."""
+
+    ground: str
+    headline: str
+    tile_face: str
+    tile_letter: str
+
+
+def _hex_to_rgb(value: str) -> tuple[int, int, int]:
+    raw = value.strip().lstrip("#")
+    if len(raw) == 3:
+        raw = "".join(c * 2 for c in raw)
+    if len(raw) != 6:
+        raise PuzzleCardRefused(f"{value!r} is not a hex colour")
+    try:
+        return (int(raw[0:2], 16), int(raw[2:4], 16), int(raw[4:6], 16))
+    except ValueError as exc:
+        raise PuzzleCardRefused(f"{value!r} is not a hex colour") from exc
+
+
+def _relative_luminance(value: str) -> float:
+    """
+    WCAG 2.1 relative luminance, computed rather than estimated.
+
+    `brand.yaml` says `contrast_standard: "WCAG 2.1, relative luminance,
+    computed not estimated"`, and this is the same formula the operator's own
+    ratios were computed with -- so a decision taken here and a ratio written
+    there cannot disagree about what "dark" means.
+    """
+
+    def channel(raw: int) -> float:
+        srgb = raw / 255.0
+        return srgb / 12.92 if srgb <= 0.04045 else ((srgb + 0.055) / 1.055) ** 2.4
+
+    red, green, blue = (channel(c) for c in _hex_to_rgb(value))
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+def _resolve_palette(kit: BrandKit) -> _Palette:
+    """
+    The four roles this card needs, through the kit's own `roles:` block.
+
+    `role_color` falls back to `color` and then to the default, so a kit with no
+    roles block still renders -- clickbid declares none. The defaults are
+    deliberately plain (near-black ground, white type) rather than a guess at
+    somebody's brand: a card that comes out generic is a visible problem, and a
+    card that comes out confidently in the wrong brand's colours is not.
+    """
+    return _Palette(
+        ground=kit.role_color("ground_dark", "#111111"),
+        headline=kit.role_color("headline", "#FFFFFF"),
+        tile_face=kit.role_color("ground_light", "#FFFFFF"),
+        tile_letter=kit.role_color("body", "#111111"),
+    )
+
+
+def _refuse_forbidden_pairs(kit: BrandKit) -> None:
+    """
+    Refuse a combination the brand has already measured and rejected.
+
+    THE PAIR THAT MAKES THIS REAL: word-match's `forbidden_pairs` records
+    `match_yellow on keyline_white -- 1.47, yellow on white is unreadable`. The
+    headline role IS match_yellow and the tile face role IS keyline_white, so a
+    card that ever drew headline type on a tile would be shipping a combination
+    the brand measured at 1.47:1. Nothing here does that today; this refuses the
+    day somebody rearranges the layout and does.
+
+    Checked by PALETTE KEY rather than by hex, because that is how the brand
+    file writes them -- and because two keys can hold the same hex, which would
+    make a hex comparison report a pair the brand never spoke about.
+    """
+    checks = (
+        ("headline", "ground_dark"),
+        ("body", "ground_light"),
+    )
+    for fg_role, bg_role in checks:
+        fg_key, bg_key = kit.roles.get(fg_role), kit.roles.get(bg_role)
+        if not fg_key or not bg_key:
+            continue
+        why = kit.pair_is_forbidden(fg_key, bg_key)
+        if why is not None:
+            raise PuzzleCardRefused(
+                f"the brand forbids {fg_key} on {bg_key} ({why}), and this "
+                f"card's {fg_role}-on-{bg_role} is exactly that pair. Fix the "
+                f"roles block or the layout; do not ship the combination."
+            )
+
+
+def _normalise_letters(letters: str) -> str:
+    """
+    The tile string: A-Z only, uppercase, within the tile-count bounds.
+
+    NO PUNCTUATION, NO DIGITS, NO ACCENTS, and the refusal is the point. Every
+    one of those is a glyph the headline face may not carry, and a missing glyph
+    renders as a blank box -- which is `garbled_text` by a different route, in
+    the one part of the picture this module exists to make trustworthy.
+    """
+    # OUTER whitespace only. Joining across interior spaces would turn
+    # "SNAP ET" into a six-tile "SNAPET" -- a silent change to what the caller
+    # asked for, in the one field where being almost right is the failure this
+    # module exists to remove. Trailing spaces from a copy-paste are not that.
+    cleaned = letters.strip().upper()
+    if not cleaned:
+        raise PuzzleCardRefused("no letters were supplied")
+    bad = sorted(set(cleaned) - set(string.ascii_uppercase))
+    if bad:
+        raise PuzzleCardRefused(
+            f"the tile string contains {bad}, which are not letters A-Z. The "
+            f"tiles carry one letter each; anything else is a glyph the brand "
+            f"face may not have."
+        )
+    if not LETTERS_MIN <= len(cleaned) <= LETTERS_MAX:
+        raise PuzzleCardRefused(
+            f"{len(cleaned)} tiles is outside {LETTERS_MIN}-{LETTERS_MAX}: "
+            f"fewer is not a puzzle, more stops being legible at thumbnail "
+            f"size, which is the whole claim this format makes."
+        )
+    return cleaned
+
+
+def _tile_font(kit: BrandKit, tile: int) -> ImageFont.FreeTypeFont:
+    """
+    The largest headline-face size whose CAPITALS fit the tile's glyph box.
+
+    Measured on a real string through the real face rather than derived from the
+    point size: a display face's cap height is its own business, and Luckiest
+    Guy (word-match's headline font) sits very differently in its em box from
+    the body face. Sized once for the whole row so every tile matches -- per
+    tile, a W and an I would come out at different sizes.
+    """
+    target = int(tile * _GLYPH_FIT_RATIO)
+    best = _font(kit, max(8, target))
+    for size in range(max(8, int(tile * 0.95)), 7, -2):
+        font = _font(kit, size)
+        # The widest and tallest capitals, so the chosen size fits EVERY letter
+        # rather than the one that happens to be in this set.
+        left, top, right, bottom = font.getbbox("MW")
+        if (right - left) / 2 <= target and (bottom - top) <= target:
+            return font
+        best = font
+    return best
+
+
+def _tile_size(count: int, *, content_width: int, canvas_height: int) -> int:
+    """
+    One tile's edge, in pixels.
+
+    Width decides it and the height cap only trims it, so the row always spans
+    the content width at any length -- which is what keeps a five-letter card
+    and a seven-letter card looking like the same template rather than two
+    designs.
+
+    Separated from the drawing so the CALLER can know how tall the tile block
+    will be before it commits to where the block goes. Without that, the row's
+    position has to be guessed at a fixed fraction of the canvas, and a
+    two-line hook then leaves a lake of empty ground between the question and
+    its subject.
+    """
+    span = count + _TILE_GAP_RATIO * (count - 1)
+    return int(min(content_width / span, canvas_height * _TILE_MAX_HEIGHT_RATIO))
+
+
+def _draw_tile_row(
+    canvas: Image.Image,
+    letters: str,
+    *,
+    kit: BrandKit,
+    palette: _Palette,
+    centre_y: int,
+    content_width: int,
+    left: int,
+) -> tuple[int, int, int]:
+    """
+    Draw the letter row centred on `centre_y`. Returns `(top, bottom, tile)`.
+    """
+    count = len(letters)
+    tile = _tile_size(
+        count, content_width=content_width, canvas_height=canvas.height
+    )
+    gap = int(tile * _TILE_GAP_RATIO)
+    row_width = count * tile + gap * (count - 1)
+
+    origin_x = left + (content_width - row_width) // 2
+    top = centre_y - tile // 2
+    radius = int(tile * _TILE_RADIUS_RATIO)
+
+    draw = ImageDraw.Draw(canvas)
+    font = _tile_font(kit, tile)
+    face = _hex_to_rgb(palette.tile_face)
+    ink = _hex_to_rgb(palette.tile_letter)
+
+    for index, letter in enumerate(letters):
+        x = origin_x + index * (tile + gap)
+        draw.rounded_rectangle(
+            (x, top, x + tile, top + tile), radius=radius, fill=face
+        )
+        # Centred on the GLYPH's own box, not on the font's line box: a display
+        # face's ascent and descent include space for accents and descenders
+        # that a capital never uses, and centring on those puts every letter
+        # visibly high in its tile.
+        box = draw.textbbox((0, 0), letter, font=font)
+        draw.text(
+            (
+                x + (tile - (box[2] - box[0])) / 2 - box[0],
+                top + (tile - (box[3] - box[1])) / 2 - box[1],
+            ),
+            letter,
+            font=font,
+            fill=ink,
+        )
+    return top, top + tile, tile
+
+
+def _draw_answer_slots(
+    canvas: Image.Image,
+    count: int,
+    *,
+    palette: _Palette,
+    top: int,
+    content_width: int,
+    left: int,
+    tile: int,
+) -> int:
+    """
+    The empty slots of archetype 2, The Longest Word. Returns their bottom edge.
+
+    The playbook: "The same letter tiles with a row of empty slots beneath, one
+    slot per letter of the target word. The empty slots are the hook -- they
+    state exactly how long the answer is and dare the reader to fill them."
+
+    So they are OUTLINES, not filled tiles. A filled slot reads as a letter
+    whose glyph failed to render, which is the exact impression this module
+    exists to prevent.
+    """
+    slot = int(tile * 0.62)
+    gap = int(slot * _TILE_GAP_RATIO)
+    row_width = count * slot + gap * (count - 1)
+    origin_x = left + (content_width - row_width) // 2
+    radius = int(slot * _TILE_RADIUS_RATIO)
+    outline = _hex_to_rgb(palette.tile_face)
+    draw = ImageDraw.Draw(canvas)
+    for index in range(count):
+        x = origin_x + index * (slot + gap)
+        draw.rounded_rectangle(
+            (x, top, x + slot, top + slot),
+            radius=radius,
+            outline=outline,
+            width=max(2, slot // 18),
+        )
+    return top + slot
+
+
+def _logo_needs_plate(kit: BrandKit, ground: str) -> bool:
+    """
+    Does the delivered restrictions file require a scrim behind the logo here?
+
+    Word Match's `logo_rules` carries `scrim_required_over: [red, orange, dark
+    brown]` -- COLOUR WORDS, written by a designer, not palette keys. Matching
+    those words to hexes would be an interpretation dressed as a lookup, and it
+    would get `stroke_cocoa` (the brand's own "dark chocolate stroke", and the
+    ground this card uses) wrong on a string comparison.
+
+    So the question is answered by MEASUREMENT instead: a plate goes behind the
+    logo on any dark ground. That deliberately over-covers the rule -- it also
+    plates grounds the file never mentioned -- and over-covering is the safe
+    direction for a logo-protection rule, where the failure being prevented is
+    the mark disappearing into its background. A kit that states no rule at all
+    gets no plate, because then there is nothing to over-cover.
+    """
+    if not kit.logo_rules.get("scrim_required_over"):
+        return False
+    return _relative_luminance(ground) <= _DARK_GROUND_LUMA
+
+
+def _paste_logo_on_plate(
+    canvas: Image.Image, kit: BrandKit, *, margin: int, width_ratio: float, plate: bool
+) -> None:
+    """
+    The mark in its fixed corner, on a light plate where the rules demand one.
+
+    `compositing._paste_logo` is not reused: it has no plate, and adding one
+    there would change every photographic composite in the system to fix a
+    format that does not exist yet. The placement rule is the same (bottom
+    right, inside the text margin) so the two agree where it matters.
+
+    `recolouring_allowed: false` and `extra_effects_allowed: false` are honoured
+    by construction -- the logo is pasted unmodified and the plate is drawn
+    BEHIND it, which is what a scrim is. Nothing here tints, rotates, crops or
+    stretches the mark.
+    """
+    if kit.logo_path is None or not pathlib.Path(kit.logo_path).is_file():
+        return
+    logo = Image.open(kit.logo_path).convert("RGBA")
+    target_w = max(1, int(canvas.width * width_ratio))
+    scale = target_w / logo.width
+    logo = logo.resize((target_w, max(1, int(logo.height * scale))))
+
+    x = canvas.width - margin - logo.width
+    y = canvas.height - margin - logo.height
+    if plate:
+        pad = max(6, int(target_w * 0.10))
+        ImageDraw.Draw(canvas).rounded_rectangle(
+            (x - pad, y - pad, x + logo.width + pad, y + logo.height + pad),
+            radius=pad,
+            fill=(255, 255, 255),
+        )
+    canvas.paste(logo, (x, y), logo)
+
+
+def render_puzzle_card(
+    out_path: str | pathlib.Path,
+    *,
+    layout: str | Layout,
+    brand_kit: BrandKit,
+    letters: str,
+    headline: str,
+    cta: str | None = None,
+    answer_slots: int | None = None,
+) -> pathlib.Path:
+    """
+    Draw one puzzle card at a named format's exact pixel size.
+
+    `letters` is the tile string -- "SNAPLET", "MATCH". `answer_slots` adds the
+    empty row of archetype 2 beneath the tiles; `None` omits it.
+
+    NO IMAGE MODEL IS INVOLVED. The whole picture is drawn here, which is why
+    the letters cannot be garbled and why the post costs nothing to render.
+    """
+    letters = _normalise_letters(letters)
+    if not (headline or "").strip():
+        raise PuzzleCardRefused(
+            "a puzzle card with no hook is a letter set nobody was asked "
+            "anything about -- the playbook's hook is what makes it a post"
+        )
+    if answer_slots is not None and not LETTERS_MIN <= answer_slots <= LETTERS_MAX:
+        raise PuzzleCardRefused(
+            f"{answer_slots} answer slots is outside {LETTERS_MIN}-"
+            f"{LETTERS_MAX}; the slot row states how long the answer is, so a "
+            f"count nobody could fill is worse than none"
+        )
+
+    _refuse_forbidden_pairs(brand_kit)
+    palette = _resolve_palette(brand_kit)
+
+    spec = LAYOUTS[layout] if isinstance(layout, str) else layout
+    dest = pathlib.Path(out_path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+
+    canvas = Image.new("RGB", spec.size, _hex_to_rgb(palette.ground))
+    width, height = canvas.size
+    margin = int(min(width, height) * spec.safe_margin_ratio)
+    content_width = width - 2 * margin
+
+    # The hook sits ABOVE the tiles, per the playbook, and gets the top band.
+    headline_bottom = _draw_text_block(
+        canvas,
+        headline,
+        kit=brand_kit,
+        fill=palette.headline,
+        max_width=content_width,
+        max_height=int(height * 0.24),
+        left=margin,
+        top=margin,
+        start_size=max(24, int(height * 0.062)),
+        min_size=max(12, int(height * 0.030)),
+    )
+
+    # The tiles sit just below the optical centre, on their OWN wider measure.
+    #
+    # Clamped so a long hook pushes them down rather than being overlapped by
+    # them: the hook is the post's question and the tiles are its subject, and a
+    # collision between the two is the one composition failure that makes the
+    # card unreadable rather than merely unbalanced.
+    cta_band = int(height * 0.16)
+    tile_margin = int(min(width, height) * _TILE_SIDE_MARGIN_RATIO)
+    tile_width = width - 2 * tile_margin
+
+    # THE BLOCK IS CENTRED IN THE BAND IT HAS, not placed at a fixed fraction.
+    #
+    # The band runs from under the hook to the top of the CTA's. Its height
+    # depends on how many lines the hook took, which depends on the copy, so a
+    # constant here cannot be right for both a one-line and a three-line hook --
+    # and at a fixed 52% a two-line hook left roughly 400px of empty ground
+    # between the question and the letters it is asking about.
+    #
+    # The SLOT ROW is part of the block. Centring only the tiles and then
+    # hanging the slots underneath pushes the pair low and reintroduces the gap
+    # above, which is the same defect wearing the other shoe.
+    slot_gap = 0
+    slot_height = 0
+    if answer_slots is not None:
+        provisional = _tile_size(
+            len(letters), content_width=tile_width, canvas_height=height
+        )
+        slot_gap = int(provisional * 0.40)
+        slot_height = int(provisional * 0.62)
+
+    block_height = (
+        _tile_size(len(letters), content_width=tile_width, canvas_height=height)
+        + slot_gap
+        + slot_height
+    )
+    band_top = headline_bottom + int(height * 0.03)
+    band_floor = height - margin - cta_band
+    block_top = band_top + max(0, (band_floor - band_top - block_height) // 2)
+    centre_y = block_top + _tile_size(
+        len(letters), content_width=tile_width, canvas_height=height
+    ) // 2
+    _, tiles_bottom, tile = _draw_tile_row(
+        canvas,
+        letters,
+        kit=brand_kit,
+        palette=palette,
+        centre_y=centre_y,
+        content_width=tile_width,
+        left=tile_margin,
+    )
+
+
+    if answer_slots is not None:
+        tiles_bottom = _draw_answer_slots(
+            canvas,
+            answer_slots,
+            palette=palette,
+            top=tiles_bottom + int(tile * 0.40),
+            content_width=tile_width,
+            left=tile_margin,
+            tile=tile,
+        )
+
+    if cta:
+        # WIDTH REDUCED BY THE MARK'S COLUMN. The CTA's band and the logo's
+        # fixed corner are the same band, so a full-width CTA wraps its second
+        # line straight under the logo plate. Reserving the column is what keeps
+        # "a small mark in a fixed corner" from needing the layout rearranged
+        # every time the copywriter writes a longer line.
+        logo_column = int(width * spec.logo_width_ratio) + margin
+        _draw_text_block(
+            canvas,
+            cta,
+            kit=brand_kit,
+            fill=palette.headline,
+            max_width=content_width - logo_column,
+            max_height=cta_band,
+            left=margin,
+            top=max(tiles_bottom + int(height * 0.03), band_floor),
+            start_size=max(18, int(height * 0.036)),
+            min_size=max(10, int(height * 0.020)),
+        )
+
+    _paste_logo_on_plate(
+        canvas,
+        brand_kit,
+        margin=margin,
+        width_ratio=spec.logo_width_ratio,
+        plate=_logo_needs_plate(brand_kit, palette.ground),
+    )
+    canvas.save(dest, format="JPEG", quality=JPEG_QUALITY)
+    return dest
