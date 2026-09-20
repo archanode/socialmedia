@@ -37,6 +37,7 @@ as glare stays as glare, on top of real gameplay.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import pathlib
 from dataclasses import dataclass
@@ -305,11 +306,21 @@ class GameplayConfig:
     orientation: str
     #: `fill` for a full-screen capture, `contain` for a UI fragment.
     fit: str = "fill"
-    #: The seconds of the screen RECORDING an operator has approved for
-    #: publication, as `(from, to)`. None means none reviewed -- see
-    #: `generation/gameplay_video.py` for why that is a refusal rather than a
-    #: default of "the whole thing".
-    video_window: tuple[float, float] | None = None
+    #: Reviewed recordings, by FILE NAME -> `(from, to)` seconds approved.
+    #:
+    #: PER FILE, not per asset, and the operator's second delivery is why. One
+    #: window per asset was right when each had one recording; they now have
+    #: four and five, and they are different CONTENT -- a rules tutorial, a
+    #: lobby walkthrough, an emote deck, a paid prize wheel. A single window
+    #: cannot describe them, and a file absent from this map has not been
+    #: reviewed and is not used.
+    video_windows: dict[str, tuple[float, float]] = dataclasses.field(
+        default_factory=dict
+    )
+
+    def window_for(self, recording: pathlib.Path) -> tuple[float, float] | None:
+        """The approved seconds of one recording, or None if unreviewed."""
+        return self.video_windows.get(recording.name)
 
     @property
     def phone_orientation(self) -> str | None:
@@ -381,26 +392,37 @@ def gameplay_config(asset_slug: str) -> GameplayConfig | None:
         directory=root / str(directory),
         orientation=str(block.get("orientation") or "landscape"),
         fit=str(block.get("fit") or "fill"),
-        video_window=_window(block.get("video")),
+        video_windows=_windows(block.get("video")),
     )
 
 
-def _window(block: Any) -> tuple[float, float] | None:
+def _windows(block: Any) -> dict[str, tuple[float, float]]:
     """
-    `video: {usable_from, usable_to}` as a pair, or None.
+    `video: [{file, usable_from, usable_to}, ...]` as `{name: (from, to)}`.
 
-    BOTH ENDS REQUIRED. A window with one end is a range somebody started
-    writing, and reading it as "from there to the end" would publish the part
-    they had not got to yet -- which is the exact material this window exists to
-    keep out.
+    BOTH ENDS REQUIRED, and an entry missing either is DROPPED rather than
+    half-read. A window with one end is a range somebody started writing, and
+    reading it as "from there to the end of the file" would publish the part
+    they had not got to yet -- which is the exact material a window exists to
+    keep out. Dropping it means the recording stays unreviewed, which refuses.
+
+    An entry with no window at all is legitimate and common: it is how a
+    REJECTED recording is recorded, with the reason beside it in the yaml, so
+    the rejection is written down rather than expressed by absence.
     """
-    if not isinstance(block, dict):
-        return None
-    start, end = block.get("usable_from"), block.get("usable_to")
-    if start is None or end is None:
-        return None
-    start, end = float(start), float(end)
-    return (start, end) if end > start else None
+    if not isinstance(block, list):
+        return {}
+    out: dict[str, tuple[float, float]] = {}
+    for entry in block:
+        if not isinstance(entry, dict) or not entry.get("file"):
+            continue
+        start, end = entry.get("usable_from"), entry.get("usable_to")
+        if start is None or end is None:
+            continue
+        start, end = float(start), float(end)
+        if end > start:
+            out[str(entry["file"])] = (start, end)
+    return out
 
 
 def screenshots_for(asset_slug: str) -> tuple[pathlib.Path, ...]:

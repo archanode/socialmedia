@@ -153,8 +153,17 @@ def recording_for(content_item_id: int, asset_slug: str) -> pathlib.Path | None:
     folder = config.directory / "video"
     if not folder.is_dir():
         return None
+    # ONLY REVIEWED FILES ARE SELECTABLE. The folder is the operator's drop box
+    # and the config is the review; picking from the folder would have chosen
+    # the paid prize wheel the moment it was added, because nothing about a
+    # filename says what is inside it.
     clips = tuple(
-        sorted(p for p in folder.iterdir() if p.suffix.lower() in (".mp4", ".mov", ".m4v"))
+        sorted(
+            path
+            for path in folder.iterdir()
+            if path.suffix.lower() in (".mp4", ".mov", ".m4v")
+            and config.window_for(path) is not None
+        )
     )
     if not clips:
         return None

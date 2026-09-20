@@ -880,7 +880,12 @@ def generate_variant(
         slug = _asset_slug_for_id(conn, asset_id)
         config = gameplay.gameplay_config(slug)
         recording = gameplay_video.recording_for(content_item_id, slug)
-        if recording is not None and config is not None and config.video_window:
+        window = (
+            config.window_for(recording)
+            if recording is not None and config is not None
+            else None
+        )
+        if window is not None:
             downloaded = [
                 gameplay_video.place_gameplay_clip(
                     clip,
@@ -888,7 +893,7 @@ def generate_variant(
                     work / f"gameplay-{job_id}-{index:02d}.mp4",
                     require_orientation=config.required_orientation("phone"),
                     fit=config.fit,
-                    window=config.video_window,
+                    window=window,
                 )
                 for index, clip in enumerate(downloaded)
             ]

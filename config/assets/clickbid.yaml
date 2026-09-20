@@ -554,8 +554,10 @@ gameplay:
   # PORTRAIT, and the recording is the evidence: 384x848, a phone held upright,
   # where both games' recordings are 848x384.
   video:
-    usable_from: 3
-    usable_to: 37
+    - file: "WhatsApp Video 2026-09-20 at 11.26.05.mp4"
+      usable_from: 3
+      usable_to: 37
+      shows: "a phone browser scrolling clickbid.io: the hero, How it works, Popular Offers with live payouts, Cash out your way, Questions answered"
   fit: contain
 
 attribution:

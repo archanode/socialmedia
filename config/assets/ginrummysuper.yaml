@@ -79,30 +79,47 @@ north_star_metric:            # [V] operator — and the dependency is now RESOL
 gameplay:
   screenshots_dir: "creatives/Gin Rummy Super"
   orientation: landscape
-  # NO APPROVED WINDOW YET -- a decision for the operator, not an omission.
+  # EVERY RECORDING, REVIEWED ONE BY ONE. Watched 2026-09-20.
   #
-  # Reviewed 2026-09-20. The supplied recording contains, at roughly 12-22s, a
-  # VIDEO POKER table: a paytable reading Royal Flush / Straight Flush / Four of
-  # a Kind / Full House / Flush / Straight / Three of a Kind / Two Pair / Jacks
-  # or Better, with "TOTAL BET 500" and DEAL and DRAW buttons. Around 30s it
-  # reaches a store of flash sales and bundles. The first ~9s is a loading
-  # screen.
-  #
-  # This asset's own `gambling_positioning.must_never_imply` says: "wagering,
-  # betting, staking, or 'the house'" and "that GRS is a casino, or a stand-in /
-  # warm-up / training ground for real gambling". Publishing those seconds as
-  # the content of its own advert would breach the brand's compliance rules from
-  # inside the product -- and `gambling_positioning_violation` is a named gate
-  # on exactly this asset.
-  #
-  # So video placement stays OFF here until the operator names a safe window or
-  # supplies a trimmed recording. Until then the video lane behaves as before:
-  # the charter tells the director to keep the screen out of shot.
-  #
-  # To turn it on, add:
-  #   video:
-  #     usable_from: <seconds>
-  #     usable_to: <seconds>
+  # A file listed WITHOUT a window is one somebody looked at and did not
+  # approve, and the reason is written beside it. A file not listed at all has
+  # not been reviewed. Both refuse; only the first records why.
+  video:
+    - file: "tutorial how to play the game.mp4"
+      # The rules, taught: "Create as many SETS & RUNS as you can", melds of
+      # 3-4 same value or 3+ sequential, "Reduce your deadwood below 10", and
+      # UNDER CUT explained -- then real hands played out. This is the asset's
+      # `may_lean_on` in moving pictures: "skill, strategy, timing,
+      # decision-making". The strongest explainer material of the four.
+      usable_from: 2
+      usable_to: 88
+      shows: "how the game is played: melds, runs, deadwood, knocking, undercut"
+
+    - file: "game intro.mp4"
+      # NOT APPROVED. Carries a VIDEO POKER paytable at roughly 12-22s -- Royal
+      # Flush through Jacks or Better, "TOTAL BET 500", DEAL and DRAW -- and a
+      # store of flash sales around 30s. `gambling_positioning.must_never_imply`
+      # forbids "wagering, betting, staking" and "that GRS is a casino". The
+      # first ~9s is a loading screen.
+      rejected: "video poker paytable with TOTAL BET, and a flash-sale store"
+
+    - file: "spin the wheel how to use.mp4"
+      # NOT APPROVED, and this one is not a matter of degree. It is a PAID PRIZE
+      # WHEEL: "MAGIC WHEEL", "SPIN NOW", "SPIN TO WIN", wheels labelled WIN UP
+      # TO 20,000 / 60,000, a "Free spin in..." timer, and spins priced $4.99 to
+      # $99.99. A paid spin-to-win wheel is the most casino-like surface in the
+      # product, on the one asset whose entire regulatory position is that it is
+      # not a casino. `gambling_harm_tropes` also bans "one more spin".
+      rejected: "paid SPIN TO WIN prize wheels, $4.99-$99.99 per spin"
+
+    - file: "cosmetics bar emotes how to use them.mp4"
+      # NOT APPROVED. Opens on the lobby's staked entry tiers (AMATEUR 500 /
+      # ROOKIE 1,000) and is otherwise a shop: "CLAIM", "you can purchase and
+      # change your avatar", "complete sets to get a unique golden emote". Not a
+      # compliance breach, but it advertises a commerce surface rather than the
+      # game, which is weak material rather than forbidden one. Revisit with a
+      # window over the emote deck alone if a cosmetics post is ever wanted.
+      rejected: "commerce UI and staked lobby tiers; weak advertising material"
 
 # ------------------------------------------------------------- attribution
 # Per-post tracking links (D-51). Read by generation/attribution.py.

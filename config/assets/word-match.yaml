@@ -76,21 +76,48 @@ goal_priority:
 gameplay:
   screenshots_dir: "creatives/word match"
   orientation: landscape
-  # THE APPROVED SECONDS of the screen recording. Reviewed 2026-09-20.
-  #
-  # The recording is a whole app session and opens on material this brand does
-  # not advertise: a DAILY GIFT coin ladder, then a lobby of staked entry tiers
-  # (AMATEUR 500 / ROOKIE 1,000 / NOVICE 2,000 / EXPERT 4,000), then matchmaking
-  # over a pot of coins. Clean 1v1 gameplay -- the board, the letter tiles,
-  # DEADWOOD, YOLO -- starts around 21s and runs to the end at 30.7s.
-  #
-  # Narrow on purpose. `never_say.gambling_vocabulary` bans stake and ante, and
-  # this asset's whole regulatory position is that nothing it awards has
-  # real-world value; a lobby of tiered coin buy-ins is the frame that argues
-  # otherwise.
+  # EVERY RECORDING, REVIEWED ONE BY ONE. Watched 2026-09-20. See the
+  # ginrummysuper record for what a listing without a window means.
   video:
-    usable_from: 21
-    usable_to: 30
+    - file: "tutorial explainer in words.mp4"
+      # The purest explainer of the nine: "FORM AS MANY WORDS as you can", the
+      # joker fills a missing letter, words of 3+ letters lower deadwood,
+      # DEADWOOD defined as the value of cards not forming words, and UNDER CUT.
+      # Rules only, no lobby, no store, no coins.
+      usable_from: 1
+      usable_to: 20
+      shows: "the rules in words: forming words, the joker, deadwood, undercut"
+
+    - file: "tutorial how to play.mp4"
+      # The same rules played out on a real board -- letter tiles rearranged
+      # into FUN PLAY WIN, deadwood falling 85 -> 84 -> 83, PASS and YOLO.
+      usable_from: 2
+      usable_to: 64
+      shows: "a hand played out: tiles, forming words, deadwood falling"
+
+    - file: "intro of the game.mp4"
+      # Clean 1v1 gameplay from 21s. Before that it is a DAILY GIFT coin ladder
+      # and a lobby of staked entry tiers (AMATEUR 500 / ROOKIE 1,000 / NOVICE
+      # 2,000 / EXPERT 4,000), then matchmaking over a pot of coins --
+      # `never_say.gambling_vocabulary` bans stake and ante, and this asset's
+      # regulatory position is that nothing it awards has real-world value.
+      usable_from: 21
+      usable_to: 30
+      shows: "a 1v1 duel in progress: the board, letter tiles, deadwood, YOLO"
+
+    - file: "spin the wheel.mp4"
+      # NOT APPROVED. "SPIN TO WIN", a "FREE SPIN" badge, wheels priced $0.99 to
+      # $74.99 and labelled WIN UP TO 12,500 / 600,000. This asset's
+      # `never_say.deceptive_prize_framing` bans the literal phrase "free spin",
+      # and `near_miss_and_pressure` bans "Spin and win big" and "One more
+      # spin". The recording shows all of it.
+      rejected: "paid SPIN TO WIN wheels and a FREE SPIN badge; banned verbatim"
+
+    - file: "emotes library how to use.mp4"
+      # NOT APPROVED, for the gin rummy cosmetics file's reason: an emote deck
+      # and "you can purchase and change your avatar". Commerce UI rather than
+      # the game.
+      rejected: "commerce UI; weak advertising material"
 
 # ------------------------------------------------------------- attribution
 # Per-post tracking links. Read by generation/attribution.py.

@@ -498,6 +498,71 @@ def test_every_asset_has_a_screen_recording():
         assert recording_for(1, slug) is not None, slug
 
 
+def test_the_unapproved_recordings_can_never_be_selected():
+    """
+    THE MOST IMPORTANT TEST IN THIS FILE.
+
+    The operator dropped four more recordings into the folders on 2026-09-20.
+    Two of them are PAID PRIZE WHEELS -- "SPIN TO WIN", a "FREE SPIN" badge,
+    spins priced $0.99 to $99.99, wheels labelled WIN UP TO 600,000. Word
+    Match's `never_say` bans the literal phrase "free spin" and "One more spin";
+    Gin Rummy Super must never imply "wagering, betting, staking" or that it is
+    a casino.
+
+    Nothing about a FILENAME says what is inside it, so selection reads the
+    REVIEW rather than the folder. Before this, adding a file made it publishable
+    the same minute.
+    """
+    from generation.gameplay import gameplay_config
+    from generation.gameplay_video import recording_for
+
+    banned = {
+        "ginrummysuper": {
+            "spin the wheel how to use.mp4",
+            "game intro.mp4",
+            "cosmetics bar emotes how to use them.mp4",
+        },
+        "word-match": {"spin the wheel.mp4", "emotes library how to use.mp4"},
+    }
+    for slug, forbidden in banned.items():
+        config = gameplay_config(slug)
+        folder = config.directory / "video"
+        present = {p.name for p in folder.iterdir() if p.suffix.lower() == ".mp4"}
+        assert forbidden <= present, (
+            f"{slug}: this test names files that are no longer there; re-review "
+            f"rather than deleting the assertion"
+        )
+        # Reviewed-and-rejected files carry no window...
+        for name in forbidden:
+            assert name not in config.video_windows, name
+        # ...and are therefore never chosen, over a wide spread of items.
+        chosen = {
+            recording_for(item, slug).name
+            for item in range(1, 200)
+            if recording_for(item, slug) is not None
+        }
+        assert not (chosen & forbidden), f"{slug} can still pick {chosen & forbidden}"
+
+
+def test_a_window_must_have_both_ends_or_it_is_not_a_window():
+    """
+    A half-written range read as "from there to the end of the file" would
+    publish the part nobody had got to -- which is the material a window exists
+    to exclude. Dropped instead, which leaves the file unreviewed, which
+    refuses.
+    """
+    from generation.gameplay import _windows
+
+    assert _windows([{"file": "a.mp4", "usable_from": 1, "usable_to": 5}]) == {
+        "a.mp4": (1.0, 5.0)
+    }
+    assert _windows([{"file": "a.mp4", "usable_from": 1}]) == {}
+    assert _windows([{"file": "a.mp4", "usable_to": 5}]) == {}
+    # An entry with no window at all is how a REJECTED file is recorded, with
+    # its reason beside it in the yaml.
+    assert _windows([{"file": "a.mp4", "rejected": "paid prize wheel"}]) == {}
+
+
 def test_gin_rummy_has_no_approved_window_and_therefore_refuses(tmp_path):
     """
     THE FINDING THIS ENCODES, and it is a compliance one rather than a technical
@@ -519,23 +584,26 @@ def test_gin_rummy_has_no_approved_window_and_therefore_refuses(tmp_path):
     note in `config/assets/ginrummysuper.yaml` before doing so.
     """
     from generation.gameplay import gameplay_config
-    from generation.gameplay_video import RecordingNotReviewed, place_gameplay_clip, recording_for
+    from generation.gameplay_video import RecordingNotReviewed, place_gameplay_clip
 
-    assert gameplay_config("ginrummysuper").video_window is None
+    config = gameplay_config("ginrummysuper")
+    rejected = config.directory / "video" / "game intro.mp4"
+    assert config.window_for(rejected) is None
     with pytest.raises(RecordingNotReviewed):
         place_gameplay_clip(
-            tmp_path / "any.mp4",
-            recording_for(1, "ginrummysuper"),
-            tmp_path / "out.mp4",
-            window=None,
+            tmp_path / "any.mp4", rejected, tmp_path / "out.mp4", window=None
         )
 
 
-def test_the_reviewed_windows_sit_inside_their_recordings():
+def test_every_reviewed_window_sits_inside_its_own_recording():
     """
-    A window that runs past the end of its recording would loop back into the
-    material it was drawn to exclude -- which for word-match is the staked-entry
-    lobby the window exists to skip.
+    A window running past the end of its file would loop back into the material
+    it was drawn to exclude -- for `intro of the game.mp4` that is the staked
+    entry lobby the window exists to skip, and the loop is deliberate (a clip
+    longer than the window would otherwise end on a frozen frame).
+
+    Checked against every approved window on every asset, by probing the real
+    file, so a typo in a number is caught here rather than in a post.
     """
     import json
     import subprocess
@@ -543,19 +611,25 @@ def test_the_reviewed_windows_sit_inside_their_recordings():
     from ops.install_ffmpeg import FFPROBE
 
     from generation.gameplay import gameplay_config
-    from generation.gameplay_video import recording_for
 
-    for slug in ("word-match", "clickbid"):
-        window = gameplay_config(slug).video_window
-        assert window is not None, f"{slug} should have a reviewed window"
-        probe = subprocess.run(
-            [
-                str(FFPROBE), "-v", "error", "-show_entries", "format=duration",
-                "-of", "json", str(recording_for(1, slug)),
-            ],
-            capture_output=True, text=True, timeout=120,
-        )
-        duration = float(json.loads(probe.stdout)["format"]["duration"])
-        assert 0 <= window[0] < window[1] <= duration + 0.5, (
-            f"{slug}: window {window} is not inside a {duration:.1f}s recording"
-        )
+    checked = 0
+    for slug in ("ginrummysuper", "word-match", "clickbid"):
+        config = gameplay_config(slug)
+        assert config.video_windows, f"{slug} should have a reviewed recording"
+        for name, (start, end) in config.video_windows.items():
+            path = config.directory / "video" / name
+            assert path.is_file(), f"{slug} approves {name}, which is not there"
+            probe = subprocess.run(
+                [
+                    str(FFPROBE), "-v", "error", "-show_entries",
+                    "format=duration", "-of", "json", str(path),
+                ],
+                capture_output=True, text=True, timeout=120,
+            )
+            duration = float(json.loads(probe.stdout)["format"]["duration"])
+            assert 0 <= start < end <= duration + 0.5, (
+                f"{slug}/{name}: window ({start}, {end}) is not inside a "
+                f"{duration:.1f}s recording"
+            )
+            checked += 1
+    assert checked >= 5, f"only {checked} windows checked; expected every asset's"
