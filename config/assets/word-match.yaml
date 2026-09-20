@@ -73,6 +73,37 @@ attribution:
   per_post_param: pcrid
 
 # Recorded but not wired, from source §1.5:
+# ------------------------------------------------------------- generation
+# Which formats are DRAWN rather than generated. Read by
+# `orchestrator.stages.generation_stage.puzzle_formats_for`.
+#
+# WHY THIS EXISTS. The image model garbles this asset's letters 41% of the time
+# (5 of 12 judged renders, against 7% for ginrummysuper and 0% for clickbid),
+# because Word Match's product surface IS letters. The playbook's flagship
+# archetype does not want a photograph anyway:
+#
+#     Seven letter tiles, large, clean, high contrast, on a flat background.
+#     ... One template plus a letter set equals a post ... No photo shoots, no
+#     renders, no writers.
+#
+# A format listed here skips the Art Director call and the image model entirely
+# and is drawn by `generation/puzzle_card.py`: no credits, no dice roll, letters
+# correct by construction.
+#
+# `single_image` ONLY, to begin with. It is the flagship's format and the one
+# the catalogue calls "EVERY CHANNEL, EVERY DAY". `story_image` is deliberately
+# left on the vendor lane so the account is not one template end to end --
+# REQ-012's diversity floor is also a compliance control, and Instagram's
+# originality push targets template convergence specifically. Add it here if
+# the measured engagement says the puzzle wins; that is an operator edit, not a
+# code change.
+#
+# An asset that omits this block gets the vendor lane it has always had, which
+# is why gin rummy and clickbid are unaffected.
+generation:
+  puzzle_card_formats:
+    - single_image
+
 store_links:
   google_play: "https://play.google.com/store/apps/details?id=com.zarzilla.wordmatch"
   app_store: "https://apps.apple.com/app/id6504486766"

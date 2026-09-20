@@ -251,3 +251,83 @@ def test_an_unusable_letter_set_refuses_before_any_row_is_written(item, tmp_path
     ).fetchone()[0] > before:
         assert rows[0][0] is False
         assert rows[0][1] is None
+
+
+# ---------------------------------------------------------------------------
+# 4. The routing: which items are drawn, and -- more importantly -- which are not
+# ---------------------------------------------------------------------------
+
+
+def test_only_the_asset_that_declared_it_is_routed_to_the_drawn_lane():
+    """
+    THE ISOLATION PROPERTY, and it is the one worth most here.
+
+    The model picks each item's format from its channel vocabulary, so a
+    hardcoded rule would either name a value the cascade never emits (dead) or
+    silently convert a format somebody wanted photographed (worse). The asset
+    record is where the operator already decides what their formats mean, and an
+    asset that says nothing keeps the vendor lane it has always had.
+
+    Asserted on all three live assets, not just the one that opted in: "gin
+    rummy is unaffected" is the claim, and it is only checkable by asking.
+    """
+    from orchestrator.stages.generation_stage import puzzle_formats_for
+
+    assert puzzle_formats_for("word-match") == frozenset({"single_image"})
+    assert puzzle_formats_for("ginrummysuper") == frozenset()
+    assert puzzle_formats_for("clickbid") == frozenset()
+    # An asset with no record at all is "not configured", not an error: the
+    # stage must not fail a tick because a slug has no yaml.
+    assert puzzle_formats_for("no-such-asset") == frozenset()
+
+
+def test_story_image_stays_on_the_vendor_lane(item):
+    """
+    Word Match opted ONE format in, deliberately.
+
+    REQ-012's diversity floor is a compliance control as well as a learning one
+    -- Instagram's originality push targets template convergence specifically --
+    so an account that was one template end to end would be trading a garble
+    rate for a different risk. This pins the narrowness of the opt-in, so
+    widening it is a decision somebody makes rather than one that happens.
+    """
+    from orchestrator.stages.generation_stage import puzzle_formats_for
+
+    formats = puzzle_formats_for("word-match")
+    assert "story_image" not in formats
+    assert "reel" not in formats
+
+
+def test_the_claimable_query_carries_the_format_it_routes_on(item, tmp_path):
+    """
+    The branch keys on `item["format"]`, so the query has to supply it.
+
+    Without this the routing reads `None` for every item, silently takes the
+    vendor lane for all of them, and looks exactly like a lane nobody enabled.
+    The LEFT join matters too: an item with no attributes row must still be
+    claimable, because its refusal is `art_direction`'s to make by name.
+    """
+    from orchestrator.stages.generation_stage import _claimable_items
+
+    conn, asset_id, content_item_id = item
+    claimable = _claimable_items(conn, asset_id, limit=10)
+    rows = {row["id"]: row for row in claimable}
+    assert content_item_id in rows, "the seeded item must be claimable"
+    assert rows[content_item_id]["format"] == "single_image", rows[content_item_id]
+
+
+def test_the_drawn_layout_comes_from_the_same_catalogue_as_the_vendor_aspect():
+    """
+    A story card is 9:16 here for the reason a story render is 9:16 there.
+
+    Read through `_format_params`, the vendor lane's own source, rather than a
+    second table -- two tables agree until somebody edits one of them, and the
+    one they edit is the one nobody re-reads.
+    """
+    from orchestrator.stages.generation_stage import _puzzle_layout
+
+    assert _puzzle_layout("instagram", "story_image") == "story"
+    assert _puzzle_layout("instagram", "single_image") == "feed"
+    # An unknown format contributes nothing and falls back to the feed size,
+    # which is the same posture `_format_params` takes for the vendor lane.
+    assert _puzzle_layout("instagram", "not_a_format") == "feed"

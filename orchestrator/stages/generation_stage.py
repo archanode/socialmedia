@@ -73,6 +73,7 @@ from generation import (
     art_direction,
     attribution,
     brand_kit as brand_kit_module,
+    compliance,
     pipeline,
 )
 from generation import text_overlays
@@ -685,6 +686,10 @@ def run_generation_stage(
         )
         return outcome
 
+    # Resolved ONCE per tick rather than per item: it is a file read, and the
+    # answer cannot change while a tick runs.
+    puzzle_formats = puzzle_formats_for(asset_slug)
+
     for item in _claimable_items(conn, asset_id, limit=max_items):
         # THE SCRIPT GATE (operator, 2026-09-11). For expensive lanes a human
         # reads the shot list before any credit is spent.
@@ -706,6 +711,34 @@ def run_generation_stage(
             # point of selection.
             outcome.setdefault("awaiting_brief", []).append(item["id"])
             continue
+        # -- THE DRAWN LANE, before any direction call ----------------------
+        #
+        # Checked here rather than after the brief because the whole saving is
+        # the brief: directing a photograph for a card that is drawn costs an
+        # Opus call ($0.72 on item 86) to produce a scene nobody renders.
+        #
+        # Stills only. The catalogue's video archetypes are real posts and this
+        # is not one of them, so a `reel` whose format somehow appeared in the
+        # list falls through to the vendor lane rather than being silently
+        # turned into a still.
+        if item["kind"] == "image" and str(
+            item.get("format") or ""
+        ).strip().lower() in puzzle_formats:
+            _draw_puzzle_item(
+                conn,
+                stage_id,
+                item,
+                outcome,
+                asset_slug=asset_slug,
+                kit=kit,
+                write_copy=write_copy,
+                classifier=classifier,
+                sandbox_personas=sandbox_personas,
+                sandbox_classifier=sandbox_classifier,
+                work_dir=work_dir,
+            )
+            continue
+
         # An undecided brief on a lane that is NO LONGER gated proceeds on the
         # STORED script rather than a fresh art-direction call -- the operator
         # unpaused the lane, not the brief, and re-deriving it would render
@@ -1005,6 +1038,190 @@ def run_generation_stage(
 # ---------------------------------------------------------------------------
 # Outcome recording
 # ---------------------------------------------------------------------------
+
+
+#: The asset-record key naming which `content_attributes.format` values are
+#: drawn rather than generated.
+#:
+#: CONFIG RATHER THAN A CONSTANT, and the reason is that the model picks the
+#: format. The SMM chooses each item's format from its channel vocabulary --
+#: word-match's is `single_image | story_image | reel` -- so a hardcoded rule
+#: here would either name a value the cascade never emits (dead) or silently
+#: convert a format the operator wanted photographed (worse). The asset record
+#: is where the operator already decides what their formats mean.
+#:
+#: ABSENT MEANS OFF. An asset that says nothing gets the vendor lane it has
+#: always had, which is what keeps this from changing gin rummy and clickbid.
+PUZZLE_FORMATS_KEY = "puzzle_card_formats"
+
+
+def puzzle_formats_for(asset_slug: str) -> frozenset[str]:
+    """
+    The formats this asset draws as puzzle cards. Empty when it declares none.
+
+    Read through `compliance.load_asset_record`, the single reader of that
+    file -- a second `yaml.safe_load` here would be a second reader of one
+    document, which is the drift `generation/attribution.py` avoids the same
+    way.
+    """
+    try:
+        record = compliance.load_asset_record(asset_slug)
+    except Exception:  # noqa: BLE001 -- a missing record is "not configured"
+        return frozenset()
+    block = (record.get("generation") or {}) if isinstance(record, dict) else {}
+    values = block.get(PUZZLE_FORMATS_KEY) if isinstance(block, dict) else None
+    if not isinstance(values, (list, tuple)):
+        return frozenset()
+    return frozenset(str(v).strip().lower() for v in values if str(v).strip())
+
+
+def _draw_puzzle_item(
+    conn: Any,
+    stage_id: int,
+    item: dict[str, Any],
+    outcome: dict[str, Any],
+    *,
+    asset_slug: str,
+    kit: Any,
+    write_copy: Callable[..., Any],
+    classifier: Callable[..., Any] | None,
+    sandbox_personas: Any,
+    sandbox_classifier: Callable[..., Any] | None,
+    work_dir: pathlib.Path | None,
+) -> None:
+    """
+    Draw one item as a puzzle card. Records its own outcome; never raises.
+
+    WHAT IS SKIPPED AND WHAT IS NOT. The Art Director call is skipped -- there
+    is no scene to direct, and it cost $0.72 on item 86 to describe a photograph
+    this lane does not take. `load_direction` is still called, because it is a
+    single query that carries the platform and the calendar's copy attributes,
+    and the copywriter needs both.
+
+    THE ON-IMAGE TEXT IS NOT WRITTEN BY A MODEL. It comes from the playbook's
+    copy blueprint filled with this card's measured numbers, because the hook
+    states how many words are in the set and a model that has not solved the
+    puzzle cannot know that. The CAPTION is still the copywriter's.
+    """
+    from generation import letter_sets
+
+    try:
+        direction = art_direction.load_direction(conn, item["id"])
+        puzzle = letter_sets.letter_set_for(item["id"])
+        headline, cta = letter_sets.blueprint_copy(puzzle)
+    except Exception as exc:  # noqa: BLE001 -- one item's problem, not the tick's
+        conn.execute(
+            "UPDATE content_items SET status = %s WHERE id = %s",
+            (STATUS_UNDIRECTED, item["id"]),
+        )
+        outcome["undirected"].append(
+            {"content_item_id": item["id"], "why": f"{type(exc).__name__}: {exc}"}
+        )
+        return
+
+    attribution_url, link_in_caption = attribution.attribution_for_post(
+        asset_slug, item["uuid"], platform=direction.platform
+    )
+    try:
+        copy_set = write_copy(
+            conn,
+            asset_slug=asset_slug,
+            platform=direction.platform,
+            # The brief the copywriter gets is the PUZZLE, stated as fact. It
+            # is not an art direction: there is nothing to describe, and the
+            # caption's job is to be worth commenting under a card the reader
+            # can already see.
+            occasion_brief=(
+                f"A daily word puzzle post. The image shows "
+                f"{len(puzzle.letters)} letter tiles: "
+                f"{' '.join(puzzle.letters)}. There are "
+                f"{len(puzzle.solutions)} words findable in them, and one uses "
+                f"every tile. Write the caption only -- the hook and the call "
+                f"to action are already printed on the image. Do not state the "
+                f"answer."
+            ),
+            attribution_url=attribution_url if link_in_caption else None,
+            also_published_to=_other_target_platforms(
+                conn, direction.asset_id, item["id"], direction.platform
+            ),
+            hook_type=direction.hook_type,
+            cta_type=direction.cta_type,
+            length_bucket=direction.length_bucket,
+        )
+    except (CopyGenerationFailed, CopyRefused) as exc:
+        conn.execute(
+            "UPDATE content_items SET status = %s WHERE id = %s",
+            (STATUS_GATE_FAILED, item["id"]),
+        )
+        outcome["gate_failed"].append(
+            {"content_item_id": item["id"], "why": f"{type(exc).__name__}: {exc}"}
+        )
+        return
+
+    try:
+        result = pipeline.generate_puzzle_variant(
+            conn,
+            content_item_id=item["id"],
+            brand_kit=kit,
+            letters=puzzle.letters,
+            headline=headline,
+            cta=cta,
+            layout=_puzzle_layout(direction.platform, direction.format),
+            caption=copy_set.caption,
+            platform=direction.platform,
+            attribution_url=attribution_url,
+            classifier=classifier,
+            sandbox_personas=sandbox_personas,
+            sandbox_classifier=sandbox_classifier,
+            work_dir=work_dir,
+        )
+    except Exception as exc:  # noqa: BLE001 -- see `run_generation_stage`
+        conn.execute(
+            "UPDATE content_items SET status = %s WHERE id = %s",
+            (STATUS_GENERATION_FAILED, item["id"]),
+        )
+        outcome["unresumable"].append(
+            {
+                "variant_id": None,
+                "content_item_id": item["id"],
+                "reason": "puzzle_card_failed",
+                "status": STATUS_GENERATION_FAILED,
+                "why": f"{type(exc).__name__}: {exc}",
+            }
+        )
+        _dead_letter(
+            conn,
+            stage_id,
+            {
+                "error": "generation.puzzle_card_failed",
+                "reason": "puzzle_card_failed",
+                "content_item_id": item["id"],
+                "detail": f"{type(exc).__name__}: {exc}",
+            },
+        )
+        return
+
+    outcome.setdefault("drawn", []).append(result["variant_id"])
+    # NO STOCHASTIC RETRY. There is no dice roll to re-roll: the same item id
+    # produces the same letters and the same picture, so a second attempt would
+    # spend the gate calls again to be refused for the identical reason.
+    _record_variant_outcome(conn, stage_id, result, outcome)
+
+
+def _puzzle_layout(platform: str, content_format: str | None) -> str:
+    """
+    The named output format for a drawn card.
+
+    Reuses the same catalogue the vendor lane's aspect ratio comes from, so a
+    story card is 9:16 here for the same reason a story render is 9:16 there --
+    rather than a second table that agrees until somebody edits one of them.
+    """
+    aspect = _format_params(platform, content_format).get("aspect_ratio")
+    if aspect == "9:16":
+        return "story"
+    if aspect == "1:1":
+        return "square"
+    return "feed"
 
 
 def _record_variant_outcome(
@@ -1608,8 +1825,14 @@ def _claimable_items(
     """
     rows = conn.execute(
         """
-        SELECT i.id, i.uuid::text, i.kind, i.status
+        SELECT i.id, i.uuid::text, i.kind, i.status, a.format
           FROM content_items i
+          -- LEFT, not INNER. An item with no attributes row is refused later
+          -- by name (`art_direction`'s `DirectionInputMissing`), and an inner
+          -- join here would make it silently unclaimable instead -- the item
+          -- sitting at 'planned' forever with nothing saying why, which is the
+          -- exact shape WR-13 exists to stop.
+          LEFT JOIN content_attributes a ON a.content_item_id = i.id
          WHERE i.asset_id = %s
            AND i.status = ANY(%s)
            AND NOT EXISTS (
@@ -1634,7 +1857,16 @@ def _claimable_items(
         ),
     ).fetchall()
     return [
-        {"id": r[0], "uuid": r[1], "kind": r[2], "status": r[3]} for r in rows
+        {
+            "id": r[0],
+            "uuid": r[1],
+            "kind": r[2],
+            "status": r[3],
+            # Carried so the stage can route on it without a second query per
+            # item, which is what the docstring above is about.
+            "format": r[4],
+        }
+        for r in rows
     ]
 
 
