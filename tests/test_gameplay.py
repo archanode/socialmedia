@@ -138,7 +138,11 @@ def test_a_portrait_screen_is_refused_rather_than_filled(tmp_path):
     scene = scene_with_screen(tmp_path, portrait, name="portrait.jpg")
     with pytest.raises(ScreenWrongOrientation) as refusal:
         place_gameplay(scene, corner_pattern(tmp_path), tmp_path / "out.jpg")
-    assert "horizontal" in str(refusal.value).lower()
+    message = str(refusal.value)
+    # The refusal names BOTH what it found and what the product needs -- an
+    # operator reading it should not have to look up which way round this
+    # asset goes.
+    assert "portrait" in message and "landscape" in message
 
 
 def test_a_tilted_landscape_screen_still_reads_as_landscape(tmp_path):
@@ -360,18 +364,19 @@ def test_the_refer_a_friend_creative_requires_its_own_link_in_the_caption():
     assert referral.missing_from(None) == referral.must_include
 
 
-def test_clickbid_is_not_held_to_the_games_landscape_rule():
+def test_clickbid_is_held_to_the_opposite_rule_not_to_no_rule():
     """
-    The two games are landscape GAMES, so a vertical phone is wrong about the
-    product. ClickBid is a web product used on a phone in the hand and a laptop
-    at a desk, so enforcing an orientation would refuse renders that are not
-    wrong.
+    An earlier reading of this had ClickBid unconstrained. The operator
+    corrected it on 2026-09-20 -- "click bid always uses the phone in vertical"
+    -- and the recording corroborates it at 384x848 against the games' 848x384.
+
+    So it is not "no rule", it is the OPPOSITE rule, enforced just as hard.
     """
     from generation.gameplay import gameplay_config
 
-    assert gameplay_config("clickbid").requires_landscape is False
-    assert gameplay_config("ginrummysuper").requires_landscape is True
-    assert gameplay_config("word-match").requires_landscape is True
+    assert gameplay_config("clickbid").phone_orientation == "portrait"
+    assert gameplay_config("ginrummysuper").phone_orientation == "landscape"
+    assert gameplay_config("word-match").phone_orientation == "landscape"
 
 
 def test_a_wide_page_section_asks_for_a_wide_surface():
@@ -411,7 +416,7 @@ def test_a_fragment_is_contained_rather_than_stretched(tmp_path):
     quad = [(120, 450), (960, 450), (960, 980), (120, 980)]
     scene = scene_with_screen(tmp_path, quad, name="laptop.jpg")
     out = place_gameplay(
-        scene, referral.path, tmp_path / "out.jpg", require_landscape=False, fit="contain"
+        scene, referral.path, tmp_path / "out.jpg", require_orientation=None, fit="contain"
     )
     placed = np.asarray(Image.open(out).convert("RGB"))
 
@@ -438,3 +443,119 @@ def test_no_key_colour_survives_around_the_edge_of_a_placed_screen(tmp_path):
     assert not _key_mask(np.asarray(Image.open(out).convert("RGB"))).any(), (
         "key colour survived in the output -- a magenta hairline will publish"
     )
+
+
+# ---------------------------------------------------------------------------
+# 6. Orientation is a THREE-WAY rule, and it points both ways
+# ---------------------------------------------------------------------------
+
+
+def test_each_product_enforces_the_way_it_is_actually_held():
+    """
+    Operator, 2026-09-20: "unlike gin rummy super and word match which use the
+    phone horizontally ... click bid always uses the phone in vertical."
+
+    Both directions are refusals. A single "landscape or nothing" flag could
+    express the games' rule and not ClickBid's, so the rule is three-way --
+    landscape, portrait, or none stated.
+
+    The last column is why it is resolved per SURFACE rather than per asset:
+    ClickBid's page sections are 5.75:1 strips from a desktop layout, and a
+    laptop screen is landscape whatever the phone rule says.
+    """
+    from generation.gameplay import gameplay_config
+
+    assert gameplay_config("ginrummysuper").required_orientation("phone") == "landscape"
+    assert gameplay_config("word-match").required_orientation("phone") == "landscape"
+    assert gameplay_config("clickbid").required_orientation("phone") == "portrait"
+    assert gameplay_config("clickbid").required_orientation("desktop") == "landscape"
+
+
+def test_a_landscape_phone_is_refused_for_a_portrait_product(tmp_path):
+    """The check really does point the other way, not just report it."""
+    landscape = [(150, 500), (930, 500), (930, 860), (150, 860)]
+    scene = scene_with_screen(tmp_path, landscape, name="wrongway.jpg")
+    with pytest.raises(ScreenWrongOrientation) as refusal:
+        place_gameplay(
+            scene,
+            corner_pattern(tmp_path),
+            tmp_path / "out.jpg",
+            require_orientation="portrait",
+        )
+    assert "portrait" in str(refusal.value)
+
+
+# ---------------------------------------------------------------------------
+# 7. The recordings, and the seconds of them nobody may publish
+# ---------------------------------------------------------------------------
+
+
+def test_every_asset_has_a_screen_recording():
+    """The operator supplied one per project on 2026-09-20."""
+    from generation.gameplay_video import recording_for
+
+    for slug in ("ginrummysuper", "word-match", "clickbid"):
+        assert recording_for(1, slug) is not None, slug
+
+
+def test_gin_rummy_has_no_approved_window_and_therefore_refuses(tmp_path):
+    """
+    THE FINDING THIS ENCODES, and it is a compliance one rather than a technical
+    one. Gin Rummy Super's recording carries a VIDEO POKER paytable -- Royal
+    Flush down to Jacks or Better -- with "TOTAL BET 500" on screen, and later a
+    store of flash sales.
+
+    That asset's own `gambling_positioning.must_never_imply` reads "wagering,
+    betting, staking, or 'the house'" and "that GRS is a casino". Publishing
+    those seconds as the content of its own advert would breach the brand's
+    rules from inside the product, on the one asset with a
+    `gambling_positioning_violation` gate.
+
+    So a recording with no reviewed window REFUSES. Defaulting to "use the whole
+    thing" would have shipped the paytable, and that default is what this test
+    exists to prevent from ever being added.
+
+    DELETE THIS TEST when the operator names a window -- and read the paytable
+    note in `config/assets/ginrummysuper.yaml` before doing so.
+    """
+    from generation.gameplay import gameplay_config
+    from generation.gameplay_video import RecordingNotReviewed, place_gameplay_clip, recording_for
+
+    assert gameplay_config("ginrummysuper").video_window is None
+    with pytest.raises(RecordingNotReviewed):
+        place_gameplay_clip(
+            tmp_path / "any.mp4",
+            recording_for(1, "ginrummysuper"),
+            tmp_path / "out.mp4",
+            window=None,
+        )
+
+
+def test_the_reviewed_windows_sit_inside_their_recordings():
+    """
+    A window that runs past the end of its recording would loop back into the
+    material it was drawn to exclude -- which for word-match is the staked-entry
+    lobby the window exists to skip.
+    """
+    import json
+    import subprocess
+
+    from ops.install_ffmpeg import FFPROBE
+
+    from generation.gameplay import gameplay_config
+    from generation.gameplay_video import recording_for
+
+    for slug in ("word-match", "clickbid"):
+        window = gameplay_config(slug).video_window
+        assert window is not None, f"{slug} should have a reviewed window"
+        probe = subprocess.run(
+            [
+                str(FFPROBE), "-v", "error", "-show_entries", "format=duration",
+                "-of", "json", str(recording_for(1, slug)),
+            ],
+            capture_output=True, text=True, timeout=120,
+        )
+        duration = float(json.loads(probe.stdout)["format"]["duration"])
+        assert 0 <= window[0] < window[1] <= duration + 0.5, (
+            f"{slug}: window {window} is not inside a {duration:.1f}s recording"
+        )

@@ -522,11 +522,20 @@ channels:
 # and word match ... if you see hands holding phone and interacting with it,
 # they show in it the clickbid.io content".
 #
-# `orientation: any` -- and the difference from the two games is the point.
-# They are landscape GAMES, so a vertical phone is wrong about the product and
-# is refused. ClickBid is a web product used on a phone in the hand and on a
-# laptop at a desk, so neither orientation is wrong and enforcing one would
-# refuse good renders for no reason.
+# `orientation: portrait` -- the OPPOSITE of the two games, and enforced just as
+# hard. Operator, 2026-09-20: "unlike gin rummy super and word match which use
+# the phone horizontally in image posts and videos/reels/stories, click bid
+# always uses the phone in vertical."
+#
+# Corroborated by the material rather than taken on the word alone: the supplied
+# screen recording is 384x848, a phone held upright, where both games' are
+# 848x384. So a HORIZONTAL phone in a ClickBid scene is refused, exactly as a
+# VERTICAL one is for the games -- the same check, pointing the other way.
+#
+# It applies to the PHONE. The page-section creatives are 5.75:1 strips cut from
+# a desktop layout and belong on a LAPTOP screen, which is landscape because
+# laptops are -- resolved per creative by `Creative.suits_surface`, so requiring
+# portrait here does not refuse the only surface those fit.
 #
 # What each creative SHOWS lives in `config/assets/creatives/clickbid.yaml`,
 # because these are UI fragments whose meaning is not visible from a filename --
@@ -534,7 +543,19 @@ channels:
 # repeat.
 gameplay:
   screenshots_dir: "creatives/clickbid.io"
-  orientation: any
+  orientation: portrait
+  # THE APPROVED SECONDS of the screen recording. Reviewed 2026-09-20.
+  #
+  # Clean end to end: a phone browser scrolling clickbid.io -- the hero, How it
+  # works, Popular Offers with live payouts, Cash out your way, Questions
+  # answered. The only thing skipped is the first couple of seconds, where a
+  # consent banner covers the page.
+  #
+  # PORTRAIT, and the recording is the evidence: 384x848, a phone held upright,
+  # where both games' recordings are 848x384.
+  video:
+    usable_from: 3
+    usable_to: 37
   fit: contain
 
 attribution:

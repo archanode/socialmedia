@@ -79,6 +79,30 @@ north_star_metric:            # [V] operator — and the dependency is now RESOL
 gameplay:
   screenshots_dir: "creatives/Gin Rummy Super"
   orientation: landscape
+  # NO APPROVED WINDOW YET -- a decision for the operator, not an omission.
+  #
+  # Reviewed 2026-09-20. The supplied recording contains, at roughly 12-22s, a
+  # VIDEO POKER table: a paytable reading Royal Flush / Straight Flush / Four of
+  # a Kind / Full House / Flush / Straight / Three of a Kind / Two Pair / Jacks
+  # or Better, with "TOTAL BET 500" and DEAL and DRAW buttons. Around 30s it
+  # reaches a store of flash sales and bundles. The first ~9s is a loading
+  # screen.
+  #
+  # This asset's own `gambling_positioning.must_never_imply` says: "wagering,
+  # betting, staking, or 'the house'" and "that GRS is a casino, or a stand-in /
+  # warm-up / training ground for real gambling". Publishing those seconds as
+  # the content of its own advert would breach the brand's compliance rules from
+  # inside the product -- and `gambling_positioning_violation` is a named gate
+  # on exactly this asset.
+  #
+  # So video placement stays OFF here until the operator names a safe window or
+  # supplies a trimmed recording. Until then the video lane behaves as before:
+  # the charter tells the director to keep the screen out of shot.
+  #
+  # To turn it on, add:
+  #   video:
+  #     usable_from: <seconds>
+  #     usable_to: <seconds>
 
 # ------------------------------------------------------------- attribution
 # Per-post tracking links (D-51). Read by generation/attribution.py.

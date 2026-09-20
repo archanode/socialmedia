@@ -93,6 +93,7 @@ import httpx
 from config import settings
 from db.spend_guard import check_spend_cap
 from generation import assembly, c2pa_embed, compositing, gameplay, qa_gates
+from generation import gameplay_video
 from generation import briefs as briefs_module
 from generation.briefs import build_generation_brief
 from generation.compositing import BrandKit
@@ -865,14 +866,33 @@ def generate_variant(
     # of the finished picture, and a screen replaced afterwards would paint over
     # them.
     #
-    # STILLS ONLY. `kind == "video"` is excluded because a cut is many frames
-    # and the phone moves through them -- placing a capture on one frame and not
-    # the next is worse than not placing it at all. The video lane's answer is a
-    # gameplay RECORDING as its own shot, which needs material the operator has
-    # not supplied; until then the charter tells the director to keep the screen
-    # out of shot on that lane rather than invent one.
+    # VIDEO TOO, since 2026-09-20, when the operator supplied screen
+    # recordings. Every frame of a generated clip carries the key, so every
+    # frame is solved independently by the same code that solves a still -- the
+    # phone moving is not an obstacle, it is re-measured 24 times a second. See
+    # `generation/gameplay_video.py`.
+    #
+    # A clip is placed BEFORE assembly rather than after: the cut burns captions
+    # over the finished video, and replacing a screen afterwards would paint
+    # over them.
     gameplay_source = downloaded[0] if downloaded else None
-    if shows_gameplay and kind != "video":
+    if shows_gameplay and kind == "video":
+        slug = _asset_slug_for_id(conn, asset_id)
+        config = gameplay.gameplay_config(slug)
+        recording = gameplay_video.recording_for(content_item_id, slug)
+        if recording is not None and config is not None and config.video_window:
+            downloaded = [
+                gameplay_video.place_gameplay_clip(
+                    clip,
+                    recording,
+                    work / f"gameplay-{job_id}-{index:02d}.mp4",
+                    require_orientation=config.required_orientation("phone"),
+                    fit=config.fit,
+                    window=config.video_window,
+                )
+                for index, clip in enumerate(downloaded)
+            ]
+    elif shows_gameplay:
         slug = _asset_slug_for_id(conn, asset_id)
         config = gameplay.gameplay_config(slug)
         # A manifest entry wins over a bare screenshot pick: it is the same file
@@ -884,7 +904,13 @@ def generate_variant(
             downloaded[0],
             chosen.path if chosen else gameplay.screenshot_for(content_item_id, slug),
             work / f"gameplay-{job_id}.jpg",
-            require_landscape=bool(config and config.requires_landscape),
+            require_orientation=(
+                config.required_orientation(
+                    chosen.suits_surface if chosen else "phone"
+                )
+                if config
+                else None
+            ),
             fit=(config.fit if config else "fill"),
         )
 

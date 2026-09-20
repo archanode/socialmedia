@@ -305,18 +305,51 @@ class GameplayConfig:
     orientation: str
     #: `fill` for a full-screen capture, `contain` for a UI fragment.
     fit: str = "fill"
+    #: The seconds of the screen RECORDING an operator has approved for
+    #: publication, as `(from, to)`. None means none reviewed -- see
+    #: `generation/gameplay_video.py` for why that is a refusal rather than a
+    #: default of "the whole thing".
+    video_window: tuple[float, float] | None = None
 
     @property
-    def requires_landscape(self) -> bool:
+    def phone_orientation(self) -> str | None:
         """
-        Only a LANDSCAPE declaration is enforced.
+        How this product's PHONE is held: `landscape`, `portrait`, or None.
 
-        The two games are landscape games, so a vertical phone is wrong about
-        the product. ClickBid is a web product used on a phone in the hand and a
-        laptop at a desk, so `any` enforces nothing -- refusing an orientation
-        that is not wrong would throw away good renders.
+        THREE-WAY, and each value is a fact about a different product. Operator,
+        2026-09-20: "unlike gin rummy super and word match which use the phone
+        horizontally in image posts and videos/reels/stories, click bid always
+        uses the phone in vertical."
+
+        So a vertical phone is wrong for the games and a horizontal one is wrong
+        for ClickBid -- both are refusals, in opposite directions, and a single
+        "landscape or nothing" flag could not express the second. None means the
+        asset states no rule, which is not the same as stating that either way
+        is fine.
+
+        It is about the PHONE. A laptop screen is landscape because laptops are,
+        and that is resolved per creative rather than here -- see
+        `required_orientation`.
         """
-        return self.orientation.strip().lower() in ("landscape", "horizontal")
+        value = self.orientation.strip().lower()
+        if value in ("landscape", "horizontal"):
+            return "landscape"
+        if value in ("portrait", "vertical"):
+            return "portrait"
+        return None
+
+    def required_orientation(self, surface: str = "phone") -> str | None:
+        """
+        The shape the screen in THIS scene must be, for this creative's surface.
+
+        A desktop or laptop screen is landscape whatever the product's phone
+        rule says -- ClickBid's page sections are 5.75:1 strips cut from a
+        desktop layout, and requiring a portrait screen for one would refuse the
+        only surface it fits. The phone rule applies to phones.
+        """
+        if surface == "desktop":
+            return "landscape"
+        return self.phone_orientation
 
     @property
     def is_landscape(self) -> bool:
@@ -348,7 +381,26 @@ def gameplay_config(asset_slug: str) -> GameplayConfig | None:
         directory=root / str(directory),
         orientation=str(block.get("orientation") or "landscape"),
         fit=str(block.get("fit") or "fill"),
+        video_window=_window(block.get("video")),
     )
+
+
+def _window(block: Any) -> tuple[float, float] | None:
+    """
+    `video: {usable_from, usable_to}` as a pair, or None.
+
+    BOTH ENDS REQUIRED. A window with one end is a range somebody started
+    writing, and reading it as "from there to the end" would publish the part
+    they had not got to yet -- which is the exact material this window exists to
+    keep out.
+    """
+    if not isinstance(block, dict):
+        return None
+    start, end = block.get("usable_from"), block.get("usable_to")
+    if start is None or end is None:
+        return None
+    start, end = float(start), float(end)
+    return (start, end) if end > start else None
 
 
 def screenshots_for(asset_slug: str) -> tuple[pathlib.Path, ...]:
@@ -579,7 +631,7 @@ def place_gameplay(
     screenshot_path: str | pathlib.Path,
     out_path: str | pathlib.Path,
     *,
-    require_landscape: bool = True,
+    require_orientation: str | None = "landscape",
     fit: str = "fill",
 ) -> pathlib.Path:
     """
@@ -590,10 +642,12 @@ def place_gameplay(
     held vertically. Both mean the model ignored the direction, and both are
     conditions for re-rolling rather than for publishing what it drew instead.
 
-    `require_landscape` exists so an asset whose game is genuinely portrait can
-    turn it off in one place. It defaults ON because both games this system
-    advertises today are landscape, and a default that matched neither of them
-    would be a setting nobody sets correctly.
+    `require_orientation` is `"landscape"`, `"portrait"` or None, and all three
+    are real states: the games are played with the phone horizontal, ClickBid is
+    always used vertical, and a surface with no rule (or an asset that states
+    none) enforces nothing. It defaults to landscape because that is what the
+    two games -- the only assets with a phone rule at all until 2026-09-20 --
+    require, and a default matching nothing would be a setting nobody sets.
     """
     scene = Image.open(scene_path).convert("RGB")
     pixels = np.asarray(scene)
@@ -626,17 +680,19 @@ def place_gameplay(
     elif fit != "fill":
         raise ValueError(f"fit must be 'fill' or 'contain', not {fit!r}")
 
-    # THE PHONE IS HELD HORIZONTALLY, checked rather than assumed. Both games
-    # are landscape games; a portrait screen means the render ignored the
-    # direction, and filling it would either distort the screenshot or crop the
-    # game out of its own advertisement.
-    if require_landscape and not _is_landscape(corners):
+    # THE PHONE IS HELD THE WAY THE PRODUCT IS USED, checked rather than
+    # assumed -- and the check runs in BOTH directions. The games are played
+    # horizontal, so a vertical phone is wrong about them; ClickBid is always
+    # used vertical, so a horizontal one is wrong about it. A render that got it
+    # backwards ignored the direction, and filling it anyway would either
+    # distort the capture or crop the product out of its own advertisement.
+    actual = "landscape" if _is_landscape(corners) else "portrait"
+    if require_orientation and actual != require_orientation:
         raise ScreenWrongOrientation(
-            "the screen in this render is taller than it is wide, so the phone "
-            "is being held vertically. Both games are played with the phone "
-            "HORIZONTAL, and a real gameplay capture is "
-            f"{shot.width}x{shot.height} -- it cannot go into a portrait screen "
-            "without distorting into something no player has ever seen."
+            f"the screen in this render is {actual} and this product is used "
+            f"{require_orientation}. The capture is {shot.width}x{shot.height}, "
+            f"so it cannot go in without distorting into something no user has "
+            f"ever seen."
         )
 
     warped = shot.transform(

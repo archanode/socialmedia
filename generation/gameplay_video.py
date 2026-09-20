@@ -1,0 +1,386 @@
+"""
+The real game running on the phone, frame by frame, in a generated clip.
+
+THE OPERATOR SUPPLIED THE RECORDINGS, 2026-09-20, after this system said it
+could not do video honestly: "i have created screen videos for the Gin rummy,
+word match and clickbid ... so you can use these as the content on the phones in
+any video / story / reel you create."
+
+WHY THIS IS NOT THE HARD PROBLEM IT LOOKED LIKE. The earlier position was that
+placing a capture onto a moving phone needs motion tracking, which this project
+does not have. That was true of TRACKING and false of the actual problem: every
+frame of the generated clip carries the magenta key, so every frame can be
+solved INDEPENDENTLY by exactly the same code that solves a still. The phone
+moving is not an obstacle -- it is re-measured 24 times a second.
+
+What that buys, and what it costs:
+
+  * NO TRACKER, no drift, no re-acquisition after an occlusion. A frame where
+    the phone is hidden simply has no key in it and is left alone.
+  * The corners WOBBLE, because each frame is measured from its own antialiased
+    edge. Untreated that reads as the screen vibrating inside the phone, which
+    is worse than a slightly soft placement. Smoothed below.
+  * It is not free: about 190ms per 1080x1920 frame, so roughly 22 seconds of
+    work for a 5-second clip. Real, and cheap against a re-roll.
+
+NOT FLIPPED, and it is the same guarantee as the still path because it is
+literally the same function. `gameplay._corners` sorts by angle around the
+centroid and pins a known start, which is unflippable at any tilt; this module
+calls it per frame and smooths the result. The operator asked for this twice,
+for stills and again for video, so it is tested twice.
+"""
+
+from __future__ import annotations
+
+import json
+import pathlib
+import subprocess
+from dataclasses import dataclass
+
+import numpy as np
+from PIL import Image
+
+from generation import gameplay
+from ops.install_ffmpeg import FFMPEG, FFPROBE
+
+__all__ = [
+    "ClipUnreadable",
+    "NoScreenInClip",
+    "RecordingNotReviewed",
+    "place_gameplay_clip",
+    "recording_for",
+]
+
+#: How strongly each frame's own measurement pulls the smoothed corner.
+#:
+#: An exponential average rather than a centred window, because a centred one
+#: needs the whole clip's corners before it can place the first frame -- two
+#: passes over the video for a smoothing benefit a causal filter already gets.
+#: At 0.45 the lag is under two frames, which is beneath perception at 24fps,
+#: and the wobble is gone.
+_SMOOTHING = 0.45
+
+#: A clip where fewer than this share of frames contain a screen is not a clip
+#: with a phone in it. See `place_gameplay_clip` for why that is a refusal.
+_MIN_FRAMES_WITH_SCREEN = 0.5
+
+
+class ClipUnreadable(RuntimeError):
+    """ffprobe could not describe the clip or the recording."""
+
+
+class RecordingNotReviewed(RuntimeError):
+    """
+    The asset has a screen recording but no APPROVED WINDOW inside it.
+
+    WHY THIS IS A REFUSAL AND NOT A DEFAULT OF "USE THE WHOLE THING", found by
+    watching the three recordings the operator supplied on 2026-09-20:
+
+      * Gin Rummy Super's carries a VIDEO POKER PAYTABLE -- Royal Flush down to
+        Jacks or Better -- with "TOTAL BET 500" on screen, and a store page of
+        flash sales. That asset's own record says it must never imply
+        "wagering, betting, staking" or "that GRS is a casino". Publishing those
+        seconds as the content of its own advert would violate the brand's
+        compliance rules from inside the product.
+      * Word Match's opens on a daily-gift coin ladder and a lobby of staked
+        entry tiers before it reaches gameplay.
+      * ClickBid's is clean end to end.
+
+    A recording is a whole app session, so most of one is not the part you would
+    advertise. Defaulting to "all of it" would have shipped the paytable.
+    """
+
+
+class NoScreenInClip(RuntimeError):
+    """
+    The clip carries no key-coloured screen in enough of its frames.
+
+    Same meaning as `gameplay.ScreenNotFound` on the still lane: the model drew
+    its own screen, or no phone at all. Stochastic, so worth re-rolling, and
+    never something to ignore -- ignoring it publishes the invented screen.
+    """
+
+
+@dataclass(frozen=True)
+class _Stream:
+    width: int
+    height: int
+    fps: float
+    frames: int
+
+
+def _probe(path: pathlib.Path) -> _Stream:
+    """Width, height, frame rate and frame count, from ffprobe."""
+    result = subprocess.run(
+        [
+            str(FFPROBE), "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=width,height,r_frame_rate,nb_frames",
+            "-show_entries", "format=duration", "-of", "json", str(path),
+        ],
+        capture_output=True, text=True, timeout=120,
+    )
+    if result.returncode != 0:
+        raise ClipUnreadable(f"ffprobe failed on {path.name}: {result.stderr[:300]}")
+    payload = json.loads(result.stdout or "{}")
+    streams = payload.get("streams") or []
+    if not streams:
+        raise ClipUnreadable(f"{path.name} has no video stream")
+    stream = streams[0]
+    numerator, _, denominator = str(stream.get("r_frame_rate", "24/1")).partition("/")
+    fps = float(numerator) / float(denominator or 1)
+    # `nb_frames` is absent from plenty of containers, so duration x fps is the
+    # fallback rather than the other way round -- a count that is present is
+    # exact, and one computed from a float duration is not.
+    frames = int(stream.get("nb_frames") or 0)
+    if not frames:
+        duration = float((payload.get("format") or {}).get("duration") or 0.0)
+        frames = int(duration * fps)
+    return _Stream(int(stream["width"]), int(stream["height"]), fps, frames)
+
+
+def recording_for(content_item_id: int, asset_slug: str) -> pathlib.Path | None:
+    """
+    This asset's screen recording, or None if it has none.
+
+    Looks in the `video/` folder beside the stills, which is where the operator
+    put them. Deterministic when there is more than one, on the same seed rule
+    as every other creative choice: a regenerated post shows the run that was
+    approved.
+    """
+    config = gameplay.gameplay_config(asset_slug)
+    if config is None:
+        return None
+    folder = config.directory / "video"
+    if not folder.is_dir():
+        return None
+    clips = tuple(
+        sorted(p for p in folder.iterdir() if p.suffix.lower() in (".mp4", ".mov", ".m4v"))
+    )
+    if not clips:
+        return None
+    import hashlib
+
+    seed = int.from_bytes(
+        hashlib.sha256(f"{asset_slug}:video:{content_item_id}".encode()).digest()[:8],
+        "big",
+    )
+    return clips[seed % len(clips)]
+
+
+def _frames(
+    path: pathlib.Path,
+    stream: _Stream,
+    *,
+    fps: float,
+    count: int,
+    start: float = 0.0,
+):
+    """
+    Yield `count` RGB frames from `path`, resampled to `fps`.
+
+    Streamed through a pipe rather than decoded to disk: a 60-second 60fps
+    recording is thousands of frames and only the first few seconds are ever
+    used, so materialising it would cost gigabytes to read megabytes.
+
+    LOOPED with `-stream_loop -1`, because the recording is a finite take and a
+    clip longer than it would otherwise end on a frozen frame. A loop shows the
+    game continuing to be played, which is what the shot is claiming.
+    """
+    command = [
+        str(FFMPEG), "-v", "error", "-stream_loop", "-1",
+        # `-ss` BEFORE `-i` so ffmpeg seeks rather than decoding and discarding
+        # everything up to the mark -- on a 60-second recording that is the
+        # difference between a seek and most of a minute of wasted decode.
+        *(("-ss", f"{start:.3f}") if start else ()),
+        "-i", str(path),
+        "-vf", f"fps={fps:.6f}", "-frames:v", str(count),
+        "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+    ]
+    size = stream.width * stream.height * 3
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        while True:
+            raw = process.stdout.read(size)
+            if not raw or len(raw) < size:
+                return
+            yield np.frombuffer(raw, dtype=np.uint8).reshape(
+                stream.height, stream.width, 3
+            )
+    finally:
+        process.stdout.close()
+        process.wait(timeout=30)
+
+
+def place_gameplay_clip(
+    clip_path: str | pathlib.Path,
+    recording_path: str | pathlib.Path,
+    out_path: str | pathlib.Path,
+    *,
+    require_orientation: str | None = "landscape",
+    fit: str = "fill",
+    window: tuple[float, float] | None = None,
+) -> pathlib.Path:
+    """
+    Composite `recording_path` onto the keyed screen in every frame of `clip_path`.
+
+    `window` is the operator-approved `(from, to)` seconds of the recording, and
+    it is REQUIRED -- see `RecordingNotReviewed`. The start is chosen inside it
+    deterministically per clip, so two clips in one cut do not open on the same
+    second of the game.
+
+    Raises `NoScreenInClip` when too few frames carry a screen, and
+    `gameplay.ScreenWrongOrientation` when the phone is held the wrong way for
+    this product. Both mean the render ignored the direction.
+    """
+    clip = pathlib.Path(clip_path)
+    recording = pathlib.Path(recording_path)
+    destination = pathlib.Path(out_path)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+
+    if window is None:
+        raise RecordingNotReviewed(
+            f"{recording.name} has no approved window. Set "
+            f"`gameplay.video.usable_from` and `usable_to` in the asset record "
+            f"once somebody has watched it -- a screen recording is a whole app "
+            f"session, and most of one is not the part you would advertise."
+        )
+
+    clip_stream = _probe(clip)
+    recording_stream = _probe(recording)
+    total = max(1, clip_stream.frames)
+
+    # WHERE INSIDE THE APPROVED WINDOW THIS CLIP STARTS. Deterministic on the
+    # clip's own name, so a regenerated clip replays the same seconds, and so
+    # the clips of one cut do not all open on the same frame of the game.
+    #
+    # Clamped so the playhead plus the clip's length stays inside the window:
+    # the recording loops, and a loop that wraps past the approved end would
+    # play unapproved seconds.
+    import hashlib
+
+    start, end = window
+    clip_seconds = total / max(clip_stream.fps, 1.0)
+    latest = max(start, end - clip_seconds)
+    seed = int.from_bytes(hashlib.sha256(clip.name.encode()).digest()[:4], "big")
+    offset = start + (seed % 1000) / 1000.0 * (latest - start)
+
+    encoder = subprocess.Popen(
+        [
+            str(FFMPEG), "-v", "error", "-y",
+            "-f", "rawvideo", "-pix_fmt", "rgb24",
+            "-s", f"{clip_stream.width}x{clip_stream.height}",
+            "-r", f"{clip_stream.fps:.6f}", "-i", "-",
+            # The source clips are silent (REQ-026: no voiceover is wired), so
+            # there is no audio to carry and none is invented.
+            "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18",
+            str(destination),
+        ],
+        stdin=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    )
+
+    smoothed: list[tuple[float, float]] | None = None
+    placed = 0
+    seen = 0
+    checked_orientation = False
+
+    try:
+        gameplay_frames = _frames(
+            recording,
+            recording_stream,
+            fps=clip_stream.fps,
+            count=total,
+            start=offset,
+        )
+        for frame in _frames(clip, clip_stream, fps=clip_stream.fps, count=total):
+            seen += 1
+            mask = gameplay._largest_region(gameplay._key_mask(frame))
+            if mask.sum() >= gameplay.MIN_SCREEN_FRACTION * mask.size:
+                corners = gameplay._corners(mask)
+                # EXPONENTIAL SMOOTHING, per corner. Each frame measures its own
+                # antialiased edge, so the raw corners jitter by a pixel or two
+                # and the screen appears to vibrate inside the phone. Pulling
+                # toward the new measurement rather than jumping to it keeps the
+                # placement locked to a phone that is genuinely moving while
+                # ignoring the measurement noise of one that is not.
+                if smoothed is None:
+                    smoothed = corners
+                else:
+                    smoothed = [
+                        (
+                            previous[0] + _SMOOTHING * (current[0] - previous[0]),
+                            previous[1] + _SMOOTHING * (current[1] - previous[1]),
+                        )
+                        for previous, current in zip(smoothed, corners)
+                    ]
+
+                if not checked_orientation:
+                    actual = (
+                        "landscape" if gameplay._is_landscape(smoothed) else "portrait"
+                    )
+                    if require_orientation and actual != require_orientation:
+                        raise gameplay.ScreenWrongOrientation(
+                            f"the phone in this clip is {actual} and this "
+                            f"product is used {require_orientation}."
+                        )
+                    checked_orientation = True
+
+                try:
+                    source = next(gameplay_frames)
+                except StopIteration:
+                    source = None
+                if source is not None:
+                    frame = _composite(frame, source, smoothed, fit=fit)
+                    placed += 1
+            encoder.stdin.write(frame.astype(np.uint8).tobytes())
+    finally:
+        if encoder.stdin:
+            encoder.stdin.close()
+        encoder.wait(timeout=600)
+
+    # A HANDFUL OF KEYED FRAMES IS NOT A PHONE IN SHOT. A clip where the screen
+    # appears in a few frames is one where the model put something magenta in
+    # the corner, and placing gameplay into it would be worse than not: the
+    # remaining frames would show the invented screen this exists to remove.
+    if seen and placed < _MIN_FRAMES_WITH_SCREEN * seen:
+        raise NoScreenInClip(
+            f"only {placed} of {seen} frames carried a keyed screen. The render "
+            f"did not keep a blank phone screen in shot, so there is nowhere to "
+            f"put real gameplay for most of the cut."
+        )
+    return destination
+
+
+def _composite(
+    frame: np.ndarray,
+    source: np.ndarray,
+    corners: list[tuple[float, float]],
+    *,
+    fit: str,
+) -> np.ndarray:
+    """One frame, with the recording warped into its screen."""
+    mask = gameplay._largest_region(gameplay._key_mask(frame))
+    shot = Image.fromarray(source)
+    if fit == "contain":
+        shot = gameplay._contained(shot, aspect=gameplay._quad_aspect(corners))
+
+    warped = shot.transform(
+        (frame.shape[1], frame.shape[0]),
+        Image.PERSPECTIVE,
+        gameplay._perspective_coefficients(
+            corners,
+            [
+                (0.0, 0.0),
+                (float(shot.width - 1), 0.0),
+                (float(shot.width - 1), float(shot.height - 1)),
+                (0.0, float(shot.height - 1)),
+            ],
+        ),
+        Image.BILINEAR,
+    )
+
+    weights = np.array((0.299, 0.587, 0.114), dtype=np.float32)
+    luma = frame.astype(np.float32) @ weights
+    baseline = float(np.median(luma[mask])) if mask.any() else 1.0
+    shading = np.clip(luma / (baseline or 1.0), 0.35, 1.35)[:, :, None]
+    lit = np.clip(np.asarray(warped).astype(np.float32) * shading, 0, 255)
+    return np.where(mask[:, :, None], lit, frame.astype(np.float32)).astype(np.uint8)
