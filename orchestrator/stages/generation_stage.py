@@ -288,6 +288,10 @@ class ItemBrief:
     #: rather than compositing them afterwards. Still lane only; the logo is
     #: composited either way.
     text_in_image: bool = False
+    #: The Art Director says this scene shows the game on a phone screen, so the
+    #: screen was rendered as a flat key and a REAL capture goes into it.
+    #: Operator ruling 2026-09-20; see `generation/gameplay.py`.
+    shows_gameplay: bool = False
     #: The Designer's standing typographic direction for this channel, passed
     #: through to the model when `text_in_image`. `None` means no standing
     #: direction exists yet, not "no direction wanted".
@@ -898,6 +902,7 @@ def run_generation_stage(
                 job_type=brief.job_type,
                 scene_prompt=brief.scene_prompt,
                 kind=brief.kind,
+                shows_gameplay=brief.shows_gameplay,
                 # THE LENGTH GUARD, applied here because this is the first
                 # point the actual strings exist. An archetype that wants
                 # model-rendered lettering only gets it when the copy is short
@@ -2044,6 +2049,7 @@ def art_directed_brief(conn: Any, item: dict[str, Any]) -> ItemBrief:
             f"script without them is a wordless video, not a leaner one."
         )
     return ItemBrief(
+        shows_gameplay=bool(getattr(brief, "shows_gameplay", False)),
         occasion_brief=brief.occasion_brief,
         scene_prompt=brief.scene_prompt,
         platform=direction.platform,

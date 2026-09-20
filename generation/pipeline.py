@@ -92,7 +92,7 @@ import httpx
 
 from config import settings
 from db.spend_guard import check_spend_cap
-from generation import assembly, c2pa_embed, compositing, qa_gates
+from generation import assembly, c2pa_embed, compositing, gameplay, qa_gates
 from generation import briefs as briefs_module
 from generation.briefs import build_generation_brief
 from generation.compositing import BrandKit
@@ -563,6 +563,10 @@ def generate_variant(
     poll_interval_s: int = POLL_INTERVAL_S,
     on_poll_record: Callable[[dict[str, Any]], None] | None = None,
     resume_variant_id: int | None = None,
+    #: The Art Director says the game is visible on a phone in this scene, so
+    #: the screen was rendered as a flat key and a REAL capture goes into it.
+    #: Operator ruling 2026-09-20; see `generation/gameplay.py`.
+    shows_gameplay: bool = False,
     wait: bool = True,
     **params: Any,
 ) -> dict[str, Any]:
@@ -850,6 +854,33 @@ def generate_variant(
     cover_path: pathlib.Path | None = None
     duration_s: float | None = None
 
+    # -- 5b. THE REAL GAME ON THE SCREEN, before anything is composited ------
+    #
+    # Operator ruling, 2026-09-20: a phone in shot shows the actual game, never
+    # a screen the model invented. The Art Director declares `shows_gameplay`
+    # and renders the screen as a flat magenta key; this is where the real
+    # capture is warped into it. See `generation/gameplay.py`.
+    #
+    # BEFORE the composite, deliberately. The headline, CTA and logo go on TOP
+    # of the finished picture, and a screen replaced afterwards would paint over
+    # them.
+    #
+    # STILLS ONLY. `kind == "video"` is excluded because a cut is many frames
+    # and the phone moves through them -- placing a capture on one frame and not
+    # the next is worse than not placing it at all. The video lane's answer is a
+    # gameplay RECORDING as its own shot, which needs material the operator has
+    # not supplied; until then the charter tells the director to keep the screen
+    # out of shot on that lane rather than invent one.
+    gameplay_source = downloaded[0] if downloaded else None
+    if shows_gameplay and kind != "video":
+        gameplay_source = gameplay.place_gameplay(
+            downloaded[0],
+            gameplay.screenshot_for(
+                content_item_id, _asset_slug_for_id(conn, asset_id)
+            ),
+            work / f"gameplay-{job_id}.jpg",
+        )
+
     if kind == "video":
         plan = assembly.AssemblyPlan(
             clips=tuple(downloaded),
@@ -887,13 +918,13 @@ def generate_variant(
         # twice. The LOGO is still ours -- REQ-025's amendment covers the
         # caption-side text and explicitly not the mark (D-68).
         rendered = compositing.composite_logo_only(
-            downloaded[0],
+            gameplay_source,
             work / f"composite-{job_id}.jpg",
             brand_kit=brand_kit,
         )
     else:
         rendered = compositing.composite_image(
-            downloaded[0],
+            gameplay_source,
             work / f"composite-{job_id}.jpg",
             brand_kit=brand_kit,
             headline=headline,

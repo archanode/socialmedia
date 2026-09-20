@@ -203,6 +203,16 @@ class PostBrief(StageOutput):
             "those are composited afterwards and are refused at construction."
         ),
     )
+    shows_gameplay: bool = Field(
+        default=False,
+        description=(
+            "TRUE when this scene contains a phone with the game visible on "
+            "its screen. Set it and the screen is rendered as a flat magenta "
+            "field with nothing on it, and the REAL gameplay capture is placed "
+            "into it afterwards. Never describe what is on the screen; never "
+            "invent a score, a hand, a board or a UI."
+        ),
+    )
     aspect_ratio: Literal["1:1", "4:5", "9:16", "16:9"] = Field(
         description=(
             "The frame this format is published in, from the closed set. A "
@@ -844,6 +854,27 @@ _DIRECTION_CHARTER = (
     "is being underestimated and then winning, and that beat can be told "
     "entirely in a screen and a hand going still. No face is required for it and "
     "none would improve it.\n\n"
+    "   AND YOU DO NOT DRAW THAT SCREEN. Operator ruling, 2026-09-20: the phone "
+    "shows the REAL game, from real captures, never a screen you invented. For "
+    "a product nobody has heard of, the screen is the only place a viewer "
+    "learns what the thing actually looks like -- so an invented one teaches "
+    "them something false about the product it is advertising. Invented suits, "
+    "invented scores and invented UI are exactly what this replaces.\n\n"
+    "   HOW TO DIRECT IT. Set `shows_gameplay: true` and describe the phone's "
+    "screen as A FLAT, EVENLY LIT MAGENTA FIELD WITH NOTHING ON IT -- no "
+    "interface, no cards, no letters, no glow effects drawn as shapes. The real "
+    "capture is warped into that exact area afterwards. Describe everything "
+    "else as fully as you like: the hand, the grip, the room, where the light "
+    "comes from, what the screen's glow lands on. Natural glare ACROSS the "
+    "magenta is welcome and survives onto the gameplay -- a screen with no "
+    "light on it reads as a sticker.\n\n"
+    "   THE PHONE IS HELD HORIZONTALLY. Landscape, the long edge across, "
+    "always. Both of these games are played that way -- the captures are "
+    "2048x945 -- so a vertical phone is wrong about the product however good "
+    "the photograph is, and a render that produces one is REFUSED rather than "
+    "having a wide capture squashed into a tall screen. Direct the grip that "
+    "goes with it: two hands, thumbs at the lower corners, the way somebody "
+    "actually holds a game.\n\n"
     "5. THE BODY SPEAKS FROM THE SHOULDERS DOWN. A shrug, a hand that stops "
     "mid-air over a decision, a thumb that hesitates, shoulders dropping when it "
     "lands, two sets of hands across one table. Sleeves and forearms are "
