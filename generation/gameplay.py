@@ -53,6 +53,7 @@ __all__ = [
     "CaptionMissingRequiredText",
     "Creative",
     "GameplayUnavailable",
+    "VideoSegment",
     "ScreenNotFound",
     "ScreenWrongOrientation",
     "creative_for",
@@ -306,21 +307,34 @@ class GameplayConfig:
     orientation: str
     #: `fill` for a full-screen capture, `contain` for a UI fragment.
     fit: str = "fill"
-    #: Reviewed recordings, by FILE NAME -> `(from, to)` seconds approved.
+    #: Reviewed SEGMENTS: `(file, from, to, shows)` for each approved stretch.
     #:
-    #: PER FILE, not per asset, and the operator's second delivery is why. One
-    #: window per asset was right when each had one recording; they now have
-    #: four and five, and they are different CONTENT -- a rules tutorial, a
-    #: lobby walkthrough, an emote deck, a paid prize wheel. A single window
-    #: cannot describe them, and a file absent from this map has not been
-    #: reviewed and is not used.
-    video_windows: dict[str, tuple[float, float]] = dataclasses.field(
-        default_factory=dict
-    )
+    #: SEGMENTS RATHER THAN FILES, since the operator's note that the footage
+    #: can be edited: "you can edit, split and clip these video to create more
+    #: videos from short clips of them". An 88-second tutorial is not one post,
+    #: it is several -- melds, then deadwood, then the undercut -- and keying
+    #: the review by file allowed only one of them.
+    #:
+    #: A file with no segment has not been approved and is not used, which is
+    #: what keeps the two paid prize wheels out. A file with several is edited
+    #: into several posts.
+    video_segments: tuple["VideoSegment", ...] = ()
+
+    def segments_for(self, recording: pathlib.Path) -> tuple["VideoSegment", ...]:
+        """Every approved segment cut from one recording."""
+        return tuple(s for s in self.video_segments if s.file == recording.name)
 
     def window_for(self, recording: pathlib.Path) -> tuple[float, float] | None:
-        """The approved seconds of one recording, or None if unreviewed."""
-        return self.video_windows.get(recording.name)
+        """
+        The FIRST approved window of a recording, or None.
+
+        Kept for the phone-placement path, which needs somewhere safe inside a
+        file rather than a specific editorial moment: a screen glimpsed in a
+        hand is not the post's argument, so which approved stretch it plays is
+        not a decision worth making per item.
+        """
+        found = self.segments_for(recording)
+        return (found[0].start, found[0].end) if found else None
 
     @property
     def phone_orientation(self) -> str | None:
@@ -392,11 +406,30 @@ def gameplay_config(asset_slug: str) -> GameplayConfig | None:
         directory=root / str(directory),
         orientation=str(block.get("orientation") or "landscape"),
         fit=str(block.get("fit") or "fill"),
-        video_windows=_windows(block.get("video")),
+        video_segments=_segments(block.get("video")),
     )
 
 
-def _windows(block: Any) -> dict[str, tuple[float, float]]:
+@dataclasses.dataclass(frozen=True)
+class VideoSegment:
+    """One approved stretch of one recording, and what it shows."""
+
+    file: str
+    start: float
+    end: float
+    shows: str = ""
+
+    @property
+    def seconds(self) -> float:
+        return self.end - self.start
+
+    @property
+    def key(self) -> str:
+        """A stable name for this segment, for seeding and for logs."""
+        return f"{self.file}@{self.start:g}-{self.end:g}"
+
+
+def _segments(block: Any) -> tuple[VideoSegment, ...]:
     """
     `video: [{file, usable_from, usable_to}, ...]` as `{name: (from, to)}`.
 
@@ -411,18 +444,37 @@ def _windows(block: Any) -> dict[str, tuple[float, float]]:
     the rejection is written down rather than expressed by absence.
     """
     if not isinstance(block, list):
-        return {}
-    out: dict[str, tuple[float, float]] = {}
+        return ()
+    out: list[VideoSegment] = []
     for entry in block:
         if not isinstance(entry, dict) or not entry.get("file"):
             continue
-        start, end = entry.get("usable_from"), entry.get("usable_to")
-        if start is None or end is None:
-            continue
-        start, end = float(start), float(end)
-        if end > start:
-            out[str(entry["file"])] = (start, end)
-    return out
+        name = str(entry["file"])
+        shows = " ".join(str(entry.get("shows") or "").split())
+        # `segments:` is the edited form -- several stretches of one file. A
+        # bare `usable_from`/`usable_to` on the entry stays valid and means the
+        # whole approval is one segment, so a single-clip review does not have
+        # to be written as a list of one.
+        raw = entry.get("segments")
+        candidates = raw if isinstance(raw, list) else [entry]
+        for candidate in candidates:
+            if not isinstance(candidate, dict):
+                continue
+            start, end = candidate.get("usable_from"), candidate.get("usable_to")
+            if start is None or end is None:
+                continue
+            start, end = float(start), float(end)
+            if end <= start:
+                continue
+            out.append(
+                VideoSegment(
+                    file=name,
+                    start=start,
+                    end=end,
+                    shows=" ".join(str(candidate.get("shows") or shows).split()),
+                )
+            )
+    return tuple(out)
 
 
 def screenshots_for(asset_slug: str) -> tuple[pathlib.Path, ...]:

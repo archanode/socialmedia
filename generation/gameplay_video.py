@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+import shutil
 import subprocess
 from dataclasses import dataclass
 
@@ -49,6 +50,8 @@ __all__ = [
     "RecordingNotReviewed",
     "place_gameplay_clip",
     "recording_for",
+    "segment_for",
+    "reframe",
     "trim",
 ]
 
@@ -154,27 +157,39 @@ def recording_for(content_item_id: int, asset_slug: str) -> pathlib.Path | None:
     folder = config.directory / "video"
     if not folder.is_dir():
         return None
-    # ONLY REVIEWED FILES ARE SELECTABLE. The folder is the operator's drop box
-    # and the config is the review; picking from the folder would have chosen
-    # the paid prize wheel the moment it was added, because nothing about a
-    # filename says what is inside it.
-    clips = tuple(
-        sorted(
-            path
-            for path in folder.iterdir()
-            if path.suffix.lower() in (".mp4", ".mov", ".m4v")
-            and config.window_for(path) is not None
-        )
-    )
-    if not clips:
-        return None
+    segment = segment_for(content_item_id, asset_slug)
+    return folder / segment.file if segment is not None else None
+
+
+def segment_for(content_item_id: int, asset_slug: str):
+    """
+    Which approved SEGMENT this post uses. None when the asset has none.
+
+    ONLY REVIEWED SEGMENTS ARE SELECTABLE. The folder is the operator's drop box
+    and the config is the review; picking from the folder would have chosen the
+    paid prize wheel the moment it was added, because nothing about a filename
+    says what is inside it.
+
+    Deterministic per item on the same rule as every other creative choice, and
+    selecting across SEGMENTS rather than files is what turns one 88-second
+    tutorial into several distinct posts.
+    """
     import hashlib
 
+    config = gameplay.gameplay_config(asset_slug)
+    if config is None:
+        return None
+    folder = config.directory / "video"
+    approved = tuple(
+        s for s in config.video_segments if (folder / s.file).is_file()
+    )
+    if not approved:
+        return None
     seed = int.from_bytes(
         hashlib.sha256(f"{asset_slug}:video:{content_item_id}".encode()).digest()[:8],
         "big",
     )
-    return clips[seed % len(clips)]
+    return approved[seed % len(approved)]
 
 
 def trim(
@@ -213,6 +228,193 @@ def trim(
             f"{result.stderr[:300]}"
         )
     return out_path
+
+
+#: Where the footage band sits vertically, as a fraction of the frame.
+#:
+#: Slightly ABOVE centre, because the space under it carries the CTA and the
+#: space over it carries the hook, and a hook is heavier than a call to action.
+#: Optically centring the band means putting it a little high of the geometric
+#: middle.
+_BAND_CENTRE_RATIO = 0.46
+
+#: Type sizes as fractions of frame height. A reel is watched at thumbnail size
+#: on a phone, so these are large; the playbook's legibility floor is a reader
+#: whose first language is not English on a low-end Android.
+_HOOK_SIZE_RATIO = 0.042
+_CTA_SIZE_RATIO = 0.030
+
+
+def reframe(
+    clip: pathlib.Path,
+    out_path: pathlib.Path,
+    *,
+    width: int,
+    height: int,
+    ground: str = "#101014",
+    hook: str | None = None,
+    cta: str | None = None,
+    font_path: pathlib.Path | None = None,
+) -> pathlib.Path:
+    """
+    Put a landscape clip into a vertical frame that looks designed.
+
+    THE PROBLEM THIS SOLVES, and it was visible in the first explainer this
+    system cut: a 2.21:1 recording scaled into 9:16 leaves about 60% of the
+    canvas black. It publishes correctly and it reads as a letterboxed clip
+    somebody forgot to crop, not as a reel.
+
+    So the empty space is given a job. The footage sits in a band slightly above
+    centre on the BRAND's ground rather than on black, the hook goes above it
+    and the call to action below. That is the standard shape of an explainer
+    reel, and here it costs one filter graph rather than a designer.
+
+    NOT CROPPED TO FILL, deliberately. Cropping a 2.21:1 game screen to 9:16
+    would throw away two thirds of its width -- which on these recordings is the
+    card fan, the deadwood counter and the opponent, i.e. the entire subject.
+    `assembly._normalise` makes the same choice for the same reason.
+
+    Text goes through `textfile=` with `expansion=none`, copying
+    `generation/assembly.py`'s discipline exactly: a hook containing `100%{off}`
+    or an apostrophe must not reach the filter graph as syntax. The font is
+    copied into the work directory under a plain name for the same reason a
+    brand kit path can contain anything.
+    """
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    work = out_path.parent
+
+    graph_font: str | None = None
+    if font_path is not None and pathlib.Path(font_path).is_file():
+        graph_font = f"reframe-font{pathlib.Path(font_path).suffix.lower()}"
+        shutil.copyfile(font_path, work / graph_font)
+
+    band_y = f"(H-h)*{_BAND_CENTRE_RATIO / 0.5 / 2:.4f}"
+    chain = [
+        f"[0:v]scale={width}:-2,setsar=1[fg]",
+        f"color=c={_ffmpeg_colour(ground)}:s={width}x{height}[bg]",
+        # `shortest=1` IS LOAD-BEARING. `color=` is an INFINITE source, so
+        # without it the overlay never ends and ffmpeg runs until something
+        # kills it -- which is exactly what happened the first time this ran.
+        f"[bg][fg]overlay=(W-w)/2:{band_y}:shortest=1[framed]",
+    ]
+
+    current = "framed"
+    for index, (text, size_ratio, y_expression) in enumerate(
+        (
+            (hook, _HOOK_SIZE_RATIO, f"h*{_BAND_CENTRE_RATIO}-h*0.16-text_h"),
+            (cta, _CTA_SIZE_RATIO, f"h*{_BAND_CENTRE_RATIO}+h*0.16"),
+        )
+    ):
+        if not (text or "").strip():
+            continue
+        size = int(height * size_ratio)
+        # WRAPPED HERE, because `drawtext` does not wrap and does not clip: a
+        # line wider than the frame simply runs off both edges. The first reel
+        # this produced lost the first and last words of its hook that way.
+        #
+        # Measured with the REAL font at the REAL size through Pillow, rather
+        # than estimated from a characters-per-line guess -- a display face's
+        # advance widths are its own business, and "Knock with deadwood under
+        # 10." is 31 characters that do not fit where 31 narrower ones would.
+        wrapped = _wrap_to_width(
+            text.strip(),
+            font_path=font_path,
+            size=size,
+            max_width=int(width * 0.88),
+        )
+        name = f"reframe-text-{index}.txt"
+        (work / name).write_text(wrapped, encoding="utf-8")
+        options = [
+            f"textfile={name}",
+            "expansion=none",
+            "fontcolor=white",
+            f"fontsize={size}",
+            "borderw=3",
+            "bordercolor=black@0.85",
+            # NEGATIVE, and it is a fact about display faces rather than a
+            # preference. `drawtext` leads each line by the font's own line
+            # height, and a face like Luckiest Guy reserves room for accents and
+            # descenders that a headline in caps never uses -- so three wrapped
+            # lines came out spread across the whole upper third with gaps twice
+            # the height of the letters. Pulling the leading back in is what
+            # makes a wrapped hook read as one block of type.
+            f"line_spacing=-{int(size * 0.22)}",
+            "x=(w-text_w)/2",
+            f"y={y_expression}",
+        ]
+        if graph_font is not None:
+            options.insert(1, f"fontfile={graph_font}")
+        chain.append(f"[{current}]drawtext=" + ":".join(options) + f"[t{index}]")
+        current = f"t{index}"
+
+    result = subprocess.run(
+        [
+            str(FFMPEG), "-v", "error", "-y", "-i", str(clip),
+            "-filter_complex", ";".join(chain), "-map", f"[{current}]",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-an",
+            str(out_path),
+        ],
+        capture_output=True, text=True, timeout=900, cwd=str(work),
+    )
+    if result.returncode != 0 or not out_path.is_file():
+        raise ClipUnreadable(
+            f"could not reframe {clip.name}: {result.stderr[:400]}"
+        )
+    return out_path
+
+
+def _wrap_to_width(
+    text: str,
+    *,
+    font_path: pathlib.Path | None,
+    size: int,
+    max_width: int,
+) -> str:
+    """
+    Break `text` into lines that fit `max_width`, measured with the real font.
+
+    Falls back to Pillow's default face when the kit has none -- a fallback that
+    measures SOMETHING is better than one that measures nothing, because the
+    failure it prevents is text running off the frame rather than text in the
+    wrong face.
+
+    A single word wider than the line is left alone: breaking inside a word
+    would be a worse outcome than one long line, and it is the caller's cue that
+    the hook is too long for the format rather than something to paper over.
+    """
+    from PIL import ImageFont
+
+    try:
+        font = (
+            ImageFont.truetype(str(font_path), size=size)
+            if font_path is not None and pathlib.Path(font_path).is_file()
+            else ImageFont.load_default(size=size)
+        )
+    except OSError:
+        font = ImageFont.load_default(size=size)
+
+    def width_of(value: str) -> float:
+        box = font.getbbox(value)
+        return box[2] - box[0]
+
+    lines: list[str] = []
+    current = ""
+    for word in text.split():
+        candidate = f"{current} {word}".strip()
+        if current and width_of(candidate) > max_width:
+            lines.append(current)
+            current = word
+        else:
+            current = candidate
+    if current:
+        lines.append(current)
+    return chr(10).join(lines)
+
+
+def _ffmpeg_colour(value: str) -> str:
+    """`#RRGGBB` as ffmpeg's `0xRRGGBB`. Anything else is passed through."""
+    raw = value.strip()
+    return f"0x{raw[1:]}" if raw.startswith("#") and len(raw) == 7 else raw
 
 
 def _frames(

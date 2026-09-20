@@ -1501,6 +1501,8 @@ def generate_explainer_variant(
     brand_kit: BrandKit,
     recording: pathlib.Path,
     window: tuple[float, float],
+    headline: str | None = None,
+    cta: str | None = None,
     caption_lines: Sequence[str] = (),
     caption: str | None = None,
     platform: str | None = None,
@@ -1598,11 +1600,29 @@ def generate_explainer_variant(
         ),
     )
 
-    trimmed = gameplay_video.trim(recording, work / f"cut-{variant_id}.mp4",
-                                 start=start, seconds=seconds)
+    trimmed = gameplay_video.trim(
+        recording, work / f"cut-{variant_id}.mp4", start=start, seconds=seconds
+    )
+
+    # REFRAMED before assembly, not after. A 2.21:1 recording scaled into 9:16
+    # leaves about 60% of the canvas empty; `assembly` would pad that with
+    # black, which publishes correctly and reads as a clip somebody forgot to
+    # crop. Here the space gets a job -- brand ground, the hook above the
+    # footage, the call to action below -- and assembly then passes a frame that
+    # is already the target size straight through.
+    framed = gameplay_video.reframe(
+        trimmed,
+        work / f"framed-{variant_id}.mp4",
+        width=assembly.TARGET_WIDTH,
+        height=assembly.TARGET_HEIGHT,
+        ground=brand_kit.role_color("ground_dark", "#101014"),
+        hook=headline,
+        cta=cta,
+        font_path=brand_kit.font_path,
+    )
 
     plan = assembly.AssemblyPlan(
-        clips=(trimmed,),
+        clips=(framed,),
         hook_index=0,
         audio_source=assembly.SILENT,
         captions=(),

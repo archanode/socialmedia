@@ -86,15 +86,24 @@ gameplay:
   # not been reviewed. Both refuse; only the first records why.
   video:
     - file: "tutorial how to play the game.mp4"
-      # The rules, taught: "Create as many SETS & RUNS as you can", melds of
-      # 3-4 same value or 3+ sequential, "Reduce your deadwood below 10", and
-      # UNDER CUT explained -- then real hands played out. This is the asset's
-      # `may_lean_on` in moving pictures: "skill, strategy, timing,
-      # decision-making". The strongest explainer material of the four.
-      usable_from: 2
-      usable_to: 88
-      shows: "how the game is played: melds, runs, deadwood, knocking, undercut"
-
+      # SPLIT INTO TEACHABLE MOMENTS. Operator, 2026-09-20: "you can edit, split
+      # and clip these video to create more videos from short clips of them."
+      # An 88-second tutorial is not one post -- it is the rules card, then
+      # melds, then deadwood, then the finish -- and each of those is a reel.
+      # Boundaries read off the recording rather than divided evenly.
+      segments:
+        - usable_from: 2
+          usable_to: 22
+          shows: "the rules card: create as many SETS and RUNS as you can, and what each one is"
+        - usable_from: 22
+          usable_to: 44
+          shows: "building melds on a real hand -- 3-4 cards of the same value, or 3+ in sequence"
+        - usable_from: 44
+          usable_to: 66
+          shows: "deadwood explained: the cards that are not part of any run or set, and getting it under 10"
+        - usable_from: 66
+          usable_to: 88
+          shows: "finishing: KNOCK with deadwood under 10, GIN at zero, SUPER GIN, and the undercut"
     - file: "game intro.mp4"
       # NOT APPROVED. Carries a VIDEO POKER paytable at roughly 12-22s -- Royal
       # Flush through Jacks or Better, "TOTAL BET 500", DEAL and DRAW -- and a

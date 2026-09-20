@@ -89,12 +89,16 @@ gameplay:
       shows: "the rules in words: forming words, the joker, deadwood, undercut"
 
     - file: "tutorial how to play.mp4"
-      # The same rules played out on a real board -- letter tiles rearranged
-      # into FUN PLAY WIN, deadwood falling 85 -> 84 -> 83, PASS and YOLO.
-      usable_from: 2
-      usable_to: 64
-      shows: "a hand played out: tiles, forming words, deadwood falling"
-
+      segments:
+        - usable_from: 2
+          usable_to: 24
+          shows: "a duel opening: the letter set dealt, the first word formed from it"
+        - usable_from: 24
+          usable_to: 44
+          shows: "rearranging tiles into longer words and watching deadwood fall"
+        - usable_from: 44
+          usable_to: 64
+          shows: "the finish: spelling out FUN PLAY WIN and closing the round"
     - file: "intro of the game.mp4"
       # Clean 1v1 gameplay from 21s. Before that it is a DAILY GIFT coin ladder
       # and a lobby of staked entry tiers (AMATEUR 500 / ROOKIE 1,000 / NOVICE

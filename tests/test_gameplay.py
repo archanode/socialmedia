@@ -533,8 +533,9 @@ def test_the_unapproved_recordings_can_never_be_selected():
             f"rather than deleting the assertion"
         )
         # Reviewed-and-rejected files carry no window...
+        approved_files = {segment.file for segment in config.video_segments}
         for name in forbidden:
-            assert name not in config.video_windows, name
+            assert name not in approved_files, name
         # ...and are therefore never chosen, over a wide spread of items.
         chosen = {
             recording_for(item, slug).name
@@ -551,16 +552,27 @@ def test_a_window_must_have_both_ends_or_it_is_not_a_window():
     to exclude. Dropped instead, which leaves the file unreviewed, which
     refuses.
     """
-    from generation.gameplay import _windows
+    from generation.gameplay import _segments
 
-    assert _windows([{"file": "a.mp4", "usable_from": 1, "usable_to": 5}]) == {
-        "a.mp4": (1.0, 5.0)
-    }
-    assert _windows([{"file": "a.mp4", "usable_from": 1}]) == {}
-    assert _windows([{"file": "a.mp4", "usable_to": 5}]) == {}
+    one = _segments([{"file": "a.mp4", "usable_from": 1, "usable_to": 5}])
+    assert [(s.file, s.start, s.end) for s in one] == [("a.mp4", 1.0, 5.0)]
+    assert _segments([{"file": "a.mp4", "usable_from": 1}]) == ()
+    assert _segments([{"file": "a.mp4", "usable_to": 5}]) == ()
     # An entry with no window at all is how a REJECTED file is recorded, with
     # its reason beside it in the yaml.
-    assert _windows([{"file": "a.mp4", "rejected": "paid prize wheel"}]) == {}
+    assert _segments([{"file": "a.mp4", "rejected": "paid prize wheel"}]) == ()
+
+    # SPLIT form: one file, several approved stretches -- which is what turns
+    # an 88-second tutorial into four reels.
+    split = _segments([{
+        "file": "t.mp4",
+        "segments": [
+            {"usable_from": 2, "usable_to": 22, "shows": "the rules card"},
+            {"usable_from": 22, "usable_to": 44},
+        ],
+    }])
+    assert [(s.start, s.end) for s in split] == [(2.0, 22.0), (22.0, 44.0)]
+    assert split[0].shows == "the rules card"
 
 
 def test_gin_rummy_has_no_approved_window_and_therefore_refuses(tmp_path):
@@ -615,8 +627,9 @@ def test_every_reviewed_window_sits_inside_its_own_recording():
     checked = 0
     for slug in ("ginrummysuper", "word-match", "clickbid"):
         config = gameplay_config(slug)
-        assert config.video_windows, f"{slug} should have a reviewed recording"
-        for name, (start, end) in config.video_windows.items():
+        assert config.video_segments, f"{slug} should have a reviewed segment"
+        for segment in config.video_segments:
+            name, start, end = segment.file, segment.start, segment.end
             path = config.directory / "video" / name
             assert path.is_file(), f"{slug} approves {name}, which is not there"
             probe = subprocess.run(
@@ -633,3 +646,84 @@ def test_every_reviewed_window_sits_inside_its_own_recording():
             )
             checked += 1
     assert checked >= 5, f"only {checked} windows checked; expected every asset's"
+
+
+# ---------------------------------------------------------------------------
+# 8. Editing the footage: more posts from the same recordings
+# ---------------------------------------------------------------------------
+
+
+def test_one_tutorial_becomes_several_distinct_posts():
+    """
+    Operator, 2026-09-20: "you can edit, split and clip these video to create
+    more videos from short clips of them."
+
+    An 88-second tutorial is not one post -- it is the rules card, then melds,
+    then deadwood, then the finish -- and keying the review by FILE allowed only
+    one of them. Selection now spreads across segments, so four approved
+    recordings carry ten distinct posts instead of four.
+    """
+    from generation.gameplay import gameplay_config
+    from generation.gameplay_video import segment_for
+
+    config = gameplay_config("ginrummysuper")
+    tutorial = config.segments_for(
+        pathlib.Path("tutorial how to play the game.mp4")
+    )
+    assert len(tutorial) >= 4, "the long tutorial should be split"
+    # Every segment says what it shows, because the copywriter is briefed from
+    # it -- a caption written beside "segment 3" is written blind.
+    for segment in tutorial:
+        assert len(segment.shows) > 20, segment.key
+
+    picked = {segment_for(item, "ginrummysuper").key for item in range(1, 60)}
+    assert len(picked) >= 4, f"selection is not spreading across segments: {picked}"
+
+
+def test_segments_of_one_file_do_not_overlap():
+    """
+    Overlapping segments would publish the same seconds twice under different
+    descriptions -- two posts claiming to teach different things while showing
+    the same footage, which `phash` would then refuse as a duplicate.
+    """
+    from collections import defaultdict
+
+    from generation.gameplay import gameplay_config
+
+    for slug in ("ginrummysuper", "word-match", "clickbid"):
+        by_file = defaultdict(list)
+        for segment in gameplay_config(slug).video_segments:
+            by_file[segment.file].append((segment.start, segment.end))
+        for name, spans in by_file.items():
+            spans.sort()
+            for (_, first_end), (second_start, _) in zip(spans, spans[1:]):
+                assert second_start >= first_end, (
+                    f"{slug}/{name}: segments overlap at {first_end}/{second_start}"
+                )
+
+
+def test_a_hook_too_wide_for_the_frame_is_wrapped_not_clipped():
+    """
+    `drawtext` neither wraps nor clips: a line wider than the frame runs off
+    both edges, and the first reel this system cut lost the first and last words
+    of its hook exactly that way.
+
+    Measured with the REAL font at the REAL size, because a display face's
+    advance widths are its own business -- a characters-per-line guess is wrong
+    for the face that actually ships.
+    """
+    from generation.brand_kit import load_brand_kit
+    from generation.gameplay_video import _wrap_to_width
+
+    kit = load_brand_kit("ginrummysuper")
+    long_hook = "Knock with deadwood under 10 and you win the hand outright"
+    wrapped = _wrap_to_width(
+        long_hook, font_path=kit.font_path, size=80, max_width=950
+    )
+    assert "\n" in wrapped, "a hook this long must wrap"
+    assert wrapped.replace("\n", " ") == long_hook, "wrapping must not lose words"
+
+    # A short one is left alone rather than broken for the sake of it.
+    assert "\n" not in _wrap_to_width(
+        "Knock under 10.", font_path=kit.font_path, size=80, max_width=950
+    )
