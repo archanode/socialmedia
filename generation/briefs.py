@@ -156,6 +156,46 @@ _LOGO_WORDS: frozenset[str] = frozenset(
 )
 
 
+#: The share of the frame the composited lockup occupies, stated to the model so
+#: it composes AROUND the mark instead of under it.
+#:
+#: MEASURED, 2026-09-21, from the failure it exists to stop. Item 34 died four
+#: times on `text_fidelity` and took the whole 09-28 slot with it. Every other
+#: gate passed; the only complaint was one missing `?`. Looking at the rejected
+#: frames explains both halves: `_paste_logo` stamps the mark bottom-right with
+#: no knowledge of where the model put its type, and the Designer's standing
+#: direction for channel 4 puts the copy panel "in the lower part of the frame"
+#: -- so the two were aimed at the same corner by two authors who never met.
+#: Variant 91 lost the `?`; variant 90 lost the end of BOTH lines, and the
+#: transcriber read the lockup's own pink heart as a word in the sentence
+#: ("Remember the 7 of hearts that (heart) threw away three turns back").
+#:
+#: Deterministic, which is why regeneration could never fix it: the layout does
+#: not vary between attempts, so the mark lands on the words every time.
+#:
+#: WHY A SINGLE PAIR OF NUMBERS AND NOT THE REAL BOX. `_paste_logo` sizes the
+#: mark at `logo_width_ratio` (0.18) of the frame WIDTH; its height follows the
+#: logo's own aspect, which is per-asset and varies a lot -- ginrummysuper 1.01,
+#: word-match 0.83, clickbid 0.26. This instruction is built where no brand kit
+#: is in scope, so the figures below are the WORST CASE across the shipped kits
+#: and the shipped aspects, rounded up. `tests/test_generation_brief.py` asserts
+#: that they still bound every kit, so a new logo with a taller aspect fails a
+#: test rather than quietly reintroducing the collision -- the eighth instance
+#: of "a constant that is right with one asset and wrong with two".
+#:
+#: THE HEIGHT WAS WRONG ON THE FIRST ATTEMPT AND THE TRIPWIRE IS WHY IT IS NOT
+#: NOW. 0.17 was derived from ginrummysuper's square mark on a 4:5 frame
+#: (0.18 x 1.01 x 4/5 = 0.146) and shipped without checking the SQUARE layout,
+#: where the same mark needs 0.18 x 1.01 = 0.183 -- the test failed on
+#: `frame2-ginrummysuper` before this line was ever sent to a model. The two
+#: ratios are equal because the worst case makes them equal: a square logo on a
+#: square frame. On a 4:5 or 9:16 the box is generous, and generous is the
+#: cheap direction -- it costs a little composition room, where understating it
+#: costs the post.
+LOGO_KEEPOUT_WIDTH_RATIO = 0.20
+LOGO_KEEPOUT_HEIGHT_RATIO = 0.20
+
+
 @dataclasses.dataclass(frozen=True)
 class RenderText:
     """
@@ -229,6 +269,21 @@ def _render_text_instruction(render_text: RenderText) -> str:
     parts.append(
         "Render no other words of any kind. No logo, no wordmark, no watermark, "
         "no signature, no UI, no captions beyond the lines quoted above."
+    )
+    # The corner the mark will land in, named so the type is composed around it.
+    # This is the same fact as the sentence above -- the lockup is ours and is
+    # added afterwards -- stated as GEOMETRY rather than as a prohibition,
+    # because "do not draw a logo" and "leave room for the logo" are different
+    # instructions and only the second one prevents an occlusion.
+    parts.append(
+        f"The brand lockup is composited into the BOTTOM-RIGHT corner after you "
+        f"render, so treat that corner as occupied: keep a clear box roughly "
+        f"{round(LOGO_KEEPOUT_WIDTH_RATIO * 100)}% of the frame's width and "
+        f"{round(LOGO_KEEPOUT_HEIGHT_RATIO * 100)}% of its height, in the "
+        f"bottom-right, inset from both edges by the same margin as the type. "
+        f"No glyph, no panel, no band and no scene element that matters may "
+        f"enter it. If a line of type will not fit beside that box, break the "
+        f"line earlier or narrow the panel -- do not run the type underneath it."
     )
     return " ".join(parts)
 

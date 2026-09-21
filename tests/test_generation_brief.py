@@ -22,6 +22,9 @@ from generation.briefs import (
     _TEXT_PARAM_WORDS,
     _TEXT_RENDER_MARKERS,
     GenerationBriefRefused,
+    LOGO_KEEPOUT_HEIGHT_RATIO,
+    LOGO_KEEPOUT_WIDTH_RATIO,
+    RenderText,
     build_generation_brief,
 )
 
@@ -225,3 +228,102 @@ def test_ordinary_params_still_pass():
     )
     assert brief["aspect_ratio"] == "9:16"
     assert brief["negative_prompt"].startswith("blurry")
+
+
+# ---------------------------------------------------------------------------
+# The lockup keep-out (2026-09-21)
+# ---------------------------------------------------------------------------
+#
+# Item 34 gate-failed four times on `text_fidelity` over one missing `?`, and
+# the rejected frames showed why: the composited lockup landed on the last
+# words of a model-drawn copy panel. `_render_text_instruction` now names the
+# corner as occupied. These tests guard the two halves of that fix -- that the
+# sentence is actually sent, and that the numbers in it still bound the real
+# mark for every brand kit this system ships.
+
+
+def test_render_instruction_reserves_the_logo_corner():
+    """
+    The keep-out reaches the model, and says WHERE rather than only "no logo".
+
+    "Do not draw a logo" and "leave room for the logo" are different
+    instructions, and only the second one prevents an occlusion -- the old
+    sentence said the first and item 34 still lost its question mark under the
+    mark. So this asserts the geometry is present, not merely the prohibition.
+    """
+    brief = build_generation_brief(
+        "text2image_soul_v2",
+        "a card table, warm afternoon light",
+        render_text=RenderText(headline="Who blinks first?", cta="Play a hand."),
+    )
+    prompt = brief["prompt"]
+    assert "BOTTOM-RIGHT" in prompt
+    assert f"{round(LOGO_KEEPOUT_WIDTH_RATIO * 100)}%" in prompt
+    assert f"{round(LOGO_KEEPOUT_HEIGHT_RATIO * 100)}%" in prompt
+    # The prohibition it sits beside is still there -- the keep-out ADDS to the
+    # REQ-025 boundary, it does not soften it.
+    assert "No logo, no wordmark" in prompt
+
+
+def test_no_keepout_sentence_when_the_model_draws_no_text():
+    """
+    A composited still never hears about the corner, because nothing it can do
+    about it. `render_text=None` is the whole composited lane (archetypes A and
+    C), and a keep-out in that prompt would be scene direction bought with
+    tokens for no effect.
+    """
+    brief = build_generation_brief(
+        "text2image_soul_v2", "a card table, warm afternoon light"
+    )
+    assert "BOTTOM-RIGHT" not in brief["prompt"]
+
+
+@pytest.mark.parametrize(
+    "kit_slug", ["ginrummysuper", "word-match", "clickbid"]
+)
+@pytest.mark.parametrize("frame", [(1080, 1350), (1080, 1920), (1080, 1080)])
+def test_keepout_bounds_the_real_mark_for_every_kit(
+    kit_slug: str, frame: tuple[int, int]
+):
+    """
+    THE TRIPWIRE, and the reason the ratios are a worst case rather than a
+    measurement of one logo.
+
+    `_paste_logo` sizes the mark at 18% of the frame WIDTH and lets its HEIGHT
+    follow the logo's own aspect, which is per-asset: ginrummysuper is square
+    (1.01), clickbid is a wide bar (0.26). A single stated height that happens
+    to fit clickbid would understate ginrummysuper's by a factor of four -- and
+    ginrummysuper is the asset the collision actually happened on.
+
+    So the declared box must COVER the real one for every kit and every shipped
+    aspect. A new brand kit with a taller mark fails here instead of quietly
+    reintroducing the defect in production, which is the failure mode this
+    project has now hit eight times: a constant that is right with one asset
+    and wrong with two.
+    """
+    from PIL import Image
+
+    from generation import compositing
+    from generation.brand_kit import load_brand_kit
+
+    kit = load_brand_kit(kit_slug)
+    width, height = frame
+    logo = Image.open(kit.logo_path)
+    drawn_w = width * 0.18
+    drawn_h = drawn_w * (logo.height / logo.width)
+
+    assert drawn_w <= LOGO_KEEPOUT_WIDTH_RATIO * width, (
+        f"{kit_slug}: the mark is drawn {drawn_w:.0f}px wide on a "
+        f"{width}x{height} frame, wider than the "
+        f"{LOGO_KEEPOUT_WIDTH_RATIO:.0%} the model is told to keep clear"
+    )
+    assert drawn_h <= LOGO_KEEPOUT_HEIGHT_RATIO * height, (
+        f"{kit_slug}: the mark is drawn {drawn_h:.0f}px tall on a "
+        f"{width}x{height} frame, taller than the "
+        f"{LOGO_KEEPOUT_HEIGHT_RATIO:.0%} the model is told to keep clear. "
+        f"Its aspect is {logo.height / logo.width:.2f}; raise "
+        f"LOGO_KEEPOUT_HEIGHT_RATIO rather than shipping the collision."
+    )
+    # The margin the keep-out tells the model to inset by is the one the paste
+    # actually uses, so the two describe the same rectangle.
+    assert compositing.SAFE_MARGIN_RATIO == 0.06
