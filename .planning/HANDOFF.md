@@ -1,6 +1,142 @@
 # HANDOFF — read this first when you come back
 
-**Written:** 2026-08-25 16:05 · **Updated:** 2026-09-16 (evening) · **Commits:** 671
+**Written:** 2026-08-25 16:05 · **Updated:** 2026-09-21 (evening) · **Commits:** 721
+
+**⚡ 2026-09-21: THE SYSTEM IS HEALTHY AND ONE GATE WAS DOING ITS JOB TOO QUIETLY
+TO BE HEARD.** Three assets publishing, 49 publications, 13 post_scores. The one
+open dead letter turned out to be a real compositing defect that four
+regenerations could never have fixed, and the two newest Instagram channels have
+never produced a single metric.
+
+### 0. THREE THINGS THE 09-16/09-17 ENTRIES LEFT OPEN ARE NOW SETTLED
+
+* **`git_sha` WORKS.** `orchestrator.started` at 2026-09-20 13:01 UTC carries
+  `0f34217643a86006917ddd2e37bd88cc8dd5069d`, which is HEAD. 3c's ownership
+  theory (`-c safe.directory=`) was right, and the stale-build detector can now
+  actually fire. The three restarts before it carry real shas too.
+* **The `[bio]` refusal is gone.** Word-match generates, publishes (6
+  publications), and runs its own calendar. §1's "unproven until a word-match
+  copy call runs on the current build" is discharged by 6 live posts.
+* **The contaminated word-match strategies never reached a post.** The one item
+  that cloned from a `rolled_back` strategy (id 76, 09-18) is the regeneration
+  hole `0fabb94` closed on 09-19. Nothing since.
+
+### 1. THE OPEN DEAD LETTER: THE LOCKUP WAS PRINTED ON TOP OF THE HEADLINE
+
+Item 34 (ginrummysuper, slot 09-28) gate-failed FOUR times -- variants 19, 89,
+90, 91, all on 09-20, all `text_fidelity`, ~2 credits each. Every other gate
+passed every time: spec, phash, safety, sandbox `accept`, aesthetic 7/10,
+vision_qa clean, compliance clean. The only complaint was one missing `?`.
+
+**It is not an OCR false negative. The frames are on disk and were looked at**
+(`C:\ProgramData\media-system\rejected-variants\item34-variant9*.jpg`):
+
+* **variant 91** -- the lockup sits over the last word, hiding the `?`.
+* **variant 90** -- worse. It eats the end of BOTH lines, and the transcriber
+  read the lockup's own pink heart as a word in the sentence: *"Remember the 7
+  of hearts that (heart) threw away three turns back"*, then *"...the discard
+  pile tells"* with "you." gone.
+
+**Root cause, and it is two authors aiming at one corner without meeting.**
+`_paste_logo` stamps the mark bottom-right at 18% of frame width with no
+knowledge of where the type is, and the Designer's standing direction for
+channel 4 puts the copy panel *"in the lower part of the frame"*. Neither the
+archetype directions nor `FIDELITY_RULES` reserved that corner. **Deterministic,
+which is why regeneration could never fix it** -- the layout does not vary
+between attempts, so the mark lands on the words every time. Four paid attempts
+at a defect no retry could clear.
+
+**Fixed** in `generation/briefs.py::_render_text_instruction`, the one place a
+text-render instruction is phrased: the prompt now names the bottom-right corner
+as occupied and gives its size. "Do not draw a logo" and "leave room for the
+logo" are different instructions and only the second prevents an occlusion.
+
+**The constant was wrong on the first attempt and a test caught it before a
+model ever saw it.** `LOGO_KEEPOUT_HEIGHT_RATIO` started at 0.17, derived from
+ginrummysuper's square mark on a 4:5 frame, ignoring the SQUARE layout where the
+same mark needs 0.183. The tripwire in `tests/test_generation_brief.py` asserts
+the declared box bounds the real one for every shipped kit at every shipped
+aspect -- and failed on `frame2-ginrummysuper`. It is 0.20/0.20 now. Logo aspects
+vary a lot (ginrummysuper 1.01, word-match 0.83, clickbid 0.26), so this is the
+eighth instance of "a constant that is right with one asset and wrong with two",
+and the second one caught before production.
+
+**ALSO FOUND, not fixed, and it is the deeper half:** item 34's brief tells the
+model the headline is *"at most 2 lines and ~26 characters"*. The headline is
+**57**. Nothing enforces the Designer's own stated ceiling, so the panel must
+run full width, which is what put it under the mark in the first place. The
+keep-out helps a headline that is 2.2x the direction's limit; it does not make
+it fit.
+
+### 2. WORD-MATCH AND CLICKBID INSTAGRAM HAVE NEVER PRODUCED ONE METRIC
+
+Not a lag -- **measured live against Zernio on 09-21**, read-only:
+
+    ch4 ginrummysuper IG  2026-09-19  pending=False  impressions 119, reach 114
+    ch7 word-match    IG  2026-09-18  pending=True   {}
+    ch9 clickbid      IG  2026-09-18  pending=True   {}
+    ch6 word-match    FB  2026-09-18  pending=False  impressions 6, reach 1
+    ch8 clickbid      FB  2026-09-18  pending=False  impressions 9, reach 4
+
+Raw `daily-metrics` over 09-17..09-21 returns `dailyData` **completely empty**
+for channels 7 and 9 -- no rows at all, not a missing platform block -- while
+channel 4 returns an `instagram` block for three separate days. Every
+ginrummysuper IG post since 09-13 gets its first reading in 2-5 hours; channels
+7 and 9 have produced **zero readings across 7 publications**.
+
+Publishing to those accounts works, so the `accountId` is valid and this is not
+an unconfigured channel. It is analytics-side: almost certainly the Instagram
+connection type on Zernio (insights need Business/Creator with the right scope).
+**OPERATOR ACTION: reconnect @wordmatch1v1 and @clickbidio on Zernio the way
+@ginrummysuper is connected.** Nothing in this repo can fix it.
+
+**No code change is needed for the detection, and that was checked rather than
+assumed.** `_stall_pending` fires at `metrics_state is None and readings == 0
+and age_days >= maturation_days` (Instagram 3), so pubs 29/31/33/36 cross it at
+the 09-22 02:15 collection and page once each as `sync_stalled`. The machinery
+built on 09-07 works; it simply has not come round yet.
+
+**Why it matters more than 7 posts:** those posts can never be scored (REQ-004
+cannot score a publication with no in-window series, and it is not
+backfillable), so the learning loop is about to start learning from a set that
+is silently Facebook-heavy for two of three assets.
+
+### 3. A CREDENTIAL CONTROL HAD BEEN RED SINCE 09-20, FIXED
+
+`tests/test_no_text_render_bypass.py::test_no_subprocess_call_inherits_the_parent_environment`
+has been FAILING since `2c61ec5` -- the commit the running service started on.
+`generation/gameplay_video.py` launched five ffmpeg/ffprobe children with no
+`env=`, so each inherited `os.environ` from the orchestrator, which holds the
+Agent SDK's credentials. That is WR-06's exact finding, reintroduced in new code
+by a file the control was written to cover. All five now take
+`ops.child_env.ffmpeg_env()`; the suite is green.
+
+Worth noting for whoever ships next: **the structural control worked and nobody
+ran it.** It went red on 09-20 and was found on 09-21 by running the suite, not
+by CI.
+
+### 4. STATE, MEASURED 2026-09-21 17:20 UTC
+
+    assets       word-match(1) ginrummysuper(6) clickbid(8) active; voicecenter(9) draft, still zero repo references
+    publications 49   GRS 31 / clickbid 8 / word-match 6
+    cadences     generation 30min, research weekly, strategy monthly, learning WEEKLY (3 runs)
+    learning     13 post_scores (1 breakout), 25 playbook entries
+    spend 30d    GRS $212.47 / word-match $77.34 / clickbid $28.13   (cap 300/30d PER ASSET)
+    queue        16 items generated out to 09-29; generate ticks `no_work`; 4165 Higgsfield credits
+    dead letter  1 open (item 34, above)
+
+**Still true and still nobody's:** only ONE strategy in the whole table is
+`active` -- id 31, ginrummysuper portfolio v10, from 09-12. Every asset-level
+and channel-level row for all three assets is `draft`. That is the documented
+bootstrap path in `_newest_channel_strategy`, not a bug, but the
+"pre-activation era" has now run nine days across three assets and 13 scored
+posts. Whether to activate is an operator call nobody has been asked to make.
+
+`config/invariants.yaml` is uncommitted (operator's file, REQ-008, untouched).
+Its `higgsfield_credit_reserve_floor` comment still says `LOWERED 300 -> 200`
+while the value is `100` -- flagged on 09-17, still there.
+
+---
 
 **⚡ 2026-09-17: THREE THINGS THIS FILE TOLD YOU WERE TRUE WERE NOT.** The service
 was restarted (08:40 UTC, confirmed). What that buys is smaller than the 09-16 entry
