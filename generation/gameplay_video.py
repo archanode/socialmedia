@@ -42,6 +42,7 @@ import numpy as np
 from PIL import Image
 
 from generation import gameplay
+from ops.child_env import ffmpeg_env
 from ops.install_ffmpeg import FFMPEG, FFPROBE
 
 __all__ = [
@@ -122,6 +123,7 @@ def _probe(path: pathlib.Path) -> _Stream:
             "-show_entries", "format=duration", "-of", "json", str(path),
         ],
         capture_output=True, text=True, timeout=120,
+        env=ffmpeg_env(),
     )
     if result.returncode != 0:
         raise ClipUnreadable(f"ffprobe failed on {path.name}: {result.stderr[:300]}")
@@ -221,6 +223,7 @@ def trim(
             "-an", str(out_path),
         ],
         capture_output=True, text=True, timeout=600,
+        env=ffmpeg_env(),
     )
     if result.returncode != 0 or not out_path.is_file():
         raise ClipUnreadable(
@@ -355,6 +358,7 @@ def reframe(
             str(out_path),
         ],
         capture_output=True, text=True, timeout=900, cwd=str(work),
+        env=ffmpeg_env(),
     )
     if result.returncode != 0 or not out_path.is_file():
         raise ClipUnreadable(
@@ -447,7 +451,12 @@ def _frames(
         "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
     ]
     size = stream.width * stream.height * 3
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    process = subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        env=ffmpeg_env(),
+    )
     try:
         while True:
             raw = process.stdout.read(size)
@@ -526,6 +535,7 @@ def place_gameplay_clip(
             str(destination),
         ],
         stdin=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        env=ffmpeg_env(),
     )
 
     smoothed: list[tuple[float, float]] | None = None
