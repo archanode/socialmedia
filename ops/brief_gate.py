@@ -61,6 +61,21 @@ REJECTED = "rejected"
 #: the script before ~$1.65 of Kling clips render), so unapproved scripts now
 #: spend credits. REQ-009's spend cap and the credit-reserve floor still bound
 #: the total. Re-gate by putting "video" back in this set.
+#:
+#: REAFFIRMED 2026-09-22, and written down because an empty control invites
+#: being "fixed". A session flagged this set as a spend gate that had gone inert
+#: -- the code, the brief storage and the `awaiting_brief` path all work, and
+#: the set they consult is empty, which is the shape of four real defects found
+#: that day. It is not one of them. The operator: "as we moved to automatic
+#: publishing without human there is no need for that."
+#:
+#: So the emptiness is the DESIGN, not a regression: a gate whose whole purpose
+#: is to park work for a human to read is meaningless in a pipeline with no
+#: human in the loop. It would cost a full art-direction call per item to
+#: produce scripts nobody is going to open. The machinery stays for the reason
+#: `PAUSED_LANES` gives about itself -- rebuilding a lever under pressure is how
+#: it gets built wrong -- and the spend it used to bound is bounded by REQ-009's
+#: rolling cap and the credit-reserve floor instead.
 GATED_LANES: frozenset[str] = frozenset()
 
 
