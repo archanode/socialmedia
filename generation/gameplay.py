@@ -59,6 +59,7 @@ __all__ = [
     "creative_for",
     "gameplay_config",
     "manifest_for",
+    "has_key_screen",
     "place_gameplay",
     "screenshot_for",
     "prompt_directs_the_key",
@@ -797,6 +798,40 @@ def _contained(shot: Image.Image, *, aspect: float) -> Image.Image:
         ((canvas_size[0] - width) // 2, (canvas_size[1] - height) // 2),
     )
     return canvas
+
+
+def has_key_screen(scene_path: str | pathlib.Path) -> bool:
+    """
+    Does this render carry a key-coloured screen big enough to place onto?
+
+    THE SAME TEST `place_gameplay` MAKES, asked before committing to a lane
+    instead of after. It exists so the PIXELS decide whether a scene has a
+    gameplay screen in it, rather than a boolean somebody remembered to set.
+
+    WHY THAT MATTERS (2026-09-22). `shows_gameplay` and the scene description
+    were coupled only in a sentence of the art-direction charter -- "Set
+    `shows_gameplay: true` AND describe the phone's screen as A FLAT, EVENLY
+    LIT MAGENTA FIELD WITH NOTHING ON IT". The Art Director did the second and
+    not the first across seven items. `place_gameplay` runs on the flag, so the
+    key was never filled: item 88 published to Instagram and Facebook showing a
+    blank magenta rectangle, and item 91 was a six-shot video in which every
+    single shot was one.
+
+    `f78441c` and `29b18e0` reconcile the flag against the prompt TEXT, which
+    closes the cases seen so far. This closes the class: a paraphrase those
+    phrase lists do not carry still leaves a magenta screen in the render, and
+    this function looks at the render.
+
+    Returns False on an unreadable file rather than raising. A detector that
+    can abort the variant it is checking would be a worse failure than the one
+    it detects -- the caller falls back to the flag, which is where it was.
+    """
+    try:
+        scene = Image.open(scene_path).convert("RGB")
+    except Exception:  # noqa: BLE001 - see the docstring
+        return False
+    mask = _largest_region(_key_mask(np.asarray(scene)))
+    return bool(mask.sum() >= MIN_SCREEN_FRACTION * mask.size)
 
 
 def place_gameplay(

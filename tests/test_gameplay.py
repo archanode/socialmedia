@@ -928,3 +928,81 @@ def test_the_video_lane_keeps_its_scene_in_clip_prompts():
     # Any clip describing the key means the cut has one in it.
     assert any(gameplay.prompt_directs_the_key(c) for c in clips) is True
     assert sum(gameplay.prompt_directs_the_key(c) for c in clips) == 2
+
+
+# ---------------------------------------------------------------------------
+# The pixels decide, and the answer is a repair (2026-09-22, operator-directed)
+# ---------------------------------------------------------------------------
+#
+# The operator's framing: "instead of just blocking wrong posts, I want it to
+# send it for fixing accordingly." The fix for an unfilled screen is to fill it,
+# and everything the filling needs -- the capture, the manifest, the placement
+# -- is local. No model call, no credits.
+
+
+def _keyed_scene(path, *, fraction=0.25, size=(400, 300)):
+    """A render with a key-coloured rectangle covering `fraction` of the frame."""
+    from PIL import Image
+
+    from generation.gameplay import GAMEPLAY_KEY_HEX
+
+    img = Image.new("RGB", size, (30, 40, 30))
+    w, h = size
+    box_w = int((w * h * fraction) ** 0.5 * (w / h) ** 0.5)
+    box_h = int((w * h * fraction) / max(box_w, 1))
+    key = Image.new("RGB", (box_w, box_h), GAMEPLAY_KEY_HEX)
+    img.paste(key, ((w - box_w) // 2, (h - box_h) // 2))
+    img.save(path)
+    return path
+
+
+def test_a_render_with_a_key_screen_is_detected(tmp_path):
+    """
+    THE ASSERTION THAT WOULD HAVE STOPPED ITEM 88 REACHING INSTAGRAM. The flag
+    said no gameplay; the pixels say otherwise, and the pixels are the render.
+    """
+    from generation import gameplay
+
+    scene = _keyed_scene(tmp_path / "keyed.png")
+    assert gameplay.has_key_screen(scene) is True
+
+
+def test_a_render_with_no_key_screen_is_left_alone(tmp_path):
+    """
+    The false-positive direction, which matters as much: a scene with no keyed
+    screen must not be sent down the gameplay lane, where `place_gameplay`
+    would raise `ScreenNotFound` and cost a paid render.
+    """
+    from PIL import Image
+
+    from generation import gameplay
+
+    plain = tmp_path / "plain.png"
+    Image.new("RGB", (400, 300), (120, 90, 60)).save(plain)
+    assert gameplay.has_key_screen(plain) is False
+
+
+def test_a_speck_of_magenta_is_not_a_screen(tmp_path):
+    """
+    `MIN_SCREEN_FRACTION` is the same floor `place_gameplay` uses, so a scene
+    this detector accepts is one the placement accepts. A magenta detail -- a
+    neon sign, a flower -- must not become a phone.
+    """
+    from generation import gameplay
+
+    speck = _keyed_scene(tmp_path / "speck.png", fraction=0.0005)
+    assert gameplay.has_key_screen(speck) is False
+
+
+def test_an_unreadable_file_never_aborts_the_variant(tmp_path):
+    """
+    A detector that raises inside the pipeline it guards is a worse failure
+    than the one it detects. It falls back to the flag, which is where the
+    caller already was.
+    """
+    from generation import gameplay
+
+    broken = tmp_path / "not-an-image.mp4"
+    broken.write_bytes(b"\x00\x01\x02 definitely not a PNG")
+    assert gameplay.has_key_screen(broken) is False
+    assert gameplay.has_key_screen(tmp_path / "does-not-exist.png") is False

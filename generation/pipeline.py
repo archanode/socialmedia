@@ -879,6 +879,55 @@ def generate_variant(
     # over the finished video, and replacing a screen afterwards would paint
     # over them.
     gameplay_source = downloaded[0] if downloaded else None
+
+    # THE PIXELS DECIDE, NOT ONLY THE FLAG (2026-09-22).
+    #
+    # `shows_gameplay` and the scene description were coupled only in a sentence
+    # of the art-direction charter -- "Set `shows_gameplay: true` AND describe
+    # the phone's screen as A FLAT, EVENLY LIT MAGENTA FIELD WITH NOTHING ON
+    # IT". The Art Director did the second and not the first across seven
+    # consecutive ginrummysuper items. Placement ran on the FLAG, so the key was
+    # never filled: item 88 published to Instagram and Facebook as a blank
+    # magenta rectangle, and item 91 was a six-shot video in which every shot
+    # was one. All of them passed all six gates -- `vision_qa` reports garbled
+    # text, artifacts and warped logos, and a flat magenta screen is none of
+    # those.
+    #
+    # `f78441c`/`29b18e0` reconcile the flag against the prompt TEXT and close
+    # the observed cases. This closes the CLASS: a paraphrase those phrase lists
+    # do not carry still leaves a key in the render, and this looks at the
+    # render. It is the same test `place_gameplay` already makes one step later,
+    # asked before the lane is chosen instead of after.
+    #
+    # AND IT REPAIRS RATHER THAN REFUSES, which is the operator's call and the
+    # right one: the fix for an unfilled screen is to fill it. The capture, the
+    # manifest and the placement are all local -- no model call, no credits --
+    # so the repair costs nothing but the seconds it was always supposed to
+    # take. A refusal here would throw away a paid render to punish a boolean.
+    _keyed_clips = (
+        [c for c in downloaded if gameplay_video.clip_has_key_screen(c)]
+        if (kind == "video" and not shows_gameplay and downloaded)
+        else []
+    )
+    if not shows_gameplay and downloaded and (
+        _keyed_clips
+        if kind == "video"
+        else gameplay.has_key_screen(downloaded[0])
+    ):
+        shows_gameplay = True
+        _log_event(
+            conn,
+            "generation.key_screen_detected",
+            content_item_id=content_item_id,
+            kind=kind,
+            keyed_clips=len(_keyed_clips) if kind == "video" else None,
+            clip_count=len(downloaded) if kind == "video" else None,
+            detail=(
+                "the render carries a key-coloured screen but shows_gameplay "
+                "was false; placing real gameplay rather than publishing the key"
+            ),
+        )
+
     if shows_gameplay and kind == "video":
         slug = _asset_slug_for_id(conn, asset_id)
         config = gameplay.gameplay_config(slug)
@@ -889,17 +938,30 @@ def generate_variant(
             else None
         )
         if window is not None:
-            downloaded = [
-                gameplay_video.place_gameplay_clip(
-                    clip,
-                    recording,
-                    work / f"gameplay-{job_id}-{index:02d}.mp4",
-                    require_orientation=config.required_orientation("phone"),
-                    fit=config.fit,
-                    window=window,
+            # PER CLIP, NOT PER CUT (2026-09-22). A cut legitimately mixes shots
+            # with a phone in them and shots without -- item 89 was four keyed
+            # clips and two of a physical card table -- and
+            # `place_gameplay_clip` raises `NoScreenInClip` on a shot with no
+            # key, correctly, since a scene with a little magenta in a corner is
+            # not a phone. Placing blindly across the whole cut therefore turned
+            # a repairable mixed cut into an aborted variant. Asked per clip,
+            # the keyed shots get real gameplay and the rest are left as shot.
+            placed: list[pathlib.Path] = []
+            for index, clip in enumerate(downloaded):
+                if not gameplay_video.clip_has_key_screen(clip):
+                    placed.append(clip)
+                    continue
+                placed.append(
+                    gameplay_video.place_gameplay_clip(
+                        clip,
+                        recording,
+                        work / f"gameplay-{job_id}-{index:02d}.mp4",
+                        require_orientation=config.required_orientation("phone"),
+                        fit=config.fit,
+                        window=window,
+                    )
                 )
-                for index, clip in enumerate(downloaded)
-            ]
+            downloaded = placed
     elif shows_gameplay:
         slug = _asset_slug_for_id(conn, asset_id)
         config = gameplay.gameplay_config(slug)

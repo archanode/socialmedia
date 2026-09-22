@@ -421,6 +421,42 @@ def _ffmpeg_colour(value: str) -> str:
     return f"0x{raw[1:]}" if raw.startswith("#") and len(raw) == 7 else raw
 
 
+def clip_has_key_screen(path: pathlib.Path, *, samples: int = 8) -> bool:
+    """
+    Does this clip carry a keyed screen in most of the frames sampled?
+
+    The per-CLIP sibling of `gameplay.has_key_screen`, and the reason it has to
+    exist separately: a cut is a sequence of shots, and a perfectly ordinary one
+    mixes phone shots with shots that have no phone in them. Item 89 was four
+    keyed clips and two of a physical card table.
+
+    That mix is exactly what made a blanket `shows_gameplay` unusable as the
+    repair. Placement raises `NoScreenInClip` on a shot with no key -- correctly,
+    since a scene with a little magenta in a corner is not a phone -- so
+    flipping the flag for the whole cut would have aborted the variant instead
+    of fixing it. Asked per clip, the four get real gameplay and the two are
+    left alone, which is the cut the Art Director actually described.
+
+    Uses the same `_MIN_FRAMES_WITH_SCREEN` majority the placement itself
+    applies, so a clip this function accepts is a clip placement will accept --
+    the two cannot drift into disagreeing about what a screen is.
+
+    Returns False on anything unreadable: a detector that aborts the variant it
+    is checking is worse than the defect it looks for.
+    """
+    try:
+        stream = _probe(path)
+        seen = hit = 0
+        for frame in _frames(path, stream, fps=min(stream.fps, 4.0), count=samples):
+            seen += 1
+            mask = gameplay._largest_region(gameplay._key_mask(frame))
+            if mask.sum() >= gameplay.MIN_SCREEN_FRACTION * mask.size:
+                hit += 1
+        return bool(seen and hit >= _MIN_FRAMES_WITH_SCREEN * seen)
+    except Exception:  # noqa: BLE001 - see the docstring
+        return False
+
+
 def _frames(
     path: pathlib.Path,
     stream: _Stream,
