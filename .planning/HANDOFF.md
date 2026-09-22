@@ -1,6 +1,99 @@
 # HANDOFF — read this first when you come back
 
-**Written:** 2026-08-25 16:05 · **Updated:** 2026-09-21 (evening) · **Commits:** 721
+**Written:** 2026-08-25 16:05 · **Updated:** 2026-09-22 · **Commits:** 725
+
+**⚡ 2026-09-22: THE INSTAGRAM BLACKOUT RECOVERED EVERY LOST READING, AND THE
+LAYOUT ROTATION TURNED OUT NEVER TO HAVE RUN.** Operator reconnected both
+Instagram accounts; three days of "terminal loss" came back in full.
+
+### 0. THE RECONNECTION WORKED, AND SO DID THE DESIGN THAT SURVIVED IT
+
+The operator reconnected @wordmatch1v1 (via the Facebook connection, under the
+Word Match profile) and @clickbidio (via the Instagram connector, under the
+ClickBid profile -- it does not appear under the Zarzilla Games business for
+reasons nobody has explained yet).
+
+**The existing `accountId`s stayed valid**, so nothing in `accounts` was stale
+and publishing was never at risk. Checked before anything else, because a
+reconnect that mints a new id would have broken the publish path silently.
+
+Zernio BACKFILLED the history. A manual `python -m metrics.collector` recovered
+all four publications the 02:15 run had marked `sync_stalled`::
+
+    unstalled: 4   pending: 0   rows_written: 63
+    metrics.sync_recovered  pub 31, 33, 36 (+29)   9 rows each
+
+**Two design choices are why three-day-old data was recoverable rather than
+lost, and both were deliberate:** `sync_stalled` does NOT stop polling (only
+`unreadable` does), and its finding said `cause: UNVERIFIED` rather than
+asserting the posts were dead. The 09-21 entry predicted the stall would fire
+at 02:15 and it did, on schedule, for exactly the four publications named.
+
+### 1. THE LAYOUT ROTATION HAS BEEN RUNNING AT 7%, NOT 50%
+
+Fixed in `bc0d102`. Measured across the last 45 still variants::
+
+    archetype ASKED for model-rendered text : 21
+    prompt ACTUALLY asked for it            :  3
+    headline lengths: min 19, median 72, max 109   (the ceiling is 32)
+
+D-68's premise -- "A and C are composited, only B and D ask the model for
+lettering, so a bad streak costs half the posts, not all of them" -- described
+a design nobody was running.
+
+**The guard was right; the ORDER was wrong.** The copywriter wrote a hook blind
+to its own layout, and only afterwards did `may_model_render` measure it and
+silently pick the other lane, after the call was paid for.
+`text_overlays.hook_ceiling_for` now tells it, threaded from the stage exactly
+as `hook_type`/`cta_type`/`length_bucket` already are.
+
+**On the number, because this file will be read by someone who knows the rule:**
+`copy.HOOK_TYPE_GUIDANCE` forbids numbers, since character-count prescriptions
+are `[F]`. That rule is about PERFORMANCE and is untouched. This is a mechanical
+limit on what a diffusion model can spell, its provenance is the D-68 reversal,
+and it must equal the guard's value exactly or the fallback simply returns.
+
+**The fallback is no longer silent.** `generation.render_lane` records which
+lane an item that wanted model-rendered text actually took, and the hook's
+length. Nothing recorded this before, which is why a 7% lane read as a 50% lane
+for nine days.
+
+### 2. THE FOUR-LAYOUT A/B CANNOT BE MEASURED. IT NEVER COULD.
+
+Found while fixing §1 and NOT fixed, because the fix is a decision rather than
+code. **The archetype is never recorded anywhere** -- not in
+`content_attributes`, not in an event, not in any learning key.
+`TextOverlayArchetype`'s own docstring says "an id to record", and nothing
+records it.
+
+So every archetype `rationale` in `text_overlays.py` -- "the control the other
+three are measured against", "the strongest scroll-stopper", "the most premium
+-looking and the highest risk" -- describes an experiment that has no readout.
+Four layouts have been rotating since they were built and no comparison between
+them exists or can be reconstructed.
+
+Recording it means a new attribute in the posteriors' KEYED VOCABULARY, which
+is a REQ-006 / T-06 decision (every posterior is keyed on these value strings;
+adding one is not free and renaming one strands beliefs at their current n).
+**Operator call. Not taken.**
+
+### 3. STATE AT 2026-09-22 10:00 UTC
+
+    dead letters      0 open   (78 resolved; root cause fixed in dadb786)
+    ops.health        Healthy: no findings
+    metrics           every Instagram publication healthy, metrics_state NULL
+    item 34 / 87      gate_failed (evidence) / generated, holds the 09-28 slot
+
+**The keep-out from 09-21 is still UNVALIDATED in production.** Item 87 fell
+back to the composited lane -- its hook is 69 characters -- so the new prompt
+sentence was never sent. §1's fix is what makes validation likely to happen on
+its own: once hooks are written to the ceiling, the model-rendered lane
+actually runs, and the keep-out finally gets exercised.
+
+**Both fixes need a service restart to take effect.** The orchestrator imports
+the repo directly and is running `3887b3f`.
+
+---
 
 **⚡ 2026-09-21: THE SYSTEM IS HEALTHY AND ONE GATE WAS DOING ITS JOB TOO QUIETLY
 TO BE HEARD.** Three assets publishing, 49 publications, 13 post_scores. The one
