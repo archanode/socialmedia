@@ -1,0 +1,103 @@
+# =============================================================================
+#  Word Match screen creatives — what each one SHOWS, and what is REFUSED.
+# =============================================================================
+#
+# Written 2026-09-22 by opening all eight files in `creatives/word match/` and
+# reading them. The filenames are `WhatsApp Image 2026-09-20 at 10.52.5XX.jpeg`
+# and carry no information, so every description below came from the picture.
+#
+# Same reason as `ginrummysuper.yaml`: without this file `creative_for`
+# returned None, selection fell through to `screenshot_for`, and the FOLDER was
+# the gate. Word Match's folder is far cleaner than Gin Rummy Super's — there is
+# no prize wheel and no paytable among its stills — but two of the eight are
+# still not postable, and both are recorded below rather than quietly dropped.
+#
+# THIS ASSET IS THE TUTORIAL-RICH ONE. Four of its eight stills are the game
+# explaining its own rules in its own words, which is exactly what ac65b4c
+# approved on the video side: `tutorial explainer in words.mp4` was called "the
+# purest explainer of the nine ... Rules only: no lobby, no store, no coins".
+# The same is true of the stills, and it is why this manifest keeps six.
+
+surface_default: phone
+
+creatives:
+  # ------------------------------------------------------------- the game
+  - file: "WhatsApp Image 2026-09-20 at 10.52.56.jpeg"
+    shows: table_mid_hand
+    description: >-
+      A live hand in landscape. The player's ten letter tiles fan across the
+      bottom — C E N T already melded on pink tiles, then B Y L G E N on white
+      — with a small point value on each. The discard is a grey P, the stock
+      shows 85 left, DEADWOOD reads 13, and the YOLO and SUPER YOLO markers sit
+      on the meter with three green hint bulbs beside them. The clearest single
+      frame of what the game actually is: gin rummy's structure played with
+      letters instead of suits.
+
+  - file: "WhatsApp Image 2026-09-20 at 10.52.562.jpeg"
+    shows: rules_card_form_words
+    description: >-
+      The game's own rules card: "Form as many WORDS as you can!" with F-U-N
+      spelled on pink tiles beside W-I-N spelled with a Joker tile as the N.
+      Underneath, "Form words of 3 or more letters to lower deadwood" and "Use
+      the Joker to fill in any missing letter". The whole ruleset in one
+      picture, stated by the product — the strongest still in the library for a
+      how-it-works post, because nothing has to be asserted on its behalf.
+
+  - file: "WhatsApp Image 2026-09-20 at 10.52.564.jpeg"
+    shows: rules_card_goal_deadwood
+    description: >-
+      A full-width coaching card reading "Your goal is to achieve the lowest
+      possible deadwood value", over a hand of F U N W N P L Y H Z X with
+      DEADWOOD at 14. The objective in one sentence, in the game's own words.
+      Pairs naturally with the FUN/WIN rules card as a two-post sequence.
+
+  - file: "WhatsApp Image 2026-09-20 at 10.52.563.jpeg"
+    shows: table_take_or_pass_hint
+    description: >-
+      A decision moment: the bubble reads "This card can suit you" above a U
+      tile on the table, with a PASS button to its left, the stock at 85 and
+      DEADWOOD at 18. The hand is F N W N P L Y H Z X. A genuine
+      what-would-you-do frame — the choice is on screen and the answer is not.
+
+  - file: "WhatsApp Image 2026-09-20 at 10.52.565.jpeg"
+    shows: table_take_the_card_or_pass
+    description: >-
+      The same decision with the instruction spelled out: a pointing hand over
+      the PASS button and the label "TAKE THE CARD OR PASS" beneath a P tile,
+      with C E N T melded and B Y L G E N loose, DEADWOOD 13. The tutorial
+      version of the frame above — use this one when the post is teaching the
+      turn, and the other when it is asking the reader to choose.
+
+  # ------------------------------------------------------------- the brand
+  - file: "WhatsApp Image 2026-09-20 at 10.52.5743.jpeg"
+    shows: loading_splash_pvp
+    description: >-
+      The launch screen: WORD MATCH in red tile-letters above a yellow MATCH
+      and a PVP banner, letter tiles H, A and T flying in from the edges and a
+      Joker card top-right, over a sunlit stone-and-foliage background,
+      "Loading... 28%" beneath. Brand identity with no economy on screen, and
+      the PVP mark states the head-to-head premise without a word of copy.
+
+  # ===========================================================================
+  #  REFUSED — listed so the refusal is a decision with a reason, not a gap.
+  #  The loader skips any entry carrying `rejected`.
+  # ===========================================================================
+
+  - file: "WhatsApp Image 2026-09-20 at 10.52.566.jpeg"
+    shows: lobby_staked_tiers
+    rejected: >-
+      The lobby's coin-entry ladder — AMATEUR 500, ROOKIE 1,000, NOVICE 2,000,
+      LEGEND 15M, MASTER locked — with SHORT/MEDIUM/LONG (5/15/25 PT), a STORE
+      button and a WHEEL entry in the nav. Refused for the reason ac65b4c gave
+      when it rejected both emote recordings: "shop UI and staked lobby tiers.
+      Not a breach; weak material, which is a different refusal and is labelled
+      as one." Its subject is the currency ladder, not the word game.
+
+  - file: "WhatsApp Image 2026-09-20 at 10.52.574.jpeg"
+    shows: coin_transition_frame
+    rejected: >-
+      A single gold star-coin hanging over the empty meadow background. A
+      transition frame caught mid-animation: no tiles, no words, no opponent,
+      no UI — nothing of the product at all except its currency. Weak material
+      by any standard, and on a word game the one object in frame is the one
+      least worth showing.

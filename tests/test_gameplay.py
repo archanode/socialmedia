@@ -727,3 +727,108 @@ def test_a_hook_too_wide_for_the_frame_is_wrapped_not_clipped():
     assert "\n" not in _wrap_to_width(
         "Knock under 10.", font_path=kit.font_path, size=80, max_width=950
     )
+
+
+# ---------------------------------------------------------------------------
+# Refused stills (2026-09-22)
+# ---------------------------------------------------------------------------
+#
+# `ac65b4c` reviewed the VIDEO recordings per file on 2026-09-20 and refused
+# ginrummysuper's `spin the wheel how to use.mp4` ("the most casino-like
+# surface in the product, on the one asset whose whole regulatory position is
+# that it is not a casino") and `game intro.mp4` ("the video poker paytable").
+#
+# The STILL lane never got that review. Measured over 400 items before this
+# fix, all eight of ginrummysuper's screenshots were selectable at roughly
+# equal odds -- including a screenshot of that same prize wheel (~13%) and a
+# video poker table with a "TOTAL BET" stepper (~12%). The refusal existed for
+# the moving picture and not for the frame.
+
+
+REFUSED_STILLS = {
+    "ginrummysuper": [
+        "WhatsApp Image 2026-09-20 at 10.50.42.jpeg",        # spin-to-win wheels
+        "WhatsApp Image 2026-09-20 at 10.50.42 (1).jpeg",    # video poker, TOTAL BET
+        "WhatsApp Image 2026-09-20 at 10.50.42 (2).jpeg",    # staked lobby tiers
+        "WhatsApp Image 2026-09-20 at 10.50.42 (3).jpeg",    # daily gift streak
+        "WhatsApp Image 2026-09-20 at 10.50.42 (4).jpeg",    # daily gift ladder
+    ],
+    "word-match": [
+        "WhatsApp Image 2026-09-20 at 10.52.566.jpeg",       # staked lobby tiers
+        "WhatsApp Image 2026-09-20 at 10.52.574.jpeg",       # lone coin frame
+    ],
+}
+
+
+@pytest.mark.parametrize("slug", sorted(REFUSED_STILLS))
+def test_a_refused_still_is_never_selected_by_the_manifest(slug):
+    """
+    200 items, and not one of them may land on a refused file. The manifest
+    LISTS them -- so the refusal is a decision with a reason rather than a gap
+    -- which is exactly why the loader has to skip them.
+    """
+    from generation import gameplay
+
+    refused = set(REFUSED_STILLS[slug])
+    for item_id in range(200):
+        chosen = gameplay.creative_for(item_id, slug)
+        assert chosen is not None, f"{slug} lost its manifest"
+        assert chosen.path.name not in refused, (
+            f"item {item_id} selected refused still {chosen.path.name!r}"
+        )
+
+
+@pytest.mark.parametrize("slug", sorted(REFUSED_STILLS))
+def test_the_folder_fallback_honours_the_same_refusals(slug):
+    """
+    THE HOLE THIS CLOSES. `creative_for` reads the manifest and
+    `screenshot_for` reads the FOLDER, and the folder is the operator's drop
+    box. `pipeline` prefers the manifest, so this branch should not run -- but
+    "should not run" is a property of today's call graph, and the failure it
+    would produce is a casino surface on a card game's feed.
+    """
+    from generation import gameplay
+
+    refused = set(REFUSED_STILLS[slug])
+    for item_id in range(200):
+        assert gameplay.screenshot_for(item_id, slug).name not in refused
+
+
+@pytest.mark.parametrize("slug", sorted(REFUSED_STILLS))
+def test_every_refusal_carries_a_reason(slug):
+    """
+    A bare `rejected: true` would exclude the file and teach the next reader
+    nothing, and they would be right to wonder whether it was a mistake. Every
+    refusal is prose, and long enough to be an argument.
+    """
+    import yaml
+
+    from generation.gameplay import MANIFEST_DIR
+
+    parsed = yaml.safe_load(
+        (MANIFEST_DIR / f"{slug}.yaml").read_text(encoding="utf-8")
+    )
+    rejected = [e for e in parsed["creatives"] if e.get("rejected")]
+    assert {e["file"] for e in rejected} == set(REFUSED_STILLS[slug])
+    for entry in rejected:
+        assert len(str(entry["rejected"]).split()) >= 20, (
+            f"{entry['file']}: a refusal with no argument behind it"
+        )
+
+
+@pytest.mark.parametrize("slug", ["ginrummysuper", "word-match", "clickbid"])
+def test_every_approved_still_describes_what_it_shows(slug):
+    """
+    `description` is the load-bearing field: it is what reaches the copywriter,
+    and it is the whole reason clickbid's copy knows what is on the screen
+    while the other two assets' copy was written blind until today.
+    """
+    from generation import gameplay
+
+    entries = gameplay.manifest_for(slug)
+    assert entries, f"{slug} has no manifest"
+    for creative in entries:
+        assert creative.shows, f"{slug}: a creative with no `shows` key"
+        assert len(creative.description.split()) >= 15, (
+            f"{slug}/{creative.shows}: description too thin to brief a caption"
+        )

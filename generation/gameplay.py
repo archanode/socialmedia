@@ -263,6 +263,21 @@ def manifest_for(asset_slug: str) -> tuple[Creative, ...]:
     for entry in entries:
         if not isinstance(entry, dict) or not entry.get("file"):
             continue
+        # A LISTED REFUSAL IS STILL A REFUSAL. `ac65b4c` established the rule on
+        # the video side -- "a file listed WITHOUT a window is a recorded
+        # rejection with its reason beside it; the refusal is written down
+        # rather than expressed by absence" -- and the still manifest had no
+        # equivalent, so the only way to exclude a screenshot was to leave it
+        # out and hope nobody wondered why.
+        #
+        # That mattered on 2026-09-22: Gin Rummy Super's folder holds a paid
+        # prize wheel and a video poker paytable carrying a "TOTAL BET"
+        # control, both already refused on the video side, and both selectable
+        # as stills. Writing them down is how the next person learns they were
+        # considered; SKIPPING them here is what stops writing them down from
+        # putting them back in the pool.
+        if entry.get("rejected"):
+            continue
         required = entry.get("must_include") or ()
         out.append(
             Creative(
@@ -275,6 +290,32 @@ def manifest_for(asset_slug: str) -> tuple[Creative, ...]:
             )
         )
     return tuple(out)
+
+
+def rejected_files(asset_slug: str) -> frozenset[str]:
+    """
+    The filenames this asset's manifest REFUSED, by name.
+
+    Read by `screenshot_for`, which is the fallback path and therefore the one
+    that can quietly undo a refusal: it reads the folder, and the folder is the
+    operator's drop box. A manifest that shrinks -- a file renamed, an entry
+    lost in a merge -- would put a refused screenshot back in the pool without
+    anything being edited to say so.
+    """
+    import yaml
+
+    path = MANIFEST_DIR / f"{asset_slug}.yaml"
+    if not path.is_file():
+        return frozenset()
+    parsed = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    entries = parsed.get("creatives")
+    if not isinstance(entries, list):
+        return frozenset()
+    return frozenset(
+        str(e["file"])
+        for e in entries
+        if isinstance(e, dict) and e.get("file") and e.get("rejected")
+    )
 
 
 def creative_for(content_item_id: int, asset_slug: str) -> Creative | None:
@@ -523,7 +564,29 @@ def screenshot_for(content_item_id: int, asset_slug: str) -> pathlib.Path:
     is randomised per process, so a regenerated item would show a different
     moment of the game than the one that was approved.
     """
-    shots = screenshots_for(asset_slug)
+    # A REFUSAL IN THE MANIFEST BINDS THIS PATH TOO (2026-09-22).
+    #
+    # This function reads the FOLDER, and `creative_for` reads the manifest, so
+    # for a while they disagreed about what was publishable: Gin Rummy Super's
+    # folder holds a paid prize wheel and a video poker paytable with a "TOTAL
+    # BET" control -- both already refused on the video side by ac65b4c -- and
+    # both were selectable here at roughly 13% and 12% of items.
+    #
+    # The manifest now excludes them, and `pipeline` prefers `creative_for`, so
+    # in the normal case this branch never runs for those assets. It is guarded
+    # anyway because "never runs" is a property of today's call graph, not of
+    # this function, and the failure it would produce -- a casino surface on a
+    # card game's feed -- is not one to leave resting on a caller's preference.
+    refused = rejected_files(asset_slug)
+    shots = tuple(p for p in screenshots_for(asset_slug) if p.name not in refused)
+    if not shots:
+        raise GameplayUnavailable(
+            f"every screenshot {asset_slug!r} has is refused by its creatives "
+            f"manifest, so there is nothing publishable to put on a phone "
+            f"screen. Approve one in "
+            f"config/assets/creatives/{asset_slug}.yaml, or do not direct a "
+            f"scene with the game visible."
+        )
     seed = int.from_bytes(
         hashlib.sha256(f"{asset_slug}:{content_item_id}".encode()).digest()[:8],
         "big",
