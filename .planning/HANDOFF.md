@@ -33,7 +33,47 @@ temp dir into `ProgramData\media-system\variants` where the operator account can
 read them. Before that these files were unreadable by anyone but SYSTEM. **The
 durability fix did not find this defect; it made finding it possible.**
 
-**Fixed at three layers, because one was demonstrably not enough:**
+**THE ROOT CAUSE, found at 19:30 AFTER the rest of this entry was written, and
+after a SECOND blank post had reached both channels (item 94, publications
+66/67, 19:07).** `ee2ffcf`.
+
+Generation is ASYNCHRONOUS. `generate_variant` submits with `wait=False` and a
+LATER tick polls and finishes the render. That tick rebuilds the whole call from
+`_variant_context`, the replay record persisted on the first job row.
+**`shows_gameplay` was not in that record**, and was not in `UNPERSISTED_PARAMS`
+either -- so on resume it defaulted to False, `place_gameplay` was skipped, and
+the key shipped unfilled NO MATTER what the Art Director set, what the prompt
+said, or what any earlier fix decided. All of them run on the first pass. Every
+still goes through the second.
+
+That is the replay record's own documented failure mode, in its own words: "the
+tick that submitted would composite with it and the tick that finished would
+composite without it, and both would produce a valid image."
+
+**THE TEST THAT EXISTED TO CATCH IT COULD NOT FAIL.** It compared the signature's
+content parameters against `set(_variant_context(**{n: None for n in
+content_params}))` -- and `_variant_context` echoes whatever keys it is handed,
+as its own module comment says. The two sides were the same set described twice.
+Green for its entire existence. Its "test of the test" was vacuous the same way.
+Both now read the PRODUCTION call site with `ast`; verified by stashing the
+one-line fix and watching them go red.
+
+**WHAT ACTUALLY SHIPPED THE FIRST GOOD POST, and it is not the root-cause fix.**
+Item 96 (22:02) rendered correctly on the build WITHOUT `ee2ffcf`, because
+`1e14627`'s pixel check fires during the RESUME pass -- it looks at the
+downloaded image, which is exactly when resume happens. `generation
+.key_screen_detected` fired and the screen was filled. Item 94 escaped it
+because its screen rendered as pale washed-out lavender, below the magenta
+threshold. So: the pixel check handles the common case TODAY, and `ee2ffcf`
+removes the dependency on the model choosing a saturated enough colour.
+
+**A correction worth keeping:** this session reported the defect "fixed" three
+times before finding the resume path, and told the operator nothing would work
+until a restart -- which was wrong, since the pixel check was already live. The
+evidence for the real cause (`"resumed": [99]` in the generate stage output) was
+in the logs the whole time and was not read until the fourth attempt.
+
+**Fixed at four layers, because three were demonstrably not enough:**
 * `f78441c` / `29b18e0` — BRIEF TIME. `shows_gameplay` is reconciled against the
   scene prompt and every clip prompt. (`29b18e0` is there because `f78441c` read
   only `scene_prompt`, and a video keeps its scene in `clip_prompts` — found an
@@ -49,8 +89,7 @@ durability fix did not find this defect; it made finding it possible.**
   placement turned a repairable cut into an aborted variant. Latent bug,
   independent of the rest.
 
-Seven items declined and replaced (94–100). **Publications 58/59 pulled by the
-operator.**
+Eight items declined in total. TWO reached the feed: item 88 (publications 58/59) and item 94 (66/67). Replacements 95-100 run on the 30-minute cadence; item 96 is the first fully correct post -- horizontal phone, real gameplay on screen, an approved creative, lockup clear of the type, and copy that matches what the screen shows.
 
 ### 1. A PRIZE WHEEL AND A BETTING TABLE WERE ONE POST FROM THE FEED
 
