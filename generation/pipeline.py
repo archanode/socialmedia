@@ -81,7 +81,10 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import logging
+import os
 import pathlib
+import shutil
 import subprocess
 import tempfile
 import time
@@ -1204,6 +1207,18 @@ def generate_variant(
     # C2PA embedding, which
     # `test_the_cover_frame_is_not_signed_and_does_not_pretend_to_be` asserts
     # on purpose. A consumer of this column must not present it as signed.
+    # OUT OF THE WORK DIR BEFORE THE PATH IS RECORDED. The obligation stated
+    # at length above is discharged here rather than asserted: what goes in the
+    # column is the durable copy, so the row can never name a file Windows is
+    # entitled to delete. See `DURABLE_VARIANT_DIR`.
+    signed = _persist_durable(
+        conn, signed, content_item_id=content_item_id,
+        variant_id=variant_id, what="asset",
+    )
+    cover_path = _persist_durable(
+        conn, cover_path, content_item_id=content_item_id,
+        variant_id=variant_id, what="cover",
+    )
     conn.execute(
         "UPDATE content_variants SET asset_path = %s, cover_path = %s, "
         "caption_text = %s, attribution_url = %s, qa_json = %s, "
@@ -1453,6 +1468,11 @@ def generate_puzzle_variant(
         ),
     )
 
+    # Durable before recorded -- see `DURABLE_VARIANT_DIR`.
+    signed = _persist_durable(
+        conn, signed, content_item_id=content_item_id,
+        variant_id=variant_id, what="asset",
+    )
     conn.execute(
         "UPDATE content_variants SET asset_path = %s, caption_text = %s, "
         "attribution_url = %s, qa_json = %s, is_selected = %s, "
@@ -1697,13 +1717,22 @@ def generate_explainer_variant(
         ),
     )
 
+    # Durable before recorded -- see `DURABLE_VARIANT_DIR`.
+    signed = _persist_durable(
+        conn, signed, content_item_id=content_item_id,
+        variant_id=variant_id, what="asset",
+    )
+    _durable_cover = _persist_durable(
+        conn, assembled.cover, content_item_id=content_item_id,
+        variant_id=variant_id, what="cover",
+    )
     conn.execute(
         "UPDATE content_variants SET asset_path = %s, cover_path = %s, "
         "caption_text = %s, attribution_url = %s, qa_json = %s, is_selected = %s, "
         "generation_job_id = %s WHERE id = %s",
         (
             str(signed),
-            str(assembled.cover) if assembled.cover else None,
+            str(_durable_cover) if _durable_cover else None,
             caption,
             attribution_url,
             _json(verdicts),
@@ -1956,6 +1985,105 @@ def _price(port: Any, job_type: str, scene_prompt: str, *, conn: Any, **params: 
 # the column both other readers treat as a file path. Both halves are CR-01.
 # Generation produces bytes; publish uploads them, once, under the item's own
 # key, after approval.
+
+
+logger = logging.getLogger(__name__)
+
+
+#: Where a SIGNED, ACCEPTED artifact lives until it is published.
+#:
+#: THE BUG THIS CLOSES (live, 2026-09-14 to 2026-09-22). Section 7 above already
+#: stated the obligation: "these bytes must still be on disk when the operator
+#: approves ... Anything that sweeps `work` must exclude the signed artifact or
+#: move it somewhere durable first and store THAT path here." Nothing did. The
+#: sweeper it anticipated was internal; the one that actually ran is WINDOWS,
+#: which cleans `C:\WINDOWS\TEMP` -- the service runs as LocalSystem, so that
+#: is where `tempfile.mkdtemp` puts every work dir.
+#:
+#: Item 30's art was rendered 09-14 for a 09-22 slot. Eight days in temp; the
+#: file was gone when the publisher went to upload it, AFTER the operator had
+#: approved the post. Publications 50 and 51 failed with `no such asset file`,
+#: and REQ-001 correctly forbids an automatic retry, so each needed a human.
+#: Every other queued item had the same single copy in the same directory,
+#: aging between 1 and 14 days.
+#:
+#: `generation_stage.REJECTED_VARIANT_DIR` is the sibling of this, and its
+#: docstring carries the premise that made the gap invisible: "ONLY REFUSALS
+#: ARE KEPT. An approved variant is uploaded and published, so it has a durable
+#: home already". It has one AFTER publication. Between generation and publish
+#: -- which the calendar plans up to two weeks apart -- it had none, and the
+#: one artifact the system intended to keep was the only one it did not copy.
+#:
+#: ProgramData rather than Supabase storage, deliberately: D-34/35/36 put the
+#: upload in the PUBLISH path so that "refused content never gets a public
+#: URL", and an upload here would run before approval. This is a local move to
+#: a durable disk, which changes no publish semantics at all -- the column
+#: still holds a LOCAL PATH, which is what `publish.upload.upload_asset` and
+#: `ops.submit.run_submit` both already require.
+DURABLE_VARIANT_DIR = (
+    pathlib.Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData"))
+    / "media-system"
+    / "variants"
+)
+
+
+def _persist_durable(
+    conn: Any,
+    path: Any,
+    *,
+    content_item_id: int,
+    variant_id: int,
+    what: str,
+) -> Any:
+    """
+    Copy one artifact out of the volatile work dir. Returns the path to STORE.
+
+    Copies rather than moves: the caller is still mid-function and the gates
+    have already read `path`; a move would invalidate anything that looks at it
+    again before the transaction closes. The work dir is temporary either way.
+
+    `shutil.copy2` is a BYTE copy, so a C2PA signature survives it intact --
+    and `publish.orchestrator._require_provenance` re-verifies the manifest on
+    these exact bytes immediately before upload, so a corrupted copy is refused
+    at publish rather than posted. That check was written for a different
+    threat and happens to cover this one too.
+
+    FALLS BACK rather than raising, and the choice is deliberate. If the copy
+    fails, the credits for this render are already spent and the temp path may
+    still publish fine if the slot is soon; raising would turn a full disk into
+    a destroyed render. But it is NOT silent -- the event is the thing whose
+    absence let this run for eight days -- so a failure is greppable and the
+    variant is knowingly left where it was.
+    """
+    if not path:
+        return path
+    source = pathlib.Path(str(path))
+    try:
+        if not source.is_file():
+            return path
+        DURABLE_VARIANT_DIR.mkdir(parents=True, exist_ok=True)
+        # Item and variant in the name, for `REJECTED_VARIANT_DIR`'s reason: a
+        # human arrives here already knowing both, and a directory of random
+        # temp stems would make them search for what they can already name.
+        target = DURABLE_VARIANT_DIR / (
+            f"item{content_item_id}-variant{variant_id}-{what}{source.suffix}"
+        )
+        shutil.copy2(source, target)
+        return target
+    except Exception as exc:  # noqa: BLE001 - a paid render must not be lost
+        logger.warning(
+            "could not persist %s for variant %s: %s", what, variant_id, exc
+        )
+        _log_event(
+            conn,
+            "generation.durable_copy_failed",
+            content_item_id=content_item_id,
+            variant_id=variant_id,
+            what=what,
+            source=str(source),
+            error=f"{type(exc).__name__}: {exc}",
+        )
+        return path
 
 
 def _log_event(conn: Any, category: str, **detail: Any) -> None:
