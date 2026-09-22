@@ -29,6 +29,7 @@ import pytest
 from generation import pipeline
 
 
+@pytest.mark.real_artifact_stores
 def test_the_durable_dir_is_not_inside_the_temp_dir():
     """
     THE WHOLE POINT, and the one assertion that would have failed on 09-14.

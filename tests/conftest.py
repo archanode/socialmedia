@@ -876,3 +876,47 @@ def seed_pending_approval(conn, content_item_id: int) -> int:
         "INSERT INTO approvals (content_item_id) VALUES (%s) RETURNING id",
         (content_item_id,),
     ).fetchone()[0]
+
+
+@pytest.fixture(autouse=True)
+def _artifact_stores_stay_out_of_production(request, tmp_path_factory, monkeypatch):
+    r"""
+    No test may write into the machine's real artifact stores.
+
+    MEASURED, 2026-09-22, from the production directory listing::
+
+        C:\ProgramData\media-system\variants\item1-variant1-asset.jpg
+        C:\ProgramData\media-system\variants\item2-variant2-asset.jpg
+        C:\ProgramData\media-system\rejected-variants\item1-variant1.jpg
+
+    Production holds `content_items` 1 and 2 and `content_variants` 1 and 2, so
+    those filenames are the SAME namespace a real artifact uses. Both rows
+    happen to be `discarded` today, which is luck rather than protection: a
+    suite run while item 1 held a live approved variant would have overwritten
+    the bytes the publisher was about to upload, and `_require_provenance`
+    would then have refused a post for a C2PA mismatch nobody could explain.
+
+    The rejected-variants half predates the durable store and had been landing
+    there unnoticed for as long as that directory has existed. Both are
+    redirected here rather than in the modules, because a production path that
+    reads differently under test is a production path whose real value nothing
+    exercises.
+    """
+    # OPT-OUT, and the one test that needs it proves the fixture is honest.
+    # `test_the_durable_dir_is_not_inside_the_temp_dir` asserts the REAL
+    # constant does not live under the system temp root -- the single
+    # assertion that would have caught the original defect -- and this fixture
+    # points it at exactly such a directory. Patched, that test passes by
+    # testing the patch. Marked, it reads the shipped value.
+    if request.node.get_closest_marker("real_artifact_stores"):
+        return
+
+    store = tmp_path_factory.mktemp("artifact-stores")
+
+    from generation import pipeline
+    from orchestrator.stages import generation_stage
+
+    monkeypatch.setattr(pipeline, "DURABLE_VARIANT_DIR", store / "variants")
+    monkeypatch.setattr(
+        generation_stage, "REJECTED_VARIANT_DIR", store / "rejected-variants"
+    )

@@ -5,6 +5,7 @@ testpaths = ["tests"]
 
 markers = [
     "slow: real-subprocess/network-heavy tests run at wave merge",
+    "real_artifact_stores: read the SHIPPED artifact-store paths instead of the tmp redirect",
 ]
 
 # Plan 01-05's Claude Agent SDK hook callbacks are async; auto mode means those
