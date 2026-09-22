@@ -907,6 +907,15 @@ def run_generation_stage(
                 hook_type=brief.hook_type,
                 cta_type=brief.cta_type,
                 length_bucket=brief.length_bucket,
+                # AND THE LAYOUT IT WILL BE DRAWN INTO, for the same reason the
+                # three above are threaded. `archetype_for` is deterministic on
+                # the item id, so this item's layout is already decided here --
+                # the copywriter simply was never told. Measured 2026-09-21:
+                # the model-rendered lane ran at 3/45 because every hook
+                # arrived too long to be spelled, and `may_model_render`
+                # quietly chose the other lane after the words were paid for.
+                # `None` for the composited archetypes, which adds nothing.
+                hook_ceiling=text_overlays.hook_ceiling_for(item["id"]),
             )
         except (CopyGenerationFailed, CopyRefused) as exc:
             # Both are already dead-lettered by `generate_copy` (REQ-030 for the
@@ -944,6 +953,40 @@ def run_generation_stage(
                 )
                 continue
 
+        # WHICH LANE THIS ITEM ACTUALLY TOOK, recorded before the call.
+        #
+        # The fallback from model-rendered to composited was SILENT, and that
+        # silence is why "the rotation puts half the output on each lane"
+        # survived as a belief for nine days while the real figure was 3 in 45.
+        # Nothing wrote down which lane ran: `archetype_for` is recoverable
+        # from the item id, but the fallback is not recoverable from anything.
+        #
+        # Logged rather than stored on the row because no consumer needs to
+        # JOIN on it yet -- what was missing was the ability to answer "is the
+        # lane running?" at all, which an event answers. If the layout A/B is
+        # ever actually measured it needs a column and a vocabulary entry; that
+        # is a REQ-006 decision about the posteriors' keyed vocabulary, not a
+        # line here.
+        _wanted_model_render = (
+            text_overlays.archetype_for(item["id"]).id
+            in text_overlays.MODEL_RENDERED_ARCHETYPES
+        )
+        _got_model_render = brief.text_in_image and text_overlays.may_model_render(
+            copy_set.hook, copy_set.cta
+        )
+        if _wanted_model_render:
+            log_event(
+                conn,
+                "generation.render_lane",
+                content_item_id=item["id"],
+                archetype=text_overlays.archetype_for(item["id"]).id,
+                lane="model_rendered" if _got_model_render else "composited",
+                fell_back=not _got_model_render,
+                hook_chars=len(copy_set.hook or ""),
+                hook_words=len((copy_set.hook or "").split()),
+                cta_chars=len(copy_set.cta or ""),
+            )
+
         try:
             result = generate(
                 conn,
@@ -960,10 +1003,11 @@ def run_generation_stage(
                 # a quieter layout rather than a refusal. D-68 was reverted on
                 # 2026-09-13 because the model "could not render the hook
                 # sentence" -- so the guard is on sentences.
-                text_in_image=(
-                    brief.text_in_image
-                    and text_overlays.may_model_render(copy_set.hook, copy_set.cta)
-                ),
+                # `_got_model_render` above IS this expression, computed a
+                # few lines earlier so the event and the call cannot disagree
+                # about which lane ran. Two evaluations of the same predicate
+                # is how a log starts describing a decision that was not made.
+                text_in_image=_got_model_render,
                 text_treatment=brief.text_treatment,
                 clip_prompts=brief.clip_prompts,
                 hook_clip_index=brief.hook_clip_index,

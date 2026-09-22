@@ -43,6 +43,7 @@ __all__ = [
     "MAX_MODEL_RENDERED_WORDS",
     "TextOverlayArchetype",
     "archetype_for",
+    "hook_ceiling_for",
     "may_model_render",
     "treatment_for",
 ]
@@ -244,6 +245,58 @@ MODEL_RENDERED_ARCHETYPES: frozenset[str] = frozenset(
 
 MAX_MODEL_RENDERED_CHARS = 32
 MAX_MODEL_RENDERED_WORDS = 5
+
+
+def hook_ceiling_for(content_item_id: int) -> tuple[int, int] | None:
+    """
+    The length a hook must fit for THIS item, or None when nothing constrains it.
+
+    Returns `(max_chars, max_words)` for the two archetypes whose type the image
+    model draws, and `None` for the two that are composited -- where Pillow
+    shrinks text to fit a box and no ceiling applies.
+
+    WHY THIS EXISTS (measured 2026-09-21, across the last 45 still variants)
+    ------------------------------------------------------------------------
+    The rotation assigns a model-rendered archetype to roughly half the output.
+    The copy cleared `may_model_render` FOUR TIMES IN FORTY-FIVE::
+
+        archetype ASKED for model-rendered text : 21
+        prompt ACTUALLY asked for it            :  3
+        headline lengths: min 19, median 72, max 109   (the ceiling is 32)
+
+    So the lane ran at ~7%, not the ~50% the rotation intends, and the D-68
+    comment's premise -- "a bad streak now costs half the posts, not all of
+    them" -- described a design nobody was running. The cause is not a bad
+    guard: it is that the COPYWRITER WAS NEVER TOLD. It writes a hook, and only
+    afterwards does `may_model_render` measure it and silently pick the other
+    lane.
+
+    This is the same argument `generation_stage` already makes for threading
+    `hook_type` / `cta_type` / `length_bucket` into the prompt -- copy written
+    blind to its own `content_attributes` row makes the loop "learn from
+    labels, not posts". A hook written blind to its own LAYOUT does the same
+    thing to the layout rotation.
+
+    WHY A NUMBER IS LEGITIMATE HERE, TWENTY LINES FROM A RULE THAT FORBIDS ONE
+    --------------------------------------------------------------------------
+    `copy.HOOK_TYPE_GUIDANCE` says, correctly, "deliberately NO numbers
+    anywhere in these strings", because character-count prescriptions are `[F]`
+    in the brief. That rule is about PERFORMANCE: "captions of N characters get
+    more reach" is folklore and stays excluded.
+
+    This number is not that claim. It is a MECHANICAL rendering limit -- what a
+    diffusion model can spell correctly in one line -- and its provenance is a
+    measured failure, not a study: D-68 was reverted on 2026-09-13 because the
+    model "could not render the hook sentence". It asserts nothing about what
+    performs. It is also the EXACT value `may_model_render` enforces two
+    functions down, and that exactness is the point: telling the model "keep it
+    short" while the guard tests 32 reproduces the silent fallback this
+    function exists to end.
+    """
+    archetype = archetype_for(content_item_id)
+    if archetype.id not in MODEL_RENDERED_ARCHETYPES:
+        return None
+    return (MAX_MODEL_RENDERED_CHARS, MAX_MODEL_RENDERED_WORDS)
 
 
 def may_model_render(headline: str | None, cta: str | None = None) -> bool:

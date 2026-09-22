@@ -164,8 +164,11 @@ class CopySet(BaseModel):
     generous -- their job is to refuse an essay, not to art-direct.
     """
 
-    #: The opening line. Rendered as the composited HEADLINE, never asked of the
-    #: image model (REQ-025).
+    #: The opening line. Composited as the HEADLINE by default -- but for the
+    #: two model-rendered archetypes it is DRAWN INTO THE PICTURE by the image
+    #: model, which is D-68's amendment to REQ-025 and the reason
+    #: `hook_ceiling` exists. The `max_length` here bounds an essay, not a
+    #: layout; the render ceiling is far tighter and arrives via the prompt.
     hook: str = Field(min_length=3, max_length=120)
     #: The caption body. `generate_copy` returns this field REWRITTEN as the
     #: full published string -- see the module docstring.
@@ -329,6 +332,7 @@ def build_copy_prompt(
     hook_type: str | None = None,
     cta_type: str | None = None,
     length_bucket: str | None = None,
+    hook_ceiling: tuple[int, int] | None = None,
 ) -> str:
     """
     Assemble the copywriter prompt, static content first, variable content last.
@@ -460,6 +464,30 @@ def build_copy_prompt(
         lines.append(
             f"Assigned caption length: {length_bucket}. "
             + (f"{gloss}." if gloss else "Target that length for the caption body.")
+        )
+    # THE ONE PLACE A NUMBER BELONGS IN THIS PROMPT, and the reason is in
+    # `text_overlays.hook_ceiling_for`: this item's layout has the IMAGE MODEL
+    # draw the hook, and a diffusion model cannot spell a sentence. It is a
+    # mechanical limit on what can be rendered, not a claim about what performs
+    # -- the `[F]` prohibition above is about the second and is untouched.
+    #
+    # Present ONLY for the two model-rendered archetypes; `None` for the
+    # composited two, where Pillow fits the text to its box and any ceiling
+    # here would be an invented constraint on two thirds of the output.
+    #
+    # The CAPTION is deliberately not bounded by this. Only `hook` and `cta`
+    # are drawn into the picture; the caption is published as text and keeps
+    # the length bucket the calendar assigned it.
+    if hook_ceiling is not None:
+        max_chars, max_words = hook_ceiling
+        lines.append(
+            f"THIS POST'S LAYOUT HAS THE IMAGE MODEL DRAW THE HOOK AND THE CTA "
+            f"INTO THE PICTURE, so both must be short enough to be spelled "
+            f"correctly: at most {max_chars} characters AND at most "
+            f"{max_words} words, each. Write them as plain words -- no curly "
+            f"quotes, no em dashes, no ellipsis characters, which are where "
+            f"'spelled exactly as written' stops being true. This bounds the "
+            f"hook and the CTA only; the caption keeps its assigned length."
         )
     # WHAT WILL BE ADDED AFTER YOU. Told to the copywriter because it is the
     # only party that can act on it, and because not telling it produced two
@@ -715,6 +743,7 @@ def generate_copy(
     hook_type: str | None = None,
     cta_type: str | None = None,
     length_bucket: str | None = None,
+    hook_ceiling: tuple[int, int] | None = None,
     model_call: Callable[..., Any] | None = None,
     max_budget_usd: float | None = None,
     llm_cost_usd: Decimal | str = COPY_LLM_COST_USD,
@@ -730,6 +759,12 @@ def generate_copy(
     `hook_type` / `cta_type` / `length_bucket` are the calendar's copy
     attributes for this item, threaded into the prompt as constraints (see
     `build_copy_prompt`'s tail). `None` means unassigned and adds nothing.
+
+    `hook_ceiling` is `(max_chars, max_words)` when this item's LAYOUT has the
+    image model draw the hook, from `text_overlays.hook_ceiling_for`. `None`
+    for the composited archetypes, which is most of them. Without it the
+    copywriter wrote blind to its own layout and the model-rendered lane ran at
+    7% instead of ~50% -- see that function for the measurement.
 
     `model_call` is the injectable seam: `(prompt, schema, **kwargs) -> CopySet`.
     It receives `on_cost` when it accepts one -- the reconcile half of the
@@ -762,6 +797,7 @@ def generate_copy(
         hook_type=hook_type,
         cta_type=cta_type,
         length_bucket=length_bucket,
+        hook_ceiling=hook_ceiling,
     )
 
     asset_id = _asset_id(conn, asset_slug) if conn is not None else None

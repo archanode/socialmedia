@@ -152,3 +152,67 @@ def test_characters_the_model_must_interpret_are_refused():
 def test_empty_copy_is_never_model_rendered():
     for empty in (None, "", "   "):
         assert t.may_model_render(empty) is False
+
+
+# ---------------------------------------------------------------------------
+# The hook ceiling (2026-09-21)
+# ---------------------------------------------------------------------------
+#
+# Measured across the last 45 still variants: the rotation assigned a
+# model-rendered archetype 21 times, the prompt actually asked for one 3 times,
+# and headline lengths ran min 19 / median 72 / max 109 against a ceiling of
+# 32. The copywriter was never told which layout its words were for, so
+# `may_model_render` silently chose the other lane after the copy was paid for.
+
+
+def test_the_ceiling_is_exactly_what_the_guard_enforces():
+    """
+    THE POINT OF THE WHOLE CHANGE. Telling the model "keep it short" while
+    `may_model_render` tests 32 reproduces the silent fallback -- the prompt
+    and the guard have to be the same number or the guard keeps winning.
+    """
+    for item_id in range(40):
+        ceiling = t.hook_ceiling_for(item_id)
+        if ceiling is None:
+            continue
+        assert ceiling == (t.MAX_MODEL_RENDERED_CHARS, t.MAX_MODEL_RENDERED_WORDS)
+
+
+def test_a_ceiling_is_given_exactly_to_the_model_rendered_archetypes():
+    """
+    None for the composited two. A ceiling there would be an invented
+    constraint on half the output: Pillow fits text to its box, so nothing
+    about a long hook is unrenderable on archetypes A and C.
+    """
+    for item_id in range(40):
+        wants = t.archetype_for(item_id).id in t.MODEL_RENDERED_ARCHETYPES
+        assert (t.hook_ceiling_for(item_id) is not None) is wants
+
+
+def test_copy_written_to_the_ceiling_actually_clears_the_guard():
+    """
+    The round trip, which is the only thing that proves the fix WORKS rather
+    than merely that a number was passed around. A hook written to the stated
+    ceiling must satisfy `may_model_render` -- if it does not, the copywriter
+    would obey the prompt and still be sent down the composited lane.
+    """
+    model_rendered = next(
+        i for i in range(40) if t.hook_ceiling_for(i) is not None
+    )
+    max_chars, max_words = t.hook_ceiling_for(model_rendered)
+    hook = "Who blinks first?"          # 17 chars, 3 words
+    cta = "Play a hand tonight."        # 20 chars, 4 words
+    assert len(hook) <= max_chars and len(hook.split()) <= max_words
+    assert len(cta) <= max_chars and len(cta.split()) <= max_words
+    assert t.may_model_render(hook, cta) is True
+
+
+def test_the_measured_failure_still_fails():
+    """
+    Item 34's real hook, 57 characters. The guard must still refuse it -- the
+    fix is to stop ASKING for sentences, never to start rendering them. D-68
+    was reverted because the model could not spell one.
+    """
+    assert t.may_model_render(
+        "Remember the 7 of hearts they threw away three turns back?"
+    ) is False

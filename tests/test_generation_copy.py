@@ -1231,3 +1231,60 @@ def test_an_asset_without_a_footer_gets_no_such_notice():
         rules, platform="facebook", occasion_brief="A hand moment."
     )
     assert "Appended after you" not in prompt
+
+
+# ---------------------------------------------------------------------------
+# The render ceiling in the prompt (2026-09-21)
+# ---------------------------------------------------------------------------
+
+
+def test_the_ceiling_reaches_the_prompt_with_both_numbers(rules):
+    """
+    The copywriter is told which layout its words are for. Without this the
+    model-rendered lane ran 3 times in 45 -- the hook was written blind, came
+    back a sentence, and `may_model_render` picked the other lane after the
+    call had already been paid for.
+    """
+    prompt = build_copy_prompt(
+        rules,
+        platform="facebook",
+        occasion_brief=BRIEF,
+        voice=None,
+        hook_ceiling=(32, 5),
+    )
+    assert "32 characters" in prompt
+    assert "5 words" in prompt
+    assert "DRAW THE HOOK" in prompt
+
+
+def test_no_ceiling_means_no_sentence_about_one(rules):
+    """
+    Most items are composited, where Pillow fits text to its box. A length
+    instruction there is an invented constraint -- and a NUMBER in a prompt
+    whose own guidance maps are deliberately number-free because
+    character-count prescriptions are `[F]`.
+    """
+    prompt = build_copy_prompt(
+        rules, platform="facebook", occasion_brief=BRIEF, voice=None
+    )
+    assert "DRAW THE HOOK" not in prompt
+    assert "characters AND at most" not in prompt
+
+
+def test_the_ceiling_does_not_bound_the_caption(rules):
+    """
+    Only the hook and the CTA are drawn into the picture. The caption is
+    published as text and keeps the length bucket the calendar assigned it --
+    bounding it here would quietly shrink two thirds of every model-rendered
+    post for a reason that only applies to the two strings in the frame.
+    """
+    prompt = build_copy_prompt(
+        rules,
+        platform="facebook",
+        occasion_brief=BRIEF,
+        voice=None,
+        length_bucket="long",
+        hook_ceiling=(32, 5),
+    )
+    assert "the caption keeps its assigned length" in prompt
+    assert "write a LONG caption" in prompt.lower() or "LONG" in prompt
