@@ -2161,16 +2161,35 @@ def art_directed_brief(conn: Any, item: dict[str, Any]) -> ItemBrief:
     # the post the Art Director meant. Refusing would throw away a correct
     # creative brief over a missing boolean. The event is what stops the repair
     # being silent -- a defect this quiet is exactly what shipped today.
+    # THE VIDEO LANE KEEPS ITS SCENE SOMEWHERE ELSE, and the first version of
+    # this check missed it (found 2026-09-22, an hour after shipping). A still
+    # carries one `scene_prompt`; a video carries `clip_prompts`, one per shot,
+    # and `scene_prompt` is not what reaches the model. Item 89 had FOUR of six
+    # clips describing the key with `shows_gameplay` false -- four shots of a
+    # blank magenta phone in a published cut -- and a `scene_prompt`-only test
+    # called it clean.
+    #
+    # Worse, the gates cannot catch this one at all: `qa_gates.video_still`
+    # reduces the cut to ONE frame, and item 89's happened to be a physical
+    # card table with no phone in it. Six green gates on a video whose middle
+    # two thirds is an unfilled chroma key.
+    _scene_texts = [brief.scene_prompt, *(brief.clip_prompts or ())]
+    _directs_key = any(gameplay.prompt_directs_the_key(t) for t in _scene_texts)
+
     _wants_gameplay = bool(getattr(brief, "shows_gameplay", False))
-    if not _wants_gameplay and gameplay.prompt_directs_the_key(brief.scene_prompt):
+    if not _wants_gameplay and _directs_key:
         _wants_gameplay = True
         log_event(
             conn,
             "generation.gameplay_flag_repaired",
             content_item_id=item["id"],
-            reason="scene_prompt describes the chroma key, shows_gameplay was false",
+            reason="a scene or clip prompt describes the chroma key, shows_gameplay was false",
+            keyed_clips=sum(
+                1 for t in (brief.clip_prompts or ()) if gameplay.prompt_directs_the_key(t)
+            ),
+            clip_count=len(brief.clip_prompts or ()),
         )
-    elif _wants_gameplay and not gameplay.prompt_directs_the_key(brief.scene_prompt):
+    elif _wants_gameplay and not _directs_key:
         # The mirror image, and it fails differently: `place_gameplay` looks for
         # a key region that was never rendered. Logged rather than repaired --
         # there is no way to add a screen to a prompt after the fact, and the

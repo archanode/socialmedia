@@ -898,3 +898,33 @@ def test_the_shipped_prompt_that_caused_the_incident_is_caught():
         "wooden kitchen table at night in warm lamp light"
     )
     assert gameplay.prompt_directs_the_key(shipped) is True
+
+
+def test_the_video_lane_keeps_its_scene_in_clip_prompts():
+    """
+    THE GAP IN THE FIRST FIX, found an hour after shipping it.
+
+    A still carries one `scene_prompt`; a video carries `clip_prompts`, one per
+    shot, and `scene_prompt` is not what reaches the model. Item 89 had FOUR of
+    six clips describing the key with `shows_gameplay` false -- four shots of a
+    blank magenta phone -- and a `scene_prompt`-only test called it clean.
+
+    The gates cannot cover this: `qa_gates.video_still` reduces the cut to ONE
+    frame, and item 89's was a physical card table with no phone in it.
+    """
+    from generation import gameplay
+
+    scene = "a worn oak table at night, warm lamp light, a fanned deck of cards"
+    clips = [
+        scene,
+        "hands hold a phone horizontally; the screen is a flat, evenly lit "
+        "magenta field with nothing on it",
+        "a thumb slides across the magenta screen, glare tracking with it",
+        "the deck is squared on the table",
+    ]
+
+    # The scene alone looks innocent -- which is precisely how this was missed.
+    assert gameplay.prompt_directs_the_key(scene) is False
+    # Any clip describing the key means the cut has one in it.
+    assert any(gameplay.prompt_directs_the_key(c) for c in clips) is True
+    assert sum(gameplay.prompt_directs_the_key(c) for c in clips) == 2
