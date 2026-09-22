@@ -1255,50 +1255,89 @@ def test_one_item_per_tick_by_default(seeded, db_conn, background, tmp_path):
 # ---------------------------------------------------------------------------
 
 
+def _persisted_context_keywords() -> set[str]:
+    """
+    The keyword names the PRODUCTION call site hands `_variant_context`.
+
+    Read out of the source with `ast`, because that call is the only place the
+    replay record is actually built. Asking `_variant_context` what it echoes
+    answers a different question -- it echoes whatever it is handed -- and that
+    difference is what made the old check vacuous.
+    """
+    import ast
+
+    tree = ast.parse(inspect.getsource(pipeline))
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "_variant_context"
+        ):
+            return {kw.arg for kw in node.keywords if kw.arg}
+    raise AssertionError("no _variant_context call site found in generation.pipeline")
+
+
 def test_the_replay_record_covers_every_content_parameter_of_generate_variant():
     """
-    Derived from the signature, not typed out.
+    Derived from the signature AND from the real call site.
 
-    A new content parameter -- a second CTA, a layout name, a watermark flag --
-    that nobody adds to `_variant_context` would be silently DROPPED on resume:
-    the tick that submitted would composite with it and the tick that finished
-    would composite without it, and both would produce a valid image. Nothing
-    else in this suite could see that. So the check is generated from
-    `inspect.signature` and the exemption list is explicit, which is the same
-    shape 03-04 used to derive its forbidden-name set from `CopySet.model_fields`
-    rather than reproducing the fixed-list problem one layer up.
+    A content parameter that nobody persists is silently DROPPED on resume: the
+    tick that submitted composites with it and the tick that finished
+    composites without it, and both produce a valid image.
+
+    THIS TEST EXISTED AND DID NOT CATCH IT (2026-09-22). `shows_gameplay` was a
+    content parameter, was not in `UNPERSISTED_PARAMS`, and was not persisted --
+    and the check was green the whole time, because it compared
+    `content_params` against `set(_variant_context(**{n: None for n in
+    content_params}))`. `_variant_context` echoes whatever keys it is handed, so
+    the two sides were the same object described twice. It could not fail.
+
+    Generation is async, so EVERY still goes through resume. The cost was seven
+    ginrummysuper posts with a blank magenta rectangle where the game should be,
+    one of which reached Instagram and Facebook.
+
+    The fix is to read the actual call site, which is the only thing that
+    decides what is persisted.
     """
     params = set(inspect.signature(pipeline.generate_variant).parameters)
     content_params = params - pipeline.UNPERSISTED_PARAMS
+    persisted = _persisted_context_keywords() - {"params"}
 
-    recorded = set(
-        pipeline._variant_context(
-            **{name: None for name in content_params}, params={}
-        )
-    ) - {"params"}
-
-    assert content_params == recorded, (
+    assert content_params - persisted == set(), (
         f"generate_variant parameters neither persisted nor exempted: "
-        f"{sorted(content_params - recorded)}. Add them to _variant_context, or "
-        f"to UNPERSISTED_PARAMS with a reason."
+        f"{sorted(content_params - persisted)}. Add them to the "
+        f"_variant_context call, or to UNPERSISTED_PARAMS with a reason."
     )
+
+
+def test_shows_gameplay_specifically_survives_a_resume():
+    """
+    The regression, named rather than left to the general check.
+
+    This one parameter decides whether the phone in the picture shows the real
+    game or a flat magenta rectangle, and it is the parameter the general check
+    was blind to for as long as it existed.
+    """
+    assert "shows_gameplay" in _persisted_context_keywords()
 
 
 def test_the_coverage_check_would_actually_catch_a_dropped_field():
     """
-    A test of the test. The check above passes vacuously if `content_params` is
-    computed wrongly, so this feeds it a parameter that is neither persisted nor
-    exempt and asserts the difference is visible.
+    A test of the test, and the old version of THIS was vacuous too: it planted
+    a name into one side of a comparison it had already computed without it, so
+    it asserted set arithmetic rather than anything about the check.
+
+    This version drops a real persisted keyword and asserts the check notices.
     """
     params = set(inspect.signature(pipeline.generate_variant).parameters)
-    planted = (params - pipeline.UNPERSISTED_PARAMS) | {"watermark_opacity"}
-    recorded = set(
-        pipeline._variant_context(
-            **{n: None for n in params - pipeline.UNPERSISTED_PARAMS}, params={}
-        )
-    ) - {"params"}
-    assert planted != recorded
-    assert "watermark_opacity" in planted - recorded
+    content_params = params - pipeline.UNPERSISTED_PARAMS
+    persisted = _persisted_context_keywords() - {"params"}
+
+    victim = "scene_prompt"
+    assert victim in persisted, "the test's own premise moved"
+    weakened = persisted - {victim}
+    assert content_params - weakened == {victim}
+
 
 
 def test_the_replay_record_round_trips_through_the_database(

@@ -787,6 +787,17 @@ def generate_variant(
                     text_in_image=text_in_image,
                     text_treatment=text_treatment,
                     kind=kind,
+                    # PERSISTED, and its absence is why seven posts shipped with
+                    # a blank phone screen (2026-09-22). Generation is async --
+                    # submit, then poll on a later tick -- so EVERY still goes
+                    # through resume, and the resume path rebuilds the call from
+                    # this record. `shows_gameplay` was not in it, so it
+                    # defaulted to False on resume, `place_gameplay` was skipped
+                    # and the chroma key shipped unfilled. The tick that
+                    # submitted would have composited gameplay and the tick that
+                    # finished composited a magenta rectangle, which is exactly
+                    # the failure this record's own docstring describes.
+                    shows_gameplay=shows_gameplay,
                     clip_prompts=clip_prompts,
                     hook_clip_index=hook_clip_index,
                     caption_lines=caption_lines,
