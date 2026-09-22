@@ -2142,8 +2142,48 @@ def art_directed_brief(conn: Any, item: dict[str, Any]) -> ItemBrief:
             f"burned captions are the only words a sound-off viewer gets -- a "
             f"script without them is a wordless video, not a leaner one."
         )
+    # THE FLAG AND THE PROMPT MUST AGREE (2026-09-22).
+    #
+    # The charter asks the Art Director for two things at once -- "Set
+    # `shows_gameplay: true` AND describe the phone's screen as A FLAT, EVENLY
+    # LIT MAGENTA FIELD WITH NOTHING ON IT" -- and nothing but that sentence
+    # held them together. The model wrote the key into four consecutive
+    # ginrummysuper prompts and left the boolean false. `place_gameplay` runs on
+    # the FLAG, so the key was never filled, and item 88 published to Instagram
+    # and Facebook showing a blank magenta rectangle where the game should be.
+    #
+    # Every gate passed it. `vision_qa` reports `garbled_text`,
+    # `visible_artifacts` and `warped_logo`; a flat magenta screen is none of
+    # those, and the aesthetic score was 7.
+    #
+    # REPAIRED rather than refused, because the intent is unambiguous: a prompt
+    # that describes the key was written to be filled, and filling it produces
+    # the post the Art Director meant. Refusing would throw away a correct
+    # creative brief over a missing boolean. The event is what stops the repair
+    # being silent -- a defect this quiet is exactly what shipped today.
+    _wants_gameplay = bool(getattr(brief, "shows_gameplay", False))
+    if not _wants_gameplay and gameplay.prompt_directs_the_key(brief.scene_prompt):
+        _wants_gameplay = True
+        log_event(
+            conn,
+            "generation.gameplay_flag_repaired",
+            content_item_id=item["id"],
+            reason="scene_prompt describes the chroma key, shows_gameplay was false",
+        )
+    elif _wants_gameplay and not gameplay.prompt_directs_the_key(brief.scene_prompt):
+        # The mirror image, and it fails differently: `place_gameplay` looks for
+        # a key region that was never rendered. Logged rather than repaired --
+        # there is no way to add a screen to a prompt after the fact, and the
+        # placement itself reports what it found.
+        log_event(
+            conn,
+            "generation.gameplay_key_undirected",
+            content_item_id=item["id"],
+            reason="shows_gameplay is true but the scene prompt describes no key",
+        )
+
     return ItemBrief(
-        shows_gameplay=bool(getattr(brief, "shows_gameplay", False)),
+        shows_gameplay=_wants_gameplay,
         occasion_brief=brief.occasion_brief,
         scene_prompt=brief.scene_prompt,
         platform=direction.platform,

@@ -61,6 +61,7 @@ __all__ = [
     "manifest_for",
     "place_gameplay",
     "screenshot_for",
+    "prompt_directs_the_key",
     "screenshots_for",
 ]
 
@@ -516,6 +517,41 @@ def _segments(block: Any) -> tuple[VideoSegment, ...]:
                 )
             )
     return tuple(out)
+
+
+#: Phrasings that mean "this scene has a chroma-key screen in it".
+#:
+#: The art-direction charter tells the Art Director to do TWO things for a
+#: gameplay scene -- "Set `shows_gameplay: true` and describe the phone's screen
+#: as A FLAT, EVENLY LIT MAGENTA FIELD WITH NOTHING ON IT" -- and they were
+#: coupled only in that sentence. On 2026-09-22 the model did the second and
+#: not the first for four consecutive ginrummysuper stills, and because
+#: `place_gameplay` runs on the FLAG, the key was never filled. Item 88 reached
+#: Instagram and Facebook showing a blank magenta rectangle where the game
+#: should be, and every gate passed it: `vision_qa` has no idea that a flat
+#: magenta screen is wrong.
+_KEY_PHRASES: tuple[str, ...] = (
+    "magenta field",
+    "magenta screen",
+    "magenta rectangle",
+    "screen is a flat, evenly lit magenta",
+    "flat magenta",
+    "evenly lit magenta",
+)
+
+
+def prompt_directs_the_key(scene_prompt: str | None) -> bool:
+    """
+    Does this scene prompt describe the chroma-key screen?
+
+    Used to reconcile the prompt with `shows_gameplay`, which the charter
+    couples and the schema does not. Deliberately a PHRASE list rather than a
+    bare "magenta" test: magenta is a legitimate colour for a sweater, a neon
+    sign or a flower, and a scene that merely mentions it is not a scene with a
+    key in it. Every phrase here pairs the colour with the screen.
+    """
+    low = " ".join(str(scene_prompt or "").lower().split())
+    return any(phrase in low for phrase in _KEY_PHRASES)
 
 
 def screenshots_for(asset_slug: str) -> tuple[pathlib.Path, ...]:

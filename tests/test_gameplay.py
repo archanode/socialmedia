@@ -832,3 +832,69 @@ def test_every_approved_still_describes_what_it_shows(slug):
         assert len(creative.description.split()) >= 15, (
             f"{slug}/{creative.shows}: description too thin to brief a caption"
         )
+
+
+# ---------------------------------------------------------------------------
+# The key and the flag must agree (2026-09-22)
+# ---------------------------------------------------------------------------
+#
+# The art-direction charter asks for two things in one sentence -- "Set
+# `shows_gameplay: true` and describe the phone's screen as A FLAT, EVENLY LIT
+# MAGENTA FIELD WITH NOTHING ON IT" -- and nothing but that sentence held them
+# together. The model wrote the key into four consecutive ginrummysuper prompts
+# and left the boolean false. `place_gameplay` runs on the FLAG, so the key was
+# never filled, and item 88 published to Instagram and Facebook showing a blank
+# magenta rectangle where the game should be.
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        # The exact phrasings the charter asks for, and the ones that shipped.
+        "The phone screen is a flat, evenly lit magenta field with nothing on it.",
+        "the screen is a flat, evenly lit magenta field with nothing on it, faint glare",
+        "Both hands hold a phone horizontally; the screen is a flat magenta field.",
+        "a magenta screen with a soft band of lamp glare across it",
+    ],
+)
+def test_a_keyed_prompt_is_recognised(prompt):
+    from generation import gameplay
+
+    assert gameplay.prompt_directs_the_key(prompt) is True
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        # Magenta is a legitimate colour for things that are not screens. A bare
+        # "magenta" test would turn each of these into a gameplay scene and send
+        # `place_gameplay` looking for a key that is not there.
+        "a woman in a magenta sweater deals a hand at a kitchen table",
+        "a magenta neon sign glows above the bar",
+        "magenta bougainvillea spills over the wall behind the table",
+        "a worn oak table, warm lamp light, a fanned deck of cards",
+        "",
+        None,
+    ],
+)
+def test_an_unkeyed_prompt_is_not_mistaken_for_one(prompt):
+    from generation import gameplay
+
+    assert gameplay.prompt_directs_the_key(prompt) is False
+
+
+def test_the_shipped_prompt_that_caused_the_incident_is_caught():
+    """
+    Item 90's real prompt, verbatim from `generation_jobs.request_json`. It
+    described the key, carried `shows_gameplay` false, and rendered a blank
+    magenta phone that passed every gate.
+    """
+    from generation import gameplay
+
+    shipped = (
+        "in worn gold wedding band, short unpainted nails, a cardigan sleeve "
+        "pushed back. The phone screen is a flat, evenly lit magenta field with "
+        "nothing on it, a soft band of lamp glare across it. Below: a scuffed "
+        "wooden kitchen table at night in warm lamp light"
+    )
+    assert gameplay.prompt_directs_the_key(shipped) is True
