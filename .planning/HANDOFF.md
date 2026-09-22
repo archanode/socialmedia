@@ -1,6 +1,133 @@
 # HANDOFF — read this first when you come back
 
-**Written:** 2026-08-25 16:05 · **Updated:** 2026-09-22 · **Commits:** 725
+**Written:** 2026-08-25 16:05 · **Updated:** 2026-09-22 (evening) · **Commits:** 734
+
+**⚡ 2026-09-22 (afternoon): A POST WITH NO PRODUCT IN IT WENT LIVE, AND SIX GATES
+HAD PASSED IT.** Nine commits. Every one a defect that was already in
+production, not a cleanup. The headline finding is below; the reason nobody had
+caught it is the one worth internalising.
+
+### 0. THE DEFECT: THE PHONE SCREEN SHIPPED BLANK
+
+`ginrummysuper` item 88 published to Instagram and Facebook at 11:44 UTC
+(publications 58/59) showing **a flat magenta rectangle** where the game should
+be — the raw chroma key, never filled. Six more were queued behind it. Item 91
+was a six-shot video in which **every single shot** was one.
+
+**Cause.** The art-direction charter asks for two things in one sentence: "Set
+`shows_gameplay: true` AND describe the phone's screen as A FLAT, EVENLY LIT
+MAGENTA FIELD WITH NOTHING ON IT". Nothing but that sentence held them
+together. The Art Director wrote the key into seven consecutive items and left
+the boolean false; `place_gameplay` runs on the FLAG.
+
+**EVERY GATE PASSED IT, SEVEN TIMES.** `vision_qa` reports `garbled_text`,
+`visible_artifacts` and `warped_logo` — a flat magenta screen is none of those.
+Item 91 scored **7 for aesthetics**. There is no gate for "the creative does not
+contain the product it is advertising", and that is still true for everything
+except the key colour.
+
+**HOW IT WAS FOUND, and this is the part to remember:** by opening the artifact
+and looking at it. That was only possible because `5612865`, committed hours
+earlier for an unrelated reason, moved accepted artifacts out of the LocalSystem
+temp dir into `ProgramData\media-system\variants` where the operator account can
+read them. Before that these files were unreadable by anyone but SYSTEM. **The
+durability fix did not find this defect; it made finding it possible.**
+
+**Fixed at three layers, because one was demonstrably not enough:**
+* `f78441c` / `29b18e0` — BRIEF TIME. `shows_gameplay` is reconciled against the
+  scene prompt and every clip prompt. (`29b18e0` is there because `f78441c` read
+  only `scene_prompt`, and a video keeps its scene in `clip_prompts` — found an
+  hour later by checking the next item instead of assuming.)
+* `1e14627` — RENDER TIME. `has_key_screen` looks at the PIXELS, same
+  `MIN_SCREEN_FRACTION` floor the placement uses. **Operator's call: it REPAIRS
+  rather than blocks** — "instead of just blocking wrong posts, I want it to
+  send it for fixing accordingly." The fix for an unfilled screen is to fill it,
+  and the capture and placement are local: no model call, no credits.
+* Video placement is now PER CLIP. A cut legitimately mixes phone shots with
+  shots that have no phone — item 89 was four keyed clips and two of a card
+  table — and `place_gameplay_clip` raises on an unkeyed shot, so blanket
+  placement turned a repairable cut into an aborted variant. Latent bug,
+  independent of the rest.
+
+Seven items declined and replaced (94–100). **Publications 58/59 pulled by the
+operator.**
+
+### 1. A PRIZE WHEEL AND A BETTING TABLE WERE ONE POST FROM THE FEED
+
+`d029aa1`. `creative_for` returned None for both game assets, so selection fell
+through to `screenshot_for`, which reads the FOLDER. Over 400 items, **all eight**
+of ginrummysuper's stills were selectable — including a paid prize wheel (~13%)
+and a video poker table whose stepper reads **"500 TOTAL BET"** (~12%). About a
+quarter of that asset's image posts could have carried a casino surface, on the
+one asset whose whole regulatory position is that it is not a casino.
+
+`ac65b4c` refused those exact two surfaces in the VIDEO lane on 09-20 and wrote
+down the rule — "the folder is the operator's drop box and the config is the
+gate". **The still lane never got that review.** All sixteen files were opened
+and described from the pictures; ginrummysuper keeps 3 of 8, word-match 6 of 8.
+Refusals are LISTED with their arguments, which required teaching the loader to
+skip `rejected:` entries — until then, writing a hazard down would have added it
+to the pool.
+
+### 2. THE OTHER SIX
+
+* `dadb786` — **the lockup was printed on top of the headline.** Item 34 died
+  four times on `text_fidelity` over one missing `?`; the frames showed the mark
+  sitting on the last word, and on variant 90 the transcriber read the lockup's
+  own heart glyph as a word mid-sentence. Deterministic, so no retry could ever
+  have cleared it. VALIDATED on item 93.
+* `bc0d102` — **the copywriter was never told which layout its words were for.**
+  Measured: the rotation assigned a model-rendered archetype 21 times in 45, the
+  prompt actually asked for one 3 times, hook lengths ran median 72 against a
+  ceiling of 32. The lane ran at ~7%, not the ~50% D-68 describes. VALIDATED —
+  items 89, 91, 93 all took the lane with 18–23 character hooks.
+* `5612865` — **the artifact we mean to publish lived only in a directory
+  Windows deletes.** Section 7 of `pipeline.py` had stated the obligation since
+  it was written and nothing implemented it. 6 of 23 queued items had lost their
+  art; item 30's publish failed with `no such asset file` AFTER approval.
+* `369d1a7` — five ffmpeg children inheriting the orchestrator's environment,
+  which holds `CLAUDE_CODE_OAUTH_TOKEN`. The control had been RED since
+  `2c61ec5` on 09-20 and nobody ran it.
+* `09e802b` — **the test suite was writing into the machine's real artifact
+  stores.** `item1-variant1-asset.jpg` in the production durable store, and
+  production holds `content_items` 1 and 2. Both rows are `discarded` today,
+  which is luck, not protection.
+* The Instagram blackout recovered in full — operator reconnected both accounts,
+  Zernio backfilled, `unstalled: 4`, 63 rows, nothing lost.
+
+### 3. THE THROUGH-LINE, STATED ONCE
+
+Four of the nine were **a rule written down somewhere and enforced nowhere**:
+the durability obligation was a comment; the prize-wheel refusal existed for the
+video and not the still; the env allowlist had a test nobody ran; the
+flag-and-prompt coupling lived in a sentence of a prompt. Each looked fine from
+every panel that was checked.
+
+The other recurring shape: **a check whose silence and whose success are
+indistinguishable.** My own first watcher reported "PASSED ALL GATES" for a
+variant whose `qa_json` was `{}`, and a `-ErrorAction SilentlyContinue` returned
+"0 directories" for a directory that was merely unreadable. Both were corrected
+in-session; both would have been believed.
+
+### 4. OPEN, AND NONE OF IT URGENT
+
+* **No gate asks whether the creative contains the product.** The key-colour
+  check now covers the one case that bit us. Nothing covers the general form.
+* **15 ginrummysuper items sit `approved` with slots in the past** (48, 36, 49,
+  15, 37, 38, 13, 39, 50, 23, 51, 52, 53, 25, 29), plus five with no slot at all.
+  Ten days without publishing, so the tick is evidently skipping rather than
+  stuck — but that was NOT verified, and "approved, slot passed, never
+  published" is the shape this codebase keeps teaching us to distrust.
+* **The archetype is still recorded nowhere**, so the four-layout A/B has no
+  readout and never had one. Adding it touches the posteriors' keyed vocabulary
+  (REQ-006 / T-06).
+* **Only one strategy in the whole table is `active`** — ginrummysuper portfolio
+  v10, 09-12. Everything else is `draft`. Documented bootstrap path, now ten days
+  old across three assets.
+* **word-match Instagram reach is near zero** — 0 impressions on two of its three
+  posts. Real, not a fault, but that channel will contribute almost no signal.
+
+---
 
 **⚡ 2026-09-22: THE INSTAGRAM BLACKOUT RECOVERED EVERY LOST READING, AND THE
 LAYOUT ROTATION TURNED OUT NEVER TO HAVE RUN.** Operator reconnected both
