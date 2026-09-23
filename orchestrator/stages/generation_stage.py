@@ -2105,6 +2105,28 @@ def _format_params(platform: str, content_format: str | None) -> dict[str, str]:
     return {"aspect_ratio": spec["aspect"]}
 
 
+def _asset_has_captures(asset_slug: str | None) -> bool:
+    """
+    Does this asset have real captures to place on a screen?
+
+    The refusal below applies only to assets that do. An asset with nothing to
+    place has no key to direct, and refusing its briefs would stall it
+    entirely -- so a missing slug, a missing record or an unreadable one all
+    mean "not this asset's rule" rather than "refuse".
+
+    `getattr` at the call site rather than a required field, matching
+    `art_direction`'s own `getattr(direction, "asset_slug", None)`: the
+    direction object is a stub in several tests that predate this check and are
+    about something else.
+    """
+    if not asset_slug:
+        return False
+    try:
+        return gameplay.gameplay_config(asset_slug) is not None
+    except Exception:  # noqa: BLE001 - a config problem must not refuse a brief
+        return False
+
+
 def art_directed_brief(conn: Any, item: dict[str, Any]) -> ItemBrief:
     """
     The production `brief_for`: one bounded Art Director call per post.
@@ -2210,6 +2232,43 @@ def art_directed_brief(conn: Any, item: dict[str, Any]) -> ItemBrief:
             "generation.gameplay_key_undirected",
             content_item_id=item["id"],
             reason="shows_gameplay is true but the scene prompt describes no key",
+        )
+    elif _asset_has_captures(getattr(direction, "asset_slug", None)) and any(
+        gameplay.prompt_shows_a_device(t) for t in _scene_texts
+    ):
+        # THE THIRD CASE, and the one that actually reached feeds (2026-09-23).
+        #
+        # The two branches above reconcile a flag against a key. Neither asks
+        # what happens when the brief describes A DEVICE AND NO KEY AT ALL --
+        # there is nothing to reconcile, so it passed silently and whatever the
+        # model drew on that screen was published.
+        #
+        # Operator, 2026-09-23: "clickbid posts keep coming with blank screen,
+        # videos/reels/stories as well". Reading the queue found the same shape
+        # on word-match: item 86 published to both channels with "a deep
+        # charcoal game interface with one row of five large cream tiles" (an
+        # invented UI), item 85 queued with tiles "spelling STORM", and item 82
+        # queued with "an even flat pale field with nothing on it" -- a blank
+        # phone, which is the complaint itself.
+        #
+        # REFUSED, NOT REPAIRED, because there is no repair: a screen cannot be
+        # added to a prompt after the fact, and the render has not happened yet.
+        # The economics are why this is the right place for it -- a brief is one
+        # Opus call and a video is three to six Kling clips at ~$0.33 each, so
+        # catching it here costs a re-brief and catching it later costs the
+        # footage. `DirectionInputMissing` is handled PER ITEM: the item is
+        # recorded undirected, the tick survives, and a later tick re-briefs it
+        # with a fresh art-direction roll. No render credits are spent.
+        #
+        # Only for an asset that HAS captures. An asset with nothing to place
+        # has no key to direct, and refusing its briefs would stall it entirely.
+        raise DirectionInputMissing(
+            f"item {item['id']} puts a device in shot and directs no chroma "
+            f"key, so nothing can be placed on its screen and whatever the "
+            f"model draws there would publish. This asset has real captures; "
+            f"the brief must describe the screen as a flat magenta field. "
+            f"Refused before rendering -- a re-brief costs one call, the "
+            f"footage costs credits."
         )
 
     return ItemBrief(

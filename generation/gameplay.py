@@ -555,6 +555,60 @@ def prompt_directs_the_key(scene_prompt: str | None) -> bool:
     return any(phrase in low for phrase in _KEY_PHRASES)
 
 
+#: Words that put a device with a VISIBLE SCREEN in the scene.
+#:
+#: The third case, and the one nothing checked until 2026-09-23. The existing
+#: reconciliation handles "the prompt describes the key but the flag is false"
+#: (repair) and "the flag is true but no key is described" (log). It never
+#: asked the question that actually shipped bad posts: THE BRIEF PUTS A PHONE
+#: IN SHOT AND DIRECTS NO KEY AT ALL. There is nothing to reconcile, so it
+#: passed silently, and whatever the model drew on that screen was published.
+#:
+#: Three live examples, all word-match, all found by reading queued briefs:
+#: item 86 published to both channels with "a deep charcoal game interface with
+#: one row of five large cream tiles" -- an invented UI; item 85 was queued with
+#: "five flat rounded charcoal tiles ... spelling STORM"; item 82 was queued
+#: with "the screen is an even flat pale field with nothing on it", which is a
+#: BLANK phone, the operator's original complaint.
+_DEVICE_WORDS: tuple[str, ...] = (
+    "phone",
+    "smartphone",
+    "handset",
+    "tablet",
+    "laptop",
+)
+
+#: Phrases that put the device in shot with NO screen facing camera. A phone
+#: lying face down legitimately shows no screen, and refusing that brief would
+#: cost a re-roll to enforce a rule it does not break.
+_SCREEN_HIDDEN_PHRASES: tuple[str, ...] = (
+    "face down",
+    "face-down",
+    "screen down",
+    "screen-down",
+    "facedown",
+)
+
+
+def prompt_shows_a_device(scene_prompt: str | None) -> bool:
+    """
+    Does this scene put a device with a visible screen in front of the camera?
+
+    Used to catch the brief that describes a phone and directs no key, which is
+    how an INVENTED or BLANK screen reaches a feed. Deliberately a device test
+    rather than a screen-content test: item 85 never used the word "screen" at
+    all -- it described "the glass" and then the tiles on it -- so anything
+    keyed on the word would have missed the very case it was written for.
+
+    A device that is explicitly face down is not one of these: its screen is
+    not in shot, so there is nothing to place and nothing to invent.
+    """
+    low = " ".join(str(scene_prompt or "").lower().split())
+    if not any(word in low for word in _DEVICE_WORDS):
+        return False
+    return not any(phrase in low for phrase in _SCREEN_HIDDEN_PHRASES)
+
+
 def screenshots_for(asset_slug: str) -> tuple[pathlib.Path, ...]:
     """
     Every gameplay screenshot this asset has, sorted for determinism.
