@@ -94,7 +94,7 @@ from pydantic import Field, StringConstraints, TypeAdapter
 
 from agents.roster import spec_for
 from agents.schemas import StageOutput
-from generation import compliance, guides, text_overlays
+from generation import compliance, gameplay, guides, text_overlays
 from research.digest import SingleLine, refuse_delimiter_forgery
 from strategy.cascade import bounded_specialist_call
 
@@ -854,8 +854,10 @@ _DIRECTION_CHARTER = (
     "is being underestimated and then winning, and that beat can be told "
     "entirely in a screen and a hand going still. No face is required for it and "
     "none would improve it.\n\n"
-    "   AND YOU DO NOT DRAW THAT SCREEN. Operator ruling, 2026-09-20: the phone "
-    "shows the REAL game, from real captures, never a screen you invented. For "
+    "   AND YOU DO NOT DRAW THAT SCREEN. Operator ruling, 2026-09-20: the "
+    "device shows the REAL PRODUCT, from real captures, never a screen you "
+    "invented -- and this applies to EVERY asset that has captures, not only "
+    "the card games. For "
     "a product nobody has heard of, the screen is the only place a viewer "
     "learns what the thing actually looks like -- so an invented one teaches "
     "them something false about the product it is advertising. Invented suits, "
@@ -868,13 +870,13 @@ _DIRECTION_CHARTER = (
     "comes from, what the screen's glow lands on. Natural glare ACROSS the "
     "magenta is welcome and survives onto the gameplay -- a screen with no "
     "light on it reads as a sticker.\n\n"
-    "   THE PHONE IS HELD HORIZONTALLY. Landscape, the long edge across, "
-    "always. Both of these games are played that way -- the captures are "
-    "2048x945 -- so a vertical phone is wrong about the product however good "
-    "the photograph is, and a render that produces one is REFUSED rather than "
-    "having a wide capture squashed into a tall screen. Direct the grip that "
-    "goes with it: two hands, thumbs at the lower corners, the way somebody "
-    "actually holds a game.\n\n"
+    "   HOW THE DEVICE IS HELD IS THIS ASSET'S OWN RULE, and the brief below "
+    "states it under THE PRODUCT ON THE SCREEN. Follow that line exactly. It "
+    "differs per product -- the card games are played with the phone "
+    "horizontal, ClickBid is always used upright -- and it is enforced, not "
+    "advised: a render holding the device the wrong way is REFUSED rather than "
+    "having the capture squashed to fit. Direct the grip that goes with the "
+    "orientation the brief names, the way somebody actually holds the thing.\n\n"
     "5. THE BODY SPEAKS FROM THE SHOULDERS DOWN. A shrug, a hand that stops "
     "mid-air over a decision, a thumb that hesitates, shoulders dropping when it "
     "lands, two sets of hands across one table. Sleeves and forearms are "
@@ -998,6 +1000,97 @@ def _overlay_archetype_block(direction: ItemDirection) -> str:
     return "\n".join(lines)
 
 
+def gameplay_direction_block(asset_slug: str | None, kind: str | None = None) -> str:
+    """
+    This asset's OWN screen rule, read from its record rather than assumed.
+
+    WHY THIS EXISTS. `_DIRECTION_CHARTER` is one static system prompt sent to
+    every asset, and its screen section was written entirely about the two card
+    games: "the phone shows the REAL game", "THE PHONE IS HELD HORIZONTALLY
+    ... always. Both of these games are played that way". ClickBid is an
+    auction site, not a game, and is used UPRIGHT. Reading a charter about
+    suits and scores, the model reasonably concluded none of it applied: it
+    never set `shows_gameplay`, never asked for a key screen, and directed
+    phones with "a dim even standby glow and nothing legible on it".
+
+    So every ClickBid post -- stills and videos both -- shipped with a BLANK
+    PHONE, and no gate caught it, because a dark screen is not garbled text or
+    a warped logo. Verified 2026-09-23 across ten ClickBid renders: not one
+    carried `shows_gameplay`, and not one prompt contained the word magenta.
+
+    The charter had a second, latent bug for the same reason. Had the model set
+    the flag, the charter would have told it to render a HORIZONTAL phone --
+    and `place_gameplay` refuses a landscape screen for ClickBid, whose own
+    record says portrait. The fix for a blank screen would have been a refusal.
+
+    This is the same defect the strategy cascade had: a prompt that does not
+    read the asset record speaks about the only product the system ever had.
+    The cure is the same -- put the record in the prompt.
+
+    STATIC PER ASSET, so it sits with the playbook ahead of the item's own
+    facts, per CLAUDE.md's prefix-cache rule.
+    """
+    if not asset_slug:
+        return ""
+    try:
+        config = gameplay.gameplay_config(asset_slug)
+    except Exception:  # noqa: BLE001 - a missing record must not stop a brief
+        return ""
+    if config is None:
+        return ""
+
+    orientation = config.required_orientation("phone")
+    shows = [s.shows for s in config.video_segments if getattr(s, "shows", None)]
+
+    lines = [
+        "## THE PRODUCT ON THE SCREEN",
+        "",
+        "This asset has REAL captures of its own product, so any device in "
+        "shot shows the real thing and never a screen you invented.",
+        "",
+        "- Set `shows_gameplay: true` whenever a phone, tablet or laptop "
+        "screen is visible in the scene.",
+        "- Describe that screen as A FLAT, EVENLY LIT MAGENTA FIELD WITH "
+        "NOTHING ON IT. No interface, no text, no icons, no glow drawn as "
+        "shapes. The real capture is warped into exactly that area afterwards, "
+        "so anything you draw there is thrown away or, worse, published.",
+        "- Natural glare ACROSS the magenta is welcome and survives onto the "
+        "capture. A screen with no light on it reads as a sticker.",
+    ]
+    if orientation == "portrait":
+        lines.append(
+            "- THE DEVICE IS HELD UPRIGHT. Portrait, the short edge across. "
+            "This product is used vertically and a horizontal render is "
+            "REFUSED. Direct the grip that goes with it: one hand, thumb on "
+            "the glass, the way somebody actually holds a phone they are "
+            "browsing."
+        )
+    elif orientation == "landscape":
+        lines.append(
+            "- THE DEVICE IS HELD HORIZONTALLY. Landscape, the long edge "
+            "across. This product is played that way and a vertical render is "
+            "REFUSED. Direct the grip that goes with it: two hands, thumbs at "
+            "the lower corners."
+        )
+    if shows:
+        lines += [
+            "",
+            "What the captures actually show, so the words and the picture "
+            "are about the same thing:",
+        ]
+        lines += [f"- {s}" for s in dict.fromkeys(shows)]
+    if kind == "video":
+        lines += [
+            "",
+            "THIS IS A VIDEO. The rule is PER SHOT, not per cut. Every clip "
+            "whose scene contains a device needs its own magenta screen; a "
+            "clip with no device in it needs none and must not invent one. A "
+            "six-shot cut with the key in one shot leaves five shots of a "
+            "product nobody can see.",
+        ]
+    return "\n".join(lines)
+
+
 def build_direction_prompt(direction: ItemDirection) -> str:
     """
     Assemble the prompt, static content first and variable content last.
@@ -1031,6 +1124,15 @@ def build_direction_prompt(direction: ItemDirection) -> str:
     playbook = guides.guide_block(direction.asset_slug, direction.kind)
     if playbook:
         lines += [playbook, ""]
+
+    # THIS ASSET'S OWN SCREEN RULE, for the reason `gameplay_direction_block`
+    # gives at length: the charter above is one static prompt written about the
+    # card games, and ClickBid read it as not applying to itself. Static per
+    # asset, so it belongs here with the playbook rather than below with the
+    # item's own facts.
+    screen_rule = gameplay_direction_block(direction.asset_slug, direction.kind)
+    if screen_rule:
+        lines += [screen_rule, ""]
 
     lines += [
         "Direct one scheduled post.",
