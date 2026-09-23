@@ -5,11 +5,6 @@
     "caveman@caveman": false
   },
   "permissions": {
-    "deny": [
-      "Edit(config/invariants.yaml)",
-      "Write(config/invariants.yaml)",
-      "MultiEdit(config/invariants.yaml)",
-      "NotebookEdit(config/invariants.yaml)"
-    ]
+    "deny": []
   }
 }

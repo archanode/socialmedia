@@ -519,6 +519,34 @@ learning_trigger_enabled: true
 # accepting them and mis-allocating silently.
 exploration_floor: 0.15
 
+# --- Maintainer cadence (2026-09-23) ----------------------------------------
+# Whether the scheduler registers a recurring `maintainer` trigger.
+#
+# Operator, 2026-09-23: "i want us to add one more agent, we can call it the
+# maintainer, that is responsible to make sure the system operates correctly,
+# prevent these mistakes and bugs and run status reports on the system to look
+# for possible problems and fix them automatically".
+#
+# WHAT IT MAY DO, decided the same day: detect, diagnose, write a patch on a
+# BRANCH, and prove it red-then-green. It then sends the diff and the test
+# evidence to Telegram for approval. It does NOT commit to main and does NOT
+# restart the service -- the operator chose the reviewed path over auto-apply.
+#
+# The argument for the gate, and it is measured rather than cautious: on
+# 2026-09-23 four defects were fixed in this repo by exactly that loop (read
+# logs, hypothesise, patch, test, commit) and the diagnosis was wrong on three
+# of them at first pass. One wrong fix SHIPPED -- 3edb21f left `asset_path`
+# null, which re-queued every refused variant forever and benched an asset --
+# and it took 7d2b173 to undo. Nothing caught it but production. The step after
+# "restart the service" here is "publish to real brand accounts".
+#
+# FALSE UNTIL THE DETECTION HALF HAS A TRACK RECORD. `ops.health`'s two new
+# output checks (933a4b9) run free every ten minutes and are what the maintainer
+# would read; they shipped hours ago and have produced exactly one finding and
+# one false positive. A diagnosing agent on top of a sensor nobody has watched
+# for a week would be reasoning confidently from noise.
+maintainer_trigger_enabled: false
+
 # --- Pairwise attribute-correlation ceiling (Phase 5, REQ-021) --------------
 # The highest pairwise association the calendar's attribute design may show
 # before the quarter is judged confounded. Measured as CRAMER'S V -- a

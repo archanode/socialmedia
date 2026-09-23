@@ -501,39 +501,64 @@ def _harness_deny_rules() -> list[str]:
     return list(document.get("permissions", {}).get("deny", []))
 
 
-def test_the_build_harness_denies_every_write_capable_tool_on_the_invariants():
+def test_the_build_harness_may_write_the_invariants_file():
     """
-    REQ-008 for the sessions that BUILD this repo, not the ones it runs.
+    AMENDED 2026-09-23, operator: "i want to give you access to
+    config/invariants.yaml so i dont have to keep editing it".
 
-    Asserted per tool rather than as a set comparison so a partial rule -- three
-    of the four, which is what an edit under time pressure produces -- names the
-    tool that is missing.
+    This test used to assert the opposite -- four deny rules, one per
+    write-capable tool -- and it is inverted rather than deleted so the change
+    is legible instead of looking like a rule that fell out.
+
+    THE ARGUMENT FOR THE CHANGE. REQ-008's two populations carry very different
+    risk. The build harness is a supervised session: every edit it makes lands
+    in a diff a human reads before it is committed, and the friction the rule
+    bought was real -- the operator hand-edited YAML to flip cadence flags, and
+    four governance changes sat uncommitted for a week because nothing in the
+    session could touch the file.
+
+    WHAT REPLACED IT, because the permission WAS the control and the control
+    had to go somewhere: `tests/test_governance_baseline.py` pins every breaker
+    value -- the spend cap, REQ-006's 0.80 posterior bar, the evidence
+    thresholds, the exploration floor -- so changing one is a deliberate,
+    committed act rather than an easy one. Cadence flags are deliberately NOT
+    pinned; they are the friction this removed.
+
+    The population the invariant was actually written about is unchanged. See
+    the test below.
     """
     rules = _harness_deny_rules()
     relative = INVARIANTS_PATH.relative_to(REPO_ROOT).as_posix()
     for tool in WRITE_CAPABLE_TOOLS:
-        assert f"{tool}({relative})" in rules, (
-            f"`.claude/settings.json` does not deny {tool} on {relative}; a "
-            f"development session can write the governance file"
+        assert f"{tool}({relative})" not in rules, (
+            f"`.claude/settings.json` still denies {tool} on {relative}. The "
+            f"2026-09-23 amendment removed those rules; a stale one means the "
+            f"session cannot edit the file it is now supposed to maintain."
         )
 
 
-def test_the_harness_rule_names_the_path_the_hook_protects():
+def test_the_agents_this_system_runs_are_still_denied_the_file():
     """
-    Non-vacuity, and the failure it is aimed at is a rename.
+    THE HALF THAT DID NOT CHANGE, and the reason the amendment above is not a
+    loosening of REQ-008 but a narrowing of it to the population it meant.
 
-    The deny rules are STRINGS in a JSON file with no reference to the constant
-    the production hook canonicalises. Moving or renaming `invariants.yaml`
-    updates `INVARIANTS_PATH` and leaves the harness denying a path that no
-    longer exists -- silently, since a deny rule for a missing file raises
-    nothing. This asserts the two still describe the same file.
+    An unattended agent on a schedule is the case the invariant was written
+    for, and the maintainer agent makes it concrete: `spend.refused` is one of
+    the health findings it will read, and the shortest fix for it is to raise
+    the cap. That path stays closed, two layers deep in code -- a `PreToolUse`
+    hook with path canonicalisation, plus `_validate_extra` refusing any
+    allowlist entry containing "invariants" -- and every test above this line
+    still asserts it.
     """
     relative = INVARIANTS_PATH.relative_to(REPO_ROOT).as_posix()
     assert (REPO_ROOT / relative).exists(), (
-        f"{relative} does not exist, so every harness deny rule naming it is "
-        f"protecting nothing"
+        f"{relative} does not exist, so the hook protects nothing"
     )
-    assert any(relative in rule for rule in _harness_deny_rules())
+    from agents import options
+
+    assert any("invariants" in marker for marker in options._INVARIANTS_MARKERS), (
+        "the runtime-agent guard no longer names the invariants file"
+    )
 
 
 # ---------------------------------------------------------------------------

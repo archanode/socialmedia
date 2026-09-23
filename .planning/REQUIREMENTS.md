@@ -120,14 +120,41 @@ into a plan's `must_haves`.
   2. **The build harness** — Claude Code sessions developing this repo, whose permissions come from
      `.claude/settings.json`. This population had NO rule at all until Phase 6, when a fix pass
      edited the file (a comment correcting σ→MAD) and flagged it rather than doing it silently. It
-     now carries `permissions.deny` for Edit/Write/MultiEdit/NotebookEdit on the path.
+     then carried `permissions.deny` for Edit/Write/MultiEdit/NotebookEdit on the path — **removed
+     2026-09-23, see the amendment below.**
 
   The gap was never a broken control; it was a headline sentence broader than the enforcement
   beneath it, and Phase 6 was the first phase where an agent walked the uncovered path.
+
+  **AMENDED 2026-09-23 — population 2 may write the file; population 1 still may not.** Operator:
+  "i want to give you access to config/invariants.yaml so i dont have to keep editing it, please
+  change req-008 accordingly." The two populations carry different risk and the single rule was
+  charging both at the higher rate. A build-harness session is *supervised* — every edit lands in a
+  diff a human reads before it is committed — and the friction was real: the operator hand-edited
+  YAML to flip cadence flags, and four governance changes ran in production for a week with no
+  commit behind them because nothing in the session could touch the file.
+
+  **The permission WAS the control, so the control moved rather than vanished.**
+  `tests/test_governance_baseline.py` pins every breaker value — `spend_cap_usd` and its window,
+  `playbook_rule_threshold` (REQ-006's 0.80 posterior bar), `evidence_thresholds`,
+  `exploration_floor` (REQ-012, and a compliance control), the correlation ceiling, shrinkage,
+  step-change sensitivity, the competitor priors, `persona_tuning_requires_calibration`. Changing
+  one is fine; changing one *silently* is not — the suite goes red and names the value, and the
+  baseline must be updated in the same commit. **Cadence flags are deliberately NOT pinned**
+  (`*_trigger_enabled`, the vendor credit floor): they are operational switches, reversible by
+  flipping them back, and pinning them would recreate the friction this removed.
+
+  **Population 1 is unchanged and this is the point.** The invariant was written about unattended
+  agents on a schedule, and the maintainer agent makes that concrete: `spend.refused` is one of the
+  health findings it reads, and the shortest way to make that finding go away is to raise the cap.
+  That path stays closed two layers deep in code.
+
   **Verification:** a test drives an agent-context write attempt against the path and asserts denial
   at the hook layer (not by the agent declining); the path is asserted absent from every agent's
-  write allowlist, including glob expansions. Separately, `.claude/settings.json` is asserted to deny
-  every write-capable tool against the path, so population 2 cannot silently lose the rule.
+  write allowlist, including glob expansions. `.claude/settings.json` is asserted to carry **no**
+  deny rule for the path (so a stale one cannot silently re-break the harness), the runtime guard is
+  asserted still to name the file, and each pinned governance value has its own test so a red suite
+  names the value that moved rather than saying "the invariants changed".
 
 - [x] **REQ-009**: Spend capped in code. Every LLM and generation call writes to `cost_ledger`
   tagged by asset and agent role. A guard function checks the rolling sum before launching any stage
