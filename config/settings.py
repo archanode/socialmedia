@@ -484,6 +484,27 @@ def learning_trigger_enabled() -> bool:
     return bool(load_invariants().get("learning_trigger_enabled") or False)
 
 
+def maintainer_trigger_enabled() -> bool:
+    """
+    Whether the scheduler registers a recurring `maintainer` sweep.
+
+    Absent or null reads as FALSE, the fifth member of the same reader family
+    and for the same reason: the missing value and the safe value coincide.
+
+    False when written (2026-09-23), and the reason is not caution about the
+    sweep itself -- which only declines items whose defect was MEASURED, and
+    fails safe in every direction. It is that the sensor underneath it is
+    hours old. `ops.health`'s two output checks shipped that afternoon and
+    produced, in their first day, one real finding, one false positive of their
+    own, and one gap that had to be patched. Running an unattended actor on top
+    of a sensor nobody has watched for a week means acting confidently on
+    noise.
+
+    Flip it once the findings have a known shape.
+    """
+    return bool(load_invariants().get("maintainer_trigger_enabled") or False)
+
+
 def get_evidence_thresholds() -> dict[str, Any]:
     """Evidence minimums for promotion. Empty dict is a legitimate value."""
     return dict(load_invariants().get("evidence_thresholds") or {})

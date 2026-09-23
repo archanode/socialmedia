@@ -70,6 +70,15 @@ HEALTH_INTERVAL_MINUTES = 10
 # due, so a different interval changes only how promptly, never whether.
 COMMUNITY_INGEST_INTERVAL_MINUTES = 12
 
+#: How often the maintainer sweep runs, in HOURS rather than minutes.
+#:
+#: The health job it reads runs every ten minutes because looking is free and
+#: a page that arrives late is a page that arrived late. This one ACTS -- it
+#: declines content items -- and an actor wants the slower clock: the findings
+#: it consumes are already rate-limited by health's own paging cooldown, so a
+#: faster sweep would re-read the same findings without seeing anything new.
+MAINTAINER_INTERVAL_HOURS = 1
+
 # Daily backup, at an hour with nothing else scheduled. 03:30 local rather than
 # on the hour: a snapshot that reads every table should not start in the same
 # second as whatever else the machine does on the hour.
@@ -139,6 +148,7 @@ def build_scheduler(
     register_research: bool | None = None,
     register_strategy: bool | None = None,
     register_learning: bool | None = None,
+    register_maintainer: bool | None = None,
     notifier=None,
 ) -> BlockingScheduler:
     """
@@ -151,9 +161,11 @@ def build_scheduler(
     invariants.yaml, which ships FALSE. `register_research=None` reads
     `research_trigger_enabled`, which also ships FALSE. `register_strategy=None`
     reads `strategy_trigger_enabled`, which ships FALSE too. `register_learning
-    =None` reads `learning_trigger_enabled`, FALSE as well -- four cadence flags
-    now, every one of them off, and the four readers are deliberately the same
-    shape so a fifth is written by pattern rather than by invention. An explicit
+    =None` reads `learning_trigger_enabled`, FALSE as well. `register_maintainer
+    =None` reads `maintainer_trigger_enabled` -- the fifth, written by that
+    pattern as this docstring predicted, and FALSE too. Five cadence flags now,
+    every one of them off, and the five readers are deliberately the same
+    shape so a sixth is written by pattern rather than by invention. An explicit
     True/False is for tests -- the operator's switch is the config file, not an argument,
     because a cadence that can be turned on from a keyword nobody greps for is
     a cadence that gets turned on by accident.
@@ -594,6 +606,44 @@ def build_scheduler(
             trigger="interval",
             minutes=COMMUNITY_INGEST_INTERVAL_MINUTES,
             id="job:community_ingest",
+            replace_existing=True,
+            kwargs={"notifier": notifier},
+        )
+
+    if register_maintainer is None:
+        from config import settings
+
+        register_maintainer = settings.maintainer_trigger_enabled()
+
+    if register_maintainer:
+        from orchestrator.main import trigger_maintainer_sweep
+
+        # DISABLED BY DEFAULT, the fifth application of T-03-22's precedent --
+        # and the argument is different from the other four, so it is stated
+        # rather than inherited.
+        #
+        # There is NO SPEND ARGUMENT here: the sweep makes no model call. It
+        # reads `ops.health`'s checks, declines the items whose defect was
+        # MEASURED -- a pixel count above a calibrated chroma threshold, or a
+        # decoder refusing the file -- and reports everything else. It cannot
+        # publish, spend, restart anything or write a file.
+        #
+        # What it CAN do is act on a sensor. `ops.health`'s two output checks
+        # were hours old when this was written and had already produced, in one
+        # afternoon, one real finding, one false positive of their own and one
+        # gap that needed patching. An unattended actor on top of a sensor
+        # nobody has watched for a week acts confidently on noise, and the
+        # whole premise of this package is that confident action is the part
+        # that fails. The flag comes off when the findings have a known shape.
+        #
+        # HOURLY, not every ten minutes like the health job it reads. Health
+        # pages; this ACTS, and an action wants the rate limit that goes with
+        # being irreversible-ish rather than the one that goes with looking.
+        scheduler.add_job(
+            trigger_maintainer_sweep,
+            trigger="interval",
+            hours=MAINTAINER_INTERVAL_HOURS,
+            id="job:maintainer",
             replace_existing=True,
             kwargs={"notifier": notifier},
         )

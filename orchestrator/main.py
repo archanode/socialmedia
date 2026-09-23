@@ -45,6 +45,7 @@ import sys  # noqa: E402
 
 from db.client import close_pool, get_conn, log_event  # noqa: E402
 from notify import build_notifier  # noqa: E402
+from maintenance.sweep import run_maintainer_sweep  # noqa: E402
 from ops.publish_tick import run_publish_tick  # noqa: E402
 from ops.preflight import (  # noqa: E402
     check_model_call_dependencies,
@@ -788,3 +789,35 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+def trigger_maintainer_sweep(notifier=None) -> str:
+    """
+    One maintainer tick: look, act on what was MEASURED, report the rest.
+
+    Not a `pipeline_runs` type, and the omission is the same judgement
+    `trigger_publish_pipeline` made for itself: the state machine exists to
+    make a multi-stage sequence resumable after a crash, and this is one pass
+    over a list of findings with no stage to resume. A crashed sweep is simply
+    re-run an hour later against the same findings, because the findings are
+    derived from the database rather than accumulated in it.
+
+    ONE TRANSACTION. The decline and the event recording it commit together --
+    an item declined with nothing saying who decided it, or why, is exactly
+    what `decline_item`'s required author and reason exist to prevent. The
+    notification is sent by the sweep AFTER that, so the failure direction is
+    "committed but unannounced" rather than "announced but not committed".
+    """
+    notifier = notifier if notifier is not None else build_notifier()
+    try:
+        with get_conn() as conn:
+            result = run_maintainer_sweep(conn, notifier=notifier)
+            conn.commit()
+    except Exception as exc:  # noqa: BLE001 - a sweep must not kill the process
+        # PER TICK, like every other trigger here. The maintainer is the thing
+        # that notices problems; a maintainer that takes the scheduler down
+        # when IT has a problem is worse than no maintainer.
+        logger.exception("maintainer sweep failed")
+        return f"error: {type(exc).__name__}: {exc}"
+    logger.info("maintainer sweep: %s", result)
+    return str(result)
