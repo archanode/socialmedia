@@ -1,0 +1,236 @@
+r"""
+Two checks about OUTPUT, where the other seventeen are about liveness.
+
+Why this file exists
+--------------------
+On 2026-09-23 `ops.health` printed "Healthy: no findings" through an eight-hour
+generation outage, a post that published a blank phone screen, and a post that
+published an invented product UI. It was not broken. Every one of its checks
+asks whether the system is STILL MOVING -- stalled runs, silent events, stuck
+publishes -- and on that question the answer was honestly yes. The machine ran
+perfectly and produced garbage.
+
+  `asset.generation_blocked`
+      ginrummysuper entered failure backoff at 00:06 UTC and skipped every tick
+      until 08:33. `_cadence_gaps` counts a deliberate skip as evidence the
+      cadence is alive -- correct for its question, blind to this one. The
+      operator found it by asking why there were no new posts.
+
+  `output.unfilled_key`
+      Items 88 and 94 reached Instagram and Facebook as a flat magenta
+      rectangle. All six gates passed them; item 91 scored 7 for aesthetics
+      with all six of its shots blank. `vision_qa` reports garbled text,
+      visible artifacts and warped logos, and an unfilled key is none of those.
+
+THE FIRST VERSION OF THE FIRST CHECK WAS WRONG, and the test for it is below.
+It measured "time since this asset last generated anything" and immediately
+reported word-match blocked for 95.5h -- on two items created ten minutes
+earlier. The intervening days were an asset with nothing to do. A check that
+pages about healthy idleness gets muted, and a muted check is worse than none.
+"""
+
+from __future__ import annotations
+
+import pathlib
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from ops import health
+
+
+def _seed_asset(conn, slug: str) -> int:
+    return int(
+        conn.execute(
+            "INSERT INTO assets (slug, name, status) VALUES (%s, %s, 'active') "
+            "RETURNING id",
+            (slug, slug),
+        ).fetchone()[0]
+    )
+
+
+def _plan_item(conn, asset_id: int, *, hours_ago: float, kind: str = "image") -> int:
+    return int(
+        conn.execute(
+            "INSERT INTO content_items (asset_id, kind, status, created_at) "
+            "VALUES (%s, %s, 'planned', now() - make_interval(secs => %s)) "
+            "RETURNING id",
+            (asset_id, kind, hours_ago * 3600.0),
+        ).fetchone()[0]
+    )
+
+
+# --------------------------------------------------------------- blocked ---
+
+
+def test_work_waiting_with_nothing_produced_is_a_finding(clean_b5_tables):
+    """The eight-hour outage, in the shape the operator actually noticed it."""
+    conn = clean_b5_tables
+    asset_id = _seed_asset(conn, "blocked-asset")
+    _plan_item(conn, asset_id, hours_ago=health.ASSET_BLOCKED_HOURS + 2)
+
+    findings = health._asset_generation_blocked(conn)
+
+    assert [f.kind for f in findings] == ["asset.generation_blocked"]
+    assert "blocked-asset" in findings[0].subject
+
+
+def test_work_that_only_just_arrived_is_not_blocked(clean_b5_tables):
+    """
+    THE FALSE POSITIVE THE FIRST VERSION SHIPPED. Items 103 and 104 were
+    created ten minutes before this check first ran and it called the asset
+    blocked for 95.5 hours, because it timed from the last JOB rather than from
+    the arrival of the work. The clock starts when the work arrives.
+    """
+    conn = clean_b5_tables
+    asset_id = _seed_asset(conn, "fresh-work")
+    _plan_item(conn, asset_id, hours_ago=0.1)
+
+    assert health._asset_generation_blocked(conn) == []
+
+
+def test_an_asset_with_nothing_to_do_is_not_blocked(clean_b5_tables):
+    """
+    An idle asset is not a broken one. Paging about one trains the operator to
+    scroll past this check, which is how the 2026-09-14 health check that
+    "was the sensor that was missing" ended up paging about healthy work.
+    """
+    conn = clean_b5_tables
+    _seed_asset(conn, "idle-asset")
+
+    assert health._asset_generation_blocked(conn) == []
+
+
+def test_an_asset_that_has_produced_since_the_work_arrived_is_not_blocked(
+    clean_b5_tables,
+):
+    """
+    Old planned work plus recent production is a queue being worked through,
+    not a block. The question is whether anything happened AFTER the work
+    landed -- not whether the queue is empty.
+    """
+    conn = clean_b5_tables
+    asset_id = _seed_asset(conn, "working-asset")
+    item_id = _plan_item(conn, asset_id, hours_ago=health.ASSET_BLOCKED_HOURS + 5)
+    variant_id = int(
+        conn.execute(
+            "INSERT INTO content_variants (content_item_id, label) "
+            "VALUES (%s, 'v1') RETURNING id",
+            (item_id,),
+        ).fetchone()[0]
+    )
+    conn.execute(
+        "INSERT INTO generation_jobs (variant_id, provider, model, status, started_at) "
+        "VALUES (%s, 'higgsfield', 'nano_banana_pro', 'completed', now())",
+        (variant_id,),
+    )
+
+    assert health._asset_generation_blocked(conn) == []
+
+
+# ---------------------------------------------------------- unfilled key ---
+
+
+def _write_keyed_image(path: pathlib.Path) -> None:
+    """A frame with a magenta screen covering far more than the placement floor."""
+    frame = np.full((400, 400, 3), (90, 80, 70), dtype=np.uint8)
+    frame[100:300, 100:300] = (255, 0, 255)
+    Image.fromarray(frame).save(path)
+
+
+def _write_clean_image(path: pathlib.Path) -> None:
+    frame = np.full((400, 400, 3), (90, 80, 70), dtype=np.uint8)
+    Image.fromarray(frame).save(path)
+
+
+def _selected_variant(conn, asset_id: int, path: pathlib.Path) -> int:
+    item_id = int(
+        conn.execute(
+            "INSERT INTO content_items (asset_id, kind, status) "
+            "VALUES (%s, 'image', 'generated') RETURNING id",
+            (asset_id,),
+        ).fetchone()[0]
+    )
+    return int(
+        conn.execute(
+            "INSERT INTO content_variants (content_item_id, label, asset_path, "
+            "is_selected) VALUES (%s, 'v1', %s, TRUE) RETURNING id",
+            (item_id, str(path)),
+        ).fetchone()[0]
+    )
+
+
+def test_a_selected_artifact_with_a_raw_key_is_a_finding(clean_b5_tables, tmp_path):
+    """
+    Items 88 and 94, in the shape that reached two real feeds. No QA gate
+    catches this; the whole class was found by opening the file and looking.
+    """
+    conn = clean_b5_tables
+    asset_id = _seed_asset(conn, "keyed")
+    path = tmp_path / "unfilled.jpg"
+    _write_keyed_image(path)
+    _selected_variant(conn, asset_id, path)
+
+    findings = health._unfilled_key_in_artifact(conn)
+
+    assert [f.kind for f in findings] == ["output.unfilled_key"]
+    assert "unfilled" in findings[0].title or "screen" in findings[0].title
+
+
+def test_a_properly_filled_artifact_is_not_flagged(clean_b5_tables, tmp_path):
+    conn = clean_b5_tables
+    asset_id = _seed_asset(conn, "filled")
+    path = tmp_path / "filled.jpg"
+    _write_clean_image(path)
+    _selected_variant(conn, asset_id, path)
+
+    assert health._unfilled_key_in_artifact(conn) == []
+
+
+def test_a_missing_file_never_pages(clean_b5_tables, tmp_path):
+    """
+    An artifact that has aged out of a work directory is gone, not broken.
+    Paging would turn a cleanup into an incident, every sweep, forever.
+    """
+    conn = clean_b5_tables
+    asset_id = _seed_asset(conn, "vanished")
+    _selected_variant(conn, asset_id, tmp_path / "never-written.jpg")
+
+    assert health._unfilled_key_in_artifact(conn) == []
+
+
+def test_the_audit_advances_its_high_water_mark_even_when_clean(
+    clean_b5_tables, tmp_path
+):
+    """
+    THE CHECK THAT STOPS THIS GROWING WITHOUT BOUND. Decoding every selected
+    image on every ten-minute sweep would re-open artifacts already judged. The
+    marker has to advance on a CLEAN sweep too -- otherwise one clean pass
+    re-opens everything behind it forever.
+    """
+    conn = clean_b5_tables
+    asset_id = _seed_asset(conn, "watermark")
+    path = tmp_path / "filled.jpg"
+    _write_clean_image(path)
+    variant_id = _selected_variant(conn, asset_id, path)
+
+    assert health._unfilled_key_in_artifact(conn) == []
+
+    mark = conn.execute(
+        "SELECT max((detail->>'variant_id')::int) FROM events "
+        "WHERE category = 'health.output_audited'"
+    ).fetchone()[0]
+    assert mark is not None and int(mark) >= variant_id
+
+    # Second sweep sees nothing new, so it opens no files at all.
+    assert health._unfilled_key_in_artifact(conn) == []
+
+
+def test_both_checks_are_registered(clean_b5_tables):
+    """
+    A check that is written and not registered is a check that does not run --
+    and this codebase has shipped that twice.
+    """
+    assert health._asset_generation_blocked in health.CHECKS
+    assert health._unfilled_key_in_artifact in health.CHECKS

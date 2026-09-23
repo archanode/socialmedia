@@ -1706,6 +1706,210 @@ def severity_for(kind: str) -> str:
     return SEVERITY_BY_KIND.get(kind, "critical")
 
 
+#: How long an asset may be blocked from generating before it is a finding.
+#:
+#: THE BLIND SPOT THIS CLOSES, measured 2026-09-23. `_cadence_gaps` treats a
+#: deliberate skip as evidence the cadence is alive -- correctly, for its own
+#: question -- and a backoff skip is a deliberate skip. So when ginrummysuper's
+#: generation entered failure backoff at 00:06 UTC and skipped every tick for
+#: EIGHT HOURS, the trigger kept firing, the skips kept being recorded, and
+#: `ops.health` printed "Healthy: no findings" throughout. An asset that is
+#: scheduled, has work, and is producing nothing is the exact failure an
+#: unattended system is supposed to notice.
+#:
+#: Four hours is eight generation ticks. Shorter would page on a single bad
+#: patch that the bounded re-render is already handling; longer and a whole
+#: working day is lost before anyone hears.
+ASSET_BLOCKED_HOURS = 4
+
+#: How far back to look for artifacts whose screen was never filled.
+OUTPUT_AUDIT_HOURS = 36
+
+#: Most artifacts to open in one sweep. The health job runs every ten minutes
+#: and decoding images is the only thing here that touches the disk, so this is
+#: a budget rather than a limit -- a backlog is drained over several sweeps.
+OUTPUT_AUDIT_LIMIT = 12
+
+
+def _asset_generation_blocked(conn: psycopg.Connection) -> list[Finding]:
+    """
+    An asset that is scheduled, has work waiting, and has produced nothing.
+
+    THE CHECK THAT WAS MISSING ON 2026-09-23. Generation for ginrummysuper
+    stopped at 00:06 UTC and was still stopped at 08:33 -- a `ScreenNotFound`
+    that escaped as an exception, dead-lettered, and tripped the failure
+    backoff. Every tick after that fired and skipped. `_cadence_gaps` counts a
+    skip as a living cadence, `_unresolved_dead_letters` waits 24h, and nothing
+    else looks at an ASSET. The operator found it by asking why there were no
+    new posts.
+
+    Deliberately asks the question from the OUTPUT end -- "has this asset
+    produced a variant lately" -- rather than from the error end. A backoff, a
+    crash loop, an empty model roster and a mis-set flag all look different in
+    the logs and identical here, which is the point: the operator's question is
+    "why is nothing coming out", not "which subsystem is unhappy".
+    """
+    # THE CLOCK STARTS WHEN THE WORK ARRIVES, not at the last job. The first
+    # version of this check measured "time since this asset last generated
+    # anything" and immediately reported word-match as blocked for 95.5h -- on
+    # two items created ten minutes earlier. The intervening days were an asset
+    # with NOTHING TO DO, which is not a fault, and a check that cannot tell
+    # those apart pages about healthy idleness. The question is how long work
+    # has been WAITING, and whether anything has been produced since it landed.
+    rows = conn.execute(
+        """
+        SELECT a.id, a.slug, count(ci.id) AS waiting, min(ci.created_at) AS since
+          FROM assets a
+          JOIN content_items ci ON ci.asset_id = a.id AND ci.status = 'planned'
+         WHERE a.status = 'active'
+         GROUP BY a.id, a.slug
+        HAVING min(ci.created_at) < now() - make_interval(hours => %s)
+         ORDER BY a.id
+        """,
+        (ASSET_BLOCKED_HOURS,),
+    ).fetchall()
+
+    findings: list[Finding] = []
+    for asset_id, slug, waiting, since in rows:
+        started = conn.execute(
+            """
+            SELECT count(*)
+              FROM generation_jobs gj
+              JOIN content_variants cv ON cv.id = gj.variant_id
+              JOIN content_items ci ON ci.id = cv.content_item_id
+             WHERE ci.asset_id = %s AND gj.started_at > %s
+            """,
+            (asset_id, since),
+        ).fetchone()[0]
+        if started:
+            # Work arrived and the asset HAS produced since. Whatever else is
+            # true, it is not blocked.
+            continue
+        age_h = float(
+            conn.execute(
+                "SELECT extract(epoch FROM (now() - %s)) / 3600.0", (since,)
+            ).fetchone()[0]
+        )
+        findings.append(
+            Finding(
+                kind="asset.generation_blocked",
+                subject=str(slug),
+                title=f"{slug} has {waiting} item(s) waiting and is generating nothing",
+                body=(
+                    f"{slug} has {waiting} planned item(s), the oldest waiting "
+                    f"{age_h:.1f}h (threshold {ASSET_BLOCKED_HOURS}h), and has "
+                    f"started NO generation job since that work arrived.\n\n"
+                    f"The scheduler may still be ticking: a failure backoff "
+                    f"SKIPS, and a skip is not a gap, so `cadence.gap` stays "
+                    f"quiet while an asset produces nothing for hours.\n\n"
+                    f"Start here:\n"
+                    f"  python -m ops.cadence_status\n"
+                    f"  python -m ops.health --dry-run\n"
+                    f"and check for unresolved dead letters on this asset -- "
+                    f"three in six hours benches it."
+                ),
+                detail={"asset": slug, "planned_waiting": int(waiting)},
+            )
+        )
+    return findings
+
+
+def _unfilled_key_in_artifact(conn: psycopg.Connection) -> list[Finding]:
+    """
+    A selected artifact whose product screen was never filled.
+
+    THE DEFECT THAT REACHED THE FEED TWICE. Items 88 and 94 published to
+    Instagram and Facebook showing a flat magenta rectangle where the game
+    should be, and all six gates passed them: `vision_qa` reports garbled text,
+    visible artifacts and warped logos, and an unfilled chroma key is none of
+    those. Item 91 scored 7 for aesthetics with every one of its six shots
+    blank.
+
+    This is the only check in this module that looks at PIXELS rather than
+    rows, and it exists because that is where the evidence was. The whole class
+    was found on 2026-09-22 by opening the artifact and looking at it; this
+    does the looking on a schedule.
+
+    Stills only, deliberately. A video would need frames decoded per clip, and
+    the cover frame -- which is what `qa_gates.video_still` already judges -- is
+    exactly the frame that fooled it on item 89. Checking cover frames here
+    would inherit that blind spot while costing real time, so the video lane is
+    covered at RENDER time by the per-clip placement instead.
+    """
+    rows = conn.execute(
+        """
+        SELECT cv.id, cv.content_item_id, cv.asset_path, ci.kind
+          FROM content_variants cv
+          JOIN content_items ci ON ci.id = cv.content_item_id
+         WHERE cv.is_selected
+           AND cv.asset_path IS NOT NULL
+           AND ci.kind = 'image'
+           AND cv.id > coalesce(
+                 (SELECT max((detail->>'variant_id')::int) FROM events
+                   WHERE category = 'health.output_audited'), 0)
+         ORDER BY cv.id
+         LIMIT %s
+        """,
+        (OUTPUT_AUDIT_LIMIT,),
+    ).fetchall()
+    if not rows:
+        return []
+
+    # Imported here rather than at module scope: this pulls numpy and Pillow in,
+    # and the health job runs every ten minutes whether or not there is an
+    # artifact to open.
+    from generation import gameplay
+
+    findings: list[Finding] = []
+    highest = 0
+    for variant_id, item_id, path, _kind in rows:
+        highest = max(highest, int(variant_id))
+        try:
+            if not gameplay.has_key_screen(path):
+                continue
+        except Exception:  # noqa: BLE001 - an unreadable file is not a finding
+            # Under the service this runs as SYSTEM and the durable directory is
+            # readable; a file that has aged out of a work dir is gone, not
+            # broken, and must not page.
+            continue
+        findings.append(
+            Finding(
+                kind="output.unfilled_key",
+                subject=f"variant:{variant_id}",
+                title=f"item {item_id} was selected with an unfilled product screen",
+                body=(
+                    f"Variant {variant_id} (content item {item_id}) is SELECTED "
+                    f"and its image still carries a key-coloured region big "
+                    f"enough to be a screen. The real capture was never placed, "
+                    f"so what would publish is the raw chroma key -- a flat "
+                    f"magenta rectangle where the product should be.\n\n"
+                    f"This is what items 88 and 94 put on Instagram and "
+                    f"Facebook on 2026-09-22. No QA gate catches it: a flat "
+                    f"magenta screen is not garbled text, an artifact or a "
+                    f"warped logo.\n\n"
+                    f"Look at it: {path}\n"
+                    f"Then decline it: ops.regenerate.decline_item"
+                ),
+                detail={"variant_id": int(variant_id), "content_item_id": int(item_id)},
+            )
+        )
+
+    if highest:
+        # A HIGH-WATER MARK RATHER THAN A RE-SCAN. Decoding every selected image
+        # on every sweep would grow without bound and re-page about artifacts
+        # already judged. The marker is an event so it survives restarts and is
+        # greppable, and it advances even when nothing was wrong -- otherwise a
+        # single clean sweep would re-open everything behind it.
+        log_event(
+            conn,
+            "health.output_audited",
+            variant_id=highest,
+            audited=len(rows),
+            flagged=len(findings),
+        )
+    return findings
+
+
 CHECKS = (
     _stalled_runs,
     _spend_refusals,
@@ -1724,6 +1928,8 @@ CHECKS = (
     _undecided_briefs,
     _link_click_stream,
     _cadence_gaps,
+    _asset_generation_blocked,
+    _unfilled_key_in_artifact,
 )
 
 
