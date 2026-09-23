@@ -19,8 +19,10 @@ re-roll real, each of which was false that morning:
   1. the refusal is recorded as a stochastic VERDICT, so the bounded re-render
      already built for gate noise picks it up;
   2. the provider jobs are CLOSED, so no later tick can resume them;
-  3. no artifact path is written, so the unplaced render can never be published
-     -- which is what items 88 and 94 did on 2026-09-22, to the live feed.
+  3. the render is never PUBLISHED unplaced -- which is what items 88 and 94
+     did on 2026-09-22, to the live feed;
+  4. and the refused variant is FINISHED rather than left pending, which the
+     first version of this fix got wrong and production caught within hours.
 
 THE THRESHOLD IS NOT THE FIX, and the last test is here to keep it that way.
 """
@@ -54,7 +56,7 @@ class FakeConn:
         return None
 
 
-def _refuse(kind: str = "image", exc: Exception | None = None) -> tuple[FakeConn, dict]:
+def _refuse(kind: str = "image", exc: Exception | None = None, render_path=None) -> tuple[FakeConn, dict]:
     conn = FakeConn()
     result = pipeline._refuse_unplaceable_screen(
         conn,
@@ -70,8 +72,17 @@ def _refuse(kind: str = "image", exc: Exception | None = None) -> tuple[FakeConn
         kind=kind,
         credits=Decimal("2"),
         cost_usd=Decimal("0.0660"),
+        render_path=render_path,
     )
     return conn, result
+
+
+@pytest.fixture
+def a_render(tmp_path):
+    """A real file on disk, because the refusal persists the bytes it names."""
+    path = tmp_path / "render.jpg"
+    Image.new("RGB", (64, 80), (120, 60, 110)).save(path)
+    return path
 
 
 def test_the_refusal_is_stochastic_so_the_bounded_re_render_takes_it():
@@ -106,19 +117,23 @@ def test_the_provider_jobs_are_closed_so_no_tick_can_resume_them():
     assert closed[0][1][0] == Decimal("0.0660")
 
 
-def test_no_artifact_path_is_written_so_the_unfilled_key_cannot_publish():
+def test_the_unfilled_key_cannot_publish():
     """
     Items 88 and 94 reached Instagram and Facebook as a flat magenta rectangle.
-    An unplaced render must never acquire a publishable path.
+    An unplaced render must never be publishable.
+
+    WHAT MAKES IT UNPUBLISHABLE IS `is_selected`, not the absence of a path --
+    and this test asserted the wrong one of those for about three hours. See
+    `test_the_refused_variant_is_FINISHED_not_left_pending_forever` for what
+    withholding the path actually caused.
     """
     conn, result = _refuse()
     variant_writes = [s for s in conn.statements if "UPDATE content_variants" in s[0]]
 
-    assert result["asset_path"] is None
+    assert result["is_selected"] is False
     assert result["cover_path"] is None
     assert len(variant_writes) == 1
     assert "is_selected = FALSE" in variant_writes[0][0]
-    assert "asset_path" not in variant_writes[0][0]
     assert qa_gates.all_passed(result["qa_json"]) is False
 
 
@@ -164,3 +179,43 @@ def test_the_key_threshold_is_not_loosened_to_paper_over_this(tmp_path):
     for level in (255, 180, 130):
         lit_key = np.full((10, 10, 3), (level, 0, level), dtype=np.uint8)
         assert gameplay._key_mask(lit_key).all(), f"real magenta at {level} must key"
+
+
+def test_the_refused_variant_is_FINISHED_not_left_pending_forever(a_render):
+    """
+    THE BUG THE FIRST VERSION OF THIS FIX SHIPPED, caught in production the
+    same morning and kept here so it cannot come back.
+
+    `pending_variants` uses `asset_path IS NULL` as its in-flight test, and
+    says why in its own docstring: "a variant that failed its gates is
+    FINISHED -- it has bytes, a qa_json and a deliberate is_selected = false.
+    Resuming those would re-run the gate models forever on an artifact already
+    judged unpublishable, which is a spend loop wearing the costume of a
+    retry."
+
+    The first version of `_refuse_unplaceable_screen` wrote `qa_json` and
+    `is_selected = FALSE` but left `asset_path` NULL, on the stated reasoning
+    that a null path stops the render being published. That reasoning was
+    wrong: `is_selected` is what stops publication, and a null path means
+    UNFINISHED. So all four of item 99's refused variants stayed in
+    `pending_variants`, were re-judged on every tick, and re-dead-lettered --
+    four dead letters for one exhausted item, which tripped the backoff gate
+    calibrated for three distinct faults.
+
+    The refusal must therefore RECORD A PATH. The render exists and is paid
+    for; refusing to publish it is `is_selected`'s job, not the path's.
+    """
+    conn, result = _refuse(render_path=a_render)
+    variant_writes = [s for s in conn.statements if "UPDATE content_variants" in s[0]]
+
+    assert len(variant_writes) == 1
+    sql = variant_writes[0][0]
+    assert "asset_path = %s" in sql, (
+        "the refusal must write asset_path or pending_variants re-queues this "
+        "variant on every tick -- the spend loop its docstring warns about"
+    )
+    assert "is_selected = FALSE" in sql
+    assert result["asset_path"] is not None, (
+        "a refused variant is FINISHED: it has bytes and a deliberate "
+        "is_selected = false"
+    )

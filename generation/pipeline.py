@@ -1037,6 +1037,9 @@ def generate_variant(
             kind=kind,
             credits=credits,
             cost_usd=cost_usd,
+            # The render that could not be placed, so the operator can OPEN the
+            # thing that was refused instead of reading a verdict about it.
+            render_path=downloaded[0] if downloaded else None,
         )
 
     if kind == "video":
@@ -1394,6 +1397,7 @@ def _refuse_unplaceable_screen(
     kind: str,
     credits: Decimal,
     cost_usd: Decimal,
+    render_path: Any = None,
 ) -> dict[str, Any]:
     """
     Record "this render had no screen to place gameplay on" as a refused variant.
@@ -1411,10 +1415,23 @@ def _refuse_unplaceable_screen(
     sums, and this refusal is exactly the kind of waste that review needs to be
     able to see.
 
-    NO ARTIFACT PATH IS WRITTEN. `asset_path` stays null, so nothing downstream
-    can mistake an unplaced render for a publishable one -- the property that
-    the two blank-magenta posts on 2026-09-22 violated by publishing the key
-    itself.
+    THE PATH IS WRITTEN, AND THE FIRST VERSION OF THIS FUNCTION GOT THAT WRONG.
+
+    It left `asset_path` NULL, reasoning that a render with no path cannot be
+    published. That reasoning was backwards. `is_selected = FALSE` is what stops
+    publication; `asset_path IS NULL` is `pending_variants`' test for work still
+    IN FLIGHT. So every refused variant stayed pending, was re-judged on the
+    next tick, failed on the same pixels and dead-lettered again -- four dead
+    letters for item 99's four attempts, which tripped a backoff gate calibrated
+    for three DISTINCT faults and benched the asset. Exactly the "spend loop
+    wearing the costume of a retry" that `pending_variants` warns about in its
+    own docstring, reintroduced by the fix for a different loop.
+
+    A refused variant is FINISHED: it has bytes, a verdict and a deliberate
+    `is_selected = false`, which is the same shape every gate-refused variant
+    has always had. The render is persisted out of the volatile work dir so the
+    operator can open the thing that was refused -- the durability that made
+    the 2026-09-22 blank-screen defect findable at all.
     """
     verdicts = {
         qa_gates.GAMEPLAY_SCREEN_KEY: {
@@ -1429,10 +1446,18 @@ def _refuse_unplaceable_screen(
             "cost_usd = %s WHERE id = %s",
             ((clip_credit * rate).quantize(Decimal("0.0001")), clip_job_id),
         )
+    kept = (
+        _persist_durable(
+            conn, render_path, content_item_id=content_item_id,
+            variant_id=variant_id, what="refused",
+        )
+        if render_path
+        else None
+    )
     conn.execute(
-        "UPDATE content_variants SET qa_json = %s, is_selected = FALSE, "
-        "generation_job_id = %s WHERE id = %s",
-        (_json(verdicts), generation_job_id, variant_id),
+        "UPDATE content_variants SET asset_path = %s, qa_json = %s, "
+        "is_selected = FALSE, generation_job_id = %s WHERE id = %s",
+        (str(kept) if kept else None, _json(verdicts), generation_job_id, variant_id),
     )
     _log_event(
         conn,
@@ -1454,7 +1479,7 @@ def _refuse_unplaceable_screen(
         "job_id": job_id,
         "job_ids": job_ids,
         "kind": kind,
-        "asset_path": None,
+        "asset_path": str(kept) if kept else None,
         "cover_path": None,
         "duration_s": None,
         "qa_json": verdicts,
