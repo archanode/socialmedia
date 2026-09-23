@@ -78,7 +78,12 @@ from generation import (
     pipeline,
 )
 from generation import text_overlays
-from generation.qa_gates import COMPLIANCE_KEY, GATE_ORDER, TEXT_FIDELITY_KEY
+from generation.qa_gates import (
+    COMPLIANCE_KEY,
+    GAMEPLAY_SCREEN_KEY,
+    GATE_ORDER,
+    TEXT_FIDELITY_KEY,
+)
 from sandbox.gates import SANDBOX_BLOCK_KEY
 from ops.brief_gate import (
     GATED_LANES,
@@ -240,6 +245,12 @@ PAUSED_LANES: frozenset[str] = frozenset()
 #:   render's noise -- the same script re-rendered draws the same objection).
 STOCHASTIC_GATES: tuple[str, ...] = tuple(g for g in GATE_ORDER if g != "safety") + (
     TEXT_FIDELITY_KEY,
+    # `gameplay_screen` -- the render carried no key-coloured phone screen, or
+    # held the phone the wrong way up. Stochastic in the strict sense this list
+    # means: it judges THIS render's pixels, and a fresh generation redraws
+    # them. See `qa_gates.GAMEPLAY_SCREEN_KEY` for the measurement that settled
+    # noise-vs-systematic before it was classified here.
+    GAMEPLAY_SCREEN_KEY,
 )
 
 #: How many TOTAL render attempts a stochastically-refused item gets, BY LANE.

@@ -939,60 +939,104 @@ def generate_variant(
             ),
         )
 
-    if shows_gameplay and kind == "video":
-        slug = _asset_slug_for_id(conn, asset_id)
-        config = gameplay.gameplay_config(slug)
-        recording = gameplay_video.recording_for(content_item_id, slug)
-        window = (
-            config.window_for(recording)
-            if recording is not None and config is not None
-            else None
-        )
-        if window is not None:
-            # PER CLIP, NOT PER CUT (2026-09-22). A cut legitimately mixes shots
-            # with a phone in them and shots without -- item 89 was four keyed
-            # clips and two of a physical card table -- and
-            # `place_gameplay_clip` raises `NoScreenInClip` on a shot with no
-            # key, correctly, since a scene with a little magenta in a corner is
-            # not a phone. Placing blindly across the whole cut therefore turned
-            # a repairable mixed cut into an aborted variant. Asked per clip,
-            # the keyed shots get real gameplay and the rest are left as shot.
-            placed: list[pathlib.Path] = []
-            for index, clip in enumerate(downloaded):
-                if not gameplay_video.clip_has_key_screen(clip):
-                    placed.append(clip)
-                    continue
-                placed.append(
-                    gameplay_video.place_gameplay_clip(
-                        clip,
-                        recording,
-                        work / f"gameplay-{job_id}-{index:02d}.mp4",
-                        require_orientation=config.required_orientation("phone"),
-                        fit=config.fit,
-                        window=window,
-                    )
-                )
-            downloaded = placed
-    elif shows_gameplay:
-        slug = _asset_slug_for_id(conn, asset_id)
-        config = gameplay.gameplay_config(slug)
-        # A manifest entry wins over a bare screenshot pick: it is the same file
-        # list, chosen by the same seed, but it also carries what the picture
-        # SHOWS -- and the copywriter was briefed from that description, so the
-        # words and the picture have to be about the same creative.
-        chosen = gameplay.creative_for(content_item_id, slug)
-        gameplay_source = gameplay.place_gameplay(
-            downloaded[0],
-            chosen.path if chosen else gameplay.screenshot_for(content_item_id, slug),
-            work / f"gameplay-{job_id}.jpg",
-            require_orientation=(
-                config.required_orientation(
-                    chosen.suits_surface if chosen else "phone"
-                )
-                if config
+    # A PLACEMENT THAT CANNOT HAPPEN IS A REFUSAL, NOT A CRASH (2026-09-23).
+    #
+    # `place_gameplay` and `place_gameplay_clip` both raise when the render
+    # carries no key-coloured screen, or holds the phone the wrong way up, and
+    # `place_gameplay`'s docstring has always called those "conditions for
+    # re-rolling rather than for publishing what it drew instead". Nothing
+    # implemented the re-roll. The exception escaped this function, failed the
+    # stage, and wrote a dead letter -- while the provider job stayed `running`,
+    # so the NEXT tick resumed the same job, re-downloaded the same completed
+    # render, and failed on the same pixels. ginrummysuper item 99 did exactly
+    # that every 30 minutes for eight hours: a deterministic failure against a
+    # fixed artifact, retried forever, which no retry can ever clear.
+    #
+    # Recorded as a verdict instead, it becomes an ordinary stochastic refusal
+    # and the bounded re-render already built for gate noise handles it -- four
+    # attempts on the image lane, two on video, then a terminal `gate_failed`
+    # that asks a human. The render is NEVER published unplaced: that is the
+    # blank-magenta defect that reached the feed twice on 2026-09-22.
+    #
+    # The video lane is wrapped too, although it pre-checks each clip with
+    # `clip_has_key_screen`. That check samples frames and says nothing about
+    # ORIENTATION, so `place_gameplay_clip` can still raise on a clip the
+    # pre-check passed -- the same infinite loop, one lane over.
+    try:
+        if shows_gameplay and kind == "video":
+            slug = _asset_slug_for_id(conn, asset_id)
+            config = gameplay.gameplay_config(slug)
+            recording = gameplay_video.recording_for(content_item_id, slug)
+            window = (
+                config.window_for(recording)
+                if recording is not None and config is not None
                 else None
-            ),
-            fit=(config.fit if config else "fill"),
+            )
+            if window is not None:
+                # PER CLIP, NOT PER CUT (2026-09-22). A cut legitimately mixes shots
+                # with a phone in them and shots without -- item 89 was four keyed
+                # clips and two of a physical card table -- and
+                # `place_gameplay_clip` raises `NoScreenInClip` on a shot with no
+                # key, correctly, since a scene with a little magenta in a corner is
+                # not a phone. Placing blindly across the whole cut therefore turned
+                # a repairable mixed cut into an aborted variant. Asked per clip,
+                # the keyed shots get real gameplay and the rest are left as shot.
+                placed: list[pathlib.Path] = []
+                for index, clip in enumerate(downloaded):
+                    if not gameplay_video.clip_has_key_screen(clip):
+                        placed.append(clip)
+                        continue
+                    placed.append(
+                        gameplay_video.place_gameplay_clip(
+                            clip,
+                            recording,
+                            work / f"gameplay-{job_id}-{index:02d}.mp4",
+                            require_orientation=config.required_orientation("phone"),
+                            fit=config.fit,
+                            window=window,
+                        )
+                    )
+                downloaded = placed
+        elif shows_gameplay:
+            slug = _asset_slug_for_id(conn, asset_id)
+            config = gameplay.gameplay_config(slug)
+            # A manifest entry wins over a bare screenshot pick: it is the same file
+            # list, chosen by the same seed, but it also carries what the picture
+            # SHOWS -- and the copywriter was briefed from that description, so the
+            # words and the picture have to be about the same creative.
+            chosen = gameplay.creative_for(content_item_id, slug)
+            gameplay_source = gameplay.place_gameplay(
+                downloaded[0],
+                chosen.path if chosen else gameplay.screenshot_for(content_item_id, slug),
+                work / f"gameplay-{job_id}.jpg",
+                require_orientation=(
+                    config.required_orientation(
+                        chosen.suits_surface if chosen else "phone"
+                    )
+                    if config
+                    else None
+                ),
+                fit=(config.fit if config else "fill"),
+            )
+    except (
+        gameplay.ScreenNotFound,
+        gameplay.ScreenWrongOrientation,
+        gameplay_video.NoScreenInClip,
+    ) as exc:
+        return _refuse_unplaceable_screen(
+            conn,
+            exc,
+            content_item_id=content_item_id,
+            variant_id=variant_id,
+            generation_job_id=generation_job_id,
+            generation_job_ids=generation_job_ids,
+            clip_credits=clip_credits,
+            rate=rate,
+            job_id=job_id,
+            job_ids=job_ids,
+            kind=kind,
+            credits=credits,
+            cost_usd=cost_usd,
         )
 
     if kind == "video":
@@ -1330,6 +1374,91 @@ def generate_variant(
         "duration_s": duration_s,
         "qa_json": verdicts,
         "is_selected": selected,
+        "credits": credits,
+        "cost_usd": cost_usd,
+    }
+
+
+def _refuse_unplaceable_screen(
+    conn: Any,
+    exc: Exception,
+    *,
+    content_item_id: int,
+    variant_id: int,
+    generation_job_id: int,
+    generation_job_ids: list[int],
+    clip_credits: list[Decimal],
+    rate: Decimal,
+    job_id: str | None,
+    job_ids: list[str],
+    kind: str,
+    credits: Decimal,
+    cost_usd: Decimal,
+) -> dict[str, Any]:
+    """
+    Record "this render had no screen to place gameplay on" as a refused variant.
+
+    Returns the same shape `generate_variant` returns, with `is_selected` False
+    and a `qa_gates.GAMEPLAY_SCREEN_KEY` verdict, so the caller's existing bounded
+    re-render treats it like any other stochastic gate refusal.
+
+    THE PROVIDER JOBS ARE CLOSED HERE, and that is the half that breaks the
+    loop rather than merely reporting it. The render is finished and paid for;
+    leaving the rows `running` is what made `pending_variants` resume the same
+    job on the next tick and fail on the identical pixels, forever. They are
+    completed with their REAL cost, because the credits were genuinely spent --
+    writing zero would understate the burn in the column 03-06's pricing review
+    sums, and this refusal is exactly the kind of waste that review needs to be
+    able to see.
+
+    NO ARTIFACT PATH IS WRITTEN. `asset_path` stays null, so nothing downstream
+    can mistake an unplaced render for a publishable one -- the property that
+    the two blank-magenta posts on 2026-09-22 violated by publishing the key
+    itself.
+    """
+    verdicts = {
+        qa_gates.GAMEPLAY_SCREEN_KEY: {
+            "passed": False,
+            "skipped": False,
+            "reason": f"{type(exc).__name__}: {exc}"[:2000],
+        }
+    }
+    for clip_job_id, clip_credit in zip(generation_job_ids, clip_credits):
+        conn.execute(
+            "UPDATE generation_jobs SET status = 'completed', completed_at = now(), "
+            "cost_usd = %s WHERE id = %s",
+            ((clip_credit * rate).quantize(Decimal("0.0001")), clip_job_id),
+        )
+    conn.execute(
+        "UPDATE content_variants SET qa_json = %s, is_selected = FALSE, "
+        "generation_job_id = %s WHERE id = %s",
+        (_json(verdicts), generation_job_id, variant_id),
+    )
+    _log_event(
+        conn,
+        "generation.screen_unplaceable",
+        content_item_id=content_item_id,
+        variant_id=variant_id,
+        kind=kind,
+        error=f"{type(exc).__name__}: {exc}"[:2000],
+        detail=(
+            "the render carried no key-coloured screen to place gameplay on; "
+            "refused as a stochastic verdict so the bounded re-render can "
+            "re-roll it, rather than publishing the unfilled key"
+        ),
+    )
+    return {
+        "variant_id": variant_id,
+        "generation_job_id": generation_job_id,
+        "generation_job_ids": generation_job_ids,
+        "job_id": job_id,
+        "job_ids": job_ids,
+        "kind": kind,
+        "asset_path": None,
+        "cover_path": None,
+        "duration_s": None,
+        "qa_json": verdicts,
+        "is_selected": False,
         "credits": credits,
         "cost_usd": cost_usd,
     }

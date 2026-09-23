@@ -128,6 +128,35 @@ COMPLIANCE_KEY = "compliance"
 #: Present-and-failing is a failure; absent means no text was requested.
 TEXT_FIDELITY_KEY = "text_fidelity"
 
+#: Where "the render had no usable phone screen to place gameplay on" lands.
+#:
+#: NOT a sixth member of `GATE_ORDER`, for the reason `COMPLIANCE_KEY` and
+#: `TEXT_FIDELITY_KEY` both give: it judges something that is not always there.
+#: Only an item with `shows_gameplay` needs a key-coloured screen at all, and
+#: padding the order with a gate that legitimately does not apply makes
+#: `all_passed` fail every scene without a phone in it.
+#:
+#: WHY IT IS A VERDICT RATHER THAN AN EXCEPTION, 2026-09-23. `place_gameplay`
+#: raises `ScreenNotFound` when the render carries no key region, and its own
+#: docstring has always called that "a condition for re-rolling rather than for
+#: publishing what it drew instead". Nothing implemented the re-roll: the
+#: exception escaped the stage, wrote a dead letter, and left the provider job
+#: `running`, so every later tick re-polled THE SAME completed render, failed
+#: identically, and dead-lettered again. ginrummysuper item 99 did that for
+#: eight hours -- a deterministic failure on a fixed artifact, retried forever,
+#: which is the shape `dadb786` already found once and no retry can ever clear.
+#:
+#: Recorded here instead, it is a STOCHASTIC refusal (see `STOCHASTIC_GATES` in
+#: the generation stage) and the ordinary bounded re-render handles it: a fresh
+#: render legitimately draws a fresh screen. MEASURED before choosing that --
+#: item 99's screen peaked at a chroma spread of 79 against the required 80,
+#: while item 96's render from a near-identical night-kitchen prompt keyed
+#: cleanly and published. So the miss is render noise, not a prompt that cannot
+#: work, and a re-roll is the honest response. The threshold itself must NOT be
+#: relaxed to cover it: at a spread of 65 Gin Rummy Super's own UI purples read
+#: as key, and item 99's screen averaged 62, so no cutoff separates them.
+GAMEPLAY_SCREEN_KEY = "gameplay_screen"
+
 #: Byte budget for the copy handed to the TEXT gate, and why it is a byte
 #: budget rather than an edge length.
 #:
@@ -1450,6 +1479,13 @@ def all_passed(verdicts: dict[str, dict[str, Any]]) -> bool:
     # mismatch is the failure REQ-025's amendment is conditional on catching,
     # so it is fatal here rather than advisory.
     if verdicts.get(TEXT_FIDELITY_KEY, {}).get("passed") is False:
+        return False
+    # Same present-or-absent rule again. An item that needed a phone screen and
+    # did not get one must never be selectable: the alternative is publishing
+    # the unfilled key, which is exactly the defect that reached the feed twice
+    # on 2026-09-22 (items 88 and 94). Absent means this render never needed a
+    # screen placed on it.
+    if verdicts.get(GAMEPLAY_SCREEN_KEY, {}).get("passed") is False:
         return False
     # BLOCKING_GATES, not GATE_ORDER. Every gate in GATE_ORDER still RUNS and
     # is still recorded -- `run_gates` walks that tuple and is unchanged -- but
