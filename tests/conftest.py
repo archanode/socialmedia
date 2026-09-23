@@ -369,7 +369,23 @@ def _migrated_database():
     Autouse and session-scoped: no DB-touching test in this suite is meaningful
     against an unmigrated database, so making it opt-out rather than opt-in
     removes a whole class of confusing failure.
+
+    `MEDIA_TESTS_NESTED=1` SKIPS IT, and the reason is a deadlock rather than
+    speed. `maintenance/proof.py` runs one named test inside a git worktree to
+    prove a maintainer patch goes red-then-green, and that is pytest inside
+    pytest. This fixture takes a SESSION-LEVEL ADVISORY LOCK; the outer session
+    holds it, the inner one polls `pg_try_advisory_lock` forever, and the inner
+    run hangs until its timeout -- measured 2026-09-23 at the full 900s, three
+    times, for 45 minutes of nothing. Any nested run hits it.
     """
+    import os as _os_probe
+
+    if _os_probe.environ.get("MEDIA_TESTS_NESTED") == "1":
+        # The outer session already migrated this database and holds the lock.
+        # A nested run wants the schema, not a second migration of it.
+        yield
+        return
+
     # D-22 as amended: the store is ops.secrets (machine-scoped DPAPI), not
     # keyring. The DPAPI migration repointed every source call site but left
     # these two test call sites on `import keyring` while uninstalling the
