@@ -234,3 +234,32 @@ def test_both_checks_are_registered(clean_b5_tables):
     """
     assert health._asset_generation_blocked in health.CHECKS
     assert health._unfilled_key_in_artifact in health.CHECKS
+
+
+def test_a_parked_undirected_item_is_visible(clean_b5_tables):
+    """
+    THE GAP 3d09c11 OPENED, found within an hour of its refusal first firing.
+
+    That commit refuses a brief which puts a device in shot and directs no
+    chroma key -- correct, and it saved ~$1.65 of clips on item 103 at 21:02.
+    Its message then claimed "a later tick re-briefs it with a fresh roll".
+    Asserted, not verified, and false: `STATUS_UNDIRECTED` is deliberately kept
+    out of `GENERATION_INPUT_STATUSES`, so the item PARKS. Nothing re-briefs
+    it, no check named the status, and `ops/discard_items.py` was the only tool
+    that mentioned it.
+
+    A refusal that silently parks work forever turns a bad post into a missing
+    one -- quieter, and therefore worse than the thing it replaced.
+    """
+    conn = clean_b5_tables
+    asset_id = _seed_asset(conn, "parked-asset")
+    conn.execute(
+        "INSERT INTO content_items (asset_id, kind, status, created_at) "
+        "VALUES (%s, 'video', 'undirected', now() - make_interval(secs => %s))",
+        (asset_id, (health.ASSET_BLOCKED_HOURS + 1) * 3600.0),
+    )
+
+    findings = health._asset_generation_blocked(conn)
+
+    assert [f.kind for f in findings] == ["asset.generation_blocked"]
+    assert "parked-asset" in findings[0].subject

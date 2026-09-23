@@ -1748,6 +1748,19 @@ def _asset_generation_blocked(conn: psycopg.Connection) -> list[Finding]:
     crash loop, an empty model roster and a mis-set flag all look different in
     the logs and identical here, which is the point: the operator's question is
     "why is nothing coming out", not "which subsystem is unhappy".
+
+    `undirected` COUNTS AS WAITING, and finding out why is the reason this
+    sentence exists. 3d09c11's refusal -- a brief that puts a device in shot
+    and directs no chroma key -- fired in production for the first time at
+    21:02 on item 103 and worked exactly as intended, refusing before ~$1.65 of
+    clips were rendered. Its commit message then claimed "a later tick
+    re-briefs it". That was asserted, not verified, and it is FALSE:
+    `STATUS_UNDIRECTED` is deliberately kept out of
+    `GENERATION_INPUT_STATUSES`, so a refused item PARKS. Nothing re-briefs it,
+    no health check named `undirected`, and the only tool that mentions the
+    status is `ops/discard_items.py`. A refusal that silently parks work
+    forever converts a bad post into a missing one, which is quieter and
+    therefore worse. Counting it here is what makes the park visible.
     """
     # THE CLOCK STARTS WHEN THE WORK ARRIVES, not at the last job. The first
     # version of this check measured "time since this asset last generated
@@ -1760,7 +1773,8 @@ def _asset_generation_blocked(conn: psycopg.Connection) -> list[Finding]:
         """
         SELECT a.id, a.slug, count(ci.id) AS waiting, min(ci.created_at) AS since
           FROM assets a
-          JOIN content_items ci ON ci.asset_id = a.id AND ci.status = 'planned'
+          JOIN content_items ci ON ci.asset_id = a.id
+                               AND ci.status IN ('planned', 'undirected')
          WHERE a.status = 'active'
          GROUP BY a.id, a.slug
         HAVING min(ci.created_at) < now() - make_interval(hours => %s)
