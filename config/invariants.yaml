@@ -26,7 +26,7 @@
 # of $146-336/month, so this breaker sits roughly 4x above expected spend. It
 # is a runaway-detector, not a budget. Lowering it is a one-line change here.
 spend_cap_usd: 300
-spend_cap_window_days: 7
+spend_cap_window_days: 30
 
 # --- Higgsfield credit -> USD (REQ-009, feeds the same breaker) --------------
 # Generation is billed in CREDITS against a monthly subscription allowance, not
@@ -90,7 +90,13 @@ higgsfield_credit_usd_rate: 0.033
 # refuses when remaining credits fall below this, so the error direction is a
 # visible refusal the operator can relax -- not silent overspend.
 # NOT a measurement. Revisit against a real burn rate once generation has run.
-higgsfield_credit_reserve_floor: 300
+# LOWERED 300 -> 200 by the operator 2026-09-14, after the first real burn.
+# Generation hard-stopped at 286.1 credits (Ultra plan) and every tick failed
+# CreditBalanceExhausted. The 300 figure was `[ASSUMED]` on 2026-09-08 and its
+# own note said "revisit against a real burn rate once generation has run" --
+# it has, and it showed the floor made video impossible in principle: at 316
+# credits only ~16 were usable and one five-clip video needs 50.
+higgsfield_credit_reserve_floor: 100
 
 # --- Generation trigger cadence (REQ-009, T-03-22) --------------------------
 # Whether the scheduler registers a recurring `generation` trigger at all.
@@ -283,7 +289,7 @@ pooling_shrinkage_k: 20         # CHANGED from 10 -- Note B
 # strategy updates freeze "for the defined window" as though one existed.
 # 06-RESEARCH confirmed by direct search that `step_change`, `freeze` and
 # `rollback` appear nowhere in this file, in the brief, or in REQUIREMENTS.md.
-step_change_freeze_cycles: 1
+step_change_freeze_cycles: 4
 
 # --- Step-change detection sensitivity (Phase 6, REQ-024) -------------------
 # How large a departure has to be before it is called a platform step-change
@@ -467,12 +473,20 @@ persona_calibration_improvement_threshold: 0.05
 # where the missing value and the safe value coincide, so raising would buy
 # nothing except a scheduler that cannot start.
 #
-# False today, and not merely as a default: the learning loop has nothing to
-# learn from. Production holds zero rows in metrics_timeseries, post_scores,
-# posteriors and playbook (verified 2026-09-06), and six of the numbers this
-# file governs are null. A recurring trigger would run a pipeline that correctly
-# refuses, on a cadence, forever.
-learning_trigger_enabled: false
+# ENABLED 2026-09-16. The 09-06 justification below no longer holds, and is
+# kept only so the change is legible: it read "Production holds zero rows in
+# metrics_timeseries, post_scores, posteriors and playbook (verified
+# 2026-09-06), and six of the numbers this file governs are null."
+#
+# Today metrics_timeseries holds 324 rows collected daily, every governance key
+# this file owns resolves (ops.validate_invariants), and the boost-contamination
+# blocker shipped: publications.boosted_at exists and learning/scoring.py
+# excludes boosted windows in two places.
+#
+# Enabling starts SCORING. It does NOT license strategy changes -- those stay
+# gated by REQ-005's evidence threshold and the 0.80 posterior bar, which is
+# why it is safe to switch on before there are 20 scored posts to look at.
+learning_trigger_enabled: true
 
 # --- Exploration floor -------------------------------------------------------
 # Minimum share of output reserved for exploration, so the loop cannot collapse
