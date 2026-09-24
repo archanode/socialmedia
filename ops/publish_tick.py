@@ -106,6 +106,12 @@ def due_for_publication(conn: Any, asset_id: int, *, limit: int) -> list[int]:
          WHERE i.asset_id = %s
            AND i.status = 'generated'
            AND (i.planned_for IS NULL OR i.planned_for <= now())
+           -- A TEST CAMPAIGN POST IS NEVER PUBLISHED (migration 035).
+           -- Excluded BY NAME rather than by having no slot: the
+           -- `planned_for IS NULL` arm above means "due now", so an
+           -- unscheduled test post is the one shape that would reach a live
+           -- brand account immediately.
+           AND NOT i.is_test
            AND NOT EXISTS (
                  SELECT 1 FROM approvals a
                   WHERE a.content_item_id = i.id AND a.decision IS NULL
@@ -142,6 +148,12 @@ def decided_awaiting_publish(conn: Any, asset_id: int, *, limit: int) -> list[in
           FROM content_items i
          WHERE i.asset_id = %s
            AND i.status = 'generated'
+           -- A TEST CAMPAIGN POST IS NEVER PUBLISHED (migration 035).
+           -- Excluded BY NAME rather than by having no slot: the
+           -- `planned_for IS NULL` arm above means "due now", so an
+           -- unscheduled test post is the one shape that would reach a live
+           -- brand account immediately.
+           AND NOT i.is_test
            AND EXISTS (
                  SELECT 1 FROM approvals a
                   WHERE a.content_item_id = i.id AND a.decision = 'approved'
@@ -182,6 +194,12 @@ def retryable_failed_items(
           JOIN publications p ON p.content_item_id = i.id
          WHERE i.asset_id = %s
            AND i.status = 'approved'
+           -- A TEST CAMPAIGN POST IS NEVER PUBLISHED (migration 035).
+           -- Excluded BY NAME rather than by having no slot: the
+           -- `planned_for IS NULL` arm above means "due now", so an
+           -- unscheduled test post is the one shape that would reach a live
+           -- brand account immediately.
+           AND NOT i.is_test
            AND p.status = 'failed'
            AND NOT EXISTS (
                  SELECT 1 FROM write_ahead_intents w

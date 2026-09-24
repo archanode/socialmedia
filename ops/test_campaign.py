@@ -1,0 +1,247 @@
+"""
+Try a strategy on a channel without scheduling it, then promote it if it works.
+
+Operator, 2026-09-24: "a test enviorment where i can push with you new post
+strategy/tactics to any of the channels, without scheduling it, just in order
+to see the result, and if succesful to be able to replace existing scheduled
+posts in any of the channels."
+
+    create()   an item flagged `is_test`, generated on demand, never published
+    promote()  it takes a scheduled item's slot; that item is PUSHED BACK, not
+               declined -- "the old one is not declined it is just pushed after
+               the new one"
+
+WHY `is_test` AND NOT AN EMPTY `planned_for`. "Unscheduled" is the obvious
+encoding and it is the one that publishes immediately: `ops/publish_tick.py`
+offers anything matching `planned_for IS NULL OR planned_for <= now()`, so a
+slotless item is not "not due", it is "due now". The flag is excluded by name
+in all three of that module's selection queries.
+
+WHY NOTHING IS DECLINED ON PROMOTION. The operator's rule, and it is the right
+one economically: a scheduled post that gets bumped has already cost a brief,
+a render and its gate calls. Declining it to make room would throw that away to
+gain nothing -- the slot is the scarce thing, not the content. So the displaced
+item and everything behind it shift one slot later, and the calendar keeps its
+spacing.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from typing import Any
+
+from db.client import log_event
+
+__all__ = [
+    "NoSlotToTake",
+    "NotATestItem",
+    "PromotionResult",
+    "create_test_item",
+    "list_test_items",
+    "promote",
+]
+
+
+class NotATestItem(ValueError):
+    """Promotion was asked for something that is not a test post."""
+
+
+class NoSlotToTake(ValueError):
+    """There is no scheduled item on that channel to take a slot from."""
+
+
+@dataclasses.dataclass(frozen=True)
+class PromotionResult:
+    """What promoting one test item changed."""
+
+    promoted_item_id: int
+    took_slot_from: int
+    slot: Any
+    shifted: tuple[int, ...]
+
+    def __str__(self) -> str:
+        return (
+            f"item {self.promoted_item_id} took item {self.took_slot_from}'s "
+            f"slot ({self.slot}); {len(self.shifted)} item(s) pushed back"
+        )
+
+
+def create_test_item(
+    conn: Any, *, asset_id: int, tactic_id: int | None, kind: str
+) -> int:
+    """
+    One unscheduled, unpublishable item for a strategy the operator is trying.
+
+    `planned_for` is NULL and that is safe ONLY because `is_test` is set in the
+    same INSERT -- see the module docstring. The two are written together
+    deliberately: a test item that existed for even one tick without its flag
+    would be a live post waiting for the publish cadence.
+    """
+    row = conn.execute(
+        "INSERT INTO content_items (asset_id, tactic_id, kind, status, is_test) "
+        "VALUES (%s, %s, %s, 'planned', TRUE) RETURNING id",
+        (asset_id, tactic_id, kind),
+    ).fetchone()
+    item_id = int(row[0])
+    log_event(
+        conn,
+        "test_campaign.item_created",
+        content_item_id=item_id,
+        asset_id=asset_id,
+        kind=kind,
+        why="a test-campaign post: generated on demand, never published",
+    )
+    return item_id
+
+
+def list_test_items(conn: Any, *, asset_id: int | None = None) -> list[dict]:
+    """
+    Everything on the dashboard's test-campaign tab, newest first.
+
+    Returns the variant's artifact path and caption alongside the item, because
+    the operator's question is "what does it look like" and an item id does not
+    answer it.
+    """
+    rows = conn.execute(
+        """
+        SELECT i.id, i.asset_id, a.slug, i.kind, i.status, i.created_at,
+               v.id, v.asset_path, v.caption_text, v.is_selected
+          FROM content_items i
+          JOIN assets a ON a.id = i.asset_id
+          LEFT JOIN content_variants v
+                 ON v.content_item_id = i.id AND v.is_selected
+         WHERE i.is_test
+           AND (%s IS NULL OR i.asset_id = %s)
+         ORDER BY i.created_at DESC, i.id DESC
+        """,
+        (asset_id, asset_id),
+    ).fetchall()
+    return [
+        {
+            "content_item_id": r[0],
+            "asset_id": r[1],
+            "asset_slug": r[2],
+            "kind": r[3],
+            "status": r[4],
+            "created_at": r[5],
+            "variant_id": r[6],
+            "asset_path": r[7],
+            "caption": r[8],
+            "ready": bool(r[9]),
+        }
+        for r in rows
+    ]
+
+
+def promote(
+    conn: Any, test_item_id: int, *, channel_id: int, author: str
+) -> PromotionResult:
+    """
+    Give a test item the next scheduled slot on a channel; push the rest back.
+
+    NOTHING IS DECLINED. The item that held the slot keeps its content, its
+    variant and its gates, and moves to the slot behind it -- and so on down the
+    line, so the calendar's spacing is preserved rather than collapsing two
+    posts onto one timestamp.
+
+    THE SHIFT IS A ROTATION, NOT A REWRITE. Each displaced item takes the NEXT
+    item's timestamp, and the last one is pushed by the gap it already had. That
+    keeps every slot a timestamp the calendar allocator actually chose, rather
+    than inventing arithmetic the frequency rules never agreed to -- REQ-012's
+    exploration quota and the per-channel frequency are both expressed in those
+    slots.
+
+    Commits nothing: the caller owns the transaction, so the promotion and its
+    event land together or not at all.
+    """
+    row = conn.execute(
+        "SELECT asset_id, is_test, status FROM content_items WHERE id = %s",
+        (test_item_id,),
+    ).fetchone()
+    if row is None:
+        raise NotATestItem(f"item {test_item_id} does not exist")
+    asset_id, is_test, status = int(row[0]), bool(row[1]), row[2]
+    if not is_test:
+        raise NotATestItem(
+            f"item {test_item_id} is not a test-campaign post. Promotion "
+            f"assigns a calendar slot, and an item that already has one would "
+            f"end up holding two."
+        )
+
+    # The scheduled queue on this channel's asset, in slot order. Test items are
+    # excluded: one test post cannot take another's slot, because a test post
+    # has none to give.
+    scheduled = conn.execute(
+        """
+        SELECT i.id, i.planned_for
+          FROM content_items i
+         WHERE i.asset_id = %s
+           AND NOT i.is_test
+           AND i.planned_for IS NOT NULL
+           AND i.status NOT IN (
+               'published', 'declined', 'discarded', 'cancelled',
+               'gate_failed', 'refused', 'generation_failed'
+           )
+         ORDER BY i.planned_for, i.id
+        """,
+        (asset_id,),
+    ).fetchall()
+    if not scheduled:
+        raise NoSlotToTake(
+            f"asset {asset_id} has no scheduled item to take a slot from, so "
+            f"there is nothing for item {test_item_id} to go in front of. Let "
+            f"the calendar plan a week first."
+        )
+
+    slots = [r[1] for r in scheduled]
+    ids = [int(r[0]) for r in scheduled]
+    target_slot = slots[0]
+    displaced = ids[0]
+
+    # Rotate: every scheduled item moves to the slot of the one behind it. The
+    # last keeps its own spacing by being pushed the gap it already had, so a
+    # weekly cadence stays weekly rather than collapsing onto the final slot.
+    shifted: list[int] = []
+    for index, item_id in enumerate(ids):
+        if index + 1 < len(slots):
+            new_slot = slots[index + 1]
+        elif len(slots) >= 2:
+            gap = slots[-1] - slots[-2]
+            new_slot = slots[-1] + gap
+        else:
+            # One scheduled item and nothing to measure a gap with. A week is
+            # the calendar's own planning horizon, so it is the honest default
+            # rather than an invented interval.
+            new_slot = conn.execute(
+                "SELECT %s::timestamptz + interval '7 days'", (slots[-1],)
+            ).fetchone()[0]
+        conn.execute(
+            "UPDATE content_items SET planned_for = %s WHERE id = %s",
+            (new_slot, item_id),
+        )
+        shifted.append(item_id)
+
+    conn.execute(
+        "UPDATE content_items SET is_test = FALSE, planned_for = %s WHERE id = %s",
+        (target_slot, test_item_id),
+    )
+    log_event(
+        conn,
+        "test_campaign.promoted",
+        content_item_id=test_item_id,
+        channel_id=channel_id,
+        took_slot_from=displaced,
+        slot=str(target_slot),
+        shifted=shifted,
+        author=author,
+        why=(
+            "operator promoted a tested post into the schedule; the item that "
+            "held the slot was pushed back, not declined"
+        ),
+    )
+    return PromotionResult(
+        promoted_item_id=test_item_id,
+        took_slot_from=displaced,
+        slot=target_slot,
+        shifted=tuple(shifted),
+    )
