@@ -1,0 +1,94 @@
+{#
+  Test-campaign posts: generated on demand, shown here, never published.
+
+  The guarantee is NOT in this template. Every row is a `content_items` row
+  with `is_test` set, and all three selection queries in `ops/publish_tick.py`
+  exclude that column by name -- so the publish path cannot reach these posts
+  even if this page is wrong.
+
+  Worth stating because the intuitive design would have been the dangerous
+  one: "unscheduled" is the obvious encoding, and the publish tick offers
+  anything matching `planned_for IS NULL OR planned_for <= now()`. A test post
+  with no slot is not "not due", it is "due now".
+
+  THE ARTIFACT IS A PATH, NOT AN IMAGE. `posts_section.html` makes the
+  argument: serving arbitrary paths off a column would be a file-read
+  primitive reachable by anything on the tailnet.
+#}
+<section id="test-campaign-section" class="panel" aria-labelledby="test-campaign-heading">
+  <h2 id="test-campaign-heading">Test Campaign — not published</h2>
+
+  {% if error %}
+  <p class="warning-line">{{ error }}</p>
+  {% endif %}
+
+  {% if test_rows %}
+  <p>
+    {{ test_rows | length }} test post(s). None of these can publish; pushing
+    one schedules it and moves the post that held that slot back one place.
+  </p>
+
+  <table>
+    <thead>
+      <tr>
+        <th scope="col">Item</th>
+        <th scope="col">Asset</th>
+        <th scope="col">Kind</th>
+        <th scope="col">Status</th>
+        <th scope="col">Caption</th>
+        <th scope="col">Artifact</th>
+        <th scope="col">Push</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in test_rows %}
+      <tr>
+        <td>{{ row.content_item_id }}</td>
+        <td>{{ row.asset_slug }}</td>
+        <td>{{ row.kind }}</td>
+        <td>
+          {{ row.status }}
+          {%- if not row.ready %} <span class="muted">(no variant yet)</span>{% endif %}
+        </td>
+        <td>{{ (row.caption or "") | truncate(140) }}</td>
+        <td class="path">{{ row.asset_path or "—" }}</td>
+        <td>
+          {#
+            A post with no selected variant has nothing to look at, so there is
+            nothing to approve yet. An asset with no active channel has nowhere
+            to be pushed. Both render as a disabled control with the reason
+            rather than a button that fails when pressed.
+          #}
+          {% set channels = test_channels.get(row.asset_id, []) %}
+          {% if not row.ready %}
+            <span class="muted">still generating</span>
+          {% elif not channels %}
+            <span class="muted">no active channel</span>
+          {% else %}
+          <form
+            hx-post="/test-campaign/{{ row.content_item_id }}/push"
+            hx-target="#test-campaign-section"
+            hx-swap="outerHTML"
+          >
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <select name="channel_id" aria-label="Channel to push into">
+              {% for ch in channels %}
+              <option value="{{ ch.id }}">{{ ch.platform }} {{ ch.handle }}</option>
+              {% endfor %}
+            </select>
+            <button type="submit">Push campaign</button>
+          </form>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">
+    No test posts. Create one with
+    <code>ops/test_campaign.py</code> to try a strategy on a channel without
+    scheduling it.
+  </p>
+  {% endif %}
+</section>

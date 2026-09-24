@@ -1,0 +1,21 @@
+{#
+  Test Campaign on its own page. A thin wrapper around
+  `test_campaign_section.html` -- the section markup exists once so the push
+  button's HTMX swap and a future composed home page cannot drift, matching
+  `posts.html` / `team.html`.
+#}
+{% extends "base.html" %}
+{% block title %}Test Campaign — Media System{% endblock %}
+
+{% block content %}
+<h1>
+  Test Campaign —
+  {{ selected_asset.name if selected_asset else "Whole portfolio" }}
+</h1>
+<p class="muted">
+  Generated to be looked at. <strong>Nothing here publishes.</strong>
+  Pushing one gives it the next scheduled slot on the channel; the post that
+  held that slot moves back one place rather than being declined.
+</p>
+{% include "test_campaign_section.html" %}
+{% endblock %}

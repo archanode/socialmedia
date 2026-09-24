@@ -111,7 +111,17 @@ def list_test_items(conn: Any, *, asset_id: int | None = None) -> list[dict]:
           LEFT JOIN content_variants v
                  ON v.content_item_id = i.id AND v.is_selected
          WHERE i.is_test
-           AND (%s IS NULL OR i.asset_id = %s)
+           -- CAST, because an untyped placeholder compared against NULL gives
+           -- Postgres nothing to infer from and it raises
+           -- IndeterminateDatatype. Found by calling this from the dashboard
+           -- route, the only caller that passes None -- every test passed a
+           -- real asset_id, so eleven were green against a query that could
+           -- not run in production.
+           --
+           -- And the first fix for THAT wrote the placeholder token into this
+           -- comment, where psycopg counted it as a third parameter. A comment
+           -- is not inert to a driver that scans the whole string.
+           AND (%s::bigint IS NULL OR i.asset_id = %s::bigint)
          ORDER BY i.created_at DESC, i.id DESC
         """,
         (asset_id, asset_id),
@@ -168,23 +178,55 @@ def promote(
             f"end up holding two."
         )
 
-    # The scheduled queue on this channel's asset, in slot order. Test items are
-    # excluded: one test post cannot take another's slot, because a test post
-    # has none to give.
+    # THE QUEUE ON THIS CHANNEL, not on the asset. An item's channel is
+    # reachable only through `tactic_id -> tactics.strategy_id ->
+    # strategies.channel_id`; `content_items` carries no channel column, and
+    # the first version of this query ignored the chain and scoped by asset.
+    #
+    # That was not a tidiness problem. clickbid plans BOTH its channels at the
+    # SAME timestamps, so an asset-wide rotation moved each item to the slot of
+    # the one behind it -- which held the identical timestamp -- and the
+    # displaced post did not move at all. Measured on real data: item 119 took
+    # item 113's 09-28 17:00 slot and 113 stayed at 09-28 17:00, two posts on
+    # one timestamp. Within a single channel the slots are distinct, which is
+    # what makes the rotation mean something.
+    #
+    # Test items are excluded: one test post cannot take another's slot,
+    # because a test post has none to give.
     scheduled = conn.execute(
         """
         SELECT i.id, i.planned_for
           FROM content_items i
-         WHERE i.asset_id = %s
+          JOIN tactics t ON t.id = i.tactic_id
+          JOIN strategies s ON s.id = t.strategy_id
+         WHERE s.channel_id = %s
+           AND i.asset_id = %s
            AND NOT i.is_test
            AND i.planned_for IS NOT NULL
            AND i.status NOT IN (
                'published', 'declined', 'discarded', 'cancelled',
                'gate_failed', 'refused', 'generation_failed'
            )
+           -- ALREADY POSTED IS DECIDED BY `publications`, NOT BY STATUS.
+           --
+           -- This system leaves a posted item at status `approved` and records
+           -- the fact in `publications`; 'published' as a STATUS is not what
+           -- the publish tick writes. So the status list above -- which reads
+           -- like it covers this -- excludes almost nothing that has actually
+           -- gone out, and the first version of this query offered clickbid
+           -- item 69's slot for reuse: a post live on two channels since
+           -- 09-18. Shifting it would rewrite when a published post was
+           -- supposed to publish.
+           --
+           -- Found by running the push button against real data. The test that
+           -- was meant to cover it seeded `status='published'` and passed,
+           -- against a value production does not use.
+           AND NOT EXISTS (
+                 SELECT 1 FROM publications p WHERE p.content_item_id = i.id
+               )
          ORDER BY i.planned_for, i.id
         """,
-        (asset_id,),
+        (channel_id, asset_id),
     ).fetchall()
     if not scheduled:
         raise NoSlotToTake(
