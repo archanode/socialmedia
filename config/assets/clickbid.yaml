@@ -916,6 +916,69 @@ monthly_budget_note: >-
 # asset has published nothing.
 autonomy_level: null
 
+# --- The standing creative treatment ----------------------------------------
+# Operator, 2026-09-24, after twenty-four test posts in this form were built,
+# reviewed and approved: "after seeing treatments work i approve it ... so the
+# new posts after test campaign and rescheduled ones will be according to this
+# strategy".
+#
+# Read by `strategy.directives.identity_for`, so it reaches EVERY level of the
+# cascade -- portfolio, asset and channel -- rather than one platform's growth
+# block. It is part of what this asset IS, not a hypothesis about a feed.
+creative_treatment:
+  provenance: operator_approved_2026_09_24_after_24_test_posts
+
+  principle: >-
+    The product surface in any post is a REAL capture of clickbid.io. Nothing
+    about the ClickBid interface is ever generated -- not a screen, not a
+    balance, not an offer tile. This is `must_never_imply`'s last clause made
+    into a production rule: every claim has to be visibly true at the
+    destination within one scroll, and an invented screen cannot be.
+
+  video:
+    form: >-
+      A 2-3 second generated HOOK, then a hard cut into a reviewed window of
+      real screen recording. The hook never shows the product: it is hands and
+      objects only -- coins, an envelope, a wallet -- so the only ClickBid
+      pixels in the cut are real ones.
+    hook_rules:
+      - "Lead with ONE violent specific action in the first clause: something enters frame, hits something, or snaps. The first version described a thumb scrolling a phone and the operator's verdict was 'i want great hook! not decent!' -- the action must not be buried under constraints or the model optimises for the constraints."
+      - "Hands only. No face, no head, nobody under 25 implied."
+      - "The model renders NO lettering. Type is burned locally in the brand face, sized to fit the frame -- generated type garbles, and a garbled brand promise is worse than none."
+      - "Captions only, never voiceover. Operator: 'no voice - captions only!'"
+    body_rules:
+      - "Only a window listed under `gameplay.video`. Re-verified frame by frame 2026-09-24: the unreviewed seconds of both short recordings show the live offer grid carrying a 'Mega Casino Fortune Slot' tile and an AvaTrade offer reading 'earn up to $91.00 - make your first trade of at least $100', and one ends on a third-party App Store listing. All three are refused by this record, so those windows CANNOT be widened -- which is why `pipeline.HOOKED_MIN_DURATION_S` exists."
+      - "1080x1920, REQ-018's video spec. The recording is 0.45:1 -- taller than 9:16 -- so it is scaled up and PILLARBOXED on the ink ground, never cropped. The rule is that the interface stays whole: an upscale keeps every pixel of it, a crop-to-fill would take 20% off the top and bottom of the product screen. The hook, having no product in it, is cropped to fill."
+
+  image:
+    form: >-
+      A real clickbid.io screenshot under a short money-forward headline and a
+      kicker, set on the brand's own ink ground. Operator: "a strong make money
+      kind of copy on the image, and the image being screecapture from
+      clickbid".
+    copy_rules:
+      - "Every headline is a line clickbid.io already says, or a `may_lean_on` entry. Money-forward is correct -- the site's own hero is 'Play games. Earn real money.' -- and an INCOME claim is not."
+      - "No headline asserts an amount. The real payout figures stay inside the screenshot where the product put them: lifting a per-offer ceiling into a headline turns it into an implied typical earning."
+      - "The screenshot is never cropped. Cropping an interface removes the payout column that substantiates the claim."
+    frame: >-
+      1080x1080, or 1080x1350 when the content needs it. Snapped UP to a frame
+      the QA spec gate accepts rather than sized freely: a free height produced
+      1080x798, which matches none of the gate's accepted aspects and sits
+      below its 1000px floor, so every still would have been built and then
+      refused. The whole block is centred in the frame, and the capture is
+      enlarged to the frame width -- these captures are small, wide strips, and
+      one left at native size in a square frame reads as a post that failed to
+      load.
+
+  typography:
+    headline: "fonts/headline.ttf (Bricolage Grotesque)"
+    body: "fonts/body.ttf (Inter)"
+    note: >-
+      The brand kit, not a default. Without an explicit font ffmpeg's drawtext
+      falls back to a serif, which put a typewriter caption over a product
+      whose own site is a heavy geometric sans.
+
+
 # --- What is owed before this asset can be set active -----------------------
 open_questions:
   - id: swagbucks_instagram

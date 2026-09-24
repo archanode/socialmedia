@@ -16,11 +16,26 @@ So both halves are NORMALISED to one spec and re-encoded through the concat
 filter, which resamples rather than assuming. That costs a pass over three
 seconds of video and removes the whole class.
 
-THE CANVAS IS THE RECORDING'S OWN SHAPE, NOT A BIGGER ONE. 384x848 is small,
-and upscaling to 1080x1920 would make the PRODUCT footage soft to flatter the
-hook -- backwards, since the product footage is the part that has to be
-believed. The hook is scaled DOWN to meet it and letterboxed if its aspect
-differs, so nothing real is ever resampled upward.
+THE CANVAS IS 1080x1920, AND THIS WAS WRONG ONCE. It was the recording's own
+384x848, on the reasoning that upscaling the PRODUCT footage to flatter the
+hook is backwards -- the product is the part that has to be believed. That
+argument is still true about cropping and it was false about the frame, because
+it left out the gate: REQ-018's spec table requires exactly 1080x1920 for video,
+and `qa_gates` refused the first stitched cut that ever reached it with
+"resolution 384x848 != 1080x1920". A cut at the recording's own size cannot be
+published by this system at all, so "nothing real is resampled upward" was a
+property of files that would never become posts.
+
+The sixteen cuts approved on 2026-09-24 are all 384x848 for this reason. They
+looked right -- at phone size they are -- and no gate had seen them, because the
+batch script wrote them straight into `content_variants`.
+
+So the body is scaled UP to fit 1080x1920 and PILLARBOXED on the brand's ink
+ground (the recordings are 0.45:1, taller than 9:16). Upscaled, never cropped:
+the treatment's rule is about the interface staying whole, and a 2.26x
+resample keeps every pixel of it. The alternative -- crop to fill -- would take
+20% off the top and bottom of the product screen, which is the thing the rule
+actually forbids.
 
 AUDIO. The recordings carry sound; a generated hook may not. A silent hook is
 given real silence rather than no stream at all, because a cut whose first
@@ -36,10 +51,27 @@ import subprocess
 
 from ops.install_ffmpeg import FFMPEG, FFPROBE
 
-__all__ = ["StitchFailed", "probe", "stitch_hook_before"]
+__all__ = [
+    "HOOK_MAX_SECONDS",
+    "StitchFailed",
+    "probe",
+    "stitch_hook_before",
+]
 
-#: The recordings' native shape. Everything is normalised to this.
-CANVAS_W, CANVAS_H = 384, 848
+#: The operator's rule, as a number other modules can read: "it should
+#: only be 2-3 seconds long". Named here rather than left as a default
+#: argument because `pipeline` has to know how long a cut WILL be before it
+#: builds one -- a duration floor checked against the wrong length is how a
+#: 12-second cut got refused for being 9.
+HOOK_MAX_SECONDS = 3.0
+
+#: REQ-018's spec table, video half. Everything is normalised to this.
+CANVAS_W, CANVAS_H = 1080, 1920
+
+#: The pillarbox ground. `#14101F`, clickbid.io's own page background and the
+#: same value `ops/still_compose.py` uses -- so the bars beside a recording are
+#: the colour the site behind it would be, rather than black.
+CANVAS_PAD = "0x14101F"
 CANVAS_FPS = 30
 AUDIO_RATE = 48000
 
@@ -53,10 +85,15 @@ CAPTION_BAND_CENTER_RATIO = 0.62
 #: line fits the frame. Large on purpose: the Triple-Stack wants the promise
 #: readable at a glance while the visual interrupt lands, so the fitter should
 #: be reducing a bold line rather than growing a timid one.
-HOOK_FONT_SIZE = 40
+#:
+#: SCALED WITH THE CANVAS. This was 40 when the canvas was 384 wide. Left
+#: alone through the move to 1080 it would have set the promise at a
+#: thirty-seventh of the frame width -- legible in a file, invisible in a
+#: feed -- so it keeps its RATIO to the frame rather than its value.
+HOOK_FONT_SIZE = round(CANVAS_W * 40 / 384)
 
 #: Side margin the burned line must leave clear, each side, in pixels.
-HOOK_TEXT_MARGIN = 18
+HOOK_TEXT_MARGIN = round(CANVAS_W * 18 / 384)
 
 
 class StitchFailed(RuntimeError):
@@ -97,7 +134,7 @@ def stitch_hook_before(
     *,
     body_from: float,
     body_to: float,
-    hook_max_seconds: float = 3.0,
+    hook_max_seconds: float = HOOK_MAX_SECONDS,
     hook_text: str | None = None,
     font_path: pathlib.Path | str | None = None,
 ) -> pathlib.Path:
@@ -138,7 +175,7 @@ def stitch_hook_before(
     #
     # The recordings are 384x848 -- TALLER than 9:16 -- and a vendor hook comes
     # back at 9:16. Fitting both by "decrease and pad" letterboxes the hook
-    # with black bars that vanish at the cut, which is the opposite of
+    # with bars that vanish at the cut, which is the opposite of
     # seamless: measured on the first stitch, the join was clean on duration
     # and obvious on screen.
     #
@@ -153,7 +190,7 @@ def stitch_hook_before(
     )
     body_fit = (
         f"scale={CANVAS_W}:{CANVAS_H}:force_original_aspect_ratio=decrease,"
-        f"pad={CANVAS_W}:{CANVAS_H}:(ow-iw)/2:(oh-ih)/2:black"
+        f"pad={CANVAS_W}:{CANVAS_H}:(ow-iw)/2:(oh-ih)/2:{CANVAS_PAD}"
     )
     common = f"setsar=1,fps={CANVAS_FPS},format=yuv420p"
 
@@ -243,7 +280,7 @@ def stitch_hook_before(
     if (final["width"], final["height"]) != (CANVAS_W, CANVAS_H):
         raise StitchFailed(
             f"the cut is {final['width']}x{final['height']}, not the "
-            f"{CANVAS_W}x{CANVAS_H} canvas the recordings use."
+            f"{CANVAS_W}x{CANVAS_H} canvas REQ-018's spec table requires."
         )
     return out_path
 

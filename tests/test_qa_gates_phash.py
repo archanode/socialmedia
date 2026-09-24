@@ -95,9 +95,15 @@ def seeded(clean_b5_tables):
 
     def store(item_id: int, hash_hex: str | None, label: str = "v") -> int:
         qa = {"phash": {"passed": True, "hash": hash_hex}} if hash_hex is not None else {}
+        # `is_selected` TRUE, because every row this helper makes stands for a
+        # post that is IN THE FEED -- which is what the window means. See
+        # `_recent_hashes`: an unselected variant was refused and will never be
+        # published, so comparing against it measures the generator's history
+        # rather than the audience's.
         return conn.execute(
-            "INSERT INTO content_variants (content_item_id, label, qa_json) "
-            "VALUES (%s, %s, %s) RETURNING id",
+            "INSERT INTO content_variants "
+            "(content_item_id, label, qa_json, is_selected) "
+            "VALUES (%s, %s, %s, TRUE) RETURNING id",
             (item_id, label, json.dumps(qa)),
         ).fetchone()[0]
 
@@ -296,8 +302,9 @@ def test_the_hash_a_run_stores_is_the_one_the_next_run_reads(seeded, tmp_path):
     assert written, "run_gates recorded no phash"
 
     conn.execute(
-        "INSERT INTO content_variants (content_item_id, label, qa_json) "
-        "VALUES (%s, 'stored', %s)",
+        "INSERT INTO content_variants "
+        "(content_item_id, label, qa_json, is_selected) "
+        "VALUES (%s, 'stored', %s, TRUE)",
         (item_id, json.dumps({"phash": verdicts["phash"]})),
     )
     assert _recent_hashes(conn, asset_id) == [written]
@@ -357,3 +364,35 @@ def test_the_tuning_constants_are_documented_as_defaults_not_facts():
         )
     assert PHASH_DUPLICATE_DISTANCE > 0
     assert PHASH_WINDOW > 0
+
+
+# ---------------------------------------------------------------------------
+# What is IN the window
+# ---------------------------------------------------------------------------
+
+
+def test_a_refused_variant_is_not_in_the_window(seeded):
+    """
+    A render the gates rejected is not something anyone can see twice.
+
+    THE BUG THIS PINS. The window used to be every variant, which made the gate
+    unable to tolerate a retry: a refused render holds a slot in a 40-wide
+    window forever, and a lane that rebuilds deterministically -- a screenshot
+    still, a stitched cut -- produces the identical bytes, so the retry fails at
+    distance 0 against the attempt it is replacing. Measured on 2026-09-24
+    while rebuilding the ClickBid treatments: every run refused the previous
+    run's output, and the post could never be fixed.
+
+    Stated as a property of the FEED, which is what `PHASH_WINDOW` says the
+    gate stands in for: "a repeat would be NOTICED by a human scrolling".
+    """
+    conn = seeded["conn"]
+    asset_id, item_id = seeded["a"]
+    refused = json.dumps({"phash": {"passed": False, "hash": "ffffffffffffffff"}})
+    conn.execute(
+        "INSERT INTO content_variants "
+        "(content_item_id, label, qa_json, is_selected) "
+        "VALUES (%s, 'refused', %s, FALSE)",
+        (item_id, refused),
+    )
+    assert "ffffffffffffffff" not in _recent_hashes(conn, asset_id)

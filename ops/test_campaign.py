@@ -34,6 +34,7 @@ from db.client import log_event
 
 __all__ = [
     "NoSlotToTake",
+    "NotPromotable",
     "NotATestItem",
     "PromotionResult",
     "create_test_item",
@@ -48,6 +49,16 @@ class NotATestItem(ValueError):
 
 class NoSlotToTake(ValueError):
     """There is no scheduled item on that channel to take a slot from."""
+
+
+class NotPromotable(ValueError):
+    """
+    The test post is not yet a post a publish tick could carry out.
+
+    Separate from `NotATestItem` because the answer is different: that one
+    means "you asked about the wrong row", this one means "this row is not
+    finished", and only the second is something waiting fixes.
+    """
 
 
 @dataclasses.dataclass(frozen=True)
@@ -67,7 +78,12 @@ class PromotionResult:
 
 
 def create_test_item(
-    conn: Any, *, asset_id: int, tactic_id: int | None, kind: str
+    conn: Any,
+    *,
+    asset_id: int,
+    tactic_id: int | None,
+    kind: str,
+    attributes: dict[str, str] | None = None,
 ) -> int:
     """
     One unscheduled, unpublishable item for a strategy the operator is trying.
@@ -76,6 +92,22 @@ def create_test_item(
     same INSERT -- see the module docstring. The two are written together
     deliberately: a test item that existed for even one tick without its flag
     would be a live post waiting for the publish cadence.
+
+    `attributes` WRITES THE `content_attributes` ROW, and passing it is close to
+    mandatory for any test post that might later be promoted. REQ-021 gives
+    every item that row, `art_direction.load_direction` REFUSES an item without
+    one ("refusing to invent what it is about"), and the learning loop reads
+    those columns to answer which hook type worked.
+
+    IT WAS OPTIONAL BY OMISSION AND THAT COST A DAY. On 2026-09-24 twenty-four
+    approved test posts were promoted into the live schedule with no attributes
+    and no tactic. Nothing complained, because the batch script that made them
+    never called the generation lane -- the defect surfaced only when the lane
+    was wired and every one of them refused. `ops/rebuild_treated.py` is the
+    repair. It stays OPTIONAL rather than required because a test item that is
+    only ever looked at on the dashboard genuinely does not need one, and
+    forcing a caller to invent attributes for a post nobody will promote is how
+    invented attributes get into the learning loop.
     """
     row = conn.execute(
         "INSERT INTO content_items (asset_id, tactic_id, kind, status, is_test) "
@@ -83,6 +115,22 @@ def create_test_item(
         (asset_id, tactic_id, kind),
     ).fetchone()
     item_id = int(row[0])
+    if attributes:
+        conn.execute(
+            "INSERT INTO content_attributes (content_item_id, format, "
+            " topic_cluster, hook_type, cta_type, length_bucket, time_block) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s) "
+            "ON CONFLICT (content_item_id) DO NOTHING",
+            (
+                item_id,
+                attributes.get("format"),
+                attributes.get("topic_cluster"),
+                attributes.get("hook_type"),
+                attributes.get("cta_type"),
+                attributes.get("length_bucket"),
+                attributes.get("time_block", "weekday_evening"),
+            ),
+        )
     log_event(
         conn,
         "test_campaign.item_created",
@@ -176,6 +224,74 @@ def promote(
             f"item {test_item_id} is not a test-campaign post. Promotion "
             f"assigns a calendar slot, and an item that already has one would "
             f"end up holding two."
+        )
+
+    # -- CAN THIS POST ACTUALLY PUBLISH? --------------------------------------
+    #
+    # ADDED 2026-09-24, AFTER IT WENT WRONG. Twenty-four approved test posts
+    # were promoted into the live schedule and every one of them was
+    # unpublishable: no `generation_jobs` row (D-50 refuses that at the publish
+    # tick), no `content_attributes` row (`load_direction` refuses that at
+    # generation), and a caption that was an engineering label. The schedule
+    # looked full for four weeks. It was full of posts that would each fail,
+    # quietly, one per slot, starting the following Monday.
+    #
+    # PROMOTION IS THE RIGHT PLACE FOR THIS CHECK and the only one. A test post
+    # is allowed to be half-built -- that is what the tab is for, and refusing
+    # an incomplete item at CREATION would defeat it. What must never happen is
+    # a half-built post taking a slot a publishable post was holding.
+    #
+    # The check names what is missing rather than saying "not ready", because
+    # every one of these has a different fix and the operator is the one who
+    # has to choose it.
+    missing = [
+        why
+        for why, ok in (
+            (
+                "a selected content_variants row",
+                conn.execute(
+                    "SELECT EXISTS (SELECT 1 FROM content_variants "
+                    "WHERE content_item_id = %s AND is_selected)",
+                    (test_item_id,),
+                ).fetchone()[0],
+            ),
+            (
+                "generation_jobs lineage on that variant (D-50 refuses to "
+                "publish media this pipeline cannot show it produced)",
+                conn.execute(
+                    "SELECT EXISTS (SELECT 1 FROM content_variants v "
+                    "WHERE v.content_item_id = %s AND v.is_selected "
+                    "AND v.generation_job_id IS NOT NULL)",
+                    (test_item_id,),
+                ).fetchone()[0],
+            ),
+            (
+                "a content_attributes row (REQ-021; without it the item has "
+                "no format and the learning loop has nothing to attribute a "
+                "result to)",
+                conn.execute(
+                    "SELECT EXISTS (SELECT 1 FROM content_attributes "
+                    "WHERE content_item_id = %s)",
+                    (test_item_id,),
+                ).fetchone()[0],
+            ),
+            (
+                "a tactic, which is the only route from an item to its "
+                "channel and therefore to its platform",
+                conn.execute(
+                    "SELECT tactic_id IS NOT NULL FROM content_items "
+                    "WHERE id = %s",
+                    (test_item_id,),
+                ).fetchone()[0],
+            ),
+        )
+        if not ok
+    ]
+    if missing:
+        raise NotPromotable(
+            f"item {test_item_id} cannot take a calendar slot yet. It is "
+            f"missing: " + "; ".join(missing) + ". Promoting it would displace "
+            f"a post that CAN publish, in favour of one that cannot."
         )
 
     # THE QUEUE ON THIS CHANNEL, not on the asset. An item's channel is

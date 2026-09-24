@@ -213,8 +213,22 @@ def test_the_bytes_are_signed_and_the_signature_is_the_last_write(item, tmp_path
 
     signed = pathlib.Path(result["asset_path"])
     assert signed.is_file()
-    assert signed.name.startswith("final-"), signed.name
     assert signed.stat().st_size > 0
+
+    # THE NAME IS `_persist_durable`'s, NOT `final-`. This assertion used to
+    # read `startswith("final-")` and had been failing for as long as variants
+    # have been copied out of the work directory into the durable store, which
+    # renames them `item<n>-variant<n>-asset<ext>`. It was asserting the name of
+    # an intermediate file that no longer survives the lane -- a red test that
+    # said nothing about provenance, which is what it is here to check.
+    assert signed.name == f"item{content_item_id}-variant{result['variant_id']}-asset{signed.suffix}"
+
+    # The claim that actually matters: the variant points at SIGNED bytes, so
+    # the row and the file agree, and the file is not the raw card. The work
+    # directory still holds the unsigned render, and it is a DIFFERENT file.
+    raw = tmp_path / f"puzzle-{result['variant_id']}.jpg"
+    assert raw.is_file(), "the unsigned render should still be in the work dir"
+    assert raw.read_bytes() != signed.read_bytes()
 
 
 # ---------------------------------------------------------------------------

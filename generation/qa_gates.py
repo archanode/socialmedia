@@ -619,6 +619,20 @@ def _recent_hashes(conn: Any, asset_id: int) -> list[str]:
     stored images: recomputing would mean downloading every recent asset from
     Supabase Storage on every generation, which turns a free gate into a
     network-bound one.
+
+    SELECTED VARIANTS ONLY, and this was not always so. The window used to be
+    every variant, which quietly made the gate unable to tolerate a RETRY: a
+    refused render occupies a slot in a 40-wide window forever, and any attempt
+    to rebuild that exact post -- which a local, deterministic lane produces
+    byte-for-byte -- then fails at distance 0 against the attempt it is
+    replacing. Measured 2026-09-24, when rebuilding the ClickBid treatments
+    made each run refuse the previous run's output.
+
+    The fix follows from what the gate is standing in for, stated in
+    `PHASH_WINDOW`: "a repeat would be NOTICED by a human scrolling the feed".
+    An unselected variant is not in the feed and never will be, so it is not
+    something anyone can see twice. Comparing against it measured the
+    generator's history rather than the audience's.
     """
     rows = conn.execute(
         """
@@ -626,6 +640,7 @@ def _recent_hashes(conn: Any, asset_id: int) -> list[str]:
           FROM content_variants v
           JOIN content_items i ON i.id = v.content_item_id
          WHERE i.asset_id = %s
+           AND v.is_selected
            AND v.qa_json -> 'phash' ->> 'hash' IS NOT NULL
          ORDER BY v.id DESC
          LIMIT %s
@@ -1147,6 +1162,51 @@ def video_still(video_path: pathlib.Path, *, at_s: float = VIDEO_STILL_TS) -> pa
     return assembly.extract_cover(video_path, out, at_s=at_s)
 
 
+def video_strip(
+    video_path: pathlib.Path, *, at_s: Sequence[float]
+) -> pathlib.Path:
+    """
+    Several frames of a cut stacked into one image, for the phash gate.
+
+    WHY A STRIP AND NOT A FRAME. A hook-first cut is two posts' worth of
+    picture: two to three generated seconds that identify the ARCHETYPE, then
+    an approved window that identifies the RECORDING. `video_still` reduces it
+    to one frame, and either choice collapses one of those axes -- which is not
+    a theoretical worry. On 2026-09-24 the sixteen approved ClickBid cuts were
+    run through the gates for the first time and phash refused twelve of them
+    at distance ZERO: four archetypes sharing a recording produce a
+    pixel-identical frame in the body, so the gate saw four copies of one post
+    and was right about the frame and wrong about the post.
+
+    Taking the hook frame instead only moves the collision -- the four cuts
+    sharing an archetype would then be identical. There is no single frame that
+    separates a 4x4 design; the representation has to carry both halves.
+
+    ONLY phash USES THIS. The model gates still judge one real frame: a
+    composite is not a picture anybody sees, and asking whether a stacked
+    contact strip is on-brand or safe is asking about an artifact of the test
+    harness. See `run_gates`'s `phash_still`.
+    """
+    import tempfile
+
+    from generation import assembly
+
+    work = pathlib.Path(tempfile.mkdtemp(prefix="qa-strip-"))
+    frames = [
+        Image.open(assembly.extract_cover(video_path, work / f"f{n}.jpg", at_s=t))
+        for n, t in enumerate(at_s)
+    ]
+    width = max(f.width for f in frames)
+    strip = Image.new("RGB", (width, sum(f.height for f in frames)))
+    y = 0
+    for frame in frames:
+        strip.paste(frame, (0, y))
+        y += frame.height
+    out = work / f"strip-{video_path.stem}.jpg"
+    strip.save(out, quality=90)
+    return out
+
+
 def _gate_vision_and_aesthetic(
     image_path: pathlib.Path,
     *,
@@ -1278,10 +1338,22 @@ def run_gates(
     agent_role: str = "art_director",
     llm_cost_usd: Decimal | str = GATE_LLM_RESERVED_USD,
     expected_text: Sequence[str] | None = None,
+    still_at_s: float | None = None,
+    phash_still: str | pathlib.Path | None = None,
 ) -> dict[str, dict[str, Any]]:
     """
     Run all five gates in `GATE_ORDER`, short-circuiting on the first BLOCKING
     failure.
+
+    `still_at_s` moves the frame gates 2-5 judge, and exists for a cut that is
+    not one continuous scene. A hook-first cut (`generation/treatment.py`) opens
+    with 2-3 generated seconds that contain NO product by design, and the whole
+    compliance exposure -- an unapproved offer tile, a surface the record
+    refuses -- lives in the real footage after it. Judging the default 1.0s
+    frame there would run every gate against the one half where nothing can be
+    wrong, and record five passes for a cut nothing had looked at. Callers that
+    stitch pass the offset of the body; everything else leaves it None and gets
+    `VIDEO_STILL_TS` exactly as before.
 
     An `ADVISORY_GATES` member that fails is recorded and the run CONTINUES.
     Stopping on one would mark every later gate `skipped`, and `all_passed`
@@ -1371,9 +1443,20 @@ def run_gates(
     # spec gate is the one that reads the cut ITSELF, and extracting a frame
     # from a file whose codec or resolution is already wrong would spend an
     # ffmpeg call to produce a still nobody will look at.
-    judged = video_still(path) if is_video(path) else path
+    judged = (
+        video_still(path, at_s=VIDEO_STILL_TS if still_at_s is None else still_at_s)
+        if is_video(path)
+        else path
+    )
 
-    phash = _gate_phash(judged, conn=conn, asset_id=asset_id)
+    # `phash_still` OVERRIDES the frame for this gate only -- see
+    # `video_strip` for why a two-part cut needs a two-part representation,
+    # and why the model gates must NOT get the same image.
+    phash = _gate_phash(
+        pathlib.Path(phash_still) if phash_still is not None else judged,
+        conn=conn,
+        asset_id=asset_id,
+    )
     record(phash)
     if not phash.passed:
         skip_rest("phash")

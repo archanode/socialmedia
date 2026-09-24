@@ -27,6 +27,7 @@ from ops import publish_tick
 from ops.test_campaign import (
     NoSlotToTake,
     NotATestItem,
+    NotPromotable,
     create_test_item,
     list_test_items,
     promote,
@@ -53,7 +54,7 @@ def _channel(conn, asset_id: int) -> int:
     )
 
 
-def _tactic_on(conn, asset_id: int, channel_id: int) -> int:
+def _tactic_on(conn, asset_id: int, channel_id: int | None) -> int:
     """
     A tactic reachable from a channel, because that is the only link there is.
 
@@ -95,11 +96,69 @@ def _scheduled(
     )
 
 
-def _generated_test_item(conn, asset_id: int) -> int:
-    item_id = create_test_item(conn, asset_id=asset_id, tactic_id=None, kind="image")
+def _generated_test_item(
+    conn, asset_id: int, *, channel_id: int | None = None, promotable: bool = True
+) -> int:
+    """
+    A test post, by default in the state `promote` requires.
+
+    PROMOTABLE BY DEFAULT, because that is what the tests below are about, and
+    because the alternative shipped an incident: on 2026-09-24 twenty-four test
+    posts were promoted into the live schedule with no `generation_jobs`
+    lineage, no `content_attributes` and no tactic. Every one would have been
+    refused -- by D-50 at the publish tick and by `load_direction` at
+    generation -- and the schedule looked full for four weeks. `promote` now
+    refuses that shape, so a fixture that builds it is testing the refusal
+    rather than the rotation.
+
+    `promotable=False` builds the OLD shape deliberately, for the test that
+    pins the refusal.
+    """
+    tactic_id = _tactic_on(conn, asset_id, channel_id) if channel_id else None
+    item_id = create_test_item(
+        conn,
+        asset_id=asset_id,
+        tactic_id=tactic_id,
+        kind="image",
+        attributes=(
+            {
+                "format": "single_image",
+                "topic_cluster": "the_mechanic",
+                "hook_type": "plain_statement",
+                "cta_type": "none",
+                "length_bucket": "short",
+            }
+            if promotable
+            else None
+        ),
+    )
     conn.execute(
         "UPDATE content_items SET status = 'generated' WHERE id = %s", (item_id,)
     )
+    if promotable:
+        # A variant WITH LINEAGE. The `generation_jobs` row is the whole point
+        # of D-50: it is the only evidence the bytes came out of this pipeline
+        # rather than out of a bucket somebody dropped a file into.
+        variant_id = conn.execute(
+            "INSERT INTO content_variants (content_item_id, label, is_selected) "
+            "VALUES (%s, 'v1', TRUE) RETURNING id",
+            (item_id,),
+        ).fetchone()[0]
+        job_id = conn.execute(
+            "INSERT INTO generation_jobs (variant_id, provider, model, "
+            " request_json, status) VALUES (%s, 'local', 'test', '{}', "
+            " 'completed') RETURNING id",
+            (variant_id,),
+        ).fetchone()[0]
+        conn.execute(
+            "UPDATE content_variants SET generation_job_id = %s WHERE id = %s",
+            (job_id, variant_id),
+        )
+        if tactic_id is None:
+            conn.execute(
+                "UPDATE content_items SET tactic_id = %s WHERE id = %s",
+                (_tactic_on(conn, asset_id, None), item_id),
+            )
     return item_id
 
 
@@ -305,7 +364,11 @@ def test_the_tab_lists_tests_with_what_they_look_like(clean_b5_tables):
     """
     conn = clean_b5_tables
     asset_id = _asset(conn, "tc-listing")
-    item_id = _generated_test_item(conn, asset_id)
+    # `promotable=False` so this test owns the only variant. The default
+    # fixture now makes one with lineage, and two selected variants on one item
+    # is a shape `list_test_items` LEFT JOINs into two rows -- which would be
+    # this test failing on the fixture rather than on the listing.
+    item_id = _generated_test_item(conn, asset_id, promotable=False)
     conn.execute(
         "INSERT INTO content_variants (content_item_id, label, asset_path, "
         "caption_text, is_selected) VALUES (%s, 'v1', %s, %s, TRUE)",
@@ -350,3 +413,41 @@ def test_the_listing_works_with_no_asset_filter(clean_b5_tables):
     listed = list_test_items(conn)
 
     assert item_id in [r["content_item_id"] for r in listed]
+
+
+# ---------------------------------------------------------------------------
+# A half-built post never takes a slot from a finished one
+# ---------------------------------------------------------------------------
+
+
+def test_an_unpublishable_test_post_is_refused_promotion(clean_b5_tables):
+    """
+    THE INCIDENT THIS PREVENTS, 2026-09-24.
+
+    Twenty-four approved test posts were promoted into the live ClickBid
+    schedule. Every one had `generation_job_id IS NULL`, no
+    `content_attributes` row and no tactic, so every one would have been
+    refused -- by D-50 at the publish tick and by `load_direction` at
+    generation -- and each had DISPLACED a post that could publish. The
+    calendar looked full for four weeks and was full of nothing.
+
+    The check belongs at promotion and nowhere else: a test post is allowed to
+    be half-built, that is what the tab is for. What must not happen is a
+    half-built post taking a finished post's slot.
+    """
+    conn = clean_b5_tables
+    asset_id = _asset(conn)
+    channel_id = _channel(conn, asset_id)
+    _scheduled(conn, asset_id, days=3, channel_id=channel_id)
+    bare = _generated_test_item(
+        conn, asset_id, channel_id=channel_id, promotable=False
+    )
+
+    with pytest.raises(NotPromotable) as excinfo:
+        promote(conn, bare, channel_id=channel_id, author="operator")
+
+    # The message NAMES what is missing, because each gap has a different fix
+    # and the operator is the one who has to choose it.
+    message = str(excinfo.value)
+    assert "generation_jobs lineage" in message
+    assert "content_attributes" in message

@@ -76,6 +76,7 @@ from generation import (
     compliance,
     gameplay,
     pipeline,
+    treatment,
 )
 from generation import text_overlays
 from generation.qa_gates import (
@@ -715,9 +716,20 @@ def run_generation_stage(
         # cost another Opus call every tick AND return a DIFFERENT script, so
         # the text the operator approved would describe a video nobody
         # rendered. The stored brief is what gets generated, or nothing is.
+        #
+        # A TREATED ITEM IS NOT GATED, and the gate's own sentence is why: "a
+        # human reads the shot list before any CREDIT IS SPENT". A treated cut
+        # spends none -- its hook was rendered once, approved, and cached, and
+        # its body is an approved window of the operator's own recording. There
+        # is no shot list, because nothing is being described to a model. A
+        # stale pending brief from before this asset was treated would
+        # otherwise hold the item forever waiting on a script that no longer
+        # describes what the lane builds.
+        treated = treatment.treats(asset_slug, item["kind"])
         stored = brief_record(conn, item["id"])
         if (
-            stored is not None
+            not treated
+            and stored is not None
             and stored["decision"] is None
             and item["kind"] in GATED_LANES
         ):
@@ -747,6 +759,35 @@ def run_generation_stage(
                 outcome,
                 asset_slug=asset_slug,
                 kit=kit,
+                write_copy=write_copy,
+                classifier=classifier,
+                sandbox_personas=sandbox_personas,
+                sandbox_classifier=sandbox_classifier,
+                work_dir=work_dir,
+            )
+            continue
+
+        # -- THE TREATED LANE, before any direction call --------------------
+        #
+        # The drawn lane's argument, on an asset where the operator settled the
+        # question for BOTH kinds: "implement this strategy as the main
+        # strategy for clickbid video as well as image posts". There is no
+        # photograph to direct -- the picture is a real capture and the only
+        # generated seconds are a cached hook -- so an Opus call describing a
+        # scene would cost money to produce a script nobody renders.
+        #
+        # AFTER the drawn lane so a treated asset that also declares puzzle
+        # formats keeps drawing its cards, and after the REJECTED check below
+        # would be too late, so that check is repeated inside.
+        if treated:
+            _build_treated_item(
+                conn,
+                stage_id,
+                item,
+                outcome,
+                asset_slug=asset_slug,
+                kit=kit,
+                stored=stored,
                 write_copy=write_copy,
                 classifier=classifier,
                 sandbox_personas=sandbox_personas,
@@ -1315,6 +1356,182 @@ def _draw_puzzle_item(
     # NO STOCHASTIC RETRY. There is no dice roll to re-roll: the same item id
     # produces the same letters and the same picture, so a second attempt would
     # spend the gate calls again to be refused for the identical reason.
+    _record_variant_outcome(conn, stage_id, result, outcome)
+
+
+def _build_treated_item(
+    conn: Any,
+    stage_id: int,
+    item: dict[str, Any],
+    outcome: dict[str, Any],
+    *,
+    asset_slug: str,
+    kit: Any,
+    stored: dict[str, Any] | None,
+    write_copy: Callable[..., Any],
+    classifier: Callable[..., Any] | None,
+    sandbox_personas: Any,
+    sandbox_classifier: Callable[..., Any] | None,
+    work_dir: pathlib.Path | None,
+    plan: Any = None,
+) -> None:
+    """
+    Build one item from the asset's standing treatment. Never raises.
+
+    OPERATOR, 2026-09-24: "start it now so the new posts after test campaign
+    and rescheduled ones will be according to this strategy."
+
+    WHAT THIS LANE GUARANTEES THAT A PROMPT COULD NOT. Every pixel of product
+    surface in the result came out of a file the operator supplied and a
+    reviewer opened. There is no step at which a model is asked for a ClickBid
+    screen, so there is no step at which it can invent one -- which is the
+    defect that shipped twice on 2026-09-22 and is what
+    `must_never_imply`'s last clause forbids.
+
+    THE ART DIRECTOR IS SKIPPED, the COPYWRITER IS NOT. Same split as the drawn
+    lane: there is no scene to direct, but the caption still has to be written
+    for this particular post, and it is written knowing what the post shows --
+    `plan.describe()` is handed over as the occasion brief, so the words and
+    the picture are about the same thing by construction rather than by luck.
+    """
+    if stored is not None and stored.get("decision") == REJECTED:
+        # A human's "no" is terminal here for `run_generation_stage`'s reason,
+        # even though this lane has no script. The rejection was about the
+        # POST, and the post is still the one being asked for.
+        conn.execute(
+            "UPDATE content_items SET status = %s WHERE id = %s",
+            (STATUS_DECLINED, item["id"]),
+        )
+        outcome.setdefault("brief_rejected", []).append(item["id"])
+        return
+
+    try:
+        direction = art_direction.load_direction(conn, item["id"])
+        # `plan` is normally DRAWN from the item id, so the same item always
+        # rebuilds as the post that was approved. It is passed in only when the
+        # caller already knows which materials this item is supposed to carry --
+        # `ops/rebuild_treated.py`, recovering a pairing a human signed off on
+        # before this lane existed. A caller that guesses here would defeat the
+        # determinism the draw exists for, so it is not a general escape hatch.
+        if plan is None:
+            plan = treatment.plan_for(item["id"], asset_slug, item["kind"])
+    except Exception as exc:  # noqa: BLE001 -- one item's problem, not the tick's
+        conn.execute(
+            "UPDATE content_items SET status = %s WHERE id = %s",
+            (STATUS_UNDIRECTED, item["id"]),
+        )
+        outcome["undirected"].append(
+            {"content_item_id": item["id"], "why": f"{type(exc).__name__}: {exc}"}
+        )
+        return
+
+    attribution_url, link_in_caption = attribution.attribution_for_post(
+        asset_slug, item["uuid"], platform=direction.platform
+    )
+    try:
+        copy_set = write_copy(
+            conn,
+            asset_slug=asset_slug,
+            platform=direction.platform,
+            # WHAT THE POST SHOWS, STATED AS FACT. Not an art direction -- the
+            # picture already exists by the time anyone reads this -- and the
+            # caption's job is to be worth stopping for beside it.
+            occasion_brief=(
+                f"{plan.describe()}\n\nWrite the caption only. The line on the "
+                f"image is already set and is not yours to repeat verbatim; "
+                f"write what goes underneath it. Do not state or imply an "
+                f"amount anyone will earn."
+            ),
+            attribution_url=attribution_url if link_in_caption else None,
+            also_published_to=_other_target_platforms(
+                conn, direction.asset_id, item["id"], direction.platform
+            ),
+            hook_type=direction.hook_type,
+            cta_type=direction.cta_type,
+            length_bucket=direction.length_bucket,
+        )
+    except (CopyGenerationFailed, CopyRefused) as exc:
+        conn.execute(
+            "UPDATE content_items SET status = %s WHERE id = %s",
+            (STATUS_GATE_FAILED, item["id"]),
+        )
+        outcome["gate_failed"].append(
+            {"content_item_id": item["id"], "why": f"{type(exc).__name__}: {exc}"}
+        )
+        return
+
+    try:
+        if isinstance(plan, treatment.ComposedStill):
+            result = pipeline.generate_still_variant(
+                conn,
+                content_item_id=item["id"],
+                brand_kit=kit,
+                shot=plan.shot,
+                headline=plan.still.headline,
+                kicker=plan.still.kicker,
+                caption=copy_set.caption,
+                platform=direction.platform,
+                attribution_url=attribution_url,
+                label=plan.key,
+                classifier=classifier,
+                sandbox_personas=sandbox_personas,
+                sandbox_classifier=sandbox_classifier,
+                work_dir=work_dir,
+            )
+        else:
+            result = pipeline.generate_explainer_variant(
+                conn,
+                content_item_id=item["id"],
+                brand_kit=kit,
+                recording=plan.recording,
+                window=plan.window,
+                # Resolved from the cache, NEVER rendered here. A vendor call
+                # inside a per-item lane is how a tick of twelve posts turns
+                # into twelve renders of four ideas; `hook_clip` without a
+                # renderer raises rather than spends, and the message says
+                # which one-time command fills the gap.
+                hook=treatment.hook_clip(asset_slug, plan.hook),
+                hook_text=plan.hook.text,
+                caption=copy_set.caption,
+                platform=direction.platform,
+                attribution_url=attribution_url,
+                label=plan.key[:60],
+                classifier=classifier,
+                sandbox_personas=sandbox_personas,
+                sandbox_classifier=sandbox_classifier,
+                work_dir=work_dir,
+            )
+    except Exception as exc:  # noqa: BLE001 -- see `run_generation_stage`
+        conn.execute(
+            "UPDATE content_items SET status = %s WHERE id = %s",
+            (STATUS_GENERATION_FAILED, item["id"]),
+        )
+        outcome["unresumable"].append(
+            {
+                "variant_id": None,
+                "content_item_id": item["id"],
+                "reason": "treatment_failed",
+                "status": STATUS_GENERATION_FAILED,
+                "why": f"{type(exc).__name__}: {exc}",
+            }
+        )
+        _dead_letter(
+            conn,
+            stage_id,
+            {
+                "error": "generation.treatment_failed",
+                "reason": "treatment_failed",
+                "content_item_id": item["id"],
+                "detail": f"{type(exc).__name__}: {exc}",
+            },
+        )
+        return
+
+    outcome.setdefault("treated", []).append(result["variant_id"])
+    # NO STOCHASTIC RETRY, for the drawn lane's reason: there is no dice roll to
+    # re-roll. The same item id resolves to the same hook, the same window and
+    # the same screenshot, so a second attempt would spend the gate calls again
+    # to be refused for the identical reason.
     _record_variant_outcome(conn, stage_id, result, outcome)
 
 

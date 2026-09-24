@@ -195,6 +195,24 @@ _IDENTITY_KEYS: tuple[str, ...] = (
     "voice",
     "content_pillars",
     "topics_off_limits",
+    # HOW THIS ASSET'S POSTS ARE MADE, when the operator has settled on a
+    # form. Added 2026-09-24, after ClickBid's hook-and-screenshot treatment
+    # was tested across twenty-four posts and approved: "after seeing
+    # treatments work i approve it ... so the new posts after test campaign and
+    # rescheduled ones will be according to this strategy".
+    #
+    # HERE RATHER THAN IN `*_growth_directives`, and the distinction is real.
+    # Growth directives are keyed BY PLATFORM (`_DIRECTIVE_KEYS_BY_PLATFORM`
+    # maps facebook only) and carry algorithm tactics under test. A creative
+    # treatment is neither: it is the same on every platform, it is not a
+    # hypothesis about a feed, and it is part of what the asset IS -- so it
+    # belongs with the pillars and the voice, which every level of the cascade
+    # already reads.
+    #
+    # OPTIONAL like the rest of this block. An asset whose operator has not
+    # settled on a form simply has no key, and the cascade writes strategy the
+    # way it always did.
+    "creative_treatment",
 )
 
 

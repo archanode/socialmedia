@@ -1555,6 +1555,185 @@ def generate_puzzle_variant(
     """
     from generation.puzzle_card import render_puzzle_card
 
+    # The request, recorded before the work, in the shape the vendor lane uses.
+    # It IS the whole specification of the picture -- there is no prompt whose
+    # interpretation could differ from the result, which is the property that
+    # makes this lane worth having.
+    return _local_image_variant(
+        conn,
+        content_item_id=content_item_id,
+        job_type=PUZZLE_JOB_TYPE,
+        work_prefix="puzzle",
+        request={
+            "job_type": PUZZLE_JOB_TYPE,
+            "letters": letters,
+            "headline": headline,
+            "cta": cta,
+            "answer_slots": answer_slots,
+            "layout": layout,
+            "cost": {"credits": "0", "amount_usd": "0", "why": "drawn locally"},
+        },
+        render=lambda work, variant_id: render_puzzle_card(
+            work / f"puzzle-{variant_id}.jpg",
+            layout=layout,
+            brand_kit=brand_kit,
+            letters=letters,
+            headline=headline,
+            cta=cta,
+            answer_slots=answer_slots,
+        ),
+        # `prompt_digest` is taken over the CARD SPEC rather than a scene
+        # prompt, because that is the thing this picture was made from. A
+        # digest of a prompt nobody used would be provenance pointing at the
+        # wrong artifact.
+        digest=(
+            f"{PUZZLE_JOB_TYPE}:{layout}:{letters}:{headline}:{cta or ''}"
+            f":{answer_slots or 0}"
+        ),
+        brand_kit=brand_kit,
+        caption=caption,
+        platform=platform,
+        attribution_url=attribution_url,
+        label=label,
+        classifier=classifier,
+        sandbox_personas=sandbox_personas,
+        sandbox_classifier=sandbox_classifier,
+        work_dir=work_dir,
+    )
+
+
+#: `generation_jobs.model` for a still composed from a real product screenshot.
+STILL_JOB_TYPE = "screenshot_still"
+
+
+def generate_still_variant(
+    conn: Any,
+    *,
+    content_item_id: int,
+    brand_kit: BrandKit,
+    shot: pathlib.Path,
+    headline: str,
+    kicker: str,
+    caption: str | None = None,
+    platform: str | None = None,
+    attribution_url: str | None = None,
+    label: str = "v1",
+    classifier: Callable[..., Any] | None = None,
+    sandbox_personas: Sequence[PersonaRecord] | None = None,
+    sandbox_classifier: Callable[..., Any] | None = None,
+    work_dir: pathlib.Path | None = None,
+) -> dict[str, Any]:
+    """
+    An image post that IS a real product screenshot, under an approved line.
+
+    OPERATOR, 2026-09-24: "instead of a hook put a strong make money kind of
+    copy on the image, and the image being screecapture from clickbid" -- then,
+    after opening all eight: "all treatments work! i approve all of them".
+
+    THE ARGUMENT IS THE PUZZLE CARD'S, on the half of the picture that matters
+    most here. For a product nobody has heard of the screen is the only place a
+    viewer learns what the thing is, so a generated one teaches them something
+    false about the product it advertises. What differs from the
+    gameplay-composite lane is that there is no scene to put it in: the capture
+    IS the picture, and the ground and the line are set around it locally.
+
+    NEITHER THE SCREENSHOT NOR THE LINE IS CHOSEN HERE. `generation/treatment.py`
+    draws both from catalogues reviewed against `must_never_imply` and
+    `casino_word_policy` before any of them rendered -- this function composes
+    what it is handed and takes it through the gates.
+    """
+    from ops.still_compose import compose_still
+
+    # REFUSED RATHER THAN DEFAULTED. `compose_still` sets the headline in a
+    # real face and Pillow's fallback is a generic sans -- which is how a
+    # typewriter caption ended up over a product whose own site is a heavy
+    # geometric sans. A still is mostly type, so the wrong face is not a
+    # cosmetic miss here, it is the post.
+    if brand_kit.font_path is None:
+        raise GenerationFailed(
+            "the still lane needs the asset's headline face and this brand kit "
+            "has none. Pillow's default would publish the brand in a font it "
+            "does not own -- fix `visual_identity` rather than let it through."
+        )
+
+    return _local_image_variant(
+        conn,
+        content_item_id=content_item_id,
+        job_type=STILL_JOB_TYPE,
+        work_prefix="still",
+        request={
+            "job_type": STILL_JOB_TYPE,
+            "shot": shot.name,
+            "headline": headline,
+            "kicker": kicker,
+            "cost": {
+                "credits": "0",
+                "amount_usd": "0",
+                "why": "real screenshot, composed locally",
+            },
+        },
+        render=lambda work, variant_id: compose_still(
+            shot,
+            work / f"still-{variant_id}.jpg",
+            headline=headline,
+            kicker=kicker,
+            font_path=brand_kit.font_path,
+            body_font_path=brand_kit.body_font(),
+        ),
+        # The FILE and the words over it. That is the whole of what this
+        # picture is; there is no prompt, and a digest of one would point at
+        # nothing.
+        digest=f"{STILL_JOB_TYPE}:{shot.name}:{headline}:{kicker}",
+        brand_kit=brand_kit,
+        caption=caption,
+        platform=platform,
+        attribution_url=attribution_url,
+        label=label,
+        classifier=classifier,
+        sandbox_personas=sandbox_personas,
+        sandbox_classifier=sandbox_classifier,
+        work_dir=work_dir,
+    )
+
+
+def _local_image_variant(
+    conn: Any,
+    *,
+    content_item_id: int,
+    job_type: str,
+    work_prefix: str,
+    request: dict[str, Any],
+    render: Callable[[pathlib.Path, int], pathlib.Path],
+    digest: str,
+    brand_kit: BrandKit,
+    caption: str | None,
+    platform: str | None,
+    attribution_url: str | None,
+    label: str,
+    classifier: Callable[..., Any] | None,
+    sandbox_personas: Sequence[PersonaRecord] | None,
+    sandbox_classifier: Callable[..., Any] | None,
+    work_dir: pathlib.Path | None,
+) -> dict[str, Any]:
+    """
+    One LOCALLY DRAWN still, taken to a selected `content_variants` row.
+
+    EXTRACTED 2026-09-24, on the terms `generate_puzzle_variant` set for it:
+    "If a third lane ever appears, extract then." The screenshot still is that
+    third lane, and `render` is the only thing the callers differ by.
+
+    WHAT IS STILL NOT SHARED, and deliberately: `generate_variant`'s tail. That
+    function's first 230 lines are REQ-025's brief gate, REQ-009's per-clip cap
+    re-check and REQ-014's resume-never-resubmits rule, and
+    `test_the_sandbox_call_sits_between_the_gates_and_the_selectable_write`
+    guards its ordering BY LINE POSITION. A local render satisfies all three
+    vacuously, so folding it in would put a bypass through the middle of the
+    safety machinery to serve a path with nothing to bypass.
+
+    THE CAP IS STILL CHECKED even though the render is free, and that is not
+    ceremony: the gates below make model calls and the sandbox panel makes
+    fifteen. "No generation spend" is not "no spend".
+    """
     asset_id = _asset_id_for_item(conn, content_item_id)
     _refuse_unsupported_format(conn, content_item_id)
 
@@ -1562,7 +1741,7 @@ def generate_puzzle_variant(
     check_spend_cap(conn, asset_id, cap_usd, window_days)
 
     work = pathlib.Path(
-        work_dir or tempfile.mkdtemp(prefix=f"puzzle-{content_item_id}-")
+        work_dir or tempfile.mkdtemp(prefix=f"{work_prefix}-{content_item_id}-")
     )
     work.mkdir(parents=True, exist_ok=True)
 
@@ -1572,24 +1751,11 @@ def generate_puzzle_variant(
         (content_item_id, label, "{}"),
     ).fetchone()[0]
 
-    # The request, recorded before the work, in the shape the vendor lane uses.
-    # It IS the whole specification of the picture -- there is no prompt whose
-    # interpretation could differ from the result, which is the property that
-    # makes this lane worth having.
-    request = {
-        "job_type": PUZZLE_JOB_TYPE,
-        "letters": letters,
-        "headline": headline,
-        "cta": cta,
-        "answer_slots": answer_slots,
-        "layout": layout,
-        "cost": {"credits": "0", "amount_usd": "0", "why": "drawn locally"},
-    }
     generation_job_id = conn.execute(
         "INSERT INTO generation_jobs "
         "(variant_id, provider, model, request_json, status, started_at) "
         "VALUES (%s, %s, %s, %s, 'running', now()) RETURNING id",
-        (variant_id, LOCAL_PROVIDER, PUZZLE_JOB_TYPE, _json(request)),
+        (variant_id, LOCAL_PROVIDER, job_type, _json(request)),
     ).fetchone()[0]
 
     # A ZERO ROW, not an absent one. The ledger is how spend is read back, and
@@ -1609,28 +1775,19 @@ def generate_puzzle_variant(
         ),
     )
 
-    rendered = render_puzzle_card(
-        work / f"puzzle-{variant_id}.jpg",
-        layout=layout,
-        brand_kit=brand_kit,
-        letters=letters,
-        headline=headline,
-        cta=cta,
-        answer_slots=answer_slots,
-    )
+    rendered = pathlib.Path(render(work, variant_id))
 
     # -- Gates, unchanged in kind and in order --------------------------------
     #
     # RUN IN FULL, on a picture whose text cannot be wrong. That is not wasted:
     # `spec` still checks the bytes are the format the platform will accept,
-    # `phash` still catches a card identical to one already published (a real
-    # hazard here -- a template plus a repeated letter set is a duplicate post),
-    # and `compliance` still reads the CAPTION, which a model wrote.
+    # `phash` still catches a picture identical to one already published (a real
+    # hazard here -- a template plus a repeated source file is a duplicate
+    # post), and `compliance` still reads the CAPTION, which a model wrote.
     #
     # `expected_text` is None: D-68's comparison exists to catch a model
     # misspelling what it was asked to render, and nothing here asked a model
-    # for anything. The letters are asserted by construction, and
-    # `tests/test_puzzle_card.py` is where that claim lives.
+    # for anything. The words are drawn by code from a reviewed string.
     verdicts = qa_gates.run_gates(
         rendered,
         conn=conn,
@@ -1658,9 +1815,9 @@ def generate_puzzle_variant(
     if sandbox_run.aggregate is not None:
         verdicts[SANDBOX_KEY] = qa_json_entry(sandbox_run.aggregate)
 
-    # D-69 blocks a unanimous panel reject on a blocking LANE. A card is a
-    # still, and `BLOCKING_LANES` does not include stills, so this cannot fire
-    # today -- it is called anyway so the two lanes cannot drift on the one
+    # D-69 blocks a unanimous panel reject on a blocking LANE. These are
+    # stills, and `BLOCKING_LANES` does not include stills, so this cannot fire
+    # today -- it is called anyway so the lanes cannot drift on the one
     # question where drifting would publish something a panel unanimously
     # rejected.
     if blocks_publication(sandbox_run.aggregate, kind="image"):
@@ -1681,18 +1838,11 @@ def generate_puzzle_variant(
     # part -- the caption was written by a model -- and REQ-002's rule is that
     # the flag is always set. Over-disclosing carries no documented penalty
     # anywhere; under-disclosing is the only one that does.
-    #
-    # `prompt_digest` is taken over the CARD SPEC rather than a scene prompt,
-    # because that is the thing this picture was made from. A digest of a prompt
-    # nobody used would be provenance pointing at the wrong artifact.
     signed = c2pa_embed.embed_manifest(
         rendered,
         work / f"final-{variant_id}{rendered.suffix}",
-        model=PUZZLE_JOB_TYPE,
-        prompt_digest=c2pa_embed.digest_prompt(
-            f"{PUZZLE_JOB_TYPE}:{layout}:{letters}:{headline}:{cta or ''}"
-            f":{answer_slots or 0}"
-        ),
+        model=job_type,
+        prompt_digest=c2pa_embed.digest_prompt(digest),
     )
 
     # Durable before recorded -- see `DURABLE_VARIANT_DIR`.
@@ -1740,6 +1890,38 @@ def generate_puzzle_variant(
 #: `generation_jobs.model` for a cut made from a real screen recording.
 EXPLAINER_JOB_TYPE = "explainer_cut"
 
+#: The BODY floor for a hook-first cut, and the one place in this system where
+#: an `[E]` rule is deliberately not applied. It needs the whole argument.
+#:
+#: `assembly.MIN_DURATION_S` is 15.0 and carries an `[E]` tag: "engagement peaks
+#: at 15-30s". That is a claim about PERFORMANCE, not about correctness, and it
+#: was written for assembled multi-clip cuts where the length is a choice.
+#:
+#: Here it is not a choice. Two of ClickBid's four approved recordings have
+#: 9-second windows, and on 2026-09-24 the seconds on either side were opened
+#: frame by frame to see whether the review could be widened. They cannot:
+#: 0-10s of `...12.45.23` and 0-8s of `...12.45.28` show the live offer grid
+#: carrying a tile named "Mega Casino Fortune Slot" and an AvaTrade offer
+#: reading "earn up to $91.00 - make your first trade of at least $100", and
+#: 20-22s is a third-party App Store listing. The first is refused by this
+#: asset's `casino_word_policy`, the second is a financial claim on the asset
+#: whose documented failure mode is income claims, and the third contradicts
+#: "there is no app".
+#:
+#: So the binding constraint is COMPLIANCE and the floor it collides with is a
+#: PREFERENCE. Holding 15.0 would refuse half the approved video inventory in
+#: order to honour an engagement heuristic -- and the eight 12-second cuts the
+#: operator reviewed and scheduled on 2026-09-24 are already in the calendar.
+#:
+#: 10.0, not 3.0: the platform minimum is 3 seconds, and dropping to it would
+#: replace a considered floor with no floor at all. 10.0 admits every approved
+#: window (9s + a 3s hook = 12s) and still refuses anything genuinely thin.
+#:
+#: THE `[E]` CLAIM IS NOT WEAKENED BY THIS and must not be restated as though it
+#: were. 15-30s remains what the evidence says; this lane is an exception with a
+#: named cause, and the right fix is a recording whose safe stretch is longer.
+HOOKED_MIN_DURATION_S = 10.0
+
 
 def generate_explainer_variant(
     conn: Any,
@@ -1748,6 +1930,8 @@ def generate_explainer_variant(
     brand_kit: BrandKit,
     recording: pathlib.Path,
     window: tuple[float, float],
+    hook: pathlib.Path | None = None,
+    hook_text: str | None = None,
     headline: str | None = None,
     cta: str | None = None,
     caption_lines: Sequence[str] = (),
@@ -1784,6 +1968,20 @@ def generate_explainer_variant(
     two of the nine supplied recordings are paid prize wheels, and a lane that
     took a whole file would publish one. The trim happens BEFORE anything else
     touches the bytes, so no unapproved second ever reaches the encoder.
+
+    WITH A `hook`, THIS IS THE STANDING CLICKBID TREATMENT (operator, 2026-09-24
+    -- see `generation/treatment.py`). A cached 2-3 second clip is stitched in
+    front of the approved window and the cut ships as those two halves and
+    nothing else: no reframe, no brand ground, no assembly pass. That is not a
+    shortcut, it is the approved artifact -- twenty-four posts in exactly this
+    shape were built, opened and approved, and re-encoding the result through
+    `assembly` would ship something nobody looked at. The hook branch is
+    therefore deliberately SHORTER than the explainer branch rather than
+    sharing more of it.
+
+    Both branches end in the same tail, and the two differences that the hook
+    forces are both recorded where they happen: the frame the gates judge moves
+    past the hook, and the archetype joins the C2PA digest.
     """
     asset_id = _asset_id_for_item(conn, content_item_id)
     _refuse_unsupported_format(conn, content_item_id)
@@ -1802,12 +2000,27 @@ def generate_explainer_variant(
     # own length -- taking `max_seconds` from the start of a 9-second approval
     # would run 21 seconds past it.
     seconds = min(end - start, max_seconds)
-    if seconds < assembly.MIN_DURATION_S:
+
+    # MEASURED ON THE CUT THAT SHIPS, not on the window. With a hook the post
+    # is the window PLUS two to three seconds, and checking the window alone
+    # refused a 12-second cut for being 9 -- which is the shape of every
+    # off-by-a-component bug: the number checked was not the number published.
+    if hook is not None:
+        from ops.hook_stitch import HOOK_MAX_SECONDS
+        from ops.hook_stitch import probe as _probe
+
+        cut_seconds = seconds + min(
+            float(_probe(hook)["duration"]), HOOK_MAX_SECONDS
+        )
+        floor, measured = HOOKED_MIN_DURATION_S, cut_seconds
+    else:
+        floor, measured = assembly.MIN_DURATION_S, seconds
+    if measured < floor:
         raise GenerationFailed(
-            f"{recording.name}'s approved window is {end - start:.1f}s and the "
-            f"lane's floor is {assembly.MIN_DURATION_S:.0f}s. Widen the review "
-            f"or use a different recording -- padding it to length would repeat "
-            f"footage to satisfy a number."
+            f"{recording.name}'s cut would be {measured:.1f}s and the lane's "
+            f"floor is {floor:.0f}s. Widen the review or use a different "
+            f"recording -- padding it to length would repeat footage to "
+            f"satisfy a number."
         )
 
     work = pathlib.Path(
@@ -1826,6 +2039,8 @@ def generate_explainer_variant(
         "recording": recording.name,
         "window": [start, end],
         "seconds": seconds,
+        "hook": hook.name if hook is not None else None,
+        "hook_text": hook_text,
         "cost": {"credits": "0", "amount_usd": "0", "why": "operator footage"},
     }
     generation_job_id = conn.execute(
@@ -1847,6 +2062,181 @@ def generate_explainer_variant(
         ),
     )
 
+    if hook is not None:
+        from ops.hook_stitch import probe as _probe
+        from ops.hook_stitch import stitch_hook_before
+
+        rendered = stitch_hook_before(
+            hook,
+            recording,
+            work / f"hooked-{variant_id}.mp4",
+            # THE APPROVED WINDOW, CLAMPED THE SAME WAY the explainer branch
+            # clamps it. `seconds` is already `min(end - start, max_seconds)`,
+            # so `start + seconds` can never run past the review even when the
+            # format's ceiling is the shorter of the two.
+            body_from=start,
+            body_to=start + seconds,
+            hook_text=hook_text,
+            font_path=brand_kit.font_path,
+        )
+        duration_s = float(_probe(rendered)["duration"])
+        # PAST THE HOOK. The stitch caps the hook at 3.0s, so a frame one
+        # second into the body is inside the real footage whatever length the
+        # vendor returned -- see `qa_gates.run_gates`'s `still_at_s` for why
+        # judging the hook frame would be judging the wrong half.
+        gate_still_at = min(4.0, max(0.0, duration_s - 0.5))
+        cover = qa_gates.video_still(rendered, at_s=gate_still_at)
+        # BOTH HALVES, for the duplicate detector only. Four archetypes over
+        # one recording share every frame of the body, so a body frame makes
+        # them indistinguishable to phash -- measured, at distance 0, on the
+        # first run of the approved sixteen. See `qa_gates.video_strip`.
+        phash_still = qa_gates.video_strip(
+            rendered, at_s=(min(1.0, duration_s / 4), gate_still_at)
+        )
+    else:
+        rendered, cover, duration_s, gate_still_at = _explainer_cut(
+            recording,
+            work,
+            variant_id=variant_id,
+            start=start,
+            seconds=seconds,
+            brand_kit=brand_kit,
+            headline=headline,
+            cta=cta,
+            caption_lines=caption_lines,
+        )
+        phash_still = None
+
+    verdicts = qa_gates.run_gates(
+        rendered,
+        conn=conn,
+        asset_id=asset_id,
+        caption=caption,
+        platform=platform,
+        asset_slug=(
+            _asset_slug_for_id(conn, asset_id) if caption is not None else None
+        ),
+        classifier=classifier,
+        brand_colors=", ".join(f"{k}={v}" for k, v in brand_kit.palette.items()),
+        # Nothing asked a model to render text, so there is no request for D-68
+        # to compare pixels against. The words on screen are the GAME's own.
+        expected_text=None,
+        still_at_s=gate_still_at,
+        phash_still=phash_still,
+    )
+    selected = qa_gates.all_passed(verdicts)
+
+    # The panel judges a video from its COVER STILL -- it cannot open an mp4,
+    # and every sandbox verdict recorded for a video before that was understood
+    # was an artifact of handing it one.
+    sandbox_run = run_sandbox(
+        variant_id,
+        cover,
+        default_panel() if sandbox_personas is None else sandbox_personas,
+        conn=conn,
+        asset_id=asset_id,
+        classifier=sandbox_classifier,
+        caption=caption,
+    )
+    if sandbox_run.aggregate is not None:
+        verdicts[SANDBOX_KEY] = qa_json_entry(sandbox_run.aggregate)
+
+    # D-69 DOES fire here. Video is a blocking lane, and this lane produces
+    # video -- a unanimous panel reject stops it exactly as it stops a generated
+    # cut. The footage being real does not make it the right post.
+    if blocks_publication(sandbox_run.aggregate, kind="video"):
+        selected = False
+        verdicts[SANDBOX_BLOCK_KEY] = {
+            "blocked": True,
+            "lane": "video",
+            "n_reject": sandbox_run.aggregate.n_reject,
+            "n_personas": sandbox_run.aggregate.n_personas,
+            "rank_score": sandbox_run.aggregate.rank_score,
+            "rule": "unanimous panel reject on a blocking lane (D-69)",
+        }
+
+    signed = c2pa_embed.embed_manifest(
+        rendered,
+        work / f"final-{variant_id}{rendered.suffix}",
+        model=EXPLAINER_JOB_TYPE,
+        # The provenance of this cut is the FILE and the seconds taken from it,
+        # which is the whole of what it is. A prompt digest would point at a
+        # prompt nobody wrote. With a hook, the archetype is part of what the
+        # cut IS -- two posts differing only in their opener would otherwise
+        # carry identical provenance.
+        prompt_digest=c2pa_embed.digest_prompt(
+            f"{EXPLAINER_JOB_TYPE}:{recording.name}:{start}:{end}:{seconds}"
+            + (f":hook={hook.stem}:{hook_text or ''}" if hook is not None else "")
+        ),
+    )
+
+    # Durable before recorded -- see `DURABLE_VARIANT_DIR`.
+    signed = _persist_durable(
+        conn, signed, content_item_id=content_item_id,
+        variant_id=variant_id, what="asset",
+    )
+    _durable_cover = _persist_durable(
+        conn, cover, content_item_id=content_item_id,
+        variant_id=variant_id, what="cover",
+    )
+    conn.execute(
+        "UPDATE content_variants SET asset_path = %s, cover_path = %s, "
+        "caption_text = %s, attribution_url = %s, qa_json = %s, is_selected = %s, "
+        "generation_job_id = %s WHERE id = %s",
+        (
+            str(signed),
+            str(_durable_cover) if _durable_cover else None,
+            caption,
+            attribution_url,
+            _json(verdicts),
+            selected,
+            generation_job_id,
+            variant_id,
+        ),
+    )
+    conn.execute(
+        "UPDATE generation_jobs SET status = 'completed', completed_at = now(), "
+        "cost_usd = %s WHERE id = %s",
+        (Decimal("0"), generation_job_id),
+    )
+
+    return {
+        "variant_id": variant_id,
+        "generation_job_id": generation_job_id,
+        "generation_job_ids": [generation_job_id],
+        "job_id": None,
+        "job_ids": [],
+        "kind": "video",
+        "asset_path": str(signed),
+        "cover_path": str(cover) if cover else None,
+        "duration_s": duration_s,
+        "qa_json": verdicts,
+        "is_selected": selected,
+        "credits": Decimal("0"),
+        "cost_usd": Decimal("0"),
+    }
+
+
+def _explainer_cut(
+    recording: pathlib.Path,
+    work: pathlib.Path,
+    *,
+    variant_id: int,
+    start: float,
+    seconds: float,
+    brand_kit: BrandKit,
+    headline: str | None,
+    cta: str | None,
+    caption_lines: Sequence[str],
+) -> tuple[pathlib.Path, pathlib.Path | None, float | None, float | None]:
+    """
+    The un-hooked branch: trim, reframe onto brand ground, assemble.
+
+    Lifted out of `generate_explainer_variant` when the hook branch was added,
+    so the two ways of making the bytes sit side by side and the ONE tail --
+    gates, sandbox, C2PA, durable, write -- is written once. Nothing in it
+    changed in the move.
+    """
     trimmed = gameplay_video.trim(
         recording, work / f"cut-{variant_id}.mp4", start=start, seconds=seconds
     )
@@ -1884,111 +2274,13 @@ def generate_explainer_variant(
     assembled = assembly.assemble(
         plan, work / f"explainer-{variant_id}.mp4", work_dir=work / "assembly"
     )
-    rendered = assembled.video
-
-    verdicts = qa_gates.run_gates(
-        rendered,
-        conn=conn,
-        asset_id=asset_id,
-        caption=caption,
-        platform=platform,
-        asset_slug=(
-            _asset_slug_for_id(conn, asset_id) if caption is not None else None
-        ),
-        classifier=classifier,
-        brand_colors=", ".join(f"{k}={v}" for k, v in brand_kit.palette.items()),
-        # Nothing asked a model to render text, so there is no request for D-68
-        # to compare pixels against. The words on screen are the GAME's own.
-        expected_text=None,
-    )
-    selected = qa_gates.all_passed(verdicts)
-
-    # The panel judges a video from its COVER STILL -- it cannot open an mp4,
-    # and every sandbox verdict recorded for a video before that was understood
-    # was an artifact of handing it one.
-    sandbox_run = run_sandbox(
-        variant_id,
-        qa_gates.video_still(rendered),
-        default_panel() if sandbox_personas is None else sandbox_personas,
-        conn=conn,
-        asset_id=asset_id,
-        classifier=sandbox_classifier,
-        caption=caption,
-    )
-    if sandbox_run.aggregate is not None:
-        verdicts[SANDBOX_KEY] = qa_json_entry(sandbox_run.aggregate)
-
-    # D-69 DOES fire here. Video is a blocking lane, and this lane produces
-    # video -- a unanimous panel reject stops it exactly as it stops a generated
-    # cut. The footage being real does not make it the right post.
-    if blocks_publication(sandbox_run.aggregate, kind="video"):
-        selected = False
-        verdicts[SANDBOX_BLOCK_KEY] = {
-            "blocked": True,
-            "lane": "video",
-            "n_reject": sandbox_run.aggregate.n_reject,
-            "n_personas": sandbox_run.aggregate.n_personas,
-            "rank_score": sandbox_run.aggregate.rank_score,
-            "rule": "unanimous panel reject on a blocking lane (D-69)",
-        }
-
-    signed = c2pa_embed.embed_manifest(
-        rendered,
-        work / f"final-{variant_id}{rendered.suffix}",
-        model=EXPLAINER_JOB_TYPE,
-        # The provenance of this cut is the FILE and the seconds taken from it,
-        # which is the whole of what it is. A prompt digest would point at a
-        # prompt nobody wrote.
-        prompt_digest=c2pa_embed.digest_prompt(
-            f"{EXPLAINER_JOB_TYPE}:{recording.name}:{start}:{end}:{seconds}"
-        ),
-    )
-
-    # Durable before recorded -- see `DURABLE_VARIANT_DIR`.
-    signed = _persist_durable(
-        conn, signed, content_item_id=content_item_id,
-        variant_id=variant_id, what="asset",
-    )
-    _durable_cover = _persist_durable(
-        conn, assembled.cover, content_item_id=content_item_id,
-        variant_id=variant_id, what="cover",
-    )
-    conn.execute(
-        "UPDATE content_variants SET asset_path = %s, cover_path = %s, "
-        "caption_text = %s, attribution_url = %s, qa_json = %s, is_selected = %s, "
-        "generation_job_id = %s WHERE id = %s",
-        (
-            str(signed),
-            str(_durable_cover) if _durable_cover else None,
-            caption,
-            attribution_url,
-            _json(verdicts),
-            selected,
-            generation_job_id,
-            variant_id,
-        ),
-    )
-    conn.execute(
-        "UPDATE generation_jobs SET status = 'completed', completed_at = now(), "
-        "cost_usd = %s WHERE id = %s",
-        (Decimal("0"), generation_job_id),
-    )
-
-    return {
-        "variant_id": variant_id,
-        "generation_job_id": generation_job_id,
-        "generation_job_ids": [generation_job_id],
-        "job_id": None,
-        "job_ids": [],
-        "kind": "video",
-        "asset_path": str(signed),
-        "cover_path": str(assembled.cover) if assembled.cover else None,
-        "duration_s": assembled.duration_s,
-        "qa_json": verdicts,
-        "is_selected": selected,
-        "credits": Decimal("0"),
-        "cost_usd": Decimal("0"),
-    }
+    # COVER FROM `assembly`, not from a frame grab: it cuts the cover at
+    # `cover_ts` as part of the same pass, so the still and the cut cannot
+    # disagree about what the post opens on.
+    #
+    # `None` for the gate frame means `VIDEO_STILL_TS` -- this branch produces
+    # one continuous scene, so there is no wrong half to avoid.
+    return assembled.video, assembled.cover, assembled.duration_s, None
 
 
 # ---------------------------------------------------------------------------

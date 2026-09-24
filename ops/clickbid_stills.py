@@ -113,16 +113,36 @@ STILLS: tuple[StillTreatment, ...] = (
         kicker="Your balance, where you'll actually see it.",
         claim_source='may_lean_on: "Your balance updates on your lock screen."',
     ),
-    StillTreatment(
-        key="pocket_money",
-        shot="Screenshot 2026-09-20 110447.png",
-        headline="Pocket money.\nNot an income.",
-        kicker="Anyone promising a salary is lying to you.",
-        claim_source=(
-            'may_lean_on: "Pocket money, not an income." and "Anyone promising '
-            'a salary from playing games is lying to you." -- both verbatim'
-        ),
-    ),
+    # WITHDRAWN 2026-09-24, and it is the entry this catalogue would most like
+    # to keep -- "Pocket money, not an income." is the brand's single strongest
+    # compliance line and its best positioning wedge. It went because its
+    # source file does not exist:
+    #
+    #     StillTreatment(key="pocket_money",
+    #                    shot="Screenshot 2026-09-20 110447.png", ...)
+    #
+    # There is no `110447` in the drop box and there are ten files where the
+    # note above counts fourteen, so the folder changed after the review. The
+    # lane skips a treatment whose file is missing (`_still_plan` filters on
+    # `is_file`), so nothing was ever going to break -- the entry was simply
+    # dead weight that made the catalogue look one deeper than it is.
+    #
+    # THE TWO UNASSIGNED CAPTURES CANNOT REPLACE IT, and the reason is worth
+    # recording because it is not the reason the note above gives for the other
+    # exclusions. Neither is about vocabulary:
+    #
+    #   "...111208" (the two-step onboarding panel) is compositionally the best
+    #   unused capture and reads beautifully under this line -- it literally
+    #   says "Want it in your pocket too?". It carries a QR code that adds THE
+    #   WALLET PASS FOR THIS ACCOUNT ("same account, same balance"). Publishing
+    #   it hands every viewer a scannable route into the operator's own pass.
+    #
+    #   "...111243" (Refer a friend) shows `https://clickbid.io/r/CB-16798BFE`,
+    #   a personal referral code, in readable type.
+    #
+    # Both are ACCOUNT-BOUND IDENTIFIERS in a picture meant for a public feed.
+    # Restoring this treatment needs a fresh capture of a panel with no QR and
+    # no referral code in it -- an operator action, not a code change.
 )
 
 
