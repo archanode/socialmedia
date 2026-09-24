@@ -370,21 +370,37 @@ def _migrated_database():
     against an unmigrated database, so making it opt-out rather than opt-in
     removes a whole class of confusing failure.
 
-    `MEDIA_TESTS_NESTED=1` SKIPS IT, and the reason is a deadlock rather than
-    speed. `maintenance/proof.py` runs one named test inside a git worktree to
-    prove a maintainer patch goes red-then-green, and that is pytest inside
-    pytest. This fixture takes a SESSION-LEVEL ADVISORY LOCK; the outer session
-    holds it, the inner one polls `pg_try_advisory_lock` forever, and the inner
-    run hangs until its timeout -- measured 2026-09-23 at the full 900s, three
-    times, for 45 minutes of nothing. Any nested run hits it.
+    `MEDIA_TESTS_NESTED=1` skips the MIGRATION AND THE LOCK -- and nothing
+    else. `maintenance/proof.py` runs one named test inside a git worktree to
+    prove a maintainer patch goes red-then-green, which is pytest inside
+    pytest, and this fixture takes a SESSION-LEVEL ADVISORY LOCK: the outer
+    session holds it, the inner one polls `pg_try_advisory_lock` forever, and
+    the inner run hangs to its timeout. Measured 2026-09-23 at the full 900s,
+    three times, 45 minutes of nothing.
+
+    THE ESCAPE MUST NOT JUMP THE G-02-1 GUARD, and on 2026-09-23 it did.
+    ---------------------------------------------------------------------
+    The first version of this bypass was an early `yield; return` at the TOP of
+    the fixture. Everything below it -- the pool-already-built check, the
+    `setdefault` that redirects `MEDIA_DB_SECRET_ENTRY` to the SUITE'S OWN
+    database, and the resolved-DSN comparison -- was skipped with it. So a
+    nested run did not redirect, and its fixtures truncated `assets`,
+    `channels`, `publications` and the rest on PRODUCTION.
+
+    That is not hypothetical. `prove_patch` sets `MEDIA_TESTS_NESTED=1` on
+    every child pytest it spawns; running the proof suite on 2026-09-24
+    truncated the operator's live project, and the service's next tick reported
+    a single asset called `healthtest` where three real ones had been.
+
+    So the guard now runs FIRST, unconditionally, for every session nested or
+    not -- redirecting the entry and refusing on a production DSN -- and the
+    nested flag skips only the two things that actually deadlock. A bypass
+    placed above a safety check disables the safety check; the order here is
+    the whole protection.
     """
     import os as _os_probe
 
-    if _os_probe.environ.get("MEDIA_TESTS_NESTED") == "1":
-        # The outer session already migrated this database and holds the lock.
-        # A nested run wants the schema, not a second migration of it.
-        yield
-        return
+    _nested = _os_probe.environ.get("MEDIA_TESTS_NESTED") == "1"
 
     # D-22 as amended: the store is ops.secrets (machine-scoped DPAPI), not
     # keyring. The DPAPI migration repointed every source call site but left
@@ -517,7 +533,10 @@ def _migrated_database():
     #
     # Set GSD_TEST_NO_DB_LOCK=1 to opt out (e.g. to reproduce the race deliberately).
     lock_conn = None
-    if not os.environ.get("GSD_TEST_NO_DB_LOCK"):
+    # `_nested` joins the existing opt-out here rather than above the guard.
+    # The outer session already holds this lock; an inner one polling for it is
+    # the deadlock this flag exists for.
+    if not os.environ.get("GSD_TEST_NO_DB_LOCK") and not _nested:
         from db.client import _fetch_db_url  # D-05 chokepoint owns DSN resolution
 
         lock_conn = psycopg.connect(_fetch_db_url(), connect_timeout=30)
@@ -533,8 +552,11 @@ def _migrated_database():
             pytest.exit(str(exc), returncode=1)
 
     try:
-        with get_conn() as conn:
-            apply_pending(conn)
+        # Same reasoning: the outer session migrated this database already, so a
+        # nested run wants the schema rather than a second migration of it.
+        if not _nested:
+            with get_conn() as conn:
+                apply_pending(conn)
         yield
     finally:
         close_pool()
