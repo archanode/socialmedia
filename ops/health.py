@@ -1858,6 +1858,18 @@ def _unfilled_key_in_artifact(conn: psycopg.Connection) -> list[Finding]:
          WHERE cv.is_selected
            AND cv.asset_path IS NOT NULL
            AND ci.kind = 'image'
+           -- ALREADY DEALT WITH IS NOT A FINDING. Items 90 and 92 were
+           -- declined on 2026-09-22 at 14:07 for exactly this defect, and the
+           -- first version of this check paged about them on 2026-09-23 at
+           -- 19:39 -- 29 hours later -- because it read `is_selected` on the
+           -- VARIANT and never looked at the ITEM. The operator was asked to
+           -- decline two posts that could not be declined, which is
+           -- `ops/deadletter.py`'s own warning arriving from a new direction:
+           -- "an alert nobody can clear is an alert people learn to ignore".
+           AND ci.status NOT IN (
+               'declined', 'discarded', 'cancelled', 'gate_failed',
+               'refused', 'generation_failed', 'undirected'
+           )
            AND cv.id > coalesce(
                  (SELECT max((detail->>'variant_id')::int) FROM events
                    WHERE category = 'health.output_audited'), 0)
@@ -1924,6 +1936,160 @@ def _unfilled_key_in_artifact(conn: psycopg.Connection) -> list[Finding]:
     return findings
 
 
+def _unplayable_artifact(conn: psycopg.Connection) -> list[Finding]:
+    """
+    A selected artifact that is corrupt, truncated, or has no picture in it.
+
+    Operator, 2026-09-23: "if video screenshot is distorted or the
+    videoscreenshot not running corretly or is corrupt in some way, as well for
+    image posts if the image is distorted in any way".
+
+    WHAT THIS MEASURES, and the boundary is deliberate. Everything here is a
+    FACT ABOUT THE FILE that a decoder answers yes or no: ffprobe cannot
+    describe it, it carries no video stream, it has zero duration or zero
+    frames, Pillow cannot decode it, its dimensions are degenerate. Those are
+    measurements, which is the only reason `maintenance/remediate.py` is
+    allowed to act on them without asking.
+
+    WHAT THIS DOES NOT MEASURE, said plainly so nobody later assumes it does:
+    "the picture looks wrong". Warped hands, melted lettering, an implausible
+    scene -- those are JUDGEMENTS, they already have a home in `vision_qa`'s
+    `warped_logo` / `visible_artifacts` verdicts, and a pixel heuristic
+    pretending to cover them would be the worst of both: confident, wrong, and
+    acting unattended. A distorted-but-decodable render is out of scope here
+    and in scope for the gate that already looks at it.
+
+    The one distortion that IS a fact -- a render whose dimensions or aspect do
+    not match what was requested -- is already refused at generation time by
+    `qa_gates`' `spec` verdict, before anything is selected. Re-checking it
+    here would duplicate a gate rather than close a gap.
+    """
+    rows = conn.execute(
+        """
+        SELECT cv.id, cv.content_item_id, cv.asset_path, ci.kind
+          FROM content_variants cv
+          JOIN content_items ci ON ci.id = cv.content_item_id
+         WHERE cv.is_selected
+           AND cv.asset_path IS NOT NULL
+           AND ci.status NOT IN (
+               'declined', 'discarded', 'cancelled', 'gate_failed',
+               'refused', 'generation_failed', 'undirected'
+           )
+           AND cv.id > coalesce(
+                 (SELECT max((detail->>'variant_id')::int) FROM events
+                   WHERE category = 'health.media_audited'), 0)
+         ORDER BY cv.id
+         LIMIT %s
+        """,
+        (OUTPUT_AUDIT_LIMIT,),
+    ).fetchall()
+    if not rows:
+        return []
+
+    findings: list[Finding] = []
+    highest = 0
+    for variant_id, item_id, path, kind in rows:
+        highest = max(highest, int(variant_id))
+        problem = _media_problem(str(path), str(kind))
+        if problem is None:
+            continue
+        findings.append(
+            Finding(
+                kind="output.unplayable",
+                subject=f"variant:{variant_id}",
+                title=f"item {item_id} was selected with an unusable {kind}",
+                body=(
+                    f"Variant {variant_id} (content item {item_id}) is SELECTED "
+                    f"and its {kind} cannot be decoded: {problem}\n\n"
+                    f"This is a fact about the FILE, not an opinion about the "
+                    f"picture -- a decoder refused it. Publishing it would put "
+                    f"a broken asset on a real account.\n\n"
+                    f"The file: {path}"
+                ),
+                detail={
+                    "variant_id": int(variant_id),
+                    "content_item_id": int(item_id),
+                    "problem": problem,
+                },
+            )
+        )
+
+    if highest:
+        log_event(
+            conn,
+            "health.media_audited",
+            variant_id=highest,
+            audited=len(rows),
+            flagged=len(findings),
+        )
+    return findings
+
+
+def _media_problem(path: str, kind: str) -> str | None:
+    """
+    Why this file is unusable, or None if a decoder accepts it.
+
+    A MISSING FILE IS NOT A PROBLEM HERE. An artifact that has aged out of a
+    work directory is gone, not corrupt, and paging about it would turn a
+    cleanup into an incident on every sweep -- the same rule
+    `_unfilled_key_in_artifact` already follows.
+    """
+    import pathlib
+
+    target = pathlib.Path(path)
+    try:
+        if not target.is_file() or target.stat().st_size == 0:
+            return None if not target.is_file() else "the file is zero bytes"
+    except OSError:
+        return None
+
+    if kind == "video":
+        import json as _json
+        import subprocess
+
+        from ops.install_ffmpeg import FFPROBE
+
+        try:
+            result = subprocess.run(
+                [
+                    str(FFPROBE), "-v", "error", "-print_format", "json",
+                    "-show_streams", "-show_format", str(target),
+                ],
+                capture_output=True, text=True, timeout=120,
+            )
+        except Exception as exc:  # noqa: BLE001 - a probe that cannot run is not a verdict
+            logger.warning("ffprobe unavailable for %s: %s", target.name, type(exc).__name__)
+            return None
+        if result.returncode != 0:
+            return f"ffprobe refused it: {result.stderr.strip()[:200]}"
+        try:
+            described = _json.loads(result.stdout or "{}")
+        except ValueError:
+            return "ffprobe returned output that is not JSON"
+        streams = [s for s in described.get("streams", []) if s.get("codec_type") == "video"]
+        if not streams:
+            return "it carries no video stream"
+        try:
+            duration = float(described.get("format", {}).get("duration", 0.0))
+        except (TypeError, ValueError):
+            duration = 0.0
+        if duration <= 0.0:
+            return "its duration is zero, so there is nothing to play"
+        return None
+
+    try:
+        from PIL import Image
+
+        with Image.open(target) as image:
+            image.load()
+            width, height = image.size
+    except Exception as exc:  # noqa: BLE001 - a decoder refusing IS the finding
+        return f"the image could not be decoded ({type(exc).__name__})"
+    if width <= 1 or height <= 1:
+        return f"its dimensions are degenerate ({width}x{height})"
+    return None
+
+
 CHECKS = (
     _stalled_runs,
     _spend_refusals,
@@ -1944,6 +2110,7 @@ CHECKS = (
     _cadence_gaps,
     _asset_generation_blocked,
     _unfilled_key_in_artifact,
+    _unplayable_artifact,
 )
 
 
