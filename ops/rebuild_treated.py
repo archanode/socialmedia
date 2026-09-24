@@ -106,6 +106,18 @@ def _plan_from_label(label: str, asset_slug: str):
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument(
+        "--draw",
+        action="store_true",
+        help=(
+            "for an item whose label names no treatment, DRAW one from the "
+            "item id instead of skipping it. For posts the old "
+            "phone-composite lane left `gate_failed` before this asset was "
+            "treated: they hold a slot and have no publishable variant, and "
+            "there is no approved pairing to preserve because nobody ever "
+            "approved one."
+        ),
+    )
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument(
         "--items",
@@ -130,11 +142,17 @@ def main(argv: list[str] | None = None) -> int:
             SELECT i.id, i.uuid, i.kind, v.id, v.label, i.planned_for::date,
                    i.tactic_id
               FROM content_items i
-              JOIN content_variants v
+              -- LEFT, because an item with NO selected variant is the clearest
+              -- case there is of one that needs rebuilding: it holds a calendar
+              -- slot and has nothing to publish in it. An inner join skipped
+              -- exactly the items most in need.
+              LEFT JOIN content_variants v
                 ON v.content_item_id = i.id AND v.is_selected
              WHERE i.asset_id = %s
                AND i.planned_for >= now()
-               AND (v.generation_job_id IS NULL OR i.id = ANY(%s))
+               AND (v.id IS NULL
+                    OR v.generation_job_id IS NULL
+                    OR i.id = ANY(%s))
              ORDER BY i.planned_for, i.id
             """,
             (asset_id, forced),
@@ -186,11 +204,13 @@ def main(argv: list[str] | None = None) -> int:
                     SELECT i.id, i.uuid, i.kind, v.id, v.label,
                            i.planned_for::date, i.tactic_id
                       FROM content_items i
-                      JOIN content_variants v
+                      LEFT JOIN content_variants v
                         ON v.content_item_id = i.id AND v.is_selected
                      WHERE i.asset_id = %s
                        AND i.planned_for >= now()
-                       AND (v.generation_job_id IS NULL OR i.id = ANY(%s))
+                       AND (v.id IS NULL
+                            OR v.generation_job_id IS NULL
+                            OR i.id = ANY(%s))
                      ORDER BY i.planned_for, i.id
                     """,
                     (asset_id, forced),
@@ -200,6 +220,15 @@ def main(argv: list[str] | None = None) -> int:
         work = []
         for item_id, uuid, kind, variant_id, label, when, _tactic in rows:
             plan = _plan_from_label(label or "", ASSET_SLUG)
+            if plan is None and args.draw:
+                # THE DETERMINISTIC DRAW, which is what a NEW post gets. Safe
+                # here for the same reason it is safe there: the same item id
+                # always resolves to the same materials, so this is repeatable
+                # rather than a fresh roll each run.
+                try:
+                    plan = treatment.plan_for(item_id, ASSET_SLUG, kind)
+                except treatment.NoTreatmentMaterial:
+                    plan = None
             mark = "OK " if plan is not None else "NO MATERIAL"
             print(f"  {mark:12} item {item_id:>4} {kind:5} {when}  {label}")
             if plan is not None:
@@ -315,10 +344,12 @@ def main(argv: list[str] | None = None) -> int:
                 # one left the item with NO selected variant at all -- worse
                 # than where it started, since downstream that reads as
                 # "generation never finished" rather than "this needs a fix".
-                conn.execute(
-                    "UPDATE content_variants SET is_selected = FALSE WHERE id = %s",
-                    (variant_id,),
-                )
+                if variant_id is not None:
+                    conn.execute(
+                        "UPDATE content_variants SET is_selected = FALSE "
+                        "WHERE id = %s",
+                        (variant_id,),
+                    )
                 conn.commit()
                 rebuilt.append((item_id, made[0]))
                 print(f"  item {item_id}: variant {made[0]} ({label})")
