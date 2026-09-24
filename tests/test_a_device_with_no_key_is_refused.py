@@ -142,3 +142,77 @@ def test_the_refusal_is_wired_into_the_brief_path():
     assert generation_stage._asset_has_captures("clickbid") is True
     assert generation_stage._asset_has_captures("no-such-asset") is False
     assert generation_stage._asset_has_captures(None) is False
+
+
+# --- the branch logic, not the detectors in isolation ----------------------
+#
+# THE GAP THAT TOOK TWO ASSETS OFF THE AIR. Every test above this line checks a
+# DETECTOR -- does this string look like a device, does that one describe the
+# key. All of them passed while the refusal was killing perfect briefs, because
+# none of them exercised the elif chain the detectors feed. The condition was
+# `device in shot AND asset has captures`, with no `not directs_key`, so a
+# brief that set the flag and described the key fell past branches 1 and 2 and
+# was refused by branch 3.
+#
+# clickbid lost all six planned items and word-match seven, each parked
+# `undirected` and never re-claimed. I had tested that the gate catches bad
+# input and never that it passes good input.
+
+
+def _decide(*, wants: bool, directs: bool, device: bool) -> str:
+    """
+    The production branch order, evaluated on booleans.
+
+    Mirrors `art_directed_brief`'s chain exactly; `test_the_branch_order_matches
+    _production` below asserts that claim against the source rather than
+    trusting this comment.
+    """
+    if not wants and directs:
+        return "repair"
+    if wants and not directs:
+        return "log"
+    if not directs and device:
+        return "refuse"
+    return "accept"
+
+
+def test_a_correct_brief_is_accepted():
+    """
+    Flag set, key described, device in shot -- the shape the Art Director
+    actually produces for clickbid, verified by re-running it on item 113.
+    This returned "refuse" for a day.
+    """
+    assert _decide(wants=True, directs=True, device=True) == "accept"
+
+
+def test_a_device_with_no_key_is_still_refused():
+    """The defect the gate exists for must survive the fix."""
+    assert _decide(wants=False, directs=False, device=True) == "refuse"
+
+
+def test_a_scene_with_no_device_is_accepted():
+    assert _decide(wants=False, directs=False, device=False) == "accept"
+
+
+def test_a_keyed_prompt_with_the_flag_false_is_repaired_not_refused():
+    """Branch 1 still wins: the intent is unambiguous and the repair is free."""
+    assert _decide(wants=False, directs=True, device=True) == "repair"
+
+
+def test_the_branch_order_matches_production():
+    """
+    NON-VACUITY. `_decide` is a model of the production chain, and a model that
+    has drifted proves nothing -- which is exactly how the original gap
+    survived a green suite. Assert the real source still guards branch three
+    with `not _directs_key`.
+    """
+    import inspect
+
+    from orchestrator.stages import generation_stage
+
+    src = inspect.getsource(generation_stage.art_directed_brief)
+    third = src.split("elif")[2] if src.count("elif") >= 2 else ""
+    assert "not _directs_key" in third, (
+        "branch three no longer requires the key to be UNdirected, so it will "
+        "refuse correct briefs again -- the 2026-09-24 outage"
+    )

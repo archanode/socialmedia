@@ -2233,8 +2233,26 @@ def art_directed_brief(conn: Any, item: dict[str, Any]) -> ItemBrief:
             content_item_id=item["id"],
             reason="shows_gameplay is true but the scene prompt describes no key",
         )
-    elif _asset_has_captures(getattr(direction, "asset_slug", None)) and any(
-        gameplay.prompt_shows_a_device(t) for t in _scene_texts
+    elif (
+        # `not _directs_key` IS LOAD-BEARING AND WAS MISSING (fixed 2026-09-24).
+        #
+        # Without it this branch asked only "is there a device in shot", which
+        # is true of every correct brief too -- the elif chain reaches here
+        # whenever branches 1 and 2 have both declined, and a brief with the
+        # flag set AND the key described declines both. So the refusal fired on
+        # PERFECT briefs: clickbid had all six of its planned items killed at
+        # brief time and word-match seven, each parked `undirected` and never
+        # re-claimed. ginrummysuper escaped only because nothing re-briefed it
+        # between the deploy and the discovery.
+        #
+        # Found by re-running the art director for a parked item and reading
+        # what it actually produced: `shows_gameplay=True`, `directs_key=True`,
+        # every shot "a flat, evenly lit magenta field with nothing on it", and
+        # one shot correctly declaring "No phone, tablet or screen anywhere in
+        # this shot". The brief was right and the gate was wrong.
+        not _directs_key
+        and _asset_has_captures(getattr(direction, "asset_slug", None))
+        and any(gameplay.prompt_shows_a_device(t) for t in _scene_texts)
     ):
         # THE THIRD CASE, and the one that actually reached feeds (2026-09-23).
         #
