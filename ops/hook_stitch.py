@@ -49,6 +49,15 @@ AUDIO_RATE = 48000
 #: bottom edge is a line the platform covers.
 CAPTION_BAND_CENTER_RATIO = 0.62
 
+#: Starting size for the burned hook line, shrunk by `_fit_font_size` until the
+#: line fits the frame. Large on purpose: the Triple-Stack wants the promise
+#: readable at a glance while the visual interrupt lands, so the fitter should
+#: be reducing a bold line rather than growing a timid one.
+HOOK_FONT_SIZE = 40
+
+#: Side margin the burned line must leave clear, each side, in pixels.
+HOOK_TEXT_MARGIN = 18
+
 
 class StitchFailed(RuntimeError):
     """The cut could not be built, or was built wrong."""
@@ -171,15 +180,29 @@ def stitch_hook_before(
         # `compositing.py` sets stills in -- so a hook line and a still
         # headline are the same typeface rather than two houses.
         font_opt = ""
+        font_size = HOOK_FONT_SIZE
         if font_path is not None and pathlib.Path(font_path).is_file():
             escaped = pathlib.Path(font_path).as_posix().replace(":", r"\:")
             font_opt = f":fontfile='{escaped}'"
+            # THE LINE IS FITTED TO THE FRAME, NOT ASSUMED TO FIT.
+            #
+            # drawtext centres with `x=(w-text_w)/2`, which centres an
+            # OVERFLOW just as happily as a fit: measured on the first batch,
+            # three of four archetypes rendered clipped at both edges --
+            # "Small amounts. Real ones." came out as "...all amounts. Real
+            # on...". The canvas is only 384px wide, so a 25-character line at
+            # 38px never had room.
+            #
+            # Measured with the real font rather than estimated from character
+            # count, because a proportional face makes that estimate wrong in
+            # whichever direction the copy happens to fall.
+            font_size = _fit_font_size(hook_text, font_path)
         overlay = (
             # The drive letter's colon is an option separator inside a drawtext
             # filter, so it is escaped rather than quoted around.
             ",drawtext=textfile='" + note.as_posix().replace(":", r"\:") + "'"
             + font_opt +
-            ":expansion=none:fontcolor=white:fontsize=38:borderw=3"
+            ":expansion=none:fontcolor=white:fontsize=" + str(font_size) + ":borderw=3"
             ":bordercolor=black@0.9:x=(w-text_w)/2"
             f":y=h*{CAPTION_BAND_CENTER_RATIO}-text_h/2"
         )
@@ -223,6 +246,29 @@ def stitch_hook_before(
             f"{CANVAS_W}x{CANVAS_H} canvas the recordings use."
         )
     return out_path
+
+
+def _fit_font_size(text: str, font_path: pathlib.Path | str) -> int:
+    """
+    The largest size at which `text` fits the canvas width, with margins.
+
+    Measured with the REAL font through Pillow. Estimating from character
+    count is wrong for a proportional face in whichever direction the copy
+    falls, and the failure is silent -- drawtext renders the overflow centred
+    and clipped rather than complaining.
+    """
+    from PIL import ImageFont
+
+    usable = CANVAS_W - HOOK_TEXT_MARGIN * 2
+    for size in range(HOOK_FONT_SIZE, 13, -1):
+        try:
+            font = ImageFont.truetype(str(font_path), size)
+        except OSError:
+            return HOOK_FONT_SIZE
+        left, _, right, _ = font.getbbox(text)
+        if right - left <= usable:
+            return size
+    return 14
 
 
 def _audio_chain(
