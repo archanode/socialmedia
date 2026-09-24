@@ -43,6 +43,12 @@ CANVAS_W, CANVAS_H = 384, 848
 CANVAS_FPS = 30
 AUDIO_RATE = 48000
 
+#: Where the burned hook line sits, as a fraction of frame height. Same number
+#: and same reasoning as `assembly.CAPTION_BAND_CENTER_RATIO`: the bottom band
+#: belongs to the platform's own Reels/Stories UI, so a line anchored near the
+#: bottom edge is a line the platform covers.
+CAPTION_BAND_CENTER_RATIO = 0.62
+
 
 class StitchFailed(RuntimeError):
     """The cut could not be built, or was built wrong."""
@@ -83,6 +89,8 @@ def stitch_hook_before(
     body_from: float,
     body_to: float,
     hook_max_seconds: float = 3.0,
+    hook_text: str | None = None,
+    font_path: pathlib.Path | str | None = None,
 ) -> pathlib.Path:
     """
     hook + body[body_from:body_to] -> out_path, one continuous cut.
@@ -139,8 +147,45 @@ def stitch_hook_before(
         f"pad={CANVAS_W}:{CANVAS_H}:(ow-iw)/2:(oh-ih)/2:black"
     )
     common = f"setsar=1,fps={CANVAS_FPS},format=yuv420p"
+
+    # THE TEXT IS BURNED LOCALLY, NEVER RENDERED BY THE MODEL. The Triple-Stack
+    # wants a 3-to-5 word promise on screen while the visual interrupt lands,
+    # and the hook prompts explicitly forbid the model drawing ANY lettering --
+    # `text_fidelity` exists in this codebase because generated type garbles a
+    # meaningful fraction of the time, and a garbled brand promise is worse
+    # than none.
+    #
+    # `textfile=` + `expansion=none` copied from `assembly.py`'s caption chain
+    # and for its reasons: the text goes to a FILE so the filter graph never
+    # carries operator copy, and expansion is off so a line containing
+    # `%{...}` is drawn rather than evaluated.
+    overlay = ""
+    if hook_text:
+        note = out_path.parent / f".hooktext-{out_path.stem}.txt"
+        note.write_text(hook_text, encoding="utf-8")
+        # THE BRAND FACE, NOT FFMPEG'S DEFAULT. Without `fontfile` drawtext
+        # falls back to a serif, which on the first cut put a typewriter
+        # caption over a product whose own site is set in a heavy geometric
+        # sans. The kit is `config/assets/brand/<slug>/fonts/headline.ttf`
+        # (Bricolage Grotesque for ClickBid, SIL OFL), and it is the same file
+        # `compositing.py` sets stills in -- so a hook line and a still
+        # headline are the same typeface rather than two houses.
+        font_opt = ""
+        if font_path is not None and pathlib.Path(font_path).is_file():
+            escaped = pathlib.Path(font_path).as_posix().replace(":", r"\:")
+            font_opt = f":fontfile='{escaped}'"
+        overlay = (
+            # The drive letter's colon is an option separator inside a drawtext
+            # filter, so it is escaped rather than quoted around.
+            ",drawtext=textfile='" + note.as_posix().replace(":", r"\:") + "'"
+            + font_opt +
+            ":expansion=none:fontcolor=white:fontsize=38:borderw=3"
+            ":bordercolor=black@0.9:x=(w-text_w)/2"
+            f":y=h*{CAPTION_BAND_CENTER_RATIO}-text_h/2"
+        )
+
     filtergraph = (
-        f"[0:v]trim=0:{hook_seconds:.3f},setpts=PTS-STARTPTS,{hook_fit},{common}[hv];"
+        f"[0:v]trim=0:{hook_seconds:.3f},setpts=PTS-STARTPTS,{hook_fit},{common}{overlay}[hv];"
         f"[1:v]trim={body_from}:{body_to},setpts=PTS-STARTPTS,{body_fit},{common}[bv];"
         f"{_audio_chain(hook_info['has_audio'], body_info['has_audio'], hook_seconds, body_from, body_to)}"
         f"[hv][ha][bv][ba]concat=n=2:v=1:a=1[v][a]"

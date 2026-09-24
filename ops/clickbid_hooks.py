@@ -66,19 +66,29 @@ class Hook:
 
 
 #: THE SHARED VISUAL GRAMMAR. Every hook is shot the same way so the sixteen
-#: cuts read as one campaign rather than four: portrait 9:16 to match the
-#: recordings (384x848, and `gameplay.orientation: portrait`), one phone, real
-#: hands, no face, no ClickBid UI drawn anywhere. The last clause is load-
-#: bearing -- an invented product screen is the failure this asset's record
-#: names, and it is the one the blank-magenta work of 2026-09-22 shipped twice.
+#: cuts read as one campaign: portrait, real hands, no face, and NO ClickBid UI
+#: anywhere. The last clause is load-bearing -- an invented product screen is
+#: what `must_never_imply` forbids, and it is the defect that shipped twice on
+#: 2026-09-22.
 _GRAMMAR = (
-    "Vertical 9:16, handheld, natural light, real skin texture. An adult's "
-    "hands only -- no face, no head, nobody under 25 implied. The phone screen "
-    "is NOT visible to camera in this shot: it is turned away, face down, or "
-    "cropped out. No app interface, no logos, no lettering of any kind rendered "
-    "in the image. Two to three seconds, one continuous movement, ending on a "
-    "held frame so the next clip can cut in cleanly."
+    "Vertical 9:16, macro close-up, shallow depth of field, hard directional "
+    "light with real shadows. Adult hands only -- no face, no head, no person "
+    "visible above the wrist. No screen content, no interface, no logo and no "
+    "lettering of any kind anywhere in frame. Shot at high frame rate so the "
+    "movement reads crisp. Ends on a dead-still held frame."
 )
+
+#: WHY THE FIRST BATCH OF PROMPTS WAS REPLACED. Operator on the first render:
+#: "i want great hook! not decent!" -- and they were right. The original
+#: prompts described a thumb scrolling a phone, which is the single most
+#: generic image in this category, and they buried the action under four lines
+#: of constraint so the model optimised for the constraints.
+#:
+#: The Triple-Stack's first element is a VISUAL INTERRUPT: "sharp movements,
+#: unexpected object entrances". These now lead with ONE violent, specific
+#: action in the first clause -- something enters the frame, hits something, or
+#: snaps -- and the constraints follow. Nothing scrolls a phone.
+_HOOK_SECONDS = "The whole action takes under two seconds."
 
 HOOKS: tuple[Hook, ...] = (
     Hook(
@@ -87,9 +97,9 @@ HOOKS: tuple[Hook, ...] = (
         text="Turn play into pay",
         claim_source='may_lean_on: "Turn play into pay."',
         prompt=(
-            "A thumb flicks quickly through a phone held low in one hand, the "
-            "screen angled away from camera so nothing on it is readable, then "
-            "the hand stops dead and holds still. " + _GRAMMAR
+            "A fistful of coins is DROPPED from above and clatters down into "
+            "an open upturned palm, bouncing and settling, a few spilling past "
+            "onto the dark surface below. " + _HOOK_SECONDS + " " + _GRAMMAR
         ),
     ),
     Hook(
@@ -101,9 +111,9 @@ HOOKS: tuple[Hook, ...] = (
             'lying to you." -- verbatim'
         ),
         prompt=(
-            "A hand drops a phone face down onto a wooden table with a small "
-            "decisive movement, then pushes it an inch away and stops. The "
-            "screen is never seen. " + _GRAMMAR
+            "Two hands SNAP a plain white envelope clean in half in one sharp "
+            "movement and let both pieces fall out of frame. " + _HOOK_SECONDS
+            + " " + _GRAMMAR
         ),
     ),
     Hook(
@@ -115,9 +125,9 @@ HOOKS: tuple[Hook, ...] = (
             'not an income."'
         ),
         prompt=(
-            "Close on a hand turning a few coins over between finger and thumb "
-            "above a plain table, unhurried, then letting them settle flat and "
-            "going still. No phone in this shot. " + _GRAMMAR
+            "A single coin is FLICKED onto a dark wooden table and spins fast "
+            "on its edge, the camera inches away, until it wobbles and falls "
+            "flat with a snap. " + _HOOK_SECONDS + " " + _GRAMMAR
         ),
     ),
     Hook(
@@ -125,13 +135,14 @@ HOOKS: tuple[Hook, ...] = (
         archetype="Curiosity gap",
         text="It lives in your wallet",
         claim_source=(
-            'may_lean_on: "ClickBid lives in your phone\'s wallet -- no app to '
+            "may_lean_on: \"ClickBid lives in your phone's wallet -- no app to "
             'install."'
         ),
         prompt=(
-            "A hand slides a plain unbranded card out of a worn leather wallet "
-            "just far enough to be seen, pauses, and holds it there. The card "
-            "face is blank -- no text, no logo, no markings. " + _GRAMMAR
+            "A worn leather wallet is SNAPPED open with both thumbs directly "
+            "into the lens and a single blank white card shoots half out of "
+            "its slot and stops. The card face is completely empty -- no text, "
+            "no logo, no markings. " + _HOOK_SECONDS + " " + _GRAMMAR
         ),
     ),
 )
