@@ -558,6 +558,43 @@ gameplay:
       usable_from: 3
       usable_to: 37
       shows: "a phone browser scrolling clickbid.io: the hero, How it works, Popular Offers with live payouts, Cash out your way, Questions answered"
+
+    # Three recordings added 2026-09-24. Reviewed BY WATCHING THEM, frame by
+    # frame, before any window was written -- the rule this block exists for is
+    # that the folder is the operator's drop box and the config is the gate,
+    # and it was written after an unreviewed file nearly put a paid prize wheel
+    # on a live feed.
+    #
+    # TWO OF THE THREE START ON THE OFFER GRID, AND THE GRID IS THE PROBLEM.
+    # It carries two tiles that collide with this record's own rules, both
+    # genuinely present on clickbid.io and neither usable in a social ad:
+    #
+    #   "Mega Casino Fortune Slot" -- `casino_word_policy` says the distance
+    #   from gambling "is maintained by vocabulary, not by the build", and that
+    #   tile puts CASINO and SLOT on screen in a brand's own creative.
+    #
+    #   "AvaTrade - First Trade Closed" -- a forex offer, against
+    #   `must_never_imply`: "that ClickBid is an investment or financial
+    #   product ... a far worse regime to fall into than rewards."
+    #
+    # The windows below START AFTER the grid rather than refusing the files.
+    # Operator confirmed 2026-09-24. Widening any `usable_from` here walks the
+    # creative back onto those tiles, so treat these numbers as the review
+    # rather than as a convenience.
+    - file: "WhatsApp Video 2026-09-24 at 12.45.23.mp4"
+      usable_from: 11
+      usable_to: 20
+      shows: "the BEAST GO goal list on clickbid.io -- Complete Level 5, 10, 25 and 50 with their real per-goal payouts, and the Start earning button"
+    - file: "WhatsApp Video 2026-09-24 at 12.45.28.mp4"
+      usable_from: 9
+      usable_to: 18
+      shows: "adding the ClickBid pass to the phone wallet, then the Rewards Pass showing a $1.00 balance and the tap-to-save prompt"
+    - file: "WhatsApp Video 2026-09-24 at 12.45.32.mp4"
+      # From 1s for the 09-20 entry's reason: the opening second carries a
+      # consent banner across the page.
+      usable_from: 1
+      usable_to: 21
+      shows: "clickbid.io end to end: Turn play into pay, How it works, Popular Offers, and Cash out your way with PayPal, Amazon and Visa"
   fit: contain
 
 attribution:
