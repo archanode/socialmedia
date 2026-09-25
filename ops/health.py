@@ -189,6 +189,23 @@ class Finding:
 # ---------------------------------------------------------------------------
 
 
+def _restart_hint() -> str:
+    """
+    The restart command for THIS machine, resolved rather than assumed.
+
+    Wrapped so a finding never fails to render: `resolve_nssm` returns None
+    instead of raising, but an import error here would take the whole check
+    down, and a check that crashes while describing a problem is worse than one
+    that prescribes a slightly wrong command.
+    """
+    try:
+        from ops.service_control import restart_command
+
+        return restart_command()
+    except Exception:  # noqa: BLE001 -- a hint must never break its alert
+        return "Restart-Service MediaSystemOrchestrator -Force"
+
+
 def _stalled_runs(conn: psycopg.Connection) -> list[Finding]:
     rows = conn.execute(
         """
@@ -1026,7 +1043,7 @@ def _build_identity(conn: psycopg.Connection) -> list[Finding]:
                 f"2026-09-08 failure: an 80-minute-old build behind panels that "
                 f"all showed green.\n\n"
                 f"Restart the service to pick it up:\n"
-                f"    nssm restart MediaSystemOrchestrator\n"
+                f"    {_restart_hint()}\n"
                 f"Restarting the dashboard does not help -- since D-56 they are "
                 f"two services and this finding is about the other one."
             ),
@@ -1637,7 +1654,7 @@ def _cadence_gaps(conn: psycopg.Connection) -> list[Finding]:
                     f"it is running this; the database says it is not. "
                     f"Restart the service and watch for "
                     f"`scheduler.catchup_fired`:\n"
-                    f"    nssm restart MediaSystemOrchestrator"
+                    f"    {_restart_hint()}"
                 ),
                 detail={
                     "pipeline_type": pipeline_type,
