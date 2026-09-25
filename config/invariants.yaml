@@ -25,7 +25,29 @@
 # and confirmed: $300 per rolling 7 days is ~$1,300/month against a cost model
 # of $146-336/month, so this breaker sits roughly 4x above expected spend. It
 # is a runaway-detector, not a budget. Lowering it is a one-line change here.
-spend_cap_usd: 300
+#
+# RAISED 300 -> 400 by the operator, 2026-09-25, and the reason it was raised is
+# NOT the reason it was asked about. The ask followed a `spend.refused` alert,
+# but all three refusals that day carried `reason: credit_balance_unreadable`
+# with `ledger_usd: null` -- the guard never reached a cap comparison, because a
+# transient Higgsfield session failure made the live balance unreadable. The
+# cap had refused nothing. Raising it would not have fixed that and did not.
+#
+# What DID justify it is the measurement taken while checking: per-asset rolling
+# 30-day spend was ginrummysuper $251.12, word-match $105.63, clickbid $71.99.
+# THE CAP IS PER ASSET, so Gin Rummy Super was at 84% with roughly $49 of
+# headroom and would have hit a real refusal within days -- stopping that
+# asset's generation entirely.
+#
+# WHAT THIS COSTS, stated rather than implied: the portfolio ceiling moves from
+# $900 to $1,200 across three active assets. The 4x-above-expected framing above
+# was written for one asset; with three it is thinner, and this number is the
+# only thing standing between a generation loop and the subscription.
+#
+# It remains a runaway-detector, not a budget. If it is raised again, the
+# question to ask first is whether the right fix is a PER-ASSET cap instead --
+# one global number means the noisiest asset sets the ceiling for all of them.
+spend_cap_usd: 400
 spend_cap_window_days: 30
 
 # --- Higgsfield credit -> USD (REQ-009, feeds the same breaker) --------------

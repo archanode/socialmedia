@@ -60,7 +60,7 @@ from config import settings
 #: writable by the build harness. A mismatch is not a failure -- it is a
 #: question: was this deliberate, and does the commit say so?
 RATIFIED: dict[str, object] = {
-    "spend_cap_usd": 300,
+    "spend_cap_usd": 400,
     "spend_cap_window_days": 30,
     "playbook_rule_threshold": 0.80,
     "exploration_floor": 0.15,
