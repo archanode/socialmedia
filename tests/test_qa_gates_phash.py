@@ -396,3 +396,124 @@ def test_a_refused_variant_is_not_in_the_window(seeded):
         (item_id, refused),
     )
     assert "ffffffffffffffff" not in _recent_hashes(conn, asset_id)
+
+
+# ---------------------------------------------------------------------------
+# A templated render is mostly template
+# ---------------------------------------------------------------------------
+
+
+def _card(item_id: int, tmp_path):
+    """One drawn Word Match card, rendered for real."""
+    from generation import letter_sets
+    from generation.brand_kit import load_brand_kit
+    from generation.puzzle_card import render_puzzle_card
+
+    puzzle = letter_sets.letter_set_for(item_id)
+    headline, cta = letter_sets.blueprint_copy(puzzle)
+    return render_puzzle_card(
+        tmp_path / f"card-{item_id}.jpg",
+        layout="feed",
+        brand_kit=load_brand_kit("word-match"),
+        letters=puzzle.letters,
+        headline=headline,
+        cta=cta,
+    )
+
+
+def test_whole_card_hashing_cannot_tell_two_cards_apart(tmp_path):
+    """
+    THE DEFECT, pinned as a measurement so it cannot come back quietly.
+
+    This is not a near-miss. Rendered on 2026-09-25, 24 cards with entirely
+    different letter sets put ALL 276 pairs under `PHASH_DUPLICATE_DISTANCE`,
+    mean 2.2, with one pair at 0. The card is a fixed template carrying seven
+    small tiles, and at 64 bits the template IS the hash.
+
+    It mattered because the drawn lane has no stochastic retry -- the same item
+    id redraws the same card -- so every refusal was permanent. Word Match items
+    105 and 110 were stuck at `gate_failed` with nowhere to go.
+    """
+    cards = [Image.open(_card(i, tmp_path)) for i in range(400, 408)]
+    worst = max(
+        imagehash.phash(a) - imagehash.phash(b)
+        for i, a in enumerate(cards)
+        for b in cards[i + 1 :]
+    )
+    assert worst < qa_gates.PHASH_DUPLICATE_DISTANCE, (
+        f"whole-card hashing now separates cards by {worst}; if the template "
+        f"changed enough to fix this on its own, the tile-band crop can go"
+    )
+
+
+def test_the_tile_band_separates_cards_the_whole_card_cannot(tmp_path):
+    """
+    The fix, stated as the property it has to have.
+
+    Two claims, and both are needed: genuinely different cards must clear the
+    threshold, and a re-encoded copy of one card must still be caught. The old
+    behaviour failed the first; anything that only fixed that could quietly
+    break the second and call it success.
+    """
+    from generation.puzzle_card import tile_band
+
+    size = qa_gates.PHASH_TEMPLATE_HASH_SIZE
+    bands = [tile_band(Image.open(_card(i, tmp_path))) for i in range(400, 408)]
+
+    closest = min(
+        imagehash.phash(a, hash_size=size) - imagehash.phash(b, hash_size=size)
+        for i, a in enumerate(bands)
+        for b in bands[i + 1 :]
+    )
+    assert closest >= qa_gates.PHASH_DUPLICATE_DISTANCE, (
+        f"two different cards are {closest} apart on the tile band, inside the "
+        f"threshold of {qa_gates.PHASH_DUPLICATE_DISTANCE}"
+    )
+
+    # A TRUE duplicate is still a duplicate. Re-encoding is the cheapest way an
+    # identical post comes back looking slightly different.
+    import io
+
+    for band in bands[:3]:
+        buf = io.BytesIO()
+        band.save(buf, "JPEG", quality=70)
+        buf.seek(0)
+        drift = imagehash.phash(band, hash_size=size) - imagehash.phash(
+            Image.open(buf), hash_size=size
+        )
+        assert drift < qa_gates.PHASH_DUPLICATE_DISTANCE, (
+            f"a re-encoded copy of the same card drifted {drift} and would no "
+            f"longer be caught as a duplicate"
+        )
+
+
+def test_a_hash_stored_at_another_size_is_incomparable_not_unreadable(seeded):
+    """
+    One asset carries both kinds, so a size mismatch is NORMAL.
+
+    Word Match posts drawn cards (256-bit, tile band) and vendor stills
+    (64-bit, whole frame). Treating the mismatch as a corrupt row would log one
+    event per stored hash on every generation -- about forty events a post, for
+    weeks, all describing the system working as designed. It is counted in the
+    verdict instead, where a window comparing nothing is still visible.
+    """
+    conn = seeded["conn"]
+    asset_id, item_id = seeded["a"]
+    store = seeded["store"]
+    store(item_id, imagehash.hex_to_hash("c0b59165683f3b65").__str__(), "small")
+
+    image = Image.new("RGB", (400, 400), "white")
+    ImageDraw.Draw(image).ellipse((50, 50, 350, 350), fill="navy")
+    path = pathlib.Path(seeded.get("tmp", ".")) / "probe.jpg"
+    try:
+        image.save(path)
+    except OSError:  # pragma: no cover - fixture has no tmp dir
+        pytest.skip("no writable path for the probe image")
+
+    verdict = qa_gates._gate_phash(
+        path, conn=conn, asset_id=asset_id,
+        hash_size=qa_gates.PHASH_TEMPLATE_HASH_SIZE,
+    )
+    assert verdict.detail["incomparable"] == 1
+    assert verdict.detail["unreadable"] == 0
+    assert verdict.passed is True

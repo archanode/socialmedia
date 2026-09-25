@@ -447,6 +447,33 @@ def _paste_logo_on_plate(
     canvas.paste(logo, (x, y), logo)
 
 
+def tile_band(card: "Image.Image") -> "Image.Image":
+    """
+    The horizontal strip of a rendered card that holds the letter tiles.
+
+    WHAT IT IS FOR. `qa_gates` hashes this instead of the whole card, because
+    the whole card is mostly template and the template is identical on every
+    post -- see `PHASH_TEMPLATE_HASH_SIZE` for the 276-pair measurement. The
+    tiles are the only part that differs between two cards, so they are the part
+    that has to be compared.
+
+    DERIVED FROM THE SAME CONSTANTS THAT PLACE THE TILES, never a fraction
+    written out by hand. `_TILE_CENTRE_RATIO` puts the row's centre and
+    `_TILE_MAX_HEIGHT_RATIO` caps its height, so this band moves when the layout
+    moves. A hard-coded 0.42-0.62 would have measured the same pixels today and
+    silently pointed at the headline the first time somebody nudged the row.
+
+    Full width on purpose: the tiles span nearly the whole canvas
+    (`_TILE_SIDE_MARGIN_RATIO` is 0.035), and cropping the sides would trim the
+    first and last tile on a wide set for no gain.
+    """
+    top = _TILE_CENTRE_RATIO - _TILE_MAX_HEIGHT_RATIO / 2
+    bottom = _TILE_CENTRE_RATIO + _TILE_MAX_HEIGHT_RATIO / 2
+    return card.crop(
+        (0, int(card.height * top), card.width, int(card.height * bottom))
+    )
+
+
 def render_puzzle_card(
     out_path: str | pathlib.Path,
     *,

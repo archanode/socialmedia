@@ -1599,7 +1599,25 @@ def generate_puzzle_variant(
         sandbox_personas=sandbox_personas,
         sandbox_classifier=sandbox_classifier,
         work_dir=work_dir,
+        # THE TILES, NOT THE CARD. Measured 2026-09-25: hashing the whole card
+        # put all 276 pairs of 24 DIFFERENT letter sets under the duplicate
+        # threshold, so the gate refused every card after the first -- and the
+        # drawn lane has no retry, so each refusal was permanent.
+        phash_prepare=_puzzle_tile_band,
+        phash_hash_size=qa_gates.PHASH_TEMPLATE_HASH_SIZE,
     )
+
+
+def _puzzle_tile_band(rendered: pathlib.Path, work: pathlib.Path) -> pathlib.Path:
+    """The card's tile strip, written next to it, for the phash gate alone."""
+    from PIL import Image
+
+    from generation.puzzle_card import tile_band
+
+    out = work / f"phash-{rendered.stem}.jpg"
+    with Image.open(rendered) as card:
+        tile_band(card).save(out, quality=95)
+    return out
 
 
 #: `generation_jobs.model` for a still composed from a real product screenshot.
@@ -1714,6 +1732,8 @@ def _local_image_variant(
     sandbox_personas: Sequence[PersonaRecord] | None,
     sandbox_classifier: Callable[..., Any] | None,
     work_dir: pathlib.Path | None,
+    phash_prepare: Callable[[pathlib.Path, pathlib.Path], pathlib.Path] | None = None,
+    phash_hash_size: int = qa_gates.PHASH_HASH_SIZE,
 ) -> dict[str, Any]:
     """
     One LOCALLY DRAWN still, taken to a selected `content_variants` row.
@@ -1777,6 +1797,13 @@ def _local_image_variant(
 
     rendered = pathlib.Path(render(work, variant_id))
 
+    # WHAT THE DUPLICATE GATE LOOKS AT, when the whole picture is the wrong
+    # thing to hash. A templated render is mostly template, so hashing it
+    # compares the template -- see `qa_gates.PHASH_TEMPLATE_HASH_SIZE`.
+    phash_still = (
+        phash_prepare(rendered, work) if phash_prepare is not None else None
+    )
+
     # -- Gates, unchanged in kind and in order --------------------------------
     #
     # RUN IN FULL, on a picture whose text cannot be wrong. That is not wasted:
@@ -1800,6 +1827,8 @@ def _local_image_variant(
         classifier=classifier,
         brand_colors=", ".join(f"{k}={v}" for k, v in brand_kit.palette.items()),
         expected_text=None,
+        phash_still=phash_still,
+        phash_hash_size=phash_hash_size,
     )
     selected = qa_gates.all_passed(verdicts)
 

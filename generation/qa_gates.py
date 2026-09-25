@@ -250,6 +250,35 @@ MAX_IMAGE_BYTES = 8 * 1024 * 1024
 #: layer, and a dedup radius is a tuning knob, not a circuit breaker.
 PHASH_DUPLICATE_DISTANCE = 5
 
+#: Hash resolution, as `imagehash`'s `hash_size` -- the DCT is taken on an
+#: NxN grid, so the stored hash is N*N bits.
+#:
+#: 8 (64 bits) for everything photographic, which is what every distance in
+#: this module was calibrated against and what the threshold above assumes.
+PHASH_HASH_SIZE = 8
+
+#: 16 (256 bits) for a TEMPLATED render, and this one is a measurement.
+#:
+#: A drawn puzzle card is a fixed template with seven small letter tiles in it.
+#: At 64 bits the template is the entire hash: 24 cards with completely
+#: different letter sets were rendered and compared on 2026-09-25, and ALL 276
+#: pairs scored under the threshold -- mean 2.2, and one pair of wholly
+#: different sets scored 0. The gate was refusing 100% of Word Match's main
+#: format as duplicates, and because the drawn lane has no stochastic retry
+#: (the same item id redraws the same card), every refusal was PERMANENT. Items
+#: 105 and 110 sat at `gate_failed` with nowhere to go.
+#:
+#: Hashing the tile band at 256 bits separates them: 0 of those 276 pairs fall
+#: under the threshold, the closest is 38, and a re-encoded copy of the same
+#: card still scores <= 2. So the threshold above is unchanged and means the
+#: same thing on both scales.
+#:
+#: A BIGGER HASH IS NOT FREE and is not the default for that reason: at 256
+#: bits an ordinary photograph's re-encode drifts to 4 and a brightness shift
+#: to 22, which would need a different threshold to keep catching. The
+#: photographic path stays at 64 bits, where it is calibrated.
+PHASH_TEMPLATE_HASH_SIZE = 16
+
 #: How many recent variants of the same asset a new one is compared against.
 #:
 #: Also an ENGINEERING DEFAULT, and the same disclaimer applies. 40 is roughly a
@@ -651,10 +680,15 @@ def _recent_hashes(conn: Any, asset_id: int) -> list[str]:
 
 
 def _gate_phash(
-    image_path: pathlib.Path, *, conn: Any = None, asset_id: int | None = None, **_: Any
+    image_path: pathlib.Path,
+    *,
+    conn: Any = None,
+    asset_id: int | None = None,
+    hash_size: int = PHASH_HASH_SIZE,
+    **_: Any,
 ) -> GateResult:
     with Image.open(image_path) as im:
-        current = imagehash.phash(im)
+        current = imagehash.phash(im, hash_size=hash_size)
 
     if conn is None or asset_id is None:
         # An empty window passes, and so does an absent one. This gate detects
@@ -669,14 +703,24 @@ def _gate_phash(
     window = _recent_hashes(conn, asset_id)
     distances: list[int] = []
     unreadable: list[str] = []
+    incomparable = 0
     for stored in window:
         try:
             candidate = imagehash.hex_to_hash(stored)
             if candidate.hash.shape != current.hash.shape:
-                raise ValueError(
-                    f"stored hash is {candidate.hash.size} bits, current is "
-                    f"{current.hash.size}"
-                )
+                # A DIFFERENT SIZE IS NOT A FAULT, it is a different question.
+                #
+                # One asset can carry both kinds -- Word Match posts drawn cards
+                # (256-bit, on the tile band) and vendor-rendered stills
+                # (64-bit, whole frame) -- so a size mismatch is the NORMAL
+                # state of a mixed window, not a corrupt row. It used to raise
+                # into the `unreadable` path below, which would have logged one
+                # event per stored row on every single generation: about forty
+                # events a post, for weeks, describing something working as
+                # intended. Counted in the verdict instead, where a window that
+                # is quietly comparing nothing is still visible.
+                incomparable += 1
+                continue
             distances.append(current - candidate)
         except (ValueError, TypeError) as exc:
             # DEGRADED, not fatal, and never silent.
@@ -711,6 +755,10 @@ def _gate_phash(
             "window": len(window),
             "compared": len(distances),
             "unreadable": len(unreadable),
+            # Stored at a different resolution, so not a comparison this run
+            # could make. See the `incomparable` branch above.
+            "incomparable": incomparable,
+            "hash_size": hash_size,
             "min_distance": nearest,
             "threshold": PHASH_DUPLICATE_DISTANCE,
         },
@@ -1340,6 +1388,7 @@ def run_gates(
     expected_text: Sequence[str] | None = None,
     still_at_s: float | None = None,
     phash_still: str | pathlib.Path | None = None,
+    phash_hash_size: int = PHASH_HASH_SIZE,
 ) -> dict[str, dict[str, Any]]:
     """
     Run all five gates in `GATE_ORDER`, short-circuiting on the first BLOCKING
@@ -1456,6 +1505,7 @@ def run_gates(
         pathlib.Path(phash_still) if phash_still is not None else judged,
         conn=conn,
         asset_id=asset_id,
+        hash_size=phash_hash_size,
     )
     record(phash)
     if not phash.passed:
