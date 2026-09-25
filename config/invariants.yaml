@@ -545,7 +545,41 @@ exploration_floor: 0.15
 # would read; they shipped hours ago and have produced exactly one finding and
 # one false positive. A diagnosing agent on top of a sensor nobody has watched
 # for a week would be reasoning confidently from noise.
-maintainer_trigger_enabled: false
+#
+# --- TRUE, operator 2026-09-25 ----------------------------------------------
+# "start the maitnance agent that was scheduled for sunday".
+#
+# WHAT THE REVIEW ABOVE ASKED FOR, AND WHAT IT ACTUALLY FOUND. The bar written
+# here was a week of watching; this is day two, so the honest summary is a
+# SHORT record rather than a good one:
+#
+#   output.unfilled_key      2 findings, both TRUE POSITIVES -- variants 95 and
+#                            97, the flat-magenta posts the operator reported
+#                            himself ("clickbid posts keep coming with blank
+#                            screen"). The check found the defect it was built
+#                            for, on real production rows.
+#   asset.generation_blocked 1 finding, true positive: an asset silently
+#                            producing nothing behind a failure backoff, which
+#                            `cadence.gap` cannot see because a skip is not a
+#                            gap.
+#   output.unplayable        0 findings. NEVER FIRED. Not a clean record -- no
+#                            record. Nothing has exercised it in production.
+#
+# So: three findings, no false positives among those that fired, two days not
+# seven, and one of the checks entirely unproven. The operator enabled it
+# knowing that, and the reason the asymmetry is acceptable is the GATE, not the
+# track record: the maintainer writes patches to a BRANCH and sends the diff to
+# Telegram. It cannot commit to main and cannot restart the service, so a wrong
+# diagnosis costs a review, not a publish.
+#
+# Two crashes were fixed in d848cf5 immediately before this was flipped -- the
+# sweep died on `CHECKS` having non-uniform signatures and `diagnose` called
+# the specialist with the wrong keywords. Enabling this against the previous
+# commit would have registered an agent that crashed on contact.
+#
+# WHAT WOULD MOVE IT BACK TO FALSE: a false positive that reaches a patch, or
+# any auto-decline whose trigger turns out not to have been a measurement.
+maintainer_trigger_enabled: true
 
 # --- Pairwise attribute-correlation ceiling (Phase 5, REQ-021) --------------
 # The highest pairwise association the calendar's attribute design may show
