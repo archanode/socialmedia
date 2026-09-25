@@ -263,3 +263,36 @@ def test_a_parked_undirected_item_is_visible(clean_b5_tables):
 
     assert [f.kind for f in findings] == ["asset.generation_blocked"]
     assert "parked-asset" in findings[0].subject
+
+
+def test_an_already_declined_item_is_not_flagged_again(clean_b5_tables, tmp_path):
+    """
+    THE ALERT NOBODY COULD CLEAR. Items 90 and 92 were declined 2026-09-22 at
+    14:07 for exactly this defect. The first version of this check paged about
+    them at 19:39 the NEXT DAY, because it read `is_selected` on the variant
+    and never looked at the item's status. The operator was asked to decline
+    two posts that could not be declined -- they were already terminal.
+
+    `ops/deadletter.py` wrote the rule this breaks: "an alert nobody can clear
+    is an alert people learn to ignore, which is the same failure mode as a
+    pager that repeats."
+    """
+    conn = clean_b5_tables
+    asset_id = _seed_asset(conn, "already-handled")
+    path = tmp_path / "unfilled.jpg"
+    _write_keyed_image(path)
+
+    item_id = int(
+        conn.execute(
+            "INSERT INTO content_items (asset_id, kind, status) "
+            "VALUES (%s, 'image', 'declined') RETURNING id",
+            (asset_id,),
+        ).fetchone()[0]
+    )
+    conn.execute(
+        "INSERT INTO content_variants (content_item_id, label, asset_path, "
+        "is_selected) VALUES (%s, 'v1', %s, TRUE)",
+        (item_id, str(path)),
+    )
+
+    assert health._unfilled_key_in_artifact(conn) == []

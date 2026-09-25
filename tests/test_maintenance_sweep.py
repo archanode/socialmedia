@@ -226,3 +226,48 @@ def test_a_quiet_sweep_says_nothing(clean_b5_tables):
 
     assert result.acted == ()
     assert notifier.pages == []
+
+
+def test_the_production_path_actually_runs_the_checks(clean_b5_tables):
+    """
+    THE BRANCH EVERY OTHER TEST IN THIS FILE SKIPS.
+
+    They all inject `findings=` because it makes the sweep testable without
+    health's fixtures -- and so none of them ever ran the `findings is None`
+    branch. That branch walked `health.CHECKS` calling `check(conn)` on each,
+    and died on the first live tick:
+
+        TypeError: _spend_refusals() missing 1 required positional argument:
+        'since_id'
+
+    The checks do not share a signature. `check_health` is where that special
+    case lives, and re-deriving the loop is how the two drifted -- this
+    codebase's own recurring lesson about second hand-maintained lists.
+
+    Asserts the sweep COMPLETES against a real database with no findings
+    injected. What it finds is irrelevant; that it can run at all is the point.
+    """
+    conn = clean_b5_tables
+    notifier = FakeNotifier()
+
+    result = run_maintainer_sweep(conn, notifier=notifier)
+
+    assert result.findings_seen >= 0
+    assert isinstance(result.reported, tuple)
+
+
+def test_the_sweep_does_not_page_on_its_own(clean_b5_tables):
+    """
+    The health JOB pages every ten minutes with a cooldown. A sweep that also
+    paged would double every alert, and the operator would mute both.
+    Notifications here are for ACTIONS TAKEN, nothing else.
+    """
+    conn = clean_b5_tables
+    notifier = FakeNotifier()
+
+    run_maintainer_sweep(conn, notifier=notifier)
+
+    assert notifier.pages == [], (
+        "the sweep paged about findings it only reported; that is the health "
+        "job's job and doing it twice is how an alert channel gets muted"
+    )

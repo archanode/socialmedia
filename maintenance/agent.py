@@ -34,7 +34,7 @@ from typing import Any, Callable
 
 from agents.roster import OPUS_MODEL
 from maintenance.schema import MaintenancePatch, NoActionNeeded
-from strategy import reserve_model_call, settle_reservation
+from strategy import cost_sink_for, reserve_model_call, settle_reservation
 
 __all__ = [
     "MAINTAINER_MAX_BUDGET_USD",
@@ -194,12 +194,29 @@ def diagnose(
         ref_id=f"maintainer:{getattr(finding, 'key', 'unknown')}",
         reserved_usd=Decimal(str(MAINTAINER_MAX_BUDGET_USD)),
     )
-    result = call_fn(
-        prompt=build_diagnosis_prompt(finding, sources),
-        system_prompt=MAINTAINER_CHARTER,
-        model=MAINTAINER_MODEL,
-        max_budget_usd=MAINTAINER_MAX_BUDGET_USD,
-        schema=MaintenancePatch,
-        on_cost=lambda usd: settle_reservation(conn, reservation, Decimal(str(usd))),
-    )
-    return result
+    # THE MONEY PATH IS COPIED FROM `bounded_specialist_call`, NOT REINVENTED.
+    # The first version of this function called `settle_reservation(conn,
+    # reservation, Decimal(usd))` from a lambda -- which would have raised
+    # TypeError on the first real call, since that function takes `**context`
+    # and not an amount, and which reconciled nothing. `cost_sink_for` is the
+    # sink that belongs in `on_cost`: it fires while the SDK driver is still on
+    # the stack, so a call that reports a cost and THEN fails -- exactly what a
+    # budget refusal does -- still leaves the measurement on the row.
+    #
+    # `settle_reservation` in a `finally` for the same reason its other callers
+    # use one: a reservation left unsettled stands at its CEILING, which reads
+    # high in REQ-009's rolling sum. High is the safe direction, but only if
+    # something eventually writes the truth.
+    try:
+        return call_fn(
+            build_diagnosis_prompt(finding, sources),
+            MaintenancePatch,
+            system_prompt=MAINTAINER_CHARTER,
+            model=MAINTAINER_MODEL,
+            max_budget_usd=MAINTAINER_MAX_BUDGET_USD,
+            on_cost=cost_sink_for(conn, reservation),
+        )
+    finally:
+        settle_reservation(
+            conn, reservation, finding=getattr(finding, "key", "unknown")
+        )

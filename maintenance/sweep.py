@@ -74,7 +74,21 @@ def run_maintainer_sweep(
     if findings is None:
         from ops import health
 
-        findings = [f for check in health.CHECKS for f in check(conn)]
+        # `check_health`, NOT a loop over `CHECKS`. The first version of this
+        # walked the tuple itself -- `[f for check in CHECKS for f in
+        # check(conn)]` -- and died on the first real tick with
+        # `_spend_refusals() missing 1 required positional argument`. The
+        # checks do NOT share a signature; that one takes a `since_id` cursor,
+        # and `check_health` is where the special case lives.
+        #
+        # Every sweep test passed throughout, because they all inject
+        # `findings=` for testability and none exercised this branch. Tested
+        # the seam, never the production path.
+        #
+        # `notifier=None` on purpose: the health JOB already pages on its own
+        # ten-minute cadence with a cooldown, and a sweep that paged too would
+        # double every alert.
+        findings = health.check_health(conn, notifier=None)
 
     acted: list[Remediation] = []
     reported: list[str] = []
