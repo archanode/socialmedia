@@ -106,7 +106,107 @@ def reap_stale_runs(
         for run_id in sorted({row["run_id"] for row in rows}):
             sync_run_status(conn, run_id)
 
+        rows.extend(_reap_orphan_runs(conn, stale_after_minutes))
+
     return rows
+
+
+def _reap_orphan_runs(
+    conn: psycopg.Connection, stale_after_minutes: int
+) -> list[dict[str, Any]]:
+    """
+    Runs that are 'running' with NOTHING running in them. Returns reaped rows.
+
+    THE GAP THIS CLOSES, found in production on 2026-09-25. The sweep above
+    keys entirely on STAGES already in 'running' state. A run whose process died
+    BEFORE it ever claimed a stage leaves its stage at 'pending' with a NULL
+    heartbeat, which matches that predicate zero times -- so the run stayed
+    'running' forever, and `create_run` refused every subsequent run for that
+    asset with `ActiveRunExists`. Word Match generation was wedged that way for
+    26 minutes and nothing in the system could clear it; it took an operator
+    running SQL by hand.
+
+    The schema anticipated this and the code never used it. `pipeline_runs
+    .heartbeat_at` carries the comment "The reaper's input. A run whose
+    heartbeat stops advancing is a run whose process died" -- and until now the
+    reaper read only the stage column. `state_machine.heartbeat` has always
+    refreshed both.
+
+    THE `NOT EXISTS` IS THE SAFETY, not the timestamp. A run whose stage is
+    genuinely running is excluded outright, however stale the RUN row looks, so
+    a long stage that heartbeats its own row cannot be reaped out from under
+    itself. What is left is a run with a stale heartbeat and nothing in flight,
+    which is abandoned by definition.
+
+    PENDING STAGES BECOME 'interrupted' RATHER THAN 'failed', so the run is
+    RESUMABLE: `claim_stage`'s CAS matches 'pending' and 'interrupted', and
+    `sync_run_status` will only derive a terminal run status once no stage is
+    left to do. A crash before the first claim should cost a resume, not a run.
+    """
+    orphans = conn.execute(
+        """
+        SELECT pr.id, pr.pipeline_type, pr.heartbeat_at
+          FROM pipeline_runs pr
+         WHERE pr.status = 'running'
+           AND pr.heartbeat_at < now() - make_interval(mins => %s)
+           AND NOT EXISTS (
+                 SELECT 1 FROM pipeline_stages ps
+                  WHERE ps.run_id = pr.id AND ps.status = 'running'
+               )
+        """,
+        (stale_after_minutes,),
+    ).fetchall()
+
+    reaped: list[dict[str, Any]] = []
+    for run_id, pipeline_type, heartbeat_at in orphans:
+        stages = conn.execute(
+            """
+            UPDATE pipeline_stages SET status = 'interrupted'
+             WHERE run_id = %s AND status = 'pending'
+            RETURNING id, stage_name
+            """,
+            (run_id,),
+        ).fetchall()
+        log_event(
+            conn,
+            "reaper.orphan_run_reaped",
+            run_id=run_id,
+            pipeline_type=pipeline_type,
+            heartbeat_at=heartbeat_at,
+            stages_interrupted=[int(r[0]) for r in stages],
+            stale_after_minutes=stale_after_minutes,
+        )
+        logger.warning(
+            "reaped orphan run %s (%s): no stage was ever running",
+            run_id,
+            pipeline_type,
+        )
+        sync_run_status(conn, run_id)
+        reaped.extend(
+            {
+                "id": int(r[0]),
+                "run_id": run_id,
+                "stage_name": r[1],
+                "heartbeat_at": heartbeat_at,
+                "orphan_run": True,
+            }
+            for r in stages
+        )
+        if not stages:
+            # A run with no pending stage either: every stage is already
+            # terminal and only the RUN row was left claiming 'running'.
+            # `sync_run_status` above has now corrected it, and there is no
+            # stage to report -- but the run was still reaped, so say so.
+            reaped.append(
+                {
+                    "id": None,
+                    "run_id": run_id,
+                    "stage_name": None,
+                    "heartbeat_at": heartbeat_at,
+                    "orphan_run": True,
+                }
+            )
+    return reaped
 
 
 def reap_job() -> list[dict[str, Any]]:

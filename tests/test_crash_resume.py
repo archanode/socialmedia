@@ -383,3 +383,89 @@ def test_a_failure_BEFORE_the_last_stage_still_reports_failed(clean_ops_tables):
         )
     finally:
         STAGE_REGISTRY.pop("boom", None)
+
+
+# ---------------------------------------------------------------------------
+# The orphan run: 'running', with nothing running in it
+# ---------------------------------------------------------------------------
+
+
+def test_a_run_whose_stage_was_never_claimed_is_reaped(clean_ops_tables):
+    """
+    THE PRODUCTION GAP, 2026-09-25.
+
+    `reap_stale_runs` keyed entirely on stages already in 'running' state. A run
+    whose process died BEFORE it claimed a stage leaves that stage 'pending'
+    with a NULL heartbeat, which matches that predicate zero times -- so the run
+    row stayed 'running' forever and `create_run` refused every later run for
+    the asset with `ActiveRunExists`. Word Match generation was wedged exactly
+    that way and it took hand-written SQL to clear.
+
+    The schema had anticipated it: `pipeline_runs.heartbeat_at` says "The
+    reaper's input. A run whose heartbeat stops advancing is a run whose process
+    died", and nothing read it.
+    """
+    conn = clean_ops_tables
+    run_id = create_run(conn, None, "tracer", ["collect"])
+    # The stage is left exactly as `create_run` made it: pending, no heartbeat.
+    conn.execute(
+        "UPDATE pipeline_runs SET heartbeat_at = now() - interval '30 minutes' "
+        "WHERE id = %s",
+        (run_id,),
+    )
+
+    reaped = reap_stale_runs(conn, stale_after_minutes=5)
+
+    assert [r["run_id"] for r in reaped] == [run_id], reaped
+    assert all(r["orphan_run"] for r in reaped)
+
+    status = conn.execute(
+        "SELECT status FROM pipeline_runs WHERE id = %s", (run_id,)
+    ).fetchone()[0]
+    assert status != "running", "the run still blocks create_run"
+
+    # RESUMABLE, not dead: `claim_stage`'s CAS matches 'pending' and
+    # 'interrupted', so the work is still there to be done.
+    assert load_stages(conn, run_id)[0]["status"] == "interrupted"
+
+
+def test_a_live_run_is_not_reaped_just_because_its_run_row_looks_stale(
+    clean_ops_tables,
+):
+    """
+    The `NOT EXISTS` is the safety, not the timestamp.
+
+    A stage doing long work refreshes its OWN row; if the run row lags for any
+    reason, reaping the run would re-enter a stage that is still executing --
+    which is the exact hazard this module's docstring warns about.
+    """
+    conn = clean_ops_tables
+    run_id = create_run(conn, None, "tracer", ["collect"])
+    conn.execute(
+        "UPDATE pipeline_stages SET status='running', heartbeat_at=now() "
+        "WHERE run_id=%s",
+        (run_id,),
+    )
+    conn.execute(
+        "UPDATE pipeline_runs SET heartbeat_at = now() - interval '30 minutes' "
+        "WHERE id = %s",
+        (run_id,),
+    )
+
+    assert reap_stale_runs(conn, stale_after_minutes=5) == []
+    assert conn.execute(
+        "SELECT status FROM pipeline_runs WHERE id = %s", (run_id,)
+    ).fetchone()[0] == "running"
+
+
+def test_a_freshly_created_run_is_left_alone(clean_ops_tables):
+    """
+    A run is created and its stage claimed moments later. The window between
+    the two must not be a reapable state, or the reaper races every launch.
+    """
+    conn = clean_ops_tables
+    run_id = create_run(conn, None, "tracer", ["collect"])
+    assert reap_stale_runs(conn, stale_after_minutes=5) == []
+    assert conn.execute(
+        "SELECT status FROM pipeline_runs WHERE id = %s", (run_id,)
+    ).fetchone()[0] == "running"
