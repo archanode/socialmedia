@@ -1,0 +1,183 @@
+"""
+Catching a finished artifact that shipped with a hole where the product goes.
+
+THE DEFECT, reported by the operator twice. Reels for Gin Rummy Super and Word
+Match published with a flat pink phone screen. The chroma key WAS in the file
+and its hue was intact -- red and blue together, green far below -- but
+`min(R,B) - G` measured 41-67 against the placement floor of 80.
+
+THREE THINGS FAILED AT ONCE, which is why nobody saw it:
+
+  * `gameplay_video.clip_has_key_screen` uses the strict placement mask, so a
+    desaturated screen reads as "a shot with no phone in it" and placement
+    skips the clip in silence.
+  * `_unfilled_key_in_artifact` selected `kind = 'image'`, on a note claiming
+    "the video lane is covered at RENDER time by the per-clip placement
+    instead" -- which is the bullet above, so nothing covered video at all.
+  * `gameplay.has_key_screen` opens its argument with Pillow. Handed an `.mp4`
+    it raises, returns False, and reports nothing. Even a video that reached
+    the check would have passed it.
+
+WHY THE PLACEMENT THRESHOLD WAS NOT LOWERED. It is the obvious fix and
+`test_the_key_threshold_is_not_loosened_to_paper_over_this` exists to refuse it:
+at a spread low enough to admit these screens, Gin Rummy Super's own UI purple
+(150, 85, 175, spread 65) becomes eligible too, and the largest-region vote
+could paste gameplay onto a purple cushion. Scanning 98 finished artifacts found
+no such false positive -- but finished artifacts cannot answer a question about
+SCENES BEFORE placement, so that evidence does not touch the guard's argument.
+
+Detection is a different question with different costs, so it gets a different
+test: `unfilled_screen_fraction` relaxes the colour test and pays for it with a
+FLATNESS test. On the posts that matter, though, it is the COLOUR test doing the
+work -- once real gameplay is composited in there is no magenta left to measure,
+which is what the placement test below demonstrates.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from generation import gameplay
+
+#: Measured in the PUBLISHED word-match reel (item 103, variant 114) at four
+#: seconds. Not invented -- read off the file the operator was looking at.
+PUBLISHED_UNFILLED = (210, 145, 219)
+
+#: The faintest unfilled screen in the corpus (item 111, spread 41). Detection
+#: has to clear this or the defect ships again at the quiet end.
+FAINTEST_UNFILLED = (227, 177, 218)
+
+
+def _frame(colour, *, frac=0.25, patterned=False, size=(360, 640)):
+    """
+    A dim room with a screen-sized rectangle of `colour` in it.
+
+    `patterned` draws BANDS rather than noise, because that is what the thing
+    being excluded actually looks like. Uniform noise is a poor model of a
+    printed surface: averaging three channels pulls its deviation down -- +-70
+    per channel measures only 24 -- so a noise-based test would quietly assert
+    much less than it appears to.
+    """
+    w, h = size
+    px = np.full((h, w, 3), 40, dtype=np.uint8)
+    px[:, :, 2] = 60
+    side = int((h * w * frac) ** 0.5)
+    y0, x0 = (h - side) // 2, (w - side) // 2
+    patch = np.full((side, side, 3), colour, dtype=np.int32)
+    if patterned:
+        rows = np.arange(side)[:, None]
+        patch = np.where((rows // 6) % 2 == 0, patch, patch * 0.45)
+    px[y0 : y0 + side, x0 : x0 + side] = np.clip(patch, 0, 255).astype(np.uint8)
+    return Image.fromarray(px)
+
+
+# ---------------------------------------------------------------------------
+# The colours that actually shipped
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "colour, label",
+    [
+        (PUBLISHED_UNFILLED, "the published word-match reel"),
+        (FAINTEST_UNFILLED, "the faintest unfilled screen in the corpus"),
+        (gameplay.GAMEPLAY_KEY, "pure key, which must still be caught"),
+    ],
+)
+def test_the_screens_that_shipped_are_detected(colour, label):
+    assert gameplay.unfilled_screen_fraction(_frame(colour)) > 0.0, label
+
+
+def test_the_strict_placement_mask_still_misses_them():
+    """
+    The reason a second detector had to exist, pinned rather than asserted in
+    prose. If this ever goes green, `_key_mask` has been loosened and
+    `test_the_key_threshold_is_not_loosened_to_paper_over_this` should have
+    caught it first.
+    """
+    px = np.asarray(_frame(PUBLISHED_UNFILLED).convert("RGB"))
+    assert not gameplay._key_mask(px).any(), (
+        "the placement mask now sees the shipped screen -- if that is "
+        "deliberate, this whole detector may be redundant"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Flatness is what makes the relaxed colour test safe
+# ---------------------------------------------------------------------------
+
+
+def test_a_screen_that_was_correctly_filled_reports_nothing(tmp_path):
+    """
+    THE PROPERTY THAT MATTERS, and the one that is actually true end to end.
+
+    An earlier version of this test asserted that a TEXTURED patch of the same
+    hue is rejected by the flatness test. That case was contrived -- the dark
+    half of a banded patch fails `_MIN_KEY_LEVEL`, leaving one flat stripe that
+    is correctly reported -- and it was asserting a protection this detector has
+    not actually been shown to have. `_UNFILLED_MAX_STDDEV` says so in its own
+    note: the low side is measured, the high side is not.
+
+    What IS demonstrable is the case the check exists to distinguish: run a real
+    screenshot through `place_gameplay` and the magenta is gone, so there is no
+    candidate region left to measure at all. That is why correctly placed posts
+    never appear in this finding -- the colour test does the work, not the
+    flatness test.
+    """
+    scene = tmp_path / "scene.png"
+    _frame(gameplay.GAMEPLAY_KEY, frac=0.25).save(scene)
+    assert gameplay.unfilled_screen_fraction(Image.open(scene)) > 0.0, (
+        "the unplaced scene should report a hole"
+    )
+
+    shot = tmp_path / "shot.png"
+    rng = np.random.default_rng(7)
+    Image.fromarray(
+        rng.integers(0, 255, (180, 320, 3), dtype=np.uint8)
+    ).save(shot)
+
+    placed = gameplay.place_gameplay(
+        scene, shot, tmp_path / "placed.png", require_orientation=None
+    )
+    assert gameplay.unfilled_screen_fraction(Image.open(placed)) == 0.0, (
+        "a screen with real gameplay composited into it was still reported as "
+        "an unfilled hole"
+    )
+
+
+def test_a_region_too_small_to_be_a_screen_is_ignored():
+    """A magenta trinket is not a phone. `MIN_SCREEN_FRACTION`'s job."""
+    tiny = gameplay.unfilled_screen_fraction(
+        _frame(gameplay.GAMEPLAY_KEY, frac=0.001)
+    )
+    assert tiny == 0.0
+
+
+# ---------------------------------------------------------------------------
+# What must never be reported
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "colour, label",
+    [
+        ((116, 2, 167), "Gin Rummy Super's brand purple #7402A7"),
+        ((172, 0, 0), "Word Match's red #AC0000"),
+        ((200, 150, 140), "a skin midtone"),
+        ((154, 107, 67), "oak"),
+        ((59, 90, 140), "denim"),
+    ],
+)
+def test_ordinary_surfaces_are_never_reported(colour, label):
+    assert gameplay.unfilled_screen_fraction(_frame(colour)) == 0.0, label
+
+
+def test_unreadable_input_returns_zero_rather_than_raising():
+    """
+    `has_key_screen`'s rule, restated: a detector that aborts the run it is
+    auditing is a worse failure than the one it looks for.
+    """
+    assert gameplay.unfilled_screen_fraction(np.zeros((4, 4))) == 0.0
+    assert gameplay.unfilled_screen_fraction(object()) == 0.0

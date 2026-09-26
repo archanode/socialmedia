@@ -64,6 +64,7 @@ __all__ = [
     "screenshot_for",
     "prompt_directs_the_key",
     "screenshots_for",
+    "unfilled_screen_fraction",
 ]
 
 #: The chroma key the phone screen is rendered in.
@@ -105,6 +106,25 @@ GAMEPLAY_KEY_HEX = "#FF00FF"
 #: A blown-out highlight around (255, 180, 255) falls below this and is
 #: recovered by hole-filling instead: it is enclosed by key, so it is a hole in
 #: the mask rather than a region outside it.
+#:
+#: NOT LOWERED, 2026-09-26, and the attempt is recorded because the reasoning
+#: nearly went the other way. Reels shipped twice with a flat pink screen, and
+#: across 98 stored artifacts 14 carry a screen-sized region of unmistakable key
+#: HUE at a spread of 41-81 -- eleven of them under this floor. Dropping the
+#: floor to 35 catches all fourteen and, on that corpus, flags nothing else.
+#:
+#: That corpus cannot answer the question that matters. It contains FINISHED
+#: artifacts, and the risk `test_the_key_threshold_is_not_loosened_to_paper_
+#: over_this` names is about SCENES BEFORE placement: at 35 the game's own UI
+#: purple (150, 85, 175, spread 65) becomes eligible, and the largest-region
+#: vote could paste gameplay onto a purple cushion. Nothing measured here rules
+#: that out, so the guard stands and this constant does not move.
+#:
+#: What moved instead is DETECTION. `unfilled_screen_fraction` finds the shipped
+#: defect with a relaxed spread plus a flatness test, and is used only to judge
+#: a finished artifact -- never to decide where gameplay is pasted. A false
+#: positive there costs a review; a false positive here would cost a post with a
+#: card game printed on a sofa.
 _MIN_KEY_SPREAD = 80
 #: `_MAX_KEY_IMBALANCE` -- how far red and blue may differ. Magenta is balanced
 #: by definition; that same purple is 51 apart and a violet further still.
@@ -852,6 +872,98 @@ def _contained(shot: Image.Image, *, aspect: float) -> Image.Image:
         ((canvas_size[0] - width) // 2, (canvas_size[1] - height) // 2),
     )
     return canvas
+
+
+#: The relaxed spread `unfilled_screen_fraction` uses, and ONLY it.
+#:
+#: Set from the corpus, not from one defect: 98 stored artifacts were scanned at
+#: 25, 30, 35 and 40 on 2026-09-26, the same 14 defective ones were found at
+#: every threshold, and the other 84 -- correctly placed Gin Rummy and Word
+#: Match posts, and 21 ClickBid posts built from real screenshots -- were
+#: flagged at none. 35 sits as high as that evidence allows while clearing the
+#: faintest real defect, which measured 41.
+_UNFILLED_SPREAD = 35
+
+#: How uniform a region must be to count as an UNFILLED screen, as the standard
+#: deviation of its grey level.
+#:
+#: THIS IS WHAT MAKES THE RELAXED SPREAD SAFE. An unfilled key is a flat field:
+#: the shipped examples measure 10-23 here. The thing `_MIN_KEY_SPREAD` refuses
+#: to admit -- the game's own UI purple, a purple cushion, branded artwork --
+#: is textured by anything real: pattern, print, fabric weave, or the gameplay
+#: that was correctly pasted into the screen. So detection can relax the colour
+#: test as long as it keeps the flatness test, which is exactly the separation
+#: placement cannot make (it has to decide BEFORE anything is pasted, when the
+#: screen is legitimately flat).
+#:
+#: AN ENGINEERING DEFAULT, and the asymmetry in the evidence behind it should be
+#: stated. The LOW side is measured: the shipped unfilled screens sit at 0-24.
+#: The HIGH side is not -- no artifact in this corpus contains the purple
+#: cushion the placement guard warns about, so there is no measured figure for
+#: what a real branded surface scores. 30 clears every observed defect with room
+#: and rejects structured detail in synthetic tests. When a false positive
+#: appears on a real post, THAT is the observation that should move it, not a
+#: guess made here.
+#:
+#: In practice the colour test does most of the work on correctly placed posts:
+#: once real gameplay is composited in, the magenta is gone and there is no
+#: candidate region to measure at all.
+_UNFILLED_MAX_STDDEV = 30.0
+
+
+def unfilled_screen_fraction(image: "Image.Image | np.ndarray") -> float:
+    """
+    How much of this FINISHED artifact is a flat, key-hued, screen-sized field.
+
+    Returns 0.0 when there is none. Never raises on odd input.
+
+    WHY THIS IS NOT `_key_mask`, and must never be used in its place. This
+    judges an artifact that is already made; `_key_mask` decides where to PASTE
+    gameplay. The costs of being wrong are not comparable -- a false positive
+    here sends a post for review, a false positive there prints a card game on a
+    sofa cushion -- so this one may relax the colour test and pay for it with a
+    flatness test, and `_MIN_KEY_SPREAD` may not.
+
+    WHAT IT CATCHES that the strict mask did not. Reels reached live accounts
+    twice showing a flat pink phone screen: the key was present with its hue
+    intact, at a spread of 41-67 against the placement floor of 80. Placement
+    read those clips as "a shot with no phone in it" and skipped them, and the
+    health check, which used the same mask, saw a clean frame.
+    """
+    try:
+        pixels = np.asarray(
+            image.convert("RGB") if hasattr(image, "convert") else image
+        ).astype(np.int32)
+        if pixels.ndim != 3 or pixels.shape[2] < 3:
+            return 0.0
+        red, green, blue = pixels[:, :, 0], pixels[:, :, 1], pixels[:, :, 2]
+        candidate = (
+            (np.minimum(red, blue) - green >= _UNFILLED_SPREAD)
+            & (np.abs(red - blue) <= _MAX_KEY_IMBALANCE)
+            & (np.minimum(red, blue) >= _MIN_KEY_LEVEL)
+        )
+        if not candidate.any():
+            return 0.0
+        region = _largest_region(candidate)
+        fraction = float(region.mean())
+        if fraction < MIN_SCREEN_FRACTION:
+            return 0.0
+        # MEASURED OVER THE KEY PIXELS, not the region. `_largest_region`
+        # fills holes and dilates by `_RIM_DILATION` so the antialiased edge is
+        # covered for compositing -- correct there, and here it drags the dark
+        # room around the phone into the sample. On a synthetic screen against a
+        # dim wall that alone put the deviation at 30.9 and hid the defect.
+        screen = region & candidate
+        if not screen.any():
+            return 0.0
+        grey = pixels.mean(axis=2)
+        if float(grey[screen].std()) > _UNFILLED_MAX_STDDEV:
+            # Key-hued and screen-sized, but textured -- so something is ON it.
+            # That is a placed screen or a patterned surface, not a hole.
+            return 0.0
+        return fraction
+    except Exception:  # noqa: BLE001 -- a detector must not break its caller
+        return 0.0
 
 
 def has_key_screen(scene_path: str | pathlib.Path) -> bool:

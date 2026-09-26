@@ -1845,6 +1845,58 @@ def _asset_generation_blocked(conn: psycopg.Connection) -> list[Finding]:
     return findings
 
 
+#: Where in a cut to look for an unfilled screen.
+#:
+#: SEVERAL, because a cut is a sequence of shots and a perfectly ordinary one
+#: mixes phone shots with shots that have no phone in them -- item 89 was four
+#: keyed clips and two of a physical card table. One frame answers for one shot.
+_UNFILLED_SAMPLE_TIMES = (1.0, 4.0, 8.0, 12.0)
+
+
+def _unfilled_fraction(gameplay: Any, path: str, kind: str) -> float:
+    """
+    The worst unfilled-screen fraction in this artifact, image or video.
+
+    Returns 0.0 for anything unreadable, for `has_key_screen`'s reason: a
+    detector that aborts the run it is auditing is a worse failure than the one
+    it looks for.
+    """
+    from PIL import Image
+
+    if kind != "video":
+        try:
+            with Image.open(path) as still:
+                return gameplay.unfilled_screen_fraction(still)
+        except Exception:  # noqa: BLE001 -- an unreadable file is not a finding
+            return 0.0
+
+    import subprocess
+    import tempfile
+
+    from ops.child_env import ffmpeg_env
+    from ops.install_ffmpeg import FFMPEG
+
+    worst = 0.0
+    with tempfile.TemporaryDirectory(prefix="unfilled-") as work:
+        for at_s in _UNFILLED_SAMPLE_TIMES:
+            frame = pathlib.Path(work) / f"f{at_s}.jpg"
+            try:
+                subprocess.run(
+                    [str(FFMPEG), "-y", "-ss", str(at_s), "-i", str(path),
+                     "-frames:v", "1", str(frame)],
+                    capture_output=True,
+                    env=ffmpeg_env(),
+                    timeout=30,
+                )
+                if not frame.is_file():
+                    continue
+                with Image.open(frame) as still:
+                    worst = max(worst, gameplay.unfilled_screen_fraction(still))
+            except Exception:  # noqa: BLE001 -- see the docstring
+                continue
+    return worst
+
+
 def _unfilled_key_in_artifact(conn: psycopg.Connection) -> list[Finding]:
     """
     A selected artifact whose product screen was never filled.
@@ -1861,11 +1913,24 @@ def _unfilled_key_in_artifact(conn: psycopg.Connection) -> list[Finding]:
     was found on 2026-09-22 by opening the artifact and looking at it; this
     does the looking on a schedule.
 
-    Stills only, deliberately. A video would need frames decoded per clip, and
-    the cover frame -- which is what `qa_gates.video_still` already judges -- is
-    exactly the frame that fooled it on item 89. Checking cover frames here
-    would inherit that blind spot while costing real time, so the video lane is
-    covered at RENDER time by the per-clip placement instead.
+    VIDEO IS INCLUDED SINCE 2026-09-26, and it was excluded before on an
+    assumption that turned out to be false. The note here read "the video lane
+    is covered at RENDER time by the per-clip placement instead" -- but
+    `gameplay_video.clip_has_key_screen` uses the strict placement mask, so a
+    screen whose key arrives desaturated reads to it as "a shot with no phone in
+    it" and is skipped silently. Nothing covered the video lane at all. A reel
+    published with a flat pink screen on 2026-09-25 and the operator reported it
+    for the second time.
+
+    Two things were wrong at once, which is why it was invisible: this query
+    said `kind = 'image'`, and `gameplay.has_key_screen` opens its argument with
+    Pillow -- handed an `.mp4` it raises, returns False, and reports nothing. So
+    even a video that reached here would have passed.
+
+    FRAMES, NOT THE COVER, and the old note was right about why: the cover frame
+    is what fooled `qa_gates` on item 89. `_UNFILLED_SAMPLE_TIMES` samples across
+    the cut instead, because a cut is a sequence of shots and only some of them
+    have a phone in them.
     """
     rows = conn.execute(
         """
@@ -1874,7 +1939,7 @@ def _unfilled_key_in_artifact(conn: psycopg.Connection) -> list[Finding]:
           JOIN content_items ci ON ci.id = cv.content_item_id
          WHERE cv.is_selected
            AND cv.asset_path IS NOT NULL
-           AND ci.kind = 'image'
+           AND ci.kind IN ('image', 'video')
            -- ALREADY DEALT WITH IS NOT A FINDING. Items 90 and 92 were
            -- declined on 2026-09-22 at 14:07 for exactly this defect, and the
            -- first version of this check paged about them on 2026-09-23 at
@@ -1905,10 +1970,17 @@ def _unfilled_key_in_artifact(conn: psycopg.Connection) -> list[Finding]:
 
     findings: list[Finding] = []
     highest = 0
-    for variant_id, item_id, path, _kind in rows:
+    for variant_id, item_id, path, kind in rows:
         highest = max(highest, int(variant_id))
         try:
-            if not gameplay.has_key_screen(path):
+            # `unfilled_screen_fraction`, NOT `has_key_screen`. The second asks
+            # the PLACEMENT question -- "is there a screen here to paste onto"
+            # -- with the strict mask that must stay strict so gameplay is never
+            # pasted onto a purple cushion. This asks whether a FINISHED
+            # artifact shipped with a hole in it, which tolerates a relaxed
+            # colour test because it pays for it with a flatness test, and
+            # because being wrong costs a review rather than a ruined post.
+            if not _unfilled_fraction(gameplay, path, kind):
                 continue
         except Exception:  # noqa: BLE001 - an unreadable file is not a finding
             # Under the service this runs as SYSTEM and the durable directory is
