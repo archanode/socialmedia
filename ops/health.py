@@ -1952,6 +1952,19 @@ def _unfilled_key_in_artifact(conn: psycopg.Connection) -> list[Finding]:
                'declined', 'discarded', 'cancelled', 'gate_failed',
                'refused', 'generation_failed', 'undirected'
            )
+           -- THE CURSOR ONLY EVER MOVES FORWARD, and that has a consequence
+           -- worth knowing before you extend this check. Widening its coverage
+           -- -- a new artifact kind, a new detector -- does NOT apply to
+           -- anything already audited: those variant ids are below the cursor
+           -- and are never looked at again. When video was added on
+           -- 2026-09-26 the cursor already sat at the newest variant, so the
+           -- existing queue had to be swept by hand (it came back clean).
+           --
+           -- The cursor is still right for the steady state: this opens files
+           -- and decodes frames, and re-reading every artifact every ten
+           -- minutes would cost real time to re-learn what it already knows.
+           -- But an extension needs a one-off backfill, and forgetting that is
+           -- how a widened check quietly protects only the future.
            AND cv.id > coalesce(
                  (SELECT max((detail->>'variant_id')::int) FROM events
                    WHERE category = 'health.output_audited'), 0)
