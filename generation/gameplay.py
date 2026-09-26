@@ -63,6 +63,7 @@ __all__ = [
     "place_gameplay",
     "screenshot_for",
     "prompt_directs_the_key",
+    "screen_region",
     "screenshots_for",
     "unfilled_screen_fraction",
 ]
@@ -1000,6 +1001,65 @@ def has_key_screen(scene_path: str | pathlib.Path) -> bool:
     return bool(mask.sum() >= MIN_SCREEN_FRACTION * mask.size)
 
 
+def screen_region(pixels: "np.ndarray") -> "np.ndarray | None":
+    """
+    The screen to place gameplay onto in this render, or None.
+
+    TWO TIERS, and the second one exists because the first was silently
+    refusing real screens. `_key_mask` requires a chroma spread of 80 and the
+    renders that actually come back measure 41-67 -- so on 2026-09-25 a keyed
+    shot read as "a shot with no phone in it", placement skipped it, and the
+    raw screen shipped to live accounts. Twice.
+
+    TIER 1 IS UNCHANGED. A region the strict mask finds is used exactly as
+    before: same pixels, same result, no new behaviour on any render that works
+    today. This function only gets a second opinion where the old one said no.
+
+    TIER 2 RELAXES THE COLOUR TEST AND PAYS FOR IT WITH FLATNESS, which is the
+    trade `test_the_key_threshold_is_not_loosened_to_paper_over_this` refused --
+    correctly -- when it was offered without the flatness half. That guard's
+    argument is that at a spread low enough to admit these screens, Gin Rummy
+    Super's own UI purple (150, 85, 175, spread 65) becomes eligible and the
+    largest-region vote could paste a card game onto a purple cushion. The
+    answer is that a CUSHION IS NOT FLAT. Fabric under room light, printed
+    artwork, a branded surface with a logo on it -- all carry shading and
+    detail. A screen the model was told to render as "a flat, evenly lit
+    magenta field with nothing on it" carries none, and the shipped defects
+    measure a deviation of 0-24 against a ceiling of 30.
+
+    So the strict SPREAD still guards the case it was chosen for, and the thing
+    it cannot see -- a dimmer key -- is admitted only when the region is also
+    uniform. `_key_mask` itself is untouched, so everything asserting on it
+    still asserts on the same function.
+    """
+    strict = _largest_region(_key_mask(pixels))
+    if strict.sum() >= MIN_SCREEN_FRACTION * strict.size:
+        return strict
+
+    channels = pixels.astype(np.int32)
+    red, green, blue = channels[:, :, 0], channels[:, :, 1], channels[:, :, 2]
+    candidate = (
+        (np.minimum(red, blue) - green >= _UNFILLED_SPREAD)
+        & (np.abs(red - blue) <= _MAX_KEY_IMBALANCE)
+        & (np.minimum(red, blue) >= _MIN_KEY_LEVEL)
+    )
+    if not candidate.any():
+        return None
+    region = _largest_region(candidate)
+    if region.sum() < MIN_SCREEN_FRACTION * region.size:
+        return None
+
+    # Flatness over the KEY pixels, not the dilated region: `_largest_region`
+    # grows by `_RIM_DILATION` to cover the antialiased edge, and that rim is
+    # the dark room around the phone.
+    screen = region & candidate
+    if not screen.any():
+        return None
+    if float(channels.mean(axis=2)[screen].std()) > _UNFILLED_MAX_STDDEV:
+        return None
+    return region
+
+
 def place_gameplay(
     scene_path: str | pathlib.Path,
     screenshot_path: str | pathlib.Path,
@@ -1026,8 +1086,8 @@ def place_gameplay(
     scene = Image.open(scene_path).convert("RGB")
     pixels = np.asarray(scene)
 
-    mask = _largest_region(_key_mask(pixels))
-    if mask.sum() < MIN_SCREEN_FRACTION * mask.size:
+    mask = screen_region(pixels)
+    if mask is None:
         raise ScreenNotFound(
             f"no key-coloured screen ({GAMEPLAY_KEY_HEX}) covering at least "
             f"{MIN_SCREEN_FRACTION:.1%} of the frame. The render did not put a "

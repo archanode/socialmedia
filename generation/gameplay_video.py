@@ -449,8 +449,13 @@ def clip_has_key_screen(path: pathlib.Path, *, samples: int = 8) -> bool:
         seen = hit = 0
         for frame in _frames(path, stream, fps=min(stream.fps, 4.0), count=samples):
             seen += 1
-            mask = gameplay._largest_region(gameplay._key_mask(frame))
-            if mask.sum() >= gameplay.MIN_SCREEN_FRACTION * mask.size:
+            # `screen_region`, not the strict mask. The renders that come back
+            # measure a chroma spread of 41-67 against `_key_mask`'s floor of
+            # 80, so this counted keyed shots as "no phone in this one" and
+            # placement skipped them -- silently, twice, all the way to live
+            # accounts. See `gameplay.screen_region` for why relaxing the
+            # colour test here is safe only with the flatness test attached.
+            if gameplay.screen_region(frame) is not None:
                 hit += 1
         return bool(seen and hit >= _MIN_FRAMES_WITH_SCREEN * seen)
     except Exception:  # noqa: BLE001 - see the docstring
@@ -589,8 +594,8 @@ def place_gameplay_clip(
         )
         for frame in _frames(clip, clip_stream, fps=clip_stream.fps, count=total):
             seen += 1
-            mask = gameplay._largest_region(gameplay._key_mask(frame))
-            if mask.sum() >= gameplay.MIN_SCREEN_FRACTION * mask.size:
+            mask = gameplay.screen_region(frame)
+            if mask is not None:
                 corners = gameplay._corners(mask)
                 # EXPONENTIAL SMOOTHING, per corner. Each frame measures its own
                 # antialiased edge, so the raw corners jitter by a pixel or two
@@ -654,7 +659,12 @@ def _composite(
     fit: str,
 ) -> np.ndarray:
     """One frame, with the recording warped into its screen."""
-    mask = gameplay._largest_region(gameplay._key_mask(frame))
+    mask = gameplay.screen_region(frame)
+    if mask is None:
+        # The caller only reaches here for frames that carried a screen, so a
+        # None means the smoothing window moved past the end of the shot. Leave
+        # the frame alone rather than compositing against an empty mask.
+        return frame
     shot = Image.fromarray(source)
     if fit == "contain":
         shot = gameplay._contained(shot, aspect=gameplay._quad_aspect(corners))

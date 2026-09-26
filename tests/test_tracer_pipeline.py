@@ -179,6 +179,13 @@ def test_scheduler_registers_the_tracer_trigger_and_the_reaper():
         register_research=False,
         register_strategy=False,
         register_learning=False,
+        # `register_maintainer` too, since 2026-09-26. It is flag-driven like
+        # the five above -- `build_scheduler` reads
+        # `maintainer_trigger_enabled` when it is None -- so leaving it unpinned
+        # made this test measure the operator's current configuration again,
+        # which is the exact drift the note above describes. It went red the
+        # hour the maintainer was switched on.
+        register_maintainer=False,
     )
     try:
         job_ids = {job.id for job in scheduler.get_jobs()}
@@ -212,3 +219,35 @@ def test_scheduler_registers_the_tracer_trigger_and_the_reaper():
         "job:catchup",
         "job:community_ingest",
     }, job_ids
+
+
+def test_the_maintainer_trigger_registers_only_when_it_is_switched_on():
+    """
+    The flag-driven half, which had no test at all until 2026-09-26.
+
+    The maintainer was enabled that day and nothing asserted that it registers,
+    that it registers ONCE, or that it stays away when the flag is false. An
+    unattended job with no test is what `test_scheduler_registers_the_tracer_
+    trigger_and_the_reaper` exists to make impossible, and the maintainer
+    slipped past it by being flag-driven.
+
+    HOURLY, not every ten minutes like the health job it reads: the sweep is
+    free but the findings it acts on are not urgent enough to warrant the
+    duplication, and a declining agent that runs six times an hour is six times
+    the chance of acting on a transient.
+    """
+    from orchestrator.scheduler import MAINTAINER_INTERVAL_HOURS, build_scheduler
+
+    off = build_scheduler(register_maintainer=False)
+    try:
+        assert "job:maintainer" not in {job.id for job in off.get_jobs()}
+    finally:
+        off.remove_all_jobs()
+
+    on = build_scheduler(register_maintainer=True)
+    try:
+        jobs = [job for job in on.get_jobs() if job.id == "job:maintainer"]
+        assert len(jobs) == 1, "the maintainer registered more than once"
+        assert MAINTAINER_INTERVAL_HOURS == 1
+    finally:
+        on.remove_all_jobs()

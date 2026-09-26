@@ -181,3 +181,166 @@ def test_unreadable_input_returns_zero_rather_than_raising():
     """
     assert gameplay.unfilled_screen_fraction(np.zeros((4, 4))) == 0.0
     assert gameplay.unfilled_screen_fraction(object()) == 0.0
+
+
+# ---------------------------------------------------------------------------
+# Placement: fill the screen instead of detecting the hole afterwards
+# ---------------------------------------------------------------------------
+
+
+def _shaded(colour, *, frac=0.25, size=(360, 640)):
+    """
+    The same hue as a screen, but lit like an object.
+
+    This is the cushion `test_the_key_threshold_is_not_loosened_to_paper_over_
+    this` warns about: a purple surface under room light, carrying the shading
+    that any real object has and a rendered "flat, evenly lit magenta field"
+    does not.
+    """
+    w, h = size
+    px = np.full((h, w, 3), 40, dtype=np.uint8)
+    px[:, :, 2] = 60
+    side = int((h * w * frac) ** 0.5)
+    y0, x0 = (h - side) // 2, (w - side) // 2
+    rng = np.random.default_rng(1)
+    patch = np.full((side, side, 3), colour, dtype=np.float64)
+    patch *= 0.55 + 0.45 * rng.random((side, side, 1))
+    px[y0 : y0 + side, x0 : x0 + side] = np.clip(patch, 0, 255).astype(np.uint8)
+    return px
+
+
+def test_placement_still_takes_a_strict_key_exactly_as_before():
+    """
+    Tier 1 is unchanged. Every render that works today must keep working, so
+    this asserts the strict mask alone would also have found it.
+    """
+    px = np.asarray(_frame(gameplay.GAMEPLAY_KEY).convert("RGB"))
+    strict = gameplay._largest_region(gameplay._key_mask(px))
+    assert strict.sum() >= gameplay.MIN_SCREEN_FRACTION * strict.size
+    assert gameplay.screen_region(px) is not None
+
+
+@pytest.mark.parametrize(
+    "colour, label",
+    [(PUBLISHED_UNFILLED, "the published word-match reel"),
+     (FAINTEST_UNFILLED, "the faintest screen in the corpus")],
+)
+def test_placement_now_finds_the_screens_it_used_to_skip(colour, label):
+    """
+    THE CREDITS THIS STOPS WASTING. These renders were paid for, carried a real
+    screen, and were thrown away as "a shot with no phone in it".
+    """
+    px = np.asarray(_frame(colour).convert("RGB"))
+    assert not gameplay._key_mask(px).any(), (
+        "the strict mask now sees this, so tier 2 is not what is being tested"
+    )
+    assert gameplay.screen_region(px) is not None, label
+
+
+def test_placement_refuses_a_shaded_purple_object():
+    """
+    THE GUARD'S CASE: Gin Rummy Super's own UI purple on a lit surface.
+
+    Two mechanisms reject it and both matter. Shading drops much of the surface
+    below `_MIN_KEY_LEVEL` -- that floor is on `min(R, B)`, and 150/175 has
+    little room above 120 -- which shrinks the surviving region to 0.2% of the
+    frame, under the screen floor. What is left is then flat enough only
+    because it is a fragment.
+
+    WHAT THIS TEST DELIBERATELY DOES NOT CLAIM: that a BRIGHT magenta-hued field
+    with a gradient across it is rejected. It is not, and it must not be. A real
+    screen in a photograph carries reflections and falloff -- `place_gameplay`
+    preserves exactly that glare on purpose -- so a detector that refused
+    gradients would refuse the screens it exists to find. A bright, screen-sized,
+    magenta-hued field IS a screen for this system's purposes, shaded or not.
+    """
+    assert gameplay.screen_region(_shaded((150, 85, 175))) is None, (
+        "a shaded purple object was accepted as a phone screen"
+    )
+
+
+def test_a_desaturated_screen_gets_real_gameplay_placed_into_it(tmp_path):
+    """
+    End to end, and stated the way the operator stated it: the game screenshot
+    ends up ON the phone screen, and what publishes carries no magenta hole.
+    """
+    scene = tmp_path / "scene.png"
+    _frame(PUBLISHED_UNFILLED).save(scene)
+    assert gameplay.unfilled_screen_fraction(Image.open(scene)) > 0.0
+
+    shot = tmp_path / "shot.png"
+    rng = np.random.default_rng(3)
+    Image.fromarray(
+        rng.integers(0, 255, (180, 320, 3), dtype=np.uint8)
+    ).save(shot)
+
+    placed = gameplay.place_gameplay(
+        scene, shot, tmp_path / "out.png", require_orientation=None
+    )
+    assert gameplay.unfilled_screen_fraction(Image.open(placed)) == 0.0, (
+        "the screen was filled and the artifact still reports a hole"
+    )
+
+
+def test_a_desaturated_clip_gets_the_recording_placed_into_it(tmp_path):
+    """
+    THE VIDEO HALF, end to end, because the reels are what reached the feed.
+
+    `clip_has_key_screen` is the gate that failed silently: it asked the strict
+    mask whether each sampled frame had a screen, got False on a real one, and
+    reported "a shot with no phone in it" -- so `place_gameplay_clip` was never
+    called and the raw screen shipped. This builds a clip at the colour that
+    actually published and drives the whole path.
+    """
+    import subprocess
+
+    from generation import gameplay_video
+    from ops.child_env import ffmpeg_env
+    from ops.install_ffmpeg import FFMPEG
+
+    def _encode(image_path, out, seconds=4):
+        subprocess.run(
+            [str(FFMPEG), "-y", "-loop", "1", "-i", str(image_path), "-t",
+             str(seconds), "-r", "30", "-c:v", "libx264", "-pix_fmt",
+             "yuv420p", "-crf", "24", str(out)],
+            capture_output=True, env=ffmpeg_env(),
+        )
+        return out
+
+    scene = tmp_path / "scene.png"
+    px = np.full((640, 360, 3), 40, dtype=np.uint8)
+    px[:, :, 2] = 60
+    # A LANDSCAPE screen, as the games are played.
+    px[258:382, 70:290] = PUBLISHED_UNFILLED
+    Image.fromarray(px).save(scene)
+    clip = _encode(scene, tmp_path / "clip.mp4")
+    if not clip.is_file():
+        pytest.skip("ffmpeg unavailable in this environment")
+
+    assert gameplay_video.clip_has_key_screen(clip), (
+        "the clip carries the exact screen colour that published, and the "
+        "placement path still cannot see it"
+    )
+
+    shot = tmp_path / "rec.png"
+    rng = np.random.default_rng(5)
+    Image.fromarray(
+        rng.integers(0, 255, (240, 428, 3), dtype=np.uint8)
+    ).save(shot)
+    recording = _encode(shot, tmp_path / "rec.mp4")
+
+    out = gameplay_video.place_gameplay_clip(
+        clip, recording, tmp_path / "out.mp4",
+        require_orientation="landscape", window=(0.0, 4.0),
+    )
+
+    frame = tmp_path / "check.jpg"
+    subprocess.run(
+        [str(FFMPEG), "-y", "-ss", "2", "-i", str(out), "-frames:v", "1",
+         str(frame)],
+        capture_output=True, env=ffmpeg_env(),
+    )
+    assert frame.is_file()
+    assert gameplay.unfilled_screen_fraction(Image.open(frame)) == 0.0, (
+        "the recording was placed and the cut still shows a hole"
+    )
