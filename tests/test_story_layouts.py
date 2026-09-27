@@ -293,3 +293,66 @@ def test_a_ladder_plan_climbs_and_withholds_the_longest(monkeypatch, tmp_path):
             )
     finally:
         story_concepts.load_display_words.cache_clear()
+
+
+def test_the_installed_wordlist_carries_no_banned_vocabulary():
+    """
+    A statement about the file that ships, not about the loader.
+
+    `never_say.real_world_value` is the leg of Apple's three-part gambling test
+    Word Match does not have, and a ladder rung reading WIN, BET, ODDS or
+    PAYOUT would create the appearance of it in the creative itself. The build
+    filters these out; this asserts the artifact actually has them removed, so
+    a regenerated list cannot quietly reintroduce them.
+    """
+    from generation.story_concepts import load_display_words
+
+    words = load_display_words()
+    if words is None:
+        pytest.skip("no display wordlist installed")
+    for term in ("win", "bet", "odds", "payout", "stake", "casino",
+                 "jackpot", "wager", "prize", "cash"):
+        assert term not in words, f"{term!r} may not be shown on a Word Match post"
+
+
+def test_a_duel_is_close_and_not_a_truncation():
+    """
+    Two properties the pictures need, measured over real sets.
+
+    CLOSE, because `may_lean_on` says "beat real players at your level" and a
+    race is only worth watching if the other player was near. The first version
+    took the SHORTEST length and produced ACRES against EAR.
+
+    NOT A TRUNCATION, because FORK against FOR reads as one word with letters
+    taken off -- an opponent who ran out of time rather than thought
+    differently.
+    """
+    from generation.story_concepts import load_display_words, plan_story
+
+    if load_display_words() is None:
+        pytest.skip("no display wordlist installed")
+    duels = [
+        p
+        for p in (plan_story(i) for i in range(400, 700))
+        if p is not None and p.concept == "the_duel"
+    ]
+    assert duels, "no duels planned from the installed list"
+    for duel in duels:
+        assert len(duel.yours) > len(duel.theirs)
+        assert duel.theirs not in duel.yours and duel.yours not in duel.theirs, (
+            f"{duel.yours}/{duel.theirs} is one word truncated"
+        )
+
+
+def test_no_ladder_is_shorter_than_a_climb():
+    from generation.story_concepts import MIN_RUNGS, load_display_words, plan_story
+
+    if load_display_words() is None:
+        pytest.skip("no display wordlist installed")
+    ladders = [
+        p
+        for p in (plan_story(i) for i in range(400, 700))
+        if p is not None and p.concept == "the_ladder"
+    ]
+    assert ladders
+    assert all(len(p.rungs) >= MIN_RUNGS for p in ladders)

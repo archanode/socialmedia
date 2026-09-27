@@ -84,6 +84,16 @@ STORY_CONCEPTS: tuple[str, ...] = ("the_duel", "the_ladder")
 #: rather than as an answer.
 MIN_DISPLAY = 3
 
+#: The fewest rungs a ladder may have.
+#:
+#: TWO IS NOT A CLIMB. Measured over 300 real sets: 25 ladders came out with two
+#: rungs (`sue` then `pike`, `chi` then `dice`), 75 with three and 51 with four.
+#: The four-rung ones are the picture the concept promises -- `pal, lace, cheap,
+#: chapel` -- and a two-rung one is two words stacked with a hook on top. When a
+#: set cannot reach three, the duel is tried instead, which needs only two
+#: lengths and says something different rather than something thinner.
+MIN_RUNGS = 3
+
 
 @dataclasses.dataclass(frozen=True)
 class DuelStory:
@@ -132,8 +142,15 @@ def load_display_words() -> frozenset[str] | None:
         text = DISPLAY_WORDLIST.read_text(encoding="utf-8")
     except OSError:
         return None
+    # `#` LINES ARE PROVENANCE, NOT WORDS. The file carries its own account of
+    # where it came from and what was filtered out of it -- which matters here
+    # more than usual, because "why is this word allowed and that one not" is
+    # the question somebody will have. A loader that treated the header as
+    # vocabulary would put `#` and `SOURCE:` on a poster.
     words = frozenset(
-        line.strip().lower() for line in text.splitlines() if line.strip()
+        line.strip().lower()
+        for line in text.splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
     )
     return words or None
 
@@ -157,10 +174,26 @@ def _seed(asset_slug: str, what: str, content_item_id: int) -> int:
 
 
 def _by_length(puzzle: letter_sets.LetterSet) -> dict[int, list[str]]:
-    """Solutions grouped by length, each group in a stable order."""
+    """
+    DISPLAYABLE solutions grouped by length, each group in a stable order.
+
+    FILTERED BEFORE THE PICK, NOT AFTER, and the difference is the whole yield.
+    The first version chose a word at each length from ALL solutions and then
+    asked whether it was displayable -- so one obscure pick discarded the entire
+    ladder, and across 100 real items only 2 survived. Choosing from the
+    displayable words instead takes that to most of them, and the picture is the
+    same picture: the deterministic seed still decides WHICH common word, so a
+    regenerated item is still the post that was approved.
+
+    Empty when no wordlist is installed, which is how `plan_story` comes to
+    return None and the caller falls back to the ordinary card.
+    """
+    allowed = load_display_words()
+    if allowed is None:
+        return {}
     groups: dict[int, list[str]] = {}
     for word in puzzle.solutions:
-        if len(word) >= MIN_DISPLAY:
+        if len(word) >= MIN_DISPLAY and word.lower() in allowed:
             groups.setdefault(len(word), []).append(word)
     for words in groups.values():
         words.sort()
@@ -185,36 +218,91 @@ def plan_story(
         return None
 
     lengths = sorted(groups)
-    concept = STORY_CONCEPTS[
+    first = STORY_CONCEPTS[
         _seed(asset_slug, "story_concept", content_item_id) % len(STORY_CONCEPTS)
     ]
 
-    if concept == "the_duel":
-        # TWO DIFFERENT LENGTHS, longest for "yours". The picture's argument is
-        # that two people saw the same letters and found different things; two
-        # words of equal length blunts it, and the longer one reading as the
-        # viewer's is the flattering half of a duel nobody loses anything in.
-        longest, shorter = lengths[-1], lengths[0]
-        yours = groups[longest][
-            _seed(asset_slug, "duel_yours", content_item_id) % len(groups[longest])
-        ]
-        theirs = groups[shorter][
-            _seed(asset_slug, "duel_theirs", content_item_id) % len(groups[shorter])
-        ]
-        if not _displayable([yours, theirs]):
-            return None
-        return DuelStory(
-            letters=puzzle.letters,
-            yours=yours,
-            theirs=theirs,
-            headline="Same letters. Same sixty seconds.",
-            cta="Think fast, spell sharp.",
+    # TRY THE CHOSEN CONCEPT, THEN THE OTHER. A set that cannot carry a ladder
+    # can usually carry a duel, and falling back to the other CONCEPT is better
+    # than falling back to the plain card -- the card is what these exist to
+    # vary. The order still comes from the seed, so the same item resolves the
+    # same way every time.
+    order = (first, *(c for c in STORY_CONCEPTS if c != first))
+    for concept in order:
+        built = (
+            _duel(content_item_id, asset_slug, puzzle, groups, lengths)
+            if concept == "the_duel"
+            else _ladder(content_item_id, asset_slug, puzzle, groups, lengths)
         )
+        if built is not None:
+            return built
+    return None
 
-    # THE LADDER climbs one word per length, shortest first, and withholds the
-    # longest -- which is the thing worth commenting under. The withheld row is
-    # the PANGRAM's length, because that answer is guaranteed to exist: the set
-    # was built from it.
+
+def _duel(
+    content_item_id: int,
+    asset_slug: str,
+    puzzle: letter_sets.LetterSet,
+    groups: dict[int, list[str]],
+    lengths: list[int],
+) -> "DuelStory | None":
+    # TWO DIFFERENT LENGTHS, AND AS CLOSE AS THE SET ALLOWS. "Yours" is the
+    # longest and "theirs" is the NEXT length down, not the shortest.
+    #
+    # The first version took `lengths[0]` and every duel came out lopsided --
+    # ACRES against EAR, SEMI against SUM. That reads as an opponent who is bad
+    # at the game, which undersells the product: `gambling_positioning
+    # .may_lean_on` says "beat real players at your level", and a race is only
+    # worth watching if the other player was close. FLOWER against FLYER is the
+    # picture; FLOWER against FEW is a walkover.
+    longest = lengths[-1]
+    if len(lengths) < 2:
+        return None
+    shorter = lengths[-2]
+    yours = groups[longest][
+        _seed(asset_slug, "duel_yours", content_item_id) % len(groups[longest])
+    ]
+    # NOT THE SAME WORD WITH LETTERS TAKEN OFF. `FORK` against `FOR`, or
+    # `ACRES` against `ACRE`, reads as one word truncated rather than as two
+    # players finding different things -- it makes the opponent look like they
+    # ran out of time rather than thought differently. Scan from the seeded
+    # index so the choice stays deterministic, and take the first candidate that
+    # is not simply contained in the other.
+    candidates = groups[shorter]
+    start = _seed(asset_slug, "duel_theirs", content_item_id) % len(candidates)
+    theirs = None
+    for offset in range(len(candidates)):
+        candidate = candidates[(start + offset) % len(candidates)]
+        if candidate not in yours and yours not in candidate:
+            theirs = candidate
+            break
+    if theirs is None:
+        return None
+    # Redundant with `_by_length`'s filter and kept anyway: this module chooses
+    # and something else verifies, the same shape as the renderer re-checking
+    # that a word is buildable from the tiles.
+    if not _displayable([yours, theirs]):
+        return None
+    return DuelStory(
+        letters=puzzle.letters,
+        yours=yours,
+        theirs=theirs,
+        headline="Same letters. Same sixty seconds.",
+        cta="Think fast, spell sharp.",
+    )
+
+
+def _ladder(
+    content_item_id: int,
+    asset_slug: str,
+    puzzle: letter_sets.LetterSet,
+    groups: dict[int, list[str]],
+    lengths: list[int],
+) -> "LadderStory | None":
+    # One word per length, shortest first, withholding the longest -- which is
+    # the thing worth commenting under. The withheld row is the PANGRAM's
+    # length, because that answer is guaranteed to exist: the set was built
+    # from it.
     rungs: list[str] = []
     for length in lengths:
         if length >= len(puzzle.pangram):
@@ -223,7 +311,7 @@ def plan_story(
         rungs.append(
             words[_seed(asset_slug, f"rung{length}", content_item_id) % len(words)]
         )
-    if len(rungs) < 2 or not _displayable(rungs):
+    if len(rungs) < MIN_RUNGS or not _displayable(rungs):
         return None
     return LadderStory(
         letters=puzzle.letters,
