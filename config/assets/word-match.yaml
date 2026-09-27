@@ -171,11 +171,38 @@ attribution:
 # the measured engagement says the puzzle wins; that is an operator edit, not a
 # code change.
 #
+# --- `story_image` ADDED, operator 2026-09-27 -------------------------------
+# "add story_image to word match drawn lane".
+#
+# THE REASON IS THE GARBLING, NOT ENGAGEMENT, so the paragraph above has not
+# been satisfied -- it has been overridden, and that is worth being plain
+# about. Item 108 is what prompted it: a vendor-rendered `story_image` refused
+# by `vision_qa` with `garbled_text: true`, which is the 41% failure rate this
+# block was created for arriving in the one format still exposed to it. A
+# drawn card cannot garble its letters; they are correct by construction.
+#
+# WHAT IT COSTS, measured rather than waved at. Word Match has 38 planned posts:
+# 16 `single_image`, 10 `story_image`, 11 video, 1 unclassified. Moving
+# `story_image` takes the drawn share from 42% to 68% of the account, and every
+# one of those is the SAME TEMPLATE with a different letter set. That is
+# precisely the convergence the note above warns about, and REQ-012 treats it as
+# a compliance control rather than a matter of taste.
+#
+# WHAT KEEPS IT HONEST: the video lane (11 posts, 29%) is untouched and stays
+# photographic, and `qa_gates`' phash now separates drawn cards properly -- it
+# could not until 2026-09-26, when 276 pairs of genuinely different cards all
+# measured as duplicates. So the diversity that remains is real rather than
+# assumed.
+#
+# WHAT WOULD REVERSE IT: reach or saves falling on stories after the switch, or
+# an originality signal from Instagram. Remove the line; nothing else changes.
+#
 # An asset that omits this block gets the vendor lane it has always had, which
 # is why gin rummy and clickbid are unaffected.
 generation:
   puzzle_card_formats:
     - single_image
+    - story_image
 
 store_links:
   google_play: "https://play.google.com/store/apps/details?id=com.zarzilla.wordmatch"

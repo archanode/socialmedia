@@ -19,6 +19,7 @@ import json
 import pathlib
 
 import pytest
+from PIL import Image
 
 from generation.brand_kit import load_brand_kit
 from generation.pipeline import (
@@ -287,7 +288,9 @@ def test_only_the_asset_that_declared_it_is_routed_to_the_drawn_lane():
     """
     from orchestrator.stages.generation_stage import puzzle_formats_for
 
-    assert puzzle_formats_for("word-match") == frozenset({"single_image"})
+    assert puzzle_formats_for("word-match") == frozenset(
+        {"single_image", "story_image"}
+    )
     assert puzzle_formats_for("ginrummysuper") == frozenset()
     assert puzzle_formats_for("clickbid") == frozenset()
     # An asset with no record at all is "not configured", not an error: the
@@ -295,21 +298,29 @@ def test_only_the_asset_that_declared_it_is_routed_to_the_drawn_lane():
     assert puzzle_formats_for("no-such-asset") == frozenset()
 
 
-def test_story_image_stays_on_the_vendor_lane(item):
+def test_the_video_formats_stay_on_the_vendor_lane(item):
     """
-    Word Match opted ONE format in, deliberately.
+    What is left of Word Match's diversity after `story_image` moved.
 
-    REQ-012's diversity floor is a compliance control as well as a learning one
-    -- Instagram's originality push targets template convergence specifically --
-    so an account that was one template end to end would be trading a garble
-    rate for a different risk. This pins the narrowness of the opt-in, so
-    widening it is a decision somebody makes rather than one that happens.
+    THIS TEST DID ITS JOB AND WAS THEN UPDATED. It used to assert
+    `"story_image" not in formats`, with the note "this pins the narrowness of
+    the opt-in, so widening it is a decision somebody makes rather than one that
+    happens". Widening it turned this red, the operator made the decision on
+    2026-09-27, and the reasoning is recorded in `word-match.yaml`. That is the
+    guard working, not the guard being wrong.
+
+    The concern it was written about is REAL and is now larger, so it is pinned
+    where it still bites: the drawn share went from 42% to 68% of planned posts,
+    and the 11 video posts are the diversity that remains. REQ-012 treats
+    template convergence as a compliance control -- Instagram's originality push
+    targets it specifically -- so drawing the video formats too would leave the
+    account one template end to end with nothing to point at.
     """
     from orchestrator.stages.generation_stage import puzzle_formats_for
 
     formats = puzzle_formats_for("word-match")
-    assert "story_image" not in formats
     assert "reel" not in formats
+    assert "native_video" not in formats
 
 
 def test_the_claimable_query_carries_the_format_it_routes_on(item, tmp_path):
@@ -345,3 +356,35 @@ def test_the_drawn_layout_comes_from_the_same_catalogue_as_the_vendor_aspect():
     # An unknown format contributes nothing and falls back to the feed size,
     # which is the same posture `_format_params` takes for the vendor lane.
     assert _puzzle_layout("instagram", "not_a_format") == "feed"
+
+
+# ---------------------------------------------------------------------------
+# Which formats this asset draws
+# ---------------------------------------------------------------------------
+
+
+def test_a_story_card_renders_at_the_platform_story_size(tmp_path):
+    """
+    The drawn lane has to actually produce a 9:16 card, not just be allowed to.
+
+    `_puzzle_layout` maps the format's aspect ratio to a named layout, so
+    `story_image` arrives here as `story`. If that layout were missing or wrong,
+    the format would be admitted and then fail at render time -- after the
+    calendar had already planned posts against it.
+    """
+    from generation import letter_sets
+    from generation.brand_kit import load_brand_kit
+    from generation.puzzle_card import render_puzzle_card
+
+    puzzle = letter_sets.letter_set_for(108)
+    headline, cta = letter_sets.blueprint_copy(puzzle)
+    out = render_puzzle_card(
+        tmp_path / "story.jpg",
+        layout="story",
+        brand_kit=load_brand_kit("word-match"),
+        letters=puzzle.letters,
+        headline=headline,
+        cta=cta,
+    )
+    with Image.open(out) as card:
+        assert card.size == (1080, 1920)
