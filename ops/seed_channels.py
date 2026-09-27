@@ -75,13 +75,42 @@ def parse_channel(spec: str) -> tuple[str, str, str]:
     return platform.lower(), handle, account_id
 
 
-def seed(conn, *, slug: str, name: str, channels, update: bool) -> int:
+def seed(
+    conn, *, slug: str, name: str, channels, update: bool, status: str = "active"
+) -> int:
+    """
+    Create or update one asset and its channels.
+
+    RETURNS THE NUMBER OF REFUSALS, not the asset id -- the caller is `main`,
+    which uses it as the exit code. (An earlier version of this docstring said
+    "the asset id", which was wrong and would have made a caller that trusted
+    it look up whichever asset happened to share that number.)
+
+    `status` DEFAULTS TO ACTIVE because that is what this script was written
+    for -- restoring a live configuration the test suite truncated. It is a
+    parameter since 2026-09-27, when three assets were registered before they
+    had anything to post.
+
+    DRAFT IS NOT A LESSER ACTIVE, it is the only safe state for an asset with
+    no record yet. All five pipelines select `WHERE status = 'active'`, and
+    `compliance.load_asset_record` REFUSES to default -- "compliance rules
+    cannot be defaulted" -- so an active asset with no `config/assets/<slug>.yaml`
+    is one that fails at the first gate of the first tick, on every tick. Draft
+    keeps it out of the schedule until somebody has written down what it is.
+
+    The status of an EXISTING asset is left alone. Re-running this to add a
+    channel must never quietly promote a draft into the live rotation, or
+    demote a live one.
+    """
     asset_id = conn.execute(
-        "INSERT INTO assets (slug, name, status) VALUES (%s, %s, 'active') "
+        "INSERT INTO assets (slug, name, status) VALUES (%s, %s, %s) "
         "ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name RETURNING id",
-        (slug, name),
+        (slug, name, status),
     ).fetchone()[0]
-    print(f"asset {slug!r} -> id {asset_id}")
+    actual = conn.execute(
+        "SELECT status FROM assets WHERE id = %s", (asset_id,)
+    ).fetchone()[0]
+    print(f"asset {slug!r} -> id {asset_id} (status {actual})")
 
     refused = 0
     for platform, handle, account_id in channels:
@@ -165,13 +194,31 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--asset-slug", required=True)
     ap.add_argument("--asset-name", required=True)
     ap.add_argument(
+        "--status",
+        choices=("active", "draft"),
+        default="active",
+        help=(
+            "status for a NEW asset; an existing one keeps the status it has. "
+            "Use draft for an asset that has no config/assets/<slug>.yaml yet "
+            "-- every pipeline selects on active, and the compliance reader "
+            "refuses to default, so an active asset with no record fails at "
+            "the first gate of every tick."
+        ),
+    )
+    ap.add_argument(
         "--channel",
-        required=True,
         action="append",
         dest="channels",
+        default=[],
         type=parse_channel,
         metavar="platform:handle:accountId",
-        help="repeatable; the accountId is a reference, never a secret",
+        help=(
+            "repeatable; the accountId is a reference, never a secret. "
+            "Optional since 2026-09-27: an asset can be registered before its "
+            "accounts exist, which is the normal order when the channels are "
+            "still being connected in Zernio. Omit it with --status draft and "
+            "re-run with --channel later."
+        ),
     )
     ap.add_argument(
         "--update",
@@ -187,6 +234,7 @@ def main(argv: list[str] | None = None) -> int:
             name=args.asset_name,
             channels=args.channels,
             update=args.update,
+            status=args.status,
         )
     return 1 if refused else 0
 

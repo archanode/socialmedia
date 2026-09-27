@@ -229,3 +229,68 @@ def test_the_maintainer_cannot_reach_the_restart():
         f"If that is deliberate, the charter needs changing first -- see "
         f"docs/service-restart-permission.md"
     )
+
+
+# ---------------------------------------------------------------------------
+# Registering an asset before it has anything to post
+# ---------------------------------------------------------------------------
+
+
+def test_a_new_asset_can_be_registered_as_draft(clean_b5_tables):
+    """
+    DRAFT IS THE ONLY SAFE STATE FOR AN ASSET WITH NO RECORD.
+
+    All five pipelines select `WHERE status = 'active'`, and
+    `compliance.load_asset_record` refuses to default -- "compliance rules
+    cannot be defaulted". So an active asset with no `config/assets/<slug>.yaml`
+    fails at the first gate of the first tick, and of every tick after it.
+
+    Three assets were registered this way on 2026-09-27, before their channels
+    existed in Zernio and before anyone had written down what they are.
+    """
+    from ops.seed_channels import seed
+
+    conn = clean_b5_tables
+    # `seed` returns the REFUSAL COUNT, not the id -- the asset is looked up by
+    # the slug it was given.
+    assert seed(
+        conn, slug="probe-asset", name="Probe", channels=[], update=False,
+        status="draft",
+    ) == 0
+    asset_id, status = conn.execute(
+        "SELECT id, status FROM assets WHERE slug = 'probe-asset'"
+    ).fetchone()
+    assert status == "draft"
+
+    # And no channels were invented for it.
+    channels = conn.execute(
+        "SELECT count(*) FROM channels WHERE asset_id = %s", (asset_id,)
+    ).fetchone()[0]
+    assert channels == 0
+
+
+def test_re_seeding_does_not_change_an_existing_assets_status(clean_b5_tables):
+    """
+    Adding a channel later must not promote a draft into the live rotation.
+
+    This is the shape of mistake `--update`'s refusal already guards against
+    elsewhere in this script: a re-run of a half-remembered command should not
+    change something nobody asked it to change.
+    """
+    from ops.seed_channels import seed
+
+    conn = clean_b5_tables
+    seed(
+        conn, slug="probe-asset", name="Probe", channels=[], update=False,
+        status="draft",
+    )
+    seed(
+        conn, slug="probe-asset", name="Probe", channels=[], update=False,
+        status="active",
+    )
+    status = conn.execute(
+        "SELECT status FROM assets WHERE slug = 'probe-asset'"
+    ).fetchone()[0]
+    assert status == "draft", (
+        "re-seeding promoted a draft asset into the live rotation"
+    )
