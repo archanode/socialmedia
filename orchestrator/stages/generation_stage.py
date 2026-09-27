@@ -1254,12 +1254,24 @@ def _draw_puzzle_item(
     states how many words are in the set and a model that has not solved the
     puzzle cannot know that. The CAPTION is still the copywriter's.
     """
-    from generation import letter_sets
+    from generation import letter_sets, story_concepts
 
     try:
         direction = art_direction.load_direction(conn, item["id"])
         puzzle = letter_sets.letter_set_for(item["id"])
         headline, cta = letter_sets.blueprint_copy(puzzle)
+        # A STORY MAY BE A CONCEPT RATHER THAN A CARD (operator 2026-09-27).
+        #
+        # Only for `story_image`, and only when the letters can carry one:
+        # `plan_story` returns None for a set whose solutions are all one
+        # length, and for any set whose words are not on the display list. The
+        # fallback is this same card, which shows a COUNT and no words -- so a
+        # missing list costs variety, never a bad post.
+        story = (
+            story_concepts.plan_story(item["id"], asset_slug)
+            if str(item.get("format") or "").strip().lower() == "story_image"
+            else None
+        )
     except Exception as exc:  # noqa: BLE001 -- one item's problem, not the tick's
         conn.execute(
             "UPDATE content_items SET status = %s WHERE id = %s",
@@ -1310,21 +1322,37 @@ def _draw_puzzle_item(
         return
 
     try:
-        result = pipeline.generate_puzzle_variant(
-            conn,
-            content_item_id=item["id"],
-            brand_kit=kit,
-            letters=puzzle.letters,
-            headline=headline,
-            cta=cta,
-            layout=_puzzle_layout(direction.platform, direction.format),
-            caption=copy_set.caption,
-            platform=direction.platform,
-            attribution_url=attribution_url,
-            classifier=classifier,
-            sandbox_personas=sandbox_personas,
-            sandbox_classifier=sandbox_classifier,
-            work_dir=work_dir,
+        result = (
+            pipeline.generate_story_variant(
+                conn,
+                content_item_id=item["id"],
+                brand_kit=kit,
+                story=story,
+                caption=copy_set.caption,
+                platform=direction.platform,
+                attribution_url=attribution_url,
+                classifier=classifier,
+                sandbox_personas=sandbox_personas,
+                sandbox_classifier=sandbox_classifier,
+                work_dir=work_dir,
+            )
+            if story is not None
+            else pipeline.generate_puzzle_variant(
+                conn,
+                content_item_id=item["id"],
+                brand_kit=kit,
+                letters=puzzle.letters,
+                headline=headline,
+                cta=cta,
+                layout=_puzzle_layout(direction.platform, direction.format),
+                caption=copy_set.caption,
+                platform=direction.platform,
+                attribution_url=attribution_url,
+                classifier=classifier,
+                sandbox_personas=sandbox_personas,
+                sandbox_classifier=sandbox_classifier,
+                work_dir=work_dir,
+            )
         )
     except Exception as exc:  # noqa: BLE001 -- see `run_generation_stage`
         conn.execute(

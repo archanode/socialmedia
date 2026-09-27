@@ -184,3 +184,112 @@ def test_every_rung_gets_the_same_tile_size():
         assert abs(got - target) <= 1, (
             f"a {count}-letter row came back at {got}px against {target}px"
         )
+
+
+# ---------------------------------------------------------------------------
+# Choosing the concept, and refusing to show a word nobody knows
+# ---------------------------------------------------------------------------
+
+
+def test_no_story_is_planned_without_a_display_wordlist(monkeypatch, tmp_path):
+    """
+    THE GATE THAT KEEPS `codein` OFF A POSTER.
+
+    `letter_sets` uses ENABLE1 -- the Scrabble list, 172,823 words -- which is
+    right for "could the player have made this" and wrong for "should this be
+    on screen". Sampling 24 real sets produced `supe`, `coden`, `codein`, `arf`
+    and `carneys` next to `racket`, `gambit` and `trail`.
+
+    The existing card never had this exposure because it shows a COUNT. These
+    concepts show the words, so they are gated on a list that does not exist
+    yet -- and with no list, no story is planned and the caller draws the
+    ordinary card. A missing list costs variety, never a bad post.
+    """
+    from generation import story_concepts
+
+    monkeypatch.setattr(
+        story_concepts, "DISPLAY_WORDLIST", tmp_path / "absent.txt"
+    )
+    story_concepts.load_display_words.cache_clear()
+    try:
+        assert story_concepts.load_display_words() is None
+        assert all(
+            story_concepts.plan_story(i) is None for i in range(400, 430)
+        ), "a story was planned with no list saying its words are readable"
+    finally:
+        story_concepts.load_display_words.cache_clear()
+
+
+def test_a_story_is_planned_once_the_words_are_allowed(monkeypatch, tmp_path):
+    """
+    The gate opens, and what comes out is deterministic and buildable.
+
+    The words are checked against the puzzle's own solutions, which is the
+    property `render_duel_story` also enforces -- this module chooses and the
+    renderer verifies, so neither is the only thing standing between the letters
+    and a wrong word.
+    """
+    from generation import letter_sets, story_concepts
+
+    wordlist = tmp_path / "common.txt"
+    wordlist.write_text(
+        "\n".join(
+            ["bag", "magi", "begat", "gambit", "girl", "trail", "racket",
+             "ark", "kite", "doe", "done", "boar", "abode", "plan", "plane"]
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(story_concepts, "DISPLAY_WORDLIST", wordlist)
+    story_concepts.load_display_words.cache_clear()
+    try:
+        planned = [
+            (i, story_concepts.plan_story(i))
+            for i in range(400, 460)
+        ]
+        made = [(i, p) for i, p in planned if p is not None]
+        assert made, "the gate never opened even with matching words"
+
+        for item_id, story in made:
+            # Deterministic: the same item is the same post on a re-run.
+            again = story_concepts.plan_story(item_id)
+            assert again.key == story.key
+
+            solutions = set(letter_sets.letter_set_for(item_id).solutions)
+            words = (
+                [story.yours, story.theirs]
+                if story.concept == "the_duel"
+                else list(story.rungs)
+            )
+            for word in words:
+                assert word in solutions, (
+                    f"{word!r} is not buildable from item {item_id}'s letters"
+                )
+    finally:
+        story_concepts.load_display_words.cache_clear()
+
+
+def test_a_ladder_plan_climbs_and_withholds_the_longest(monkeypatch, tmp_path):
+    from generation import story_concepts
+
+    wordlist = tmp_path / "common.txt"
+    wordlist.write_text(
+        "\n".join(["bag", "magi", "begat", "gambit"]), encoding="utf-8"
+    )
+    monkeypatch.setattr(story_concepts, "DISPLAY_WORDLIST", wordlist)
+    story_concepts.load_display_words.cache_clear()
+    try:
+        ladders = [
+            p
+            for p in (story_concepts.plan_story(i) for i in range(400, 460))
+            if p is not None and p.concept == "the_ladder"
+        ]
+        assert ladders, "no ladder was planned from the probe list"
+        for ladder in ladders:
+            lengths = [len(w) for w in ladder.rungs]
+            assert lengths == sorted(lengths), lengths
+            assert ladder.withheld > lengths[-1], (
+                "the withheld answer must be longer than the last rung, or the "
+                "picture is not withholding anything"
+            )
+    finally:
+        story_concepts.load_display_words.cache_clear()

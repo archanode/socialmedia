@@ -1620,6 +1620,105 @@ def _puzzle_tile_band(rendered: pathlib.Path, work: pathlib.Path) -> pathlib.Pat
     return out
 
 
+#: `generation_jobs.model` for a Word Match story concept.
+STORY_JOB_TYPE = "story_card"
+
+
+def generate_story_variant(
+    conn: Any,
+    *,
+    content_item_id: int,
+    brand_kit: BrandKit,
+    story: Any,
+    caption: str | None = None,
+    platform: str | None = None,
+    attribution_url: str | None = None,
+    label: str = "v1",
+    classifier: Callable[..., Any] | None = None,
+    sandbox_personas: Sequence[PersonaRecord] | None = None,
+    sandbox_classifier: Callable[..., Any] | None = None,
+    work_dir: pathlib.Path | None = None,
+) -> dict[str, Any]:
+    """
+    One Word Match STORY CONCEPT, drawn, taken to a selected variant row.
+
+    `story` is a `DuelStory` or a `LadderStory` from
+    `generation.story_concepts`. The words on it are chosen there and verified
+    again by the renderer -- `render_duel_story` refuses a word the shared set
+    cannot spell, which is the drawn lane's whole claim restated at the last
+    possible moment.
+
+    A THIRD THIN CALLER of `_local_image_variant`, which is what that extraction
+    was for. No vendor, no dice roll, no credits.
+    """
+    from generation.puzzle_card import render_duel_story, render_ladder_story
+    from generation.story_concepts import DuelStory
+
+    if isinstance(story, DuelStory):
+        request = {
+            "job_type": STORY_JOB_TYPE,
+            "concept": story.concept,
+            "letters": story.letters,
+            "yours": story.yours,
+            "theirs": story.theirs,
+            "headline": story.headline,
+            "cost": {"credits": "0", "amount_usd": "0", "why": "drawn locally"},
+        }
+        render = lambda work, variant_id: render_duel_story(  # noqa: E731
+            work / f"duel-{variant_id}.jpg",
+            brand_kit=brand_kit,
+            letters=story.letters,
+            yours=story.yours,
+            theirs=story.theirs,
+            headline=story.headline,
+            cta=story.cta,
+        )
+        digest = (
+            f"{STORY_JOB_TYPE}:duel:{story.letters}:{story.yours}:{story.theirs}"
+        )
+    else:
+        request = {
+            "job_type": STORY_JOB_TYPE,
+            "concept": story.concept,
+            "letters": story.letters,
+            "rungs": list(story.rungs),
+            "withheld": story.withheld,
+            "headline": story.headline,
+            "cost": {"credits": "0", "amount_usd": "0", "why": "drawn locally"},
+        }
+        render = lambda work, variant_id: render_ladder_story(  # noqa: E731
+            work / f"ladder-{variant_id}.jpg",
+            brand_kit=brand_kit,
+            rungs=list(story.rungs),
+            withheld=story.withheld,
+            headline=story.headline,
+            cta=story.cta,
+        )
+        digest = (
+            f"{STORY_JOB_TYPE}:ladder:{story.letters}:"
+            f"{'-'.join(story.rungs)}:{story.withheld}"
+        )
+
+    return _local_image_variant(
+        conn,
+        content_item_id=content_item_id,
+        job_type=STORY_JOB_TYPE,
+        work_prefix="story",
+        request=request,
+        render=render,
+        digest=digest,
+        brand_kit=brand_kit,
+        caption=caption,
+        platform=platform,
+        attribution_url=attribution_url,
+        label=label,
+        classifier=classifier,
+        sandbox_personas=sandbox_personas,
+        sandbox_classifier=sandbox_classifier,
+        work_dir=work_dir,
+    )
+
+
 #: `generation_jobs.model` for a still composed from a real product screenshot.
 STILL_JOB_TYPE = "screenshot_still"
 
