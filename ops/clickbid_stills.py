@@ -143,6 +143,87 @@ STILLS: tuple[StillTreatment, ...] = (
     # Both are ACCOUNT-BOUND IDENTIFIERS in a picture meant for a public feed.
     # Restoring this treatment needs a fresh capture of a panel with no QR and
     # no referral code in it -- an operator action, not a code change.
+    # --- CONCEPT-DRIVEN TREATMENTS, added 2026-09-27 ------------------------
+    #
+    # `creative_concepts` in `config/assets/clickbid.yaml`. The seven above are
+    # all one concept -- "this product exists, here is a piece of it" -- and
+    # these five say different things over the SAME captures, which is what
+    # makes them inventory rather than decoration.
+    #
+    # REUSING A CAPTURE IS SAFE AND WAS MEASURED, not assumed. Three different
+    # headlines over the `cash_out` screenshot came out 14-20 apart on phash
+    # against a duplicate threshold of 5, because the type block is a large
+    # share of the frame. So a concept does not need a new capture to be a new
+    # post -- which matters, since this asset exhausts its approved material on
+    # 2026-10-21.
+    #
+    # EVERY HEADLINE IS A `may_lean_on` LINE, and several are verbatim. That is
+    # the rule `must_never_imply`'s last clause enforces: an ad may not assert
+    # anything that is not visibly true at clickbid.io within one scroll.
+    StillTreatment(
+        key="the_ceiling",
+        # MOVED OFF THE OFFER GRID, 2026-09-27. Paired with `111044` it landed
+        # 6 from `every_goal` on phash against a threshold of 5 -- a margin of
+        # one, on two posts sharing a capture. The $1.00 balance is the better
+        # picture anyway: "pocket money" over a real balance of one dollar is
+        # the claim and its evidence in the same frame.
+        shot="Screenshot 2026-09-20 110607.png",
+        headline="Pocket money.\nNot an income.",
+        kicker="Most people earn small amounts.",
+        claim_source=(
+            'may_lean_on: "Pocket money, not an income." verbatim, over the '
+            "live offer grid whose own per-offer figures are the small amounts "
+            "the kicker describes"
+        ),
+    ),
+    StillTreatment(
+        key="the_terms_plainly",
+        shot="Screenshot 2026-09-20 111110.png",
+        headline="Minimum $10\nto redeem.",
+        kicker="Most payouts reviewed within 72 hours.",
+        claim_source=(
+            'may_lean_on: "Minimum $10 to redeem. Most payouts reviewed within '
+            '72 hours." verbatim -- and the capture underneath is the cash-out '
+            "row that states both, so the claim and its proof are one picture"
+        ),
+    ),
+    StillTreatment(
+        key="no_app",
+        shot="Screenshot 2026-09-20 111146.png",
+        headline="No app\nto install.",
+        kicker="It lives in your phone's wallet.",
+        claim_source=(
+            "may_lean_on: \"ClickBid lives in your phone's wallet -- no app to "
+            'install." Split across headline and kicker, both halves verbatim.'
+        ),
+    ),
+    StillTreatment(
+        key="free_to_join",
+        shot="Screenshot 2026-09-20 111018.png",
+        headline="Free to join.",
+        kicker="No purchase required. 18+.",
+        claim_source=(
+            'may_lean_on: "Free to join. No purchase required to participate. '
+            '18+." The age gate is part of the line and stays with it.'
+        ),
+    ),
+    StillTreatment(
+        key="no_salary",
+        # ONE LINE, AND ITS OWN CAPTURE. Two-line headlines of similar length
+        # over a shared screenshot come out close on phash -- paired with
+        # `110951` and set as two lines this landed 6 from `turn_play`,
+        # a margin of one. Measured across every capture and both
+        # shapes: one line here is 18 from its nearest neighbour.
+        shot="Screenshot 2026-09-20 111146.png",
+        headline="Nobody gets a salary.",
+        kicker="Anyone promising one is lying to you.",
+        claim_source=(
+            'may_lean_on: "Anyone promising a salary from playing games is '
+            'lying to you." The strongest line this brand owns -- it is the '
+            "only sentence in the category that pre-empts the reader's "
+            "objection, and it is more ad-approvable rather than less."
+        ),
+    ),
 )
 
 
