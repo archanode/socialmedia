@@ -204,6 +204,113 @@ generation:
     - single_image
     - story_image
 
+# --------------------------------------------------------- story concepts
+# Operator, 2026-09-27: "come up with new concepts for word match stories".
+#
+# THE GAP THAT PROMPTED THEM, and it is larger than a format question. The drawn
+# card asks "how many words can you find in these seven letters?" -- which is a
+# SOLO PUZZLE. Word Match is a real-time 1v1 race against another player.
+# `content_pillars` names `the_duel` "safe to claim AND the core
+# differentiator", and no creative in this system touches it. The flagship
+# format has been describing a different game than the one being installed.
+#
+# Three of four pillars are unused by the drawn lane: `the_duel`,
+# `collection_and_map`, and `real_gameplay` (that one belongs to video). Every
+# concept below picks one up.
+#
+# A SECOND, SMALLER REASON. `story_image` joined the drawn lane on 2026-09-27
+# and renders the FEED card at 9:16, which leaves large empty bands above and
+# below the tile row. A story is viewed full-screen with a thumb already moving;
+# the concepts below are built for a tall frame rather than fitted into one.
+#
+# NONE OF THESE MAY TOUCH VALUE LANGUAGE. `never_say.real_world_value` is the
+# leg of Apple's three-part gambling test that Word Match does not have, and
+# language alone can create the appearance of it. No prizes, no rewards, no
+# winnings -- the stakes in a duel are the duel.
+story_concepts:
+
+  - id: the_duel
+    pillar: the_duel
+    what: >-
+      Head to head in a vertical stack: the same letter set, you above and a
+      real opponent below, the clock between you. "Same letters. Same sixty
+      seconds. One of you is faster."
+    why: >-
+      The core differentiator and the pillar with zero chance surface. It is
+      also the honest description of the loop -- a race is won by being
+      quicker, which is the furthest possible framing from a wheel.
+    format_fit: >-
+      Natively vertical. Two stacked halves is exactly what 9:16 wants and what
+      the feed card cannot do.
+    needs: "a new drawn layout -- two tile rows and a divider"
+
+  - id: the_ladder
+    pillar: skill_and_vocabulary
+    what: >-
+      The same letters solved upward: a three-letter word, then four, then
+      five, then the seven-letter one withheld. Stacked bottom to top.
+    why: >-
+      Turns a count into a climb. The card states a number and asks the viewer
+      to trust it; a ladder SHOWS the craft and still keeps the best answer
+      back, which is the thing worth commenting under.
+    format_fit: >-
+      Fills the vertical frame with content instead of ink, which is the
+      specific weakness of the feed card at 9:16.
+    needs: "a new drawn layout -- stacked rows of shrinking tile counts"
+
+  - id: one_word
+    pillar: skill_and_vocabulary
+    what: >-
+      One long word, very large, built from the set -- and nothing else but the
+      letters it came from.
+    why: >-
+      A story is one idea at arm's length. Seven tiles and a sentence is two.
+      This is the single-idea version of the flagship and needs no new
+      vocabulary to be safe.
+    format_fit: "Big type in a tall frame. The simplest to build of the five."
+    needs: "a variant of the existing card layout -- no new geometry"
+
+  - id: the_streak
+    pillar: collection_and_map
+    what: >-
+      The album, the map, the emotes -- the things a player collects. A row of
+      stickers with one still locked.
+    why: >-
+      `content_pillars` calls this "the creative territory left open once the
+      wheel is closed", and nothing in this system has used it. It is also the
+      only concept here that speaks to RETURNING rather than starting, which is
+      the half of the funnel the letter card never addresses.
+    needs: >-
+      OPERATOR MATERIAL. Real album/map captures from the live build --
+      `real_gameplay` makes actual footage required rather than merely
+      permitted, and an invented sticker album would violate Apple 2.3.1(a),
+      Play asset accuracy and Google Ads consistency at once.
+
+  - id: think_fast
+    pillar: skill_and_vocabulary
+    what: >-
+      Speed as the subject. A short window, the letters, and the count of what
+      is findable in it.
+    leans_on: "think fast, spell sharp"
+    why: >-
+      Verbatim from `gambling_positioning.may_lean_on`, and the one framing
+      that reads as skill rather than luck without having to say so.
+    watch: >-
+      A clock in the creative is not a SCARCITY device -- it is the game's own
+      timer. It must never become "offer ends in", which would be an urgency
+      claim about the install rather than a fact about the duel.
+    needs: "a variant of the existing card layout"
+
+# WHAT IS DELIBERATELY NOT HERE:
+#
+#   ANY SCORE, PRIZE, REWARD OR WINNINGS FRAMING. `never_say.real_world_value`
+#   is the only thing keeping this product out of Apple's gambling regime, and
+#   it can be created by language alone. A duel is won; nothing is awarded.
+#
+#   ANYTHING YOUTHFUL OR CUTESY. Source 2.4(C): Play warns that youthful
+#   animation or young characters reads as child-directed, and the age rating
+#   makes that a classification problem rather than a taste one.
+
 store_links:
   google_play: "https://play.google.com/store/apps/details?id=com.zarzilla.wordmatch"
   app_store: "https://apps.apple.com/app/id6504486766"

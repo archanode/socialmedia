@@ -979,6 +979,115 @@ creative_treatment:
       whose own site is a heavy geometric sans.
 
 
+# --- Creative concepts -------------------------------------------------------
+# Operator, 2026-09-27: "think and add to the strategy new concept for posts for
+# clickbid based on the same ones we have".
+#
+# WHAT A CONCEPT IS HERE, as distinct from `creative_treatment` above. The
+# treatment is the FORM -- hook then real capture, screenshot under a line. A
+# concept is what the post is ABOUT. Until now there was one concept wearing
+# four hook archetypes: "this product exists and here is the site", which is why
+# sixteen cuts felt like four.
+#
+# EVERY CONCEPT BELOW IS BUILT FROM MATERIAL THAT ALREADY EXISTS, and each names
+# the line it leans on. Nothing here needs a claim the site does not make within
+# one scroll -- `must_never_imply`'s last clause, which is the rule that
+# prevents most of the category's failures.
+#
+# THE OBSERVATION THAT PRODUCED THEM: recording `...12.45.23` is nine seconds of
+# the BEAST GO goal list showing Complete Level 5, 10, 25 and 50 with their real
+# per-goal payouts. It is the most concrete and most verifiable thing this asset
+# owns, and it was being used as anonymous body footage behind a generic hook.
+creative_concepts:
+
+  - id: the_goal_ladder
+    what: >-
+      The post IS the goal list. Four levels, four stated payouts, nothing else.
+      The viewer reads the actual deal rather than a description of it.
+    leans_on: "Every goal pays on its own -- you do not need to finish them all."
+    also: "You keep a fixed, openly stated share of what the advertiser pays."
+    material: "recording ...12.45.23 @ 11-20s, already reviewed and approved"
+    why: >-
+      Radical legibility is this brand's wedge. The category advertises
+      outcomes; this shows the mechanism, and the mechanism is checkable. It is
+      also the safest possible post: every number on screen is the product's
+      own, and the viewer is told what completing a specific goal pays rather
+      than what they might earn.
+    watch: >-
+      The payout figures stay INSIDE the capture. Lifting one into a headline
+      turns a per-offer rate into an implied typical earning, which is the
+      exact move `never_say.income_and_earnings` exists to stop.
+
+  - id: the_ceiling
+    what: >-
+      State the upper bound out loud. "Pocket money, not an income." with the
+      real range underneath.
+    leans_on: "A few dollars to a few tens of dollars a month for casual players."
+    also: "Anyone promising a salary from playing games is lying to you."
+    material: "still lane; needs no new capture"
+    why: >-
+      No competitor in this category publishes its own ceiling -- they publish
+      totals paid out. Saying it first is a genuine positioning wedge, it
+      pre-empts the sceptic and the ad reviewer in the same sentence, and the
+      voice record already calls this the anchor. It is MORE approvable, not
+      less.
+
+  - id: the_lock_screen
+    what: >-
+      The subject is the phone's lock screen with the pass balance on it. No
+      argument, no pitch -- the surface itself.
+    leans_on: "Your balance updates on your lock screen."
+    material: "recording ...12.45.28 @ 9-18s (pass add, then the $1.00 balance)"
+    why: >-
+      The one place this product lives that nothing else in the category
+      occupies. A post about a lock screen makes no claim at all, which for an
+      asset whose documented failure mode is income claims is worth a great
+      deal.
+
+  - id: no_app
+    what: >-
+      The absence as the message. Nothing to install, nothing in the app
+      drawer -- one tap and it is in the wallet.
+    leans_on: "ClickBid lives in your phone's wallet -- no app to install."
+    also: "One tap adds ClickBid to Apple Wallet or your Android home screen."
+    material: "recording ...12.45.28 (the pass add) or the `welcome` still"
+    why: >-
+      Every competitor's ask is an install. This one is not, and the record is
+      emphatic that the absence is a compliance fact too -- there is no app, no
+      bundle id, no store listing, which is why the Meta page category is
+      Website rather than App.
+    watch: >-
+      Names Apple Wallet as a SURFACE, never as an endorsement --
+      `never_say.endorsement_and_trademark`.
+
+  - id: the_terms_plainly
+    what: >-
+      Publish the terms as the creative. Minimum to redeem, review time, free
+      to join, 18+.
+    leans_on: "Minimum $10 to redeem. Most payouts reviewed within 72 hours."
+    also: "Free to join. No purchase required to participate. 18+."
+    material: "still lane, from the `cash_out` capture"
+    why: >-
+      Nobody advertises their own minimum. For a category whose failure mode is
+      the inflated claim, printing the constraint IS the differentiator -- and
+      it defuses the objection that arrives the moment somebody tries to
+      withdraw $3.
+
+# WHAT IS DELIBERATELY NOT HERE, so the next person does not re-propose it:
+#
+#   A TESTIMONIAL OR AN EARNINGS SCREENSHOT. `never_say.visual_bans` forbids
+#   cash fans, money-rain, bank-balance and PayPal-notification screenshots
+#   outright, and a person saying what they made is an income claim with a face
+#   attached.
+#
+#   A COMPARISON AGAINST ANOTHER GPT APP. It invites the reciprocal, and the
+#   offer network's advertiser brand rules -- which ClickBid inherits -- are not
+#   ours to test.
+#
+#   ANYTHING BUILT ON A COUNTDOWN OR A LIMITED NUMBER OF PLACES.
+#   `never_say.deception_scarcity_authority`. The offers rotate on their own;
+#   manufactured urgency is the one thing here that would be simply untrue.
+
 # --- What is owed before this asset can be set active -----------------------
 open_questions:
   - id: swagbucks_instagram
