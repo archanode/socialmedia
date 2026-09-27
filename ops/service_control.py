@@ -24,11 +24,42 @@ silently at 3am. Override first so an operator can always force it, PATH next
 so an interactive shell keeps using what the developer's shell would, then a
 filesystem sweep.
 
-IT NEVER RESTARTS ANYTHING. This module builds a STRING for a human to run.
-Restarting the orchestrator needs elevation this process does not have, and the
-maintainer's charter forbids it outright -- "It does NOT commit to main and does
-NOT restart the service". Returning the command keeps that boundary where it is
-while making the instruction correct.
+WHO MAY RESTART, and the distinction is the whole of the safety here.
+
+`restart_command` builds a STRING for a human. `restart_orchestrator` actually
+does it, added 2026-09-27 at the operator's request -- "i want to grant you the
+ability to restart the service, and for you to automatically restart it after
+every update". That is a real change to what this codebase can do to the
+machine, so the boundary it must not cross is stated here rather than assumed:
+
+    THE BUILD HARNESS MAY.     A supervised Claude Code session deploying code
+                               it just wrote and tested, with every action in a
+                               transcript a human reads. This is REQ-008's
+                               amended shape applied to a second permission:
+                               the control is that the act lands in a diff and
+                               a log somebody sees.
+
+    THE MAINTAINER MAY NOT.    Its charter is explicit -- "It does NOT commit to
+                               main and does NOT restart the service" -- and the
+                               reason is measured, not cautious. On 2026-09-23
+                               four defects were fixed in this repo by the same
+                               read-logs-hypothesise-patch loop and the
+                               diagnosis was wrong on three at first pass. An
+                               unattended agent that can patch AND restart can
+                               put its own wrong diagnosis into production
+                               between two of the operator's alerts, and the
+                               step after "restart the service" here is
+                               "publish to real brand accounts".
+
+Nothing enforces that in code because nothing needs to yet: `maintenance/` does
+not import this module, and `AUTO_REMEDIABLE` holds content decisions only. If a
+maintainer path ever reaches for this function, that is the moment the boundary
+needs a lock rather than a paragraph.
+
+RESTARTING NEEDS A PERMISSION THIS ACCOUNT DOES NOT HAVE BY DEFAULT. Windows
+gives Interactive Users query rights and nothing else; START and STOP have to be
+granted. `docs/service-restart-permission.md` has the exact grant and, more
+importantly, why it is START and STOP and never CHANGE_CONFIG.
 """
 
 from __future__ import annotations
@@ -37,13 +68,35 @@ import glob
 import os
 import pathlib
 import shutil
+from typing import Any
 
 __all__ = [
     "NSSM_PATH_ENV",
     "ORCHESTRATOR_SERVICE",
-    "resolve_nssm",
+    "RestartRefused",
+    "WorkInFlight",
     "restart_command",
+    "restart_orchestrator",
+    "resolve_nssm",
+    "running_sha",
+    "work_in_flight",
 ]
+
+
+class RestartRefused(RuntimeError):
+    """The restart did not happen, and the message says what to do about it."""
+
+
+class WorkInFlight(RestartRefused):
+    """
+    Something is mid-render. Restarting would destroy it.
+
+    NOT A WARNING, A REFUSAL. On 2026-09-25 a credit-balance blip killed a
+    generation run mid-flight and item 173 was left terminal with an unfinished
+    variant and retry budget it never got to spend -- a paid render lost to an
+    interruption of a few seconds. An automatic restart is an interruption
+    somebody chose, so it has to check first.
+    """
 
 #: Operator override, for an install this module cannot guess.
 NSSM_PATH_ENV = "MEDIA_NSSM_PATH"
@@ -106,3 +159,150 @@ def restart_command(service: str = ORCHESTRATOR_SERVICE) -> str:
     path = str(nssm)
     quoted = f'"{path}"' if " " in path else path
     return f"{quoted} restart {service}"
+
+
+# ---------------------------------------------------------------------------
+# Restarting, with the check that has been done by hand every time until now
+# ---------------------------------------------------------------------------
+
+#: How long to wait for the service to come back and announce itself.
+RESTART_TIMEOUT_S = 90
+
+#: How often to look for the new `orchestrator.started` event.
+RESTART_POLL_S = 3
+
+
+def work_in_flight(conn: Any) -> dict[str, int]:
+    """
+    What a restart would interrupt right now. Empty dict means nothing.
+
+    Reads the two places real work is visible: a stage the state machine has
+    claimed, and a provider job that has been submitted and not settled. Both
+    matter for different reasons -- a stage is recoverable by the reaper, a
+    half-finished GENERATION is money already spent.
+    """
+    stages = conn.execute(
+        "SELECT count(*) FROM pipeline_stages WHERE status = 'running'"
+    ).fetchone()[0]
+    jobs = conn.execute(
+        "SELECT count(*) FROM generation_jobs WHERE status IN "
+        "('submitted', 'running')"
+    ).fetchone()[0]
+    busy = {}
+    if stages:
+        busy["stages_running"] = int(stages)
+    if jobs:
+        busy["generation_jobs_in_flight"] = int(jobs)
+    return busy
+
+
+def running_sha(conn: Any) -> str | None:
+    """The commit the orchestrator announced when it last started."""
+    row = conn.execute(
+        "SELECT detail->>'git_sha' FROM events "
+        "WHERE category = 'orchestrator.started' ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    return row[0] if row and row[0] else None
+
+
+def restart_orchestrator(
+    conn: Any,
+    *,
+    reason: str,
+    force: bool = False,
+    timeout_s: int = RESTART_TIMEOUT_S,
+) -> dict[str, Any]:
+    """
+    Restart the orchestrator and confirm it came back on the new build.
+
+    REFUSES RATHER THAN INTERRUPTS. `work_in_flight` is checked first and a
+    non-empty answer is a refusal, not a warning -- see `WorkInFlight`. `force`
+    exists for the case where the operator has decided the interruption is
+    cheaper than the wait, and it is never the default.
+
+    CONFIRMS RATHER THAN ASSUMES. A restart command that returns 0 has told you
+    the SERVICE CONTROL MANAGER accepted the request, not that the process came
+    back, and certainly not that it came back on the code you meant. This waits
+    for a NEW `orchestrator.started` event and returns the sha it announced. The
+    2026-09-08 failure this whole alert exists for was an old build behind
+    panels that all showed green; a restart helper that reported success from an
+    exit code would be the same mistake in a smaller box.
+
+    `reason` is required and recorded. An unattended process restarting a
+    service with no account of why is the thing `ops/regenerate.py` and
+    `ops/publish_recover.py` both refuse to allow.
+    """
+    import subprocess
+    import time
+
+    from db.client import log_event
+
+    if not reason.strip():
+        raise RestartRefused(
+            "a restart needs a reason: it interrupts a live service, and the "
+            "next person reading the event log has to be able to tell a "
+            "deliberate deploy from a loop"
+        )
+
+    busy = work_in_flight(conn)
+    if busy and not force:
+        raise WorkInFlight(
+            f"not restarting: {busy}. A generation in flight is money already "
+            f"spent, and killing it leaves an unfinished variant. Wait for the "
+            f"tick to finish, or pass force=True if the interruption is cheaper "
+            f"than the wait."
+        )
+
+    before = running_sha(conn)
+    command = restart_command()
+    nssm = resolve_nssm()
+    argv = (
+        [str(nssm), "restart", ORCHESTRATOR_SERVICE]
+        if nssm is not None
+        else ["powershell", "-NoProfile", "-Command",
+              f"Restart-Service {ORCHESTRATOR_SERVICE} -Force"]
+    )
+
+    completed = subprocess.run(argv, capture_output=True, text=True, timeout=120)
+    if completed.returncode != 0:
+        output = f"{completed.stdout}\n{completed.stderr}".strip()
+        # The one failure with a known cure, named rather than left to a
+        # stack trace. Restarting a service needs rights this account may not
+        # have, and "Access is denied" says nothing about how to get them.
+        if "denied" in output.lower() or "can't open service" in output.lower():
+            raise RestartRefused(
+                f"no permission to restart {ORCHESTRATOR_SERVICE}. Grant this "
+                f"account START and STOP on the service (see "
+                f"`docs/service-restart-permission.md`), or run:\n"
+                f"    {command}\n"
+                f"from an elevated prompt.\n\n"
+                f"The service manager said: {output[:300]}"
+            )
+        raise RestartRefused(
+            f"restart command failed (exit {completed.returncode}): "
+            f"{output[:400]}"
+        )
+
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        time.sleep(RESTART_POLL_S)
+        now = running_sha(conn)
+        if now and now != before:
+            log_event(
+                conn,
+                "orchestrator.restarted",
+                author="maintainer",
+                from_sha=before,
+                to_sha=now,
+                forced=bool(busy),
+                why=reason,
+            )
+            conn.commit()
+            return {"restarted": True, "from_sha": before, "to_sha": now}
+
+    raise RestartRefused(
+        f"the restart command succeeded but no new orchestrator.started event "
+        f"appeared within {timeout_s}s. The service may be crash-looping -- "
+        f"check its log before assuming the new build is live. It was on "
+        f"{(before or 'unknown')[:12]} before this."
+    )

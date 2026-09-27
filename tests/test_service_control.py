@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import pathlib
 
+import pytest
+
 from ops import health, service_control
 from ops.service_control import (
     NSSM_PATH_ENV,
@@ -127,3 +129,103 @@ def test_a_path_with_spaces_is_quoted(monkeypatch, tmp_path):
     fake.write_bytes(b"x")
     monkeypatch.setenv(NSSM_PATH_ENV, str(fake))
     assert restart_command().startswith(f'"{fake}"')
+
+
+# ---------------------------------------------------------------------------
+# Restarting: the guards, not the restart
+# ---------------------------------------------------------------------------
+
+
+class _Conn:
+    """A connection stub that answers only the two counts and the sha query."""
+
+    def __init__(self, *, stages=0, jobs=0, sha="abc123"):
+        self._stages, self._jobs, self._sha = stages, jobs, sha
+        self.committed = False
+        self.logged = []
+
+    def execute(self, sql, params=None):
+        text = " ".join(sql.split())
+        if "pipeline_stages" in text:
+            return _Row((self._stages,))
+        if "generation_jobs" in text:
+            return _Row((self._jobs,))
+        if "orchestrator.started" in text:
+            return _Row((self._sha,))
+        return _Row((0,))
+
+    def commit(self):
+        self.committed = True
+
+
+class _Row:
+    def __init__(self, row):
+        self._row = row
+
+    def fetchone(self):
+        return self._row
+
+
+def test_a_restart_is_refused_while_a_generation_is_in_flight():
+    """
+    A REFUSAL, NOT A WARNING.
+
+    Item 173 was lost on 2026-09-25 when a ten-second credit-balance blip killed
+    a run mid-render: the item went terminal holding an unfinished variant and
+    retry budget it never got to spend. An automatic restart is an interruption
+    somebody chose, so it checks before it interrupts.
+    """
+    with pytest.raises(service_control.WorkInFlight) as excinfo:
+        service_control.restart_orchestrator(
+            _Conn(jobs=1), reason="deploying a fix"
+        )
+    assert "generation_jobs_in_flight" in str(excinfo.value)
+
+
+def test_a_restart_needs_a_reason():
+    """
+    `ops/regenerate.py` and `ops/publish_recover.py` both refuse an unevidenced
+    act for this reason: an automated process doing something to production
+    with no account of why is indistinguishable from a loop.
+    """
+    with pytest.raises(service_control.RestartRefused):
+        service_control.restart_orchestrator(_Conn(), reason="   ")
+
+
+def test_work_in_flight_reports_nothing_when_idle():
+    assert service_control.work_in_flight(_Conn()) == {}
+    assert service_control.work_in_flight(_Conn(stages=2, jobs=3)) == {
+        "stages_running": 2,
+        "generation_jobs_in_flight": 3,
+    }
+
+
+def test_the_maintainer_cannot_reach_the_restart():
+    """
+    THE BOUNDARY, asserted on imports rather than trusted to a docstring.
+
+    The maintainer's charter forbids restarting the service, and the argument is
+    measured: on 2026-09-23 four defects were fixed by its own loop and the
+    diagnosis was wrong on three at first pass. An unattended agent that can
+    patch AND restart can put a wrong diagnosis into production between two
+    alerts -- and the step after "restart the service" here is "publish to real
+    brand accounts".
+
+    Checked as a property of the source, so adding the import is a visible act
+    rather than something that happens.
+    """
+    import pathlib
+
+    import maintenance
+
+    root = pathlib.Path(maintenance.__file__).parent
+    offenders = [
+        path.name
+        for path in root.glob("*.py")
+        if "service_control" in path.read_text(encoding="utf-8")
+    ]
+    assert not offenders, (
+        f"maintenance modules now reach for the restart helper: {offenders}. "
+        f"If that is deliberate, the charter needs changing first -- see "
+        f"docs/service-restart-permission.md"
+    )
