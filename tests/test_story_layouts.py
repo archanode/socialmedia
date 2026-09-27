@@ -1,0 +1,186 @@
+"""
+The duel and the ladder: two story layouts drawn for a tall frame.
+
+WHY THEY EXIST. `config/assets/word-match.yaml` -> `story_concepts`. The drawn
+card asks "how many words can you find in these seven letters", which is a SOLO
+PUZZLE -- and Word Match is a real-time 1v1 race. `content_pillars` calls
+`the_duel` "safe to claim AND the core differentiator" and nothing in this
+system had ever drawn it: the flagship format was describing a different game
+than the one being installed.
+
+They are also built FOR 9:16 rather than fitted into it. `story_image` joined
+the drawn lane on 2026-09-27 and renders the feed card at story size, which
+leaves large empty bands above and below the tile row.
+
+WHAT IS NOT TESTED HERE: that the pictures are attractive. `tests/
+test_puzzle_card.py` sets the precedent -- geometry and refusals are checkable,
+composition is looked at. Both of these were rendered and opened before this
+file was written.
+"""
+
+from __future__ import annotations
+
+import pytest
+from PIL import Image
+
+from generation.brand_kit import load_brand_kit
+from generation.puzzle_card import (
+    PuzzleCardRefused,
+    _row_width_for,
+    _tile_size,
+    render_duel_story,
+    render_ladder_story,
+)
+
+STORY = (1080, 1920)
+
+
+@pytest.fixture()
+def kit():
+    return load_brand_kit("word-match")
+
+
+# ---------------------------------------------------------------------------
+# The duel
+# ---------------------------------------------------------------------------
+
+
+def test_the_duel_draws_at_story_size(kit, tmp_path):
+    out = render_duel_story(
+        tmp_path / "duel.jpg",
+        brand_kit=kit,
+        letters="SNAPLET",
+        yours="PLANETS",
+        theirs="PASTEL",
+        headline="Same letters. Same sixty seconds.",
+        cta="Think fast, spell sharp.",
+    )
+    with Image.open(out) as card:
+        assert card.size == STORY
+
+
+def test_a_duel_refuses_a_word_the_letters_cannot_build(kit, tmp_path):
+    """
+    THE GUARD THAT MATTERS MOST HERE.
+
+    The drawn lane's entire argument is that the letters are correct by
+    construction -- it exists because the image model garbled this asset's
+    letters 41% of the time. A duel that displays a word the shared set cannot
+    spell would give that away in the one format whose whole point is that it
+    cannot be wrong.
+    """
+    with pytest.raises(PuzzleCardRefused) as excinfo:
+        render_duel_story(
+            tmp_path / "bad.jpg",
+            brand_kit=kit,
+            letters="SNAPLET",
+            yours="ZEBRA",  # no Z, no B, no R
+            theirs="PASTEL",
+            headline="Same letters.",
+        )
+    assert "ZEBRA" in str(excinfo.value)
+
+
+def test_a_duel_refuses_reusing_a_tile_it_does_not_have(kit, tmp_path):
+    """
+    One tile, one use. "PASSES" needs three S and the set has one, so the word
+    is unbuildable even though every letter in it appears somewhere.
+    """
+    with pytest.raises(PuzzleCardRefused):
+        render_duel_story(
+            tmp_path / "bad.jpg",
+            brand_kit=kit,
+            letters="SNAPLET",
+            yours="PASSES",
+            theirs="PLANE",
+            headline="Same letters.",
+        )
+
+
+def test_a_duel_needs_a_hook(kit, tmp_path):
+    with pytest.raises(PuzzleCardRefused):
+        render_duel_story(
+            tmp_path / "bad.jpg",
+            brand_kit=kit,
+            letters="SNAPLET",
+            yours="PLANETS",
+            theirs="PASTEL",
+            headline="   ",
+        )
+
+
+# ---------------------------------------------------------------------------
+# The ladder
+# ---------------------------------------------------------------------------
+
+
+def test_the_ladder_draws_at_story_size(kit, tmp_path):
+    out = render_ladder_story(
+        tmp_path / "ladder.jpg",
+        brand_kit=kit,
+        rungs=["NAP", "PLAN", "PLANE", "PASTEL"],
+        withheld=7,
+        headline="Four rungs. One to go.",
+        cta="Best word in the comments.",
+    )
+    with Image.open(out) as card:
+        assert card.size == STORY
+
+
+def test_a_ladder_must_climb(kit, tmp_path):
+    """
+    Shortest first, and refused otherwise. The picture's whole argument is the
+    climb -- rungs in any other order is a list of words with a hook on top.
+    """
+    with pytest.raises(PuzzleCardRefused) as excinfo:
+        render_ladder_story(
+            tmp_path / "bad.jpg",
+            brand_kit=kit,
+            rungs=["PASTEL", "NAP", "PLAN"],
+            headline="Four rungs.",
+        )
+    assert "shortest first" in str(excinfo.value)
+
+
+def test_a_ladder_needs_more_than_one_rung(kit, tmp_path):
+    with pytest.raises(PuzzleCardRefused):
+        render_ladder_story(
+            tmp_path / "bad.jpg", brand_kit=kit, rungs=["NAP"], headline="One."
+        )
+
+
+def test_the_withheld_row_is_optional(kit, tmp_path):
+    out = render_ladder_story(
+        tmp_path / "no-slots.jpg",
+        brand_kit=kit,
+        rungs=["NAP", "PLAN", "PLANE"],
+        headline="Three rungs.",
+    )
+    with Image.open(out) as card:
+        assert card.size == STORY
+
+
+# ---------------------------------------------------------------------------
+# One tile size across rows -- what makes a ladder read as a ladder
+# ---------------------------------------------------------------------------
+
+
+def test_every_rung_gets_the_same_tile_size():
+    """
+    `_row_width_for` inverts `_tile_size` so a caller can ask for a specific
+    tile and get it at any word length.
+
+    Without it each row sizes itself from the full content width, and a
+    three-letter rung comes back with tiles twice the height of the
+    seven-letter one below it -- which reads as several designs stacked rather
+    than as one climb. This is the arithmetic that stops that, so it is checked
+    rather than eyeballed.
+    """
+    height = STORY[1]
+    target = _tile_size(7, content_width=1000, canvas_height=height)
+    for count in (3, 4, 5, 6, 7):
+        span = _row_width_for(target, count)
+        got = _tile_size(count, content_width=span, canvas_height=height)
+        assert abs(got - target) <= 1, (
+            f"a {count}-letter row came back at {got}px against {target}px"
+        )

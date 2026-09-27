@@ -37,6 +37,49 @@ from tests.conftest import seed_content_attributes
 CAPTION = "Small amounts, and they are real. Made with AI."
 
 
+class _PassingGates:
+    """
+    A deterministic stand-in for the gate model.
+
+    WHY THIS EXISTS, found 2026-09-27. These tests passed `classifier=None`,
+    which is the PRODUCTION default -- so every run made live Haiku calls and
+    asserted that their verdicts came back clean. Two consequences, and both
+    were real: the assertions were stochastic, so
+    `test_the_tick_builds_a_treated_still_without_an_art_direction_call` failed
+    intermittently and passed on a re-run; and the suite spent money, with
+    `art_director/anthropic` rows for $0.114 sitting in the TEST database.
+
+    A test that asserts "the gates passed" while asking a live model whether
+    they did is not testing the lane. It is sampling the model. The lane is
+    what these tests are for, so the model is pinned and the gates become what
+    they should have been: a fixed input.
+
+    `tests/test_pipeline_caption_seam.CountingClassifier` is the same shape and
+    the precedent; this one does not count because nothing here asserts on call
+    counts.
+    """
+
+    def __call__(self, image_path, *, schema, prompt, **kwargs):
+        from generation.qa_gates import SafetyResult, VisionQAResult
+
+        if schema is VisionQAResult:
+            return VisionQAResult(
+                garbled_text=False,
+                visible_artifacts=False,
+                warped_logo=False,
+                brand_color_match=True,
+                aesthetic_score=9,
+            )
+        if schema is SafetyResult:
+            return SafetyResult(
+                contains_minor=False,
+                nsfw=False,
+                gambling_positioning_violation=False,
+            )
+        raise AssertionError(f"unexpected schema {schema!r}")
+
+
+
 # ---------------------------------------------------------------------------
 # 1. The gate is the asset record, not the slug
 # ---------------------------------------------------------------------------
@@ -253,8 +296,11 @@ def test_the_still_lane_writes_a_publishable_row(clickbid_item, tmp_path):
         kicker=plan.still.kicker,
         caption=CAPTION,
         platform="instagram",
-        # NO PANEL, stated rather than inherited -- `None` fires D-62's fifteen
-        # live persona calls on every run of this file.
+        # NO PANEL AND NO LIVE GATE MODEL, both stated rather than inherited.
+        # `sandbox_personas=None` fires D-62's fifteen persona calls;
+        # `classifier=None` is the PRODUCTION default and makes every run of
+        # this file buy real Haiku verdicts -- see `_PassingGates`.
+        classifier=_PassingGates(),
         sandbox_personas=(),
         work_dir=tmp_path,
     )
@@ -394,7 +440,7 @@ def test_the_tick_builds_a_treated_still_without_an_art_direction_call(
         kit=load_brand_kit("clickbid"),
         stored=None,
         write_copy=lambda *a, **k: _Copy(CAPTION),
-        classifier=None,
+        classifier=_PassingGates(),
         sandbox_personas=(),
         sandbox_classifier=None,
         work_dir=tmp_path,
@@ -437,7 +483,7 @@ def test_the_tick_builds_a_treated_cut_from_a_cached_hook_and_real_footage(
         kit=load_brand_kit("clickbid"),
         stored=None,
         write_copy=lambda *a, **k: _Copy(CAPTION),
-        classifier=None,
+        classifier=_PassingGates(),
         sandbox_personas=(),
         sandbox_classifier=None,
         work_dir=tmp_path,

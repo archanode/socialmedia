@@ -624,3 +624,336 @@ def render_puzzle_card(
     )
     canvas.save(dest, format="JPEG", quality=JPEG_QUALITY)
     return dest
+
+
+# ---------------------------------------------------------------------------
+# Story layouts (operator 2026-09-27)
+# ---------------------------------------------------------------------------
+#
+# WHY THESE ARE SEPARATE RENDERERS rather than options on `render_puzzle_card`.
+# That function draws ONE shape -- hook, a row of tiles, a call to action -- and
+# every proportion in it is tuned for that shape. These are different pictures
+# that happen to share its primitives: a duel is two rows facing each other, a
+# ladder is four rows climbing. Folding them in would turn a function with one
+# composition into a function with three and a flag, which is how the tile row
+# ends up at a fraction that is right for none of them.
+#
+# WHAT THEY EXIST FOR. `story_concepts` in `config/assets/word-match.yaml`: the
+# drawn card asks "how many words can you find in these seven letters", which is
+# a SOLO PUZZLE, and Word Match is a real-time 1v1 race. `content_pillars` calls
+# `the_duel` "safe to claim AND the core differentiator" and nothing in this
+# system had drawn it. These two pick up that pillar and the vertical frame at
+# the same time -- `story_image` had been rendering the feed card at 9:16,
+# leaving large empty bands top and bottom.
+#
+# NO VALUE LANGUAGE ANYWHERE IN HERE, and it is not a style rule.
+# `never_say.real_world_value` is the leg of Apple's three-part gambling test
+# that Word Match does not have, and language alone can create the appearance of
+# it. A duel is won; nothing is awarded. There is no score, no prize, no reward.
+
+
+def _row_width_for(tile: int, count: int) -> int:
+    """
+    The `content_width` that makes `_tile_size` return exactly `tile`.
+
+    Inverts the one line in `_tile_size` rather than re-deriving it, so a change
+    to `_TILE_GAP_RATIO` moves both together. Without this every row in a ladder
+    sizes itself independently and a three-letter row comes back with tiles
+    twice the height of the seven-letter one below it -- which reads as three
+    designs stacked, not as one climb.
+    """
+    return int(tile * (count + _TILE_GAP_RATIO * (count - 1)))
+
+
+def _draw_label(
+    canvas: Image.Image,
+    text: str,
+    *,
+    kit: BrandKit,
+    fill: str,
+    top: int,
+    margin: int,
+    content_width: int,
+) -> int:
+    """
+    A small label -- "YOU", "THEM". Returns its bottom.
+
+    Goes through `_draw_text_block` rather than drawing directly, so it picks up
+    the same face, fitting and fallback as every other string on the card. A
+    second text path is a second place the brand font can silently stop being
+    used.
+
+    CENTRED BY GIVING IT A NARROW BOX, because `_draw_text_block` lays text from
+    the left and takes no alignment. A one-word label left-aligned at the margin
+    under a centred tile row reads as a mistake rather than as a label. The box
+    is wide enough for the words this draws ("YOU", "THEM") and narrow enough
+    that centring it centres them; anything longer belongs in the headline.
+    """
+    box = int(canvas.width * 0.22)
+    return _draw_text_block(
+        canvas,
+        text,
+        kit=kit,
+        body=True,
+        fill=fill,
+        max_width=box,
+        max_height=int(canvas.height * 0.035),
+        left=(canvas.width - box) // 2,
+        top=top,
+        start_size=max(14, int(canvas.height * 0.024)),
+        min_size=max(10, int(canvas.height * 0.016)),
+    )
+
+
+def render_duel_story(
+    out_path: str | pathlib.Path,
+    *,
+    brand_kit: BrandKit,
+    letters: str,
+    yours: str,
+    theirs: str,
+    headline: str,
+    cta: str | None = None,
+) -> pathlib.Path:
+    """
+    The 1v1, drawn as a vertical stand-off: the shared set, then two answers.
+
+    `letters` is the set both players raced on; `yours` and `theirs` are words
+    built from it. The picture says what the product is without a sentence
+    having to: same letters, two people, different answers.
+
+    Refuses a word that is not buildable from the set. A duel showing a word
+    the letters cannot make is the drawn lane committing the exact error it
+    exists to prevent -- `render_puzzle_card`'s whole argument is that letters
+    are correct by construction.
+    """
+    letters = _normalise_letters(letters)
+    yours = _normalise_letters(yours)
+    theirs = _normalise_letters(theirs)
+    if not (headline or "").strip():
+        raise PuzzleCardRefused("a duel with no hook is two rows of letters")
+    for word, whose in ((yours, "yours"), (theirs, "theirs")):
+        if not _buildable_from(word, letters):
+            raise PuzzleCardRefused(
+                f"{whose} word {word!r} cannot be built from {letters!r}. The "
+                f"drawn lane exists so the letters are right by construction; "
+                f"a duel that shows an impossible word gives that away."
+            )
+
+    _refuse_forbidden_pairs(brand_kit)
+    palette = _resolve_palette(brand_kit)
+    spec = LAYOUTS["story"]
+    dest = pathlib.Path(out_path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+
+    canvas = Image.new("RGB", spec.size, _hex_to_rgb(palette.ground))
+    width, height = canvas.size
+    margin = int(min(width, height) * spec.safe_margin_ratio)
+    content_width = width - 2 * margin
+    tile_margin = int(min(width, height) * _TILE_SIDE_MARGIN_RATIO)
+    tile_width = width - 2 * tile_margin
+
+    headline_bottom = _draw_text_block(
+        canvas,
+        headline,
+        kit=brand_kit,
+        fill=palette.headline,
+        max_width=content_width,
+        max_height=int(height * 0.20),
+        left=margin,
+        top=margin,
+        start_size=max(24, int(height * 0.055)),
+        min_size=max(12, int(height * 0.028)),
+    )
+
+    # ONE TILE SIZE FOR ALL THREE ROWS, taken from the longest. The shared set
+    # is the widest thing here, so it sets the measure and the two answers sit
+    # under it at the same scale -- which is what makes them read as answers to
+    # the same question rather than as three unrelated rows.
+    longest = max(len(letters), len(yours), len(theirs))
+    tile = _tile_size(longest, content_width=tile_width, canvas_height=height)
+
+    cta_band = int(height * 0.14)
+    band_top = headline_bottom + int(height * 0.035)
+    band_floor = height - margin - cta_band
+
+    label_gap = int(tile * 0.55)
+    block = tile * 3 + label_gap * 2 + int(tile * 1.30)
+    cursor = band_top + max(0, (band_floor - band_top - block) // 2)
+
+    def row(word: str, centre: int) -> None:
+        span = _row_width_for(tile, len(word))
+        _draw_tile_row(
+            canvas,
+            word,
+            kit=brand_kit,
+            palette=palette,
+            centre_y=centre,
+            content_width=span,
+            left=(width - span) // 2,
+        )
+
+    # The shared set, at the top: the thing both players were given.
+    row(letters, cursor + tile // 2)
+    cursor += tile + label_gap
+
+    cursor = _draw_label(canvas, "YOU", kit=brand_kit, fill=palette.headline,
+                         top=cursor, margin=margin, content_width=content_width)
+    row(yours, cursor + tile // 2)
+    cursor += tile + label_gap
+
+    cursor = _draw_label(canvas, "THEM", kit=brand_kit, fill=palette.headline,
+                         top=cursor, margin=margin, content_width=content_width)
+    row(theirs, cursor + tile // 2)
+
+    if cta:
+        logo_column = int(width * spec.logo_width_ratio) + margin
+        _draw_text_block(
+            canvas,
+            cta,
+            kit=brand_kit,
+            fill=palette.headline,
+            max_width=content_width - logo_column,
+            max_height=cta_band,
+            left=margin,
+            top=band_floor,
+            start_size=max(18, int(height * 0.032)),
+            min_size=max(10, int(height * 0.018)),
+        )
+
+    _paste_logo_on_plate(
+        canvas,
+        brand_kit,
+        margin=margin,
+        width_ratio=spec.logo_width_ratio,
+        plate=_logo_needs_plate(brand_kit, palette.ground),
+    )
+    canvas.save(dest, format="JPEG", quality=JPEG_QUALITY)
+    return dest
+
+
+def render_ladder_story(
+    out_path: str | pathlib.Path,
+    *,
+    brand_kit: BrandKit,
+    rungs: "list[str]",
+    headline: str,
+    withheld: int | None = None,
+    cta: str | None = None,
+) -> pathlib.Path:
+    """
+    The same letters solved upward: short words first, the best one withheld.
+
+    `rungs` are the words, shortest first. `withheld` draws a final row of empty
+    slots that long -- the answer the post does not give, which is the thing
+    worth commenting under.
+
+    Rows share one tile size (see `_row_width_for`), so the picture reads as a
+    climb rather than as four designs stacked.
+    """
+    rungs = [_normalise_letters(word) for word in rungs]
+    if len(rungs) < 2:
+        raise PuzzleCardRefused("a ladder needs at least two rungs to climb")
+    if not (headline or "").strip():
+        raise PuzzleCardRefused("a ladder with no hook is a list of words")
+    if sorted(rungs, key=len) != rungs:
+        raise PuzzleCardRefused(
+            f"rungs must be shortest first, got {[len(w) for w in rungs]}. The "
+            f"picture's whole argument is that it climbs."
+        )
+
+    _refuse_forbidden_pairs(brand_kit)
+    palette = _resolve_palette(brand_kit)
+    spec = LAYOUTS["story"]
+    dest = pathlib.Path(out_path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+
+    canvas = Image.new("RGB", spec.size, _hex_to_rgb(palette.ground))
+    width, height = canvas.size
+    margin = int(min(width, height) * spec.safe_margin_ratio)
+    content_width = width - 2 * margin
+    tile_margin = int(min(width, height) * _TILE_SIDE_MARGIN_RATIO)
+    tile_width = width - 2 * tile_margin
+
+    headline_bottom = _draw_text_block(
+        canvas,
+        headline,
+        kit=brand_kit,
+        fill=palette.headline,
+        max_width=content_width,
+        max_height=int(height * 0.20),
+        left=margin,
+        top=margin,
+        start_size=max(24, int(height * 0.055)),
+        min_size=max(12, int(height * 0.028)),
+    )
+
+    longest = max(max(len(word) for word in rungs), withheld or 0)
+    tile = _tile_size(longest, content_width=tile_width, canvas_height=height)
+
+    cta_band = int(height * 0.14)
+    band_top = headline_bottom + int(height * 0.035)
+    band_floor = height - margin - cta_band
+
+    rows = len(rungs) + (1 if withheld else 0)
+    gap = int(tile * 0.42)
+    block = rows * tile + gap * (rows - 1)
+    cursor = band_top + max(0, (band_floor - band_top - block) // 2)
+
+    for word in rungs:
+        span = _row_width_for(tile, len(word))
+        _draw_tile_row(
+            canvas,
+            word,
+            kit=brand_kit,
+            palette=palette,
+            centre_y=cursor + tile // 2,
+            content_width=span,
+            left=(width - span) // 2,
+        )
+        cursor += tile + gap
+
+    if withheld:
+        span = _row_width_for(tile, withheld)
+        _draw_answer_slots(
+            canvas,
+            withheld,
+            palette=palette,
+            top=cursor,
+            content_width=span,
+            left=(width - span) // 2,
+            tile=tile,
+        )
+
+    if cta:
+        logo_column = int(width * spec.logo_width_ratio) + margin
+        _draw_text_block(
+            canvas,
+            cta,
+            kit=brand_kit,
+            fill=palette.headline,
+            max_width=content_width - logo_column,
+            max_height=cta_band,
+            left=margin,
+            top=band_floor,
+            start_size=max(18, int(height * 0.032)),
+            min_size=max(10, int(height * 0.018)),
+        )
+
+    _paste_logo_on_plate(
+        canvas,
+        brand_kit,
+        margin=margin,
+        width_ratio=spec.logo_width_ratio,
+        plate=_logo_needs_plate(brand_kit, palette.ground),
+    )
+    canvas.save(dest, format="JPEG", quality=JPEG_QUALITY)
+    return dest
+
+
+def _buildable_from(word: str, letters: str) -> bool:
+    """Can `word` be spelled from `letters`, each tile used at most once?"""
+    from collections import Counter
+
+    pool = Counter(letters)
+    return not (Counter(word) - pool)
