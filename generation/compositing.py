@@ -451,6 +451,7 @@ def _render(
     cta: str | None,
     safe_margin_ratio: float,
     logo_width_ratio: float,
+    avoid: tuple[float, float, float, float] | None = None,
 ) -> Image.Image:
     """
     Draw headline, CTA and logo onto `canvas` in place. Shared by both entry
@@ -478,6 +479,33 @@ def _render(
     # that differ by policy rather than by content.
     cta_box_h = int(height * 0.14)
 
+    # WHERE THE HEADLINE GOES WHEN SOMETHING IS UNDER IT.
+    #
+    # Operator, 2026-09-28: "whenever there is an image of a phone with clickbid
+    # on the screen, make sure the text overlay doesnt cover the phone because
+    # then you cant see the clickbid content on it."
+    #
+    # The headline took the top band unconditionally, and the phone in a
+    # generated scene is wherever the model put it. When that is high in the
+    # frame the scrim lands straight over the screen -- and the screen is the
+    # only place a viewer learns what the product looks like, which is the whole
+    # argument `generation/gameplay.py` exists for. Covering it makes the post
+    # an advertisement for a phone.
+    #
+    # `avoid` is the screen's box in FRACTIONS, left by placement. The headline
+    # moves to whichever side of it has more room; the CTA follows the headline
+    # so the two do not end up split across the picture.
+    headline_top = margin
+    if avoid is not None:
+        above = max(0, int(avoid[1] * height) - margin)
+        below = max(0, height - int(avoid[3] * height) - margin)
+        needed = headline_box_h + (cta_box_h if cta else 0)
+        if above < needed and below > above:
+            headline_top = min(
+                int(avoid[3] * height) + margin // 2,
+                max(margin, height - margin - needed),
+            )
+
     bottom = _draw_text_block(
         canvas,
         headline,
@@ -486,7 +514,7 @@ def _render(
         max_width=content_width,
         max_height=headline_box_h,
         left=margin,
-        top=margin,
+        top=headline_top,
         start_size=max(24, int(height * 0.065)),
         min_size=max(12, int(height * MIN_HEADLINE_RATIO)),
     )
@@ -516,7 +544,13 @@ def _render(
             # is free and it is the thing that still holds if the clip regresses --
             # but nobody should read it as the reason the CTA survives a long
             # headline. That reason is the clip.
-            top=min(bottom + int(height * 0.02), margin + headline_box_h),
+            #
+            # THE CLAMP FOLLOWS THE HEADLINE, not the margin. It was
+            # `margin + headline_box_h`, which assumed the headline always
+            # starts at the top -- and once `avoid` could move it down, the
+            # clamp yanked the CTA back up and drew it straight through the
+            # headline. Measured on the first render of the moved layout.
+            top=min(bottom + int(height * 0.02), headline_top + headline_box_h),
             start_size=max(18, int(height * 0.038)),
             min_size=max(10, int(height * MIN_CTA_RATIO)),
         )
@@ -615,6 +649,46 @@ def composite_logo_only(
     return dest
 
 
+def _avoid_box(
+    source: pathlib.Path,
+    source_size: tuple[int, int],
+    target_size: tuple[int, int],
+) -> tuple[float, float, float, float] | None:
+    """
+    The recorded screen box, mapped through `_cover` into the final frame.
+
+    `_cover` scales then centre-crops, so a box recorded against the source is
+    not the same box in the output -- and being silently wrong about where the
+    screen is would be worse than not knowing, because the headline would move
+    onto it deliberately.
+    """
+    from generation import gameplay
+
+    box = gameplay.read_screen_box(source)
+    if box is None:
+        return None
+
+    src_w, src_h = source_size
+    tgt_w, tgt_h = target_size
+    scale = max(tgt_w / src_w, tgt_h / src_h)
+    scaled_w, scaled_h = round(src_w * scale), round(src_h * scale)
+    off_x = (scaled_w - tgt_w) // 2
+    off_y = (scaled_h - tgt_h) // 2
+
+    left = (box[0] * src_w * scale - off_x) / tgt_w
+    top = (box[1] * src_h * scale - off_y) / tgt_h
+    right = (box[2] * src_w * scale - off_x) / tgt_w
+    bottom = (box[3] * src_h * scale - off_y) / tgt_h
+    # Clamped: a screen partly cropped out of frame still occupies the part of
+    # the frame it is in.
+    return (
+        min(max(left, 0.0), 1.0),
+        min(max(top, 0.0), 1.0),
+        min(max(right, 0.0), 1.0),
+        min(max(bottom, 0.0), 1.0),
+    )
+
+
 def composite_layout(
     background_path: str | pathlib.Path,
     out_path: str | pathlib.Path,
@@ -643,7 +717,8 @@ def composite_layout(
     dest.parent.mkdir(parents=True, exist_ok=True)
 
     # RGB, unconditionally -- see `composite_image` for why.
-    canvas = _cover(Image.open(source).convert("RGB"), spec.size)
+    original = Image.open(source).convert("RGB")
+    canvas = _cover(original, spec.size)
     _render(
         canvas,
         brand_kit=brand_kit,
@@ -651,6 +726,7 @@ def composite_layout(
         cta=cta,
         safe_margin_ratio=spec.safe_margin_ratio,
         logo_width_ratio=spec.logo_width_ratio,
+        avoid=_avoid_box(source, original.size, spec.size),
     )
     canvas.save(dest, format="JPEG", quality=JPEG_QUALITY)
     return dest

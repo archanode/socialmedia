@@ -63,8 +63,10 @@ __all__ = [
     "place_gameplay",
     "screenshot_for",
     "prompt_directs_the_key",
+    "read_screen_box",
     "screen_region",
     "screenshots_for",
+    "write_screen_box",
     "unfilled_screen_fraction",
 ]
 
@@ -1001,6 +1003,61 @@ def has_key_screen(scene_path: str | pathlib.Path) -> bool:
     return bool(mask.sum() >= MIN_SCREEN_FRACTION * mask.size)
 
 
+
+#: Where `place_gameplay` leaves the screen's box for a later step to read.
+#:
+#: A SIDECAR RATHER THAN A RETURN VALUE, and the reason is the shape of the
+#: pipeline rather than taste. Placement hands the next step a PATH, and so does
+#: every step after it -- the composite reads a file, the gates read a file, the
+#: signer reads a file. Threading a quad through that chain would mean changing
+#: four signatures to carry a fact only the last one needs, and every caller in
+#: between would have to remember to pass it on. A file beside the file travels
+#: with it for free.
+SCREEN_BOX_SUFFIX = ".screen.json"
+
+
+def screen_box_path(image_path: "str | pathlib.Path") -> pathlib.Path:
+    """Where the screen box for `image_path` lives."""
+    p = pathlib.Path(image_path)
+    return p.with_name(p.name + SCREEN_BOX_SUFFIX)
+
+
+def write_screen_box(
+    image_path: "str | pathlib.Path", box: "tuple[float, float, float, float]"
+) -> None:
+    """
+    Record the screen's box as FRACTIONS of the image, not pixels.
+
+    Fractions because the next step resizes and centre-crops (`_cover`), so a
+    pixel box would be wrong the moment the picture changed size -- and wrong
+    quietly, which is worse than missing.
+    """
+    import json
+
+    try:
+        screen_box_path(image_path).write_text(
+            json.dumps({"box": list(box)}), encoding="utf-8"
+        )
+    except OSError:
+        # A missing sidecar means "place the text as before". Failing the render
+        # because a hint could not be written would be the tail wagging the dog.
+        pass
+
+
+def read_screen_box(
+    image_path: "str | pathlib.Path",
+) -> "tuple[float, float, float, float] | None":
+    """The recorded box for this image, or None."""
+    import json
+
+    try:
+        raw = json.loads(screen_box_path(image_path).read_text(encoding="utf-8"))
+        box = tuple(float(v) for v in raw["box"])
+        return box if len(box) == 4 else None
+    except Exception:  # noqa: BLE001 -- an unreadable hint is no hint
+        return None
+
+
 def screen_region(pixels: "np.ndarray") -> "np.ndarray | None":
     """
     The screen to place gameplay onto in this render, or None.
@@ -1171,4 +1228,24 @@ def place_gameplay(
     Image.fromarray(composited.astype(np.uint8)).save(
         destination, format="JPEG", quality=92
     )
+
+    # LEAVE THE SCREEN'S BOX BESIDE THE PICTURE. This is the last moment anyone
+    # knows where the screen is: after this the magenta is gone, and a later
+    # step looking for it finds a photograph of a phone like any other. The
+    # compositor reads it so the headline does not land on the one part of the
+    # frame that shows the product -- see `compositing._avoid_box`.
+    #
+    # Fractions, not pixels: the next step resizes and centre-crops.
+    ys, xs = np.nonzero(mask)
+    if len(xs):
+        height_px, width_px = mask.shape
+        write_screen_box(
+            destination,
+            (
+                float(xs.min()) / width_px,
+                float(ys.min()) / height_px,
+                float(xs.max()) / width_px,
+                float(ys.max()) / height_px,
+            ),
+        )
     return destination
