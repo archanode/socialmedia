@@ -1,0 +1,139 @@
+# =============================================================================
+#  Oliver's Elite VIP Page — a VERBATIM COPY of creatives/ginrummysuper.yaml.
+# =============================================================================
+#
+# Copied 2026-09-28. Oliver's page is a Gin Rummy Super property and shares its
+# screenshot folder (`gameplay.screenshots_dir` in config/assets/oliver-vip-gin.yaml),
+# but this manifest is found BY SLUG, so without a copy under this name the
+# refusals below would not apply and the paid prize wheel and the video-poker
+# TOTAL BET screen would return to Oliver's selection pool. Keep the two files
+# in step: a refusal added to one belongs in the other.
+#
+# The VIP strategy (Setup Answers & Content Strategy, 2026-09-28) asks for "VIP
+# wheel spin landing big" reels. The wheel refusal below still stands for this
+# asset -- a spin-to-win wheel is the same casino surface on a VIP page -- and
+# reversing it is an operator decision, not a copy edit.
+#
+# ---- original header follows --------------------------------------------------
+#
+#  Gin Rummy Super screen creatives — what each one SHOWS, and what is REFUSED.
+#
+# Written 2026-09-22, by opening all eight files in
+# `creatives/Gin Rummy Super/` and reading them. Not one description here was
+# inferred from a filename — every file is a `WhatsApp Image 2026-09-20 at
+# 10.50.4X.jpeg`, so the filenames carry no information at all.
+#
+# WHY THIS FILE IS URGENT RATHER THAN TIDY
+# -----------------------------------------
+# Before it existed, `creative_for` returned None for this asset and selection
+# fell through to `screenshot_for`, which reads the FOLDER. Measured over 400
+# items, all eight stills were selectable at roughly equal odds — including a
+# paid prize wheel (~13%) and a video poker paytable with a TOTAL BET control
+# (~12%). About a quarter of this asset's image posts could composite a casino
+# surface onto the phone, on the one asset whose entire regulatory position is
+# that it is not a casino.
+#
+# `ac65b4c` learned this exact lesson on 2026-09-20 for the VIDEO lane and
+# wrote it down: "the folder is the operator's drop box and the config is the
+# gate". It refused `spin the wheel how to use.mp4` and `game intro.mp4` for
+# the same two surfaces named below. The still lane never got that review.
+# This file is that review.
+#
+# REFUSALS ARE LISTED, NOT OMITTED — `ac65b4c`'s rule again: "a file listed
+# WITHOUT [a window] is a recorded rejection with its reason beside it; the
+# refusal is written down rather than expressed by absence." An entry carrying
+# `rejected:` is SKIPPED by the loader and can never be selected.
+
+surface_default: phone
+
+creatives:
+  # ------------------------------------------------------------- the game
+  - file: "WhatsApp Image 2026-09-20 at 10.50.41.jpeg"
+    shows: table_mid_hand
+    description: >-
+      A live hand in landscape. The opponent "Ai Tang" sits top-centre, the
+      discard is the 9 of clubs, the stock shows 31 cards left, and the
+      player's ten cards fan across the bottom — 7♣ 7♥ 7♠ together on the
+      left, then A♥ 2♣ 5♠ 9♠ 10♦ J♣ Q♣. DEADWOOD reads 47, with the KNOCK,
+      GIN and SUPER GIN markers on the meter beside it and a BEST SORT button.
+      This is the asset's own `may_lean_on` in one frame: a real decision, mid
+      hand, with the three sevens already melded and the deadwood still high.
+
+  - file: "WhatsApp Image 2026-09-20 at 10.50.41 (1).jpeg"
+    shows: table_deadwood_coaching
+    description: >-
+      The same hand a beat later, with the game's own coaching bubble over it:
+      'Keep an eye on your "DEADWOOD"! Get it to 10 or less to KNOCK!' A PASS
+      button sits on the table. The rule is stated by the product itself, in
+      the product's own words, which makes this the strongest still for a
+      how-it-works post — nothing has to be claimed on the game's behalf.
+
+  # ------------------------------------------------------------- the brand
+  - file: "WhatsApp Image 2026-09-20 at 10.50.43.jpeg"
+    shows: loading_splash
+    description: >-
+      The launch screen: the Gin Rummy Super logo on its purple marquee banner
+      over an open book, spades/hearts/clubs cards fanned above it, collectible
+      card packs and a five-star Schnauzer collection card scattered around,
+      "Loading... 0%" beneath. Brand identity with no economy on screen — the
+      one still that can carry an announcement or an identity post.
+
+  # ===========================================================================
+  #  REFUSED — listed so the refusal is a decision with a reason, not a gap.
+  #  The loader skips any entry carrying `rejected`.
+  # ===========================================================================
+
+  - file: "WhatsApp Image 2026-09-20 at 10.50.42.jpeg"
+    shows: spin_to_win_wheels
+    rejected: >-
+      A PAID PRIZE WHEEL SCREEN. "SPIN TO WIN" in casino lettering over stage
+      curtains and four wheels — Winter Wonderland "Win Up To 20,000", Spin of
+      Autumn 50,000, Spring Spin 125,000, Circus Fantasy 600,000 — each with an
+      ENTER button, plus a FREE SPIN badge. This is the still twin of
+      `spin the wheel how to use.mp4`, refused by ac65b4c as "the most
+      casino-like surface in the product, on the one asset whose whole
+      regulatory position is that it is not a casino". `gambling_harm_tropes`
+      additionally bans "one more spin". Refusing the video and shipping the
+      screenshot of the same screen would be a distinction without a
+      difference.
+
+  - file: "WhatsApp Image 2026-09-20 at 10.50.42 (1).jpeg"
+    shows: video_poker_paytable
+    rejected: >-
+      A VIDEO POKER TABLE WITH A WAGER CONTROL. Five face-down cards, a DEAL
+      button, a minus/plus stepper reading "500 TOTAL BET", and a full paytable
+      overhead — Royal Flush 125,000, Straight Flush 25,000, Four of a kind
+      12,500, Full house 4,500, Flush 3,000, Straight 2,000, Three of a kind
+      1,500, Two pair 1,000, Jacks or better 500. The record's `never_say`
+      forbids implying wagering, betting or staking, and the words "TOTAL BET"
+      are printed on the picture. ac65b4c already refused `game intro.mp4` for
+      "the video poker paytable and flash-sale store"; this is that paytable as
+      a still. Highest-exposure item in the folder.
+
+  - file: "WhatsApp Image 2026-09-20 at 10.50.42 (2).jpeg"
+    shows: lobby_staked_tiers
+    rejected: >-
+      The lobby's coin-entry ladder — AMATEUR 500, ROOKIE 1,000, NOVICE 2,000,
+      EXPERT 4,000, PRO 8,000 — with SHORT/MEDIUM/LONG (10/30/50 PT), a STORE
+      button, and a WHEEL entry in the nav. ac65b4c refused both the
+      emote and cosmetics recordings partly because each
+      "Opens on the lobby's staked entry tiers (AMATEUR 500 / ROOKIE 1,000)".
+      Not a breach of a term — weak material that foregrounds the coin economy
+      instead of the game, which is a different refusal and is labelled as one.
+
+  - file: "WhatsApp Image 2026-09-20 at 10.50.42 (3).jpeg"
+    shows: daily_gift_streak_bonus
+    rejected: >-
+      A "DAILY GIFT / Come back tomorrow to maintain your STREAK BONUS!" modal
+      with coins flying, over a blurred lobby. A retention mechanic, not the
+      game: it shows nothing a reader can play and its whole subject is the
+      coin economy and a return-tomorrow obligation. Weak material on an asset
+      whose framing risk runs in exactly that direction.
+
+  - file: "WhatsApp Image 2026-09-20 at 10.50.42 (4).jpeg"
+    shows: daily_gift_seven_days
+    rejected: >-
+      The seven-day gift ladder — DAY #1 150 coins through DAY #7 400, with a
+      COLLECT button, over a blurred lobby. Same refusal as the streak modal
+      above and for the same reason: it is a picture of the currency loop, and
+      there is no hand of cards anywhere in it.

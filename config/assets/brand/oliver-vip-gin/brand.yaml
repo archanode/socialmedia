@@ -1,0 +1,199 @@
+# =============================================================================
+#  Gin Rummy Super — brand palette.  SIGNED OFF by the operator 2026-09-10.
+# =============================================================================
+#
+# `generation.brand_kit.load_brand_kit("ginrummysuper")` reads this file. Its
+# presence is what completes the kit; before it, the loader refused by name
+# with `missing ['palette']`.
+#
+# PROVENANCE, because it is not uniform across this file and the difference
+# matters. Every colour except `ink` and the two `cta_*` greens was DERIVED by
+# sampling the operator's delivered artwork — every opaque pixel of
+# `GRS/Gin_Rummy_Super_Logos/Gin_Rummy_Super @1600.png` and of
+# `GRS/Gin_Rummy_Super_App_icon/icon-1024-noalpha.png`, bucketed by colour
+# family, the modal member recorded. The two files agree to within one 8-bit
+# step on every family they share, which is why these are [V] as measurements:
+# they were sampled separately and then compared, not pooled.
+#
+# What sampling can and cannot establish, kept straight throughout: it tells
+# you what the artwork CONTAINS. It does not tell you what the brand PERMITS.
+# The operator's sign-off is what converts the first into the second, and it is
+# the reason this file exists at this path while
+# `.planning/brand-palette-PROPOSED.yaml` was deliberately kept where the
+# loader could not find it.
+#
+# Every contrast figure below is computed WCAG 2.1 relative luminance. None is
+# a judgement.
+# =============================================================================
+
+palette:
+  # ---------------------------------------------------------------- core brand
+  gold: "#FFB100"           # [V] 10.24% of logo, 4.85% of icon. The wordmark.
+  gold_deep: "#E06D00"      # [V] 1.07% / 0.53%. The 3D extrusion beneath it.
+  purple: "#7402A7"         # [V] 7.34% / 3.31%. Marquee frame and Super ribbon.
+  purple_deep: "#3E007F"    # [V] 9.69% / 4.43%. The marquee's inner field.
+  ink: "#160B33"            # [M] email spec, not sampled. See note below.
+  white: "#FFFFFF"          # [V] 16.53% / 12.31%. Also the ONLY permitted glow.
+  black: "#000000"          # [V] 10.14% / 5.67%. The keyline on every glyph.
+
+  # ------------------------------------------------------------------- the CTA
+  cta: "#2EA313"
+  cta_bright: "#7AE830"
+  # [V] operator, 2026-09-10: "in game buttons are green with white text on
+  # them — do the same." That settles the question sampling could not: the logo
+  # and the icon contain ZERO green-dominant pixels between them, because a CTA
+  # is meant to contrast with the brand and would never appear in a mark.
+  #
+  # ⚠ WHICH GREEN IS A DELIBERATE CHANGE, AND THIS IS THE ONE PLACE THIS FILE
+  # DEPARTS FROM AN INSTRUCTION AS LITERALLY GIVEN. The email spec carries the
+  # green as a GRADIENT, #7AE830 -> #2EA313. White on the bright stop is
+  # **1.57:1**. That is not marginal — it fails the 4.5 body bar, fails the 3.0
+  # large-text bar, and would be close to unreadable on a phone while looking
+  # perfectly fine in a desktop thumbnail. So `cta` is the gradient's own DARK
+  # stop, where white reaches **3.30:1**, which passes AA at the large-text bar
+  # — and a CTA label is large text by WCAG's definition in every format this
+  # system renders. Nothing was invented: both values are the operator's own
+  # gradient, and the darker one is the half that white can legally sit on.
+  #
+  # `cta_bright` is retained for the highlight, the gradient's top stop and the
+  # glow. It must NEVER be the fill behind white text — see `forbidden_pairs`.
+  #
+  # If a green button with a white label is wanted at full brightness, the fix
+  # is a keyline on the type, not a brighter fill. Note the brand already does
+  # this: every glyph in the logo carries a black keyline. It is NOT specified
+  # here because the measurement was equivocal — the band immediately adjacent
+  # to white glyphs in the "Super" ribbon is 0.0% dark, with the dark edge
+  # sitting 2–4px out at 24%, so the mark does not use a tight black outline on
+  # white the way it does on gold. Specifying a stroke on that evidence would
+  # be inventing a rule from a blurry measurement. Flat dark fill instead: the
+  # automated renderer takes the option that cannot go wrong.
+
+  # ------------------------------------------------ icon-only, NOT logo colours
+  suit_red: "#730609"       # [V] 11.12% of the icon; ~0% of the logo.
+  suit_blue: "#002997"      # [V] 7.79% of the icon; 0.00% of the logo.
+  # RECORDED, DELIBERATELY GIVEN NO ROLE. These are the card suits, and the
+  # logo restrictions document forbids adjusting the suits at all. They are
+  # reference, not a palette the renderer may draw from.
+
+# ------------------------------------------------------------------- roles
+roles:
+  background: ink
+  surface: purple_deep
+  primary_text: white
+  secondary_text: gold
+  accent: purple
+  cta: cta
+  cta_text: white
+  success: cta
+  warning: null
+
+# Notes on the four role calls the operator delegated on 2026-09-10
+# ("make the necessary pending decisions yourself"):
+#
+#   surface -> purple_deep. The only mid-dark brand colour that is not the
+#     background, and it holds white at 13.90:1 and gold at 7.64:1, so a card
+#     on the page keeps every foreground the page itself has. LOW CONFIDENCE
+#     as a brand claim: a logo has no cards or panels in it, so nothing in the
+#     delivery establishes a surface colour. Correct it freely.
+#
+#   success -> the CTA green. Green already means "go" in this brand's own
+#     buttons; minting a second green for success would put two greens on one
+#     image with no rule for telling them apart.
+#
+#   warning -> DELIBERATELY NULL, and this is a refusal rather than an
+#     omission. The only warm colour in the brand is gold, and gold is the
+#     wordmark — using it for warnings would make every warning read as brand
+#     emphasis, and every piece of brand emphasis read as a warning. There is
+#     no evidenced amber that is not the logo. A renderer that needs a warning
+#     colour should fail and ask, not reach for the nearest warm hue.
+#
+#   ink -> kept, and PROMOTED from doubtful to plausible rather than assumed.
+#     It is the one value here not sampled from artwork; it comes from the GRS
+#     email HTML spec via `visual_identity.known_palette_fragment`, hedged
+#     there as "likely". It survives because it is a deep purple-navy
+#     consistent with the sampled purple family AND the best-performing
+#     background in the set — every brand foreground is legal on it. Still
+#     [M]: "works well" is not "the brand says so".
+
+# --------------------------------------------------------------- contrast bar
+contrast_standard:
+  bar: "WCAG 2.1 AA"
+  body_min: 4.5
+  large_min: 3.0
+  # Large text per WCAG: >=24px regular or >=18.66px bold. Every headline and
+  # every CTA label this system renders onto a social image clears that.
+
+# ------------------------------------------------------- approved text pairs
+approved_pairs:
+  - { text: white,       on: ink,         ratio: 18.59, use: "body and headline" }
+  - { text: gold,        on: ink,         ratio: 10.22, use: "headline, emphasis" }
+  - { text: gold_deep,   on: ink,         ratio: 5.63,  use: "body" }
+  - { text: white,       on: purple_deep, ratio: 13.90, use: "body and headline" }
+  - { text: gold,        on: purple_deep, ratio: 7.64,  use: "headline, emphasis" }
+  - { text: white,       on: purple,      ratio: 9.09,  use: "body and headline" }
+  - { text: gold,        on: purple,      ratio: 5.00,  use: "headline only — thin margin over 4.5" }
+  - { text: black,       on: white,       ratio: 21.00, use: "body and headline" }
+  - { text: purple_deep, on: white,       ratio: 13.90, use: "body and headline" }
+  - { text: white,       on: black,       ratio: 21.00, use: "body and headline" }
+  - { text: gold,        on: black,       ratio: 11.54, use: "headline, emphasis" }
+  - { text: white,       on: cta,         ratio: 3.30,  use: "CTA LABEL ONLY — large text; fails the 4.5 body bar" }
+  - { text: black,       on: cta,         ratio: 6.36,  use: "CTA label, if a dark label is ever wanted" }
+  - { text: black,       on: cta_bright,  ratio: 13.41, use: "the only legal label on the bright green" }
+
+# ------------------------------------------------------------ forbidden pairs
+# Not stylistic preferences. Each one fails the stated bar, by arithmetic.
+forbidden_pairs:
+  - text: white
+    on: cta_bright
+    ratio: 1.57
+    note: |
+      WHITE ON THE BRIGHT GREEN. The reason `cta` is the gradient's dark stop
+      and not its bright one. 1.57:1 — it fails the body bar by a factor of
+      three and fails even the large-text allowance. If the bright green is
+      used as a fill, the label must be BLACK (13.41:1).
+  - text: gold
+    on: white
+    ratio: 1.82
+    note: |
+      THE ONE TO GUARD HARDEST. Gold is the brand's primary colour and white
+      is what a generated background drifts toward, so "gold headline on a
+      light image" is simultaneously the most obvious thing for a generator to
+      reach for and the worst-performing pair in the set. On-brand in a
+      thumbnail, unreadable on a phone. Use gold_deep (3.30:1, large only) or
+      purple_deep (13.90:1) on light grounds.
+  - { text: gold_deep,   on: white,       ratio: 3.30, note: "large text only; fails body" }
+  - { text: gold_deep,   on: purple,      ratio: 2.75 }
+  - { text: gold_deep,   on: purple_deep, ratio: 4.21, note: "large only; just under the body bar" }
+  - { text: black,       on: purple,      ratio: 2.31 }
+  - { text: black,       on: purple_deep, ratio: 1.51 }
+  - { text: black,       on: ink,         ratio: 1.13 }
+  - { text: purple_deep, on: ink,         ratio: 1.34, note: "two darks; near-invisible" }
+  - { text: purple_deep, on: purple,      ratio: 1.53 }
+  - { text: purple_deep, on: black,       ratio: 1.51 }
+  - text: cta
+    on: ink
+    ratio: 3.88
+    note: |
+      Not a text pair — recorded because it is the CTA BUTTON against the page
+      background, and it is the cost of choosing the darker green. The bright
+      stop reads 11.87:1 against ink and the dark stop only 3.88:1, so the
+      button is less shouty than the email spec's. That is the trade taken
+      deliberately: a button that stands out more but whose label cannot be
+      read is worse than one that stands out less and can. If the button needs
+      more presence, give it a `cta_bright` border or glow rather than
+      brightening the fill.
+
+# ---------------------------------------------------------------- provenance
+provenance:
+  signed_off_by: operator
+  signed_off: 2026-09-10
+  derived_by: "pixel sampling of the delivered GRS assets, 2026-09-10"
+  sources:
+    - "GRS/Gin_Rummy_Super_Logos/Gin_Rummy_Super @1600.png (1578x1600, RGBA)"
+    - "GRS/Gin_Rummy_Super_App_icon/icon-1024-noalpha.png (1024x1024, RGB)"
+    - "operator statement 2026-09-10: in-game buttons are green with white text"
+    - "config/assets/ginrummysuper.yaml :: visual_identity.known_palette_fragment (ink, cta greens)"
+  not_sourced_from:
+    - "any brand style guide — none was delivered"
+    - "the approved_creative_library board — an output library, not a spec"
+  superseded: ".planning/brand-palette-PROPOSED.yaml"

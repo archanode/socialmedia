@@ -1,0 +1,659 @@
+# Oliver's Elite VIP Page — social media system brand + compliance brief
+# Asset: a Gin Rummy Super property (Facebook only). Compiled 2026-09-28.
+#
+# SOURCE OF TRUTH FOR STRATEGY: "Oliver's VIP Page — Setup Answers & Content
+# Strategy" (Zarzilla, 2026-09-28), PDF at repo root. Operator, 2026-09-28: "use
+# it as your guide on the strategy for everything about this channel." Every
+# number below that came from it is tagged [OP-DOC] and is a Zarzilla
+# ClickHouse figure pulled 28 Sep 2026, not something this system measured.
+#
+# WHAT THIS ASSET IS. Not a second Gin Rummy Super page. It is the game's VIP
+# "members' lounge": recognition and bespoke treatment for the ~196 players with
+# $100+ lifetime spend, run in public as a shop window that the wider GRS
+# audience enjoys watching. Same game, same brand, same compliance position --
+# so the compliance block below is GRS's, copied VERBATIM, then extended with
+# the VIP-specific rules the strategy adds. It is never looser than GRS.
+#
+# SHARED WITH ginrummysuper, AND WHY SOME OF IT IS COPIED. The operator: "it uses
+# all the graphical materials of it no need for new ones." Screenshots are
+# shared by PATH (`gameplay.screenshots_dir`). The brand kit, the image/video
+# guides and the creatives manifest are located BY SLUG in code, so they exist
+# as copies under `brand/oliver-vip-gin/`, `guides/oliver-vip-gin/` and
+# `creatives/oliver-vip-gin.yaml`. A change to GRS's brand kit, guides or
+# screenshot refusals must be made in both places.
+
+slug: oliver-vip-gin          # [V] production DB, assets.id=10
+name: "Oliver's Elite VIP Page (Gin Rummy Super)"
+vertical: "Mobile gaming — VIP members' lounge for a free-to-play social card game (Gin Rummy Super)"
+
+goal: >-
+  VIP retention and recognition, NOT installs. Keep Gin Rummy Super's VIP
+  players ($100+ lifetime spend) feeling recognised and coming back, and give
+  the wider GRS audience a page they enjoy reacting to and sharing. Primary
+  KPI (measured by Zarzilla in ClickHouse, not by this system): 30-day active
+  rate of $100+ players, 54/196 = 28% on 2026-09-28, 90-day target 35% [OP-DOC,
+  a proposal to test, not a forecast]. Secondary, measurable here: engagement
+  rate per post (reactions+comments+shares / reach; target 5%+, [OP-DOC]
+  proposal) and page follows from non-VIP players.
+
+north_star_metric:
+  metric: vip_30d_active_rate
+  measured_via: zarzilla_clickhouse     # outside this system; no reader here
+  baseline: "54 of 196 $100+ players active in the last 30 days (28%), 2026-09-28 [OP-DOC]"
+  target_90d: "35% [OP-DOC] — a proposal under test (REQ-011), never a fact"
+  system_side_proxies: [engagement_rate, page_follows, store_link_clicks]
+  note: |
+    This system cannot read ClickHouse, so the learning loop scores posts on
+    what Zernio reports (engagement), exactly as for the other assets. Every
+    post's store link carries utm_content=<content uuid> (see `attribution`),
+    which is what lets Zarzilla tie a click to a login or purchase on their
+    side. That tie is theirs to read; nothing here should claim it.
+
+# ------------------------------------------------------------- gameplay
+# SHARED WITH ginrummysuper by path. Same game, same recordings, same reviews:
+# the block below is copied verbatim from ginrummysuper.yaml, operator rulings
+# included (landscape phone, real gameplay only -- never invented screens).
+gameplay:
+  screenshots_dir: "creatives/Gin Rummy Super"
+  orientation: landscape
+  # EVERY RECORDING, REVIEWED ONE BY ONE. Watched 2026-09-20.
+  #
+  # A file listed WITHOUT a window is one somebody looked at and did not
+  # approve, and the reason is written beside it. A file not listed at all has
+  # not been reviewed. Both refuse; only the first records why.
+  video:
+    - file: "tutorial how to play the game.mp4"
+      # SPLIT INTO TEACHABLE MOMENTS. Operator, 2026-09-20: "you can edit, split
+      # and clip these video to create more videos from short clips of them."
+      # An 88-second tutorial is not one post -- it is the rules card, then
+      # melds, then deadwood, then the finish -- and each of those is a reel.
+      # Boundaries read off the recording rather than divided evenly.
+      segments:
+        - usable_from: 2
+          usable_to: 22
+          shows: "the rules card: create as many SETS and RUNS as you can, and what each one is"
+        - usable_from: 22
+          usable_to: 44
+          shows: "building melds on a real hand -- 3-4 cards of the same value, or 3+ in sequence"
+        - usable_from: 44
+          usable_to: 66
+          shows: "deadwood explained: the cards that are not part of any run or set, and getting it under 10"
+        - usable_from: 66
+          usable_to: 88
+          shows: "finishing: KNOCK with deadwood under 10, GIN at zero, SUPER GIN, and the undercut"
+    - file: "game intro.mp4"
+      # NOT APPROVED. Carries a VIDEO POKER paytable at roughly 12-22s -- Royal
+      # Flush through Jacks or Better, "TOTAL BET 500", DEAL and DRAW -- and a
+      # store of flash sales around 30s. `gambling_positioning.must_never_imply`
+      # forbids "wagering, betting, staking" and "that GRS is a casino". The
+      # first ~9s is a loading screen.
+      rejected: "video poker paytable with TOTAL BET, and a flash-sale store"
+
+    - file: "spin the wheel how to use.mp4"
+      # NOT APPROVED, and this one is not a matter of degree. It is a PAID PRIZE
+      # WHEEL: "MAGIC WHEEL", "SPIN NOW", "SPIN TO WIN", wheels labelled WIN UP
+      # TO 20,000 / 60,000, a "Free spin in..." timer, and spins priced $4.99 to
+      # $99.99. A paid spin-to-win wheel is the most casino-like surface in the
+      # product, on the one asset whose entire regulatory position is that it is
+      # not a casino. `gambling_harm_tropes` also bans "one more spin".
+      rejected: "paid SPIN TO WIN prize wheels, $4.99-$99.99 per spin"
+
+    - file: "cosmetics bar emotes how to use them.mp4"
+      # NOT APPROVED. Opens on the lobby's staked entry tiers (AMATEUR 500 /
+      # ROOKIE 1,000) and is otherwise a shop: "CLAIM", "you can purchase and
+      # change your avatar", "complete sets to get a unique golden emote". Not a
+      # compliance breach, but it advertises a commerce surface rather than the
+      # game, which is weak material rather than forbidden one. Revisit with a
+      # window over the emote deck alone if a cosmetics post is ever wanted.
+      rejected: "commerce UI and staked lobby tiers; weak advertising material"
+
+# ------------------------------------------------------------- attribution
+# Read by generation/attribution.py. The strategy: "Use UTM tags
+# (utm_source=facebook&utm_medium=vip_page) on every link so ClickHouse can tie
+# clicks to logins and purchases." [OP-DOC]
+#
+# The destination is the GRS web store, which the strategy names as a live-ops
+# offer source. [V] 2026-09-28: https://store.ginrummysuper.com/shop answers 200
+# via a redirect to /login, and the redirect KEEPS the utm_ query string.
+#
+# No trailing slash, so `build_attribution_url` uses the QUERY shape: existing
+# params are preserved and only `per_post_param` is set, giving
+#   ...shop?utm_source=facebook&utm_medium=vip_page&utm_campaign=oliver_vip&utm_content=<uuid>
+# utm_content is the per-post key Zarzilla groups by.
+#
+# NOT a first-party click count. This link goes straight to the store, not
+# through the /g/<uuid> redirector, so `link_clicks` records nothing for this
+# asset -- the click lives in Zarzilla's analytics only. Chosen because the
+# redirector's destinations are fixed GRS app-store routes (site/api/g.js) and
+# the strategy asked for store UTMs specifically.
+attribution:
+  provider: utm
+  base_url: "https://store.ginrummysuper.com/shop?utm_source=facebook&utm_medium=vip_page&utm_campaign=oliver_vip"
+  per_post_param: utm_content
+
+meta:
+  asset_id: grs_vip
+  parent_asset: ginrummysuper
+  legal_entity: "Medialogix Limited (t/a Zarzilla Games), Zejtun, Malta"
+  support_email: support@zarzilla.com      # GRS's; the VIP route is still an open item
+  facebook_page_id: "798538520019990"      # [V] Zernio account metadata, 2026-09-28
+
+# ------------------------------------------------------------------ channels
+channels:
+  - platform: facebook
+    handle: "Gin Rummy Super - Oliver's Elite VIP Page"
+    db_channel_id: 10               # [V] seeded 2026-09-28, Zernio account 6ab8e7e88b1ef81dff3a3370
+    status: active
+    followers: 27                   # [V] Zernio profileData.followersCount, 2026-09-28
+    disclosure_via: caption         # D-49: every FB caption carries "made with ai"
+    # The link goes in the FIRST COMMENT (D-71), never the caption body. It is
+    # a store link, and the strategy caps offer posts at 10% "so the page is
+    # not a sales feed" -- a store URL in every caption would make it one.
+    link_in_caption: false
+    link_in_first_comment: true
+    note: |
+      Facebook ONLY. Operator, 2026-09-28: "Olivers only has a facebook page no
+      instagram." The strategy's "cross-post Reels to Instagram" means GRS's
+      own Instagram, which is a different asset and a manual call.
+
+# Two Reels among five weekly page posts [OP-DOC cadence] = 40% video. A prior
+# for the SMM's vocabulary, not a quota -- see ginrummysuper.yaml `lane_mix`.
+lane_mix:
+  image: 0.6
+  video: 0.4
+
+# ---------------------------------------------------------------- audience
+audience:
+  core:
+    who: "Gin Rummy Super VIPs: players with $100+ lifetime spend (spend segments 1129 and 1130)"
+    size: "about 196 players; 54 active in the last 30 days, 42 in the last 7 [OP-DOC]"
+    where: "US 75 of the $100+ players (largest by far), then Germany 16, UK 14, Thailand 10, Philippines 10, Israel 9 [OP-DOC]"
+    what_they_do: >-
+      Loyal, routine players. Nearly all open daily gifts, missions, loot boxes
+      and card hunt; 47 of 54 play collections and open packs; 45 play holiday
+      events; most play mid-to-high rooms (Expert, Pro, Exclusive, Champion,
+      Card Shark, All Star). Super Gin is the game's big emotional moment. [OP-DOC]
+    what_that_means: >-
+      They have no reason to read a page that only sells to them, and every
+      reason to read one that celebrates them.
+  growth:
+    who: "the wider Gin Rummy Super audience — US women 45+, card-game lovers — and the ~3,500-player payer base [OP-DOC]"
+    role: >-
+      Reach cannot come from 54 active VIPs sharing. It comes from posts the
+      wider audience comments on and shares: card puzzles, nostalgia, gentle
+      competition and celebration. The public page is the shop window.
+  language: "US English"
+  timing: >-
+    All times US Eastern. Play is spread across the day; heaviest windows are
+    7-10 pm and 1-4 am ET, with Saturday and Sunday evenings strongest. Post
+    at 7-8 pm ET. [OP-DOC]
+  public_page_assumption: >-
+    The page is PUBLIC. Every post assumes a stranger, a regular player or a
+    journalist may read it. VIP-only warmth and insider detail belong in the
+    private group, which this system does not post to.
+
+# ------------------------------------------------------------------- voice
+voice:
+  persona: "Oliver, the VIP host of Gin Rummy Super's members' lounge"
+  adjectives: [warm, personal, gracious, a little exclusive, plainspoken, unhurried]
+  anti_adjectives: [salesy, urgent, hype, bro-y, slangy, ironic, pushy]
+  notes:
+    - "First person as Oliver, signed '— Oliver' where a sign-off fits. Short sentences, US English."
+    - "Every post asks ONE easy question — a letter, a card, a memory. [OP-DOC virality mechanic 1]"
+    - "Talk about TREATMENT (bigger wheels, early news, a personal host), never about money, spend, tiers by dollar, or what it costs to be VIP."
+    - "Recognise and celebrate; never sell hard. The page is a lounge, not a shop."
+    - "Never talk down about age or tech literacy."
+    - "Emoji: sparing, max 1–2, no slot/money emoji (🎰 💰 🤑)."
+    # The rules below are REPEATED from `offer_and_event_rules`,
+    # `player_feature_rules` and `support_routing` on purpose: generation/copy.py
+    # reads only voice.adjectives / anti_adjectives / notes, and
+    # strategy/directives.identity_for reads only name, vertical, goal,
+    # audience, voice, content_pillars and topics_off_limits. A rule that lives
+    # only in its own block reaches NEITHER the copywriter nor the CMO.
+    - "No invented offers: never state a price, discount, code, deadline, 'new offer today' or a named event unless the brief supplies it from a live-ops offer brief. Evergreen features (VIP wheels, collections, card hunt, missions, the VIP shop) may be mentioned without numbers."
+    - "Never mention the VIP subscription in any form — it is paused."
+    - "No coin amounts, balances or prize sizes."
+    - "Never name a player or say a specific real player did something — celebrate the moment, not a person."
+    - "Public page: nothing account-specific (balances, purchases, bans, refunds). Support requests go to in-game support with the player ID."
+    - "Do not mention the private VIP group until it exists."
+  oliver_identity_rule: |
+    OPEN DECISION (Zarzilla): is Oliver a consenting real person or an
+    illustrated brand character? [OP-DOC open decision 1]. Until it is
+    answered, the conservative reading of the strategy's own guardrail --
+    "Oliver is either a consenting real person or a clearly illustrated
+    character" -- applies: Oliver may SIGN posts, but NO IMAGE may depict
+    Oliver in any form. No face, no photo, no avatar, no "host" figure. A
+    realistic generated face presented as Oliver would be exactly the "fake
+    realistic person" the strategy warns "would break [trust] the first time
+    someone asks".
+
+# ------------------------------------- operator growth directives (Facebook)
+# From the strategy PDF. Every "why it works" claim in it is [M] at best -- a
+# tactic under test (REQ-011), never a fact about the algorithm.
+facebook_growth_directives:
+  provenance: oliver_vip_setup_answers_and_content_strategy_2026_09_28
+
+  link_placement: first_comment
+  # No caption pointer to the link by default: the link is a store link and
+  # only offer-pointer posts should point at it.
+  caption_link_pointer: null
+
+  # [OP-DOC] "Reply to the first 30 minutes of comments. Early replies push the
+  # post further." [M] -- the reply path is good practice either way. Replies
+  # on OUR posts only (REQ-003).
+  engagement_window_minutes: 30
+  reply_target_minutes: 15
+
+  # [OP-DOC] "4-5 page posts a week, 2 Reels among them." 5 sits inside
+  # REQ-012's exploration band (ceil(0.15*5)=1 slot = 20%).
+  posts_per_week: 5
+
+  # Weekly series with a fixed name and day, "so people come back" [OP-DOC].
+  # The strategy's calendar lists seven page slots against a cadence of 4-5;
+  # these are the five it gives a fixed name or format to. Days are a PRIOR --
+  # the allocator spreads slots evenly across the week and the SMM steers the
+  # hour. Target an EVENING time block (7-8 pm ET).
+  weekly_blueprint:
+    - day: monday
+      format: image
+      series: "Oliver's weekly note"
+      blueprint: >-
+        Oliver's short weekly note: a warm hello and what is always on in the
+        game this week (VIP wheels, collections, card hunt, missions). Name a
+        specific event ONLY if an offer/event brief from live-ops says it is
+        running -- see `offer_and_event_rules`. Ends with one easy question.
+    - day: tuesday
+      format: image
+      series: "Discard Tuesday"
+      blueprint: >-
+        Hand puzzle on a REAL GRS hand (the approved table screenshots): "What
+        would you discard?" with lettered options that match the cards actually
+        shown. Invite answers in the comments. Goal: comment velocity. Do not
+        promise a follow-up answer post -- nothing in this system schedules one.
+    - day: thursday
+      format: reel
+      series: "Reel of the week"
+      blueprint: >-
+        15-30 s of real gameplay: a Super Gin, a comeback, a big finish. Real
+        footage from the approved recordings only, never AI-generated gameplay.
+    - day: friday
+      format: image
+      series: "Kitchen table"
+      blueprint: >-
+        Nostalgia or a friendly rule debate: "Who taught you to play gin?",
+        knock vs. gin, card trivia. The one slot where a tag-a-friend prompt is
+        allowed ("tag the person who taught you"). Alternate weeks: an event or
+        feature guide (collections, card hunt, missions).
+    - day: saturday
+      format: reel
+      series: "Super Gin Saturday"
+      blueprint: >-
+        Celebrate the Super Gin moment itself. NO named player and no claim that
+        a specific player did something, until the in-game featuring opt-in
+        exists -- see `player_feature_rules`.
+
+  # Paid boosts are MANUAL, in Meta Ads Manager, never by this system. The
+  # strategy: "Small paid boosts of the top 1-2 organic posts each month to
+  # lookalikes of payers, measured on page follows and group joins, not
+  # installs." Surface candidates; never spend.
+  boost_candidate_engagement_rate: 0.05
+  boost_candidate_window_hours: [24, 72]
+  boosts_per_month: [1, 2]
+
+  never_do:
+    - "Tag-to-win, like-to-win or any engagement-bait mechanic. [OP-DOC]"
+    - "Tag-a-friend prompts outside nostalgia and puzzle posts. [OP-DOC]"
+    - "Recycled or near-duplicate content: a VIP audience notices fast. [OP-DOC]"
+
+# --------------------------------------------------------- content pillars
+# [OP-DOC] pillars and shares. `share` is guidance the CMO reads; no code
+# weights by it. Review at 30/60/90 days and drop pillars that don't earn
+# comments [OP-DOC] -- the learning loop decides that, not this file.
+content_pillars:
+  - id: hand_puzzles
+    name: "Hand puzzles"
+    share: 0.25
+    what: "'What would you discard?' on a real GRS hand image, lettered options."
+    why: "[M] Comments are the strongest reach signal; experts love to show skill."
+  - id: vip_moments
+    name: "VIP moments"
+    share: 0.20
+    what: "Super Gins, collection completions, milestones. Player-of-the-week ONLY with the player's opt-in, first name + avatar."
+    why: "[M] Celebration posts get likes and congratulations from strangers."
+    constraint: "See `player_feature_rules`: no named or implied real player until opt-in exists."
+  - id: olivers_lounge
+    name: "Oliver's lounge"
+    share: 0.15
+    what: "Oliver's weekly note, behind-the-scenes, what's always on for VIPs (the VIP wheels, collections, card hunt, missions)."
+    constraint: "Name a specific event or 'this week on the VIP wheel' item only from a live-ops brief -- see `offer_and_event_rules`."
+    why: "[M] Human voice builds loyalty; drives return visits."
+  - id: nostalgia_card_culture
+    name: "Nostalgia and card culture"
+    share: 0.15
+    what: "Kitchen-table gin memories, 'who taught you to play?', rule debates (knock vs. gin), card trivia."
+    why: "[M] Highly shareable with this age group; brings non-players in."
+  - id: event_feature_guides
+    name: "Event and feature guides"
+    share: 0.15
+    what: "How to get the most from the holiday event, collections, card hunt, missions."
+    why: "[M] Useful, saved and shared; supports activity."
+  - id: offers_pointer
+    name: "Offers pointer"
+    share: 0.10
+    what: "'Something new in the VIP shop today', pointing to the store link in the first comment. No invented numbers."
+    why: "[M] Measurable clicks, kept rare so the page is not a sales feed."
+    constraint: "DORMANT until live-ops offer briefs exist -- see `offer_and_event_rules`."
+
+# ------------------------------------------------- VIP rules the strategy adds
+# These bind the CMO and the Copywriter. The literal-term half is also in
+# `never_say.vip_spend_and_offers` below, where the copy gate enforces it.
+offer_and_event_rules: |
+  [OP-DOC] "The system never invents a price, discount, code or deadline."
+  - DEFAULT MODE: no specific offer at all. Oliver may say the VIP shop and
+    the VIP wheels exist, because they are always on. He may NOT say
+    "something new just landed", "a new offer today" or name an event, because
+    this system cannot know whether that is true today.
+  - Specific offers, events, dates and numbers only from an offer brief with
+    start and end dates entered by live-ops. NO SUCH FEED EXISTS YET (open
+    item: "name who in live-ops sends offer briefs"). Until it does, the
+    offers_pointer pillar is dormant and weekly notes stay evergreen.
+  - GRS offers are segment-targeted: a public post must never promise a price
+    that only some players see.
+  - THE VIP SUBSCRIPTION IS PAUSED. Do not mention vip_sub or "VIP
+    subscription" in any form. ~330 purchase attempts since June, one logged
+    success -- a broken flow or missing tracking, to be checked by Zarzilla
+    before the page sends anyone to it. [OP-DOC]
+  - No coin amounts for wheels or prizes, no winners' coin balances.
+
+player_feature_rules: |
+  [OP-DOC] "Player names or screenshots only with the player's opt-in; first
+  name only." The in-game opt-in DOES NOT EXIST YET (open item). Until it does:
+  - no player names, no player screenshots, no player avatars;
+  - no claim that a real, specific player did a specific thing ("Linda just
+    landed a Super Gin"). This system does not know that it happened, and an
+    invented player event is a fabricated testimonial.
+  Celebrate the MOMENT instead ("nothing beats a Super Gin on your last card").
+
+support_routing: |
+  [OP-DOC] Real requests go to ONE route: in-game support with the player ID,
+  plus a VIP email (vip@zarzillagames.com is the strategy's EXAMPLE and is
+  UNCONFIRMED -- never publish it until confirmed). Comment replies NEVER
+  mention anything account-specific: no balances, purchases, bans or refunds.
+  Reply template: "Thanks for telling us, [first name]. Please send your player
+  ID to our VIP support at [route] and Oliver's team will look into it
+  personally." Complaints about losing streaks or "rigged" games get one calm,
+  fixed reply and move to support. Never argue in public.
+
+  ⚠ NOT WIRED: community/replies.py has no per-asset template. Until it does,
+  this block is guidance for humans and for the model's own reading, not an
+  enforced reply.
+
+private_group: |
+  [OP-DOC] "GRS VIP Lounge", a private Facebook group with membership approval
+  by player ID, is where VIP-only value lives (warmer insider posts, 3-4 a
+  week, Oliver's Q&A threads, a monthly 20-minute Live). THIS SYSTEM DOES NOT
+  POST TO IT: Zernio publishes to pages, not groups. The group, the Lives and
+  the screenshot-sharing loop are human-run. Public posts may invite VIPs to
+  the group once it exists; until then, do not mention it.
+
+operator_open_items:
+  # From the strategy's "Open decisions for Zarzilla" checklist, 2026-09-28.
+  - "Who is Oliver: real host (consent for name and photo) or illustrated character? Blocks any image of Oliver."
+  - "Investigate the VIP subscription: ~330 attempts since June, one logged success. Blocks any mention of it."
+  - "Write the VIP benefit sheet per tier and confirm how each VIP wheel is earned. Until then explainers stay general ('VIPs get extra wheels and personal support')."
+  - "Confirm the VIP support route (email address, in-game support). Blocks the reply template's [route]."
+  - "Create the private 'GRS VIP Lounge' group and name its admins. Blocks any public mention of it."
+  - "Name who in live-ops sends offer briefs (with start and end dates). Blocks the offers_pointer pillar and any named event."
+  - "Set up the in-game opt-in for being featured on the page. Blocks named player features."
+
+# -------------------------------------------------------- visual identity
+# The Gin Rummy Super brand, unchanged: `brand/oliver-vip-gin/` is a copy of
+# `brand/ginrummysuper/` (palette, Lilita One / Montserrat, logo and its
+# restrictions). D-50 applies unchanged: every post carries NEWLY GENERATED
+# media, and every phone screen shows REAL gameplay (see `gameplay`).
+visual_identity:
+  status: INHERITED_FROM_GINRUMMYSUPER
+  lounge_feel: >-
+    Warm, a little exclusive: evening light, a comfortable card table, the
+    game's purple and gold. Never casino styling -- no chips, slot reels, dice,
+    roulette, stacks of money, velvet-rope "high roller" imagery.
+  never_depict:
+    - "Oliver, in any form, until his identity is decided (see voice.oliver_identity_rule)"
+    - "any identifiable player, or anyone under 18"
+    - "AI-generated gameplay or invented game screens"
+    - "spin-to-win wheels (refused in creatives/oliver-vip-gin.yaml, as for GRS)"
+
+# ==========================================================================
+#                            COMPLIANCE BLOCK
+#     COPIED VERBATIM from ginrummysuper.yaml on 2026-09-28, then EXTENDED
+#     (never relaxed) with the VIP rules marked "VIP ADDITION". Oliver's page
+#     is the same product under the same regulatory position; a rule GRS keeps
+#     and this file drops would be a regression, not a variant.
+# ==========================================================================
+age_rating:
+  apple: "18+"
+  apple_descriptors: ["Frequent/Intense Simulated Gambling", "Loot Boxes", "Contests"]
+  google_play: "Rated for 18+"
+  google_play_descriptors: ["Simulated Gambling", "In-Game Purchases (Includes Random Items)"]
+  consequence:
+    min_target_age: 18
+    rule: "No organic or paid content may target, feature, or be styled to appeal to under-18s. This is not a soft preference — the 18+ store rating plus the simulated-gambling descriptor puts GRS inside Meta's and TikTok's social-casino regimes, both of which set a hard 18 floor."
+    creative_rule: "No under-18 talent, no under-18 imagery, no school/teen-coded aesthetics, no trending audio native to teen culture."
+
+gambling_positioning:
+  may_lean_on:
+    - "100% free to play"
+    - "no real-money play / no cash involved"
+    - "no forced purchases"
+    - "skill, strategy, timing, decision-making"
+    - "social, real opponents, friendly competition"
+    - "tournaments and leaderboards for virtual coins that carry no real-world value"
+  must_never_imply:
+    - "that coins, chips, or prizes have real-world or monetary value"
+    - "that anything can be cashed out, withdrawn, converted, or traded"
+    - "that GRS is a casino, or a stand-in / warm-up / training ground for real gambling"
+    - "wagering, betting, staking, or 'the house'"
+  casino_word_policy:
+    rule: "DENY on all social surfaces."
+    rationale: >
+      'Casino styled' is an ASO/store-metadata term. Reusing it in social copy, hashtags,
+      alt text, or ad creative moves GRS from 'free-to-play card game' into 'social casino'
+      framing voluntarily, in the one place where framing is what gets reviewed. Meta's
+      standard is that it must be clear from the presentation of the ad that players
+      cannot win anything of real-world value; TikTok's US market rule is the same plus
+      free-to-play with no money-out. Nothing is gained by saying 'casino' and reach is lost.
+    blocked_terms_social: [casino, slots, jackpot, wager, bet, betting, stake, odds, payout, "the house"]
+  pay_to_win_claim:
+    status: "USE WITH CARE — flag for legal review before it becomes a standing tagline."
+    rationale: >
+      'No pay-to-win' is a substantiable claim about the product, not a slogan. GRS runs
+      purchase-conditioned bot segments (afterPurchaseBot1/2, games_after_purchase_10) and
+      room unlocks gated on level/coins. If post-purchase bot difficulty measurably softens,
+      a regulator or a competitor could read 'no pay-to-win' as a deceptive claim.
+      Recommend: keep 'no forced purchases' and '100% free to play' (both plainly true),
+      and get sign-off before repeating 'no pay-to-win' in paid creative at scale.
+
+never_say:
+  # Enforce as a pre-publish reject filter. Case-insensitive substring + regex.
+  #
+  # SYNTAX FIXED 2026-09-01. As originally written this block used
+  # `- "term" / "term" / "term"`, which is not valid YAML — a quoted scalar
+  # followed by more text. The whole FILE failed to parse because of it, which
+  # meant this filter — the most safety-critical thing in the asset record —
+  # could never have been loaded by anything. A compliance control that looks
+  # present and cannot execute is worse than an absent one, because it reads as
+  # covered. Every term below is preserved verbatim; only the syntax changed.
+  #
+  # Split into `terms` (literal strings a substring/regex filter consumes
+  # directly) and `rules` (prose needing judgment, for the CMO and the QA gate's
+  # model pass). The original mixed the two on one line, which is why a filter
+  # could not have used it even had it parsed.
+  winnings_and_value:
+    terms:
+      - "win real money"
+      - "real cash"
+      - "cash prize"
+      - "cash out"
+      - "payout"
+      - "withdraw"
+      - "earn money"
+      - "make money playing"
+      - "get paid to play"
+      - "convert"
+      - "redeem"
+      - "exchange"
+    rules:
+      - '"worth $" applied to coins, chips, decks, or any in-game item'
+      - '"convert" / "redeem" / "exchange" coins for anything outside the game'
+      - >
+        NOTE on convert/redeem/exchange: these three are listed as terms too, but
+        they are legitimate words in other contexts ("exchange a card"). Treat a
+        terms-hit as REVIEW, not auto-reject, and let the rule decide.
+  odds_and_guarantees:
+    terms:
+      - "guaranteed win"
+      - "can't lose"
+      - "sure thing"
+      - "risk-free"
+      - "no risk"
+      - "beat the odds"
+      - "better odds"
+      - "odds in your favor"
+      - "odds in your favour"
+      - "rigged in your favour"
+      - "rigged in your favor"
+    rules:
+      - "any numeric win-rate, payout-rate, or RTP-style figure"
+  skill_vs_chance:
+    rule: >
+      Do not litigate skill-vs-chance in marketing copy. Never assert GRS is 'a game of
+      skill, not gambling' as a legal characterisation — India's Supreme Court held on
+      27 May 2026 that betting on games of skill is gambling, and that framing invites
+      exactly the classification fight you want to avoid. Equally, never say 'pure luck',
+      'all down to chance', or 'roll the dice' — that hands over the gambling framing for free.
+      Say what the gameplay is (melds, knocking, deadwood, reading discards), not what
+      category it legally occupies.
+  fair_play_and_opponents:
+    rule: >
+      HIGHEST EXPOSURE ITEM. GRS matchmaking includes bot segments that vary by streak
+      state and purchase history. Never claim 'always real players', '100% human
+      opponents', 'no bots', 'random matchmaking', or 'fair matchmaking' — any of these
+      is a factual claim the live config contradicts. Approved phrasing: 'play online
+      with real players' (true; the store listing already uses it) — nothing stronger.
+  health_and_cognition:
+    rule: >
+      No cognitive or health benefit claims. 'Brain training', 'ultimate brain enhancer',
+      'prevents dementia', 'keeps your mind sharp', 'improves memory' are all
+      substantiation-required claims — the FTC has taken action on exactly this class
+      (Lumosity, $2M, 2016). Note: zarzilla.com currently hosts a blog post titled
+      'The Ultimate Brain Enhancer' — recommend it does not get syndicated to social.
+  gambling_harm_tropes:
+    # Same YAML syntax fix as never_say above: a quoted scalar followed by more
+    # text is invalid. Terms preserved verbatim, quoting made whole-line.
+    terms:
+      - "one more hand"
+      - "one more spin"
+      - "dangerously addictive"
+      - "can't put it down"
+      - "you can stop anytime"
+    rules:
+      - "'one more hand/spin' framing, chasing losses, 'you can stop anytime' irony"
+      - "addiction jokes, 'dangerously addictive', 'can't put it down' as a hook"
+      - "depictions of financial pressure, debt, or spending as a path to winning"
+  # VIP ADDITION, 2026-09-28 -- from the strategy's "Never post" list and its
+  # guardrails [OP-DOC]. VIP status in GRS is driven by spending, so public
+  # posts talk about treatment, never about money; the VIP subscription is
+  # paused pending Zarzilla's check of its purchase flow; no invented offers
+  # or deadlines. Terms are literal substrings the copy gate reads; the rules
+  # carry the framing no substring can.
+  vip_spend_and_offers:
+    terms:
+      - "spend more"
+      - "spend $"
+      - "to become vip"
+      - "become a vip by"
+      - "unlock vip"
+      - "vip subscription"
+      - "vip_sub"
+      - "subscribe to vip"
+      - "last chance"
+      - "hurry"
+      - "act now"
+      - "don't miss out"
+      - "hours left"
+    rules:
+      - "any dollar amount, spend threshold, or tier described by what it costs"
+      - "'spend more to unlock' or any framing that ties status or treatment to paying"
+      - "any price, discount, code, offer or deadline not taken from a live-ops offer brief with start and end dates"
+      - "promising a price or offer to the whole page when GRS offers are segment-targeted"
+      - "winners' coin balances, wheel or prize coin amounts, or anything about an individual's purchases"
+      - "naming or implying a real, specific player without their in-game opt-in (none exists yet)"
+      - "anything account-specific in public: balances, purchases, bans, refunds"
+
+jurisdictions:
+  # Meta: social casino AND free-to-play ads are NOT permitted in these markets. Hard exclude.
+  meta_prohibited:
+    [Azerbaijan, Bangladesh, Cambodia, Egypt, "Hong Kong", India, Indonesia, Korea,
+     Kyrgyzstan, Malaysia, Mongolia, Myanmar, Pakistan, Philippines, "Saudi Arabia",
+     Singapore, Taiwan, Thailand, Vietnam]
+  india:
+    status: "HARD EXCLUDE — do not target, do not localise, do not run India-facing creative."
+    detail: >
+      Promotion and Regulation of Online Gaming Act, 2025 in force nationwide from
+      1 May 2026, banning online real-money games; implementing rules issued alongside.
+      Supreme Court (CJI Surya Kant bench) held 27 May 2026 that betting on games of
+      skill is gambling, overturning the earlier Madras HC rummy/poker exemption; the
+      constitutional challenge to the Act remains pending but the Act is NOT stayed.
+      State-level bans additionally in effect: Tamil Nadu, Karnataka, Andhra Pradesh,
+      Telangana (also historically Assam, Odisha, Nagaland, Sikkim).
+      GRS is free-to-play and arguably outside the Act's 'online money game' definition,
+      but India is independently on Meta's prohibited list — so the exclusion holds
+      regardless of how the Act is read. Do not build the state-level nuance into v1;
+      exclude the country.
+  recommended_additional_exclusions:
+    [Turkey, "United Arab Emirates", Qatar, Kuwait, Bahrain, Oman, Brunei, Afghanistan, Iran, Peru]
+  note: >
+    Organic posts are not geo-targetable the way ads are. The enforceable controls are:
+    (a) paid targeting exclusions, (b) which languages/localisations get promoted content,
+    (c) not seeding into communities based in blocked markets.
+
+platform_gates:
+  meta:
+    requirement: "Ad account must obtain Meta authorization (Business Suite > Authorizations and Verifications) before running social-casino-class ads."
+    age_floor: 18
+    per_jurisdiction: "Declare intent before targeting a new jurisdiction for the first time."
+  tiktok:
+    requirement: "Social casino ads require working with a TikTok sales rep to obtain permission, per market. US is permissioned-allowed; most markets are not."
+    conditions: ["no real-world value or financial rewards", "must be evident in the ad that nothing of real value can be won", "free-to-play with no money-out option"]
+    default: "OFF until permission is granted in writing. Do not let the scheduler post paid TikTok without a gate check."
+  organic_note: >
+    Ad authorization does not cover organic posting, but organic content that reads as
+    gambling promotion still draws account-level enforcement. Apply the same never_say
+    filter to organic and paid — one filter, no exceptions path.
+
+topics_off_limits:
+  - real-money gambling, sportsbooks, casinos, lotteries, sweepstakes (incl. affiliate/adjacent content)
+  - crypto, NFTs, trading, any financial product or investment framing
+  - politics, elections, activism, religion
+  - alcohol, tobacco, vaping, cannabis, pharmaceuticals
+  - health, medical, cognitive or wellness claims (see never_say.health_and_cognition)
+  - named competitor comparisons (platform ad policy risk + pointless)
+  - false scarcity: countdowns or "last chance" copy that misstates actual offer availability
+  - real people's likenesses, celebrity implication, AI-generated faces presented as real players
+  - user financial hardship stories, spend bragging, whale/VIP-spend framing in public copy
+  - anything sourced from player DMs or support tickets without written consent
+  # VIP ADDITIONS, 2026-09-28 [OP-DOC]
+  - the VIP subscription (vip_sub_9.99 / 19.99 / 99.99), paused until Zarzilla confirms the purchase flow works
+  - invented offers, events, dates or deadlines — only live-ops offer briefs may supply them
+  - depictions of Oliver in any form until Zarzilla decides whether he is a real host or an illustrated character
+  - named or identifiable players without the in-game featuring opt-in
+  - the private "GRS VIP Lounge" group, until it exists
+
+# --- Research ------------------------------------------------------------------
+# Same game, same category: GRS's research seed, copied verbatim. See the notes
+# in ginrummysuper.yaml for why the id is unquoted and what the terms are.
+research_industry_id: 25000000000
+research_terms:
+  - gin rummy
+  - card games
+  - rummy
