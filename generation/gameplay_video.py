@@ -794,6 +794,57 @@ def unplaceable_key_share(path: pathlib.Path, *, samples: int = 12) -> float:
         return 0.0
 
 
+#: How far a screen's APPARENT shape may depart from the recording's before the
+#: placement reads as distortion rather than perspective, as a ratio either way.
+#:
+#: Operator, 2026-09-29, on Word Match item 201: "the video screenshot in the
+#: phone distorted". Its last shot is a phone lying almost flat, seen nearly
+#: edge-on: corner-to-corner warping is geometrically right there and still
+#: squashes the game into a sliver nobody can read. Engineering defaults, set
+#: against that shot and against the ordinary in-hand tilt of the same video's
+#: first shot, which sits well inside both.
+_MAX_APPARENT_SQUASH = 1.7
+
+#: The shortest edge of a pair over its opposite, below which the screen is
+#: seen too steeply (strong keystone) to carry legible gameplay.
+_MIN_KEYSTONE = 0.65
+
+
+def _too_oblique(corners: list[tuple[float, float]], recording_aspect: float) -> bool:
+    top, right, bottom, left = gameplay._edge_lengths(corners)
+    if min(top, right, bottom, left) <= 0 or recording_aspect <= 0:
+        return True
+    apparent = ((top + bottom) / 2) / ((left + right) / 2)
+    squash = max(apparent / recording_aspect, recording_aspect / apparent)
+    keystone = min(min(top, bottom) / max(top, bottom), min(left, right) / max(left, right))
+    return squash > _MAX_APPARENT_SQUASH or keystone < _MIN_KEYSTONE
+
+
+def oblique_screen_share(
+    path: pathlib.Path, recording_path: pathlib.Path, *, samples: int = 12
+) -> float:
+    """
+    Share of sampled RAW frames whose screen is seen too steeply to hold the
+    recording without visible distortion. Frames with no locatable screen are
+    not counted. Returns 0.0 on anything unreadable.
+    """
+    try:
+        recording = _probe(recording_path)
+        recording_aspect = recording.width / max(recording.height, 1)
+        stream = _probe(path)
+        seen = bad = 0
+        for frame in _frames(path, stream, fps=_sample_fps(stream, samples), count=samples):
+            mask = gameplay.screen_region(frame)
+            if mask is None:
+                continue
+            seen += 1
+            if _too_oblique(gameplay._corners(mask), recording_aspect):
+                bad += 1
+        return bad / seen if seen else 0.0
+    except Exception:  # noqa: BLE001 -- a detector must not break its caller
+        return 0.0
+
+
 def substitute_with_recording(
     clip_path: str | pathlib.Path,
     recording_path: str | pathlib.Path,
@@ -906,6 +957,12 @@ def repair_clip(
     # Judged on the RAW clip -- see `unplaceable_key_share` for why never after.
     if unplaceable_key_share(clip) > _MAX_UNFILLED_SHARE:
         return substitute("some frames carry a purple screen placement cannot locate")
+
+    # A screen seen nearly edge-on cannot show the game undistorted, however
+    # correct the warp (item 201's last shot, 2026-09-29). Any such frame
+    # sends the whole shot to the footage itself.
+    if oblique_screen_share(clip, pathlib.Path(recording_path)) > 0.0:
+        return substitute("the screen is seen too steeply to show the game undistorted")
 
     try:
         placed = place_gameplay_clip(

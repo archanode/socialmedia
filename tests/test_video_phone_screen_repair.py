@@ -101,6 +101,21 @@ def test_a_phone_held_the_wrong_way_is_replaced(tmp_path):
     assert result.action == "substituted"
 
 
+def test_a_screen_seen_nearly_edge_on_is_replaced_not_squashed(tmp_path):
+    # Item 201's last shot: a phone lying almost flat -- a very thin landscape
+    # screen. Warping the game into it is "correct" and unreadable.
+    clip = _scene(tmp_path, "edgeon", screen=LAVENDER, box=(300, 330, 40, 320))
+    result = _repair(tmp_path, clip, "a phone lies flat on the table, flat magenta screen")
+    assert result.action == "substituted"
+    assert "steeply" in (result.reason or "")
+
+
+def test_an_ordinary_in_hand_screen_is_not_called_oblique(tmp_path):
+    rec = _recording(tmp_path)
+    tilted = [(70.0, 262.0), (290.0, 258.0), (288.0, 380.0), (72.0, 384.0)]
+    assert not gameplay_video._too_oblique(tilted, 520 / 240)
+
+
 def test_a_shot_with_no_phone_is_left_alone(tmp_path):
     clip = _scene(tmp_path, "table", screen=None)
     result = _repair(tmp_path, clip, "a wooden card table under a warm lamp")
