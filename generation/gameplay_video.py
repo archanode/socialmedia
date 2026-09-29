@@ -37,6 +37,7 @@ import pathlib
 import shutil
 import subprocess
 from dataclasses import dataclass
+from typing import Callable
 
 import numpy as np
 from PIL import Image
@@ -46,7 +47,11 @@ from ops.child_env import ffmpeg_env
 from ops.install_ffmpeg import FFMPEG, FFPROBE
 
 __all__ = [
+    "ClipRepair",
     "ClipUnreadable",
+    "repair_clip",
+    "substitute_with_recording",
+    "unfilled_frame_share",
     "NoScreenInClip",
     "RecordingNotReviewed",
     "place_gameplay_clip",
@@ -293,7 +298,11 @@ def reframe(
 
     band_y = f"(H-h)*{_BAND_CENTRE_RATIO / 0.5 / 2:.4f}"
     chain = [
-        f"[0:v]scale={width}:-2,setsar=1[fg]",
+        # FIT INSIDE, not "full width": identical for the landscape recordings
+        # this was written for, and it stops a PORTRAIT recording (ClickBid's,
+        # used by `substitute_with_recording`) overflowing the frame's height.
+        f"[0:v]scale=w={width}:h={height}:force_original_aspect_ratio=decrease"
+        f":force_divisible_by=2,setsar=1[fg]",
         f"color=c={_ffmpeg_colour(ground)}:s={width}x{height}[bg]",
         # `shortest=1` IS LOAD-BEARING. `color=` is an INFINITE source, so
         # without it the overlay never ends and ffmpeg runs until something
@@ -447,7 +456,8 @@ def clip_has_key_screen(path: pathlib.Path, *, samples: int = 8) -> bool:
     try:
         stream = _probe(path)
         seen = hit = 0
-        for frame in _frames(path, stream, fps=min(stream.fps, 4.0), count=samples):
+        # Spread across the whole shot -- see `_sample_fps`.
+        for frame in _frames(path, stream, fps=_sample_fps(stream, samples), count=samples):
             seen += 1
             # `screen_region`, not the strict mask. The renders that come back
             # measure a chroma spread of 41-67 against `_key_mask`'s floor of
@@ -668,6 +678,13 @@ def _composite(
     shot = Image.fromarray(source)
     if fit == "contain":
         shot = gameplay._contained(shot, aspect=gameplay._quad_aspect(corners))
+    else:
+        # Never squashed (operator, 2026-09-29): see `gameplay.aspect_safe`.
+        # Judged on the SMOOTHED corners of this frame, not frozen on the first
+        # placed frame: that first measurement can be a reflection, and freezing
+        # it applied its shape to the whole shot. The smoothing already keeps
+        # the crop from jumping between frames.
+        shot = gameplay.aspect_safe(shot, corners)
 
     warped = shot.transform(
         (frame.shape[1], frame.shape[0]),
@@ -690,3 +707,217 @@ def _composite(
     shading = np.clip(luma / (baseline or 1.0), 0.35, 1.35)[:, :, None]
     lit = np.clip(np.asarray(warped).astype(np.float32) * shading, 0, 255)
     return np.where(mask[:, :, None], lit, frame.astype(np.float32)).astype(np.uint8)
+
+
+# ---------------------------------------------------------------------------
+# REPAIR, NEVER DISCARD (operator, 2026-09-29)
+# ---------------------------------------------------------------------------
+#
+# "whenever there is a phone present in the reel/story/video to show on the
+# phone the screen video from the ones i shared , not distorted , not purple
+# screen, no blank screen, and not some random video you generated" -- and then:
+# "without having them just discarded and us loosing the generation cost".
+#
+# Before this, a shot that could not be placed either shipped as drawn (a phone
+# whose screen the model invented, which `clip_has_key_screen` reads as "no
+# phone in this shot") or refused the whole variant into a paid re-render. Word
+# Match item 103 published on 2026-09-25 with both: purple screens throughout
+# and an invented screen in its first shot.
+#
+# The repair costs nothing but local encode time: a shot that cannot show the
+# real game ON its phone is replaced by the real game itself -- the same number
+# of seconds cut from the asset's approved recording window and framed on the
+# brand ground, the explainer lane's look. The cut keeps its length, its other
+# shots and every credit already spent, and no frame ships with a screen that
+# is not the operator's footage.
+
+#: Share of sampled frames that may still show an unfilled screen after
+#: placement. Zero: the rule is "no purple screen", not "not much of one".
+_MAX_UNFILLED_SHARE = 0.0
+
+
+def _sample_fps(stream: "_Stream", samples: int) -> float:
+    """
+    A resampling rate that spreads `samples` frames across the WHOLE clip.
+
+    Measured 2026-09-29: sampling at a flat 4 fps took the first two seconds of
+    a shot and nothing after, so a screen left purple later in the shot passed
+    as clean on Word Match item 103. `_frames` reads from the start, so the
+    rate is what decides how far into the clip the samples reach.
+    """
+    seconds = stream.frames / max(stream.fps, 1.0)
+    return max(0.05, min(stream.fps, samples / max(seconds, 0.1)))
+
+
+def unfilled_frame_share(path: pathlib.Path, *, samples: int = 12) -> float:
+    """
+    Share of sampled frames still showing a flat key-hued (purple/magenta)
+    screen. The finished-artifact detector (`gameplay.unfilled_screen_fraction`),
+    applied per frame across the whole clip. Returns 0.0 on anything unreadable.
+    """
+    try:
+        stream = _probe(path)
+        seen = hit = 0
+        for frame in _frames(path, stream, fps=_sample_fps(stream, samples), count=samples):
+            seen += 1
+            if gameplay.unfilled_screen_fraction(frame) > 0.0:
+                hit += 1
+        return hit / seen if seen else 0.0
+    except Exception:  # noqa: BLE001 -- a detector must not break its caller
+        return 0.0
+
+
+def unplaceable_key_share(path: pathlib.Path, *, samples: int = 12) -> float:
+    """
+    Share of sampled RAW frames with a purple/magenta screen that placement
+    cannot locate -- i.e. frames that would still show it after placement.
+
+    ASKED OF THE RAW RENDER, never of the placed clip, and that is measured
+    rather than chosen (2026-09-29): Word Match's own UI -- a pink gingham
+    table, pink letter tiles -- reads to the unfilled-screen detector as a flat
+    pink field, so asking the question AFTER the game is on the phone flags the
+    operator's real footage. Before placement the only thing on the phone is
+    what the model drew, so the answer is about the screen and nothing else.
+    """
+    try:
+        stream = _probe(path)
+        seen = bad = 0
+        for frame in _frames(path, stream, fps=_sample_fps(stream, samples), count=samples):
+            seen += 1
+            if (
+                gameplay.unfilled_screen_fraction(frame) > 0.0
+                and gameplay.screen_region(frame) is None
+            ):
+                bad += 1
+        return bad / seen if seen else 0.0
+    except Exception:  # noqa: BLE001 -- a detector must not break its caller
+        return 0.0
+
+
+def substitute_with_recording(
+    clip_path: str | pathlib.Path,
+    recording_path: str | pathlib.Path,
+    out_path: str | pathlib.Path,
+    *,
+    window: tuple[float, float],
+    ground: str = "#101014",
+) -> pathlib.Path:
+    """
+    Replace a shot with the same number of seconds of the approved recording.
+
+    Only seconds inside `window` are ever read (`trim` is the first thing that
+    touches the recording). The start is chosen inside the window from the
+    clip's name, the same deterministic rule as `place_gameplay_clip`, so two
+    substituted shots of one cut do not replay the same second of the game.
+    Framed at the clip's own size so the assembly step sees an ordinary shot.
+    """
+    import hashlib
+
+    clip = pathlib.Path(clip_path)
+    destination = pathlib.Path(out_path)
+    stream = _probe(clip)
+    seconds = max(0.5, stream.frames / max(stream.fps, 1.0))
+    start, end = window
+    latest = max(start, end - seconds)
+    seed = int.from_bytes(hashlib.sha256(clip.name.encode()).digest()[:4], "big")
+    offset = start + (seed % 1000) / 1000.0 * (latest - start)
+    seconds = min(seconds, max(0.5, end - offset))
+    trimmed = trim(
+        pathlib.Path(recording_path),
+        destination.with_name(destination.stem + "-trim.mp4"),
+        start=offset,
+        seconds=seconds,
+    )
+    return reframe(
+        trimmed, destination, width=stream.width, height=stream.height, ground=ground
+    )
+
+
+@dataclass(frozen=True)
+class ClipRepair:
+    """What happened to one shot, for the event trail."""
+
+    path: pathlib.Path
+    action: str  # untouched | placed | substituted
+    reason: str | None = None
+
+
+def repair_clip(
+    clip_path: str | pathlib.Path,
+    recording_path: str | pathlib.Path,
+    work_dir: str | pathlib.Path,
+    *,
+    window: tuple[float, float],
+    prompt: str | None,
+    require_orientation: str | None,
+    fit: str,
+    tag: str,
+    device_check: "Callable[[pathlib.Path], bool] | None" = None,
+) -> ClipRepair:
+    """
+    Make one generated shot obey the phone-screen rule without re-rendering it.
+
+      * no phone in the prompt and no key in the pixels -> untouched
+      * keyed screen -> the recording is placed on it; if any sampled frame
+        still shows an unfilled screen afterwards, or placement is impossible
+        (too few keyed frames, phone held the wrong way) -> substituted
+      * a phone in the prompt but no key in the pixels -> the model drew its
+        own screen (or a blank one) -> substituted
+
+    Never raises for a bad render: every path ends in a shot that shows either
+    no phone or the operator's footage. It raises only if the recording itself
+    cannot be read, which no re-render could fix either.
+    """
+    clip = pathlib.Path(clip_path)
+    work = pathlib.Path(work_dir)
+    keyed = clip_has_key_screen(clip)
+    device = gameplay.prompt_shows_a_device(prompt) or gameplay.prompt_directs_the_key(prompt)
+
+    def substitute(reason: str) -> ClipRepair:
+        path = substitute_with_recording(
+            clip, recording_path, work / f"substitute-{tag}.mp4", window=window
+        )
+        return ClipRepair(path=path, action="substituted", reason=reason)
+
+    if not keyed and not device:
+        # Last look before calling it phone-free: a dim unfilled screen that
+        # neither the prompt nor the placement mask noticed is still a purple
+        # screen on a live account.
+        if unfilled_frame_share(clip) > _MAX_UNFILLED_SHARE:
+            return substitute("unfilled screen found in a shot the prompt did not describe")
+        # AND LOOK (operator, 2026-09-29: "not some random video you generated").
+        # A phone the prompt never named, whose screen the model filled with
+        # plausible content, passes both checks above -- it is neither keyed
+        # nor flat. Only a vision check sees it. `device_check` receives two
+        # frames of the shot stacked in one image (one call, not two).
+        if device_check is not None:
+            from generation import qa_gates
+
+            seconds = _probe(clip).frames / max(_probe(clip).fps, 1.0)
+            strip = qa_gates.video_strip(clip, at_s=(seconds * 0.3, seconds * 0.75))
+            if device_check(strip):
+                return substitute("vision check found a device screen the prompt did not describe")
+        return ClipRepair(path=clip, action="untouched")
+
+    if not keyed:
+        return substitute("the prompt puts a phone in shot but the render drew its own screen")
+
+    # Frames whose purple screen placement will not find would ship purple.
+    # Judged on the RAW clip -- see `unplaceable_key_share` for why never after.
+    if unplaceable_key_share(clip) > _MAX_UNFILLED_SHARE:
+        return substitute("some frames carry a purple screen placement cannot locate")
+
+    try:
+        placed = place_gameplay_clip(
+            clip,
+            recording_path,
+            work / f"gameplay-{tag}.mp4",
+            require_orientation=require_orientation,
+            fit=fit,
+            window=window,
+        )
+    except NoScreenInClip:
+        return substitute("too few frames carried a placeable screen")
+    except gameplay.ScreenWrongOrientation:
+        return substitute("the phone is held the wrong way for this game")
+    return ClipRepair(path=placed, action="placed")

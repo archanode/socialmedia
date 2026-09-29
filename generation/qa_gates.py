@@ -1633,6 +1633,68 @@ def all_passed(verdicts: dict[str, dict[str, Any]]) -> bool:
     )
 
 
+class DeviceScreenResult(BaseModel):
+    """Does a device with a VISIBLE SCREEN appear in this frame?"""
+
+    device_screen_visible: bool
+    #: What the model saw, in its own words -- the evidence behind the boolean.
+    seen: str = ""
+
+
+DEVICE_SCREEN_PROMPT = (
+    "You are checking frames of one shot of a social-media video (several "
+    "frames may be stacked top to bottom in one image). Answer ONLY whether a "
+    "phone, smartphone, tablet or laptop appears with its SCREEN FACING THE "
+    "CAMERA (any content on it, including a blank or coloured screen). A device "
+    "lying face down, or seen only from its back or edge, does NOT count. "
+    "Set device_screen_visible accordingly, and describe in `seen` what is on "
+    "the screen if there is one."
+)
+
+
+def frame_shows_a_device_screen(
+    conn: Any,
+    asset_id: int | None,
+    frame_path: pathlib.Path,
+    *,
+    ref: str,
+    classifier: Callable[..., BaseModel] | None = None,
+) -> bool:
+    """
+    Vision check: is there a device with a visible screen in this frame?
+
+    Operator, 2026-09-29: the phone must show "the screen video ... i shared",
+    never "some random video you generated". The prompt and pixel checks in
+    `gameplay_video.repair_clip` cannot see a phone the prompt never mentioned
+    whose screen the model filled with plausible content -- only looking can.
+
+    Ledgered BEFORE the call at the gate ceiling and reconciled in place, the
+    same REQ-009 discipline as every gate here. FAILS TOWARD "YES": if the call
+    cannot answer, the shot is treated as carrying a screen and gets replaced by
+    the operator's footage -- the safe error for this rule is showing the real
+    game where no phone was, never an invented screen where one was.
+    """
+    reservation = _record_llm_cost(
+        conn, asset_id, "qa_device_screen", GATE_LLM_RESERVED_USD, ref
+    )
+    try:
+        result = _classify(
+            classifier or _default_classifier,
+            inspection_copy(frame_path),
+            prompt=DEVICE_SCREEN_PROMPT,
+            schema=DeviceScreenResult,
+            on_cost=_cost_sink(conn, reservation) if conn is not None else None,
+        )
+    except Exception:  # noqa: BLE001 -- see the docstring: fail toward "yes"
+        return True
+    if isinstance(result, DeviceScreenResult):
+        return bool(result.device_screen_visible)
+    # Only an injected stub answers with a different schema (the production
+    # classifier is schema-constrained and raises instead). A stub that does
+    # not know this question has not looked, so it is not evidence of a phone.
+    return False
+
+
 @dataclasses.dataclass
 class _LedgerReservation:
     """

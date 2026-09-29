@@ -1870,30 +1870,25 @@ def _unfilled_fraction(gameplay: Any, path: str, kind: str) -> float:
         except Exception:  # noqa: BLE001 -- an unreadable file is not a finding
             return 0.0
 
-    import subprocess
-    import tempfile
-
-    from ops.child_env import ffmpeg_env
-    from ops.install_ffmpeg import FFMPEG
+    # ACROSS THE WHOLE CUT, not at fixed seconds (2026-09-29). Sampling at
+    # `_UNFILLED_SAMPLE_TIMES` missed Gin Rummy Super items 95 and 97, both
+    # published with pink phone screens: a shot that falls between the fixed
+    # marks, or after the last one, is never looked at. Twelve frames spread
+    # evenly over the cut see every shot of a 5-6 shot reel at least twice.
+    from generation import gameplay_video
 
     worst = 0.0
-    with tempfile.TemporaryDirectory(prefix="unfilled-") as work:
-        for at_s in _UNFILLED_SAMPLE_TIMES:
-            frame = pathlib.Path(work) / f"f{at_s}.jpg"
-            try:
-                subprocess.run(
-                    [str(FFMPEG), "-y", "-ss", str(at_s), "-i", str(path),
-                     "-frames:v", "1", str(frame)],
-                    capture_output=True,
-                    env=ffmpeg_env(),
-                    timeout=30,
-                )
-                if not frame.is_file():
-                    continue
-                with Image.open(frame) as still:
-                    worst = max(worst, gameplay.unfilled_screen_fraction(still))
-            except Exception:  # noqa: BLE001 -- see the docstring
-                continue
+    try:
+        stream = gameplay_video._probe(pathlib.Path(path))
+        for frame in gameplay_video._frames(
+            pathlib.Path(path),
+            stream,
+            fps=gameplay_video._sample_fps(stream, 12),
+            count=12,
+        ):
+            worst = max(worst, gameplay.unfilled_screen_fraction(frame))
+    except Exception:  # noqa: BLE001 -- see the docstring
+        return worst
     return worst
 
 

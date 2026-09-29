@@ -310,6 +310,34 @@ def _refuse_unsupported_format(conn: Any, content_item_id: int) -> None:
         )
 
 
+def _refuse_video_without_recording(
+    conn: Any, asset_id: int, content_item_id: int
+) -> None:
+    """
+    Fail before any spend when a game asset's video could not show the game.
+
+    An asset with a `gameplay:` block puts phones in its videos, and step 5b
+    fills or replaces every phone shot from the approved recording. If the
+    recording or its approved window is missing, that repair has nothing to
+    work with -- and the alternative is the magenta or invented screen the
+    operator ruled out. Refusing now costs nothing; refusing after the render
+    would throw away paid credits (operator, 2026-09-29). An asset with no
+    gameplay block has no phone rule and passes.
+    """
+    slug = _asset_slug_for_id(conn, asset_id)
+    config = gameplay.gameplay_config(slug)
+    if config is None:
+        return
+    recording = gameplay_video.recording_for(content_item_id, slug)
+    if recording is None or config.window_for(recording) is None:
+        raise gameplay.GameplayUnavailable(
+            f"{slug} declares gameplay but has no readable, approved screen "
+            f"recording (gameplay.video with usable_from/usable_to, file present "
+            f"under {config.directory / 'video'}). Refusing video item "
+            f"{content_item_id} before any credit is spent."
+        )
+
+
 def _asset_slug_for_id(conn: Any, asset_id: int) -> str:
     """
     The slug `qa_gates` needs to load the binding compliance record.
@@ -658,6 +686,11 @@ def generate_variant(
     # Before the workspace, before pricing, before any row: a format this
     # pipeline cannot make is refused while refusing is still free.
     _refuse_unsupported_format(conn, content_item_id)
+    if kind == "video":
+        # Same reason, same place: a video for a game asset whose recording
+        # cannot be read would reach step 5b with nothing to put on its phones.
+        # Refused HERE, before a credit is spent, rather than after the render.
+        _refuse_video_without_recording(conn, asset_id, content_item_id)
     port = port if port is not None else HiggsfieldCLI(conn=conn)
     work = pathlib.Path(
         work_dir or tempfile.mkdtemp(prefix=f"genvariant-{content_item_id}-")
@@ -963,40 +996,64 @@ def generate_variant(
     # ORIENTATION, so `place_gameplay_clip` can still raise on a clip the
     # pre-check passed -- the same infinite loop, one lane over.
     try:
-        if shows_gameplay and kind == "video":
+        if kind == "video" and downloaded:
+            # EVERY SHOT OF EVERY GAME VIDEO, REPAIRED RATHER THAN DISCARDED
+            # (operator, 2026-09-29). No longer gated on `shows_gameplay`: the
+            # flag was never what put a phone in a shot, and item 103 published
+            # with purple screens and an invented one while the old block asked
+            # it. `repair_clip` decides per shot from the prompt AND the pixels:
+            # a keyed screen gets the recording placed on it, and a shot that
+            # cannot show the real game on its phone -- invented screen, blank
+            # or purple frames left after placement, phone held the wrong way --
+            # is swapped for the approved recording itself. Local encode time
+            # only; the paid render is kept and no re-roll is spent.
             slug = _asset_slug_for_id(conn, asset_id)
             config = gameplay.gameplay_config(slug)
-            recording = gameplay_video.recording_for(content_item_id, slug)
-            window = (
-                config.window_for(recording)
-                if recording is not None and config is not None
-                else None
-            )
-            if window is not None:
-                # PER CLIP, NOT PER CUT (2026-09-22). A cut legitimately mixes shots
-                # with a phone in them and shots without -- item 89 was four keyed
-                # clips and two of a physical card table -- and
-                # `place_gameplay_clip` raises `NoScreenInClip` on a shot with no
-                # key, correctly, since a scene with a little magenta in a corner is
-                # not a phone. Placing blindly across the whole cut therefore turned
-                # a repairable mixed cut into an aborted variant. Asked per clip,
-                # the keyed shots get real gameplay and the rest are left as shot.
-                placed: list[pathlib.Path] = []
-                for index, clip in enumerate(downloaded):
-                    if not gameplay_video.clip_has_key_screen(clip):
-                        placed.append(clip)
-                        continue
-                    placed.append(
-                        gameplay_video.place_gameplay_clip(
-                            clip,
-                            recording,
-                            work / f"gameplay-{job_id}-{index:02d}.mp4",
-                            require_orientation=config.required_orientation("phone"),
-                            fit=config.fit,
-                            window=window,
-                        )
+            if config is not None:
+                recording = gameplay_video.recording_for(content_item_id, slug)
+                window = (
+                    config.window_for(recording) if recording is not None else None
+                )
+                if window is None:
+                    # Unreachable after `_refuse_video_without_recording`, kept
+                    # because silently skipping here is how magenta shipped.
+                    raise gameplay.GameplayUnavailable(
+                        f"{slug} has no approved screen-recording window; a video "
+                        f"cannot put the real game on its phones."
                     )
-                downloaded = placed
+                repaired: list[pathlib.Path] = []
+                for index, clip in enumerate(downloaded):
+                    result = gameplay_video.repair_clip(
+                        clip,
+                        recording,
+                        work,
+                        window=window,
+                        prompt=prompts[index] if index < len(prompts) else None,
+                        require_orientation=config.required_orientation("phone"),
+                        fit=config.fit,
+                        tag=f"{job_id}-{index:02d}",
+                        # A shot that looks phone-free is LOOKED AT before it
+                        # ships: one Haiku call, ledgered. See
+                        # `qa_gates.frame_shows_a_device_screen`.
+                        device_check=lambda strip, _i=index: qa_gates.frame_shows_a_device_screen(
+                            conn,
+                            asset_id,
+                            strip,
+                            ref=f"device_screen:{content_item_id}:{_i}",
+                            classifier=classifier,
+                        ),
+                    )
+                    if result.action != "untouched":
+                        _log_event(
+                            conn,
+                            "generation.clip_repaired",
+                            content_item_id=content_item_id,
+                            clip_index=index,
+                            action=result.action,
+                            reason=result.reason,
+                        )
+                    repaired.append(result.path)
+                downloaded = repaired
         elif shows_gameplay:
             slug = _asset_slug_for_id(conn, asset_id)
             config = gameplay.gameplay_config(slug)

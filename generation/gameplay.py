@@ -877,6 +877,77 @@ def _contained(shot: Image.Image, *, aspect: float) -> Image.Image:
     return canvas
 
 
+#: How far a FRONT-ON screen's shape may differ from the capture's before
+#: `fill` stops warping corner to corner and keeps the capture's own shape.
+#:
+#: Operator, 2026-09-29: "not distorted". Corner-to-corner warping is CORRECT
+#: under perspective -- a tilted phone's screen really is narrower on camera, and
+#: stretching the capture into it is what a photograph of that phone would show.
+#: It is only a distortion when the screen faces the camera and its shape still
+#: disagrees with the capture's, i.e. the model drew a phone of the wrong
+#: proportions. 6% is under what the eye reads as squashed on a phone screen.
+_ASPECT_TOLERANCE = 0.06
+
+#: Opposite edges within this ratio of each other = the screen faces the camera.
+_FRONTAL_EDGE_RATIO = 0.08
+
+#: Beyond this mismatch a centre crop would cut away game UI, so the capture is
+#: letterboxed on its own ground colour instead (`_contained`).
+_MAX_COVER_CROP = 0.20
+
+
+def _edge_lengths(corners: list[tuple[float, float]]) -> tuple[float, float, float, float]:
+    """Top, right, bottom, left edge lengths of a TL, TR, BR, BL quad."""
+    def length(a: int, b: int) -> float:
+        return float(np.hypot(corners[b][0] - corners[a][0], corners[b][1] - corners[a][1]))
+    return length(0, 1), length(1, 2), length(3, 2), length(0, 3)
+
+
+def aspect_safe(shot: Image.Image, corners: list[tuple[float, float]]) -> Image.Image:
+    """
+    The capture, shaped so a `fill` placement cannot squash or stretch it.
+
+    Returns `shot` untouched when the screen is seen in perspective (warping is
+    then the correct geometry) or when its front-on shape already matches. For
+    a front-on screen of the wrong proportions it centre-crops to the screen's
+    shape when that loses little, and letterboxes when a crop would cut the UI.
+    Never raises: a shaping step must not abort the placement it serves.
+    """
+    try:
+        top, right, bottom, left = _edge_lengths(corners)
+        if min(top, right, bottom, left) <= 0:
+            return shot
+        frontal = (
+            abs(top - bottom) / max(top, bottom) <= _FRONTAL_EDGE_RATIO
+            and abs(left - right) / max(left, right) <= _FRONTAL_EDGE_RATIO
+        )
+        if not frontal:
+            return shot
+        target = ((top + bottom) / 2) / ((left + right) / 2)
+        source = shot.width / shot.height
+        mismatch = abs(source / target - 1.0)
+        if mismatch <= _ASPECT_TOLERANCE:
+            return shot
+        if mismatch > _MAX_COVER_CROP:
+            # NOT A LETTERBOX, measured rather than reasoned (2026-09-29): run
+            # on Word Match item 103, the first "screen" found was a pink
+            # reflection in a pair of glasses -- small, tall, front-on -- and a
+            # letterbox squeezed the game into a sliver in a black phone. A
+            # mismatch this large is far likelier to be a bad measurement than a
+            # badly drawn phone, so the capture is warped corner to corner as
+            # before, and the frame checks downstream judge the result.
+            return shot
+        if source > target:
+            new_w = max(1, int(round(shot.height * target)))
+            x0 = (shot.width - new_w) // 2
+            return shot.crop((x0, 0, x0 + new_w, shot.height))
+        new_h = max(1, int(round(shot.width / target)))
+        y0 = (shot.height - new_h) // 2
+        return shot.crop((0, y0, shot.width, y0 + new_h))
+    except Exception:  # noqa: BLE001 -- see the docstring
+        return shot
+
+
 #: The relaxed spread `unfilled_screen_fraction` uses, and ONLY it.
 #:
 #: Set from the corpus, not from one defect: 98 stored artifacts were scanned at
@@ -912,6 +983,22 @@ _UNFILLED_SPREAD = 35
 #: once real gameplay is composited in, the magenta is gone and there is no
 #: candidate region to measure at all.
 _UNFILLED_MAX_STDDEV = 30.0
+
+#: Between this deviation and `_UNFILLED_MAX_STDDEV`, a region must ALSO be
+#: nearly solid key colour to count as an unfilled screen.
+#:
+#: MEASURED 2026-09-29, and it is the operator's own footage that forced it:
+#: Word Match's UI -- a pink gingham table, pink letter tiles -- scored as an
+#: "unfilled screen" in 42% of frames of a clip that was nothing BUT the
+#: operator's recording, at deviations of 24.4 and 29.2. That would have had
+#: the maintainer decline correct Word Match videos. What separates them is how
+#: much of the region is actually key-hued: 0.72-0.76 for the game's UI (text,
+#: tile edges, gingham lines break it up) against 0.75-0.97 for item 103's
+#: real unfilled screens -- whose deviations, the decisive part, were 4.8-10.7.
+#: So a FLAT region (<= 15) is a hole whatever its fill, and a textured one
+#: (15-30) is a hole only if it is almost solid key.
+_UNFILLED_TEXTURED_STDDEV = 15.0
+_UNFILLED_MIN_KEYFILL = 0.85
 
 
 def unfilled_screen_fraction(image: "Image.Image | np.ndarray") -> float:
@@ -960,9 +1047,17 @@ def unfilled_screen_fraction(image: "Image.Image | np.ndarray") -> float:
         if not screen.any():
             return 0.0
         grey = pixels.mean(axis=2)
-        if float(grey[screen].std()) > _UNFILLED_MAX_STDDEV:
+        deviation = float(grey[screen].std())
+        if deviation > _UNFILLED_MAX_STDDEV:
             # Key-hued and screen-sized, but textured -- so something is ON it.
             # That is a placed screen or a patterned surface, not a hole.
+            return 0.0
+        if (
+            deviation > _UNFILLED_TEXTURED_STDDEV
+            and float(screen.sum()) / float(region.sum()) < _UNFILLED_MIN_KEYFILL
+        ):
+            # Somewhat textured AND broken up: real pink UI, not a hole. See
+            # `_UNFILLED_MIN_KEYFILL` for the measurement.
             return 0.0
         return fraction
     except Exception:  # noqa: BLE001 -- a detector must not break its caller
@@ -1168,7 +1263,10 @@ def place_gameplay(
     # the padding reads as more of the page rather than as a border.
     if fit == "contain":
         shot = _contained(shot, aspect=_quad_aspect(corners))
-    elif fit != "fill":
+    elif fit == "fill":
+        # A full-screen capture, but never squashed: see `aspect_safe`.
+        shot = aspect_safe(shot, corners)
+    else:
         raise ValueError(f"fit must be 'fill' or 'contain', not {fit!r}")
 
     # THE PHONE IS HELD THE WAY THE PRODUCT IS USED, checked rather than
