@@ -367,6 +367,27 @@ def _log_credit_refusal(
     )
 
 
+def _window_predicate(window_days: int) -> tuple[str, tuple]:
+    """
+    The `recorded_at` condition for the configured spend period, with params.
+
+    `calendar_month` (operator, 2026-10-01: budgets reset on the 1st and run
+    for the calendar month) counts from 00:00 on the 1st in Europe/Malta;
+    `rolling` counts the last `window_days`. ONE helper for every window query
+    in this module, so the cap and the funded-asset count cannot disagree
+    about which period they measure.
+    """
+    from config import settings
+
+    if settings.get_spend_cap_period(refresh=True) == "calendar_month":
+        return (
+            "recorded_at >= (date_trunc('month', now() AT TIME ZONE %s) "
+            "AT TIME ZONE %s)",
+            (settings.SPEND_CAP_TIMEZONE, settings.SPEND_CAP_TIMEZONE),
+        )
+    return "recorded_at > now() - make_interval(days => %s)", (window_days,)
+
+
 def rolling_spend(
     conn: psycopg.Connection, asset_id: int | None, window_days: int
 ) -> Decimal:
@@ -385,14 +406,12 @@ def rolling_spend(
     NULL compared against the cap is neither greater nor less, so the guard
     would fall through and permit the launch for entirely the wrong reason.
     """
+    window_sql, window_params = _window_predicate(window_days)
     row = conn.execute(
-        """
-        SELECT COALESCE(SUM(amount_usd), 0)
-          FROM cost_ledger
-         WHERE (%s::bigint IS NULL OR asset_id = %s::bigint)
-           AND recorded_at > now() - make_interval(days => %s)
-        """,
-        (asset_id, asset_id, window_days),
+        "SELECT COALESCE(SUM(amount_usd), 0) FROM cost_ledger "
+        " WHERE (%s::bigint IS NULL OR asset_id = %s::bigint) "
+        f"  AND {window_sql}",
+        (asset_id, asset_id, *window_params),
     ).fetchone()
     return row[0]
 
@@ -421,13 +440,11 @@ def _funded_asset_count(conn: psycopg.Connection, window_days: int) -> int:
     #
     # COUNT never returns NULL, so no COALESCE is needed around it; the floor is
     # for the empty ledger, where the count is legitimately 0.
+    window_sql, window_params = _window_predicate(window_days)
     row = conn.execute(
-        """
-        SELECT GREATEST(1, COUNT(DISTINCT asset_id))
-          FROM cost_ledger
-         WHERE recorded_at > now() - make_interval(days => %s)
-        """,
-        (window_days,),
+        f"SELECT GREATEST(1, COUNT(DISTINCT asset_id)) FROM cost_ledger "
+        f" WHERE {window_sql}",
+        window_params,
     ).fetchone()
     return int(row[0])
 

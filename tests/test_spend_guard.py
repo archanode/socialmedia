@@ -1,4 +1,4 @@
-"""
+﻿"""
 REQ-009's ledger half: the spend circuit breaker, at the only place stages launch.
 
 ROADMAP Phase 1 success criterion 5 is one sentence -- "a seeded over-cap
@@ -54,6 +54,19 @@ STAGE_NAME = "spendguard-work"
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def rolling_period(monkeypatch):
+    """
+    Pin the ROLLING window for this module's window tests.
+
+    The live invariants say `calendar_month` since 2026-10-01; the tests below
+    are about the rolling arithmetic and seed spend "N days ago", which means
+    nothing to a calendar month. Calendar-month behaviour has its own tests
+    at the bottom, which override this.
+    """
+    monkeypatch.setattr(settings, "get_spend_cap_period", lambda **_: "rolling")
 
 
 @pytest.fixture()
@@ -634,3 +647,57 @@ def test_the_refusal_names_the_ceiling_it_actually_used():
     with pytest.raises(SpendCapExceeded) as excinfo:
         check_spend_cap(_LedgerConn(900, 3), None, Decimal("300"), 30)
     assert "900" in str(excinfo.value)
+
+
+# ---------------------------------------------------------------------------
+# Calendar-month period (operator, 2026-10-01: budgets reset on the 1st)
+# ---------------------------------------------------------------------------
+
+
+def _seed_at(conn, asset: int, amount: str, ts_sql: str) -> None:
+    conn.execute(
+        "INSERT INTO cost_ledger (asset_id, agent_role, provider, category, "
+        f"amount_usd, recorded_at) VALUES (%s, 'researcher', 'anthropic', 'llm', %s, {ts_sql})",
+        (asset, Decimal(amount)),
+    )
+
+
+def test_a_calendar_month_counts_only_spend_since_the_first(
+    clean_b5_tables, asset_id, monkeypatch
+):
+    monkeypatch.setattr(settings, "get_spend_cap_period", lambda **_: "calendar_month")
+    conn = clean_b5_tables
+    month_start = (
+        "(date_trunc('month', now() AT TIME ZONE 'Europe/Malta') AT TIME ZONE 'Europe/Malta')"
+    )
+    _seed_at(conn, asset_id, "90.00", f"{month_start} - interval '1 minute'")  # last month
+    _seed_at(conn, asset_id, "3.00", f"{month_start} + interval '1 minute'")   # this month
+    assert check_spend_cap(conn, asset_id, Decimal("100.00"), 30) == Decimal("3.0000")
+
+
+def test_a_calendar_month_ignores_the_rolling_window_length(
+    clean_b5_tables, asset_id, monkeypatch
+):
+    # Whatever window_days says, the month boundary decides.
+    monkeypatch.setattr(settings, "get_spend_cap_period", lambda **_: "calendar_month")
+    conn = clean_b5_tables
+    _seed_at(conn, asset_id, "4.00", "now()")
+    assert check_spend_cap(conn, asset_id, Decimal("100.00"), 1) == Decimal("4.0000")
+    assert check_spend_cap(conn, asset_id, Decimal("100.00"), 365) == Decimal("4.0000")
+
+
+#: The real getter, captured at import -- before the autouse fixture swaps it.
+_REAL_PERIOD = settings.get_spend_cap_period
+
+
+def test_an_unknown_period_refuses_rather_than_guessing(monkeypatch):
+    monkeypatch.setattr(
+        settings, "load_invariants", lambda **_: {"spend_cap_period": "fortnightly"}
+    )
+    with pytest.raises(settings.InvariantNotSet):
+        _REAL_PERIOD()
+
+
+def test_an_absent_period_keeps_the_rolling_breaker(monkeypatch):
+    monkeypatch.setattr(settings, "load_invariants", lambda **_: {})
+    assert _REAL_PERIOD() == "rolling"

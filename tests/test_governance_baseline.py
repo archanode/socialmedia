@@ -62,6 +62,8 @@ from config import settings
 RATIFIED: dict[str, object] = {
     "spend_cap_usd": 400,
     "spend_cap_window_days": 30,
+    # Operator, 2026-10-01: budgets reset on the 1st of each calendar month.
+    "spend_cap_period": "calendar_month",
     "playbook_rule_threshold": 0.80,
     "exploration_floor": 0.15,
     "pairwise_correlation_ceiling": 0.15,
@@ -88,6 +90,14 @@ def test_a_governance_value_has_not_drifted(key):
         f"stopped existing, and every getter that reads it now falls back to a "
         f"default nobody ratified."
     )
+    if isinstance(RATIFIED[key], str):
+        # A named mode (e.g. `spend_cap_period`), compared as the word it is.
+        assert str(live[key]).strip().lower() == RATIFIED[key], (
+            f"{key} is {live[key]!r} in config/invariants.yaml but this baseline "
+            f"ratifies {RATIFIED[key]!r}. Was this deliberate, and does the "
+            f"commit say so?"
+        )
+        return
     assert float(live[key]) == pytest.approx(float(RATIFIED[key])), (
         f"{key} is {live[key]!r} in config/invariants.yaml but this baseline "
         f"ratifies {RATIFIED[key]!r}.\n\n"

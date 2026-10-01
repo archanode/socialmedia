@@ -232,6 +232,36 @@ def get_spend_cap(*, refresh: bool = False) -> tuple[Decimal, int]:
     return Decimal(str(cap)), int(window)
 
 
+#: The two ways the REQ-009 window can be measured. `calendar_month` is the
+#: operator's budget model (2026-10-01): "all projects budgets resets today and
+#: is for one calendar month from today, resetting every month".
+SPEND_CAP_PERIODS = ("rolling", "calendar_month")
+
+#: Whose calendar a `calendar_month` window follows. The operator is in Malta,
+#: and "resets on the 1st" means the 1st there, not in UTC two hours earlier.
+SPEND_CAP_TIMEZONE = "Europe/Malta"
+
+
+def get_spend_cap_period(*, refresh: bool = False) -> str:
+    """
+    How the spend window is measured: `rolling` (the last `window_days`) or
+    `calendar_month` (since 00:00 on the 1st, Europe/Malta).
+
+    Absent means `rolling`, the behaviour before this key existed -- so an
+    older invariants file keeps its breaker exactly as it was. An unknown
+    value raises rather than guessing: a typo here would silently redefine the
+    cap, which is the failure `get_spend_cap` refuses for the same reason.
+    """
+    value = load_invariants(refresh=refresh).get("spend_cap_period") or "rolling"
+    value = str(value).strip().lower()
+    if value not in SPEND_CAP_PERIODS:
+        raise InvariantNotSet(
+            f"spend_cap_period {value!r} in config/invariants.yaml is not one of "
+            f"{SPEND_CAP_PERIODS}. Refusing to guess how the cap is measured."
+        )
+    return value
+
+
 def get_exploration_floor() -> float:
     """Minimum exploration share. Fail-closed -- raises when unset."""
     value = load_invariants().get("exploration_floor")

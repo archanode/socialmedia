@@ -50,6 +50,24 @@
 spend_cap_usd: 400
 spend_cap_window_days: 30
 
+# --- How the window is measured (operator, 2026-10-01) ------------------------
+# "today is october 1st, meaning new month, all projects budgets resets today
+# and is for one calendar month from today, resetting every month."
+#
+# calendar_month: each asset's spend counts from 00:00 on the 1st of the month,
+# Europe/Malta, and resets on the next 1st. The $400 is unchanged -- what moved
+# is the PERIOD it is measured over. `spend_cap_window_days` is kept because
+# `rolling` (the previous behaviour, and the default when this key is absent)
+# still uses it.
+#
+# WHAT THIS COSTS, stated rather than implied: on a rolling window, spend
+# spreads evenly; on a calendar month, an asset can spend its whole $400 early
+# and then generate nothing until the 1st. The breaker still stops it at $400
+# per asset per month; it is the pacing inside the month that is no longer
+# smoothed. Measured the day it was set: ginrummysuper hit $400.70 of $400 on
+# the rolling window at 16:20 UTC on 2026-10-01 and was refused.
+spend_cap_period: calendar_month
+
 # --- Higgsfield credit -> USD (REQ-009, feeds the same breaker) --------------
 # Generation is billed in CREDITS against a monthly subscription allowance, not
 # in dollars per call, so `cost_ledger.amount_usd` needs a conversion and the
