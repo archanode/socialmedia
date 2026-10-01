@@ -1022,6 +1022,7 @@ def generate_variant(
                         f"cannot put the real game on its phones."
                     )
                 repaired: list[pathlib.Path] = []
+                pool = gameplay_video.approved_segments(slug)
                 for index, clip in enumerate(downloaded):
                     result = gameplay_video.repair_clip(
                         clip,
@@ -1042,6 +1043,7 @@ def generate_variant(
                             ref=f"device_screen:{content_item_id}:{_i}",
                             classifier=classifier,
                         ),
+                        substitute_pool=pool,
                     )
                     if result.action != "untouched":
                         _log_event(

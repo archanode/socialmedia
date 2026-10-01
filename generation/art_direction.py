@@ -1056,6 +1056,18 @@ def gameplay_direction_block(asset_slug: str | None, kind: str | None = None) ->
         "so anything you draw there is thrown away or, worse, published.",
         "- Natural glare ACROSS the magenta is welcome and survives onto the "
         "capture. A screen with no light on it reads as a sticker.",
+        # Operator, 2026-09-29: "not distorted". Measured 2026-10-01 on Gin
+        # Rummy Super item 267: five of six shots put the phone FLAT ON A TABLE
+        # seen from table height, its screen 3.7-8.5x wider on camera than the
+        # recording (2.21:1). The game cannot go onto that undistorted, so each
+        # such shot is swapped for plain footage -- and a cut of swaps is a cut
+        # of the same footage, which the duplicate gate refuses. Directing the
+        # angle here is cheaper than repairing it after the render is paid for.
+        "- THE SCREEN FACES THE CAMERA. Held up in the hands, screen roughly "
+        "square-on to the lens -- an over-the-shoulder view or a slight tilt is "
+        "fine. Never a phone lying flat on a table seen from table height, and "
+        "never edge-on: a screen seen that steeply cannot show the game without "
+        "distorting it, and that shot is replaced afterwards.",
     ]
     if orientation == "portrait":
         lines.append(

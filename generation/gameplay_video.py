@@ -37,7 +37,7 @@ import pathlib
 import shutil
 import subprocess
 from dataclasses import dataclass
-from typing import Callable
+from typing import Callable, Sequence
 
 import numpy as np
 from PIL import Image
@@ -197,6 +197,25 @@ def segment_for(content_item_id: int, asset_slug: str):
         "big",
     )
     return approved[seed % len(approved)]
+
+
+def approved_segments(asset_slug: str) -> list[tuple[pathlib.Path, tuple[float, float]]]:
+    """
+    Every approved `(recording, (from, to))` this asset has, files present.
+
+    The pool a swapped shot is cut from (`repair_clip`'s `substitute_pool`).
+    Only reviewed segments, for `segment_for`'s reason: the folder is the drop
+    box and the config is the review.
+    """
+    config = gameplay.gameplay_config(asset_slug)
+    if config is None:
+        return []
+    folder = config.directory / "video"
+    return [
+        (folder / s.file, (s.start, s.end))
+        for s in config.video_segments
+        if (folder / s.file).is_file()
+    ]
 
 
 def trim(
@@ -807,7 +826,11 @@ _MAX_APPARENT_SQUASH = 1.7
 
 #: The shortest edge of a pair over its opposite, below which the screen is
 #: seen too steeply (strong keystone) to carry legible gameplay.
-_MIN_KEYSTONE = 0.65
+_MIN_KEYSTONE = 0.45  # 0.65 swapped a good handheld shot (item 267, 0.48-0.70: fingers over the edges)
+
+#: Share of sampled screen frames that must be too steep before the shot is
+#: swapped. Half: see `repair_clip` for the transient-frame case that set it.
+_MAX_OBLIQUE_SHARE = 0.5
 
 
 def _too_oblique(corners: list[tuple[float, float]], recording_aspect: float) -> bool:
@@ -904,6 +927,7 @@ def repair_clip(
     fit: str,
     tag: str,
     device_check: "Callable[[pathlib.Path], bool] | None" = None,
+    substitute_pool: "Sequence[tuple[pathlib.Path, tuple[float, float]]] | None" = None,
 ) -> ClipRepair:
     """
     Make one generated shot obey the phone-screen rule without re-rendering it.
@@ -925,8 +949,18 @@ def repair_clip(
     device = gameplay.prompt_shows_a_device(prompt) or gameplay.prompt_directs_the_key(prompt)
 
     def substitute(reason: str) -> ClipRepair:
+        # FROM EVERY APPROVED SEGMENT, not just this item's one window
+        # (2026-10-01): swaps cut from the same 20 seconds made whole videos
+        # identical, and the duplicate gate refused them -- paid renders lost.
+        # Chosen per shot from its own tag, so a cut's swaps differ.
+        source, source_window = recording_path, window
+        if substitute_pool:
+            import hashlib
+
+            seed = int.from_bytes(hashlib.sha256(tag.encode()).digest()[:4], "big")
+            source, source_window = substitute_pool[seed % len(substitute_pool)]
         path = substitute_with_recording(
-            clip, recording_path, work / f"substitute-{tag}.mp4", window=window
+            clip, source, work / f"substitute-{tag}.mp4", window=source_window
         )
         return ClipRepair(path=path, action="substituted", reason=reason)
 
@@ -959,9 +993,11 @@ def repair_clip(
         return substitute("some frames carry a purple screen placement cannot locate")
 
     # A screen seen nearly edge-on cannot show the game undistorted, however
-    # correct the warp (item 201's last shot, 2026-09-29). Any such frame
-    # sends the whole shot to the footage itself.
-    if oblique_screen_share(clip, pathlib.Path(recording_path)) > 0.0:
+    # correct the warp (item 201's last shot, 2026-09-29). A MAJORITY of
+    # sampled frames, not any one: measured 2026-10-01 on item 267, a
+    # handheld shot read as steep only in its first frames while the phone
+    # moved into position, and "any frame" swapped the whole good shot.
+    if oblique_screen_share(clip, pathlib.Path(recording_path)) > _MAX_OBLIQUE_SHARE:
         return substitute("the screen is seen too steeply to show the game undistorted")
 
     try:
