@@ -94,6 +94,38 @@ MIN_DISPLAY = 3
 #: lengths and says something different rather than something thinner.
 MIN_RUNGS = 3
 
+#: Hook and call-to-action variants, chosen per item by seed (2026-10-01).
+#:
+#: WHY THEY VARY: identical words on every card are part of what made the cards
+#: identical, and the operator asked for redesigned cards that "actually
+#: differ" and use "what we learnt so far to increase engagement". What was
+#: learnt is thin and is stated as thin: 8 scored word-match posts, the top two
+#: both story cards on Facebook (87th percentile, n=2 -- an anecdote, not a
+#: finding). So every variant here is a HYPOTHESIS the learning loop scores,
+#: built only from priors already in the asset record: the duel is "the core
+#: differentiator"; a question with a typed answer is the comment lever the
+#: guide names. No value language -- nothing is awarded, nothing is won.
+DUEL_HOOKS: tuple[str, ...] = (
+    "Same letters. Same sixty seconds.",
+    "Which word would YOU play?",
+    "Two players. One rack. Who took it?",
+)
+DUEL_CTAS: tuple[str, ...] = (
+    "Think fast, spell sharp.",
+    "Pick a side in the comments.",
+    "Can you beat both? Drop your word below.",
+)
+LADDER_HOOKS: tuple[str, ...] = (
+    "{rungs} rungs. One to go.",
+    "Can you climb to {withheld} letters?",
+    "Finish the ladder.",
+)
+LADDER_CTAS: tuple[str, ...] = (
+    "Best word in the comments. No dictionaries.",
+    "Your {withheld}-letter word goes below.",
+    "Answer in the comments. No peeking.",
+)
+
 
 @dataclasses.dataclass(frozen=True)
 class DuelStory:
@@ -287,8 +319,8 @@ def _duel(
         letters=puzzle.letters,
         yours=yours,
         theirs=theirs,
-        headline="Same letters. Same sixty seconds.",
-        cta="Think fast, spell sharp.",
+        headline=DUEL_HOOKS[_seed(asset_slug, "duel_hook", content_item_id) % len(DUEL_HOOKS)],
+        cta=DUEL_CTAS[_seed(asset_slug, "duel_cta", content_item_id) % len(DUEL_CTAS)],
     )
 
 
@@ -313,10 +345,41 @@ def _ladder(
         )
     if len(rungs) < MIN_RUNGS or not _displayable(rungs):
         return None
+    withheld = len(puzzle.pangram)
+    fill = {"rungs": len(rungs), "withheld": withheld}
     return LadderStory(
         letters=puzzle.letters,
         rungs=tuple(rungs),
-        withheld=len(puzzle.pangram),
-        headline=f"{len(rungs)} rungs. One to go.",
-        cta="Best word in the comments. No dictionaries.",
+        withheld=withheld,
+        headline=LADDER_HOOKS[
+            _seed(asset_slug, "ladder_hook", content_item_id) % len(LADDER_HOOKS)
+        ].format(**fill),
+        cta=LADDER_CTAS[
+            _seed(asset_slug, "ladder_cta", content_item_id) % len(LADDER_CTAS)
+        ].format(**fill),
     )
+
+
+def look_seed(content_item_id: int, asset_slug: str = "word-match") -> int:
+    """The seed for a card's fine variation (split angle, glow spot, ghost letter)."""
+    return _seed(asset_slug, "story_look", content_item_id)
+
+
+#: The stride `look_index` steps by. Coprime with `puzzle_card.STORY_LOOKS`
+#: (108 = 2^2 x 3^3), so any 108 consecutive item ids get 108 different looks.
+#: tests/test_story_variety.py asserts the coprimality, so a change to the
+#: look count that breaks it fails loudly.
+_LOOK_STRIDE = 7
+
+
+def look_index(content_item_id: int) -> int:
+    """
+    Which of the card looks this item gets -- STEPPED, not hashed.
+
+    A hash picks looks independently, so neighbouring posts collide by chance:
+    measured 2026-10-01, 10 of 49 cards would still have been refused by the
+    duplicate gate in a 2-a-day sequence. Stepping by a stride coprime with the
+    number of looks guarantees consecutive ids differ, which is the property
+    the gate's recent-window comparison actually needs.
+    """
+    return content_item_id * _LOOK_STRIDE

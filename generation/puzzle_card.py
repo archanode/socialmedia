@@ -705,6 +705,178 @@ def _draw_label(
     )
 
 
+# ---------------------------------------------------------------------------
+# STORY CARD LOOKS (operator, 2026-10-01)
+# ---------------------------------------------------------------------------
+#
+# "redesign them to actually differ". Every story card was one layout on one
+# flat ground in one palette, and at two posts a day the phash gate refused
+# nearly every new one as a near-copy of the last (distances 0-4 against a
+# threshold of 5, items 225/231/232/239/243): the gate compares global
+# structure on a downsampled frame, and the letters -- the only thing that
+# changed -- barely register at that scale.
+#
+# So a card's LOOK now varies per item, deterministically (a regenerated item
+# is the post that was approved): a colour scheme, a backdrop that changes the
+# global structure the gate actually measures, and a layout. Every colour pair
+# comes from the brand's own APPROVED pairs and is re-checked against its
+# forbidden list; a kit without these palette keys draws the original card.
+
+#: (ground, headline, second ground or "") as palette keys. Only approved
+#: pairs: match_yellow on stroke_cocoa (8.82) and on word_red (5.18), ink on
+#: duel_teal (10.01); tiles stay keyline_white with ink letters (18.41).
+_STORY_SCHEMES: tuple[tuple[str, str, str], ...] = (
+    ("stroke_cocoa", "match_yellow", "word_red"),
+    ("word_red", "match_yellow", "stroke_cocoa"),
+    ("duel_teal", "ink", ""),
+)
+
+#: Backdrops, chosen because each moves the downsampled structure phash reads.
+#: NO "flat": measured on the first render pass, two flat red duels in the same
+#: layout came out at phash distance 4 -- a flat ground adds no structure, so
+#: two flat cards differ only in their letters, which is the original defect.
+_STORY_BACKDROPS: tuple[str, ...] = ("split", "glow", "ghost")
+
+
+@dataclass(frozen=True)
+class StoryStyle:
+    """One card's look: colour scheme index, backdrop, layout (0 or 1)."""
+
+    scheme: int = 0
+    backdrop: str = "flat"  # the original card; `story_style_for` never picks it
+    layout: int = 0
+    #: Where the tile block sits in the free band: 0 high, 1 centred, 2 low.
+    #: Added after 18 looks still left 10 of 49 cards refused in a simulated
+    #: 2-a-day sequence -- vertical placement moves the downsampled structure
+    #: more than anything else on the card.
+    anchor: int = 1
+    #: Tile face: 0 keyline_white, 1 duel_teal (ink letters; approved 10.01).
+    #: Added because phash reads GREYSCALE, where cocoa and red are the same
+    #: dark -- measured: scheme 0 and 1 cards collided at distance 0-4. The
+    #: tiles are the brightest, largest element on the card, so white against
+    #: teal is the strongest structural change available. A teal-ground scheme
+    #: keeps white tiles (teal on teal would vanish).
+    tiles: int = 0
+
+
+#: How many distinct looks `story_style_for` can return.
+STORY_LOOKS = len(_STORY_SCHEMES) * len(_STORY_BACKDROPS) * 2 * 3 * 2
+
+
+def story_style_for(index: int) -> StoryStyle:
+    """
+    Look number `index` (taken modulo `STORY_LOOKS`): 3 schemes x 3 backdrops
+    x 2 layouts x 3 anchors = 54. Callers step through looks rather than draw
+    them at random (`story_concepts.look_index`), so neighbouring posts differ.
+    """
+    i = index % STORY_LOOKS
+    schemes, backdrops = len(_STORY_SCHEMES), len(_STORY_BACKDROPS)
+    return StoryStyle(
+        scheme=i % schemes,
+        tiles=(i // schemes) % 2,
+        backdrop=_STORY_BACKDROPS[(i // (schemes * 2)) % backdrops],
+        layout=(i // (schemes * 2 * backdrops)) % 2,
+        anchor=(i // (schemes * 2 * backdrops * 2)) % 3,
+    )
+
+
+def _anchored(free: int, style: StoryStyle) -> int:
+    """Offset of the tile block inside `free` pixels of spare band height."""
+    return max(0, free) * style.anchor // 2
+
+
+def _story_palette(kit: BrandKit, style: StoryStyle) -> tuple[_Palette, str | None]:
+    """The card's palette and optional second ground, or the original card's."""
+    ground_key, headline_key, second_key = _STORY_SCHEMES[style.scheme]
+    needed = {ground_key, headline_key} | ({second_key} if second_key else set())
+    if not needed <= set(kit.palette):
+        return _resolve_palette(kit), None
+    for bg in (ground_key, second_key):
+        if bg and kit.pair_is_forbidden(headline_key, bg):
+            raise PuzzleCardRefused(
+                f"story scheme {style.scheme} puts {headline_key} on {bg}, which "
+                f"the brand forbids ({kit.pair_is_forbidden(headline_key, bg)})."
+            )
+    base = _resolve_palette(kit)
+    teal_tiles = (
+        style.tiles == 1
+        and ground_key != "duel_teal"
+        and "duel_teal" in kit.palette
+        and "ink" in kit.palette
+        and not kit.pair_is_forbidden("ink", "duel_teal")
+    )
+    palette = _Palette(
+        ground=kit.color(ground_key, base.ground),
+        headline=kit.color(headline_key, base.headline),
+        tile_face=kit.palette["duel_teal"] if teal_tiles else base.tile_face,
+        tile_letter=kit.palette["ink"] if teal_tiles else base.tile_letter,
+    )
+    return palette, (kit.color(second_key, "") or None) if second_key else None
+
+
+def _blend(a: str, b: str, amount: float) -> tuple[int, int, int]:
+    ra, rb = _hex_to_rgb(a), _hex_to_rgb(b)
+    return tuple(int(round(x + (y - x) * amount)) for x, y in zip(ra, rb))  # type: ignore[return-value]
+
+
+def _paint_backdrop(
+    canvas: Image.Image,
+    style: StoryStyle,
+    palette: _Palette,
+    second: str | None,
+    *,
+    kit: BrandKit,
+    letters: str,
+    seed: int,
+) -> None:
+    """Paint the backdrop. Subtle by design: tiles and type sit on top of it."""
+    width, height = canvas.size
+    draw = ImageDraw.Draw(canvas)
+    backdrop = style.backdrop
+    if backdrop == "split" and not second:
+        backdrop = "glow"  # a scheme with no approved second ground
+    if backdrop == "split":
+        # A diagonal band of the second ground across the lower part. Headline
+        # type is approved on BOTH grounds, so text crossing it stays legible.
+        rise = int(height * (0.30 + (seed % 5) * 0.04))
+        if seed % 2:
+            poly = [(0, height - rise), (width, height - rise // 3), (width, height), (0, height)]
+        else:
+            poly = [(0, height - rise // 3), (width, height - rise), (width, height), (0, height)]
+        draw.polygon(poly, fill=_hex_to_rgb(second))
+    elif backdrop == "glow":
+        # A soft lift of the ground toward white, off-centre.
+        glow = Image.radial_gradient("L").resize((int(width * 1.4), int(width * 1.4)))
+        glow = glow.point(lambda v: int((255 - v) * 0.38))  # strong enough for phash to see
+        cx = int(width * (0.2 + (seed % 7) * 0.1))
+        cy = int(height * (0.25 + (seed % 3) * 0.2))
+        light = Image.new("RGB", glow.size, _blend(palette.ground, "#FFFFFF", 1.0))
+        canvas.paste(light, (cx - glow.width // 2, cy - glow.height // 2), glow)
+    elif backdrop == "ghost":
+        # One giant letter from the set, a faint tone of the ground.
+        letter = letters[seed % len(letters)]
+        font = _font(kit, int(height * 0.85))
+        box = draw.textbbox((0, 0), letter, font=font)
+        x = (width - (box[2] - box[0])) * (seed % 3) / 2 - box[0]
+        y = height * 0.08 - box[1]
+        draw.text((x, y), letter, font=font,
+                  fill=_blend(palette.ground, palette.headline, 0.26))  # visible to phash, still behind the tiles
+
+
+def _draw_vs_badge(canvas: Image.Image, *, kit: BrandKit, centre_y: int, size: int) -> None:
+    """A round VS mark: ink on duel_teal (approved 10.01), else the tile pair."""
+    teal, ink = kit.palette.get("duel_teal"), kit.palette.get("ink")
+    face = _hex_to_rgb(teal) if teal else _hex_to_rgb(_resolve_palette(kit).tile_face)
+    text = _hex_to_rgb(ink) if ink else _hex_to_rgb(_resolve_palette(kit).tile_letter)
+    draw = ImageDraw.Draw(canvas)
+    cx = canvas.width // 2
+    draw.ellipse((cx - size // 2, centre_y - size // 2, cx + size // 2, centre_y + size // 2), fill=face)
+    font = _font(kit, int(size * 0.42))
+    box = draw.textbbox((0, 0), "VS", font=font)
+    draw.text((cx - (box[2] - box[0]) / 2 - box[0], centre_y - (box[3] - box[1]) / 2 - box[1]),
+              "VS", font=font, fill=text)
+
+
 def render_duel_story(
     out_path: str | pathlib.Path,
     *,
@@ -714,9 +886,15 @@ def render_duel_story(
     theirs: str,
     headline: str,
     cta: str | None = None,
+    style: StoryStyle | None = None,
+    seed: int = 0,
 ) -> pathlib.Path:
     """
     The 1v1, drawn as a vertical stand-off: the shared set, then two answers.
+
+    `style` picks the look (see `story_style_for`); None draws the original
+    card. Layout 1 puts the two answers first, a VS mark between them, and the
+    shared set beneath -- the same facts, a different picture.
 
     `letters` is the set both players raced on; `yours` and `theirs` are words
     built from it. The picture says what the product is without a sentence
@@ -741,12 +919,14 @@ def render_duel_story(
             )
 
     _refuse_forbidden_pairs(brand_kit)
-    palette = _resolve_palette(brand_kit)
+    style = style or StoryStyle()
+    palette, second = _story_palette(brand_kit, style)
     spec = LAYOUTS["story"]
     dest = pathlib.Path(out_path)
     dest.parent.mkdir(parents=True, exist_ok=True)
 
     canvas = Image.new("RGB", spec.size, _hex_to_rgb(palette.ground))
+    _paint_backdrop(canvas, style, palette, second, kit=brand_kit, letters=letters, seed=seed)
     width, height = canvas.size
     margin = int(min(width, height) * spec.safe_margin_ratio)
     content_width = width - 2 * margin
@@ -779,7 +959,12 @@ def render_duel_story(
 
     label_gap = int(tile * 0.55)
     block = tile * 3 + label_gap * 2 + int(tile * 1.30)
-    cursor = band_top + max(0, (band_floor - band_top - block) // 2)
+    if style.layout == 1:
+        # The VS mark and the third label make this layout taller; without
+        # counting them a low-anchored block ran into the CTA (seen on the
+        # first render pass, 2026-10-01).
+        block += label_gap + int(tile * 0.60)
+    cursor = band_top + _anchored(band_floor - band_top - block, style)
 
     def row(word: str, centre: int) -> None:
         span = _row_width_for(tile, len(word))
@@ -793,18 +978,35 @@ def render_duel_story(
             left=(width - span) // 2,
         )
 
-    # The shared set, at the top: the thing both players were given.
-    row(letters, cursor + tile // 2)
-    cursor += tile + label_gap
+    if style.layout == 1:
+        # Answers first, a VS mark between them, the shared set beneath.
+        cursor = _draw_label(canvas, "YOU", kit=brand_kit, fill=palette.headline,
+                             top=cursor, margin=margin, content_width=content_width)
+        row(yours, cursor + tile // 2)
+        cursor += tile + label_gap // 2
+        _draw_vs_badge(canvas, kit=brand_kit, centre_y=cursor + label_gap // 2,
+                       size=int(label_gap * 1.6))
+        cursor += label_gap
+        cursor = _draw_label(canvas, "THEM", kit=brand_kit, fill=palette.headline,
+                             top=cursor, margin=margin, content_width=content_width)
+        row(theirs, cursor + tile // 2)
+        cursor += tile + label_gap
+        cursor = _draw_label(canvas, "SAME LETTERS", kit=brand_kit, fill=palette.headline,
+                             top=cursor, margin=margin, content_width=content_width)
+        row(letters, cursor + tile // 2)
+    else:
+        # The shared set, at the top: the thing both players were given.
+        row(letters, cursor + tile // 2)
+        cursor += tile + label_gap
 
-    cursor = _draw_label(canvas, "YOU", kit=brand_kit, fill=palette.headline,
-                         top=cursor, margin=margin, content_width=content_width)
-    row(yours, cursor + tile // 2)
-    cursor += tile + label_gap
+        cursor = _draw_label(canvas, "YOU", kit=brand_kit, fill=palette.headline,
+                             top=cursor, margin=margin, content_width=content_width)
+        row(yours, cursor + tile // 2)
+        cursor += tile + label_gap
 
-    cursor = _draw_label(canvas, "THEM", kit=brand_kit, fill=palette.headline,
-                         top=cursor, margin=margin, content_width=content_width)
-    row(theirs, cursor + tile // 2)
+        cursor = _draw_label(canvas, "THEM", kit=brand_kit, fill=palette.headline,
+                             top=cursor, margin=margin, content_width=content_width)
+        row(theirs, cursor + tile // 2)
 
     if cta:
         logo_column = int(width * spec.logo_width_ratio) + margin
@@ -840,9 +1042,17 @@ def render_ladder_story(
     headline: str,
     withheld: int | None = None,
     cta: str | None = None,
+    style: StoryStyle | None = None,
+    seed: int = 0,
+    letters: str = "",
 ) -> pathlib.Path:
     """
     The same letters solved upward: short words first, the best one withheld.
+
+    `style` picks the look (see `story_style_for`); None draws the original
+    card. Layout 1 steps the rungs diagonally, left to right, so the picture
+    reads as a staircase rather than a centred stack. `letters` (the set)
+    feeds the "ghost" backdrop; without it the rungs' letters are used.
 
     `rungs` are the words, shortest first. `withheld` draws a final row of empty
     slots that long -- the answer the post does not give, which is the thing
@@ -863,12 +1073,15 @@ def render_ladder_story(
         )
 
     _refuse_forbidden_pairs(brand_kit)
-    palette = _resolve_palette(brand_kit)
+    style = style or StoryStyle()
+    palette, second = _story_palette(brand_kit, style)
     spec = LAYOUTS["story"]
     dest = pathlib.Path(out_path)
     dest.parent.mkdir(parents=True, exist_ok=True)
 
     canvas = Image.new("RGB", spec.size, _hex_to_rgb(palette.ground))
+    _paint_backdrop(canvas, style, palette, second, kit=brand_kit,
+                    letters=(letters or "".join(rungs)).upper(), seed=seed)
     width, height = canvas.size
     margin = int(min(width, height) * spec.safe_margin_ratio)
     content_width = width - 2 * margin
@@ -898,9 +1111,15 @@ def render_ladder_story(
     rows = len(rungs) + (1 if withheld else 0)
     gap = int(tile * 0.42)
     block = rows * tile + gap * (rows - 1)
-    cursor = band_top + max(0, (band_floor - band_top - block) // 2)
+    cursor = band_top + _anchored(band_floor - band_top - block, style)
 
-    for word in rungs:
+    def row_left(index: int, span: int) -> int:
+        if style.layout != 1 or rows < 2:
+            return (width - span) // 2
+        # Staircase: each row slides further right, first flush left.
+        return tile_margin + int((tile_width - span) * index / (rows - 1))
+
+    for index, word in enumerate(rungs):
         span = _row_width_for(tile, len(word))
         _draw_tile_row(
             canvas,
@@ -909,7 +1128,7 @@ def render_ladder_story(
             palette=palette,
             centre_y=cursor + tile // 2,
             content_width=span,
-            left=(width - span) // 2,
+            left=row_left(index, span),
         )
         cursor += tile + gap
 
@@ -921,7 +1140,7 @@ def render_ladder_story(
             palette=palette,
             top=cursor,
             content_width=span,
-            left=(width - span) // 2,
+            left=row_left(rows - 1, span),
             tile=tile,
         )
 

@@ -1710,8 +1710,19 @@ def generate_story_variant(
     A THIRD THIN CALLER of `_local_image_variant`, which is what that extraction
     was for. No vendor, no dice roll, no credits.
     """
-    from generation.puzzle_card import render_duel_story, render_ladder_story
-    from generation.story_concepts import DuelStory
+    from generation.puzzle_card import (
+        render_duel_story,
+        render_ladder_story,
+        story_style_for,
+    )
+    from generation.story_concepts import DuelStory, look_index, look_seed
+
+    # A LOOK PER ITEM (operator, 2026-10-01: "redesign them to actually
+    # differ"). Deterministic on the item, so a regenerated card is the card
+    # that was approved; varied across items, so the phash gate stops reading
+    # every story card as a copy of the last. See `puzzle_card.StoryStyle`.
+    seed = look_seed(content_item_id)
+    style = story_style_for(look_index(content_item_id))
 
     if isinstance(story, DuelStory):
         request = {
@@ -1731,6 +1742,8 @@ def generate_story_variant(
             theirs=story.theirs,
             headline=story.headline,
             cta=story.cta,
+            style=style,
+            seed=seed,
         )
         digest = (
             f"{STORY_JOB_TYPE}:duel:{story.letters}:{story.yours}:{story.theirs}"
@@ -1752,6 +1765,9 @@ def generate_story_variant(
             withheld=story.withheld,
             headline=story.headline,
             cta=story.cta,
+            style=style,
+            seed=seed,
+            letters=story.letters,
         )
         digest = (
             f"{STORY_JOB_TYPE}:ladder:{story.letters}:"
