@@ -487,9 +487,12 @@ competitors:
 #
 # It changes FUTURE cascades only. A week already designed is reused, never
 # rebuilt (`_week_already_planned`).
+# PAUSED 2026-10-02: video at 0 until the operator's remade screenshot videos
+# and new video strategy arrive (was image 0.7 / video 0.3). The hard stop is
+# `PAUSED_ASSET_LANES` in orchestrator/stages/generation_stage.py.
 lane_mix:
-  image: 0.7
-  video: 0.3
+  image: 1.0
+  video: 0.0
 
 generation_budget:
   provider: higgsfield_studio

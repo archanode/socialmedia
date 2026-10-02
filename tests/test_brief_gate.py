@@ -352,9 +352,32 @@ def test_an_empty_paused_set_pauses_nothing(two_items, db_conn, monkeypatch):
     from orchestrator.stages import generation_stage
 
     monkeypatch.setattr(generation_stage, "PAUSED_LANES", frozenset())
+    monkeypatch.setattr(generation_stage, "PAUSED_ASSET_LANES", {})
     claimed = generation_stage._claimable_items(
         db_conn, two_items["asset_id"], limit=1
     )
+    assert [c["id"] for c in claimed] == [two_items["video"]]
+
+
+def test_a_per_asset_pause_reaches_only_that_asset(two_items, db_conn, monkeypatch):
+    """
+    Operator 2026-10-02: pause Gin Rummy Super's video, not every asset's.
+    The paused asset's video drops out; any other asset id is untouched.
+    """
+    from orchestrator.stages import generation_stage
+
+    asset_id = two_items["asset_id"]
+    monkeypatch.setattr(generation_stage, "PAUSED_LANES", frozenset())
+    monkeypatch.setattr(
+        generation_stage, "PAUSED_ASSET_LANES", {asset_id: frozenset({"video"})}
+    )
+    claimed = generation_stage._claimable_items(db_conn, asset_id, limit=1)
+    assert [c["id"] for c in claimed] == [two_items["image"]]
+
+    monkeypatch.setattr(
+        generation_stage, "PAUSED_ASSET_LANES", {asset_id + 1: frozenset({"video"})}
+    )
+    claimed = generation_stage._claimable_items(db_conn, asset_id, limit=1)
     assert [c["id"] for c in claimed] == [two_items["video"]]
 
 

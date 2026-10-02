@@ -227,6 +227,16 @@ MAX_ITEMS_PER_TICK = 1
 #: Changing what gets PLANNED is a format-catalogue decision, not this one.
 PAUSED_LANES: frozenset[str] = frozenset()
 
+#: `PAUSED_LANES` for ONE asset, keyed by `assets.id`. Same semantics, narrower
+#: reach: the global set would stop every asset's video to pause one.
+#:
+#: 6 (Gin Rummy Super) video, 2026-10-02. Operator judged the screenshot-based
+#: videos too low quality, deleted every source recording, and is remaking them
+#: alongside a new video strategy; every queued video item was cancelled or
+#: declined the same day. Reopen by removing the entry once the new recordings
+#: and `gameplay.video` config are in place.
+PAUSED_ASSET_LANES: dict[int, frozenset[str]] = {6: frozenset({"video"})}
+
 #: The gates whose refusal is a COIN FLIP about one render, not a judgement
 #: about the item: a re-render of the same brief can legitimately pass every
 #: one of them. Spelled out here because the retry below keys on the
@@ -2207,7 +2217,7 @@ def _claimable_items(
             asset_id,
             list(GENERATION_INPUT_STATUSES),
             sorted(GATED_LANES),
-            sorted(PAUSED_LANES),
+            sorted(PAUSED_LANES | PAUSED_ASSET_LANES.get(asset_id, frozenset())),
             limit,
         ),
     ).fetchall()

@@ -56,7 +56,9 @@ def test_the_shipped_asset_record_carries_the_operators_split(db_conn):
     if asset_id is None:
         pytest.skip("ginrummysuper is not seeded in this database")
     mix = lane_mix_for(db_conn, asset_id=int(asset_id[0]))
-    assert mix == {"image": 0.7, "video": 0.3}
+    # Video paused by the operator 2026-10-02 pending remade recordings; the
+    # standing split before that was image 0.7 / video 0.3.
+    assert mix == {"image": 1.0, "video": 0.0}
 
 
 def test_absence_is_the_ordinary_state_and_is_not_an_error(asset, db_conn):
