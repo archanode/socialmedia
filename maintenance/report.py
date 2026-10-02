@@ -112,6 +112,38 @@ def report_patch(notifier: Any, patch: Any, proof: Any) -> None:
     )
 
 
+def report_autofix(notifier: Any, result: Any) -> None:
+    """
+    Tell the operator what the automatic pass DID (operator, 2026-10-02).
+
+    Already done -- no buttons. Patches are named with their commit, so any one
+    can be undone with `git revert <sha>` and a restart.
+    """
+    lines: list[str] = []
+    if result.applied:
+        lines += ["CODE FIXED AND COMMITTED (no review, per your instruction):"]
+        lines += [f"• {a}" for a in result.applied]
+        lines += ["Undo any one: git revert <sha>, then restart the service.", ""]
+    if result.restart:
+        lines += [f"Service restart: {result.restart}", ""]
+    if result.resolved:
+        lines += [f"Closed {len(result.resolved)} routine failure(s) (transient outages / single-item refusals):"]
+        lines += [f"• {r}" for r in result.resolved[:10]]
+        lines += [""]
+    if result.patterns:
+        lines += ["REPEATED failures left open on purpose (a pattern, not an outcome) -- being diagnosed:"]
+        lines += [f"• {p}" for p in dict.fromkeys(result.patterns)]
+        lines += [""]
+    if result.declined:
+        lines += ["Fixes attempted and NOT applied (proof failed or reverted):"]
+        lines += [f"• {d}" for d in result.declined]
+    notifier.page(
+        title="Maintainer: automatic fixes",
+        body="\n".join(lines).strip(),
+        kind="maintainer.autofix",
+    )
+
+
 def _tail(text: str, budget: int) -> str:
     """The END of a pytest run, which is where the verdict is."""
     body = str(text or "").strip()

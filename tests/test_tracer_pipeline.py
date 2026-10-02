@@ -1,4 +1,4 @@
-"""
+﻿"""
 The tracer proof: one pipeline, one path, end to end (ROADMAP criterion 1).
 
 This is deliberately NOT a set of per-layer unit tests. Its whole value is that
@@ -236,7 +236,7 @@ def test_the_maintainer_trigger_registers_only_when_it_is_switched_on():
     duplication, and a declining agent that runs six times an hour is six times
     the chance of acting on a transient.
     """
-    from orchestrator.scheduler import MAINTAINER_INTERVAL_HOURS, build_scheduler
+    from orchestrator.scheduler import MAINTAINER_INTERVAL_MINUTES, build_scheduler
 
     off = build_scheduler(register_maintainer=False)
     try:
@@ -248,6 +248,8 @@ def test_the_maintainer_trigger_registers_only_when_it_is_switched_on():
     try:
         jobs = [job for job in on.get_jobs() if job.id == "job:maintainer"]
         assert len(jobs) == 1, "the maintainer registered more than once"
-        assert MAINTAINER_INTERVAL_HOURS == 1
+        # 15 minutes since 2026-10-02: the sweep now closes routine dead
+        # letters before three of them pause an asset for six hours.
+        assert MAINTAINER_INTERVAL_MINUTES == 15
     finally:
         on.remove_all_jobs()

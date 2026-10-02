@@ -621,6 +621,28 @@ exploration_floor: 0.15
 # any auto-decline whose trigger turns out not to have been a measurement.
 maintainer_trigger_enabled: true
 
+# --- The maintainer FIXES by itself, code included (operator, 2026-10-02) -----
+# "i want when ever a messege is delivered to telegram you analyze it and act
+# accordingly to fix whatever issue may arrise" -- and, asked how far, the
+# operator chose "Fix everything automatically" over "auto-fix safe, ask for
+# code". This REVERSES the 2026-09-23 design above ("it cannot commit to main
+# and cannot restart the service"), deliberately, on the operator's word.
+#
+# With this on, every 15 minutes `maintenance/autofix.py`:
+#   * closes routine dead letters (transient outages, single-item gate
+#     refusals) and leaves REPEATED ones open as patterns to diagnose;
+#   * restarts a stale build via Task Scheduler, never mid-work;
+#   * diagnoses up to one new finding per pass (4/day), and a patch that goes
+#     red-without/green-with in a worktree AND green again in the live checkout
+#     is COMMITTED and the service restarted -- no human review.
+# What stays out of reach regardless is `maintenance/guard.py`'s list: this
+# file, the spend guard, publishing, compliance, the QA gates, the maintainer
+# itself and the tests that pin governance.
+#
+# WHAT WOULD MOVE IT BACK TO FALSE: an applied patch that had to be reverted
+# for being wrong, or one that broke an unrelated part of the system.
+maintainer_autofix_enabled: true
+
 # --- Pairwise attribute-correlation ceiling (Phase 5, REQ-021) --------------
 # The highest pairwise association the calendar's attribute design may show
 # before the quarter is judged confounded. Measured as CRAMER'S V -- a

@@ -33,7 +33,7 @@ from decimal import Decimal
 from typing import Any, Callable
 
 from agents.roster import OPUS_MODEL
-from maintenance.schema import MaintenancePatch, NoActionNeeded
+from maintenance.schema import MaintenancePatch, MaintenanceVerdict, NoActionNeeded
 from strategy import cost_sink_for, reserve_model_call, settle_reservation
 
 __all__ = [
@@ -208,14 +208,21 @@ def diagnose(
     # high in REQ-009's rolling sum. High is the safe direction, but only if
     # something eventually writes the truth.
     try:
-        return call_fn(
+        verdict = call_fn(
             build_diagnosis_prompt(finding, sources),
-            MaintenancePatch,
+            MaintenanceVerdict,
             system_prompt=MAINTAINER_CHARTER,
             model=MAINTAINER_MODEL,
             max_budget_usd=MAINTAINER_MAX_BUDGET_USD,
             on_cost=cost_sink_for(conn, reservation),
         )
+        # Unwrap: a patch wins only when present; otherwise the refusal, and
+        # None when the model filled neither (treated as "nothing to do").
+        if isinstance(verdict, (MaintenancePatch, NoActionNeeded)):
+            return verdict  # an injected stub answering the inner shape
+        if getattr(verdict, "patch", None) is not None:
+            return verdict.patch
+        return getattr(verdict, "no_action", None)
     finally:
         settle_reservation(
             conn, reservation, finding=getattr(finding, "key", "unknown")

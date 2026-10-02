@@ -70,14 +70,18 @@ HEALTH_INTERVAL_MINUTES = 10
 # due, so a different interval changes only how promptly, never whether.
 COMMUNITY_INGEST_INTERVAL_MINUTES = 12
 
-#: How often the maintainer sweep runs, in HOURS rather than minutes.
+#: How often the maintainer sweep runs.
 #:
-#: The health job it reads runs every ten minutes because looking is free and
-#: a page that arrives late is a page that arrived late. This one ACTS -- it
-#: declines content items -- and an actor wants the slower clock: the findings
-#: it consumes are already rate-limited by health's own paging cooldown, so a
-#: faster sweep would re-read the same findings without seeing anything new.
-MAINTAINER_INTERVAL_HOURS = 1
+#: WAS HOURLY, on the argument that it only declined items and re-read
+#: rate-limited findings. CHANGED 2026-10-02 when the operator made it act on
+#: every alert ("when ever a messege is delivered to telegram you analyze it
+#: and act"): it now closes routine dead letters, and the failure backoff
+#: pauses an asset for six hours after THREE of them -- an hourly sweep let
+#: that happen to both games on 2026-10-01. Fifteen minutes stays behind the
+#: ten-minute health job it reads; diagnoses are rate-limited separately
+#: (`maintenance.autofix.MAX_DIAGNOSES_PER_DAY`), so a faster sweep does not
+#: mean more model calls.
+MAINTAINER_INTERVAL_MINUTES = 15
 
 # Daily backup, at an hour with nothing else scheduled. 03:30 local rather than
 # on the hour: a snapshot that reads every table should not start in the same
@@ -636,13 +640,14 @@ def build_scheduler(
         # whole premise of this package is that confident action is the part
         # that fails. The flag comes off when the findings have a known shape.
         #
-        # HOURLY, not every ten minutes like the health job it reads. Health
-        # pages; this ACTS, and an action wants the rate limit that goes with
-        # being irreversible-ish rather than the one that goes with looking.
+        # EVERY 15 MINUTES since 2026-10-02 -- see MAINTAINER_INTERVAL_MINUTES.
+        # (The "makes no model call / cannot restart" note above describes the
+        # sweep before `maintenance.autofix`; with `maintainer_autofix_enabled`
+        # it can do both, inside the limits that module states.)
         scheduler.add_job(
             trigger_maintainer_sweep,
             trigger="interval",
-            hours=MAINTAINER_INTERVAL_HOURS,
+            minutes=MAINTAINER_INTERVAL_MINUTES,
             id="job:maintainer",
             replace_existing=True,
             kwargs={"notifier": notifier},

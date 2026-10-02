@@ -100,6 +100,26 @@ class MaintenancePatch(StageOutput):
     )
 
 
+class MaintenanceVerdict(StageOutput):
+    """
+    The diagnosing call's actual output: EXACTLY ONE of a patch or a refusal.
+
+    ADDED 2026-10-02, the first time the call was wired to run. `diagnose`
+    asked for `MaintenancePatch` alone, which left `NoActionNeeded` -- the
+    honest answer the module docstring insists on -- with no way to be
+    returned: a schema with one shape gets that shape filled, which is how a
+    monitor becomes a generator of plausible edits.
+    """
+
+    patch: MaintenancePatch | None = Field(
+        default=None, description="A fix with its falsifying test, or null."
+    )
+    no_action: "NoActionNeeded | None" = Field(
+        default=None,
+        description="Why no code change is warranted, or null. Set exactly one.",
+    )
+
+
 class NoActionNeeded(StageOutput):
     """
     The honest answer when a finding needs no code change.
@@ -117,3 +137,6 @@ class NoActionNeeded(StageOutput):
             "handled, or operator-owned."
         ),
     )
+
+
+MaintenanceVerdict.model_rebuild()

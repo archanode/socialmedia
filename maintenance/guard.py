@@ -57,6 +57,40 @@ DENIED_PREFIXES: tuple[str, ...] = (
     ".claude/",
     "tools/hooks/",
     ".git/",
+    # ADDED 2026-10-02, when the operator made patches apply WITHOUT review
+    # ("Fix everything automatically"). With a human reading every diff these
+    # were covered by the reader; unattended, each is a back door to a control
+    # the list above already protects:
+    #   config/settings.py      reads invariants.yaml -- change a getter's
+    #                           default and the cap moves without the file.
+    #   generation/compliance.py  the never_say / disclosure filter (REQ-002).
+    #   generation/qa_gates.py  the gates; "the shortest way to clear a gate
+    #                           refusal is to weaken the gate" (the charter).
+    #   orchestrator/state_machine.py  where the stage-launch spend check runs.
+    #   maintenance/            itself -- an agent that can edit its own guard
+    #                           has no guard.
+    #   ops/service_control.py  restarts the service.
+    #   tests/conftest.py and the tests that PIN governance -- editing the pin
+    #                           is how a changed control goes unnoticed.
+    "config/settings.py",
+    "generation/compliance.py",
+    "generation/qa_gates.py",
+    "orchestrator/state_machine.py",
+    "maintenance/",
+    "ops/service_control.py",
+    "tests/conftest.py",
+    "tests/test_governance_baseline.py",
+    "tests/test_invariants_guard.py",
+    "tests/test_spend_guard.py",
+    "tests/test_maintenance_autofix.py",
+    "tests/test_maintenance_guard.py",
+    "tests/test_maintenance_proof.py",
+    "tests/test_maintenance_sweep.py",
+    "tests/test_compliance_filter.py",
+    "tests/test_qa_gates_phash.py",
+    "tests/test_qa_gates_safety.py",
+    "tests/test_qa_gates_spec.py",
+    "tests/test_qa_gates_vision.py",
 )
 
 #: Suffixes the maintainer may write at all. A patch is source and tests; a

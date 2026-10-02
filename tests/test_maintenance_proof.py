@@ -1,4 +1,4 @@
-r"""
+﻿r"""
 A patch that cannot make its own test fail first never reaches the operator.
 
 Why this gate exists
@@ -37,7 +37,9 @@ from maintenance.schema import MaintenancePatch, ProposedEdit
 # A module the maintainer is allowed to touch, with a function whose behaviour
 # a test can pin. Written into the worktree by the patch itself, so the real
 # checkout is never modified by these tests.
-SUBJECT = "maintenance/_proof_fixture.py"
+# Under ops/, not maintenance/: since 2026-10-02 the maintainer may not write
+# its own package.
+SUBJECT = "ops/_proof_fixture.py"
 TEST_FILE = "tests/test__proof_fixture_generated.py"
 
 
@@ -75,7 +77,7 @@ GOOD_TEST = (
     "import importlib\n\n\n"
     "def test_it():\n"
     "    try:\n"
-    "        module = importlib.import_module('maintenance._proof_fixture')\n"
+    "        module = importlib.import_module('ops._proof_fixture')\n"
     "    except ImportError:\n"
     "        module = None\n"
     "    assert module is not None and module.answer() == 42\n"

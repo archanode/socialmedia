@@ -306,3 +306,106 @@ def restart_orchestrator(
         f"check its log before assuming the new build is live. It was on "
         f"{(before or 'unknown')[:12]} before this."
     )
+
+
+# ---------------------------------------------------------------------------
+# SELF-RESTART, from inside the orchestrator (2026-10-02)
+# ---------------------------------------------------------------------------
+#
+# `restart_orchestrator` runs `nssm restart` as a CHILD of the caller. That is
+# right from outside the service and wrong from inside it: NSSM stops the
+# service by killing its process tree, which kills the `nssm.exe` child before
+# it issues the START -- leaving the service STOPPED. The maintainer runs inside
+# the orchestrator, so its restart goes through Task Scheduler instead: the task
+# runs under the Task Scheduler service, outside this process tree, and survives
+# the stop it causes.
+
+#: The scheduled task that performs the restart. Created on first use.
+SELF_RESTART_TASK = r"MediaSystem\OrchestratorSelfRestart"
+
+#: Work younger than this counts as in flight. `work_in_flight` counts EVERY
+#: unsettled generation job, and measured 2026-10-02 there were 13 leaked rows
+#: in 'submitted'/'running' going back a day -- so it would refuse every
+#: restart forever. Bounded by age, a stuck row stops blocking.
+_SELF_RESTART_RECENT_JOB_MIN = 30
+_SELF_RESTART_RECENT_INTENT_MIN = 15
+
+#: No more than one self-restart in this window, so a stale-build finding that
+#: survives a restart (e.g. an uncommitted checkout) cannot loop.
+_SELF_RESTART_COOLDOWN_MIN = 30
+
+
+def recent_work_in_flight(conn: Any) -> dict[str, int]:
+    """Running stages, recent generation jobs, recent publish intents."""
+    stages = conn.execute(
+        "SELECT count(*) FROM pipeline_stages WHERE status = 'running'"
+    ).fetchone()[0]
+    jobs = conn.execute(
+        "SELECT count(*) FROM generation_jobs WHERE status IN ('submitted','running') "
+        "AND started_at > now() - make_interval(mins => %s)",
+        (_SELF_RESTART_RECENT_JOB_MIN,),
+    ).fetchone()[0]
+    intents = conn.execute(
+        "SELECT count(*) FROM write_ahead_intents WHERE kind = 'publish' "
+        "AND started_at > now() - make_interval(mins => %s)",
+        (_SELF_RESTART_RECENT_INTENT_MIN,),
+    ).fetchone()[0]
+    busy = {}
+    if stages:
+        busy["stages_running"] = int(stages)
+    if jobs:
+        busy["recent_generation_jobs"] = int(jobs)
+    if intents:
+        busy["recent_publish_intents"] = int(intents)
+    return busy
+
+
+def request_self_restart(conn: Any, *, reason: str, runner: Any = None) -> str:
+    """
+    Ask Task Scheduler to restart this service. Returns what happened, as text.
+
+    Refuses (returns the refusal, never raises) when real work is in flight or
+    a self-restart happened inside the cooldown. `runner` is subprocess.run by
+    default and injectable for tests. Records `orchestrator.self_restart_requested`
+    BEFORE triggering, because after the trigger this process may not exist.
+    """
+    import subprocess
+
+    from db.client import log_event
+
+    if not (reason or "").strip():
+        return "refused: a restart needs a reason"
+    busy = recent_work_in_flight(conn)
+    if busy:
+        return f"deferred: work in flight {busy}"
+    recent = conn.execute(
+        "SELECT count(*) FROM events WHERE category = 'orchestrator.self_restart_requested' "
+        "AND ts > now() - make_interval(mins => %s)",
+        (_SELF_RESTART_COOLDOWN_MIN,),
+    ).fetchone()[0]
+    if recent:
+        return "deferred: a self-restart was already requested inside the cooldown"
+    nssm = resolve_nssm()
+    if nssm is None:
+        return "refused: nssm.exe not found"
+
+    run = runner or subprocess.run
+    create = run(
+        ["schtasks", "/Create", "/F", "/TN", SELF_RESTART_TASK,
+         "/TR", f'"{nssm}" restart {ORCHESTRATOR_SERVICE}',
+         "/SC", "ONCE", "/ST", "00:00", "/RU", "SYSTEM"],
+        capture_output=True, text=True, timeout=60,
+    )
+    if create.returncode != 0:
+        return f"refused: could not create the restart task: {(create.stderr or create.stdout)[:300]}"
+    log_event(conn, "orchestrator.self_restart_requested", reason=reason[:500],
+              running_sha=running_sha(conn))
+    try:
+        conn.commit()
+    except Exception:  # noqa: BLE001 -- best effort; the event is the record
+        pass
+    trigger = run(["schtasks", "/Run", "/TN", SELF_RESTART_TASK],
+                  capture_output=True, text=True, timeout=60)
+    if trigger.returncode != 0:
+        return f"refused: could not run the restart task: {(trigger.stderr or trigger.stdout)[:300]}"
+    return "requested"

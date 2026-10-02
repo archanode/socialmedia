@@ -262,6 +262,14 @@ def get_spend_cap_period(*, refresh: bool = False) -> str:
     return value
 
 
+def get_maintainer_autofix_enabled(*, refresh: bool = False) -> bool:
+    """
+    Whether the maintainer applies fixes by itself, code included (operator,
+    2026-10-02: "Fix everything automatically"). Absent means False.
+    """
+    return bool(load_invariants(refresh=refresh).get("maintainer_autofix_enabled", False))
+
+
 def get_exploration_floor() -> float:
     """Minimum exploration share. Fail-closed -- raises when unset."""
     value = load_invariants().get("exploration_floor")

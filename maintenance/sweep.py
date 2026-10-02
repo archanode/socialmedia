@@ -49,11 +49,32 @@ class SweepResult:
         )
 
 
+def _autofix_wanted(autofix: bool | None, production: bool) -> bool:
+    """
+    Whether this sweep runs `maintenance.autofix`.
+
+    Explicit True/False wins. Otherwise only on the PRODUCTION path (checks run
+    here, not injected), only with `maintainer_autofix_enabled`, and never
+    under pytest: an autofix pass can call a live model, commit, and restart the
+    service, none of which a test that forgot to opt out should ever do.
+    """
+    import os
+
+    if autofix is not None:
+        return autofix
+    if not production or os.environ.get("PYTEST_CURRENT_TEST"):
+        return False
+    from config import settings
+
+    return settings.get_maintainer_autofix_enabled()
+
+
 def run_maintainer_sweep(
     conn: Any,
     *,
     notifier: Any,
     findings: Sequence[Any] | None = None,
+    autofix: bool | None = None,
 ) -> SweepResult:
     """
     Run the checks, act on the measurable findings, notify once.
@@ -71,6 +92,7 @@ def run_maintainer_sweep(
     did not commit is confusing, while work that committed with no message is
     silent. So the caller commits first and this returns what to say.
     """
+    production = findings is None
     if findings is None:
         from ops import health
 
@@ -100,6 +122,31 @@ def run_maintainer_sweep(
                 acted.append(action)
                 continue
         reported.append(getattr(finding, "key", kind))
+
+    # THE AUTOMATIC HALF (operator, 2026-10-02: "Fix everything automatically").
+    # Routine dead letters closed, a stale build restarted, and one new finding
+    # diagnosed and -- if its patch proves out -- applied. See
+    # `maintenance/autofix.py` for what stays out of reach whatever the patch.
+    if _autofix_wanted(autofix, production):
+        from maintenance.autofix import run_autofix
+        from maintenance.report import report_autofix
+
+        try:
+            fixed = run_autofix(conn, findings)
+        except Exception as exc:  # noqa: BLE001 -- the sweep itself must finish
+            log_event(conn, "maintainer.autofix_failed", why=f"{type(exc).__name__}: {exc}"[:500])
+        else:
+            log_event(
+                conn,
+                "maintainer.autofix",
+                resolved=len(fixed.resolved),
+                patterns=fixed.patterns,
+                restart=fixed.restart,
+                applied=fixed.applied,
+                declined=fixed.declined,
+            )
+            if fixed.any():
+                report_autofix(notifier, fixed)
 
     log_event(
         conn,

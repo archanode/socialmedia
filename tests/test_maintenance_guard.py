@@ -85,11 +85,13 @@ def test_ordinary_source_and_tests_are_allowed():
     The denylist has to leave the maintainer somewhere to work -- including
     tests, because the patch's whole contract is a test that fails without it.
     """
+    # `maintenance/proof.py` WAS in this list. Removed 2026-10-02, when patches
+    # began applying WITHOUT review: an agent that can edit its own proof gate
+    # or guard has neither. `maintenance/` is now on the denylist.
     for path in (
         "ops/health.py",
         "generation/gameplay.py",
         "tests/test_gameplay.py",
-        "maintenance/proof.py",
     ):
         assert check_edit_path(path).is_absolute()
 
