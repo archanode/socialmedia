@@ -517,11 +517,9 @@ def test_the_unapproved_recordings_can_never_be_selected():
     from generation.gameplay_video import recording_for
 
     banned = {
-        "ginrummysuper": {
-            "spin the wheel how to use.mp4",
-            "game intro.mp4",
-            "cosmetics bar emotes how to use them.mp4",
-        },
+        # Re-reviewed 2026-10-04 after the operator replaced every recording:
+        # gin6 is a video poker table with a paytable and TOTAL BET.
+        "ginrummysuper": {"gin6.mp4"},
         "word-match": {"spin the wheel.mp4", "emotes library how to use.mp4"},
     }
     for slug, forbidden in banned.items():
@@ -599,7 +597,7 @@ def test_gin_rummy_has_no_approved_window_and_therefore_refuses(tmp_path):
     from generation.gameplay_video import RecordingNotReviewed, place_gameplay_clip
 
     config = gameplay_config("ginrummysuper")
-    rejected = config.directory / "video" / "game intro.mp4"
+    rejected = config.directory / "video" / "gin6.mp4"  # video poker
     assert config.window_for(rejected) is None
     with pytest.raises(RecordingNotReviewed):
         place_gameplay_clip(
@@ -667,10 +665,12 @@ def test_one_tutorial_becomes_several_distinct_posts():
     from generation.gameplay_video import segment_for
 
     config = gameplay_config("ginrummysuper")
-    tutorial = config.segments_for(
-        pathlib.Path("tutorial how to play the game.mp4")
+    # The 2026-09-20 tutorial was replaced on 2026-10-04 by gin1..gin6; the two
+    # long table recordings are each split into two reviewed windows.
+    tutorial = config.segments_for(pathlib.Path("gin1.mp4")) + config.segments_for(
+        pathlib.Path("gin2.mp4")
     )
-    assert len(tutorial) >= 4, "the long tutorial should be split"
+    assert len(tutorial) >= 4, "the long recordings should be split"
     # Every segment says what it shows, because the copywriter is briefed from
     # it -- a caption written beside "segment 3" is written blind.
     for segment in tutorial:

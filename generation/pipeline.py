@@ -2420,6 +2420,197 @@ def generate_explainer_variant(
     }
 
 
+def generate_cut_variant(
+    conn: Any,
+    *,
+    content_item_id: int,
+    brand_kit: BrandKit,
+    plan: Any,
+    asset_slug: str,
+    caption: str,
+    platform: str,
+    attribution_url: str,
+    classifier: Callable[..., Any] | None = None,
+    sandbox_personas: Sequence[PersonaRecord] | None = None,
+    sandbox_classifier: Callable[..., Any] | None = None,
+    work_dir: pathlib.Path | None = None,
+) -> dict[str, Any]:
+    """
+    A Gin Rummy Super video built by the operator's renderer (`generation.grs_cut`).
+
+    OPERATOR, 2026-10-04: the hook -> gameplay -> QR end card strategy in
+    `GRS_VIDEO_SYSTEM_PROMPT.md` is the asset's default for every video post.
+
+    The explainer's hook branch with the operator's renderer in place of
+    `stitch_hook_before`, and the same tail: gates on a frame PAST the hook,
+    phash on a strip of BOTH halves (one body under several hooks is otherwise
+    one post to phash -- measured on the ClickBid set), the sandbox on the
+    cover, C2PA as the last write, durable before recorded. Zero cost: the hook
+    is licensed stock and the body is the operator's recording.
+
+    The QR is DECODED inside `grs_cut.render` and must equal `attribution_url`;
+    a mismatch raises, because a post whose code scans to the wrong link (or to
+    nothing) is wrong in a way no picture gate can see.
+    """
+    from generation import grs_cut
+
+    asset_id = _asset_id_for_item(conn, content_item_id)
+    _refuse_unsupported_format(conn, content_item_id)
+
+    cap_usd, window_days = settings.get_spend_cap()
+    check_spend_cap(conn, asset_id, cap_usd, window_days)
+
+    work = pathlib.Path(work_dir or tempfile.mkdtemp(prefix=f"cut-{content_item_id}-"))
+    work.mkdir(parents=True, exist_ok=True)
+
+    variant_id = conn.execute(
+        "INSERT INTO content_variants (content_item_id, label, qa_json, is_selected) "
+        "VALUES (%s, %s, %s, false) RETURNING id",
+        (content_item_id, plan.key[:60], "{}"),
+    ).fetchone()[0]
+
+    request = {
+        "job_type": grs_cut.CUT_JOB_TYPE,
+        "plan": plan.key,
+        "recording": plan.recording.name,
+        "window": [plan.body_start, plan.body_start + plan.body_dur],
+        "hook": plan.hook.path.name,
+        "hook_id": plan.hook.hook_id,
+        "hook_text": plan.hook.text,
+        "headline": plan.headline,
+        "story": plan.story,
+        "cost": {"credits": "0", "amount_usd": "0", "why": "stock hook + operator footage"},
+    }
+    generation_job_id = conn.execute(
+        "INSERT INTO generation_jobs "
+        "(variant_id, provider, model, request_json, status, started_at) "
+        "VALUES (%s, %s, %s, %s, 'running', now()) RETURNING id",
+        (variant_id, LOCAL_PROVIDER, grs_cut.CUT_JOB_TYPE, _json(request)),
+    ).fetchone()[0]
+    conn.execute(
+        "INSERT INTO cost_ledger "
+        "(asset_id, agent_role, provider, category, amount_usd, ref_id) "
+        "VALUES (%s, %s, %s, 'generation', %s, %s)",
+        (
+            asset_id,
+            AGENT_ROLE,
+            LOCAL_PROVIDER,
+            Decimal("0"),
+            f"generation_job:{generation_job_id}",
+        ),
+    )
+
+    rendered = work / f"cut-{variant_id}.mp4"
+    result = grs_cut.render(
+        plan, asset_slug=asset_slug, link=attribution_url, out=rendered
+    )
+    duration_s = float(result["seconds"])
+    hook_s = float(result.get("hook_s") or plan.hook_dur)
+    # PAST THE HOOK, a second into the real footage: the gates judge the game,
+    # not a stock clip -- `generate_explainer_variant`'s reasoning.
+    gate_still_at = min(hook_s + 1.0, max(0.0, duration_s - 0.5))
+    cover = qa_gates.video_still(rendered, at_s=gate_still_at)
+    phash_still = qa_gates.video_strip(
+        rendered, at_s=(min(hook_s / 2, 1.0), gate_still_at)
+    )
+
+    verdicts = qa_gates.run_gates(
+        rendered,
+        conn=conn,
+        asset_id=asset_id,
+        caption=caption,
+        platform=platform,
+        asset_slug=asset_slug,
+        classifier=classifier,
+        brand_colors=", ".join(f"{k}={v}" for k, v in brand_kit.palette.items()),
+        # The words on screen were set by the asset record, not asked of a
+        # model, so D-68 has no request to compare against.
+        expected_text=None,
+        still_at_s=gate_still_at,
+        phash_still=phash_still,
+    )
+    verdicts["qr_scan"] = {"passed": True, "link": attribution_url}
+    selected = qa_gates.all_passed(verdicts)
+
+    sandbox_run = run_sandbox(
+        variant_id,
+        cover,
+        default_panel() if sandbox_personas is None else sandbox_personas,
+        conn=conn,
+        asset_id=asset_id,
+        classifier=sandbox_classifier,
+        caption=caption,
+    )
+    if sandbox_run.aggregate is not None:
+        verdicts[SANDBOX_KEY] = qa_json_entry(sandbox_run.aggregate)
+    if blocks_publication(sandbox_run.aggregate, kind="video"):
+        selected = False
+        verdicts[SANDBOX_BLOCK_KEY] = {
+            "blocked": True,
+            "lane": "video",
+            "n_reject": sandbox_run.aggregate.n_reject,
+            "n_personas": sandbox_run.aggregate.n_personas,
+            "rank_score": sandbox_run.aggregate.rank_score,
+            "rule": "unanimous panel reject on a blocking lane (D-69)",
+        }
+
+    signed = c2pa_embed.embed_manifest(
+        rendered,
+        work / f"final-{variant_id}{rendered.suffix}",
+        model=grs_cut.CUT_JOB_TYPE,
+        prompt_digest=c2pa_embed.digest_prompt(
+            f"{grs_cut.CUT_JOB_TYPE}:{plan.key}:{plan.recording.name}:"
+            f"{plan.body_start}:{plan.body_dur}:hook={plan.hook.path.name}:"
+            f"{plan.hook.text}:{plan.headline}"
+        ),
+    )
+
+    signed = _persist_durable(
+        conn, signed, content_item_id=content_item_id,
+        variant_id=variant_id, what="asset",
+    )
+    _durable_cover = _persist_durable(
+        conn, cover, content_item_id=content_item_id,
+        variant_id=variant_id, what="cover",
+    )
+    conn.execute(
+        "UPDATE content_variants SET asset_path = %s, cover_path = %s, "
+        "caption_text = %s, attribution_url = %s, qa_json = %s, is_selected = %s, "
+        "generation_job_id = %s WHERE id = %s",
+        (
+            str(signed),
+            str(_durable_cover) if _durable_cover else None,
+            caption,
+            attribution_url,
+            _json(verdicts),
+            selected,
+            generation_job_id,
+            variant_id,
+        ),
+    )
+    conn.execute(
+        "UPDATE generation_jobs SET status = 'completed', completed_at = now(), "
+        "cost_usd = %s WHERE id = %s",
+        (Decimal("0"), generation_job_id),
+    )
+
+    return {
+        "variant_id": variant_id,
+        "generation_job_id": generation_job_id,
+        "generation_job_ids": [generation_job_id],
+        "job_id": None,
+        "job_ids": [],
+        "kind": "video",
+        "asset_path": str(signed),
+        "cover_path": str(cover) if cover else None,
+        "duration_s": duration_s,
+        "qa_json": verdicts,
+        "is_selected": selected,
+        "credits": Decimal("0"),
+        "cost_usd": Decimal("0"),
+    }
+
+
 def _explainer_cut(
     recording: pathlib.Path,
     work: pathlib.Path,

@@ -1362,7 +1362,7 @@ def test_the_replay_record_round_trips_through_the_database(
 
 
 def test_one_undirectable_item_does_not_take_the_whole_tick_down_with_it(
-    seeded, db_conn, background, tmp_path
+    seeded, db_conn, background, tmp_path, monkeypatch
 ):
     """
     A brief source that refuses ONE item must not stop the others.
@@ -1383,6 +1383,10 @@ def test_one_undirectable_item_does_not_take_the_whole_tick_down_with_it(
     than inferred from a second tick. D-40's rule for channels applies to items
     for the same reason: these are independent acts, not one transaction.
     """
+    # This test is about the VENDOR lane's refusal. The seeded asset's video
+    # is built by the cut lane since 2026-10-04 (`generation.grs_cut`), which
+    # never asks for a brief, so it is switched off here to keep the subject.
+    monkeypatch.setattr(generation_stage.grs_cut, "cuts", lambda slug, kind: False)
     refused_id = db_conn.execute(
         "INSERT INTO content_items (asset_id, kind, status) "
         "VALUES (%s, 'video', 'planned') RETURNING id",
@@ -2025,3 +2029,76 @@ def test_the_call_site_uses_the_guard_not_the_raw_field():
     )
     assert "cta=copy_set.cta," not in code
     assert "_cta_for_composite(conn, item[" in code
+
+
+def test_a_gin_rummy_video_is_built_by_the_cut_lane_not_the_vendor(
+    seeded, db_conn, background, tmp_path, monkeypatch
+):
+    """
+    Operator 2026-10-04: every Gin Rummy Super video follows the hook ->
+    gameplay -> QR end card guide (`generation.grs_cut`). The item must reach
+    `generate_cut_variant` with ITS plan and ITS OWN per-post link (the QR is
+    drawn from it), the copywriter must be briefed with the guide's caption
+    rules, and no art-direction brief is asked for.
+    """
+    from generation import grs_cut
+
+    item_id = db_conn.execute(
+        "INSERT INTO content_items (asset_id, kind, status) "
+        "VALUES (%s, 'video', 'planned') RETURNING id",
+        (seeded["asset_id"],),
+    ).fetchone()[0]
+    db_conn.execute(
+        "INSERT INTO content_attributes (content_item_id, hook_type, format, "
+        "topic_cluster, cta_type, length_bucket, time_block, template_id) "
+        "VALUES (%s, 'shock_reaction', 'reel', 'rules_strategy', 'profile_link', "
+        "'medium', 'evening', 'B1:H01:0')",
+        (item_id,),
+    )
+    db_conn.commit()
+    uuid = db_conn.execute(
+        "SELECT uuid::text FROM content_items WHERE id = %s", (item_id,)
+    ).fetchone()[0]
+
+    planned = {}
+
+    class StubPlan:
+        key = "B1:H01:0"
+
+        def describe(self):
+            return "STUB PLAN DESCRIPTION"
+
+    def fake_plan_for(iid, slug, fmt, template):
+        planned.update(iid=iid, fmt=fmt, template=template)
+        return StubPlan()
+
+    called = {}
+
+    def fake_cut(conn, **kwargs):
+        called.update(kwargs)
+        raise RuntimeError("stub renderer")
+
+    briefs = []
+
+    def recording_copywriter(conn, **kwargs):
+        briefs.append(kwargs["occasion_brief"])
+        return fake_copywriter(conn, **kwargs)
+
+    def no_brief(conn, item):
+        assert item["id"] != item_id, "the cut lane must not ask for a brief"
+        return BRIEF
+
+    monkeypatch.setattr(grs_cut, "plan_for", fake_plan_for)
+    monkeypatch.setattr(pipeline, "generate_cut_variant", fake_cut)
+
+    outcome = tick(
+        db_conn, seeded, StagePort(background), tmp_path,
+        brief_for=no_brief, copywriter=recording_copywriter, max_items=2,
+    )
+
+    assert planned == {"iid": item_id, "fmt": "reel", "template": "B1:H01:0"}
+    assert called["content_item_id"] == item_id
+    assert called["attribution_url"].endswith(f"pcrid={uuid}")
+    assert any("STUB PLAN DESCRIPTION" in b and "Free to play" in b for b in briefs)
+    failed = [e for e in outcome["unresumable"] if e["content_item_id"] == item_id]
+    assert failed and failed[0]["reason"] == "cut_failed"

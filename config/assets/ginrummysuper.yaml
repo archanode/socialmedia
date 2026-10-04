@@ -79,56 +79,154 @@ north_star_metric:            # [V] operator — and the dependency is now RESOL
 gameplay:
   screenshots_dir: "creatives/Gin Rummy Super"
   orientation: landscape
-  # EVERY RECORDING, REVIEWED ONE BY ONE. Watched 2026-09-20.
+  # EVERY RECORDING, REVIEWED ONE BY ONE. Re-reviewed 2026-10-04.
+  #
+  # The operator deleted every earlier recording on 2026-10-02 (video quality
+  # judged too low) and supplied gin1..gin6 on 2026-10-04 with the video guide
+  # (GRS_VIDEO_SYSTEM_PROMPT.md). Each was watched frame by frame at 1 fps; the
+  # windows below are the reviewed, approved seconds and nothing outside them
+  # may reach a post.
   #
   # A file listed WITHOUT a window is one somebody looked at and did not
   # approve, and the reason is written beside it. A file not listed at all has
   # not been reviewed. Both refuse; only the first records why.
   video:
-    - file: "tutorial how to play the game.mp4"
-      # SPLIT INTO TEACHABLE MOMENTS. Operator, 2026-09-20: "you can edit, split
-      # and clip these video to create more videos from short clips of them."
-      # An 88-second tutorial is not one post -- it is the rules card, then
-      # melds, then deadwood, then the finish -- and each of those is a reel.
-      # Boundaries read off the recording rather than divided evenly.
+    - file: "gin1.mp4"
+      # A full hand against Rosanna ending in KNOCK FOR 6 at ~30-33s. The
+      # strongest body: the core table, one mechanic, a payoff on screen.
+      segments:
+        - usable_from: 0
+          usable_to: 13
+          shows: "a real hand against Rosanna: drawing from the deck and discarding while deadwood counts down"
+        - usable_from: 20
+          usable_to: 33.6
+          shows: "a hand of gin rummy against Rosanna that ends with the player pressing KNOCK FOR 6 and laying down the hand"
+    - file: "gin2.mp4"
+      # A fresh deal against a guest opponent, the opening PASS decision and
+      # ordinary play. No knock in the recording, so it is used as a
+      # "which card would you throw?" body, not a payoff body.
+      segments:
+        - usable_from: 1
+          usable_to: 13
+          shows: "a fresh gin rummy deal and the opening decision, pass or take the up-card, then the first discards"
+        - usable_from: 15
+          usable_to: 37
+          shows: "mid-hand gin rummy play: drawing, sorting the hand into runs and sets, choosing a discard"
+    - file: "gin3.mp4"
+      # Ducky Fun event. 0-4s is a menu and a loading spinner: excluded.
+      segments:
+        - usable_from: 4
+          usable_to: 19
+          shows: "the Ducky Fun event: free tickets to start, the duck's gumball machine, and an in-game coin reward"
+    - file: "gin4.mp4"
+      # Royalty Hunt minigame. 0-4s shows a "Try Again" miss: excluded.
+      segments:
+        - usable_from: 4
+          usable_to: 16
+          shows: "the Royalty Hunt bonus: picking a face-down card from a golden spread and revealing the ace of spades with an in-game coin bonus"
+    - file: "gin5.mp4"
+      # Reward chest. 0-2s is a chest tooltip and a loading spinner: excluded.
       segments:
         - usable_from: 2
-          usable_to: 22
-          shows: "the rules card: create as many SETS and RUNS as you can, and what each one is"
-        - usable_from: 22
-          usable_to: 44
-          shows: "building melds on a real hand -- 3-4 cards of the same value, or 3+ in sequence"
-        - usable_from: 44
-          usable_to: 66
-          shows: "deadwood explained: the cards that are not part of any run or set, and getting it under 10"
-        - usable_from: 66
-          usable_to: 88
-          shows: "finishing: KNOCK with deadwood under 10, GIN at zero, SUPER GIN, and the undercut"
-    - file: "game intro.mp4"
-      # NOT APPROVED. Carries a VIDEO POKER paytable at roughly 12-22s -- Royal
-      # Flush through Jacks or Better, "TOTAL BET 500", DEAL and DRAW -- and a
-      # store of flash sales around 30s. `gambling_positioning.must_never_imply`
-      # forbids "wagering, betting, staking" and "that GRS is a casino". The
-      # first ~9s is a loading screen.
-      rejected: "video poker paytable with TOTAL BET, and a flash-sale store"
+          usable_to: 12
+          shows: "opening a free reward chest: in-game coins, gems and tokens, then collecting them"
+    - file: "gin6.mp4"
+      # NOT APPROVED. A VIDEO POKER table with a paytable (Royal Flush through
+      # Jacks or Better), TOTAL BET, DEAL and DRAW for its whole length. The
+      # operator's own guide (rule 3) forbids gambling framing, and
+      # `gambling_positioning.must_never_imply` forbids "wagering, betting,
+      # staking" and "that GRS is a casino". Same reason the 2026-09-20 review
+      # rejected "game intro.mp4".
+      rejected: "video poker paytable with TOTAL BET, DEAL and DRAW"
 
-    - file: "spin the wheel how to use.mp4"
-      # NOT APPROVED, and this one is not a matter of degree. It is a PAID PRIZE
-      # WHEEL: "MAGIC WHEEL", "SPIN NOW", "SPIN TO WIN", wheels labelled WIN UP
-      # TO 20,000 / 60,000, a "Free spin in..." timer, and spins priced $4.99 to
-      # $99.99. A paid spin-to-win wheel is the most casino-like surface in the
-      # product, on the one asset whose entire regulatory position is that it is
-      # not a casino. `gambling_harm_tropes` also bans "one more spin".
-      rejected: "paid SPIN TO WIN prize wheels, $4.99-$99.99 per spin"
-
-    - file: "cosmetics bar emotes how to use them.mp4"
-      # NOT APPROVED. Opens on the lobby's staked entry tiers (AMATEUR 500 /
-      # ROOKIE 1,000) and is otherwise a shop: "CLAIM", "you can purchase and
-      # change your avatar", "complete sets to get a unique golden emote". Not a
-      # compliance breach, but it advertises a commerce surface rather than the
-      # game, which is weak material rather than forbidden one. Revisit with a
-      # window over the emote deck alone if a cosmetics post is ever wanted.
-      rejected: "commerce UI and staked lobby tiers; weak advertising material"
+# ------------------------------------------------------------- video cut
+# THE DEFAULT VIDEO STRATEGY, operator 2026-10-04: "these instructions will
+# become the basic strategy default for video posts for the gin rummy super".
+# Source: GRS_VIDEO_SYSTEM_PROMPT.md (repo root). Read by generation/grs_cut.py.
+#
+# Every Gin Rummy Super video item is built by the operator's renderer
+# (grs_video_builder.py): a licensed stock HOOK clip (1.5-3s) -> the real
+# gameplay made vertical with a blurred fill band (no black bars) -> an end card
+# with "Gin Rummy Super - Play Now!", "Game link in Bio" and a QR of that post's
+# own Singular link. No generation credits, no AI in the picture.
+#
+# EVIDENCE NOTE. The guide's craft rules (hook on frame 1, game visible by 3s,
+# one mechanic per video, POV/humour hook text) are OPERATOR DIRECTIVES and are
+# encoded as rules on the WORK. Its audience/platform statistics ("decide in
+# ~1 second", "85% watch muted", hook-rate baselines, creative lifespan) are
+# [M] at best and are NOT encoded as facts or thresholds anywhere. Its
+# "kill a hook after ~1,000 impressions / 24-48h" rule is NOT applied:
+# REQ-004 (no scoring before the 3-day Instagram maturation window) and REQ-005
+# (no strategy change below the evidence threshold) are invariants and win.
+video_cut:
+  renderer: grs_video_builder.py          # repo root
+  hooks_dir: "creatives/Gin Rummy Super/video/hooks"
+  hooks_manifest: "creatives/Gin Rummy Super/video/hooks/hooks_manifest.csv"
+  recordings_dir: "creatives/Gin Rummy Super/video"
+  # No transparent logo PNG exists yet (visual_identity.still_needed); the
+  # guide's fallback is the splash screenshot.
+  logo: "creatives/Gin Rummy Super/WhatsApp Image 2026-09-20 at 10.50.43.jpeg"
+  transition: fadewhite
+  # Every window below must sit inside a reviewed `gameplay.video` segment of
+  # the same file (tests/test_grs_cut.py). Beat `t` is seconds from body start.
+  bodies:
+    B1:
+      file: "gin1.mp4"
+      start: 20
+      dur: 13.6
+      angle: "knock"
+      shows: "a real hand against Rosanna that ends with the player pressing KNOCK FOR 6"
+      headlines: ["Can you beat Rosanna?", "Would you knock here?", "Knock now or wait?"]
+      beats: [{t: 1.0, d: 1.4, text: "Your move..."}, {t: 11.4, d: 2.0, text: "KNOCK!"}]
+      story: {start: 26, dur: 7.5, beats: [{t: 0.5, d: 1.3, text: "Your move..."}, {t: 5.4, d: 1.8, text: "KNOCK!"}]}
+    B2:
+      file: "gin2.mp4"
+      start: 1
+      dur: 12
+      angle: "decision"
+      shows: "a fresh deal and the opening decision -- pass or take the up-card -- then the first discards"
+      headlines: ["Which card would YOU throw?", "Pass or take it?", "What's your first move?"]
+      beats: [{t: 0.3, d: 1.3, text: "New hand!"}, {t: 2.6, d: 1.6, text: "Pass or take?"}, {t: 8.0, d: 1.5, text: "Your move..."}]
+      story: {start: 1, dur: 7.5, beats: [{t: 0.3, d: 1.3, text: "New hand!"}, {t: 2.6, d: 1.6, text: "Pass or take?"}]}
+    B3:
+      file: "gin3.mp4"
+      start: 4
+      dur: 15
+      angle: "bonus"
+      shows: "the Ducky Fun event between hands: free tickets, the duck's gumball machine and an in-game coin reward"
+      headlines: ["A little bonus between hands", "Ducky Fun is on!"]
+      beats: [{t: 3.2, d: 1.6, text: "Free tickets!"}, {t: 12.8, d: 2.0, text: "Bonus!"}]
+      story: {start: 11.5, dur: 7.5, beats: [{t: 5.3, d: 2.0, text: "Bonus!"}]}
+    B4:
+      file: "gin4.mp4"
+      start: 4
+      dur: 12
+      angle: "bonus"
+      shows: "the Royalty Hunt bonus: pick one face-down card from a golden spread and it turns out to be the ace of spades"
+      headlines: ["Pick a card. Any card.", "Royalty Hunt time"]
+      beats: [{t: 0.4, d: 1.6, text: "Pick a card..."}, {t: 4.1, d: 1.8, text: "ACE!"}]
+      story: {start: 4, dur: 7.5, beats: [{t: 0.4, d: 1.6, text: "Pick a card..."}, {t: 4.1, d: 1.8, text: "ACE!"}]}
+    B5:
+      file: "gin5.mp4"
+      start: 2
+      dur: 10
+      angle: "bonus"
+      shows: "opening a free reward chest and collecting the in-game coins, gems and tokens inside"
+      headlines: ["Treat yourself between hands", "Chest time!"]
+      beats: [{t: 0.3, d: 1.4, text: "Open it!"}, {t: 6.6, d: 1.6, text: "Collect!"}]
+      story: {start: 4.5, dur: 7.5, beats: [{t: 0.3, d: 1.4, text: "Open it!"}, {t: 4.1, d: 1.6, text: "Collect!"}]}
+  # Bodies drawn for an item that carries no explicit plan (a calendar item).
+  # The core table first: the guide wants it "in most variants".
+  default_bodies: [B1, B2, B1, B2, B3]
+  # Copy rules from guide section 8, handed to the copywriter verbatim.
+  copy_rules: |
+    Line 1 (about 8 words) repeats or extends the hook text on the video.
+    Line 2 is a comment prompt, e.g. "Which card would you throw?" or "Tag your card-night partner".
+    Line 3 is the call to action: "Free to play -- link in bio."
+    Use 3 to 5 hashtags: #ginrummy #cardgames #cardgame #ginrummysuper plus at most one more.
+    Warm, cosy, lightly humorous; no young-influencer slang; never loud or salesy.
+    Coins and rewards are in-game only: never say win cash, real money, jackpot or payout.
+    Never present the person in the hook clip as a real player or quote them.
 
 # ------------------------------------------------------------- attribution
 # Per-post tracking links (D-51). Read by generation/attribution.py.

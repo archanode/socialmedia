@@ -282,3 +282,14 @@ fastapi==0.141.1
 uvicorn==0.52.4
 jinja2==3.1.6
 python-multipart==0.0.32
+
+# --- GRS hook+gameplay video renderer (operator guide, 2026-10-04) -------------
+#
+# qrcode draws the per-post Singular link onto the gameplay badge and end card.
+# Pure Python; its one Windows dependency (colorama) arrives transitively.
+# zxing-cpp is the QA gate that DECODES the QR back out of a rendered frame and
+# compares it to the post's link -- the guide's "scan-test every video" check.
+# Both verified to install as binary wheels on this machine's Python 3.14.3
+# (zxing-cpp ships an abi3 cp312 wheel, which 3.14 accepts).
+qrcode==8.2
+zxing-cpp==3.1.1

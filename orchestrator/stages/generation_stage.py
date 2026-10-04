@@ -75,6 +75,7 @@ from generation import (
     brand_kit as brand_kit_module,
     compliance,
     gameplay,
+    grs_cut,
     pipeline,
     treatment,
 )
@@ -230,12 +231,10 @@ PAUSED_LANES: frozenset[str] = frozenset()
 #: `PAUSED_LANES` for ONE asset, keyed by `assets.id`. Same semantics, narrower
 #: reach: the global set would stop every asset's video to pause one.
 #:
-#: 6 (Gin Rummy Super) video, 2026-10-02. Operator judged the screenshot-based
-#: videos too low quality, deleted every source recording, and is remaking them
-#: alongside a new video strategy; every queued video item was cancelled or
-#: declined the same day. Reopen by removing the entry once the new recordings
-#: and `gameplay.video` config are in place.
-PAUSED_ASSET_LANES: dict[int, frozenset[str]] = {6: frozenset({"video"})}
+#: EMPTY as of 2026-10-04. Built 2026-10-02 to pause Gin Rummy Super (6) video
+#: while the operator remade its recordings; reopened when the recordings and
+#: the new video strategy (`generation.grs_cut`) arrived.
+PAUSED_ASSET_LANES: dict[int, frozenset[str]] = {}
 
 #: The gates whose refusal is a COIN FLIP about one render, not a judgement
 #: about the item: a re-render of the same brief can legitimately pass every
@@ -769,6 +768,31 @@ def run_generation_stage(
                 outcome,
                 asset_slug=asset_slug,
                 kit=kit,
+                write_copy=write_copy,
+                classifier=classifier,
+                sandbox_personas=sandbox_personas,
+                sandbox_classifier=sandbox_classifier,
+                work_dir=work_dir,
+            )
+            continue
+
+        # -- THE CUT LANE, before any direction call ------------------------
+        #
+        # Gin Rummy Super's standing video strategy (operator, 2026-10-04): a
+        # licensed stock hook, the operator's own gameplay and a QR end card,
+        # built by the operator's renderer. Nothing is generated, so there is
+        # nothing for the Art Director to describe -- the treated lane's
+        # argument -- and the copywriter is still called, inside the helper.
+        if grs_cut.cuts(asset_slug, item["kind"]):
+            _build_cut_item(
+                conn,
+                stage_id,
+                item,
+                outcome,
+                asset_slug=asset_slug,
+                asset_id=asset_id,
+                kit=kit,
+                stored=stored,
                 write_copy=write_copy,
                 classifier=classifier,
                 sandbox_personas=sandbox_personas,
@@ -1570,6 +1594,142 @@ def _build_treated_item(
     # re-roll. The same item id resolves to the same hook, the same window and
     # the same screenshot, so a second attempt would spend the gate calls again
     # to be refused for the identical reason.
+    _record_variant_outcome(conn, stage_id, result, outcome)
+
+
+def _build_cut_item(
+    conn: Any,
+    stage_id: int,
+    item: dict[str, Any],
+    outcome: dict[str, Any],
+    *,
+    asset_slug: str,
+    asset_id: int,
+    kit: Any,
+    stored: dict[str, Any] | None,
+    write_copy: Callable[..., Any],
+    classifier: Callable[..., Any] | None,
+    sandbox_personas: Any,
+    sandbox_classifier: Callable[..., Any] | None,
+    work_dir: pathlib.Path | None,
+) -> None:
+    """
+    Build one Gin Rummy Super video from `generation.grs_cut`. Never raises.
+
+    `_build_treated_item`'s shape with one difference that matters: it does NOT
+    call `art_direction.load_direction`. That reader finds the platform through
+    tactic -> strategy -> channel, and the operator's two-week schedule is
+    inserted WITHOUT a tactic (a tactic-linked item would trip the weekly
+    calendar's `_week_already_planned` count). The attributes row says
+    everything this lane needs, and every format it builds -- `reel` and
+    `story_video` -- includes Instagram, so the copy is briefed for Instagram
+    and told where else it will run.
+    """
+    if stored is not None and stored.get("decision") == REJECTED:
+        conn.execute(
+            "UPDATE content_items SET status = %s WHERE id = %s",
+            (STATUS_DECLINED, item["id"]),
+        )
+        outcome.setdefault("brief_rejected", []).append(item["id"])
+        return
+
+    try:
+        row = conn.execute(
+            "SELECT format, hook_type, cta_type, length_bucket, template_id "
+            "FROM content_attributes WHERE content_item_id = %s",
+            (item["id"],),
+        ).fetchone()
+        content_format, hook_type, cta_type, length_bucket, template_id = (
+            row if row is not None else (item.get("format"), None, None, None, None)
+        )
+        plan = grs_cut.plan_for(item["id"], asset_slug, content_format, template_id)
+    except Exception as exc:  # noqa: BLE001 -- one item's problem, not the tick's
+        conn.execute(
+            "UPDATE content_items SET status = %s WHERE id = %s",
+            (STATUS_UNDIRECTED, item["id"]),
+        )
+        outcome["undirected"].append(
+            {"content_item_id": item["id"], "why": f"{type(exc).__name__}: {exc}"}
+        )
+        return
+
+    platform = "instagram"
+    attribution_url, link_in_caption = attribution.attribution_for_post(
+        asset_slug, item["uuid"], platform=platform
+    )
+    copy_rules = str((grs_cut._config(asset_slug) or {}).get("copy_rules") or "")
+    try:
+        copy_set = write_copy(
+            conn,
+            asset_slug=asset_slug,
+            platform=platform,
+            occasion_brief=(
+                f"{plan.describe()}\n\nWrite the caption only; the on-screen text "
+                f"is already set. Follow the operator's caption rules for "
+                f"Gin Rummy Super video posts:\n{copy_rules}"
+            ),
+            attribution_url=attribution_url if link_in_caption else None,
+            also_published_to=_other_target_platforms(
+                conn, asset_id, item["id"], platform
+            ),
+            hook_type=hook_type,
+            cta_type=cta_type,
+            length_bucket=length_bucket,
+        )
+    except (CopyGenerationFailed, CopyRefused) as exc:
+        conn.execute(
+            "UPDATE content_items SET status = %s WHERE id = %s",
+            (STATUS_GATE_FAILED, item["id"]),
+        )
+        outcome["gate_failed"].append(
+            {"content_item_id": item["id"], "why": f"{type(exc).__name__}: {exc}"}
+        )
+        return
+
+    try:
+        result = pipeline.generate_cut_variant(
+            conn,
+            content_item_id=item["id"],
+            brand_kit=kit,
+            plan=plan,
+            asset_slug=asset_slug,
+            caption=copy_set.caption,
+            platform=platform,
+            attribution_url=attribution_url,
+            classifier=classifier,
+            sandbox_personas=sandbox_personas,
+            sandbox_classifier=sandbox_classifier,
+            work_dir=work_dir,
+        )
+    except Exception as exc:  # noqa: BLE001 -- see `run_generation_stage`
+        conn.execute(
+            "UPDATE content_items SET status = %s WHERE id = %s",
+            (STATUS_GENERATION_FAILED, item["id"]),
+        )
+        outcome["unresumable"].append(
+            {
+                "variant_id": None,
+                "content_item_id": item["id"],
+                "reason": "cut_failed",
+                "status": STATUS_GENERATION_FAILED,
+                "why": f"{type(exc).__name__}: {exc}",
+            }
+        )
+        _dead_letter(
+            conn,
+            stage_id,
+            {
+                "error": "generation.cut_failed",
+                "reason": "cut_failed",
+                "content_item_id": item["id"],
+                "detail": f"{type(exc).__name__}: {exc}",
+            },
+        )
+        return
+
+    outcome.setdefault("cut", []).append(result["variant_id"])
+    # No stochastic retry: the same item resolves to the same plan, so a second
+    # attempt would be refused for the identical reason.
     _record_variant_outcome(conn, stage_id, result, outcome)
 
 

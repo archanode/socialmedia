@@ -1,0 +1,376 @@
+"""
+Gin Rummy Super's standing video strategy: hook clip -> real gameplay -> QR end card.
+
+OPERATOR, 2026-10-04: "these instructions will become the basic strategy default
+for video posts for the gin rummy super". The instructions are
+`GRS_VIDEO_SYSTEM_PROMPT.md` at the repo root, and the renderer they specify is
+the operator's own `grs_video_builder.py`, also at the root. This module is the
+seam between that renderer and the pipeline: it decides WHAT one post is built
+from (a `CutPlan`), hands the renderer absolute paths and this system's ffmpeg,
+and then proves the QR in the result scans to the post's own link.
+
+WHY THE OPERATOR'S RENDERER AND NOT `ops.hook_stitch`. The guide fixes the look
+-- a sharp gameplay band over a blurred, colour-lifted copy of the same footage
+(no black bars), gold beat captions, a QR badge in the last part of the body and
+a branded end card -- and ships a reference render of it. Re-implementing that
+here would be a second renderer whose output nobody approved. Calling the file
+the operator edits means a change to the look is a change to one file.
+
+WHAT IS DECIDED HERE, AND WHERE IT IS RECORDED:
+
+  * The BODY is a window of one of the operator's recordings, declared under
+    `video_cut.bodies` in the asset record, and it must sit inside a REVIEWED
+    `gameplay.video` segment of the same file (`_require_reviewed`). The review
+    is what keeps the video-poker recording out; a body cannot route around it.
+  * The HOOK is a row of the hook manifest with `status: ready`, a file on disk
+    and a licence recorded. A row without a licence URL is not a hook.
+  * The PLAN for a scheduled post is written into `content_attributes.
+    template_id` as `B1:H05` or `B1:H05:2` (body, hook, headline index), so the
+    post that renders is the post that was scheduled, and the same item always
+    rebuilds identically. An item without one (a calendar item) draws from its
+    id, the treated lane's argument for determinism.
+
+NO MODEL, NO CREDITS. Every pixel is a licensed stock clip, the operator's own
+screen recording, or text the asset record wrote. The QR is checked by DECODING
+it from rendered frames (zxing-cpp) -- the guide's "scan-test every video" --
+because a QR that draws but does not scan is invisible to every other gate.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import dataclasses
+import importlib.util
+import pathlib
+import subprocess
+from typing import Any, Sequence
+
+from generation import compliance
+
+__all__ = [
+    "CUT_JOB_TYPE",
+    "CutPlan",
+    "CutUnavailable",
+    "Hook",
+    "QrMismatch",
+    "STORY_FORMATS",
+    "cuts",
+    "parse_template",
+    "plan_for",
+    "ready_hooks",
+    "render",
+    "verify_qr",
+]
+
+REPO = pathlib.Path(__file__).resolve().parent.parent
+
+#: The `generation_jobs.model` / C2PA model name of a cut.
+CUT_JOB_TYPE = "grs_video_builder"
+
+#: Formats that get the short Stories cut (guide section 6: 9-12 seconds).
+STORY_FORMATS = frozenset({"story_video"})
+
+#: The hook's on-screen text is capped by the guide at 12 words.
+HOOK_TEXT_MAX_WORDS = 12
+
+#: Stories run 9-12s, so the hook gets at most this much of them.
+STORY_HOOK_MAX_S = 2.0
+
+
+class CutUnavailable(RuntimeError):
+    """The asset record or the hook library cannot produce this plan."""
+
+
+class QrMismatch(RuntimeError):
+    """The rendered QR does not decode to this post's link."""
+
+
+@dataclasses.dataclass(frozen=True)
+class Hook:
+    hook_id: str
+    archetype: str
+    path: pathlib.Path
+    trim_start: float
+    trim_dur: float
+    text: str
+    people: str
+
+
+@dataclasses.dataclass(frozen=True)
+class CutPlan:
+    key: str
+    body_id: str
+    story: bool
+    recording: pathlib.Path
+    body_start: float
+    body_dur: float
+    beats: tuple[dict[str, Any], ...]
+    headline: str
+    hook: Hook
+    hook_dur: float
+    shows: str
+    angle: str
+
+    def describe(self) -> str:
+        """What the post shows, stated as fact, for the copywriter's brief."""
+        kind = "Instagram Story (9-12 seconds)" if self.story else "vertical Reel"
+        beats = ", ".join(f'"{b["text"]}"' for b in self.beats)
+        return (
+            f"A {kind} for Gin Rummy Super. It opens on a {self.hook_dur:.1f}-"
+            f"second licensed stock clip ({self.hook.archetype.replace('_', ' ')}) "
+            f'with the on-screen text "{self.hook.text}". It then cuts to real '
+            f"gameplay: {self.shows}. Headline on screen: \"{self.headline}\"; "
+            f"big captions during play: {beats}. It ends on a card reading "
+            f'"Gin Rummy Super - Play Now!" and "Game link in Bio" with a QR code. '
+            f"The person or animal in the opening clip is stock footage, not a "
+            f"player: never describe them as one or quote them."
+        )
+
+
+def _config(asset_slug: str) -> dict[str, Any] | None:
+    block = compliance.load_asset_record(asset_slug).get("video_cut")
+    return block if isinstance(block, dict) else None
+
+
+def cuts(asset_slug: str, kind: str) -> bool:
+    """True when this asset's `kind` items are built by the cut lane."""
+    if kind != "video":
+        return False
+    try:
+        return _config(asset_slug) is not None
+    except Exception:  # noqa: BLE001 -- no record means no lane, not a crash
+        return False
+
+
+def _path(value: str) -> pathlib.Path:
+    path = pathlib.Path(value)
+    return path if path.is_absolute() else REPO / path
+
+
+def _float(value: Any, default: float) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def ready_hooks(asset_slug: str) -> list[Hook]:
+    """
+    Every hook the manifest marks `ready` whose clip exists and whose licence is
+    recorded. A row missing either is skipped, never guessed at: a hook without
+    a licence on file is exactly the clip the guide's rule 1 forbids.
+    """
+    cfg = _config(asset_slug)
+    if cfg is None:
+        raise CutUnavailable(f"{asset_slug} has no video_cut block")
+    hooks_dir = _path(cfg["hooks_dir"])
+    manifest = _path(cfg["hooks_manifest"])
+    if not manifest.is_file():
+        raise CutUnavailable(f"hook manifest {manifest} does not exist")
+    hooks: list[Hook] = []
+    with manifest.open(newline="", encoding="utf-8-sig") as handle:
+        for row in csv.DictReader(handle):
+            if (row.get("status") or "").strip().lower() != "ready":
+                continue
+            name = (row.get("filename") or "").strip()
+            if not name or not (row.get("license_url") or "").strip():
+                continue
+            path = hooks_dir / name
+            text = (row.get("overlay_text_1") or "").strip()
+            if not path.is_file() or not text:
+                continue
+            if len(text.split()) > HOOK_TEXT_MAX_WORDS:
+                continue
+            hooks.append(
+                Hook(
+                    hook_id=(row.get("hook_id") or "").strip(),
+                    archetype=(row.get("archetype") or "").strip(),
+                    path=path,
+                    trim_start=_float(row.get("trim_start"), 0.0),
+                    trim_dur=min(3.0, max(1.5, _float(row.get("trim_dur"), 2.8))),
+                    text=text,
+                    people=(row.get("people_on_camera") or "").strip(),
+                )
+            )
+    return sorted(hooks, key=lambda h: h.hook_id)
+
+
+def parse_template(template_id: str | None) -> tuple[str, str, int] | None:
+    """`B1:H05` or `B1:H05:2` -> (body, hook, headline index); else None."""
+    if not template_id:
+        return None
+    parts = str(template_id).strip().split(":")
+    if len(parts) not in (2, 3) or not all(parts[:2]):
+        return None
+    index = int(parts[2]) if len(parts) == 3 and parts[2].isdigit() else 0
+    return parts[0], parts[1], index
+
+
+def _require_reviewed(asset_slug: str, file: str, start: float, end: float) -> None:
+    """The body's window must sit inside a reviewed segment of the same file."""
+    from generation.gameplay import gameplay_config
+
+    config = gameplay_config(asset_slug)
+    if config is None:
+        raise CutUnavailable(f"{asset_slug} has no gameplay review")
+    for segment in config.video_segments:
+        if segment.file == file and segment.start <= start and end <= segment.end + 1e-6:
+            return
+    raise CutUnavailable(
+        f"{file} [{start}, {end}] is not inside any reviewed gameplay.video "
+        f"segment. Review the window first; a body cannot route around the review."
+    )
+
+
+def plan_for(
+    item_id: int,
+    asset_slug: str,
+    content_format: str | None,
+    template_id: str | None = None,
+) -> CutPlan:
+    """The cut for one item. Deterministic: same inputs, same post."""
+    cfg = _config(asset_slug)
+    if cfg is None:
+        raise CutUnavailable(f"{asset_slug} has no video_cut block")
+    bodies: dict[str, Any] = cfg.get("bodies") or {}
+    hooks = ready_hooks(asset_slug)
+    if not hooks:
+        raise CutUnavailable(
+            "no hook in the manifest is ready (status=ready, file present, "
+            "licence recorded)"
+        )
+    story = str(content_format or "").strip().lower() in STORY_FORMATS
+
+    parsed = parse_template(template_id)
+    if parsed is not None:
+        body_id, hook_id, headline_index = parsed
+        by_id = {h.hook_id: h for h in hooks}
+        if hook_id not in by_id:
+            raise CutUnavailable(
+                f"planned hook {hook_id} is not ready in the manifest"
+            )
+        hook = by_id[hook_id]
+    else:
+        defaults = cfg.get("default_bodies") or sorted(bodies)
+        body_id = str(defaults[item_id % len(defaults)])
+        # A stride coprime with any small library spreads neighbouring items
+        # across hooks rather than walking them in order.
+        hook = hooks[(item_id * 7) % len(hooks)]
+        headline_index = item_id
+    if body_id not in bodies:
+        raise CutUnavailable(f"unknown body {body_id}")
+    body = bodies[body_id]
+
+    window = body.get("story") if story else body
+    if story and not window:
+        raise CutUnavailable(f"body {body_id} declares no story cut")
+    start = float(window["start"])
+    dur = float(window["dur"])
+    _require_reviewed(asset_slug, str(body["file"]), start, start + dur)
+
+    recording = _path(cfg["recordings_dir"]) / str(body["file"])
+    if not recording.is_file():
+        raise CutUnavailable(f"recording {recording} does not exist")
+
+    headlines = list(body.get("headlines") or [""])
+    headline = str(headlines[headline_index % len(headlines)])
+    hook_dur = min(hook.trim_dur, STORY_HOOK_MAX_S) if story else hook.trim_dur
+    key = f"{body_id}{'s' if story else ''}:{hook.hook_id}:{headline_index % len(headlines)}"
+    return CutPlan(
+        key=key,
+        body_id=body_id,
+        story=story,
+        recording=recording,
+        body_start=start,
+        body_dur=dur,
+        beats=tuple(dict(b) for b in window.get("beats") or ()),
+        headline=headline,
+        hook=hook,
+        hook_dur=hook_dur,
+        shows=str(body.get("shows") or ""),
+        angle=str(body.get("angle") or ""),
+    )
+
+
+def _builder(asset_slug: str) -> Any:
+    """Import the operator's renderer by path, pointed at this system's ffmpeg."""
+    from ops.install_ffmpeg import FFMPEG, FFPROBE
+
+    cfg = _config(asset_slug) or {}
+    source = _path(str(cfg.get("renderer") or "grs_video_builder.py"))
+    if not source.is_file():
+        raise CutUnavailable(f"renderer {source} does not exist")
+    spec = importlib.util.spec_from_file_location("grs_video_builder", source)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    module.FFMPEG_BIN = str(FFMPEG)
+    module.FFPROBE_BIN = str(FFPROBE)
+    return module
+
+
+def render(
+    plan: CutPlan,
+    *,
+    asset_slug: str,
+    link: str,
+    out: pathlib.Path,
+) -> dict[str, Any]:
+    """Render one cut to `out` and prove its QR scans to `link`."""
+    if not link:
+        raise CutUnavailable("a cut needs the post's link for its QR code")
+    cfg = _config(asset_slug) or {}
+    builder = _builder(asset_slug)
+    out = pathlib.Path(out).resolve()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    logo = _path(str(cfg.get("logo") or ""))
+    job = {
+        # ABSOLUTE PATHS ONLY: the renderer runs ffmpeg with its temp folder as
+        # the working directory, where a relative path resolves to nothing.
+        "hook": str(plan.hook.path.resolve()),
+        "hook_start": plan.hook.trim_start,
+        "hook_dur": plan.hook_dur,
+        "hook_text": plan.hook.text,
+        "gameplay": str(plan.recording.resolve()),
+        "body_start": plan.body_start,
+        "body_dur": plan.body_dur,
+        "headline": plan.headline,
+        "beats": list(plan.beats),
+        "link": link,
+        "out": str(out),
+        "logo": str(logo) if logo.is_file() else None,
+        "transition": str(cfg.get("transition") or "fadewhite"),
+        "brand": "grs",
+    }
+    result = builder.build(job, argparse.Namespace(keep_temp=False))
+    hook_s = float(result.get("hook_s") or plan.hook_dur)
+    body_s = float(result.get("body_s") or plan.body_dur)
+    seconds = float(result["seconds"])
+    # The end card's middle, and late in the body where the QR badge shows.
+    verify_qr(out, link, at_s=(seconds - 1.2, hook_s + body_s * 0.85))
+    return result
+
+
+def verify_qr(video: pathlib.Path, link: str, *, at_s: Sequence[float]) -> None:
+    """Decode the QR at each time; every one must be exactly `link`."""
+    import tempfile
+
+    import zxingcpp
+    from PIL import Image
+
+    from ops.install_ffmpeg import FFMPEG
+
+    with tempfile.TemporaryDirectory(prefix="grs-qr-") as tmp:
+        for i, t in enumerate(at_s):
+            frame = pathlib.Path(tmp) / f"qr-{i}.png"
+            subprocess.run(
+                [str(FFMPEG), "-v", "error", "-y", "-ss", f"{max(0.0, t):.2f}",
+                 "-i", str(video), "-frames:v", "1", str(frame)],
+                check=True, capture_output=True, timeout=120,
+            )
+            found = [r.text for r in zxingcpp.read_barcodes(Image.open(frame))]
+            if link not in found:
+                raise QrMismatch(
+                    f"QR at {t:.1f}s decodes to {found or 'nothing'}, not {link}"
+                )
