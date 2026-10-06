@@ -73,6 +73,7 @@ from generation import (
     art_direction,
     attribution,
     brand_kit as brand_kit_module,
+    clickbid_motion,
     compliance,
     gameplay,
     grs_cut,
@@ -827,6 +828,31 @@ def run_generation_stage(
             sandbox_classifier=sandbox_classifier,
             work_dir=work_dir,
         ):
+            continue
+
+        # -- THE MOTION LANE (ClickBid video), before the treated lane -------
+        #
+        # Operator 2026-10-06: the locally rendered motion explainer is "the
+        # new format for clickbid video posts". Gated by the asset record's
+        # `video_motion` block, so removing it (or `enabled: false`) returns
+        # ClickBid video to the treated lane below with no code change. Images
+        # never reach here (`handles` is video-only) and keep the treated lane.
+        if clickbid_motion.handles(asset_slug, item["kind"]):
+            _build_motion_item(
+                conn,
+                stage_id,
+                item,
+                outcome,
+                asset_slug=asset_slug,
+                asset_id=asset_id,
+                kit=kit,
+                stored=stored,
+                write_copy=write_copy,
+                classifier=classifier,
+                sandbox_personas=sandbox_personas,
+                sandbox_classifier=sandbox_classifier,
+                work_dir=work_dir,
+            )
             continue
 
         # -- THE TREATED LANE, before any direction call --------------------
@@ -1762,6 +1788,176 @@ def _build_cut_item(
     outcome.setdefault("cut", []).append(result["variant_id"])
     # No stochastic retry: the same item resolves to the same plan, so a second
     # attempt would be refused for the identical reason.
+    _record_variant_outcome(conn, stage_id, result, outcome)
+
+
+#: Which platform a motion item's caption is written for, by format. Every
+#: video format except Facebook's `native_video` includes Instagram, so the
+#: copy is briefed for Instagram and told where else it runs (the cut lane's
+#: rule); `native_video` exists only on Facebook.
+_MOTION_PLATFORM = {"native_video": "facebook"}
+
+
+def _build_motion_item(
+    conn: Any,
+    stage_id: int,
+    item: dict[str, Any],
+    outcome: dict[str, Any],
+    *,
+    asset_slug: str,
+    asset_id: int,
+    kit: Any,
+    stored: dict[str, Any] | None,
+    write_copy: Callable[..., Any],
+    classifier: Callable[..., Any] | None,
+    sandbox_personas: Any,
+    sandbox_classifier: Callable[..., Any] | None,
+    work_dir: pathlib.Path | None,
+) -> None:
+    """
+    Choose and build one ClickBid motion video. Never raises.
+
+    `_build_cut_item`'s shape: no art direction (there is no scene to direct --
+    every frame is drawn from the asset record), the copywriter briefed with
+    what the variation shows plus the record's caption rules, and every
+    failure landed on THIS item rather than the tick.
+
+    THE CHOICE IS WRITTEN FIRST. `template_id = mv:<id>` lands on
+    `content_attributes` before anything renders, so a crash between the write
+    and the render rebuilds the SAME variation on the next tick rather than
+    rotating to another. Stories (`story_video`) get the variation's 9-12s cut.
+    """
+    if stored is not None and stored.get("decision") == REJECTED:
+        conn.execute(
+            "UPDATE content_items SET status = %s WHERE id = %s",
+            (STATUS_DECLINED, item["id"]),
+        )
+        outcome.setdefault("brief_rejected", []).append(item["id"])
+        return
+
+    try:
+        row = conn.execute(
+            "SELECT ci.planned_for, ca.format, ca.hook_type, ca.cta_type, "
+            "ca.length_bucket, ca.template_id, ca.content_item_id FROM content_items ci "
+            "LEFT JOIN content_attributes ca ON ca.content_item_id = ci.id "
+            "WHERE ci.id = %s",
+            (item["id"],),
+        ).fetchone()
+        planned_for, content_format, hook_type, cta_type, length_bucket, tid, has_attrs = row
+        content_format = content_format or item.get("format") or "reel"
+        vid = clickbid_motion.parse_template_id(tid)
+        style = clickbid_motion.parse_style(tid)
+        if vid is None:
+            vid, style = clickbid_motion.choose(
+                conn, asset_slug=asset_slug, asset_id=asset_id, item_id=item["id"],
+                content_format=content_format, planned_for=planned_for,
+            )
+            chosen = clickbid_motion.template_id(vid, style)
+            if has_attrs is None:
+                conn.execute(
+                    "INSERT INTO content_attributes (content_item_id, format, template_id) "
+                    "VALUES (%s, %s, %s)",
+                    (item["id"], content_format, chosen),
+                )
+            else:
+                conn.execute(
+                    "UPDATE content_attributes SET template_id = %s WHERE content_item_id = %s",
+                    (chosen, item["id"]),
+                )
+        variation = clickbid_motion.with_style(clickbid_motion.variation(asset_slug, vid), style)
+        story = str(content_format).lower() in clickbid_motion.STORY_FORMATS
+        cfg = clickbid_motion.config(asset_slug) or {}
+        problems = clickbid_motion.validate_variation(variation, cfg, asset_slug)
+        if problems:
+            raise clickbid_motion.MotionUnavailable("; ".join(problems))
+        describe = clickbid_motion.describe(variation, cfg, story=story)
+    except Exception as exc:  # noqa: BLE001 -- one item's problem, not the tick's
+        conn.execute(
+            "UPDATE content_items SET status = %s WHERE id = %s",
+            (STATUS_UNDIRECTED, item["id"]),
+        )
+        outcome["undirected"].append(
+            {"content_item_id": item["id"], "why": f"{type(exc).__name__}: {exc}"}
+        )
+        return
+
+    platform = _MOTION_PLATFORM.get(str(content_format).lower(), "instagram")
+    attribution_url, link_in_caption = attribution.attribution_for_post(
+        asset_slug, item["uuid"], platform=platform
+    )
+    try:
+        copy_set = write_copy(
+            conn,
+            asset_slug=asset_slug,
+            platform=platform,
+            occasion_brief=(
+                f"{describe}\n\nWrite the caption only; the on-screen text is "
+                f"already set. Follow the operator's caption rules for ClickBid "
+                f"video posts:\n{cfg.get('copy_rules') or ''}"
+            ),
+            attribution_url=attribution_url if link_in_caption else None,
+            also_published_to=_other_target_platforms(conn, asset_id, item["id"], platform),
+            hook_type=hook_type,
+            cta_type=cta_type,
+            length_bucket=length_bucket,
+        )
+    # OccasionBriefRefused included for `_build_cut_item`'s measured reason: one
+    # post's words are one post's problem, never the whole stage's.
+    except (CopyGenerationFailed, CopyRefused, OccasionBriefRefused) as exc:
+        conn.execute(
+            "UPDATE content_items SET status = %s WHERE id = %s",
+            (STATUS_GATE_FAILED, item["id"]),
+        )
+        outcome["gate_failed"].append(
+            {"content_item_id": item["id"], "why": f"{type(exc).__name__}: {exc}"}
+        )
+        return
+
+    try:
+        result = pipeline.generate_motion_variant(
+            conn,
+            content_item_id=item["id"],
+            brand_kit=kit,
+            variation=variation,
+            story=story,
+            asset_slug=asset_slug,
+            caption=copy_set.caption,
+            platform=platform,
+            attribution_url=attribution_url,
+            classifier=classifier,
+            sandbox_personas=sandbox_personas,
+            sandbox_classifier=sandbox_classifier,
+            work_dir=work_dir,
+        )
+    except Exception as exc:  # noqa: BLE001 -- see `run_generation_stage`
+        conn.execute(
+            "UPDATE content_items SET status = %s WHERE id = %s",
+            (STATUS_GENERATION_FAILED, item["id"]),
+        )
+        outcome["unresumable"].append(
+            {
+                "variant_id": None,
+                "content_item_id": item["id"],
+                "reason": "motion_failed",
+                "status": STATUS_GENERATION_FAILED,
+                "why": f"{type(exc).__name__}: {exc}",
+            }
+        )
+        _dead_letter(
+            conn,
+            stage_id,
+            {
+                "error": "generation.motion_failed",
+                "reason": "motion_failed",
+                "content_item_id": item["id"],
+                "detail": f"{type(exc).__name__}: {exc}",
+            },
+        )
+        return
+
+    outcome.setdefault("motion", []).append(result["variant_id"])
+    # No stochastic retry: the same item rebuilds the same variation, so a
+    # second attempt would be refused for the identical reason.
     _record_variant_outcome(conn, stage_id, result, outcome)
 
 

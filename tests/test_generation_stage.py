@@ -2235,3 +2235,137 @@ def test_the_capped_old_concept_falls_through_to_the_art_directed_lane(
         "SELECT template_id FROM content_attributes WHERE content_item_id = %s",
         (seeded["item_id"],),
     ).fetchone()[0] == "tpl:phone_in_hand:vendor"
+
+
+# ---------------------------------------------------------------------------
+# The motion lane (operator 2026-10-06): ClickBid video renders through the
+# local motion engine; ClickBid images keep the treated lane.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def clickbid_seeded(clean_b5_tables, clean_ops_tables, db_conn, monkeypatch):
+    """An active ClickBid asset and a generation run, no items yet."""
+    # `PAUSED_ASSET_LANES` is keyed by PRODUCTION assets.id; on the test DB the
+    # first asset inserted gets id 1 and would inherit Word Match's pause.
+    monkeypatch.setattr(generation_stage, "PAUSED_ASSET_LANES", {})
+    asset_id = db_conn.execute(
+        "INSERT INTO assets (slug, name, vertical, status) "
+        "VALUES ('clickbid', 'ClickBid', 'rewards', 'active') RETURNING id"
+    ).fetchone()[0]
+    run_id = state_machine.create_run(
+        db_conn, asset_id, generation_stage.PIPELINE_TYPE, [generation_stage.STAGE_NAME]
+    )
+    stage_id = state_machine.load_stages(db_conn, run_id)[0]["id"]
+    db_conn.commit()
+    return {"asset_id": asset_id, "run_id": run_id, "stage_id": stage_id}
+
+
+def _clickbid_item(db_conn, asset_id, kind, fmt):
+    item_id, uuid = db_conn.execute(
+        "INSERT INTO content_items (asset_id, kind, status) "
+        "VALUES (%s, %s, 'planned') RETURNING id, uuid::text",
+        (asset_id, kind),
+    ).fetchone()
+    db_conn.execute(
+        "INSERT INTO content_attributes (content_item_id, hook_type, format, "
+        "topic_cluster, cta_type, length_bucket, time_block) VALUES "
+        "(%s, 'question', %s, 'the_mechanic', 'none', 'short', 'evening')",
+        (item_id, fmt),
+    )
+    db_conn.commit()
+    return item_id, uuid
+
+
+@pytest.mark.parametrize("fmt, story", [("reel", False), ("story_video", True)])
+def test_a_clickbid_video_is_built_by_the_motion_lane_not_the_treatment(
+    clickbid_seeded, db_conn, background, tmp_path, monkeypatch, fmt, story
+):
+    """
+    Operator 2026-10-06: the motion explainer is "the new format for clickbid
+    video posts". The item must reach `generate_motion_variant` with the
+    variation the rotation chose -- written to `template_id` BEFORE anything
+    renders -- the copywriter must be briefed with what the variation shows
+    and the record's caption rules, and neither the Art Director nor the
+    treated lane may run. A story gets the variation's 9-12s cut.
+    """
+    item_id, uuid = _clickbid_item(db_conn, clickbid_seeded["asset_id"], "video", fmt)
+    called, briefs = {}, []
+
+    def fake_motion(conn, **kwargs):
+        called.update(kwargs)
+        raise RuntimeError("stub renderer")
+
+    def recording_copywriter(conn, **kwargs):
+        briefs.append(kwargs["occasion_brief"])
+        return fake_copywriter(conn, **kwargs)
+
+    def no_brief(conn, item):
+        raise AssertionError("the motion lane must not ask the Art Director")
+
+    def no_treatment(*a, **k):
+        raise AssertionError("a ClickBid video must not reach the treated lane")
+
+    monkeypatch.setattr(pipeline, "generate_motion_variant", fake_motion)
+    monkeypatch.setattr(generation_stage, "_build_treated_item", no_treatment)
+
+    outcome = tick(
+        db_conn, clickbid_seeded, StagePort(background), tmp_path,
+        brief_for=no_brief, copywriter=recording_copywriter, max_items=2,
+    )
+
+    assert called, {k: v for k, v in outcome.items() if v}
+    tid = db_conn.execute(
+        "SELECT template_id FROM content_attributes WHERE content_item_id = %s",
+        (item_id,),
+    ).fetchone()[0]
+    assert tid == f"mv:{called['variation']['id']}", "the choice is written first"
+    assert called["story"] is story
+    assert called["content_item_id"] == item_id
+    assert called["attribution_url"].endswith(f"utm_content={uuid}")
+    assert any(
+        "motion-graphics explainer" in b and "never ask anyone to tag" in b for b in briefs
+    )
+    failed = [e for e in outcome["unresumable"] if e["content_item_id"] == item_id]
+    assert failed and failed[0]["reason"] == "motion_failed"
+
+
+def test_a_refused_motion_brief_fails_its_item_not_the_tick(
+    clickbid_seeded, db_conn, background, tmp_path, monkeypatch
+):
+    from generation.copy import OccasionBriefRefused
+
+    item_id, _ = _clickbid_item(db_conn, clickbid_seeded["asset_id"], "video", "reel")
+
+    def no_render(*a, **k):
+        raise AssertionError("a refused caption must not render")
+
+    def refusing(conn, **kwargs):
+        raise OccasionBriefRefused("names a blocked term", term="x", matched="x")
+
+    monkeypatch.setattr(pipeline, "generate_motion_variant", no_render)
+    outcome = tick(db_conn, clickbid_seeded, StagePort(background), tmp_path,
+                   copywriter=refusing, max_items=2)
+    assert [e["content_item_id"] for e in outcome["gate_failed"]] == [item_id]
+
+
+def test_a_clickbid_image_still_goes_to_the_treated_lane(
+    clickbid_seeded, db_conn, background, tmp_path, monkeypatch
+):
+    """The motion lane is video-only: ClickBid images route exactly as before."""
+    item_id, _ = _clickbid_item(db_conn, clickbid_seeded["asset_id"], "image", "single_image")
+    treated = []
+
+    def record(conn, stage_id, item, outcome, **kwargs):
+        treated.append(item["id"])
+
+    def no_render(*a, **k):
+        raise AssertionError("an image must not reach the motion lane")
+
+    def no_brief(conn, item):
+        raise AssertionError("a treated image must not ask the Art Director")
+
+    monkeypatch.setattr(generation_stage, "_build_treated_item", record)
+    monkeypatch.setattr(pipeline, "generate_motion_variant", no_render)
+    tick(db_conn, clickbid_seeded, StagePort(background), tmp_path, brief_for=no_brief)
+    assert treated == [item_id]

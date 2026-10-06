@@ -2611,6 +2611,200 @@ def generate_cut_variant(
     }
 
 
+def generate_motion_variant(
+    conn: Any,
+    *,
+    content_item_id: int,
+    brand_kit: BrandKit,
+    variation: dict[str, Any],
+    story: bool,
+    asset_slug: str,
+    caption: str,
+    platform: str,
+    attribution_url: str,
+    classifier: Callable[..., Any] | None = None,
+    sandbox_personas: Sequence[PersonaRecord] | None = None,
+    sandbox_classifier: Callable[..., Any] | None = None,
+    work_dir: pathlib.Path | None = None,
+) -> dict[str, Any]:
+    """
+    A ClickBid video rendered by the motion engine (`generation.clickbid_motion`).
+
+    OPERATOR, 2026-10-06: the motion explainer is "the new format for clickbid
+    video posts". `generate_cut_variant`'s shape: spend cap first, a variant
+    and a LOCAL generation job, a zero-cost ledger row (nothing is bought -- the
+    frames are drawn here and any opening clip is licensed stock), the render,
+    then the gates on a frame PAST the hook, phash on a STRIP (the fifteen
+    variations share layouts; one frame per cut would collapse them), the
+    sandbox on the cover, C2PA as the last write, durable before recorded.
+
+    The variation is validated again inside `render` -- compliance terms on
+    every on-screen word, figures <= $10, the disclaimer whenever a "$" shows
+    -- so a YAML edit made after the item was planned cannot slip past.
+    """
+    from generation import clickbid_motion as motion
+
+    asset_id = _asset_id_for_item(conn, content_item_id)
+    _refuse_unsupported_format(conn, content_item_id)
+
+    cap_usd, window_days = settings.get_spend_cap()
+    check_spend_cap(conn, asset_id, cap_usd, window_days)
+
+    cfg = motion.config(asset_slug)
+    if not cfg:
+        raise motion.MotionUnavailable(f"{asset_slug} has no video_motion block")
+
+    work = pathlib.Path(work_dir or tempfile.mkdtemp(prefix=f"motion-{content_item_id}-"))
+    work.mkdir(parents=True, exist_ok=True)
+    key = f"{motion.template_id(variation['id'])}:{variation.get('style')}{':story' if story else ''}"
+
+    variant_id = conn.execute(
+        "INSERT INTO content_variants (content_item_id, label, qa_json, is_selected) "
+        "VALUES (%s, %s, %s, false) RETURNING id",
+        (content_item_id, key[:60], "{}"),
+    ).fetchone()[0]
+
+    request = {
+        "job_type": motion.JOB_TYPE,
+        "variation": variation["id"],
+        "slug": variation.get("slug"),
+        "style": variation.get("style"),
+        "story": story,
+        "hook": variation.get("hook"),
+        "cost": {"credits": "0", "amount_usd": "0", "why": "local render + licensed stock hook"},
+    }
+    generation_job_id = conn.execute(
+        "INSERT INTO generation_jobs "
+        "(variant_id, provider, model, request_json, status, started_at) "
+        "VALUES (%s, %s, %s, %s, 'running', now()) RETURNING id",
+        (variant_id, LOCAL_PROVIDER, motion.JOB_TYPE, _json(request)),
+    ).fetchone()[0]
+    conn.execute(
+        "INSERT INTO cost_ledger "
+        "(asset_id, agent_role, provider, category, amount_usd, ref_id) "
+        "VALUES (%s, %s, %s, 'generation', %s, %s)",
+        (
+            asset_id,
+            AGENT_ROLE,
+            LOCAL_PROVIDER,
+            Decimal("0"),
+            f"generation_job:{generation_job_id}",
+        ),
+    )
+
+    rendered = work / f"motion-{variant_id}.mp4"
+    result = motion.render(variation, cfg, rendered, story=story)
+    duration_s = float(result["seconds"])
+    gate_still_at, strip_at = motion.gate_times(variation, cfg, story=story)
+    cover = qa_gates.video_still(rendered, at_s=gate_still_at)
+    phash_still = qa_gates.video_strip(rendered, at_s=strip_at)
+
+    verdicts = qa_gates.run_gates(
+        rendered,
+        conn=conn,
+        asset_id=asset_id,
+        caption=caption,
+        platform=platform,
+        asset_slug=asset_slug,
+        classifier=classifier,
+        brand_colors=", ".join(f"{k}={v}" for k, v in brand_kit.palette.items()),
+        # Every on-screen word comes from the asset record and was checked by
+        # `validate_variation`; there is no model request to compare against.
+        expected_text=None,
+        still_at_s=gate_still_at,
+        phash_still=phash_still,
+        # 256 bits: these are TEMPLATED renders, `PHASH_TEMPLATE_HASH_SIZE`'s
+        # case. Separation of all fifteen measured in tests/test_clickbid_motion.
+        phash_hash_size=qa_gates.PHASH_TEMPLATE_HASH_SIZE,
+    )
+    verdicts["motion"] = {
+        "passed": True,
+        "variation": variation["id"],
+        "story": story,
+        "shows_money": result["shows_money"],
+        "disclaimer_s": round(motion.disclaimer_seconds(variation, cfg, story=story), 2),
+        "stock_hooks": [h["hook_id"] for h in result["stock_hooks"]],
+    }
+    selected = qa_gates.all_passed(verdicts)
+
+    sandbox_run = run_sandbox(
+        variant_id,
+        cover,
+        default_panel() if sandbox_personas is None else sandbox_personas,
+        conn=conn,
+        asset_id=asset_id,
+        classifier=sandbox_classifier,
+        caption=caption,
+    )
+    if sandbox_run.aggregate is not None:
+        verdicts[SANDBOX_KEY] = qa_json_entry(sandbox_run.aggregate)
+    if blocks_publication(sandbox_run.aggregate, kind="video"):
+        selected = False
+        verdicts[SANDBOX_BLOCK_KEY] = {
+            "blocked": True,
+            "lane": "video",
+            "n_reject": sandbox_run.aggregate.n_reject,
+            "n_personas": sandbox_run.aggregate.n_personas,
+            "rank_score": sandbox_run.aggregate.rank_score,
+            "rule": "unanimous panel reject on a blocking lane (D-69)",
+        }
+
+    signed = c2pa_embed.embed_manifest(
+        rendered,
+        work / f"final-{variant_id}{rendered.suffix}",
+        model=motion.JOB_TYPE,
+        prompt_digest=c2pa_embed.digest_prompt(
+            f"{motion.JOB_TYPE}:{key}:"
+            + json.dumps(variation, sort_keys=True, default=str)
+        ),
+    )
+
+    signed = _persist_durable(
+        conn, signed, content_item_id=content_item_id,
+        variant_id=variant_id, what="asset",
+    )
+    _durable_cover = _persist_durable(
+        conn, cover, content_item_id=content_item_id,
+        variant_id=variant_id, what="cover",
+    )
+    conn.execute(
+        "UPDATE content_variants SET asset_path = %s, cover_path = %s, "
+        "caption_text = %s, attribution_url = %s, qa_json = %s, is_selected = %s, "
+        "generation_job_id = %s WHERE id = %s",
+        (
+            str(signed),
+            str(_durable_cover) if _durable_cover else None,
+            caption,
+            attribution_url,
+            _json(verdicts),
+            selected,
+            generation_job_id,
+            variant_id,
+        ),
+    )
+    conn.execute(
+        "UPDATE generation_jobs SET status = 'completed', completed_at = now(), "
+        "cost_usd = %s WHERE id = %s",
+        (Decimal("0"), generation_job_id),
+    )
+
+    return {
+        "variant_id": variant_id,
+        "generation_job_id": generation_job_id,
+        "generation_job_ids": [generation_job_id],
+        "job_id": None,
+        "job_ids": [],
+        "kind": "video",
+        "asset_path": str(signed),
+        "cover_path": str(cover) if cover else None,
+        "duration_s": duration_s,
+        "qa_json": verdicts,
+        "is_selected": selected,
+        "credits": Decimal("0"),
+        "cost_usd": Decimal("0"),
+    }
+
+
 TEMPLATE_JOB_TYPE = "grs_template"
 
 
