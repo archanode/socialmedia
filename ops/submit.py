@@ -124,8 +124,8 @@ from publish.orchestrator import (  # noqa: E402
     begin_intents_for_decided,
     publish_item,
 )
-from publish.upload import public_url_for, upload_asset  # noqa: E402
-from agents.hypotheses import formats_for
+from publish.upload import public_url_for, slide_key, upload_asset  # noqa: E402
+from agents.hypotheses import PLATFORM_FORMATS, formats_for
 from strategy.correlation import CATEGORICAL_COLUMNS  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -138,6 +138,8 @@ __all__ = [
     # reaching past `ops.submit` into `publish.orchestrator` for one exception.
     "ApprovalAlreadyDecided",
     "AttributesIncomplete",
+    "CAROUSEL_FORMAT",
+    "CarouselMediaInvalid",
     "NoSelectedVariant",
     "PayloadChanged",
     "SubmitResult",
@@ -232,6 +234,25 @@ class VariantNotGenerated(VariantNotPublishable):
     """The media has no `generation_jobs` lineage -- D-50 forbids publishing it."""
 
     reason = "not_pipeline_generated"
+
+
+class CarouselMediaInvalid(VariantNotPublishable):
+    """
+    A carousel's slides are not the publishable set the contract promises.
+
+    2026-10-06. `content_variants.media_paths` must be 2..10 existing files with
+    `media_paths[0] == asset_path`, on an image item whose calendar format is
+    `carousel` -- and a `carousel` item without them is refused too, because it
+    would otherwise publish as a single still wearing the carousel label (the
+    attribute pollution the 2026-09-11 catalogue removal was about).
+    """
+
+    reason = "carousel_media_invalid"
+
+
+#: The one multi-image format (`agents/hypotheses.PLATFORM_FORMATS`, Instagram
+#: only, routable but unplannable).
+CAROUSEL_FORMAT = "carousel"
 
 
 class UnsupportedPlatform(ValueError):
@@ -377,6 +398,7 @@ def post_info_for(
     content_uuid: str | None = None,
     content_format: str | None = None,
     first_comment: str | None = None,
+    media_paths: Sequence[str] | None = None,
 ) -> dict:
     """
     THE production payload construction site. Dispatch only -- it builds nothing.
@@ -407,8 +429,41 @@ def post_info_for(
     rule this function asserts. The REQ-002 disclosure sentence is untouched by
     the substitution: it is a different line, and the guard downstream checks
     the caption that actually goes out.
+
+    `media_paths` (2026-10-06) is a carousel's ordered slide list, from
+    `content_variants.media_paths`. Only its LENGTH is read here: each slide's
+    URL is `public_url_for(slide_key(content_uuid, i))`, derived without an
+    upload for WINDOWS #12's reason, so the payload names every slide before
+    the operator is asked and `publish/orchestrator.py` later asserts its
+    uploads returned exactly these URLs in exactly this order. Instagram only;
+    any other platform handed slides is refused as a payload, though
+    `_variant_channel_plan`'s format check normally refuses it first.
     """
     platform_key = str(platform).strip().lower()
+
+    if media_paths is not None:
+        if platform_key != "instagram":
+            raise PlatformError(
+                f"a multi-image (carousel) payload cannot be built for "
+                f"{platform_key!r}: the carousel contract is Instagram only, "
+                f"and no other platform's multi-photo shape has been "
+                f"transcribed."
+            )
+        if media_items is not None:
+            raise ValueError(
+                "pass media_paths OR media_items, not both: two answers to "
+                "'which media is this post' is how a payload and its upload "
+                "come to disagree"
+            )
+        if not content_uuid:
+            raise PlatformError(
+                "a carousel payload needs the content uuid: every slide's URL "
+                "is derived from it (publish.upload.slide_key)"
+            )
+        media_items = [
+            {"type": "image", "url": public_url_for(slide_key(content_uuid, index))}
+            for index in range(len(media_paths))
+        ]
 
     if platform_key == "instagram":
         # No probe gate, and the asymmetry is evidence-shaped rather than an
@@ -1162,6 +1217,42 @@ def _demote_on_safety_gate_failure(
         )
 
 
+def _format_unsupported_on(platform: str, content_format: str | None) -> str | None:
+    """
+    Why this channel's platform cannot take this item's FORMAT, or None.
+
+    2026-10-06, with the carousel. `ops/publish_tick._targets_for` already
+    filters by format, but it is one caller of three: the dashboard's
+    `resolve_pending_approval` builds its handles from EVERY active channel and
+    `cmd_submit_variant` takes whatever the operator typed. Neither filtered,
+    so a carousel (or an Instagram-only `story_video`) could be sent to
+    Facebook, and the refusal would have come from the bridge after the
+    operator said yes. Refused here instead, per channel, before any payload is
+    built -- the one walk all three variant paths share.
+
+    The rule is narrow on purpose: refuse only a format the catalogue KNOWS
+    (it is some platform's entry) on a platform whose catalogue exists and does
+    not list it. No format (a hand-written item), an unknown platform, and a
+    format no catalogue has ever named all pass exactly as before -- the last
+    because older vocabularies carry free-text formats (`static_image`,
+    `text_graphic`) from before the catalogue, and refusing those everywhere is
+    a different decision from refusing a carousel on Facebook.
+    """
+    name = str(content_format or "").strip().lower()
+    if not name:
+        return None
+    catalogue = formats_for(platform)
+    if not catalogue or name in catalogue:
+        return None
+    if not any(name in other for other in PLATFORM_FORMATS.values()):
+        return None
+    return (
+        f"format {name!r} is not one {platform} can publish (its catalogue: "
+        f"{sorted(catalogue)}). Refused for this channel before the operator "
+        f"is asked, rather than by the bridge after."
+    )
+
+
 def _variant_channel_plan(
     conn: Any,
     *,
@@ -1197,6 +1288,17 @@ def _variant_channel_plan(
     for channel_id, platform, _credential_ref in resolved:
         if skip_unattended and autonomy_level_for(conn, channel_id) == UNATTENDED:
             continue
+        unsupported = _format_unsupported_on(platform, item.get("format"))
+        if unsupported:
+            refusals[channel_id] = _refuse_channel(
+                conn,
+                content_item_id=content_item_id,
+                channel_id=channel_id,
+                platform=platform,
+                reason="format_not_supported",
+                error=unsupported,
+            )
+            continue
         first_comment = _first_comment_for(
             conn,
             asset_id=int(item["asset_id"]),
@@ -1217,6 +1319,9 @@ def _variant_channel_plan(
                 privacy_level=privacy_level,
                 content_uuid=item["content_uuid"],
                 first_comment=first_comment,
+                # A carousel's slides (2026-10-06); None for single media, and
+                # the payload is then byte-identical to what it was before.
+                media_paths=item.get("media_paths"),
             )
         except PlatformError as exc:
             refusals[channel_id] = _refuse_channel(
@@ -1421,6 +1526,7 @@ def submit_variant(
             publishable,
             text=preview,
             media_path=item["asset_path"],
+            media_paths=item.get("media_paths"),
         )
     else:
         approval = approve_and_begin(
@@ -1433,6 +1539,9 @@ def submit_variant(
             # approves the bytes, not a description of them.
             text=preview,
             media_path=item["asset_path"],
+            # Every slide of a carousel, so the operator approves the whole
+            # post rather than its cover (2026-10-06). None for single media.
+            media_paths=item.get("media_paths"),
             max_polls=max_polls,
         )
 
@@ -1502,7 +1611,8 @@ def _publishable_variant(conn: Any, content_item_id: int) -> dict:
                     AND gj.variant_id = cv.id
                ) AS has_lineage,
                at.format,
-               cv.attribution_url
+               cv.attribution_url,
+               cv.media_paths
           FROM content_items ci
           LEFT JOIN content_variants cv
             ON cv.content_item_id = ci.id AND cv.is_selected
@@ -1526,8 +1636,9 @@ def _publishable_variant(conn: Any, content_item_id: int) -> dict:
         qa_json,
         generation_job_id,
         has_lineage,
-            content_format,
+        content_format,
         attribution_url,
+        media_paths,
     ) = row
 
     if variant_id is None:
@@ -1548,6 +1659,13 @@ def _publishable_variant(conn: Any, content_item_id: int) -> dict:
             f"disclosure in the CAPTION, so publishing an empty one would drop "
             f"the only disclosure control this project actually trusts."
         )
+    media_paths = _require_carousel_media(
+        variant_id=variant_id,
+        kind=kind,
+        content_format=content_format,
+        asset_path=asset_path,
+        media_paths=media_paths,
+    )
 
     # D-50, and it is the reason this function exists at all. Library media --
     # a Miro reference asset, a stock image, anything a human dropped into the
@@ -1634,7 +1752,78 @@ def _publishable_variant(conn: Any, content_item_id: int) -> dict:
         # reads it back here so the first comment carries the identical URL the
         # caption was approved with -- rebuilt links can drift.
         "attribution_url": attribution_url,
+        # A carousel's ordered slides, validated above; None for single media.
+        "media_paths": media_paths,
     }
+
+
+def _require_carousel_media(
+    *,
+    variant_id: int,
+    kind: Any,
+    content_format: Any,
+    asset_path: str,
+    media_paths: Any,
+) -> list[str] | None:
+    """
+    Hold a carousel to its contract, or refuse it. Returns the slide list.
+
+    2026-10-06. The contract the generator writes (migration 036): ONE image
+    item, format `carousel`, whose selected variant carries `media_paths` = 2..10
+    local files in order with `media_paths[0] == asset_path`. Checked HERE --
+    the last place before the operator is paged -- because the database CHECK
+    can bound the array but cannot see the filesystem, and a slide that does not
+    exist would otherwise fail at upload, after a human said yes to it.
+
+    Refused in BOTH directions. A `carousel` item with no slides would publish
+    as a single still wearing the carousel label, which is the attribute
+    pollution the 2026-09-11 catalogue removal was about. Slides on an item that
+    is NOT a carousel would publish as a carousel the calendar never planned
+    and the learning loop would file under the wrong format. Either way the
+    `format` attribute would describe a post that does not exist.
+
+    Single media -- not a carousel, no slides -- returns None and nothing about
+    it has changed.
+    """
+    is_carousel = str(content_format or "").strip().lower() == CAROUSEL_FORMAT
+    if media_paths is None and not is_carousel:
+        return None
+
+    def refuse(why: str) -> CarouselMediaInvalid:
+        return CarouselMediaInvalid(
+            f"variant {variant_id} is not a publishable carousel: {why}. The "
+            f"contract is one image item, format 'carousel', with "
+            f"content_variants.media_paths = 2..10 existing files in order and "
+            f"media_paths[0] = asset_path (the cover)."
+        )
+
+    if not is_carousel:
+        raise refuse(
+            f"it carries media_paths but its format is {content_format!r}, not "
+            f"'carousel' -- it would publish as a carousel nobody planned"
+        )
+    if media_paths is None:
+        raise refuse(
+            "its format is 'carousel' but media_paths is NULL -- it would "
+            "publish as a single still under the carousel label"
+        )
+    if str(kind or "").strip().lower() != "image":
+        raise refuse(f"its kind is {kind!r}; a carousel is image slides")
+    if not isinstance(media_paths, list) or not 2 <= len(media_paths) <= 10:
+        raise refuse(f"media_paths is {media_paths!r}, not a list of 2..10 paths")
+    if not all(isinstance(p, str) and p.strip() for p in media_paths):
+        raise refuse("media_paths holds an empty or non-text entry")
+    if media_paths[0] != asset_path:
+        raise refuse(
+            f"media_paths[0] is {media_paths[0]!r} but asset_path is "
+            f"{asset_path!r}; the cover the operator previews must be slide 1"
+        )
+    if len(set(media_paths)) != len(media_paths):
+        raise refuse("media_paths names the same file twice")
+    missing = [p for p in media_paths if not pathlib.Path(p).is_file()]
+    if missing:
+        raise refuse(f"slide file(s) do not exist: {missing}")
+    return list(media_paths)
 
 
 # ---------------------------------------------------------------------------
@@ -1724,6 +1913,13 @@ def _fingerprint(state: Mapping[str, Any]) -> str:
             for c in state["channels"]
         ],
     }
+    # A carousel's slides decide WHAT publishes as much as the cover does -- a
+    # slide swapped between render and click is a different post. Added ONLY
+    # when present (2026-10-06): a single-media state has no such key, so its
+    # material, and therefore every pending single-media fingerprint already
+    # rendered on a dashboard, is byte-identical to before migration 036.
+    if state.get("media_paths") is not None:
+        material["media_paths"] = list(state["media_paths"])
     encoded = json.dumps(material, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
@@ -1751,7 +1947,8 @@ _APPROVAL_STATE_SQL = """
                     )
                FROM channels c
               WHERE c.asset_id = ci.asset_id AND c.status = 'active'
-           ), '[]'::json)
+           ), '[]'::json),
+           cv.media_paths
       FROM approvals a
       JOIN content_items ci ON ci.id = a.content_item_id
       LEFT JOIN content_variants cv
@@ -1807,6 +2004,9 @@ def _approval_states(
                 "channels": [
                     c for c in channels if c.get("autonomy_level") != UNATTENDED
                 ],
+                # A carousel's ordered slides (migration 036); None for single
+                # media, which `_fingerprint` then leaves out of its material.
+                "media_paths": row[11],
             }
         )
     return states

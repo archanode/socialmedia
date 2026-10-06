@@ -106,9 +106,18 @@ class ApprovalNotifier:
         self._next_update_id = 1
 
     def request_approval(
-        self, text: str, content_item_id: int, *, media_path: str | None = None
+        self,
+        text: str,
+        content_item_id: int,
+        *,
+        media_path: str | None = None,
+        media_paths=None,
     ) -> dict:
         self.requests.append({"text": text, "content_item_id": content_item_id})
+        if media_paths is not None:
+            # A carousel's slides (2026-10-06): recorded so a test can assert
+            # the operator was shown every slide, not just the cover.
+            self.requests[-1]["media_paths"] = list(media_paths)
         if self.decision is not None:
             update_id = self._next_update_id
             self._next_update_id += 1

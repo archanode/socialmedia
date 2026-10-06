@@ -74,7 +74,9 @@ __all__ = [
     "SUPABASE_URL_ENTRY",
     "StorageNotConfigured",
     "UploadRefused",
+    "MAX_SLIDES",
     "public_url_for",
+    "slide_key",
     "upload_asset",
 ]
 
@@ -163,7 +165,55 @@ def _object_key(content_uuid: str) -> str:
             "key IS the idempotency mechanism (D-35), so a key invented at "
             "upload time would make every retry a new object."
         )
+    if "/" in key or "\\" in key:
+        # 2026-10-06, with slide keys: Storage reads a slash as a folder, so a
+        # key carrying one names a path, not the flat object D-35 promises.
+        raise UploadRefused(
+            f"object key {key!r} contains a path separator; keys are flat "
+            f"(the content uuid, or `slide_key`'s uuid-N form)."
+        )
     return key
+
+
+#: Instagram's carousel ceiling, and the upper bound migration 036's CHECK puts
+#: on `content_variants.media_paths`. Restated in the key function so a slide
+#: index outside it is refused before it names an object nothing will fetch.
+MAX_SLIDES = 10
+
+
+def slide_key(content_uuid: str, index: int) -> str:
+    """
+    The object key for slide `index` (0-based) of a multi-image post.
+
+    2026-10-06, for Instagram carousels (`content_variants.media_paths`).
+
+    SLIDE 0 IS THE BARE UUID, unchanged from D-35. That is not a convenience:
+    slide 0 is the cover and is also `asset_path`, so every reader that
+    already derives the item's URL from the uuid alone -- the dashboard preview,
+    reporting, a Facebook payload built by `public_url_for(uuid)` -- keeps
+    naming a real object without knowing carousels exist.
+
+    Slides 1..9 are `<uuid>-2` .. `<uuid>-10` -- the 1-based slide NUMBER, which
+    is what an operator reading a bucket listing counts. Deterministic for the
+    same reason the bare key is (D-35): a retried publish re-uploads every slide
+    to the same object rather than minting new ones, and the URL is knowable
+    before the upload, which is what lets `ops/submit.post_info_for` put every
+    slide's URL into `mediaItems` at BUILD time, before the operator is asked.
+
+    No `/` in any key. A slash would make Supabase Storage treat the uuid as a
+    FOLDER, and a folder-shaped key is one path-normalisation away from a
+    different object than the one the payload names.
+    """
+    key = _object_key(content_uuid)
+    if isinstance(index, bool) or not isinstance(index, int):
+        raise UploadRefused(f"slide index must be an int, got {index!r}")
+    if not 0 <= index < MAX_SLIDES:
+        raise UploadRefused(
+            f"slide index {index} is outside 0..{MAX_SLIDES - 1}: Instagram "
+            f"carousels carry at most {MAX_SLIDES} items, so a key past that "
+            f"would name an object no payload may reference."
+        )
+    return key if index == 0 else f"{key}-{index + 1}"
 
 
 def public_url_for(content_uuid: str, *, client: Any = None) -> str:
@@ -191,6 +241,11 @@ def public_url_for(content_uuid: str, *, client: Any = None) -> str:
     permanent, unguessable-in-practice URLs are an accepted risk precisely
     because refused content never gets one), and a publish that fails at upload
     fails before the platform is ever called.
+
+    `content_uuid` may also be a `slide_key(uuid, i)` (2026-10-06): the key
+    passes through the same `_object_key`, so a carousel's per-slide URLs are
+    derived exactly as the cover's is, and `upload_asset(slide_key(uuid, i),
+    path)` returns the identical string.
     """
     key = _object_key(content_uuid)
     storage = (client if client is not None else _client()).storage.from_(BUCKET)

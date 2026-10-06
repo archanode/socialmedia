@@ -479,7 +479,44 @@ def build_instagram_post_info(
             overrides["mediaItems"], platform="instagram"
         )
     post_info.update(overrides)
+    _check_instagram_media_count(post_info)
     return post_info
+
+
+#: Instagram's carousel ceiling. `publish/upload.MAX_SLIDES` and migration 036's
+#: CHECK hold the same number; restated rather than imported because this module
+#: imports nothing from the publish package (it is the payload leaf both the
+#: guard and the submit path depend on).
+INSTAGRAM_MAX_MEDIA_ITEMS = 10
+
+
+def _check_instagram_media_count(post_info: dict) -> None:
+    """
+    Two shapes the bridge would refuse AFTER the operator said yes. 2026-10-06.
+
+    More than ten items is past Instagram's carousel ceiling. And a Story is ONE
+    frame: a `contentType: story` payload carrying several items is either a
+    carousel mislabelled as a Story or a Story with slides nobody will see, and
+    the bridge's answer to either arrives on the far side of an approval --
+    which is the worst place for a refusal, so it is made here instead.
+
+    An Instagram payload with NO `mediaItems` is the single-asset path (the
+    orchestrator passes the one URL separately) and is untouched.
+    """
+    items = post_info.get("mediaItems")
+    if items is None:
+        return
+    if len(items) > INSTAGRAM_MAX_MEDIA_ITEMS:
+        raise _refuse(
+            f"instagram mediaItems carries {len(items)} items; a carousel "
+            f"holds at most {INSTAGRAM_MAX_MEDIA_ITEMS}."
+        )
+    if str(post_info.get("contentType") or "").lower() == "story" and len(items) > 1:
+        raise _refuse(
+            f"instagram contentType 'story' with {len(items)} mediaItems: a "
+            f"Story is one frame. A multi-image post is a feed carousel and "
+            f"carries no contentType."
+        )
 
 
 # ---------------------------------------------------------------------------

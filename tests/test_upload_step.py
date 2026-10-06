@@ -245,3 +245,48 @@ def test_the_module_ships_no_deletion_function(tmp_path):
     assert deleting_function_names("def delete_asset(key):\n    ...\n") == [
         "delete_asset"
     ]
+
+
+# ---------------------------------------------------------------------------
+# Carousel slide keys (2026-10-06)
+# ---------------------------------------------------------------------------
+
+
+def test_slide_zero_is_the_bare_uuid_and_later_slides_are_numbered():
+    """
+    Slide 0 is the cover and is `asset_path`, so it keeps D-35's bare key: every
+    reader that derives the item's URL from the uuid alone still names a real
+    object. Later slides carry the 1-based slide NUMBER.
+    """
+    from publish.upload import slide_key
+
+    content_uuid = str(uuid.uuid4())
+    assert slide_key(content_uuid, 0) == content_uuid
+    assert slide_key(content_uuid, 1) == f"{content_uuid}-2"
+    assert slide_key(content_uuid, 9) == f"{content_uuid}-10"
+    assert all("/" not in slide_key(content_uuid, i) for i in range(10))
+
+
+@pytest.mark.parametrize("bad", [-1, 10, 1.0, True, "1"])
+def test_a_slide_index_outside_a_carousel_is_refused(bad):
+    from publish.upload import slide_key
+
+    with pytest.raises(UploadRefused):
+        slide_key(str(uuid.uuid4()), bad)
+
+
+def test_a_slide_key_url_is_the_url_its_upload_returns(asset_file):
+    """`public_url_for` must work with a slide key, and agree with the upload."""
+    from publish.upload import public_url_for, slide_key
+
+    client = StubClient()
+    key = slide_key(str(uuid.uuid4()), 2)
+    url = upload_asset(key, str(asset_file), "image/jpeg", client=client)
+    assert url == public_url_for(key, client=client)
+    assert [u["path"] for u in client.bucket.uploads] == [key]
+
+
+def test_a_key_with_a_path_separator_is_refused(asset_file):
+    """A slash makes Storage read a folder; keys are flat (D-35)."""
+    with pytest.raises(UploadRefused, match="path separator"):
+        upload_asset("abc/def", str(asset_file), "image/jpeg", client=StubClient())
