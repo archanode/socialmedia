@@ -1769,7 +1769,10 @@ TEMPLATE_COPY_RULES = (
     "Never state a statistic about players that is not on the image. Never "
     "mention money, prizes, amounts or winning big. At most two or three emoji, "
     "only from: \U0001f0cf ♠ ♥ \U0001f3c6 ☕ \U0001f44f, at the end "
-    "of a line. End with the question or the ask -- the comments are the point. "
+    "of a line. End with a real question she would want to answer in her own "
+    "words -- the comments are the point. Never ask her to tag anyone, to "
+    "comment a letter, number or emoji, to vote, react or share (Meta demotes "
+    "those as engagement bait). "
     # Measured on the first live template post, 2026-10-06: the caption
     # claimed "you're one card from gin" for a hand four cards away, and wrote
     # "the answer isn't on the image". A caption may only state what the brief

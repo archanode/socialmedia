@@ -265,12 +265,21 @@ HOOK_TYPE_GUIDANCE: dict[str, str] = {
 }
 
 CTA_TYPE_GUIDANCE: dict[str, str] = {
+    # NO BAIT SHAPES (Meta Content Distribution Guidelines, "Engagement
+    # Bait", checked 2026-10-06; operator decision the same day): tag, vote,
+    # react, share, and "comment with a specific answer" asks are demoted, and
+    # a Page that repeats them is demoted more. A real question asked for the
+    # reader's own answer is exempt.
     "comment": (
-        "ask the reader to answer or vote in the comments -- the CTA is an "
-        "invitation to reply, not to click"
+        "ask a real question the reader would want to answer in her own words "
+        "-- never ask her to comment a letter, number or emoji, to vote, react "
+        "or tag anyone. The CTA is an invitation to reply, not to click"
     ),
     "follow": "ask the reader to follow the account for more",
-    "share": "ask the reader to send this to someone who plays",
+    "share": (
+        "make the post worth passing on -- a moment or tip she'd want someone "
+        "else to see -- without asking her to share, send or tag it"
+    ),
     "save": "ask the reader to save the post for later",
     "play": "point the reader at playing the game",
     "download": "point the reader at getting the game",
@@ -333,6 +342,7 @@ def build_copy_prompt(
     cta_type: str | None = None,
     length_bucket: str | None = None,
     hook_ceiling: tuple[int, int] | None = None,
+    learnings: str | None = None,
 ) -> str:
     """
     Assemble the copywriter prompt, static content first, variable content last.
@@ -365,6 +375,11 @@ def build_copy_prompt(
     playbook = guides.guide_block(rules.asset_slug, "image")
     if playbook:
         lines += [playbook, ""]
+    # Craft notes + voice checklist (docs/SKILL_ROUTING.md): static per asset,
+    # so they sit in the cached prefix beside the playbook.
+    craft = guides.craft_block(rules.asset_slug)
+    if craft:
+        lines += [craft, ""]
 
     lines += [
         "You are the copywriter for a social media account. Write the words for "
@@ -434,6 +449,21 @@ def build_copy_prompt(
     # because to a copywriter prompt a named absence reads as an instruction
     # to mention it. The glosses come from the maps above; an unlisted value
     # still binds by being quoted verbatim.
+    # WHAT THE LEARNING LOOP BELIEVES about this post's own attributes
+    # (operator 2026-10-06, docs/SKILL_ROUTING.md). Variable per post, so it
+    # sits here after the cached prefix. REQ-006: every line already carries
+    # its posterior, CI, n and status word from `learning.playbook`; the
+    # framing below says what those labels mean, because a model handed a
+    # number with no instruction reads it as a fact.
+    if learnings:
+        lines += [
+            "",
+            "## What the learning loop believes about this post's attributes",
+            "Measured on this account's own posts. A HYPOTHESIS UNDER TEST is "
+            "not a rule: let it inform emphasis, never state it as a fact, and "
+            "never quote its numbers in the caption.",
+            learnings,
+        ]
     lines += [
         "",
         "## This post",
@@ -731,6 +761,26 @@ def assemble_caption(
     return "\n\n".join(parts)
 
 
+def _attribute_learnings(conn: Any, asset_slug: str, attributes: dict[str, Any]) -> str | None:
+    """
+    The playbook lines for this post's attributes, or None. Never raises.
+
+    Fails OPEN to "no learnings" rather than closed: a caption is still
+    writable without them, and a database hiccup here must not stop a post
+    the spend cap and compliance would otherwise allow.
+    """
+    if conn is None:
+        return None
+    try:
+        from learning.playbook import attribute_beliefs_region
+
+        return attribute_beliefs_region(
+            conn, asset_id=_asset_id(conn, asset_slug), attributes=attributes
+        )
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def generate_copy(
     conn: Any,
     *,
@@ -798,6 +848,10 @@ def generate_copy(
         cta_type=cta_type,
         length_bucket=length_bucket,
         hook_ceiling=hook_ceiling,
+        learnings=_attribute_learnings(
+            conn, asset_slug,
+            {"hook_type": hook_type, "cta_type": cta_type, "length_bucket": length_bucket},
+        ),
     )
 
     asset_id = _asset_id(conn, asset_slug) if conn is not None else None

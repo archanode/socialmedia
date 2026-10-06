@@ -263,7 +263,8 @@ def build(
                 f"({puzzle.drawn.spoken()}), under the question \"{hook}\". The answer is NOT on the "
                 f"image and must NOT appear or be hinted in the caption. Invite people to call their "
                 f"discard in the comments, for example: \"{extra['puzzle_options'][0]}, or the "
-                f"{extra['puzzle_options'][1]}?\" -- name both, never say which is right. Do "
+                f"{extra['puzzle_options'][1]}?\" -- name both, never say which is right, and ask for "
+                f"her reasoning rather than a one-word answer. Do "
                 f"not say how close the hand is to gin or how much deadwood it holds."
             )
         else:
@@ -289,29 +290,29 @@ def build(
         e = _entry(cfg, template, key)
         slides.append(T.render_two_option(kit, e, work / "s1.jpg"))
         describe = (f"A two-option question card: \"{e['question']}\" A: {e['a']}. B: {e['b']}. "
-                    f"Ask people to pick A or B in the comments and defend it. Two options, never more.")
+                    f"Ask which she'd choose and why, in her own words. Never ask her to comment a letter or vote.")
     elif template == "this_or_that":
         e = _entry(cfg, template, key)
         slides.append(T.render_this_or_that(kit, e, work / "s1.jpg"))
         describe = (f"A 'This or that?' card. {e['context']} 1: {e['this']}, or 2: {e['that']}. "
-                    f"Ask people to comment 1 or 2. Light and warm.")
+                    f"Ask which one is her, and why. Light and warm. Never ask her to comment a number or vote.")
     elif template == "nemesis":
         e = _entry(cfg, template, key)
         slides.append(T.render_nemesis(kit, e, work / "s1.jpg"))
         describe = (f"A 'nemesis' card: two hands facing off across a green table, \"{e['hook']}\" "
-                    f"({e['left']} vs {e['right']}). Ask people to tag their gin rummy nemesis and NAME "
-                    f"the relationship. Never write 'tag a friend'.")
+                    f"({e['left']} vs {e['right']}). Ask her about her own nemesis -- who they are "
+                    f"to her and what makes them so hard to beat. Never ask her to tag anyone.")
     elif template == "who_taught":
         e = _entry(cfg, template, key)
         slides.append(T.render_who_taught(kit, e, work / "s1.jpg"))
-        describe = (f"A warm, text-led card: \"{e['hook']}\" {e.get('sub', '')} Ask people to tag or name "
-                    f"the person who taught them. The post is about the memory, not the sell.")
+        describe = (f"A warm, text-led card: \"{e['hook']}\" {e.get('sub', '')} Ask her to tell the story "
+                    f"of who taught her. Never ask her to tag anyone. The post is about the memory, not the sell.")
     elif template == "room_ladder":
         e = _entry(cfg, template, key)
         slides.append(T.render_room_ladder(kit, e, work / "s1.jpg"))
         describe = (f"The fifteen Gin Rummy Super rooms drawn as a ladder, Amateur at the bottom and Legend "
                     f"at the top, with {', '.join(e.get('highlight', []))} highlighted, under \"{e['hook']}\". "
-                    f"Ask people to name their room. Never imply money or luck; rooms are about skill.")
+                    f"Ask where she is on the ladder and where she's headed. Never imply money or luck; rooms are about skill.")
     elif template == "moment":
         e = _entry(cfg, template, key)
         frame = _frame(asset_slug, e["file"], float(e["t"]), work / "frame.png")

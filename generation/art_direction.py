@@ -1136,6 +1136,9 @@ def build_direction_prompt(direction: ItemDirection) -> str:
     playbook = guides.guide_block(direction.asset_slug, direction.kind)
     if playbook:
         lines += [playbook, ""]
+    craft = guides.craft_block(direction.asset_slug)
+    if craft:
+        lines += [craft, ""]
 
     # THIS ASSET'S OWN SCREEN RULE, for the reason `gameplay_direction_block`
     # gives at length: the charter above is one static prompt written about the
@@ -1290,7 +1293,9 @@ def build_direction_prompt(direction: ItemDirection) -> str:
         prompt.replace(DIRECTION_OPEN, "", 1)
         .replace(DIRECTION_CLOSE, "", 1)
         .replace(guides.PLAYBOOK_OPEN, "", 1)
-        .replace(guides.PLAYBOOK_CLOSE, "", 1),
+        .replace(guides.PLAYBOOK_CLOSE, "", 1)
+        .replace(guides.CRAFT_OPEN, "", 1)
+        .replace(guides.CRAFT_CLOSE, "", 1),
         where=(
             f"the assembled direction prompt for item "
             f"{direction.content_item_id}"

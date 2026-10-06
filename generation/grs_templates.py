@@ -256,7 +256,7 @@ def render_hand_puzzle(kit: Any, puzzle: Puzzle, out: pathlib.Path, *, hook: str
             face = _card(k, card, cw)
             img.paste(face, (x, top + r * (int(cw * 1.4) + 22)), face)
             x += cw + 18
-    _footer(img, k, cta="Call it below")
+    _footer(img, k, cta="Your move?")
     out.parent.mkdir(parents=True, exist_ok=True)
     img.save(out, quality=95)
     return out
@@ -316,8 +316,8 @@ def render_two_option(kit: Any, q: dict[str, Any], out: pathlib.Path) -> pathlib
     d = ImageDraw.Draw(img)
     font, lines = _fit(d, q["question"], k, "head", 88, W - 2 * MARGIN, 3)
     y = _text_block(d, lines, font, y=MARGIN + 10, fill=k.p["white"])
-    _split(img, k, y + 40, q["a"], q["b"], ("A", "B"))
-    _footer(img, k, cta="Pick one below")
+    _split(img, k, y + 40, q["a"], q["b"], ("", ""))
+    _footer(img, k, cta="Which, and why?")
     out.parent.mkdir(parents=True, exist_ok=True)
     img.save(out, quality=95)
     return out
@@ -333,8 +333,8 @@ def render_this_or_that(kit: Any, q: dict[str, Any], out: pathlib.Path) -> pathl
     d.text(((W - d.textlength(title, font=kicker)) / 2, MARGIN), title, font=kicker, fill=k.p["gold"])
     sub_font, sub_lines = _fit(d, q.get("context", "At the card table:"), k, "body", 42, W - 2 * MARGIN, 2)
     y = _text_block(d, sub_lines, sub_font, y=MARGIN + 130, fill=k.p["white"])
-    _split(img, k, y + 30, q["this"], q["that"], ("1", "2"))
-    _footer(img, k, cta="Comment 1 or 2")
+    _split(img, k, y + 30, q["this"], q["that"], ("", ""))
+    _footer(img, k, cta="Which is you?")
     out.parent.mkdir(parents=True, exist_ok=True)
     img.save(out, quality=95)
     return out
@@ -363,7 +363,7 @@ def render_nemesis(kit: Any, n: dict[str, Any], out: pathlib.Path) -> pathlib.Pa
     for i, card in enumerate(parse(n.get("hand", "7H 8H 9H QS QD"))):  # you: face up
         face = _card(k, card, 120)
         img.paste(face, (cx - 300 + i * 120, bottom - 40 - face.height), face)
-    _footer(img, k, cta="Name them below")
+    _footer(img, k, cta="Tell us about them")
     out.parent.mkdir(parents=True, exist_ok=True)
     img.save(out, quality=95)
     return out
@@ -456,7 +456,7 @@ def render_room_ladder(kit: Any, ladder: dict[str, Any], out: pathlib.Path,
         tw = d.textlength(room, font=rf)
         d.text(((W - tw) / 2, py + pill_h * 0.12), room, font=rf,
                fill=k.p["ink"] if hot else k.p["white"])
-    _footer(img, k, cta=ladder.get("cta", "Name your room"))
+    _footer(img, k, cta=ladder.get("cta", "Where are you?"))
     _page(img, k, page, pages)
     out.parent.mkdir(parents=True, exist_ok=True)
     img.save(out, quality=95)
@@ -502,7 +502,7 @@ def render_who_taught(kit: Any, t: dict[str, Any], out: pathlib.Path) -> pathlib
             d.text((x + 28, cy + 11), c, font=cf, fill=k.p["white"])
             x += w_ + 16
         cy += 80
-    _footer(img, k, cta=t.get("cta", "Tag them below"))
+    _footer(img, k, cta=t.get("cta", "Tell us below"))
     out.parent.mkdir(parents=True, exist_ok=True)
     img.save(out, quality=95)
     return out

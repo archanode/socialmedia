@@ -509,6 +509,37 @@ def playbook_prompt_region(
     return render_for_agent_context(entries)
 
 
+def attribute_beliefs_region(
+    conn: psycopg.Connection,
+    *,
+    asset_id: int | None,
+    attributes: dict[str, Any],
+) -> str | None:
+    """
+    The beliefs about ONE post's own attributes, for a generation prompt.
+
+    Operator 2026-10-06 (docs/SKILL_ROUTING.md): the generators -- not only
+    strategy -- read what the loop has learned. The whole playbook is ~66 lines
+    of hypotheses about attributes the calendar has ALREADY chosen for this
+    post; handing all of it to a copywriter is noise. Only the entries whose
+    `attribute=value` matches this post travel, labelled exactly as
+    `render_for_agent_context` labels everything (REQ-006: posterior, CI, n and
+    the status word together, never a bare number).
+
+    None when nothing matches -- the caller says so in its own words.
+    """
+    wanted = {f"{k}={v}" for k, v in attributes.items() if v}
+    if not wanted:
+        return None
+    entries = tuple(
+        entry
+        for entry in read_playbook_entries(conn)
+        if (entry.asset_id is None or asset_id is None or entry.asset_id == asset_id)
+        and entry.hypothesis.split(" ", 1)[0] in wanted
+    )
+    return render_for_agent_context(entries) if entries else None
+
+
 class PlaybookJudgementRefused(Exception):
     """
     A playbook status change did not happen, and this says why.

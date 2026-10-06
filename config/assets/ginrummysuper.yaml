@@ -221,7 +221,9 @@ video_cut:
   # Copy rules from guide section 8, handed to the copywriter verbatim.
   copy_rules: |
     Line 1 (about 8 words) repeats or extends the hook text on the video.
-    Line 2 is a comment prompt, e.g. "Which card would you throw?" or "Tag your card-night partner".
+    Line 2 is a real question to answer in her own words, e.g. "Which card would you throw, and why?"
+    Never ask her to tag anyone, comment a letter or number, vote, react or share: Meta demotes those
+    as engagement bait (Content Distribution Guidelines, checked 2026-10-06).
     Line 3 is the call to action: "Free to play -- link in bio."
     Use 3 to 5 hashtags: #ginrummy #cardgames #cardgame #ginrummysuper plus at most one more.
     Warm, cosy, lightly humorous; no young-influencer slang; never loud or salesy.
@@ -358,10 +360,10 @@ image_templates:
     - {key: friend, hook: "The friend who counts your deadwood out loud.", left: "You", right: "That friend"}
 
   who_taught:
-    - {key: who, hook: "Somebody taught you to play gin rummy. Who was it?", sub: "Tag them, and tell us if they'd still beat you."}
-    - {key: first_hand, hook: "Who dealt you your very first hand of gin?", sub: "Tag them below. They'll know what they did."}
-    - {key: rule, hook: "Who taught you a gin rule you still swear by?", sub: "Tag them, and tell us the rule."}
-    - {key: table, hook: "Whose kitchen table did you learn gin at?", sub: "Tag them, or tell us their name."}
+    - {key: who, hook: "Somebody taught you to play gin rummy. Who was it?", sub: "Tell us, and whether they'd still beat you today."}
+    - {key: first_hand, hook: "Who dealt you your very first hand of gin?", sub: "Tell us the story. They'll know what they did."}
+    - {key: rule, hook: "Who taught you a gin rule you still swear by?", sub: "Tell us the rule, and who swore by it first."}
+    - {key: table, hook: "Whose kitchen table did you learn gin at?", sub: "Tell us about that table."}
 
   room_ladder:
     - {key: highest, hook: "Name the highest room you've ever played in.", highlight: ["Card Shark"]}
@@ -1402,6 +1404,35 @@ never_say:
   # directly) and `rules` (prose needing judgment, for the CMO and the QA gate's
   # model pass). The original mixed the two on one line, which is why a filter
   # could not have used it even had it parsed.
+  # ENGAGEMENT BAIT, operator 2026-10-06. [V] Meta Content Distribution
+  # Guidelines, "Engagement Bait" (transparency.meta.com/features/approach-to-
+  # ranking/content-distribution-guidelines/engagement-bait/, checked live
+  # 2026-10-06): tag baiting, comment baiting ("comment with specific
+  # answers"), vote, react and share baiting are demoted, and Pages that repeat
+  # them are demoted more. The operator chose to reword every such ask into a
+  # real question. These terms make it binding even where the playbook's own
+  # blueprints still say "Tag your gin rummy nemesis" -- compliance outranks the
+  # playbook. Phrases, not single words, so "never ask her to tag anyone" in a
+  # brief does not trip them.
+  engagement_bait:
+    terms:
+      - "tag a friend"
+      - "tag your"
+      - "tag someone"
+      - "tag them"
+      - "tag the person"
+      - "tag who"
+      - "comment yes"
+      - "comment 1"
+      - "comment 2"
+      - "comment a or b"
+      - "comment below with"
+      - "vote in the comments"
+      - "vote below"
+      - "react with"
+      - "share this with"
+      - "share with a friend"
+      - "send this to"
   winnings_and_value:
     terms:
       - "win real money"

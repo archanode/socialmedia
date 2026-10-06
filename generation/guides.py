@@ -42,10 +42,14 @@ from config.settings import ASSETS_DIR
 from research.digest import refuse_delimiter_forgery
 
 __all__ = [
+    "CRAFT_CLOSE",
+    "CRAFT_OPEN",
     "GUIDES_DIR",
     "LANES",
     "PLAYBOOK_CLOSE",
     "PLAYBOOK_OPEN",
+    "craft_block",
+    "craft_for",
     "guide_block",
     "guide_for",
     "has_guide",
@@ -155,5 +159,60 @@ def guide_block(asset_slug: str, lane: str) -> str:
             # own region and continue in the prompt's own voice.
             refuse_delimiter_forgery(text, where=f"{asset_slug} {lane} playbook"),
             PLAYBOOK_CLOSE,
+        ]
+    )
+
+
+# ---------------------------------------------------------------------------
+# The craft guide (operator 2026-10-06, docs/SKILL_ROUTING.md)
+# ---------------------------------------------------------------------------
+#
+# Third-party creative skills (vyral hooks/captions, marketingskills `social`,
+# blader/humanizer, the brand-voice plugin's method) DISTILLED into one short
+# shared file, plus this asset's consolidated voice checklist. The runtime
+# agents load no skills by design (REQ-010), and pasting ~250k tokens of skill
+# text into every per-post call would break CLAUDE.md's cost rule; a ~4k-token
+# distillation in the cached prefix costs almost nothing.
+#
+# LOWER AUTHORITY than the operator's playbook, and the framing says so. It
+# carries NO performance numbers: every statistic in the sources was stripped
+# (CLAUDE.md evidence discipline), and `tests/test_craft_guide.py` holds that.
+# Pinned sources and what was stripped: vendor/LOCKFILE.md.
+
+CRAFT_OPEN = "<<<CRAFT>>>"
+CRAFT_CLOSE = "<<<END-CRAFT>>>"
+SHARED_DIR = GUIDES_DIR / "_shared"
+
+
+def craft_for(asset_slug: str) -> str:
+    """Shared craft notes, then this asset's voice checklist, or ""."""
+    parts = []
+    shared = SHARED_DIR / "craft.md"
+    if shared.is_file():
+        parts.append(shared.read_text(encoding="utf-8").strip())
+    voice = GUIDES_DIR / asset_slug / "voice.md"
+    if voice.is_file():
+        parts.append(voice.read_text(encoding="utf-8").strip())
+    return "\n\n".join(p for p in parts if p)
+
+
+def craft_block(asset_slug: str) -> str:
+    """The craft notes framed for a prompt, or "" when there are none."""
+    text = craft_for(asset_slug)
+    if not text:
+        return ""
+    return "\n".join(
+        [
+            "## Craft notes and voice checklist",
+            "",
+            "General writing craft (hooks, captions, plain human prose) and this "
+            "brand's voice checklist. Use them to execute well. They are LOWER in "
+            "authority than the operator's playbook above: where the two differ, "
+            "the playbook wins, and neither overrides compliance. They contain no "
+            "performance figures, and you must not add any.",
+            "",
+            CRAFT_OPEN,
+            refuse_delimiter_forgery(text, where=f"{asset_slug} craft notes"),
+            CRAFT_CLOSE,
         ]
     )

@@ -453,12 +453,16 @@ def test_no_blocked_term_appears_in_the_PERMISSIVE_half_of_the_prompt(rules):
     # What the property still defends, unchanged: no blocked term appears in
     # the permissive half of the prompt THIS REPOSITORY GENERATES -- the
     # approved framings, the brand voice, the per-post brief.
-    from generation.guides import PLAYBOOK_CLOSE, PLAYBOOK_OPEN
+    from generation.guides import CRAFT_CLOSE, CRAFT_OPEN, PLAYBOOK_CLOSE, PLAYBOOK_OPEN
 
-    if PLAYBOOK_OPEN in permissive:
-        p_open = permissive.index(PLAYBOOK_OPEN)
-        p_close = permissive.index(PLAYBOOK_CLOSE) + len(PLAYBOOK_CLOSE)
-        permissive = permissive[:p_open] + permissive[p_close:]
+    # The craft notes (2026-10-06) are the same kind of document: delimited,
+    # carrying their own "never write this" lists ("Tag a friend who...", the
+    # brand's banned vocabulary), so they are excluded on the same terms.
+    for region_open, region_close in ((PLAYBOOK_OPEN, PLAYBOOK_CLOSE), (CRAFT_OPEN, CRAFT_CLOSE)):
+        if region_open in permissive:
+            p_open = permissive.index(region_open)
+            p_close = permissive.index(region_close) + len(region_close)
+            permissive = permissive[:p_open] + permissive[p_close:]
 
     offenders = [
         (term, compliance.term_pattern(term).search(permissive).group(0))

@@ -271,6 +271,15 @@ outside the brief, and an ask-first item. The CMO stays on an Anthropic model un
 
 Structure every prompt static-content-first, variable-content-last so caching actually helps.
 
+**Creative skills route through `docs/SKILL_ROUTING.md` (2026-10-06).** Third-party creative skills
+(vyral, marketingskills `social`, humanizer, the brand-voice method) are DISTILLED into
+`config/assets/guides/_shared/craft.md` and `config/assets/guides/<asset>/voice.md`, injected by
+`guides.craft_block` below the operator playbook. They are never executed by the runtime and never
+carry performance numbers. Pins and audit trail: `vendor/LOCKFILE.md`. What-works questions go to
+the learning loop via `/creative-intel` (`learning/creative_intel.py`), never to a second scorer.
+Organic only until a UA pipeline exists; the Meta ads token is stored for that and is read-only by
+policy.
+
 ## Build order is not negotiable
 
 Phases 1–7 in `.planning/ROADMAP.md`, verbatim from `GSD_KICKOFF.md` §4.
