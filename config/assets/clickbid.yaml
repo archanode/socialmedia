@@ -1097,6 +1097,205 @@ creative_concepts:
 #   `never_say.deception_scarcity_authority`. The offers rotate on their own;
 #   manufactured urgency is the one thing here that would be simply untrue.
 
+# --- Image templates ---------------------------------------------------------
+# THE IMAGE STRATEGY, operator 2026-10-06: "for clickbid i want now a collection
+# of templates for image posts/carousels, questions and many different types of
+# posts generated based on the media material you have for click bid".
+# Read by generation/grs_image_lane.py (the rotation; the stage routes every
+# ClickBid image here BEFORE the treated lane) and drawn by
+# generation/grs_templates.py on this kit. No image model, no credits.
+#
+# THE MONEY RULE FOR IMAGES (operator, 2026-10-06), stricter than
+# `creative_treatment.image`: NO earnings figure on any image. The one
+# exception the operator allowed -- a how-it-works carousel slide that also
+# carries "Earnings depend on which goals you complete. Most people earn small
+# amounts." verbatim -- is used once (`how_it_works.four_steps`, the cash-out
+# slide), and the only figure on it is the redemption minimum, which is a
+# `may_lean_on` line and a threshold rather than an earning. No offer-feed
+# payout is ever lifted. Every headline and body below is a `may_lean_on`
+# line, a heading clickbid.io itself shows (How it works, Cash out your way,
+# Questions answered and its four questions), or a plain restatement of one.
+#
+# So the screenshots that carry dollar amounts are REFUSED for this lane
+# (`screen_refusals`) even though the creative manifest lists them for the
+# treated lane: the balance card, the hero pass, the offer feed, the welcome
+# credit, the referral panel, the four offer tiles, the Club card (its "+2% on
+# every mission" is an earnings rate) and the desktop onboarding (its QR code
+# opens an account flow nobody reviewed).
+#
+# NOT USED, and why: The Receipt / What It Paid For / Honest Progress (the
+# playbook's proof archetypes need a real voucher or a real balance, i.e. an
+# earnings figure); Send This To One Person and any referral post (the
+# playbook itself calls "tag people" the grammar of a referral scheme); the
+# rebuilt wallet pass (the playbook forbids redrawing the card -- the motif
+# here is the REAL brand icon); any advertiser's game by name.
+#
+# ~2 posts a day per channel (operator, 2026-10-06): the targets sum to 14.
+image_templates:
+  targets_per_week:
+    how_it_works: 1         # carousel: playbook archetype 2 (The Two-Second Add) + the terms, plainly
+    faq_carousel: 1         # carousel: archetype 14 (The Straight Answer), the site's own four questions
+    straight_answer: 2      # myth vs fact, from the approved lines
+    step_card: 2            # one step of the mechanic, large
+    no_app: 1               # creative concept `no_app`
+    wallet_spotlight: 1     # creative concept `the_lock_screen`, without redrawing the pass
+    two_option: 2           # gaming habits -- never money, never the reader's situation
+    which_game: 1           # which KIND of game she'd try first (genres, never a title)
+    this_or_that: 1         # lifestyle split
+    product_screen: 2       # a real, uncropped clickbid.io capture with no amounts on it
+  carousels: [how_it_works, faq_carousel]
+  vendor_templates: []
+
+  # THE LOOK, from brand.yaml: cream text on ink (16.6:1) and on the raised
+  # card surfaces, gold as the one accent, INK on gold for the CTA label
+  # (11.8:1; cream on gold is 1.4:1 and never used). Green is a value colour
+  # only and appears nowhere here. The motif is the real brand icon
+  # (icon-1024.png) -- never a redrawn pass.
+  motif: icon
+  icon: "config/assets/brand/clickbid/icon-1024.png"
+  copy_name: "ClickBid"
+  footnote: "18+ · Free to join · No purchase required to participate"
+  theme:
+    ground: ink
+    glow: card_alt
+    text: cream
+    accent: gold
+    on_accent: ink
+    panel: card
+    panel_text: cream
+    panel_accent: gold
+    panel_alt: card_alt
+    panel_alt_text: cream
+    panel_alt_accent: gold
+    cta: gold
+    cta_text: ink
+    table: card
+    table_edge: line
+    table_text: cream
+    table_accent: gold
+    tile_face: cream
+    tile_text: ink
+    muted: muted
+    panel_edge: muted
+  kickers:
+    straight_answer: "STRAIGHT ANSWER"
+  copy_rules: >-
+    Write in ClickBid's voice: plain, unhyped, dry, concrete, matter-of-fact.
+    Explain the mechanic; never sell the dream. "Pocket money, not an income."
+    is the anchor. Second person, short sentences, contractions. Never state or
+    imply an amount anyone earns, never tie money to a time unit, and never
+    promise speed or certainty -- rewards are reviewed before they pay. Never
+    say or hint anything about the reader's financial situation. Nothing is
+    won: rewards are earned by completing stated goals. Name no game, app or
+    publisher. At most two emoji, only from these: 💳 📱 ⏳ 🔍 📝, at the end of
+    a line. End with one real question the reader would answer in their own
+    words. Never ask anyone to tag, invite or refer people, to comment a
+    letter, number or emoji, to vote, react or share.
+
+  # Refused for the IMAGE lane on top of the manifest's own refusals (see above).
+  screen_refusals:
+    - "Screenshot 2026-09-20 110607.png"     # balance card, $1.00 / $9.00 to cash out
+    - "Screenshot 2026-09-20 110951.png"     # hero pass, EARNED SO FAR $2.45
+    - "Screenshot 2026-09-20 111044.png"     # offer feed payouts
+    - "Screenshot 2026-09-20 111146.png"     # $1.00 welcome credit
+    - "Screenshot 2026-09-20 111243.png"     # referral, "you get $1"
+    - "Screenshot 2026-09-20 110647.png"     # Club card, "+2% on every mission"
+    - "Screenshot 2026-09-20 111208.png"     # desktop onboarding with an account QR code
+    - "offers/Screenshot 2026-09-20 110447.png"
+    - "offers/Screenshot 2026-09-20 1104474.png"
+    - "offers/Screenshot 2026-09-20 110815.png"
+    - "offers/Screenshot 2026-09-20 110847.png"
+
+  straight_answers:
+    - {key: a_living, question: "Can you make a living from this?", answer: "No. Pocket money, not an income.", body: "Earnings depend on which goals you complete. Most people earn small amounts.", cta: "Fair enough?"}
+    - {key: salary, question: "What about apps promising a salary for playing games?", answer: "Anyone promising a salary from playing games is lying to you.", body: "ClickBid is pocket money, not an income.", cta: "Seen one of those?"}
+    - {key: free, question: "Is it actually free?", answer: "Free to join.", body: "No purchase required to participate. 18+.", cta: "What else would you ask?"}
+    - {key: every_goal, question: "Do I have to finish every goal?", answer: "No. Every goal pays on its own.", body: "You do not need to finish them all.", cta: "Questions? Ask below"}
+    - {key: who_pays, question: "Where do the rewards come from?", answer: "Rewards for trying new games and apps.", body: "You keep a fixed, openly stated share of what the advertiser pays.", cta: "What would you ask next?"}
+    - {key: review, question: "Is my balance paid the moment it lands?", answer: "Not instantly. Most payouts are reviewed within 72 hours.", body: "Redeem from your hub once you reach the minimum.", cta: "Questions? Ask below"}
+
+  step_cards:
+    - {key: add, step: 1, kicker: "HOW IT WORKS", headline: "Add the pass", body: "One tap adds ClickBid to Apple Wallet or your Android home screen.", cta: "Questions? Ask below"}
+    - {key: play, step: 2, kicker: "HOW IT WORKS", headline: "Play featured games", body: "Open your hub from the pass and pick a featured game or app.", cta: "Questions? Ask below"}
+    - {key: goals, step: 3, kicker: "HOW IT WORKS", headline: "Hit the goals", body: "Every goal pays on its own. You do not need to finish them all.", cta: "Questions? Ask below"}
+    - {key: redeem, step: 4, kicker: "HOW IT WORKS", headline: "Redeem", body: "Redeem for PayPal, Amazon or a Visa card. Most payouts reviewed within 72 hours.", cta: "Questions? Ask below"}
+
+  no_app:
+    - {key: no_app, kicker: "NO APP", headline: "No app to install.", body: "ClickBid lives in your phone's wallet.", points: ["One tap adds it to Apple Wallet or your Android home screen.", "Nothing to download from a store."], cta: "Questions? Ask below"}
+    - {key: one_tap, kicker: "ONE TAP", headline: "One tap, and it's in your wallet.", body: "Apple Wallet or your Android home screen. No app store, no download.", cta: "Questions? Ask below"}
+    - {key: drawer, kicker: "NO APP", headline: "Nothing new in your app drawer.", body: "ClickBid is a pass in your phone's wallet, not an app.", cta: "Questions? Ask below"}
+
+  wallet_spotlight:
+    - {key: lock_screen, kicker: "THE PASS", headline: "Your balance updates on your lock screen.", body: "No app to open. The pass shows it.", cta: "Questions? Ask below"}
+    - {key: next_to, kicker: "THE PASS", headline: "It sits in your wallet, next to your other cards.", points: ["Add the pass.", "Play featured games.", "Hit the goals."], cta: "Questions? Ask below"}
+    - {key: hub, kicker: "THE PASS", headline: "Tap the pass to open your hub.", body: "That's where the featured games and their goals are.", cta: "Questions? Ask below"}
+
+  two_option:
+    - {key: session, question: "Your phone games: quick rounds or long sessions?", a: "Quick rounds", b: "Long sessions"}
+    - {key: genre, question: "Word games or puzzle games?", a: "Word games", b: "Puzzle games"}
+    - {key: where, question: "Where do you play most?", a: "On the sofa", b: "Out and about"}
+    - {key: sound, question: "Game sound: on or off?", a: "Sound on", b: "Always muted"}
+    - {key: new_or_fav, question: "Try something new, or stick with a favourite?", a: "Something new", b: "My favourite"}
+    - {key: when, question: "When do you play?", a: "With morning coffee", b: "Late at night"}
+    - {key: finish, question: "Finish one game before starting the next?", a: "Always", b: "Never"}
+    - {key: tutorial, question: "Game tutorials: read them or skip them?", a: "Read every one", b: "Skip, skip, skip"}
+
+  # Genres seen on the live feed, NEVER a title: naming an advertiser's game
+  # needs that advertiser's permission (`offer_network_consequences`).
+  which_game:
+    - {key: words_or_tiles, question: "Which would you try first?", a: "A word game", b: "A matching puzzle"}
+    - {key: board_or_merge, question: "Which would you try first?", a: "A board game", b: "A merge puzzle"}
+    - {key: blocks_or_build, question: "Which would you try first?", a: "A block puzzle", b: "A building game"}
+    - {key: search_or_cross, question: "Which would you try first?", a: "A word search", b: "A crossword"}
+
+  this_or_that:
+    - {key: thumbs, context: "How you play:", this: "One thumb", that: "Two thumbs"}
+    - {key: notifications, context: "Notifications:", this: "All on", that: "All off"}
+    - {key: screen, context: "Your phone screen:", this: "Dark mode", that: "Light mode"}
+    - {key: waiting, context: "In a waiting room:", this: "A quick game", that: "People-watching"}
+    - {key: stuck, context: "Stuck on a level:", this: "Try again", that: "Walk away"}
+    - {key: battery, context: "Your phone right now:", this: "Fully charged", that: "Running on 9%"}
+
+  # Real, uncropped captures with NO amounts on them. `screen` must be in the
+  # creative manifest and not refused (manifest or `screen_refusals`); `file`+`t`
+  # must sit inside a reviewed `gameplay.video` window and was chosen by
+  # looking at the frame: How it works, and Cash out your way / Questions,
+  # answered -- the two stretches of the site with no payout on screen.
+  # JUDGEMENT CALL for the operator: the site's own How it works step reads
+  # "install, level 10, first win" -- `win` is a deny term for COPY here, and it
+  # appears on these captures only because the product says it.
+  product_screens:
+    - {key: nav_hero, screen: "Screenshot 2026-09-20 110524.png", shows: "the site's top strip with its Games & Apps, Surveys and Offers tabs", headline: "Games, surveys and offers.", sub: "The three tabs on clickbid.io, as they are."}
+    - {key: cash_out, screen: "Screenshot 2026-09-20 111110.png", shows: "the site's Cash out your way panel: PayPal, Amazon and Visa card", headline: "Cash out your way.", sub: "PayPal, Amazon or a Visa card."}
+    - {key: faq_phone, file: "WhatsApp Video 2026-09-20 at 11.26.05.mp4", t: 36.0, shows: "clickbid.io on a phone: Cash out your way and Questions, answered", headline: "The questions people ask first.", sub: "Answered on clickbid.io."}
+    - {key: how_phone, file: "WhatsApp Video 2026-09-24 at 12.45.32.mp4", t: 7.0, shows: "clickbid.io on a phone: the How it works steps", headline: "Three steps, on your phone.", sub: "Add the pass. Play featured games. Hit the goals."}
+
+  how_it_works:
+    - key: four_steps
+      slides:
+        - {kicker: "HOW IT WORKS", headline: "How ClickBid works, in four steps", body: "No app to install. No purchase required to participate. Swipe through."}
+        - {style: step, step: 1, kicker: "ADD THE PASS", headline: "Add the pass", body: "One tap adds ClickBid to Apple Wallet or your Android home screen."}
+        - {style: step, step: 2, kicker: "PLAY & HIT GOALS", headline: "Play featured games", body: "Open your hub from the pass, pick a featured game and reach the listed goals. Every goal pays on its own."}
+        - {style: step, step: 3, kicker: "WATCH IT STACK UP", headline: "Points land as you go", body: "Points land automatically as you hit goals. Your balance updates on your lock screen."}
+        - {style: step, step: 4, kicker: "CASH OUT", headline: "Redeem your way", body: "PayPal, Amazon or a Visa card. Minimum $10 to redeem. Most payouts reviewed within 72 hours.", note: "Earnings depend on which goals you complete. Most people earn small amounts.", cta: "Questions? Ask below"}
+    - key: terms_plainly
+      slides:
+        - {kicker: "THE TERMS, PLAINLY", headline: "What you should know before you add the pass", body: "The terms, before you start. Swipe through."}
+        - {style: statement, icon: false, kicker: "1 · FREE", headline: "Free to join.", body: "No purchase required to participate."}
+        - {style: statement, icon: false, kicker: "2 · ADULTS ONLY", headline: "18+, one account per person.", body: "Rewards are earned by completing sponsored goals."}
+        - {style: statement, icon: false, kicker: "3 · REVIEWED", headline: "Most payouts reviewed within 72 hours.", body: "Rewards are checked before they pay out."}
+        - {style: statement, icon: false, kicker: "4 · THE HONEST PART", headline: "Pocket money, not an income.", body: "Anyone promising a salary from playing games is lying to you.", cta: "What would you ask?"}
+
+  faq_carousels:
+    - key: four_questions
+      slides:
+        - {kicker: "QUESTIONS, ANSWERED", headline: "Four things people ask before they try it", body: "Straight answers. Swipe through."}
+        - {style: answer, kicker: "1 / 4", question: "Is this actually free?", answer: "Free to join.", body: "No purchase required to participate. 18+."}
+        - {style: answer, kicker: "2 / 4", question: "Why a wallet pass instead of an app?", answer: "Nothing to install.", body: "ClickBid lives in your phone's wallet, and your balance updates on your lock screen."}
+        - {style: answer, kicker: "3 / 4", question: "When do I get paid?", answer: "When you redeem from your hub.", body: "PayPal, Amazon or a Visa card. Most payouts are reviewed within 72 hours."}
+        - {style: answer, kicker: "4 / 4", question: "Who can join?", answer: "Adults, 18 and over.", body: "One account per person."}
+        - {kicker: "THE HONEST PART", headline: "Pocket money, not an income.", body: "Anyone promising a salary from playing games is lying to you.", cta: "What would you ask?"}
+
 # --- What is owed before this asset can be set active -----------------------
 open_questions:
   - id: swagbucks_instagram
