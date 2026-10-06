@@ -362,10 +362,24 @@ attribution:
 #
 # An asset that omits this block gets the vendor lane it has always had, which
 # is why gin rummy and clickbid are unaffected.
+#
+# --- EMPTIED, operator 2026-10-06 ----------------------------------------------
+# "same template concepts we made for gin rummy super image posts and other kind
+# of posts (like questions etc.) i want for word match". Every Word Match image
+# now goes through the template ROTATION (`image_templates` below,
+# `generation/grs_image_lane.py`), and the drawn puzzle is one template in it
+# (`word_puzzle`, plus `longest_word` and `word_puzzle_carousel`) rather than a
+# lane that takes every still. Left non-empty, the puzzle lane is checked FIRST
+# by the stage and would keep taking every single_image and story_image, so the
+# rotation would never run -- two competing lanes, one of them invisible. The
+# story concepts above still render: a `word_puzzle` chosen for a story_image
+# slot draws the duel or ladder story exactly as this lane did.
+#
+# The 68%-one-template concern recorded above is answered by the rotation
+# itself: the puzzle is now 5 of ~14 posts a week (36%), and the rest are ten
+# other templates.
 generation:
-  puzzle_card_formats:
-    - single_image
-    - story_image
+  puzzle_card_formats: []
 
 # --------------------------------------------------------- story concepts
 # Operator, 2026-09-27: "come up with new concepts for word match stories".
@@ -473,6 +487,192 @@ story_concepts:
 #   ANYTHING YOUTHFUL OR CUTESY. Source 2.4(C): Play warns that youthful
 #   animation or young characters reads as child-directed, and the age rating
 #   makes that a classification problem rather than a taste one.
+
+# ---------------------------------------------------------- image templates
+# THE IMAGE STRATEGY, operator 2026-10-06: "same template concepts we made for
+# gin rummy super image posts and other kind of posts (like questions etc.) i
+# want for word match, using the word match media material you have".
+# Read by generation/grs_image_lane.py (the rotation) and drawn by
+# generation/grs_templates.py on this asset's brand kit. Every template is
+# DRAWN: no image model, no credits, and no letters a model could garble.
+#
+# SOURCES. Archetypes from config/assets/guides/word-match/image.md section 8
+# (1 The Daily Puzzle, 2 The Longest Word, 4 The Challenge Card, 7/8 the
+# question formats) and the GRS templates the operator asked for (two-option,
+# this-or-that, nemesis, who-taught, moments, teach carousels). RULES are only
+# what the game's OWN tutorial says on screen ("tutorial explainer in words.mp4"
+# 1-20s, "tutorial how to play.mp4", and the rules-card screenshots) -- no point
+# values are stated anywhere, because the tutorial's are too small to read
+# reliably and an invented number is a false claim about the game.
+#
+# WHAT IS DELIBERATELY NOT CARRIED OVER FROM THE PLAYBOOK: its statistics
+# ("Most people find four", "Average time to find it: 41 seconds", "Most people
+# need twenty-two") are [F] here -- nothing in this system measured them -- and
+# its "Tag the one person..." CTAs are engagement bait (Meta Content
+# Distribution Guidelines, [V]). Tag-type posts name the relationship and ask
+# for the story instead.
+#
+# ~2 posts a day per channel (operator, 2026-10-06): the targets sum to 14.
+image_templates:
+  targets_per_week:
+    word_puzzle: 3            # archetype 1, the flagship (a new dictionary set per item)
+    longest_word: 1           # archetype 2: the tiles and one slot per letter of the answer
+    word_puzzle_carousel: 1   # archetype 2 with the answer (the set's pangram) on slide 2
+    rule_card: 1              # the game's own tutorial rules, one card
+    two_option: 2             # the survey, word-game flavoured
+    this_or_that: 1           # lifestyle split
+    word_duel: 1              # archetype 4 reworded: the 1v1 relationship, never "tag"
+    who_taught: 1             # who got you into words
+    moment: 2                 # a real frame or a reviewed screenshot
+    teach_carousel: 1         # how a 1v1 word duel works
+  carousels: [word_puzzle_carousel, teach_carousel]
+  vendor_templates: []
+
+  # THE LOOK. Roles -> this kit's palette keys, and ONLY pairs brand.yaml lists
+  # as approved (tests/test_word_match_image_lane.py checks every one):
+  #   keyline_white / match_yellow on stroke_cocoa (12.98 / 8.82), white /
+  #   match_yellow on word_red (7.62 / 5.18), ink / stroke_cocoa on duel_teal
+  #   (10.01 / 7.05), ink on keyline_white (18.41). The CTA pill is match_yellow
+  #   with a stroke_cocoa label (the cocoa/yellow pair, 8.82).
+  motif: tiles
+  copy_name: "Word Match"
+  theme:
+    ground: stroke_cocoa
+    glow: stroke_cocoa
+    text: keyline_white
+    accent: match_yellow
+    on_accent: stroke_cocoa
+    panel: word_red
+    panel_text: keyline_white
+    panel_accent: match_yellow
+    panel_alt: duel_teal
+    panel_alt_text: ink
+    panel_alt_accent: stroke_cocoa
+    cta: match_yellow
+    cta_text: stroke_cocoa
+    table: word_red
+    table_edge: match_yellow
+    table_text: keyline_white
+    table_accent: match_yellow
+    tile_face: keyline_white
+    tile_text: ink
+    muted: keyline_white
+  kickers:
+    rule_card: "WORD MATCH 101"
+  copy_rules: >-
+    Write like someone who plays: quick, sharp, competitive, warm,
+    plain-spoken. Short common words, sentences under 15 words, US spelling,
+    and check every word twice -- a typo on a word game's account costs more
+    than anywhere else. Skill framing only: never mention money, prizes,
+    rewards, coins, winnings, luck or chance. Never youthful or cutesy. Name no
+    other word game. Do not state a statistic about players. At most two emoji,
+    only from these: 🔤 ⏱ 🎯 🏆 🧠 ⚡, at the end of a line. End with one real
+    question the reader would answer in their own words. Never ask anyone to tag
+    someone, to comment a letter, number or emoji, to vote, react or share.
+
+  rule_cards:
+    - key: form_words
+      title: "Form Words"
+      body: "Form words of 3 or more letters to lower your deadwood."
+      example: {text: "Every card inside a word comes off your deadwood:", tiles: [FUN, PLAY]}
+    - key: joker
+      title: "The Joker"
+      body: "Use the Joker to fill in any missing letter."
+    - key: deadwood
+      title: "Deadwood"
+      body: "The value of the cards not forming words. Every card has its own deadwood value. Your goal: get it as low as you can."
+    - key: knock
+      title: "The Knock"
+      body: "Get your deadwood down to 3 or less and you can finish the round with a knock."
+    - key: yolo
+      title: "YOLO"
+      body: "Finish with zero deadwood and 10 cards in hand. Get all 11 cards into words and it's a Super YOLO."
+    - key: undercut
+      title: "The Undercut"
+      body: "When your opponent knocks and your deadwood is equal to or lower than theirs, you win. Careful: it works both ways."
+    - key: take_or_pass
+      title: "Take the Card or Pass"
+      body: "The game offers you a card: take it, or pass. Take it if it helps you build a word."
+
+  two_option:
+    - {key: long_or_fast, question: "Play the first word you see, or hold out for a longer one?", a: "First word, fast", b: "Hold for the long one"}
+    - {key: stuck, question: "Stuck on a hand. What do you do?", a: "Shuffle and look again", b: "Stare it down"}
+    - {key: spelling, question: "Your spelling, honestly?", a: "Always sure", b: "Sometimes guessing"}
+    - {key: three_letters, question: "Three-letter words: worth playing?", a: "Every time", b: "Only if I must"}
+    - {key: where_learned, question: "Where did you learn your best words?", a: "Books", b: "Games"}
+    - {key: rematch, question: "Lost a close one. Now what?", a: "Rematch, right now", b: "Walk it off"}
+    - {key: vowels, question: "A hand full of vowels, or full of consonants?", a: "Vowels", b: "Consonants"}
+    - {key: joker_use, question: "Got the Joker. Use it now, or save it?", a: "Use it now", b: "Save it"}
+    - {key: knock_now, question: "Deadwood at 3. Knock now, or go for YOLO?", a: "Knock now", b: "Go for YOLO"}
+
+  this_or_that:
+    - {key: drink, context: "Your word-game drink:", this: "Coffee", that: "Tea"}
+    - {key: time, context: "Best time for a duel:", this: "Morning", that: "Late at night"}
+    - {key: words, context: "Your kind of word:", this: "Short and quick", that: "Long and clever"}
+    - {key: pen, context: "A crossword:", this: "In pen", that: "In pencil"}
+    - {key: thumbs, context: "How you play:", this: "One thumb", that: "Both thumbs"}
+    - {key: dictionary, context: "When a word looks wrong:", this: "Look it up", that: "Trust your gut"}
+    - {key: sound, context: "While you play:", this: "Sound on", that: "Silence"}
+    - {key: reader, context: "You read:", this: "Paper books", that: "On a screen"}
+
+  # Archetype 4 (The Challenge Card) without its tagging CTA: the relationship
+  # is named on the card and the caption asks for the story. `hand` is a real
+  # word spelled in the tiles -- the opponent's tiles are face down.
+  word_duels:
+    - {key: one_person, hook: "Everyone has one person who always finds the longer word.", left: "You", right: "Your sister?", hand: "DUEL"}
+    - {key: speller, hook: "The friend who spells everything right the first time.", left: "You", right: "That friend", hand: "SPELL"}
+    - {key: big_words, hook: "The colleague who uses big words in every email.", left: "You", right: "The colleague", hand: "WORDS"}
+    - {key: crossword_pen, hook: "The parent who still does the crossword in pen.", left: "You", right: "Dad?", hand: "RACE"}
+    - {key: partner, hook: "Married long enough to know their favourite word.", left: "You", right: "Your other half", hand: "MATCH"}
+    - {key: rematch, hook: "The one who always asks for a rematch.", left: "You", right: "Them, again", hand: "AGAIN"}
+
+  who_taught:
+    - {key: who, hook: "Somebody got you hooked on words. Who was it?", sub: "Tell us who, and the word you still think of.", fan: "WORDS", chips: ["Grandma", "Mom", "Dad", "A book lover", "A friend"]}
+    - {key: first_game, hook: "Who taught you your first word game?", sub: "Tell us the game and the person.", fan: "PLAY", chips: ["Grandma", "Grandpa", "Mom", "Dad", "A cousin"]}
+    - {key: longest, hook: "Who taught you the longest word you know?", sub: "Tell us the word, and who it came from.", fan: "LONG", chips: ["A parent", "A book", "A friend", "A crossword"]}
+    - {key: crossword, hook: "Whose crossword did you sneak a look at first?", sub: "Tell us about them.", fan: "CLUE", chips: ["Grandma", "Grandpa", "Mom", "Dad", "A neighbour"]}
+
+  # Real media from REVIEWED sources only. `file`+`t` must sit inside a
+  # `gameplay.video` window (grs_image_lane._frame refuses anything else);
+  # `screen` must be a screenshot config/assets/creatives/word-match.yaml lists
+  # and does not refuse (the staked lobby and the lone coin are refused there).
+  # Avoided inside approved windows: "intro of the game.mp4" before ~22s (a
+  # coin pot on the matchmaking screen) and "tutorial explainer" at 1s (the
+  # staked lobby is still on screen).
+  moments:
+    - {key: fun_play, file: "tutorial how to play.mp4", t: 50.0, headline: "FUN and PLAY are down. What's next?", sub: "A real hand in Word Match."}
+    - {key: laid_down, file: "tutorial how to play.mp4", t: 56.0, headline: "FUN, PLAY, and a Joker for WIN.", sub: "A real finish in Word Match."}
+    - {key: take_the_k, file: "intro of the game.mp4", t: 29.0, headline: "Take the K, or pass?", sub: "What would you do with this hand?"}
+    - {key: suit_you, file: "tutorial how to play.mp4", t: 11.0, headline: "This U can suit you. Take it?", sub: "A real turn in Word Match."}
+    - {key: finish_moves, file: "tutorial explainer in words.mp4", t: 14.0, headline: "Three ways to finish a round.", sub: "Knock, YOLO and Super YOLO, from the game's own tutorial."}
+    - {key: undercut, file: "tutorial explainer in words.mp4", t: 18.0, headline: "The undercut works both ways.", sub: "From the game's own tutorial."}
+    - {key: rules_card, screen: "WhatsApp Image 2026-09-20 at 10.52.562.jpeg", headline: "Form as many words as you can.", sub: "Words of 3 or more letters lower your deadwood."}
+    - {key: cent_down, screen: "WhatsApp Image 2026-09-20 at 10.52.56.jpeg", headline: "CENT is down. What comes next?", sub: "A real hand in Word Match."}
+    - {key: splash, screen: "WhatsApp Image 2026-09-20 at 10.52.5743.jpeg", headline: "Word Match. 1v1, in real time.", sub: "Real-time 1v1 duels against real players."}
+
+  teach_carousels:
+    - key: duel
+      slides:
+        - {kicker: "1V1 WORD DUEL", headline: "How a Word Match duel works", body: "Real-time 1v1 duels against real players. Swipe through, it takes twenty seconds."}
+        - {kicker: "1 · TAKE OR PASS", headline: "Take the card, or pass", body: "Every card is a letter. Take the one on offer if it helps you build a word."}
+        - {kicker: "2 · FORM WORDS", headline: "Words of 3 or more letters", body: "The Joker fills in any missing letter.", tiles: [FUN, PLAY]}
+        - {kicker: "3 · LOWER YOUR DEADWOOD", headline: "Deadwood is what's left over", body: "The value of the cards not forming words. The lower, the better."}
+        - {kicker: "4 · FINISH IT", headline: "Knock, or go YOLO", body: "Knock with deadwood of 3 or less. Zero deadwood with 10 cards is a YOLO; with all 11, a Super YOLO.", cta: "Think fast, spell sharp."}
+    - key: endings
+      slides:
+        - {kicker: "FINISH MOVES", headline: "Four ways a round ends", body: "Straight from the game's own tutorial. Swipe through."}
+        - {kicker: "1 · KNOCK", headline: "Deadwood of 3 or less", body: "Get your deadwood that low and you can knock to finish."}
+        - {kicker: "2 · YOLO", headline: "Zero deadwood, 10 cards", body: "Every card you hold is inside a word."}
+        - {kicker: "3 · SUPER YOLO", headline: "Zero deadwood, all 11", body: "All eleven cards in words. Nothing left over."}
+        - {kicker: "4 · UNDERCUT", headline: "Equal or lower beats a knock", body: "If they knock and your deadwood is equal to or lower than theirs, you win. It works both ways.", cta: "Which is your move?"}
+    - key: words
+      slides:
+        - {kicker: "WORD MATCH TALK", headline: "Five words every Word Match player uses", body: "Swipe for the short version of each."}
+        - {kicker: "DEADWOOD", headline: "Deadwood", body: "The value of the cards not forming words. Lower is better."}
+        - {kicker: "JOKER", headline: "Joker", body: "Fills in any missing letter."}
+        - {kicker: "KNOCK", headline: "Knock", body: "Finishing with deadwood of 3 or less."}
+        - {kicker: "YOLO", headline: "YOLO", body: "Zero deadwood with 10 cards in hand. All 11 is a Super YOLO."}
+        - {kicker: "UNDERCUT", headline: "Undercut", body: "They knock, and your deadwood is equal to or lower than theirs: you win.", cta: "Which word do you use most?"}
 
 store_links:
   google_play: "https://play.google.com/store/apps/details?id=com.zarzilla.wordmatch"
