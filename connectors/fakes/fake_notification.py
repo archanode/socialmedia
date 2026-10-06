@@ -38,7 +38,7 @@ rather than exempting `page` from the matrix.
 from __future__ import annotations
 
 import itertools
-from typing import Any
+from typing import Any, Sequence
 
 from connectors.fakes.base import FakeAdapterBase
 from connectors.ports import FailMode
@@ -71,17 +71,26 @@ class FakeNotificationPort(FakeAdapterBase):
         self._fail_if_configured()
 
     def request_approval(
-        self, text: str, content_item_id: int, *, media_path: str | None = None
+        self,
+        text: str,
+        content_item_id: int,
+        *,
+        media_path: str | None = None,
+        media_paths: Sequence[str] | None = None,
     ) -> dict:
         # `media_path` is RECORDED rather than ignored: the whole point of the
         # preview is that the operator sees what they are approving, and a fake
         # that dropped it would let a caller stop passing it with every test
         # still green.
+        # `media_paths` (a carousel's slides, 2026-10-06) is recorded for the
+        # same reason, and only when given, so a single-media call records
+        # exactly what it recorded before carousels existed.
         self._record(
             "request_approval",
             text=text,
             content_item_id=content_item_id,
             media_path=media_path,
+            **({"media_paths": list(media_paths)} if media_paths else {}),
         )
         self._fail_if_configured()
 

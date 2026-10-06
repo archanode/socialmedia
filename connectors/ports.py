@@ -46,7 +46,7 @@ The four modes are chosen to cover four genuinely different caller obligations:
 
 from __future__ import annotations
 
-from typing import Any, Literal, NamedTuple, Protocol, get_args, runtime_checkable
+from typing import Any, Literal, NamedTuple, Protocol, Sequence, get_args, runtime_checkable
 
 FailMode = Literal["none", "timeout", "4xx", "partial_write", "network_reset"]
 
@@ -483,7 +483,12 @@ class NotificationPort(Protocol):
     def page(self, title: str, body: str, **meta: Any) -> None: ...
 
     def request_approval(
-        self, text: str, content_item_id: int, *, media_path: str | None = None
+        self,
+        text: str,
+        content_item_id: int,
+        *,
+        media_path: str | None = None,
+        media_paths: Sequence[str] | None = None,
     ) -> dict: ...
 
     def poll_updates(self, offset: int | None = None) -> list[dict[str, Any]]: ...
