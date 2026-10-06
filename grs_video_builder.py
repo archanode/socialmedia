@@ -71,22 +71,38 @@ END_TITLE = "Gin Rummy Super - Play Now!"
 END_BIO = "Game link in Bio"
 PREFIX = "GRS"
 
+TITLE_STROKE = (40, 10, 60)      # end-card title outline
+BEAT_STROKE = (45, 10, 70)       # gold beat-caption outline
+END_GROUND = None                # None = the navy | red split; else a (top, bottom) gradient
+
 # Brand presets: --brand grs (default) | wordmatch
+# Optional keys (title_stroke, beat_stroke, end_ground) default to the GRS look above.
 BRANDS = {
     "grs": dict(navy=(18, 32, 84), red=(150, 18, 30), gold=(255, 200, 60),
                 title="Gin Rummy Super - Play Now!", prefix="GRS"),
-    "wordmatch": dict(navy=(16, 78, 42), red=(176, 28, 36), gold=(255, 208, 40),
-                      title="Word Match 1v1 - Play Now!", prefix="WM"),
+    # From config/assets/brand/word-match/brand.yaml (sampled from the logo):
+    # stroke_cocoa #650E04, word_red #AC0000, match_yellow #FFD000, and the app
+    # icon's duel_teal #16D6C0 as the end-card ground. The logo restrictions
+    # forbid placing the logo straight on red or dark brown, so the end card is
+    # teal (the icon's own ground), not the navy|red split GRS uses.
+    "wordmatch": dict(navy=(101, 14, 4), red=(172, 0, 0), gold=(255, 208, 0),
+                      title="Word Match 1v1 - Play Now!", prefix="WM",
+                      title_stroke=(101, 14, 4), beat_stroke=(101, 14, 4),
+                      end_ground=((22, 214, 192), (8, 112, 100))),
 }
 
 
 def apply_brand(name: str) -> None:
     global BRAND_NAVY, BRAND_RED, BRAND_GOLD, END_TITLE, PREFIX
+    global TITLE_STROKE, BEAT_STROKE, END_GROUND
     b = BRANDS.get((name or "grs").lower())
     if b is None:
         sys.exit(f"Unknown --brand {name}; choose from {', '.join(BRANDS)}")
     BRAND_NAVY, BRAND_RED, BRAND_GOLD = b["navy"], b["red"], b["gold"]
     END_TITLE, PREFIX = b["title"], b["prefix"]
+    TITLE_STROKE = b.get("title_stroke", (40, 10, 60))
+    BEAT_STROKE = b.get("beat_stroke", (45, 10, 70))
+    END_GROUND = b.get("end_ground")
 
 
 def slug(text: str) -> str:
@@ -239,6 +255,15 @@ def endcard_png(out_png, link, font_path, logo=None, bg=None, title=END_TITLE, b
     """Static 1080x1920 end card; animated later with a slow push-in."""
     if bg and Path(bg).exists():
         base = cover_crop(Image.open(bg).convert("RGB"), W, H).filter(ImageFilter.GaussianBlur(6))
+    elif END_GROUND:  # vertical gradient between the brand's two ground colours
+        (r0, g0, b0), (r1, g1, b1) = END_GROUND
+        base = Image.new("RGB", (W, H))
+        gd = ImageDraw.Draw(base)
+        for yy in range(H):
+            f = yy / (H - 1)
+            gd.line([(0, yy), (W, yy)], fill=(round(r0 + (r1 - r0) * f),
+                                              round(g0 + (g1 - g0) * f),
+                                              round(b0 + (b1 - b0) * f)))
     else:  # brand split navy | red like the existing GRS end card
         base = Image.new("RGB", (W, H), BRAND_NAVY)
         ImageDraw.Draw(base).rectangle([W // 2, 0, W, H], fill=BRAND_RED)
@@ -270,7 +295,7 @@ def endcard_png(out_png, link, font_path, logo=None, bg=None, title=END_TITLE, b
     lines = wrap_to_width(d, title, tf, W - 160)
     for ln in lines:
         tw = d.textlength(ln, font=tf)
-        d.text(((W - tw) / 2, y), ln, font=tf, fill=BRAND_GOLD, stroke_width=6, stroke_fill=(40, 10, 60))
+        d.text(((W - tw) / 2, y), ln, font=tf, fill=BRAND_GOLD, stroke_width=6, stroke_fill=TITLE_STROKE)
         y += 96
     y += 25
 
@@ -377,7 +402,7 @@ def seg_body(work, gameplay, start, dur, zoom, beats, headline, link, font_path,
         name = f"beat{i}.png"
         _, bh = text_card_png(os.path.join(work, name), b["text"], font_path, size=110,
                               style="punch", fg=BRAND_GOLD + (255,), stroke=9,
-                              stroke_fill=(45, 10, 70))
+                              stroke_fill=BEAT_STROKE)
         y = band_y - bh - 20 if band_y - bh - 20 > SAFE_TOP else top_zone_y
         add_png(name, 0, y, b["t"], min(dur, b["t"] + b["d"]))
     if link:
