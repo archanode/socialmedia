@@ -1292,3 +1292,16 @@ def test_the_ceiling_does_not_bound_the_caption(rules):
     )
     assert "the caption keeps its assigned length" in prompt
     assert "write a LONG caption" in prompt.lower() or "LONG" in prompt
+
+
+def test_hashtags_already_in_the_caption_are_not_appended_twice():
+    """2026-10-06: a Word Match caption shipped its tag line twice."""
+    from generation import compliance
+    from generation.copy import CopySet, assemble_caption
+
+    rules = compliance.load_compliance_rules("word-match")
+    cs = CopySet(hook="A hook line", caption="A line about words.\n\n#wordgame #wordmatch",
+                 cta="Tell us below", hashtags=["wordgame", "wordmatch", "brainteaser"])
+    out = assemble_caption(cs, platform="instagram", rules=rules)
+    assert out.count("#wordgame") == 1 and out.count("#wordmatch") == 1
+    assert "#brainteaser" in out

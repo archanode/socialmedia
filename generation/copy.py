@@ -750,10 +750,16 @@ def assemble_caption(
         # separate publish path.
         parts.append(f"{ATTRIBUTION_CALL_TO_ACTION} {attribution_url}")
 
+    # IDEMPOTENT like the disclosure and the footer (2026-10-06): when the
+    # operator's caption rules name the hashtags, the model writes them into
+    # the body too, and a Word Match caption shipped the same tag line twice.
+    # A tag already in the caption is not appended again.
+    already = {w.casefold().rstrip(".,!?") for w in copy_set.caption.split() if w.startswith("#")}
     tags = [
         f"#{str(t).lstrip('#').strip()}"
         for t in copy_set.hashtags
         if str(t).strip().strip("#")
+        and f"#{str(t).lstrip('#').strip()}".casefold() not in already
     ]
     if tags:
         parts.append(" ".join(tags))

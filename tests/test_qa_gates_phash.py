@@ -533,3 +533,23 @@ def test_a_withdrawn_item_is_not_in_the_window(seeded, status):
     assert "0123456789abcdef" in _recent_hashes(conn, asset_id)
     conn.execute("UPDATE content_items SET status = %s WHERE id = %s", (status, item_id))
     assert "0123456789abcdef" not in _recent_hashes(conn, asset_id)
+
+
+def test_an_assets_vision_note_reaches_the_vision_prompt(monkeypatch):
+    """2026-10-06: Word Match declares that letter-tile rows are not words."""
+    from generation import qa_gates
+
+    seen = {}
+
+    def fake_classify(call, image_path, *, prompt, schema, on_cost=None):
+        seen["prompt"] = prompt
+        return qa_gates.VisionQAResult(garbled_text=False, visible_artifacts=False,
+                                       warped_logo=False, brand_color_match=True, aesthetic_score=7)
+
+    monkeypatch.setattr(qa_gates, "_classify", fake_classify)
+    qa_gates._gate_vision_and_aesthetic("x.png", vision_notes="tiles are letters")
+    assert "tiles are letters" in seen["prompt"]
+    qa_gates._gate_vision_and_aesthetic("x.png")
+    assert "Asset-specific lettering note" not in seen["prompt"]
+    assert qa_gates._vision_notes_for(None, None, "word-match")
+    assert qa_gates._vision_notes_for(None, None, "ginrummysuper") is None

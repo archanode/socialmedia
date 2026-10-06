@@ -1269,13 +1269,26 @@ def _gate_vision_and_aesthetic(
     classifier: Callable[..., BaseModel] | None = None,
     brand_colors: str = "",
     on_cost: Callable[[Any], None] | None = None,
+    vision_notes: str | None = None,
     **_: Any,
 ) -> tuple[GateResult, GateResult]:
     call = classifier or _default_classifier
+    # AN ASSET'S DECLARED LETTERING FACT, appended -- never replacing a rule.
+    # Measured 2026-10-06: Word Match's REAL gameplay frame was refused as
+    # garbled_text because a hand of letter tiles ("FUNPLAYWNH") reads as "a
+    # plausible-looking string that is not a word" -- which is what a word
+    # game's hand IS. The note narrows that one reading for that asset; a
+    # malformed glyph on a tile is still garbled. `qa_vision_notes` lives in
+    # the asset record, so the operator's record owns the exception.
+    notes = (
+        f"\nAsset-specific lettering note, declared in this brand's record: {vision_notes}\n"
+        if vision_notes
+        else ""
+    )
     result = _classify(
         call,
         image_path,
-        prompt=VISION_QA_PROMPT + f"\nBrand colours: {brand_colors or 'unspecified'}\n",
+        prompt=VISION_QA_PROMPT + f"\nBrand colours: {brand_colors or 'unspecified'}\n" + notes,
         schema=VisionQAResult,
         on_cost=on_cost,
     )
@@ -1379,6 +1392,23 @@ def _gate_safety(
 # ---------------------------------------------------------------------------
 # The engine
 # ---------------------------------------------------------------------------
+
+
+def _vision_notes_for(conn: Any, asset_id: int | None, asset_slug: str | None) -> str | None:
+    """The asset record's `qa_vision_notes`, or None. Never raises."""
+    try:
+        slug = asset_slug
+        if slug is None and conn is not None and asset_id is not None:
+            row = conn.execute("SELECT slug FROM assets WHERE id = %s", (asset_id,)).fetchone()
+            slug = row[0] if row else None
+        if not slug:
+            return None
+        from generation import compliance
+
+        notes = compliance.load_asset_record(str(slug)).get("qa_vision_notes")
+        return (str(notes).strip() or None) if notes else None
+    except Exception:  # noqa: BLE001 -- no note is the pre-2026-10-06 behaviour
+        return None
 
 
 def run_gates(
@@ -1540,6 +1570,7 @@ def run_gates(
         classifier=classifier,
         brand_colors=brand_colors,
         on_cost=_cost_sink(conn, reservation),
+        vision_notes=_vision_notes_for(conn, asset_id, asset_slug),
     )
     record(vision)
     record(aesthetic)

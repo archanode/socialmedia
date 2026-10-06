@@ -24,6 +24,19 @@ slug: word-match              # [V] production DB, assets.id=1
 # Each value sits inside REQ-012's band (8 -> 25%, 6 -> 17%; 7 would be 29%).
 channel_posts_per_week: {instagram: 8, facebook: 6}
 
+# VISION GATE NOTE (2026-10-06), read by generation.qa_gates.run_gates and
+# appended to the vision prompt. A real gameplay frame was refused as
+# garbled_text because the player's hand of letter tiles reads as a non-word
+# string -- which a word game's hand always is. This narrows that one reading;
+# a malformed letter on a tile is still garbled.
+qa_vision_notes: >-
+  This is Word Match, a word game. The player's hand, rack or table shows
+  individual LETTER TILES, and a row of tiles normally does NOT spell a word --
+  that is the game, not an error. Judge each tile as a single letter: a tile
+  whose letter is malformed, doubled, mirrored or not a letter IS garbled, but a
+  correctly drawn row of letters that spells no word is NOT garbled. Words the
+  game highlights as formed (e.g. WIN, PLAY, FUN) should be real words.
+
 name: "Word Match: 1v1 Word Duel"   # [V] Google Play listing
 vertical: "Mobile gaming — free-to-play real-time PVP word games"   # [V]
 
