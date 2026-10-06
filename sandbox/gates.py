@@ -118,7 +118,15 @@ SANDBOX_MODEL = "claude-haiku-4-5"
 #: Per-call ceiling (REQ-009's per-query half). Lower than `GATE_MAX_BUDGET_USD`
 #: because this call is text-in/text-out against one image and there are fifteen
 #: to twenty of them per post rather than two.
-SANDBOX_MAX_BUDGET_USD = 0.10
+#:
+#: 0.10 -> 0.20, 2026-10-06, MEASURED. Three live persona calls on a 9:16 video
+#: cover (576x1024 after `_panel_inspection_path`) cost $0.0759, $0.0799 and
+#: $0.0791; one in production went past $0.10 and killed the post at persona 0
+#: (`sandbox:371:0`). The last 400 calls on other lanes averaged $0.035, max
+#: $0.067 -- so 0.10 was a ceiling for those images, not for these. Raised, not
+#: tuned: a ceiling set too low kills a post at its first call, one set too high
+#: costs nothing, because REQ-009's rolling-sum breaker is what caps spend.
+SANDBOX_MAX_BUDGET_USD = 0.20
 
 #: `[ASSUMED]`, see the module docstring. Ledgered per call.
 SANDBOX_LLM_COST_USD = "0.0020"
