@@ -85,36 +85,72 @@ goal_priority:
 gameplay:
   screenshots_dir: "creatives/word match"
   orientation: landscape
-  # EVERY RECORDING, REVIEWED ONE BY ONE. Watched 2026-09-20. See the
-  # ginrummysuper record for what a listing without a window means.
+  # EVERY RECORDING, REVIEWED ONE BY ONE. Watched 2026-09-20; RE-REVIEWED
+  # 2026-10-06 frame by frame (1-2 fps contact sheets) for the cut lane below,
+  # and three windows were TIGHTENED where the 09-20 edges let in material the
+  # rules keep out. See the ginrummysuper record for what a listing without a
+  # window means. All five files are landscape phone captures, 848x384, 60 fps.
   video:
     - file: "tutorial explainer in words.mp4"
       # The purest explainer of the nine: "FORM AS MANY WORDS as you can", the
       # joker fills a missing letter, words of 3+ letters lower deadwood,
       # DEADWOOD defined as the value of cards not forming words, and UNDER CUT.
       # Rules only, no lobby, no store, no coins.
-      usable_from: 1
+      # 2026-10-06: from 1 to 2.5 -- the first two seconds are the LOBBY (the
+      # STORE button and the 500 / 1,000 / 2,000 coin entry tiers), which the
+      # intro file's note below keeps out. Not used as a cut body: the rules
+      # sit in a panel a third of the frame wide, unreadable on a phone once
+      # the frame is made vertical, and the operator's video guide says this
+      # audience switches off at "walls of rules text".
+      usable_from: 2.5
       usable_to: 20
       shows: "the rules in words: forming words, the joker, deadwood, undercut"
 
     - file: "tutorial how to play.mp4"
+      # A tutorial round against Monica. Re-reviewed 2026-10-06 at 2 fps:
+      #   2.5-5    the deal; 5.5 a U is drawn; 6.5-9.5 a rules card (FUN, and
+      #            the Joker making WIN); 14.4 F-U-N lights up, the first word.
+      #   15-21    dimmed tutorial pop-ups ("reduce your deadwood below 3").
+      #   30       an A is drawn; 37.2 P-L-A-Y lights up, the second word.
+      #   47       the JOKER is drawn; 49.6 it completes W-I-N; 50.5-52.5
+      #            "Nice! Your deadwood is equal to 0, you can declare YOLO!".
+      #   54.0-54.8 and 58.4-59.0, the YOLO burst: EXCLUDED. Orange star coins
+      #            (the game's own coin icon) fly out around the badge, which
+      #            is `topics_off_limits` "coin showers and jackpot imagery"
+      #            read conservatively. It is the strongest payoff in the file;
+      #            relaxing this is the operator's call, not a reviewer's.
+      #   55.5-58.3, 59-62.4  the laid-down result: FUN PLAY WIN against the
+      #            opponent's ZONE UVWXYZ.
+      # From 2 to 2.5: the first half-second is a spinning in-game coin over a
+      # loading backdrop.
       segments:
-        - usable_from: 2
+        - usable_from: 2.5
           usable_to: 24
           shows: "a duel opening: the letter set dealt, the first word formed from it"
         - usable_from: 24
           usable_to: 44
           shows: "rearranging tiles into longer words and watching deadwood fall"
         - usable_from: 44
-          usable_to: 64
-          shows: "the finish: spelling out FUN PLAY WIN and closing the round"
+          usable_to: 53.8
+          shows: "the Joker fills the missing letter of WIN and deadwood drops to zero"
+        - usable_from: 55.5
+          usable_to: 58.3
+          shows: "the hands laid down: FUN PLAY WIN against the opponent's letters"
+        - usable_from: 59
+          usable_to: 62.4
+          shows: "the hands laid down: FUN PLAY WIN against the opponent's letters"
     - file: "intro of the game.mp4"
-      # Clean 1v1 gameplay from 21s. Before that it is a DAILY GIFT coin ladder
+      # Clean 1v1 gameplay from 22s. Before that it is a DAILY GIFT coin ladder
       # and a lobby of staked entry tiers (AMATEUR 500 / ROOKIE 1,000 / NOVICE
       # 2,000 / EXPERT 4,000), then matchmaking over a pot of coins --
       # `never_say.gambling_vocabulary` bans stake and ante, and this asset's
       # regulatory position is that nothing it awards has real-world value.
-      usable_from: 21
+      # 2026-10-06: from 21 to 22 -- 21.0-21.9 is still the coin pot ("Loading
+      # your game"). NOTE for any use: the table HUD top-left reads "5 PT /
+      # 1,000" beside a coin icon for the whole window (the table's entry
+      # tier), small but legible. Not used as a cut body: 8 seconds with no
+      # payoff beyond a dealt word (GOLF), too short for a reel.
+      usable_from: 22
       usable_to: 30
       shows: "a 1v1 duel in progress: the board, letter tiles, deadwood, YOLO"
 
@@ -131,6 +167,111 @@ gameplay:
       # and "you can purchase and change your avatar". Commerce UI rather than
       # the game.
       rejected: "commerce UI; weak advertising material"
+
+# ------------------------------------------------------------- video cut
+# THE VIDEO STRATEGY, operator 2026-10-06: "word match videos your making still
+# look bad, not aligned on the phone and glitchy, i want you to copy the same
+# concept we made for gin rummy super videos (hook, video but on vertical mode,
+# captions accordingly, making it as viral as possible) and do the
+# stories/reels/video posts for word match like that from now on".
+# The operator's guide for it is WORDMATCH_VIDEO_SYSTEM_PROMPT.md (repo root,
+# untracked). Read by generation/grs_cut.py, exactly as GRS's block is.
+#
+# Every Word Match video item: a licensed stock HOOK clip (1.5-3s) -> the real
+# gameplay made vertical with a blurred fill band (no black bars, and no phone
+# mock-up -- the composite the operator called misaligned is gone) -> an end
+# card with "Word Match 1v1 - Play Now!", "Game link in Bio" and a QR of that
+# post's own link. No generation credits, no AI in the picture.
+#
+# EVIDENCE NOTE, as for GRS. The guide's craft rules (hook on frame 1, game by
+# 3s, one payoff per video, zoom <= 1.1 on these 848x384 captures, a revealed
+# answer for any puzzle a hook promises) are OPERATOR DIRECTIVES and encoded as
+# rules on the work. Its statistics ("decide in about 1 second", "85% watch
+# muted", hook-rate baselines) are [M] at best and encoded nowhere. Three of
+# its suggestions are NOT followed, each because something binding outranks it:
+#   * "Only 1 in 10 finds the 6-letter word" -- an invented statistic stated as
+#     fact; [F] by this project's rules, and the guide's own rule 4 says puzzle
+#     claims must be true.
+#   * the "meets Gin Rummy" mash-up naming another word game --
+#     `never_say.trademarks` bars it "never, including comparatively".
+#   * "Drop your answer below" / "Tag who you'd beat" -- engagement bait Meta
+#     demotes (Content Distribution Guidelines, checked 2026-10-06), the same
+#     reason GRS's copy rules drop it.
+# Its "kill a hook after ~1,000 impressions" rule is not applied: REQ-004 and
+# REQ-005 are invariants and win.
+video_cut:
+  renderer: grs_video_builder.py          # repo root; shared by every asset
+  brand: wordmatch                        # grs_video_builder.BRANDS preset
+  end_title: "Word Match 1v1 - Play Now!" # the guide's rule 6, verbatim
+  # The guide: "--zoom 1.0-1.1, never higher, so the letters stay sharp".
+  zoom: 1.05
+  # The hook CLIPS are the licensed Mixkit library already vetted for Gin Rummy
+  # Super (each row's licence URL is carried into this asset's manifest); the
+  # MANIFEST is Word Match's own, with word-game overlay text.
+  hooks_dir: "creatives/Gin Rummy Super/video/hooks"
+  hooks_manifest: "creatives/word match/video/hooks/hooks_manifest.csv"
+  recordings_dir: "creatives/word match/video"
+  # The brand kit's logo lockup (1600x1326, transparent). The renderer keeps its
+  # aspect ratio and does not crop it, and the wordmatch preset puts it on the
+  # app icon's teal ground, never on red or dark brown (logo-restrictions.txt).
+  logo: "config/assets/brand/word-match/logo.png"
+  transition: fadewhite
+  # Every window below must sit inside a reviewed `gameplay.video` segment of
+  # the same file (tests/test_wordmatch_cut.py). Beat `t` is seconds from body
+  # start. All three come from the one recording with a full round in it; more
+  # bodies need more recordings (the guide asks for 1920x1080 re-captures).
+  bodies:
+    B1:
+      file: "tutorial how to play.mp4"
+      # Ends at 52.9: from 53.0 the screen dims for the discard animation.
+      # Beats ABUT (each starts where the last ends): a gap shorter than a
+      # second flashes the headline back in for a few frames, which read as a
+      # glitch in the first preview.
+      start: 44.5
+      dur: 8.4
+      angle: "joker"
+      shows: "a tutorial round against Monica: the player draws the Joker, it fills the missing I to spell WIN, and deadwood drops to zero"
+      headlines: ["Can you beat Monica?", "One letter missing. Now what?", "Would you play the Joker here?"]
+      beats: [{t: 2.4, d: 2.6, text: "JOKER!"}, {t: 5.0, d: 1.6, text: "WIN!"}, {t: 6.6, d: 1.8, text: "Deadwood: 0"}]
+      story: {start: 45.4, dur: 7.5, beats: [{t: 1.5, d: 2.6, text: "JOKER!"}, {t: 4.1, d: 1.6, text: "WIN!"}, {t: 5.7, d: 1.8, text: "Deadwood: 0"}]}
+    B2:
+      file: "tutorial how to play.mp4"
+      start: 28
+      dur: 12
+      angle: "spot_the_word"
+      shows: "a tutorial round against Monica: the player draws an A, sorts the letter cards, and P-L-A-Y lights up as a word"
+      headlines: ["Spot the word yet?", "Can you find it first?", "How fast can you spell it?"]
+      beats: [{t: 0.6, d: 1.6, text: "Find a word..."}, {t: 9.2, d: 1.8, text: "PLAY!"}]
+      story: {start: 31.5, dur: 7.5, beats: [{t: 0.3, d: 1.5, text: "Find a word..."}, {t: 5.7, d: 1.6, text: "PLAY!"}]}
+    B3:
+      file: "tutorial how to play.mp4"
+      # F-U-N lights up at 14.4 and a tutorial pop-up dims the table from 15.0
+      # (the pink FUN cards stay visible under it). The window runs to 16.0 so
+      # the payoff holds ~1.5s before the end-card fade, under the FUN! beat.
+      start: 3
+      dur: 13
+      angle: "first_word"
+      shows: "the start of a tutorial round against Monica: letter cards are dealt, a rules card shows the Joker filling a missing letter, and F-U-N lights up as the first word"
+      headlines: ["What would you spell first?", "Make words. Lower your deadwood.", "Spot the first word?"]
+      beats: [{t: 0.2, d: 1.4, text: "New hand!"}, {t: 4.6, d: 1.8, text: "Joker = any letter"}, {t: 11.4, d: 1.6, text: "FUN!"}]
+      story: {start: 8.5, dur: 7.5, beats: [{t: 0.0, d: 1.4, text: "Joker = any letter"}, {t: 5.9, d: 1.6, text: "FUN!"}]}
+  # Bodies drawn for an item that carries no explicit plan (a calendar item).
+  # B1 has the strongest payoff (the Joker completing a word), so it leads.
+  default_bodies: [B1, B2, B1, B3, B2]
+  # Caption rules for the copywriter, from the guide's section 8 minus the
+  # exclusions above. Handed over verbatim.
+  copy_rules: |
+    Line 1 (about 8 words) repeats or extends the hook text on the video.
+    Line 2 is a real question to answer in your own words, e.g. "What word would you have made from those letters?"
+    Never ask anyone to tag a friend, comment a letter or word, vote, react or share: Meta demotes those
+    as engagement bait (Content Distribution Guidelines, checked 2026-10-06).
+    Line 3 is the call to action: "Word Match: 1v1 Word Duel -- free to play, link in bio."
+    Use 3 to 5 hashtags: #wordgame #wordpuzzle #wordmatch #brainteaser plus at most one more.
+    Quick, sharp, warm and competitive; skill framing; never salesy, urgent or babyish.
+    Never name another word game or board game, not even as a comparison.
+    Never claim it improves memory, IQ or brain health: it is a word duel, not a treatment.
+    Coins and points are in-game only: never mention money, prizes or anything of value.
+    Never present the person in the hook clip as a real player or quote them.
 
 # ------------------------------------------------------------- attribution
 # Per-post tracking links. Read by generation/attribution.py.
