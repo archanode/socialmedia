@@ -1769,7 +1769,14 @@ TEMPLATE_COPY_RULES = (
     "Never state a statistic about players that is not on the image. Never "
     "mention money, prizes, amounts or winning big. At most two or three emoji, "
     "only from: \U0001f0cf ♠ ♥ \U0001f3c6 ☕ \U0001f44f, at the end "
-    "of a line. End with the question or the ask -- the comments are the point."
+    "of a line. End with the question or the ask -- the comments are the point. "
+    # Measured on the first live template post, 2026-10-06: the caption
+    # claimed "you're one card from gin" for a hand four cards away, and wrote
+    # "the answer isn't on the image". A caption may only state what the brief
+    # states, and never talks about the picture as a picture.
+    "State nothing about the cards, the hand, the score or the rules that the "
+    "brief above does not state. Never refer to 'the image', 'the picture' or "
+    "'this post'; talk to the reader about the game."
 )
 
 

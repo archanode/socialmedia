@@ -263,7 +263,8 @@ def build(
                 f"({puzzle.drawn.spoken()}), under the question \"{hook}\". The answer is NOT on the "
                 f"image and must NOT appear or be hinted in the caption. Invite people to call their "
                 f"discard in the comments, for example: \"{extra['puzzle_options'][0]}, or the "
-                f"{extra['puzzle_options'][1]}?\" -- name both, never say which is right."
+                f"{extra['puzzle_options'][1]}?\" -- name both, never say which is right. Do "
+                f"not say how close the hand is to gin or how much deadwood it holds."
             )
         else:
             hook = "Which card goes? Answer on the next slide."

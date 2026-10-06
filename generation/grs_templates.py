@@ -148,14 +148,49 @@ def _card(k: _Kit, card: Card, w: int, *, highlight: bool = False) -> Image.Imag
     d.rounded_rectangle([pad, pad, pad + w - 1, pad + h - 1], radius=int(w * 0.12), fill=(255, 255, 255),
                         outline=(205, 205, 215), width=2)
     colour = k.p["suit_red"] if card.red else k.p["suit_blue"]
-    rank_font = k.font("head", int(w * 0.36))
-    suit_small = k.font("suit", int(w * 0.26))
-    suit_big = k.font("suit", int(w * 0.62))
-    d.text((pad + w * 0.1, pad + h * 0.04), card.label, font=rank_font, fill=colour)
-    d.text((pad + w * 0.12, pad + h * 0.04 + w * 0.40), card.glyph, font=suit_small, fill=colour)
-    bb = d.textbbox((0, 0), card.glyph, font=suit_big)
-    d.text((pad + (w - (bb[2] - bb[0])) / 2 - bb[0], pad + h * 0.52 - (bb[3] - bb[1]) / 2 - bb[1]),
-           card.glyph, font=suit_big, fill=colour)
+    rank_font = k.font("head", int(w * 0.30))
+    suit_small = k.font("suit", int(w * 0.20))
+    d.text((pad + w * 0.07, pad + h * 0.03), card.label, font=rank_font, fill=colour)
+    d.text((pad + w * 0.09, pad + h * 0.03 + w * 0.34), card.glyph, font=suit_small, fill=colour)
+
+    def glyph_at(x: float, y: float, size: float, text: str, font_kind: str = "suit") -> None:
+        f = k.font(font_kind, max(8, int(size)))
+        bb = d.textbbox((0, 0), text, font=f)
+        d.text((pad + x - (bb[2] - bb[0]) / 2 - bb[0], pad + y - (bb[3] - bb[1]) / 2 - bb[1]),
+               text, font=f, fill=colour)
+
+    # REAL PIP LAYOUTS, measured 2026-10-06: a corner "10" over ONE big suit
+    # (the in-game style) was read by the vision gate as "a rank that disagrees
+    # with the pips" -- garbled_text -- and refused a correct card. That rule is
+    # right for generated cards, so the card is drawn the way a deck prints it:
+    # n pips for 2-10, one large pip for an ace, a large letter for a face card.
+    cx = w * 0.58
+    lx, rx = w * 0.40, w * 0.76
+    top, bottom = h * 0.30, h * 0.86
+    mid = (top + bottom) / 2
+    q1, q3 = top + (bottom - top) / 3, top + 2 * (bottom - top) / 3
+    pip = w * 0.20
+    layouts = {
+        2: [(cx, top), (cx, bottom)],
+        3: [(cx, top), (cx, mid), (cx, bottom)],
+        4: [(lx, top), (rx, top), (lx, bottom), (rx, bottom)],
+        5: [(lx, top), (rx, top), (cx, mid), (lx, bottom), (rx, bottom)],
+        6: [(lx, top), (rx, top), (lx, mid), (rx, mid), (lx, bottom), (rx, bottom)],
+        7: [(lx, top), (rx, top), (cx, (top + mid) / 2), (lx, mid), (rx, mid), (lx, bottom), (rx, bottom)],
+        8: [(lx, top), (rx, top), (cx, (top + mid) / 2), (lx, mid), (rx, mid), (cx, (mid + bottom) / 2),
+            (lx, bottom), (rx, bottom)],
+        9: [(lx, top), (rx, top), (lx, q1), (rx, q1), (cx, mid), (lx, q3), (rx, q3), (lx, bottom), (rx, bottom)],
+        10: [(lx, top), (rx, top), (cx, (top + q1) / 2), (lx, q1), (rx, q1), (lx, q3), (rx, q3),
+             (cx, (q3 + bottom) / 2), (lx, bottom), (rx, bottom)],
+    }
+    if card.rank == 1:
+        glyph_at(cx, h * 0.60, w * 0.56, card.glyph)
+    elif card.rank >= 11:
+        glyph_at(cx, h * 0.52, w * 0.52, card.label, "head")
+        glyph_at(cx, h * 0.80, w * 0.24, card.glyph)
+    else:
+        for x, y in layouts[card.rank]:
+            glyph_at(x, y, pip, card.glyph)
     return img
 
 
