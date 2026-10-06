@@ -2309,18 +2309,24 @@ def test_the_real_asset_file_carries_the_facebook_directives(db_conn):
         db_conn, asset_id=int(asset_id), platform="facebook"
     )
     assert directives is not None
-    assert directives["posts_per_week"] == 5
+    # Operator 2026-10-06: `channel_posts_per_week` sizes EVERY channel and
+    # overrides the facebook block's own 5. Read from the file, not restated.
+    import yaml
+    from config.settings import ASSETS_DIR
+
+    record = yaml.safe_load((ASSETS_DIR / "ginrummysuper.yaml").read_text(encoding="utf-8"))
+    cadence = record["channel_posts_per_week"]
+    per = (lambda p: int(cadence[p])) if isinstance(cadence, dict) else (lambda p: int(cadence))
+    assert directives["posts_per_week"] == per("facebook")
     assert directives["link_placement"] == "first_comment"
     assert len(directives["weekly_blueprint"]) == 5
     share = exploration_share(int(directives["posts_per_week"]), 0.15)
     assert 0.15 <= share <= 0.25
 
-    assert (
-        growth_directives_for(
-            db_conn, asset_id=int(asset_id), platform="instagram"
-        )
-        is None
-    )
+    # Instagram has no directive block, but the cadence binds it too.
+    assert growth_directives_for(
+        db_conn, asset_id=int(asset_id), platform="instagram"
+    ) == {"posts_per_week": per("instagram")}
 
 
 def test_the_playbook_region_sits_delimited_in_both_authoring_prompts(

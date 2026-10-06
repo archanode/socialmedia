@@ -15,6 +15,19 @@
 # reintroduce a second asset record.
 
 slug: ginrummysuper           # [V] production DB, assets.id=6
+
+# CHANNEL CADENCE, operator 2026-10-06: "2 posts per channel per day". Binds
+# every channel's weekly strategy (strategy/directives.py growth_directives_for);
+# takes effect at the next weekly calendar build. PER PLATFORM, because one item
+# publishes to every channel that supports its format: a channel RECEIVES the
+# sum of both calendars for shared formats, so 8 + 6 = 14 a week each (2 a day).
+# Each value sits inside REQ-012's band (8 -> 25%, 6 -> 17%; 7 would be 29%).
+# GIN RUMMY SUPER, UNTIL 2026-10-19: 4 + 4 = 8 calendar posts a week reach each
+# channel, plus the operator's daily reel from ops/schedule_grs_videos.py
+# (tactic_id NULL, outside the calendar) = 15 a week. Then switch to
+# {instagram: 8, facebook: 6}. Stories are not counted (24h).
+channel_posts_per_week: {instagram: 4, facebook: 4}
+
 name: Gin Rummy Super         # [V] store listings
 vertical: "Mobile gaming — free-to-play social card games"   # [V]
 

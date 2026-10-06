@@ -77,8 +77,6 @@ def growth_directives_for(
     SMM to whatever survived the misparse.
     """
     key = _DIRECTIVE_KEYS_BY_PLATFORM.get(str(platform or "").strip().lower())
-    if key is None:
-        return None
 
     row = conn.execute(
         "SELECT slug FROM assets WHERE id = %s", (asset_id,)
@@ -93,9 +91,21 @@ def growth_directives_for(
     parsed = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(parsed, dict):
         return None
-    block = parsed.get(key)
+    # CHANNEL CADENCE, operator 2026-10-06: "increase ... to 2 posts per
+    # channel per day". `channel_posts_per_week` sizes EVERY channel of the
+    # asset, not only the one a platform directive block covers; it is carried
+    # as `posts_per_week` so the existing prompt line and `_enforce_directives`
+    # bind it exactly as they bind the Facebook directive.
+    # A mapping sizes each platform's calendar separately, and it has to:
+    # one item publishes to EVERY channel whose platform supports its format
+    # (`ops.publish_tick._targets_for`), so what a channel RECEIVES is the sum
+    # of every channel's calendar for the shared formats, not its own.
+    cadence = parsed.get("channel_posts_per_week")
+    if isinstance(cadence, dict):
+        cadence = cadence.get(str(platform or "").strip().lower())
+    block = parsed.get(key) if key is not None else None
     if block is None:
-        return None
+        return {"posts_per_week": int(cadence)} if cadence is not None else None
     if not isinstance(block, dict):
         raise ValueError(
             f"{path.name}:{key} is {type(block).__name__}, not a mapping. An "
@@ -103,7 +113,10 @@ def growth_directives_for(
             f"and binding the cascade to a misparse would execute directives "
             f"nobody gave."
         )
-    return dict(block)
+    out = dict(block)
+    if cadence is not None:
+        out["posts_per_week"] = int(cadence)
+    return out
 
 
 def lane_mix_for(conn: Any, *, asset_id: int) -> dict[str, float] | None:
