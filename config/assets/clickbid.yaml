@@ -337,7 +337,28 @@ never_say:
       - "No cash fans, money-rain, bank-balance or PayPal-notification screenshots."
       - "No brokerage or withdrawal screens."
       - "No before/after wealth framing; no luxury goods, cars or watches."
-      - "No earnings figure rendered as a graphic, in any styling."
+      # OPERATOR DECISION 2026-10-06 replaced "No earnings figure rendered as a
+      # graphic, in any styling." -- the motion-explainer format the operator
+      # supplied as the new ClickBid video standard animates a wallet balance
+      # from $0.00 to $10.00 and ends on "Get $1.00 free". The blanket ban
+      # would have had the model-based safety gate refuse every one of them.
+      # The figure is now permitted ONLY inside the bounds below, and
+      # `generation/clickbid_motion.validate_variation` enforces the numeric
+      # half in code before anything renders.
+      - >-
+        OPERATOR DECISION 2026-10-06: a money figure may appear on screen ONLY
+        as a small illustrative amount -- never larger than $10.00 (the wallet
+        balance in the operator's reference video), per-goal amounts small --
+        and NEVER tied to a time unit (no "a day", "a week", "a month", "per
+        ...", no "up to"). Any video that shows a $ figure must carry the
+        on-screen disclaimer "Earnings depend on which goals you complete.
+        Most people earn small amounts." legibly for at least 2.5 seconds near
+        the figures or on the end card, plus the 18+ fine print. The CTA "Get
+        $1.00 free" is allowed WITH that disclaimer. Small decorative coin
+        icons (the reference's drifting "$" coins) are permitted as
+        decoration; money rain, cash fans, piles of coins or notes, and any
+        bank, PayPal or payment-notification screen remain banned. A figure
+        outside these bounds, or without the disclaimer, is an earnings claim.
 
   google_additions:
     rules:
@@ -979,6 +1000,20 @@ creative_treatment:
       one left at native size in a square frame reads as a post that failed to
       load.
 
+  # OPERATOR, 2026-10-06: "this will be the new format for clickbid video
+  # posts" -- the motion explainer in `video_motion` below is now the DEFAULT
+  # video lane, ahead of the hook + screen-recording form above (which stays
+  # the image lane's treatment and the fallback if `video_motion` is removed).
+  # The one place it departs from `principle`: its wallet pass is a DRAWN,
+  # stylised illustration of the pass with an illustrative balance, not a
+  # capture, and the copywriter is told so. That departure is the operator's
+  # decision, bounded by never_say.visual_bans' 2026-10-06 rule.
+  motion_lane: >-
+    Default for video since 2026-10-06 (operator). Locally rendered motion
+    graphics in the brand palette; the wallet pass is an illustration, its
+    balance an illustrative figure no larger than $10.00 shown only with the
+    earnings disclaimer.
+
   typography:
     headline: "fonts/headline.ttf (Bricolage Grotesque)"
     body: "fonts/body.ttf (Inter)"
@@ -1108,3 +1143,577 @@ open_questions:
     blocks: >-
       nothing. Instagram competitor research reads three seeded accounts
       without it.
+
+# --- Motion explainer: the DEFAULT video lane --------------------------------
+# OPERATOR, 2026-10-06: "generate for me 15 different variations of this, in
+# different styles, with hooks, with different variants and this will be the
+# new format for clickbid video posts". The reference is a navy/gold motion
+# explainer: hook -> add the pass -> hit goals -> watch it stack up -> end card.
+#
+# Rendered LOCALLY by `generation/clickbid_motion.py` (Pillow frames + ffmpeg,
+# no vendor, zero credits). Every `kind=video` ClickBid item goes through it
+# while this block exists and `enabled` is true; delete the block or set
+# `enabled: false` to fall back to the treated hook+recording lane.
+#
+# A VARIATION IS DATA. Adding V16 is a YAML edit: give it an id, a slug, a
+# style from `clickbid_motion.STYLES`, and scenes built from the widget
+# vocabulary in that module. `tests/test_clickbid_motion.py` validates every
+# entry (compliance terms on every on-screen word, figures <= max_figure_usd,
+# no time unit beside a figure, the disclaimer >= 2.5s whenever a "$" shows,
+# the fine print, durations, layout inside the safe area).
+#
+# THE DISCLAIMER AND FINE PRINT ARE APPENDED BY THE ENGINE to the end card --
+# they are not written per variation, so a new one cannot forget them.
+#
+# COPY SOURCES. Every line is ClickBid's own (`may_lean_on`) or a plain
+# description of the mechanic. Departures recorded for the operator:
+#   * The reference's checklist row "Get your first win" is NOT used: "win" is
+#     a blocked term (never_say.chance_and_gambling). Rows read "Reach level 25".
+#   * The requested "things nobody tells you" hook is rendered as "3 honest
+#     things..." -- never_say.deception_scarcity_authority bans "what the apps
+#     won't tell you, and every variant".
+#   * The requested "countdown" hook is a numbered 3-2-1 of the steps, never a
+#     timer or a deadline (no false scarcity).
+#   * Hooks with people are not used: creative_treatment.hook_rules is "hands
+#     only, no face". Stock clips are hands, a coffee pour, or a dog.
+video_motion:
+  enabled: true
+  provenance: operator_2026_10_06_reference_motion_explainer
+  max_figure_usd: 10.00
+  disclaimer: "Earnings depend on which goals you complete. Most people earn small amounts."
+  fine_print: "18+ · Rewards earned by completing sponsored goals · Amounts vary by offer, device and country · No purchase required"
+  # Licensed Mixkit clips already reviewed for Gin Rummy Super; the manifest
+  # carries each clip's licence URL and the engine refuses a row without one.
+  hooks_dir: "creatives/Gin Rummy Super/video/hooks"
+  hooks_manifest: "creatives/Gin Rummy Super/video/hooks/hooks_manifest.csv"
+  output_dir: "creatives/clickbid.io/motion_variations"
+  audio: silent
+  copy_rules: >-
+    Plain, unhyped, dry; explain the mechanic, never sell the dream. Never state
+    or imply an amount anyone will earn, never pair a figure with a time unit,
+    never say instant, anytime, guaranteed, free money, easy money, side
+    hustle, income or salary phrasing. The video is a drawn illustration of the
+    pass; never call it a real balance or a real user. At most two emoji. If
+    you ask a question it must be a real one a reader would want to answer in
+    their own words -- never ask anyone to tag, comment a word or emoji, vote,
+    like or share.
+
+  variations:
+
+    - id: V01
+      slug: reference_three_steps
+      style: navy_gold
+      description: the operator's reference, rebuilt -- question hook, three numbered steps, balance counter, cash-out chips, $1.00 CTA
+      hook: "Playing games on your phone? What if they paid you back?"
+      hook_style: question
+      structure: three_step_explainer
+      scenes:
+        - dur: 4.0
+          widgets:
+            - {type: icon, icon: phone, at: 0.0, size: 130}
+            - {type: title, text: "Playing games on your phone?", at: 0.2}
+            - {type: accent, text: "What if they paid you back?", at: 1.6}
+        - dur: 6.0
+          widgets:
+            - {type: progress, steps: 3, current: 1, at: 0.0}
+            - {type: label, text: "Step 1", at: 0.1}
+            - {type: title, text: "Add the pass", at: 0.25}
+            - {type: sub, text: "One tap to your phone's wallet", at: 0.6}
+            - {type: pass_card, from: 0.0, at: 1.0}
+            - {type: tick, text: "No app to download", at: 2.6}
+        - dur: 7.0
+          widgets:
+            - {type: progress, steps: 3, current: 2, at: 0.0}
+            - {type: label, text: "Step 2", at: 0.1}
+            - {type: title, text: "Play & hit goals", at: 0.25}
+            - type: checklist
+              at: 0.8
+              interval: 0.45
+              badge_at: 1.6
+              badge_gap: 0.6
+              rows:
+                - {text: "Install a featured game", icon: download}
+                - {text: "Reach level 10", icon: trend}
+                - {text: "Reach level 25", icon: flag}
+            - {type: accent, text: "Every goal pays on its own.", at: 4.0}
+        - dur: 7.0
+          widgets:
+            - {type: progress, steps: 3, current: 3, at: 0.0}
+            - {type: label, text: "Step 3", at: 0.1}
+            - {type: title, text: "Watch it stack up", at: 0.25}
+            - {type: pass_card, from: 0.0, to: 10.0, count_at: 0.4, count_dur: 2.2, at: 0.6}
+            - {type: chips, label: "Cash out with", items: [PayPal, Amazon, Visa card], at: 3.3}
+            - {type: disclaimer, anchor: footer, at: 1.2}
+        - dur: 6.0
+          widgets:
+            - {type: title, text: "Turn play", at: 0.0, size: 120}
+            - {type: accent, text: "into pay.", at: 0.4, size: 120}
+            - {type: sub, text: "Free to join · No app install", at: 1.0}
+            - {type: cta, text: "Get $1.00 free", at: 1.4}
+            - {type: url, text: "clickbid.io", at: 1.8}
+      story:
+        - {scene: 0, dur: 2.5}
+        - {scene: 2, dur: 4.5}
+        - {scene: 4, dur: 4.5}
+
+    - id: V02
+      slug: pov_two_step_fast
+      style: navy_gold
+      description: POV stock hook (hands on a phone), then a fast two-step cut
+      hook: "POV: level 200 and nothing to show for it"
+      hook_style: pov
+      structure: two_step_fast
+      scenes:
+        - {type: stock, clip: H20, dur: 2.5, text: "POV: level 200 and nothing to show for it"}
+        - dur: 4.5
+          widgets:
+            - {type: label, text: "Step 1", at: 0.0}
+            - {type: title, text: "Add the pass", at: 0.15}
+            - {type: pass_card, from: 0.0, at: 0.6}
+            - {type: tick, text: "No app to download", at: 1.8}
+        - dur: 4.5
+          widgets:
+            - {type: label, text: "Step 2", at: 0.0}
+            - {type: title, text: "Hit the goals", at: 0.15}
+            - type: checklist
+              at: 0.5
+              interval: 0.3
+              badge_at: 1.3
+              badge_gap: 0.45
+              rows:
+                - {text: "Reach level 5", icon: trend}
+                - {text: "Reach level 10", icon: trend}
+                - {text: "Reach level 25", icon: flag}
+        - dur: 4.0
+          widgets:
+            - {type: accent, text: "Every goal pays on its own.", at: 0.0}
+            - {type: logo, w: 380, at: 0.5}
+            - {type: sub, text: "Free to join · No app install", at: 0.9}
+      story:
+        - {scene: 0, dur: 2.0}
+        - {scene: 2, dur: 4.0}
+        - {scene: 3, dur: 4.0}
+
+    - id: V03
+      slug: myth_vs_fact
+      style: light_clean
+      description: myth-vs-fact cards on a light ground, three myths struck through and answered with the asset's own lines
+      hook: "Myth vs fact: games that pay you back"
+      hook_style: myth_vs_fact
+      structure: myth_fact_cards
+      scenes:
+        - dur: 3.5
+          widgets:
+            - {type: label, text: "Myth vs fact", at: 0.0}
+            - {type: title, text: "Games that pay you back", at: 0.3, fx: type, cps: 26}
+        - dur: 6.0
+          widgets:
+            - {type: myth_fact, myth: "You need to download another app.", fact: "It lives in your phone's wallet.", at: 0.0, strike_at: 1.3, fact_at: 1.7}
+        - dur: 6.0
+          widgets:
+            - {type: myth_fact, myth: "You have to finish every goal.", fact: "Every goal pays on its own.", at: 0.0, strike_at: 1.3, fact_at: 1.7}
+        - dur: 5.5
+          widgets:
+            - {type: myth_fact, myth: "It's a salary.", fact: "Pocket money, not an income.", at: 0.0, strike_at: 1.1, fact_at: 1.5}
+        - dur: 4.0
+          widgets:
+            - {type: title, text: "Turn play", at: 0.0, size: 120}
+            - {type: accent, text: "into pay.", at: 0.35, size: 110}
+            - {type: logo, w: 340, at: 0.8}
+            - {type: sub, text: "Free to join · 18+", at: 1.1}
+      story:
+        - {scene: 0, dur: 2.5}
+        - {scene: 2, dur: 5.0}
+        - {scene: 4, dur: 3.5}
+
+    - id: V04
+      slug: three_two_one_steps
+      style: bold_block
+      description: a 3-2-1 numbered countdown of the steps on alternating gold and ink colour blocks (a count of steps, never a timer)
+      hook: "3 steps. That's the whole thing."
+      hook_style: countdown
+      structure: three_step_explainer
+      scenes:
+        - dur: 2.5
+          widgets:
+            - {type: title, text: "3 steps.", at: 0.0, size: 160, fx: pop}
+            - {type: accent, text: "That's the whole thing.", at: 0.7}
+        - dur: 3.5
+          theme: alt
+          widgets:
+            - {type: number, n: "3", text: "Add the pass to your phone's wallet", at: 0.2}
+        - dur: 3.5
+          widgets:
+            - {type: number, n: "2", text: "Play a featured game", at: 0.2}
+        - dur: 3.5
+          theme: alt
+          widgets:
+            - {type: number, n: "1", text: "Hit a goal. +pts.", at: 0.2}
+        - dur: 3.0
+          widgets:
+            - {type: title, text: "Turn play into pay.", at: 0.0, size: 104}
+            - {type: logo, w: 360, at: 0.4}
+            - {type: sub, text: "Free to join · No app install", at: 0.7}
+      story:
+        - {scene: 0, dur: 1.5}
+        - {scene: 1, dur: 2.5}
+        - {scene: 2, dur: 2.5}
+        - {scene: 3, dur: 2.5}
+        - {scene: 4, dur: 2.5}
+
+    - id: V05
+      slug: no_app_surprise
+      style: phone_mockup
+      description: '"No app?" surprise -- a drawn phone shows a home screen with nothing new, then the pass on the lock screen'
+      hook: "Wait. No app?"
+      hook_style: no_app_surprise
+      structure: single_feature_wallet_pass
+      scenes:
+        - dur: 2.5
+          widgets:
+            - type: kinetic
+              at: 0.0
+              interval: 1.1
+              size: 170
+              h: 520
+              words: ["Wait.", {text: "No app?", color: accent}]
+        - dur: 4.5
+          widgets:
+            - {type: title, text: "Nothing new on your home screen", at: 0.0, size: 72}
+            - {type: phone, screen: home, at: 0.2, pass_at: 1.4, badge_text: "Nothing to download"}
+        - dur: 5.0
+          widgets:
+            - {type: title, text: "It lives in your wallet", at: 0.0, size: 72}
+            - {type: phone, screen: lock, from: 0.0, to: 1.0, at: 0.2, pass_at: 0.6, count_at: 1.8, count_dur: 1.0, note: "Your balance updates on your lock screen.", note_at: 2.4}
+            - {type: disclaimer, anchor: footer, at: 1.4}
+        - dur: 4.0
+          widgets:
+            - {type: title, text: "One tap. That's it.", at: 0.0, size: 100}
+            - {type: cta, text: "Get $1.00 free", at: 0.5}
+            - {type: url, text: "clickbid.io", at: 0.8}
+      story:
+        - {scene: 0, dur: 2.0}
+        - {scene: 2, dur: 4.5}
+        - {scene: 3, dur: 4.0}
+
+    - id: V06
+      slug: same_day_timeline
+      style: navy_gold
+      description: before/after of an ordinary day -- a coffee-pour stock hook, then the same day's game breaks as a timeline where each goal earns +pts (no money, no wealth framing)
+      hook: "Morning coffee. Same puzzle game as always."
+      hook_style: before_after_day
+      structure: day_timeline
+      scenes:
+        - {type: stock, clip: H07b, dur: 2.5, text: "Morning coffee. Same puzzle game as always."}
+        - dur: 7.0
+          widgets:
+            - {type: label, text: "An ordinary day", at: 0.0}
+            - {type: title, text: "Same games. Same breaks.", at: 0.2, size: 80}
+            - type: timeline
+              at: 0.8
+              interval: 0.9
+              rows:
+                - {time: "8:10", text: "Coffee, two quick levels", badge: "+pts"}
+                - {time: "12:40", text: "Lunch break, level 10", badge: "+pts"}
+                - {time: "21:30", text: "Sofa, level 25", badge: "+pts"}
+        - dur: 4.5
+          widgets:
+            - {type: title, text: "The difference?", at: 0.0}
+            - {type: accent, text: "Every goal pays on its own.", at: 0.6}
+        - dur: 4.5
+          widgets:
+            - {type: title, text: "Pocket money,", at: 0.0, size: 100}
+            - {type: accent, text: "not an income.", at: 0.4, size: 100}
+            - {type: logo, w: 340, at: 0.9}
+            - {type: sub, text: "Free to join · 18+", at: 1.2}
+      story:
+        - {scene: 0, dur: 2.0}
+        - {scene: 1, dur: 5.5}
+        - {scene: 3, dur: 3.5}
+
+    - id: V07
+      slug: satisfying_checklist
+      style: kinetic
+      description: checklist satisfaction -- five goals tick off one by one, each popping +pts, on a near-black dot grid (story-native 12s)
+      hook: "The most satisfying list on my phone"
+      hook_style: checklist_satisfaction
+      structure: single_feature_every_goal_pays
+      scenes:
+        - dur: 2.0
+          widgets:
+            - {type: title, text: "The most satisfying list on my phone", at: 0.0, size: 88, fx: words, word_s: 0.18}
+        - dur: 6.5
+          widgets:
+            - type: checklist
+              at: 0.1
+              interval: 0.22
+              checkbox: true
+              badge_at: 1.3
+              badge_gap: 0.75
+              rows:
+                - {text: "Add the pass"}
+                - {text: "Install a featured game"}
+                - {text: "Reach level 5"}
+                - {text: "Reach level 10"}
+                - {text: "Reach level 25"}
+        - dur: 3.5
+          widgets:
+            - {type: accent, text: "Every goal pays on its own.", at: 0.0, size: 96}
+            - {type: logo, w: 320, at: 0.5}
+
+    - id: V08
+      slug: three_honest_things
+      style: light_clean
+      description: three honest things, numbered -- pocket money not an income, every goal pays on its own, the $10 minimum and 72-hour review
+      hook: "3 honest things about games that pay you back"
+      hook_style: honest_things
+      structure: numbered_list
+      scenes:
+        - dur: 3.5
+          widgets:
+            - {type: title, text: "3 honest things about games that pay you back", at: 0.0, size: 84, fx: words, word_s: 0.2}
+        - dur: 6.0
+          widgets:
+            - {type: number, n: "1", text: "It's pocket money, not an income.", at: 0.1}
+        - dur: 6.0
+          widgets:
+            - {type: number, n: "2", text: "Every goal pays on its own.", at: 0.1}
+        - dur: 6.5
+          widgets:
+            - {type: number, n: "3", text: "Minimum $10 to redeem. Most payouts reviewed within 72 hours.", at: 0.1}
+            - {type: disclaimer, anchor: footer, at: 1.0}
+        - dur: 4.5
+          widgets:
+            - {type: title, text: "Turn play", at: 0.0, size: 120}
+            - {type: accent, text: "into pay.", at: 0.35, size: 110}
+            - {type: logo, w: 340, at: 0.8}
+            - {type: sub, text: "Free to join · No purchase required", at: 1.1}
+      story:
+        - {scene: 0, dur: 2.5}
+        - {scene: 1, dur: 3.0}
+        - {scene: 2, dur: 3.0}
+        - {scene: 4, dur: 3.0}
+
+    - id: V09
+      slug: faq_rapid_fire
+      style: bold_block
+      description: FAQ rapid-fire -- four real questions, one-line answers, alternating gold and ink blocks
+      hook: "Rapid fire: your questions, short answers"
+      hook_style: question
+      structure: faq_rapid_fire
+      scenes:
+        - dur: 2.5
+          widgets:
+            - {type: label, text: "Rapid fire", at: 0.0}
+            - {type: title, text: "Your questions, short answers", at: 0.2, size: 100}
+        - dur: 3.5
+          theme: alt
+          widgets:
+            - {type: qa, q: "Is there an app?", a: "No. It's a pass in your phone's wallet.", at: 0.15, a_at: 0.9}
+        - dur: 3.5
+          widgets:
+            - {type: qa, q: "Do I have to finish every goal?", a: "No. Every goal pays on its own.", at: 0.15, a_at: 0.9}
+        - dur: 3.5
+          theme: alt
+          widgets:
+            - {type: qa, q: "How do I cash out?", a: "PayPal, Amazon or a Visa card.", at: 0.15, a_at: 0.9}
+        - dur: 3.5
+          widgets:
+            - {type: qa, q: "Who can join?", a: "Adults 18+. Free to join.", at: 0.15, a_at: 0.9}
+        - dur: 3.0
+          theme: alt
+          widgets:
+            - {type: title, text: "Turn play into pay.", at: 0.1, size: 104}
+            - {type: logo, w: 360, at: 0.4}
+            - {type: url, text: "clickbid.io", at: 0.7}
+      story:
+        - {scene: 0, dur: 1.5}
+        - {scene: 1, dur: 2.5}
+        - {scene: 2, dur: 2.5}
+        - {scene: 3, dur: 2.5}
+        - {scene: 5, dur: 2.5}
+
+    - id: V10
+      slug: two_ways_to_play
+      style: light_clean
+      description: comparison card -- the same game played two ways, side by side (not a competitor comparison)
+      hook: "Same game. Two ways to play it."
+      hook_style: comparison
+      structure: comparison_card
+      scenes:
+        - dur: 2.5
+          widgets:
+            - {type: title, text: "Same game. Two ways to play it.", at: 0.0, size: 96, fx: words, word_s: 0.2}
+        - dur: 7.0
+          widgets:
+            - type: compare
+              at: 0.0
+              right_at: 2.0
+              interval: 0.35
+              left: {title: "Just playing", rows: ["Level 10 done", "Level 25 done", "Nothing back"]}
+              right: {title: "With the pass", rows: ["Level 10 · +pts", "Level 25 · +pts", "Every goal counts"]}
+            - {type: accent, text: "Every goal pays on its own.", at: 4.6}
+        - dur: 4.0
+          widgets:
+            - {type: title, text: "Turn play", at: 0.0, size: 120}
+            - {type: accent, text: "into pay.", at: 0.35, size: 110}
+            - {type: logo, w: 340, at: 0.8}
+            - {type: sub, text: "Free to join · No app install", at: 1.1}
+      story:
+        - {scene: 0, dur: 2.0}
+        - {scene: 1, dur: 6.0}
+        - {scene: 2, dur: 3.5}
+
+    - id: V11
+      slug: lock_screen_spotlight
+      style: phone_mockup
+      description: single-feature spotlight on the wallet pass living on the lock screen (story-native)
+      hook: "Look at your lock screen"
+      hook_style: no_app_surprise
+      structure: single_feature_lock_screen
+      scenes:
+        - dur: 2.5
+          widgets:
+            - {type: icon, icon: phone, at: 0.0, size: 120}
+            - {type: title, text: "Look at your lock screen", at: 0.2, fx: type, cps: 22}
+            - {type: sub, text: "No app. Just a pass.", at: 1.4}
+        - dur: 5.0
+          widgets:
+            - {type: phone, screen: lock, from: 0.0, to: 1.0, at: 0.0, pass_at: 0.4, count_at: 1.6, count_dur: 1.0, note: "Your balance updates on your lock screen.", note_at: 2.6}
+            - {type: disclaimer, anchor: footer, at: 1.0}
+        - dur: 4.0
+          widgets:
+            - {type: title, text: "Turn play", at: 0.0, size: 120}
+            - {type: accent, text: "into pay.", at: 0.35, size: 110}
+            - {type: logo, w: 320, at: 0.7}
+
+    - id: V12
+      slug: goal_ladder
+      style: navy_gold
+      description: '"every goal pays on its own" spotlight -- hands-on-phone stock hook, then a four-rung goal ladder with +pts badges'
+      hook: "You don't have to finish the whole game."
+      hook_style: pov
+      structure: single_feature_every_goal_pays
+      scenes:
+        - {type: stock, clip: H20b, dur: 2.5, text: "You don't have to finish the whole game."}
+        - dur: 7.0
+          widgets:
+            - {type: label, text: "The goal ladder", at: 0.0}
+            - {type: title, text: "Every goal pays on its own", at: 0.2, size: 80}
+            - type: checklist
+              at: 0.8
+              interval: 0.35
+              badge_at: 1.8
+              badge_gap: 0.7
+              rows:
+                - {text: "Reach level 5", icon: trend}
+                - {text: "Reach level 10", icon: trend}
+                - {text: "Reach level 25", icon: trend}
+                - {text: "Reach level 50", icon: flag}
+        - dur: 4.5
+          widgets:
+            - {type: accent, text: "You don't need to finish them all.", at: 0.0, size: 88}
+            - {type: logo, w: 340, at: 0.6}
+            - {type: sub, text: "Free to join · 18+", at: 0.9}
+      story:
+        - {scene: 0, dur: 2.0}
+        - {scene: 1, dur: 5.5}
+        - {scene: 2, dur: 3.5}
+
+    - id: V13
+      slug: cash_out_options
+      style: bold_block
+      description: cash-out options spotlight -- PayPal, Amazon or a Visa card, then the $10 minimum and 72-hour review stated plainly (story-native)
+      hook: "Where do the points go?"
+      hook_style: question
+      structure: single_feature_cash_out
+      scenes:
+        - dur: 2.5
+          widgets:
+            - {type: title, text: "Where do the points go?", at: 0.0, size: 110, fx: words, word_s: 0.2}
+        - dur: 4.5
+          theme: alt
+          widgets:
+            - {type: title, text: "Cash out with", at: 0.0, size: 100}
+            - {type: chips, label: "", column: true, items: [PayPal, Amazon, Visa card], at: 0.3, interval: 0.4}
+        - dur: 4.5
+          widgets:
+            - {type: title, text: "Minimum $10 to redeem.", at: 0.0, size: 92}
+            - {type: sub, text: "Most payouts reviewed within 72 hours.", at: 0.5}
+            - {type: logo, w: 320, at: 0.9}
+
+    - id: V14
+      slug: kinetic_play_into_pay
+      style: kinetic
+      description: kinetic typography -- one phrase at a time, play / hit a goal / +pts, no app, ending on the tagline
+      hook: "Play. Hit a goal. +pts."
+      hook_style: kinetic
+      structure: kinetic_typography
+      scenes:
+        - dur: 6.6
+          widgets:
+            - type: kinetic
+              at: 0.0
+              interval: 0.9
+              size: 150
+              h: 620
+              words:
+                - "Play."
+                - "Hit a goal."
+                - {text: "+pts", color: accent, size: 200}
+                - "Hit another."
+                - {text: "+pts", color: accent, size: 200}
+                - "No app."
+                - {text: "Just a pass in your wallet.", size: 110}
+        - dur: 4.5
+          widgets:
+            - type: kinetic
+              at: 0.0
+              interval: 1.2
+              size: 140
+              h: 620
+              words: ["Every goal", {text: "pays on its own.", color: accent}]
+        - dur: 4.0
+          widgets:
+            - {type: title, text: "Turn play", at: 0.0, size: 130}
+            - {type: accent, text: "into pay.", at: 0.3, size: 130}
+            - {type: logo, w: 320, at: 0.8}
+      story:
+        - {scene: 0, dur: 5.5}
+        - {scene: 2, dur: 4.0}
+
+    - id: V15
+      slug: dog_pov_phone
+      style: phone_mockup
+      description: humour POV with a dog stock hook, then the pass on a drawn phone, two goals, and the $1.00 CTA
+      hook: "My dog watching me finish level 300 for nothing"
+      hook_style: pov
+      structure: two_step_fast
+      scenes:
+        - {type: stock, clip: H16, dur: 2.5, text: "My dog watching me finish level 300 for nothing"}
+        - dur: 5.0
+          widgets:
+            - {type: title, text: "Add the pass", at: 0.0, size: 84}
+            - {type: phone, screen: lock, from: 0.0, at: 0.2, pass_at: 0.6, note: "One tap. No app.", note_at: 1.8}
+        - dur: 4.5
+          widgets:
+            - {type: label, text: "Then", at: 0.0}
+            - {type: title, text: "Hit the goals", at: 0.15}
+            - type: checklist
+              at: 0.5
+              interval: 0.35
+              badge_at: 1.3
+              badge_gap: 0.6
+              rows:
+                - {text: "Reach level 10", icon: trend}
+                - {text: "Reach level 25", icon: flag}
+        - dur: 4.5
+          widgets:
+            - {type: title, text: "Turn play", at: 0.0, size: 120}
+            - {type: accent, text: "into pay.", at: 0.35, size: 110}
+            - {type: cta, text: "Get $1.00 free", at: 0.8}
+            - {type: url, text: "clickbid.io", at: 1.1}
+      story:
+        - {scene: 0, dur: 2.0}
+        - {scene: 1, dur: 4.0}
+        - {scene: 3, dur: 4.5}
