@@ -189,6 +189,36 @@ def test_old_media_files_are_unlinked_and_rows_kept(clean_b5_tables, tmp_path):
 
 
 @pytest.mark.slow
+def test_a_carousels_slides_are_swept_with_its_cover(clean_b5_tables, tmp_path):
+    """
+    2026-10-06. Slides 2..N exist only in `media_paths` (migration 036). A sweep
+    that read `asset_path` alone would leave them on disk forever; slide 1 IS
+    `asset_path`, so it is unlinked once and counted once.
+    """
+    import json as _json
+
+    conn = clean_b5_tables
+    cover = _seed_variant_with_file(
+        conn, tmp_path, days_old=backup.MEDIA_FILE_RETENTION_DAYS + 1, name="s1.jpg"
+    )
+    slides = [cover]
+    for name in ("s2.jpg", "s3.jpg"):
+        slide = tmp_path / name
+        slide.write_bytes(b"slide bytes")
+        slides.append(slide)
+    conn.execute(
+        "UPDATE content_variants SET media_paths = %s::jsonb WHERE asset_path = %s",
+        (_json.dumps([str(s) for s in slides]), str(cover)),
+    )
+
+    result = backup.sweep_variant_media(conn)
+
+    assert result["files_removed"] == 3
+    assert result["files_failed"] == 0
+    assert not any(s.exists() for s in slides)
+
+
+@pytest.mark.slow
 def test_a_missing_file_is_already_gone_not_an_error(clean_b5_tables, tmp_path):
     conn = clean_b5_tables
     media = _seed_variant_with_file(

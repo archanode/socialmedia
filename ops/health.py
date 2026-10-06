@@ -1892,6 +1892,19 @@ def _unfilled_fraction(gameplay: Any, path: str, kind: str) -> float:
     return worst
 
 
+def _artifact_paths(asset_path: str, media_paths: Any) -> list[str]:
+    """
+    Every file a selected variant would publish, in slide order.
+
+    `content_variants.media_paths` (migration 036) holds a carousel's slides,
+    with media_paths[0] == asset_path; NULL for single media, which is then
+    just `[asset_path]` -- exactly what the audits read before carousels.
+    """
+    if isinstance(media_paths, list) and media_paths:
+        return [str(p) for p in media_paths if p]
+    return [str(asset_path)]
+
+
 def _unfilled_key_in_artifact(conn: psycopg.Connection) -> list[Finding]:
     """
     A selected artifact whose product screen was never filled.
@@ -1929,7 +1942,7 @@ def _unfilled_key_in_artifact(conn: psycopg.Connection) -> list[Finding]:
     """
     rows = conn.execute(
         """
-        SELECT cv.id, cv.content_item_id, cv.asset_path, ci.kind
+        SELECT cv.id, cv.content_item_id, cv.asset_path, ci.kind, cv.media_paths
           FROM content_variants cv
           JOIN content_items ci ON ci.id = cv.content_item_id
          WHERE cv.is_selected
@@ -1978,22 +1991,33 @@ def _unfilled_key_in_artifact(conn: psycopg.Connection) -> list[Finding]:
 
     findings: list[Finding] = []
     highest = 0
-    for variant_id, item_id, path, kind in rows:
+    for variant_id, item_id, asset_path, kind, media_paths in rows:
         highest = max(highest, int(variant_id))
-        try:
-            # `unfilled_screen_fraction`, NOT `has_key_screen`. The second asks
-            # the PLACEMENT question -- "is there a screen here to paste onto"
-            # -- with the strict mask that must stay strict so gameplay is never
-            # pasted onto a purple cushion. This asks whether a FINISHED
-            # artifact shipped with a hole in it, which tolerates a relaxed
-            # colour test because it pays for it with a flatness test, and
-            # because being wrong costs a review rather than a ruined post.
-            if not _unfilled_fraction(gameplay, path, kind):
+        path = None
+        # EVERY SLIDE of a carousel (2026-10-06), not just the cover in
+        # `asset_path`: slide 4 publishes exactly as visibly as slide 1, and a
+        # cursor-based audit that only read the cover would mark the whole
+        # variant audited with nine artifacts never opened. The first flagged
+        # slide is reported; single media is the one-element case.
+        for candidate in _artifact_paths(asset_path, media_paths):
+            try:
+                # `unfilled_screen_fraction`, NOT `has_key_screen`. The second
+                # asks the PLACEMENT question -- "is there a screen here to
+                # paste onto" -- with the strict mask that must stay strict so
+                # gameplay is never pasted onto a purple cushion. This asks
+                # whether a FINISHED artifact shipped with a hole in it, which
+                # tolerates a relaxed colour test because it pays for it with a
+                # flatness test, and because being wrong costs a review rather
+                # than a ruined post.
+                if _unfilled_fraction(gameplay, candidate, kind):
+                    path = candidate
+                    break
+            except Exception:  # noqa: BLE001 - an unreadable file is not a finding
+                # Under the service this runs as SYSTEM and the durable
+                # directory is readable; a file that has aged out of a work dir
+                # is gone, not broken, and must not page.
                 continue
-        except Exception:  # noqa: BLE001 - an unreadable file is not a finding
-            # Under the service this runs as SYSTEM and the durable directory is
-            # readable; a file that has aged out of a work dir is gone, not
-            # broken, and must not page.
+        if path is None:
             continue
         findings.append(
             Finding(
@@ -2063,7 +2087,7 @@ def _unplayable_artifact(conn: psycopg.Connection) -> list[Finding]:
     """
     rows = conn.execute(
         """
-        SELECT cv.id, cv.content_item_id, cv.asset_path, ci.kind
+        SELECT cv.id, cv.content_item_id, cv.asset_path, ci.kind, cv.media_paths
           FROM content_variants cv
           JOIN content_items ci ON ci.id = cv.content_item_id
          WHERE cv.is_selected
@@ -2085,9 +2109,17 @@ def _unplayable_artifact(conn: psycopg.Connection) -> list[Finding]:
 
     findings: list[Finding] = []
     highest = 0
-    for variant_id, item_id, path, kind in rows:
+    for variant_id, item_id, asset_path, kind, media_paths in rows:
         highest = max(highest, int(variant_id))
-        problem = _media_problem(str(path), str(kind))
+        # Every slide of a carousel (2026-10-06), for `_artifact_paths`'
+        # reason; the first undecodable one is the finding.
+        problem = None
+        path = asset_path
+        for candidate in _artifact_paths(asset_path, media_paths):
+            problem = _media_problem(candidate, str(kind))
+            if problem is not None:
+                path = candidate
+                break
         if problem is None:
             continue
         findings.append(

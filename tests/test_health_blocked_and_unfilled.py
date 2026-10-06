@@ -227,6 +227,34 @@ def test_the_audit_advances_its_high_water_mark_even_when_clean(
     assert health._unfilled_key_in_artifact(conn) == []
 
 
+def test_a_keyed_carousel_slide_behind_a_clean_cover_is_a_finding(
+    clean_b5_tables, tmp_path
+):
+    """
+    2026-10-06. A carousel's cover is `asset_path`; slides 2..N live only in
+    `media_paths`. Slide 2 publishes as visibly as slide 1, so an audit that
+    opened only the cover would advance its cursor past a hole it never saw.
+    """
+    import json as _json
+
+    conn = clean_b5_tables
+    asset_id = _seed_asset(conn, "carousel-keyed")
+    cover = tmp_path / "slide-1.jpg"
+    keyed = tmp_path / "slide-2.jpg"
+    _write_clean_image(cover)
+    _write_keyed_image(keyed)
+    variant_id = _selected_variant(conn, asset_id, cover)
+    conn.execute(
+        "UPDATE content_variants SET media_paths = %s::jsonb WHERE id = %s",
+        (_json.dumps([str(cover), str(keyed)]), variant_id),
+    )
+
+    findings = health._unfilled_key_in_artifact(conn)
+
+    assert [f.kind for f in findings] == ["output.unfilled_key"]
+    assert str(keyed) in findings[0].body
+
+
 def test_both_checks_are_registered(clean_b5_tables):
     """
     A check that is written and not registered is a check that does not run --
