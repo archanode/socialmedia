@@ -517,3 +517,19 @@ def test_a_hash_stored_at_another_size_is_incomparable_not_unreadable(seeded):
     assert verdict.detail["incomparable"] == 1
     assert verdict.detail["unreadable"] == 0
     assert verdict.passed is True
+
+
+@pytest.mark.parametrize("status", ["declined", "cancelled", "discarded"])
+def test_a_withdrawn_item_is_not_in_the_window(seeded, status):
+    """
+    Selected, then withdrawn by a human before it ever published (2026-10-06:
+    six queued posts declined and rebuilt from the same plans; the first rebuild
+    failed at distance 0 against the post it replaced). Never in the feed, so
+    never something anyone can see twice.
+    """
+    conn = seeded["conn"]
+    asset_id, item_id = seeded["a"]
+    seeded["store"](item_id, "0123456789abcdef")
+    assert "0123456789abcdef" in _recent_hashes(conn, asset_id)
+    conn.execute("UPDATE content_items SET status = %s WHERE id = %s", (status, item_id))
+    assert "0123456789abcdef" not in _recent_hashes(conn, asset_id)

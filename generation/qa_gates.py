@@ -662,6 +662,13 @@ def _recent_hashes(conn: Any, asset_id: int) -> list[str]:
     An unselected variant is not in the feed and never will be, so it is not
     something anyone can see twice. Comparing against it measured the
     generator's history rather than the audience's.
+
+    NOR A WITHDRAWN ONE (2026-10-06). A variant can be selected and then its
+    item declined, cancelled or discarded by a human before it ever published
+    -- the engagement-bait rewording declined six queued posts and rebuilt the
+    same plans, and the first rebuild failed at distance 0 against the post it
+    replaced. Same argument one step later: a withdrawn item never reaches the
+    feed, so it is excluded with the unselected ones.
     """
     rows = conn.execute(
         """
@@ -670,6 +677,7 @@ def _recent_hashes(conn: Any, asset_id: int) -> list[str]:
           JOIN content_items i ON i.id = v.content_item_id
          WHERE i.asset_id = %s
            AND v.is_selected
+           AND i.status NOT IN ('declined', 'cancelled', 'discarded')
            AND v.qa_json -> 'phash' ->> 'hash' IS NOT NULL
          ORDER BY v.id DESC
          LIMIT %s
