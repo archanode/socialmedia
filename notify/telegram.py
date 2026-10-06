@@ -69,7 +69,7 @@ import html
 import logging
 import re
 import sys
-from typing import Any
+from typing import Any, Sequence
 
 import httpx
 from ops.secrets import get_secret
@@ -350,7 +350,12 @@ class TelegramNotifier:
         )
 
     def request_approval(
-        self, text: str, content_item_id: int, *, media_path: str | None = None
+        self,
+        text: str,
+        content_item_id: int,
+        *,
+        media_path: str | None = None,
+        media_paths: Sequence[str] | None = None,
     ) -> dict:
         """
         Ask the operator, showing them the thing they are being asked about.
@@ -399,7 +404,22 @@ class TelegramNotifier:
             ]
         }
 
-        if media_path:
+        if media_paths and len(media_paths) >= 2:
+            # A CAROUSEL (2026-10-06): every slide, as one album, so the
+            # operator approves the post and not just its cover. Same fail-open
+            # rule as the single photo -- a preview problem must never become
+            # an unpublishable post -- and the keyboard stays on its own
+            # message below, for the one-set-of-buttons reason above.
+            try:
+                self._send_preview_album(chat_id, media_paths, content_item_id)
+            except Exception as exc:  # noqa: BLE001 - see the docstring
+                logger.warning(
+                    "approval preview album not sent for item %s (%s); asking "
+                    "with text only",
+                    content_item_id,
+                    type(exc).__name__,
+                )
+        elif media_path:
             try:
                 self._send_preview_photo(chat_id, media_path, content_item_id)
             except Exception as exc:  # noqa: BLE001 - see the docstring
@@ -457,6 +477,48 @@ class TelegramNotifier:
                     "caption": f"Item {content_item_id} - review the caption below",
                 },
                 files={("video" if is_video else "photo"): (path.name, handle)},
+            )
+
+    def _send_preview_album(
+        self, chat_id: str, media_paths: Sequence[str], content_item_id: int
+    ) -> dict:
+        """
+        A carousel's slides as ONE `sendMediaGroup` album, uploaded as bytes.
+
+        Bytes for `_send_preview_photo`'s reason: a URL would need the slides
+        public before the operator has approved publishing them. Each file is
+        attached as `attach://slideN` in a multipart body, which is Telegram's
+        documented way to upload several files in one media-group call.
+
+        Telegram albums hold 2..10 items -- the same bounds migration 036 puts
+        on `media_paths` -- so nothing is truncated for a valid carousel; the
+        slice is a guard against a caller that was not held to the contract.
+        The caption goes on the FIRST item only, which is where Telegram shows
+        an album's caption. No buttons: a media group cannot carry an inline
+        keyboard, which is the other reason the keyboard has its own message.
+        """
+        import contextlib
+        import json as _json
+        import pathlib as _pathlib
+
+        slides = [_pathlib.Path(p) for p in list(media_paths)[:10]]
+        with contextlib.ExitStack() as stack:
+            files: dict[str, Any] = {}
+            media: list[dict[str, Any]] = []
+            for index, path in enumerate(slides):
+                name = f"slide{index}"
+                files[name] = (path.name, stack.enter_context(path.open("rb")))
+                entry: dict[str, Any] = {"type": "photo", "media": f"attach://{name}"}
+                if index == 0:
+                    entry["caption"] = (
+                        f"Item {content_item_id} - carousel, {len(slides)} slides "
+                        f"- review the caption below"
+                    )
+                media.append(entry)
+            return self._call(
+                "sendMediaGroup",
+                params={"chat_id": chat_id, "media": _json.dumps(media)},
+                files=files,
             )
 
     # -- Phase 7 scaffolding -------------------------------------------------

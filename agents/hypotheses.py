@@ -104,6 +104,9 @@ __all__ = [
     "ChannelStrategyOutput",
     "PLATFORM_FORMATS",
     "formats_for",
+    "is_plannable",
+    "plannable_formats_for",
+    "unplannable_format_names",
     "ChannelVocabulary",
     "CritiqueVerdict",
     "Hypothesis",
@@ -243,30 +246,58 @@ CONSTRAINT_DOMAINS: dict[str, str] = {
 #: and neither has been exercised on a live post. The first Story published
 #: through this is the measurement, and it should be watched rather than
 #: assumed -- the same discipline the Facebook disclosure probe is held to.
-#: `carousel` is ABSENT from instagram and facebook, DELIBERATELY (2026-09-11).
-#: It was offered from the day this catalogue existed, and nothing in the
-#: generation pipeline can produce one: every lane renders exactly ONE artifact
-#: -- a single still through Nano Banana or a single video through the video
-#: lane -- and a carousel is a MULTI-image post. An SMM that chose `carousel`
-#: planned a slot no generator can fill, and worse, polluted the `format`
-#: attribute vocabulary with a value whose posts (if they published at all)
-#: were actually single stills wearing a different label -- attribute
-#: POLLUTION, which REQ-021's analysis cannot survive: a belief keyed on
-#: `format=carousel` would be a belief about mislabelled singles. The
-#: generation pipeline is adding a loud refusal as a backstop; this removal is
-#: the front door. Restore the entries when a multi-image lane actually exists.
+#: `carousel` was REMOVED from instagram and facebook on 2026-09-11, and the
+#: reason still stands for most assets. It had been offered from the day this
+#: catalogue existed, and nothing in the generation pipeline could produce one:
+#: every lane rendered exactly ONE artifact -- a single still through Nano
+#: Banana or a single video through the video lane -- and a carousel is a
+#: MULTI-image post. An SMM that chose `carousel` planned a slot no generator
+#: could fill, and worse, polluted the `format` attribute vocabulary with a
+#: value whose posts (if they published at all) were actually single stills
+#: wearing a different label -- attribute POLLUTION, which REQ-021's analysis
+#: cannot survive: a belief keyed on `format=carousel` would be a belief about
+#: mislabelled singles.
+#:
+#: RESTORED FOR INSTAGRAM ONLY, 2026-10-06, and NOT PLANNABLE. A multi-image
+#: lane now exists -- but only for assets whose generator can actually build
+#: one (Gin Rummy Super's drawn-template lane, which writes the slides to
+#: `content_variants.media_paths`, migration 036). The vendor lane still
+#: refuses a carousel by name (`generation/pipeline.UNSUPPORTED_FORMATS`), and
+#: that is correct: it still renders one artifact. So the 2026-09-11 hazard is
+#: alive for every asset except the one with the drawn lane, and offering the
+#: format to the strategy SMM would re-open it for all of them at once.
+#:
+#: `plannable: False` is how one entry says both things. The ROUTING readers --
+#: `ops/publish_tick._targets_for` and `ops/submit.py`'s format-vs-platform
+#: refusal -- read the whole catalogue, because a carousel that EXISTS must be
+#: routed to Instagram and refused everywhere else. The PLANNING readers --
+#: `strategy/cascade.py`, through `plannable_formats_for` -- never see it, and
+#: the cascade refuses an SMM vocabulary that names it anyway. An entry with no
+#: `plannable` key is plannable, so every other format reads exactly as before.
+#:
+#: FACEBOOK STAYS WITHOUT ONE. The contract the generator honours is Instagram
+#: only; a Facebook multi-photo post is a different payload nobody has
+#: transcribed, and `ops/submit._variant_channel_plan` refuses a carousel there
+#: as `format_not_supported` before the operator is asked.
 #:
 #: TikTok's `photo_carousel` is KEPT, and the asymmetry is deliberate rather
 #: than an oversight: removing it would leave the platform video-only (its one
 #: other format), collapsing the two-lane invariant the catalogue test asserts,
 #: and the TikTok channel is not connected at all (D-51) -- nothing can plan a
 #: slot on it. The generation backstop covers it the day that changes.
-PLATFORM_FORMATS: dict[str, dict[str, dict[str, str]]] = {
+PLATFORM_FORMATS: dict[str, dict[str, dict[str, Any]]] = {
     "instagram": {
         "single_image": {"lane": "image", "placement": "feed", "aspect": "4:5"},
         "reel": {"lane": "video", "placement": "reel", "aspect": "9:16"},
         "story_image": {"lane": "image", "placement": "story", "aspect": "9:16"},
         "story_video": {"lane": "video", "placement": "story", "aspect": "9:16"},
+        # Routable, never offered to the SMM -- see the note above.
+        "carousel": {
+            "lane": "image",
+            "placement": "feed",
+            "aspect": "4:5",
+            "plannable": False,
+        },
     },
     "facebook": {
         "single_image": {"lane": "image", "placement": "feed", "aspect": "4:5"},
@@ -281,7 +312,7 @@ PLATFORM_FORMATS: dict[str, dict[str, dict[str, str]]] = {
 }
 
 
-def formats_for(platform: str) -> dict[str, dict[str, str]]:
+def formats_for(platform: str) -> dict[str, dict[str, Any]]:
     """
     Every format one platform can publish, or `{}` for a platform we do not know.
 
@@ -289,8 +320,46 @@ def formats_for(platform: str) -> dict[str, dict[str, str]]:
     TELL the SMM what is available, and a platform with no catalogue entry
     should degrade to the old behaviour -- the SMM choosing for itself -- rather
     than stopping a strategy run for a channel somebody added this morning.
+
+    This is the ROUTING view and includes `plannable: False` entries, because a
+    carousel that exists must still be routed to the platform that can take it.
+    A planner-facing caller wants `plannable_formats_for`.
     """
     return dict(PLATFORM_FORMATS.get(str(platform or "").strip().lower(), {}))
+
+
+def is_plannable(spec: Mapping[str, Any]) -> bool:
+    """An entry is plannable unless it says otherwise. No key -> plannable."""
+    return spec.get("plannable", True) is not False
+
+
+def plannable_formats_for(platform: str) -> dict[str, dict[str, Any]]:
+    """
+    The formats a STRATEGY may plan on one platform: `formats_for` minus every
+    entry marked `plannable: False`.
+
+    2026-10-06. The split exists because "this platform can publish it" and
+    "every asset's generator can make it" stopped being the same statement the
+    day the first asset-specific lane (Gin Rummy Super's drawn carousels)
+    arrived. The SMM plans for every asset, so it may only be offered what every
+    asset can fill -- see the `PLATFORM_FORMATS` note for what an offered
+    carousel did on 2026-09-11.
+    """
+    return {
+        name: spec
+        for name, spec in formats_for(platform).items()
+        if is_plannable(spec)
+    }
+
+
+def unplannable_format_names() -> frozenset[str]:
+    """Every format name some platform marks `plannable: False`."""
+    return frozenset(
+        name
+        for catalogue in PLATFORM_FORMATS.values()
+        for name, spec in catalogue.items()
+        if not is_plannable(spec)
+    )
 
 
 #: Constraint keys the cascade reads MECHANICALLY, owned by no critic.

@@ -709,3 +709,70 @@ def test_an_unknown_suffix_falls_back_to_the_photo_path(monkeypatch, tmp_path):
     )
     paths = [httpx.URL(str(r.url)).path for r in captured]
     assert any(p.endswith("/sendPhoto") for p in paths), paths
+
+
+def _slides(tmp_path, count):
+    out = []
+    for index in range(count):
+        path = tmp_path / f"slide-{index + 1}.jpg"
+        path.write_bytes(f"slide {index + 1} bytes".encode())
+        out.append(str(path))
+    return out
+
+
+def test_a_carousel_preview_is_one_media_group_with_every_slide(
+    monkeypatch, tmp_path
+):
+    """
+    2026-10-06. The operator approves the whole carousel, not its cover: every
+    slide goes in ONE sendMediaGroup album, uploaded as bytes, in order. The
+    buttons stay on their own sendMessage -- an album cannot carry a keyboard.
+    """
+    stub_secrets(monkeypatch)
+    transport, captured = recording_transport()
+    slides = _slides(tmp_path, 3)
+
+    TelegramNotifier(transport=transport).request_approval(
+        "approve this carousel?", 11, media_path=slides[0], media_paths=slides
+    )
+
+    paths = [httpx.URL(str(r.url)).path for r in captured]
+    assert [p.rsplit("/", 1)[-1] for p in paths] == ["sendMediaGroup", "sendMessage"]
+    album = captured[0].content
+    for index in range(3):
+        assert f"attach://slide{index}".encode() in album
+        assert f"slide {index + 1} bytes".encode() in album
+    # Ordered: slide 1's bytes precede slide 3's in the multipart body.
+    assert album.index(b"slide 1 bytes") < album.index(b"slide 3 bytes")
+    assert "reply_markup" in sent_json(captured[-1])
+
+
+def test_a_failed_album_still_asks_with_text_only(monkeypatch, tmp_path):
+    """Fail-open, as for the single photo: a preview problem never blocks the ask."""
+    stub_secrets(monkeypatch)
+    captured: list = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        if request.url.path.endswith("/sendMediaGroup"):
+            return httpx.Response(400, json={"ok": False}, request=request)
+        return httpx.Response(200, json={"ok": True, "result": {}}, request=request)
+
+    slides = _slides(tmp_path, 2)
+    TelegramNotifier(transport=httpx.MockTransport(handler)).request_approval(
+        "approve?", 12, media_path=slides[0], media_paths=slides
+    )
+    assert captured[-1].url.path.endswith("/sendMessage")
+    assert "reply_markup" in sent_json(captured[-1])
+
+
+def test_a_single_media_ask_never_sends_an_album(monkeypatch, tmp_path):
+    stub_secrets(monkeypatch)
+    transport, captured = recording_transport()
+    image = tmp_path / "still.jpg"
+    image.write_bytes(b"jpeg-ish bytes")
+    TelegramNotifier(transport=transport).request_approval(
+        "approve?", 13, media_path=str(image)
+    )
+    paths = [httpx.URL(str(r.url)).path for r in captured]
+    assert not any(p.endswith("/sendMediaGroup") for p in paths), paths

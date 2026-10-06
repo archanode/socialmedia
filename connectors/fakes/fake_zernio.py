@@ -612,6 +612,35 @@ class FakeZernioPublisher(FakeAdapterBase):
                     f"{', '.join(missing)}"
                 )
 
+    def _check_instagram_carousel(self, asset_path: Any, media_items: Any) -> None:
+        """
+        Instagram's carousel bounds, plus the one cross-argument rule (2026-10-06).
+
+        1..10 items: Instagram's own ceiling, and an empty list is a post with
+        no media at all. And when the publish path hands BOTH a single
+        `asset_path` and a `mediaItems` list, the single URL must be slide 1 --
+        `publish/orchestrator.py` passes the cover's URL as `asset_path` and
+        every slide in `mediaItems`, so a disagreement means the bytes uploaded
+        and the bytes named in the payload are not the same post. The live
+        `zernio_client._publish_body` would quietly prefer the list; the fake
+        refuses so a test cannot pass on a payload that disagrees with itself.
+        """
+        if media_items is None:
+            return
+        count = len(media_items)
+        if not 1 <= count <= 10:
+            raise self._refuse(
+                f"instagram mediaItems carries {count} items; a post carries "
+                f"1 to 10 (Instagram's carousel ceiling)"
+            )
+        first = media_items[0].get("url") if isinstance(media_items[0], dict) else None
+        if asset_path and first and asset_path != first:
+            raise self._refuse(
+                f"asset_path {asset_path!r} is not mediaItems[0].url {first!r}: "
+                f"the cover the orchestrator uploaded and the first slide the "
+                f"payload names must be the same object"
+            )
+
     # -- the publish itself ---------------------------------------------------
 
     def publish(
@@ -669,6 +698,8 @@ class FakeZernioPublisher(FakeAdapterBase):
             )
 
         self._check_vocabulary(post_info)
+        if self.platform == "instagram":
+            self._check_instagram_carousel(asset_path, post_info.get("mediaItems"))
 
         if self.reject_first_comment and "firstComment" in post_info:
             # See the constructor: a bridge refusing the D-71 field. Raised

@@ -1352,21 +1352,28 @@ def sweep_variant_media(conn: psycopg.Connection) -> dict[str, int]:
     """
     rows = conn.execute(
         """
-        SELECT v.id, v.asset_path, v.cover_path
+        SELECT v.id, v.asset_path, v.cover_path, v.media_paths
           FROM content_variants v
           JOIN content_items i ON i.id = v.content_item_id
          WHERE i.created_at < now() - make_interval(days => %s)
-           AND (v.asset_path IS NOT NULL OR v.cover_path IS NOT NULL)
+           AND (v.asset_path IS NOT NULL OR v.cover_path IS NOT NULL
+                OR v.media_paths IS NOT NULL)
         """,
         (MEDIA_FILE_RETENTION_DAYS,),
     ).fetchall()
 
     removed = 0
     failed = 0
-    for _variant_id, asset_path, cover_path in rows:
-        for raw in (asset_path, cover_path):
-            if not raw:
+    for _variant_id, asset_path, cover_path, media_paths in rows:
+        # A carousel's slides too (migration 036, 2026-10-06). Slide 1 IS
+        # asset_path, so the set dedupes it -- the second unlink would only
+        # count as already gone, but a counted no-op is noise in the report.
+        slides = media_paths if isinstance(media_paths, list) else []
+        seen: set[str] = set()
+        for raw in (asset_path, cover_path, *slides):
+            if not raw or str(raw) in seen:
                 continue
+            seen.add(str(raw))
             try:
                 path = pathlib.Path(raw)
                 # is_file(), not exists(): a directory sitting at a recorded

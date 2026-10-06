@@ -2360,3 +2360,79 @@ def test_the_playbook_region_sits_delimited_in_both_authoring_prompts(
         call.prompts[0], PLAYBOOK_OPEN, PLAYBOOK_CLOSE
     )
     assert "BELIEF-LINE-88" in channel_region
+
+
+# ---------------------------------------------------------------------------
+# Unplannable formats (2026-10-06): Instagram's `carousel` is ROUTABLE, so the
+# publish path can send the drawn-lane carousels Gin Rummy Super builds, and is
+# never PLANNABLE, because the vendor lane every other asset uses still renders
+# one artifact. The prompt hides it; this is the refusal behind the prompt.
+# ---------------------------------------------------------------------------
+
+
+def _with_carousel(payload: dict) -> dict:
+    out = json.loads(json.dumps(payload))
+    vocab = out["constraints"]["vocabulary"]
+    vocab["format"] = list(vocab["format"]) + ["carousel"]
+    vocab["format_lanes"] = dict(vocab["format_lanes"], carousel="image")
+    return out
+
+
+def test_an_smm_that_plans_a_carousel_is_retried_then_refused(clean_b5_tables):
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn)
+    bad = _with_carousel(channel_payload())
+    call = RecordingCall(bad, bad)
+    with pytest.raises(CascadeFailed) as caught:
+        cascade_channel_level(
+            conn,
+            asset_row=_asset_row_for(conn, seed),
+            asset_id=seed.asset_id,
+            channel_id=seed.channel_id,
+            channel_platform="instagram",
+            call_fn=call,
+        )
+    assert "carousel" in str(caught.value)
+    assert "plannable" in str(caught.value)
+    assert len(call.prompts) == 2, "the cascade did not retry on the format"
+    assert "may not be planned" in call.prompts[1]
+    assert "carousel" in call.prompts[1]
+    count = conn.execute(
+        "SELECT count(*) FROM strategies WHERE level = 'channel'"
+    ).fetchone()[0]
+    assert count == 0, "a vocabulary planning an unfillable format became a row"
+
+
+def test_an_smm_that_drops_the_carousel_on_retry_writes_its_row(clean_b5_tables):
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn)
+    call = RecordingCall(_with_carousel(channel_payload()), channel_payload())
+    row = cascade_channel_level(
+        conn,
+        asset_row=_asset_row_for(conn, seed),
+        asset_id=seed.asset_id,
+        channel_id=seed.channel_id,
+        channel_platform="instagram",
+        call_fn=call,
+    )
+    assert row.id
+    assert len(call.prompts) == 2
+
+
+def test_the_instagram_smm_prompt_never_lists_carousel(clean_b5_tables):
+    """The front door: the format is not offered, only refused if remembered."""
+    conn = clean_b5_tables
+    seed = seed_strategy_inputs(conn)
+    call = RecordingCall(channel_payload())
+    cascade_channel_level(
+        conn,
+        asset_row=_asset_row_for(conn, seed),
+        asset_id=seed.asset_id,
+        channel_id=seed.channel_id,
+        channel_platform="instagram",
+        call_fn=call,
+    )
+    prompt = call.prompts[0]
+    assert "## Formats instagram can publish" in prompt
+    assert "`single_image`" in prompt
+    assert "`carousel`" not in prompt

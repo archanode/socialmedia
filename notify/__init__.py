@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Any
+from typing import Any, Sequence
 
 __all__ = [
     "LIVE_PAGING_ENV",
@@ -70,7 +70,12 @@ class NullNotifier:
         logger.warning("page suppressed (no notifier configured): %s", title)
 
     def request_approval(
-        self, text: str, content_item_id: int, *, media_path: str | None = None
+        self,
+        text: str,
+        content_item_id: int,
+        *,
+        media_path: str | None = None,
+        media_paths: Sequence[str] | None = None,
     ) -> dict:
         raise NotifierNotConfigured(
             "request_approval was called on the null notifier. An approval "
