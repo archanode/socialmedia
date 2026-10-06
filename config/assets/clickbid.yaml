@@ -1375,6 +1375,12 @@ open_questions:
 #     timer or a deadline (no false scarcity).
 #   * Hooks with people are not used: creative_treatment.hook_rules is "hands
 #     only, no face". Stock clips are hands, a coffee pour, or a dog.
+# OPERATOR DECISIONS 2026-10-06, asked directly and answered:
+#   * Money figures: "figures with a disclaimer" -- small illustrative amounts
+#     (<= max_figure_usd), never beside a time unit, always with `disclaimer`
+#     on screen. Not "no figures", not unbounded figures.
+#   * "Play games. Earn real money." (the site's own hero line) may be used.
+#   * clickbid.io may appear on screen (end card and badges).
 video_motion:
   enabled: true
   provenance: operator_2026_10_06_reference_motion_explainer

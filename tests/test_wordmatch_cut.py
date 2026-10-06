@@ -92,11 +92,15 @@ def test_rejected_recordings_are_never_a_body():
             grs_cut._require_reviewed(SLUG, name, 0, 5)
 
 
-def test_the_yolo_coin_burst_is_outside_the_review():
-    """54.0-54.8s and 58.4-59.0s: orange coins fly out around the YOLO badge."""
-    for t in (54.2, 58.6):
-        with pytest.raises(grs_cut.CutUnavailable):
-            grs_cut._require_reviewed(SLUG, "tutorial how to play.mp4", t, t + 0.2)
+def test_the_yolo_burst_is_approved_by_the_operator():
+    """
+    Operator 2026-10-06 ("allow it"): the YOLO burst (54.0-55.0s, 58.4-59.0s)
+    is the game's win celebration, approved inside the review, and body B4 ends
+    on it.
+    """
+    grs_cut._require_reviewed(SLUG, "tutorial how to play.mp4", 47.5, 59.0)
+    b4 = _cfg()["bodies"]["B4"]
+    assert b4["start"] <= 54.0 and b4["start"] + b4["dur"] >= 55.0
 
 
 def test_story_cuts_land_in_nine_to_twelve_seconds():

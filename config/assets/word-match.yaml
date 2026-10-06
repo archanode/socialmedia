@@ -127,11 +127,12 @@ gameplay:
       #   30       an A is drawn; 37.2 P-L-A-Y lights up, the second word.
       #   47       the JOKER is drawn; 49.6 it completes W-I-N; 50.5-52.5
       #            "Nice! Your deadwood is equal to 0, you can declare YOLO!".
-      #   54.0-54.8 and 58.4-59.0, the YOLO burst: EXCLUDED. Orange star coins
-      #            (the game's own coin icon) fly out around the badge, which
-      #            is `topics_off_limits` "coin showers and jackpot imagery"
-      #            read conservatively. It is the strongest payoff in the file;
-      #            relaxing this is the operator's call, not a reviewer's.
+      #   54.0-55.0 and 58.4-59.0, the YOLO burst: APPROVED by the operator
+      #            2026-10-06 ("allow it"). Orange star coins (the game's own
+      #            coin icon) fly out around the YOLO badge; the reviewer had
+      #            excluded it under `topics_off_limits` "coin showers and
+      #            jackpot imagery" read conservatively, and the operator ruled
+      #            it is the game's win celebration, not jackpot imagery.
       #   55.5-58.3, 59-62.4  the laid-down result: FUN PLAY WIN against the
       #            opponent's ZONE UVWXYZ.
       # From 2 to 2.5: the first half-second is a spinning in-game coin over a
@@ -144,14 +145,8 @@ gameplay:
           usable_to: 44
           shows: "rearranging tiles into longer words and watching deadwood fall"
         - usable_from: 44
-          usable_to: 53.8
-          shows: "the Joker fills the missing letter of WIN and deadwood drops to zero"
-        - usable_from: 55.5
-          usable_to: 58.3
-          shows: "the hands laid down: FUN PLAY WIN against the opponent's letters"
-        - usable_from: 59
           usable_to: 62.4
-          shows: "the hands laid down: FUN PLAY WIN against the opponent's letters"
+          shows: "the Joker fills the missing letter of WIN, deadwood drops to zero, the player declares YOLO and the hands are laid down: FUN PLAY WIN"
     - file: "intro of the game.mp4"
       # Clean 1v1 gameplay from 22s. Before that it is a DAILY GIFT coin ladder
       # and a lobby of staked entry tiers (AMATEUR 500 / ROOKIE 1,000 / NOVICE
@@ -268,9 +263,22 @@ video_cut:
       headlines: ["What would you spell first?", "Make words. Lower your deadwood.", "Spot the first word?"]
       beats: [{t: 0.2, d: 1.4, text: "New hand!"}, {t: 4.6, d: 1.8, text: "Joker = any letter"}, {t: 11.4, d: 1.6, text: "FUN!"}]
       story: {start: 8.5, dur: 7.5, beats: [{t: 0.0, d: 1.4, text: "Joker = any letter"}, {t: 5.9, d: 1.6, text: "FUN!"}]}
+    B4:
+      file: "tutorial how to play.mp4"
+      # The strongest payoff in the footage (operator 2026-10-06: "allow it"):
+      # the Joker is drawn at 47.5, completes W-I-N at 49.6, "you can declare
+      # YOLO" at 50.5, the YOLO burst at 54.0, FUN PLAY WIN laid down at 55.5.
+      # Beats run back to back (no sub-second headline flashes).
+      start: 47.5
+      dur: 11.5
+      angle: "yolo_win"
+      shows: "the Joker completes W-I-N, deadwood drops to zero, the player declares YOLO in a burst of the game's star icons, and the hand is laid down: FUN PLAY WIN"
+      headlines: ["Would you declare YOLO here?", "One Joker away from YOLO.", "Can you beat Monica?"]
+      beats: [{t: 0.2, d: 2.7, text: "JOKER!"}, {t: 2.9, d: 3.6, text: "Declare YOLO?"}, {t: 6.5, d: 1.8, text: "YOLO!"}, {t: 8.3, d: 3.2, text: "FUN. PLAY. WIN."}]
+      story: {start: 50.8, dur: 7.5, beats: [{t: 0.0, d: 3.2, text: "Declare YOLO?"}, {t: 3.2, d: 1.8, text: "YOLO!"}, {t: 5.0, d: 2.5, text: "FUN. PLAY. WIN."}]}
   # Bodies drawn for an item that carries no explicit plan (a calendar item).
   # B1 has the strongest payoff (the Joker completing a word), so it leads.
-  default_bodies: [B1, B2, B1, B3, B2]
+  default_bodies: [B4, B1, B2, B4, B3, B2]
   # Caption rules for the copywriter, from the guide's section 8 minus the
   # exclusions above. Handed over verbatim.
   copy_rules: |
@@ -869,6 +877,10 @@ never_say:
 # exposure is real but it comes from the META LAYER, not the word game.
 gambling_positioning:
   may_lean_on:
+    # Operator 2026-10-06: KEEP. Asked directly whether "real-time 1v1 vs real
+    # players" may stay on screen and in copy; answer was keep it. It describes
+    # the matchmaking the product actually does -- if the build ever fills
+    # seats with bots, this line must come out the same day.
     - "Real-time 1v1 duels against real players"
     - "word duel"
     - "word battle"
