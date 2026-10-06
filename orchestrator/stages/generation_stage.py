@@ -1676,7 +1676,11 @@ def _build_cut_item(
             cta_type=cta_type,
             length_bucket=length_bucket,
         )
-    except (CopyGenerationFailed, CopyRefused) as exc:
+    # OccasionBriefRefused INCLUDED, measured 2026-10-06: uncaught, it escaped
+    # the loop and failed the whole stage every 30 minutes for a day and a half,
+    # with the same item at the head of the queue each time and every Gin Rummy
+    # Super post behind it stalled. One post's words are one post's problem.
+    except (CopyGenerationFailed, CopyRefused, OccasionBriefRefused) as exc:
         conn.execute(
             "UPDATE content_items SET status = %s WHERE id = %s",
             (STATUS_GATE_FAILED, item["id"]),

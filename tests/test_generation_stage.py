@@ -2102,3 +2102,45 @@ def test_a_gin_rummy_video_is_built_by_the_cut_lane_not_the_vendor(
     assert any("STUB PLAN DESCRIPTION" in b and "Free to play" in b for b in briefs)
     failed = [e for e in outcome["unresumable"] if e["content_item_id"] == item_id]
     assert failed and failed[0]["reason"] == "cut_failed"
+
+
+def test_a_refused_cut_brief_fails_its_item_not_the_tick(
+    seeded, db_conn, background, tmp_path, monkeypatch
+):
+    """
+    Measured 2026-10-06: an OccasionBriefRefused escaping `_build_cut_item`
+    failed the whole stage every 30 minutes for a day and a half, the same
+    item at the head of the queue each time. It must land as that item's
+    `gate_failed` and the tick must go on.
+    """
+    from generation import grs_cut
+    from generation.copy import OccasionBriefRefused
+
+    item_id = db_conn.execute(
+        "INSERT INTO content_items (asset_id, kind, status) "
+        "VALUES (%s, 'video', 'planned') RETURNING id",
+        (seeded["asset_id"],),
+    ).fetchone()[0]
+    db_conn.commit()
+
+    class StubPlan:
+        key = "B1:H01:0"
+
+        def describe(self):
+            return "stub"
+
+    monkeypatch.setattr(grs_cut, "plan_for", lambda *a, **k: StubPlan())
+
+    def refusing_copywriter(conn, **kwargs):
+        if "stub" in kwargs["occasion_brief"]:
+            raise OccasionBriefRefused("names a blocked term", term="x", matched="x")
+        return fake_copywriter(conn, **kwargs)
+
+    outcome = tick(
+        db_conn, seeded, StagePort(background), tmp_path,
+        copywriter=refusing_copywriter, max_items=2,
+    )
+    assert [e["content_item_id"] for e in outcome["gate_failed"]] == [item_id]
+    assert db_conn.execute(
+        "SELECT status FROM content_items WHERE id = %s", (item_id,)
+    ).fetchone()[0] == "gate_failed"

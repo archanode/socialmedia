@@ -178,3 +178,54 @@ def test_verify_qr_accepts_the_link_and_refuses_any_other(tmp_path):
     grs_cut.verify_qr(video, link, at_s=(0.5, 1.5))
     with pytest.raises(grs_cut.QrMismatch):
         grs_cut.verify_qr(video, link + "x", at_s=(0.5,))
+
+
+# ---------------------------------------------------------------------------
+# 2026-10-06: the words. Two blocked terms reached the lane -- "jackpot" in the
+# caption-rules text and "one more hand" in hook H08's on-screen line -- and the
+# brief gate refused every tick for a day and a half. These read the REAL
+# record and the REAL manifest, so the next edit to either is checked too.
+# ---------------------------------------------------------------------------
+
+
+def _brief_for(plan) -> str:
+    rules_txt = str(_cfg().get("copy_rules") or "")
+    return (
+        f"{plan.describe()}\n\nWrite the caption only; the on-screen text is "
+        f"already set. Follow the operator's caption rules for Gin Rummy Super "
+        f"video posts:\n{rules_txt}"
+    )
+
+
+def test_the_caption_rules_name_no_blocked_term():
+    from generation import compliance
+    from generation.copy import refuse_blocked_brief
+
+    refuse_blocked_brief(
+        str(_cfg().get("copy_rules") or ""),
+        compliance.load_compliance_rules(SLUG),
+    )
+
+
+def test_every_hook_on_every_body_makes_a_brief_the_copywriter_accepts():
+    from generation import compliance
+    from generation.copy import refuse_blocked_brief
+
+    hooks = grs_cut.ready_hooks(SLUG)
+    if not hooks:
+        pytest.skip("no hook library on this machine")
+    rules = compliance.load_compliance_rules(SLUG)
+    for hook in hooks:
+        for body_id, body in _cfg()["bodies"].items():
+            for fmt in ("reel", "story_video"):
+                for index in range(len(body["headlines"])):
+                    plan = grs_cut.plan_for(
+                        0, SLUG, fmt, f"{body_id}:{hook.hook_id}:{index}"
+                    )
+                    refuse_blocked_brief(_brief_for(plan), rules)
+
+
+def test_blocked_words_on_screen_refuse_the_plan():
+    with pytest.raises(grs_cut.CutUnavailable, match="one more hand"):
+        grs_cut._require_clean_on_screen(SLUG, ["POV: just ONE more hand"])
+    grs_cut._require_clean_on_screen(SLUG, ["Can you beat Rosanna?"])

@@ -223,6 +223,28 @@ def _require_reviewed(asset_slug: str, file: str, start: float, end: float) -> N
     )
 
 
+def _require_clean_on_screen(asset_slug: str, texts: Sequence[str]) -> None:
+    """
+    Every word burned into the picture must clear the asset's term lists.
+
+    WHY, 2026-10-06. Caption compliance never sees the video: the hook text,
+    headline and beat captions are pixels. Hook H08 shipped into the manifest
+    reading "just ONE more hand" -- a gambling-harm phrase the asset record
+    blocks by name -- and only the copywriter's brief gate noticed, by refusing
+    every tick. The on-screen words are content; they get the caption's lists.
+    """
+    rules = compliance.load_compliance_rules(asset_slug)
+    for text in texts:
+        for term in (*rules.deny_terms, *rules.review_terms):
+            match = compliance.term_pattern(term).search(text or "")
+            if match:
+                raise CutUnavailable(
+                    f"on-screen text {text!r} names the blocked term {term!r} "
+                    f"(matched {match.group(0)!r}). Rewrite it in the hook "
+                    f"manifest or the video_cut block."
+                )
+
+
 def plan_for(
     item_id: int,
     asset_slug: str,
@@ -275,6 +297,10 @@ def plan_for(
 
     headlines = list(body.get("headlines") or [""])
     headline = str(headlines[headline_index % len(headlines)])
+    beats = tuple(dict(b) for b in window.get("beats") or ())
+    _require_clean_on_screen(
+        asset_slug, [hook.text, headline, *(str(b.get("text", "")) for b in beats)]
+    )
     hook_dur = min(hook.trim_dur, STORY_HOOK_MAX_S) if story else hook.trim_dur
     key = f"{body_id}{'s' if story else ''}:{hook.hook_id}:{headline_index % len(headlines)}"
     return CutPlan(
@@ -284,7 +310,7 @@ def plan_for(
         recording=recording,
         body_start=start,
         body_dur=dur,
-        beats=tuple(dict(b) for b in window.get("beats") or ()),
+        beats=beats,
         headline=headline,
         hook=hook,
         hook_dur=hook_dur,
