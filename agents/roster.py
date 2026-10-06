@@ -188,6 +188,17 @@ OPUS_46_MODEL = "claude-opus-4-6"
 #: model somebody thinks is wired.
 FABLE_MODEL = "claude-fable-5"
 
+#: Sonnet 5.5, the COPYWRITER alone (operator 2026-10-06: "switch to copywriter").
+#:
+#: The copywriter is one of the PER-POST roles the tier note above names as
+#: where cost scales with volume, and measured on the GRS acceptance test the
+#: same day it was ~$0.90 a caption on Opus 5 -- most of a post's model spend.
+#: VERIFIED BY A REAL CALL 2026-10-06 with the house control: `claude-sonnet-5-5`
+#: answered; `claude-sonnet-5-9-not-real` was refused. That trivial one-turn
+#: call cost $0.247, the SDK-overhead floor the 2026-09-11 note describes, so
+#: the copywriter's per-call ceiling (the 2.50 default) is untouched.
+SONNET_MODEL = "claude-sonnet-5-5"
+
 __all__ = [
     "AGENT_ROLES",
     "AUTHORING_ROLES",
@@ -197,6 +208,7 @@ __all__ = [
     "ROSTER",
     "OPUS_46_MODEL",
     "OPUS_MODEL",
+    "SONNET_MODEL",
     "critic_roles",
     "spec_for",
     "tactic_roles",
@@ -548,7 +560,7 @@ ROSTER: tuple[AgentSpec, ...] = (
     ),
     AgentSpec(
         agent_role="copywriter",
-        model=OPUS_MODEL,
+        model=SONNET_MODEL,
         output_schema=TacticOutput,
         system_prompt=_COPYWRITER_CHARTER,
     ),

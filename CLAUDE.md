@@ -231,6 +231,10 @@ Manager. Haiku 4.5 stays on all classification, tagging, moderation and the QA g
 roster agents and keep their own constants (`research/tagging.py`, `generation/qa_gates.py`,
 `sandbox/gates.py`).
 
+**Exception, operator 2026-10-06: the COPYWRITER runs on Sonnet 5.5** (`SONNET_MODEL`, verified by a real
+call with a bad-id control). It is a per-post role and was ~$0.90 a caption on Opus 5, most of a post's
+model spend. Every other roster agent stays on Opus 5.
+
 Two ids survive in `agents/roster.py` with no call site, each asserted unused by a test: `FABLE_MODEL`
 (the CMO's tier from 2026-09-11 until 2026-09-14) and `OPUS_46_MODEL` (a short-lived tier for the five
 execution roles). Both are kept rather than deleted for the same reason — each was VERIFIED by a real

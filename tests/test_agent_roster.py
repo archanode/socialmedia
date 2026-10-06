@@ -64,7 +64,6 @@ CLAUDE_MD_OPUS_5_ROLES = (
     # revision. Listed individually rather than folded into a "everything else"
     # derivation: deriving the expectation from the roster would make every
     # assertion below true by construction.
-    "copywriter",
     "art_director",
     "designer",
     "video_producer",
@@ -98,6 +97,17 @@ def test_claude_mds_opus_5_roles_are_assigned_opus_5(role):
     assert spec_for(role).model == OPUS_MODEL
 
 
+#: Operator 2026-10-06: the copywriter alone moved to Sonnet 5.5 (cost per post).
+CLAUDE_MD_SONNET_ROLES: tuple[str, ...] = ("copywriter",)
+
+
+@pytest.mark.parametrize("role", CLAUDE_MD_SONNET_ROLES)
+def test_claude_mds_sonnet_roles_are_assigned_sonnet(role):
+    from agents.roster import SONNET_MODEL
+
+    assert spec_for(role).model == SONNET_MODEL
+
+
 def test_no_role_is_assigned_the_retired_opus_46_tier():
     """
     `OPUS_46_MODEL` survives as a verified id with no call site. Asserted, so
@@ -116,7 +126,7 @@ def test_the_table_covers_every_role_with_no_role_in_two_tiers():
     three would be checked by none of them -- silently, with every test still
     green. That is the shape of failure this project has shipped before.
     """
-    named = CLAUDE_MD_FABLE_ROLES + CLAUDE_MD_OPUS_5_ROLES
+    named = CLAUDE_MD_FABLE_ROLES + CLAUDE_MD_OPUS_5_ROLES + CLAUDE_MD_SONNET_ROLES
     assert len(named) == len(set(named)), "a role appears in two tiers"
     assert set(named) == set(AGENT_ROLES)
 
