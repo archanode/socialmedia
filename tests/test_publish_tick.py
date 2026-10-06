@@ -289,6 +289,28 @@ def test_a_story_video_is_not_offered_to_facebook(asset, db_conn):
     assert targets == ["instagram:@pt"]
 
 
+def test_a_carousel_is_offered_to_instagram_only(asset, db_conn):
+    """
+    2026-10-06. `carousel` is back in the catalogue as ROUTABLE-but-unplannable,
+    and the routing reader must see it: hiding it here too would leave a
+    generated carousel with no target at all. Facebook has no entry, so it is
+    never offered -- the multi-photo payload there was never transcribed.
+    """
+    from ops.publish_tick import _targets_for
+
+    item_id = _item(db_conn, asset)
+    db_conn.execute(
+        "INSERT INTO content_attributes (content_item_id, hook_type, format, "
+        "topic_cluster, cta_type, length_bucket, time_block) "
+        "VALUES (%s, 'scenario_setup', 'carousel', 'game_trivia', "
+        "'share_prompt', 'short', 'midday')",
+        (item_id,),
+    )
+    db_conn.commit()
+    targets = _targets_for(db_conn, item_id, [("instagram", "@pt"), ("facebook", "@pt")])
+    assert targets == ["instagram:@pt"]
+
+
 def test_a_reel_goes_to_both(asset, db_conn):
     """The other direction -- a filter that blocks everything is not a filter."""
     from ops.publish_tick import _targets_for

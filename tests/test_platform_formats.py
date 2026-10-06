@@ -25,7 +25,13 @@ from __future__ import annotations
 
 import pytest
 
-from agents.hypotheses import PLATFORM_FORMATS, formats_for
+from agents.hypotheses import (
+    PLATFORM_FORMATS,
+    formats_for,
+    is_plannable,
+    plannable_formats_for,
+    unplannable_format_names,
+)
 from ops.submit import _placement_kwargs
 from orchestrator.stages.generation_stage import LANE_JOB_TYPES, LANE_PARAMS
 from strategy.cascade import _platform_formats_block
@@ -120,12 +126,56 @@ def test_an_unknown_platform_degrades_rather_than_refusing():
 
 def test_the_prompt_block_names_every_format_and_its_cost_lane():
     block = "\n".join(_platform_formats_block("instagram"))
-    for name, spec in PLATFORM_FORMATS["instagram"].items():
-        assert name in block
+    for name, spec in plannable_formats_for("instagram").items():
+        assert f"`{name}`" in block
         assert spec["placement"] in block
     # The cost framing is the part that makes a format mix a spending decision
     # rather than only a creative one.
     assert "COSTS" in block
+
+
+# ---------------------------------------------------------------------------
+# The carousel: routable on Instagram, never plannable (2026-10-06)
+# ---------------------------------------------------------------------------
+
+
+def test_carousel_is_an_instagram_image_feed_format_and_nowhere_else():
+    """
+    The publish contract the generator honours: one image-lane item, Instagram
+    only. A Facebook entry would let `_targets_for` route a carousel there,
+    where nobody has transcribed the multi-photo payload.
+    """
+    spec = PLATFORM_FORMATS["instagram"]["carousel"]
+    assert (spec["lane"], spec["placement"], spec["aspect"]) == ("image", "feed", "4:5")
+    assert "carousel" not in PLATFORM_FORMATS["facebook"]
+
+
+def test_carousel_is_routable_but_not_plannable():
+    """
+    `formats_for` is the ROUTING view and keeps it; `plannable_formats_for` is
+    what a strategy may choose from and drops it. The 2026-09-11 removal was
+    about the second, and it still holds for every asset without a drawn lane.
+    """
+    assert "carousel" in formats_for("instagram")
+    assert "carousel" not in plannable_formats_for("instagram")
+    assert unplannable_format_names() == frozenset({"carousel"})
+
+
+def test_every_other_format_is_still_plannable():
+    """The new key is opt-out: an entry without it reads exactly as before."""
+    for platform, catalogue in PLATFORM_FORMATS.items():
+        for name, spec in catalogue.items():
+            if name == "carousel":
+                continue
+            assert is_plannable(spec), (platform, name)
+            assert name in plannable_formats_for(platform)
+
+
+def test_the_smm_prompt_block_does_not_offer_carousel():
+    block = "\n".join(_platform_formats_block("instagram"))
+    assert "`carousel`" not in block
+    # Non-vacuity: the block is the real one, carrying the plannable formats.
+    assert "`single_image`" in block and "`story_video`" in block
 
 
 def test_placement_is_sent_for_a_story_and_for_nothing_else():

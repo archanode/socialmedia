@@ -49,7 +49,8 @@ from agents.hypotheses import (
     CritiqueVerdict,
     StrategyOutput,
     TacticOutput,
-    formats_for,
+    plannable_formats_for,
+    unplannable_format_names,
 )
 from agents import roster as roster_module
 from agents.roster import GROWTH_AGENT_ROLE, spec_for
@@ -701,8 +702,14 @@ def _platform_formats_block(platform: str) -> list[str]:
     An unknown platform contributes NOTHING to the prompt rather than an empty
     list, so a channel added faster than this catalogue degrades to the old
     behaviour instead of being told it has no formats at all.
+
+    PLANNABLE FORMATS ONLY (2026-10-06). Instagram's `carousel` is back in the
+    catalogue so the publish path can route one, but only Gin Rummy Super's
+    drawn lane can build it -- the vendor lane still refuses it by name. The
+    SMM plans for every asset, so the prompt lists what every asset can fill;
+    `_unplannable_format_problems` refuses a vocabulary that names it anyway.
     """
-    catalogue = formats_for(platform)
+    catalogue = plannable_formats_for(platform)
     if not catalogue:
         return []
     lines = [
@@ -1025,18 +1032,35 @@ def cascade_channel_level(
         problems = _vocabulary_continuity_problems(
             channel_output, incumbent_vocabulary, channel_id=channel_id
         )
-        if not problems:
+        # A format the catalogue marks unplannable (Instagram's `carousel`,
+        # 2026-10-06) is refused here, through the SAME bounded retry: the
+        # prompt never lists it, so an SMM that names one has remembered it
+        # from an older vocabulary, and naming the exact value once is cheaper
+        # than a dead monthly cascade.
+        format_problems = _unplannable_format_problems(channel_output)
+        if not problems and not format_problems:
             break
         if attempt + 1 >= CONTINUITY_MAX_ATTEMPTS:
+            if format_problems:
+                _raise_unplannable_format_failure(format_problems, channel_id)
             _raise_continuity_failure(problems, channel_id)
         log_event(
             conn,
             "strategy.vocabulary_continuity_retry",
             channel_id=channel_id,
             attempt=attempt + 1,
-            problems=problems,
+            problems=problems + format_problems,
         )
-        correction = _continuity_correction_block(problems)
+        correction = "\n".join(
+            block
+            for block in (
+                _continuity_correction_block(problems) if problems else "",
+                _unplannable_format_correction_block(format_problems)
+                if format_problems
+                else "",
+            )
+            if block
+        )
 
     _require_directive_compliance(
         channel_output, directives, channel_id=channel_id
@@ -1586,6 +1610,74 @@ def _vocabulary_continuity_problems(
                     f"which the incumbent vocabulary never declared"
                 )
     return problems
+
+
+def _unplannable_format_problems(channel_output: StrategyOutput) -> list[str]:
+    """
+    The `format` values in a channel vocabulary that no strategy may plan.
+
+    2026-10-06. `agents/hypotheses.PLATFORM_FORMATS` carries Instagram's
+    `carousel` again so the PUBLISH path can route the carousels Gin Rummy
+    Super's drawn lane builds -- and marks it `plannable: False`, because the
+    vendor lane every other asset uses still renders exactly one artifact. The
+    prompt does not list it (`_platform_formats_block`), but a prompt is a
+    request; this is the refusal. Without it, an SMM carrying `carousel` forward
+    from a pre-2026-09-11 vocabulary would put it back in the allocator's draw,
+    and the 2026-09-11 failure -- slots no generator can fill, under an
+    attribute value that describes nothing -- would return through the side
+    door.
+
+    Checked against EVERY platform's unplannable names rather than this
+    channel's, deliberately: a format unplannable anywhere is one the strategy
+    layer has no business naming, and a per-platform reading would let
+    `carousel` onto a Facebook vocabulary, where it is not even routable.
+
+    An incumbent that declared the value is not a reason to keep it: the
+    correction asks the model to RETIRE it with a reason, which is the
+    continuity guard's own mechanism, so the evidence keyed on the old string is
+    closed honestly rather than stranded.
+    """
+    vocabulary = (channel_output.constraints or {}).get("vocabulary")
+    if not isinstance(vocabulary, dict):
+        return []
+    formats = vocabulary.get("format")
+    if not isinstance(formats, (list, tuple)):
+        return []
+    blocked = unplannable_format_names()
+    return [
+        f"format={str(value)!r} is not a plannable format: the platform "
+        f"catalogue marks it plannable=False, because only an asset-specific "
+        f"generator can build it"
+        for value in formats
+        if str(value).strip().lower() in blocked
+    ]
+
+
+def _raise_unplannable_format_failure(problems: list[str], channel_id: int) -> None:
+    """The unplannable-format refusal, raised once the model has had its retry."""
+    raise CascadeFailed(
+        f"the channel strategy for channel {channel_id} plans a format no "
+        f"strategy may plan: " + "; ".join(problems) + ". A calendar slot under "
+        f"that format is one the vendor generation lane refuses by name, so "
+        f"the slot would be planned, paid for in strategy and never filled.",
+        level="channel",
+    )
+
+
+def _unplannable_format_correction_block(problems: list[str]) -> str:
+    """The retry instruction for an unplannable format: remove it, or retire it."""
+    return "\n".join(
+        [
+            "",
+            "## Your previous answer named a format that may not be planned -- FIX EXACTLY THIS",
+            "Each value below is NOT in the list of formats this platform offers "
+            "you. Remove it from `format` and from `format_lanes`. If it was in "
+            "last period's vocabulary, add it to "
+            "`vocabulary_retirements[\"format\"]` with a non-blank reason. "
+            "Change nothing else.",
+            *(f"  - {p}" for p in problems),
+        ]
+    )
 
 
 def _raise_continuity_failure(problems: list[str], channel_id: int) -> None:
