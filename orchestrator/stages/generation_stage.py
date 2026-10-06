@@ -2112,6 +2112,19 @@ def _preserve_refused_variant(
             f"item{content_item_id}-variant{variant_id}{source.suffix}"
         )
         shutil.copy2(source, target)
+        # A refused CAROUSEL is every slide, not the cover (migration 036):
+        # the operator opening the dead letter must see the slide that failed.
+        row = conn.execute(
+            "SELECT media_paths FROM content_variants WHERE id = %s", (variant_id,)
+        ).fetchone()
+        for index, slide in enumerate((row[0] if row and row[0] else [])[1:], start=2):
+            slide_path = pathlib.Path(str(slide))
+            if slide_path.is_file():
+                shutil.copy2(
+                    slide_path,
+                    REJECTED_VARIANT_DIR
+                    / f"item{content_item_id}-variant{variant_id}-slide{index}{slide_path.suffix}",
+                )
         return str(target)
     except Exception as exc:  # noqa: BLE001 - never mask the gate failure
         logger.warning(
