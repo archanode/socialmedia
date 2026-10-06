@@ -341,3 +341,27 @@ def test_template_ids_round_trip():
     assert motion.parse_style("mv:V07:light_clean") == "light_clean"
     assert motion.parse_style("mv:V07") is None
     assert motion.parse_template_id("tpl:two_option:sort") is None
+
+
+def test_every_variation_makes_a_brief_the_copywriter_accepts():
+    """
+    2026-10-06: the first live ClickBid motion post was refused before render --
+    the caption rules named 'easy money' to forbid it, and refuse_blocked_brief
+    refuses any brief that names a blocked term. GRS hit the same with
+    'jackpot' on 2026-10-04. Built exactly as the stage builds it.
+    """
+    from generation import clickbid_motion, compliance
+    from generation.copy import refuse_blocked_brief
+
+    rules = compliance.load_compliance_rules("clickbid", refresh=True)
+    cfg = clickbid_motion.config("clickbid")
+    for v in clickbid_motion.variations("clickbid"):
+        for story in (False, True):
+            if story and not clickbid_motion.is_story_capable(v):
+                continue
+            brief = (
+                f"{clickbid_motion.describe(v, cfg, story=story)}\n\nWrite the caption only; "
+                f"the on-screen text is already set. Follow the operator's caption rules for "
+                f"ClickBid video posts:\n{cfg.get('copy_rules') or ''}"
+            )
+            refuse_blocked_brief(brief, rules)
