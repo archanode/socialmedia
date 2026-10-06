@@ -1,5 +1,14 @@
 """
-Gin Rummy Super's standing video strategy: hook clip -> real gameplay -> QR end card.
+The cut lane: hook clip -> real gameplay made vertical -> QR end card.
+
+ANY ASSET WHOSE RECORD HAS A `video_cut` BLOCK is built here (the stage asks
+`cuts(slug, "video")`). It began as Gin Rummy Super's standing video strategy
+and kept the module name; Word Match joined it on 2026-10-06 (operator: "copy
+the same concept we made for gin rummy super videos ... for word match ... from
+now on"). Everything asset-specific -- the renderer's brand preset, the game's
+name, the end-card title, the band zoom, the hooks and the bodies -- is read
+from that block, and a block that omits a key gets Gin Rummy Super's behaviour
+exactly as it was, so its renders are byte-for-byte unchanged.
 
 OPERATOR, 2026-10-04: "these instructions will become the basic strategy default
 for video posts for the gin rummy super". The instructions are
@@ -111,18 +120,22 @@ class CutPlan:
     hook_dur: float
     shows: str
     angle: str
+    # Read from the asset record; the defaults are Gin Rummy Super's so a plan
+    # built without them (a test, an older caller) describes what it always did.
+    game: str = "Gin Rummy Super"
+    end_title: str = "Gin Rummy Super - Play Now!"
 
     def describe(self) -> str:
         """What the post shows, stated as fact, for the copywriter's brief."""
         kind = "Instagram Story (9-12 seconds)" if self.story else "vertical Reel"
         beats = ", ".join(f'"{b["text"]}"' for b in self.beats)
         return (
-            f"A {kind} for Gin Rummy Super. It opens on a {self.hook_dur:.1f}-"
+            f"A {kind} for {self.game}. It opens on a {self.hook_dur:.1f}-"
             f"second licensed stock clip ({self.hook.archetype.replace('_', ' ')}) "
             f'with the on-screen text "{self.hook.text}". It then cuts to real '
             f"gameplay: {self.shows}. Headline on screen: \"{self.headline}\"; "
             f"big captions during play: {beats}. It ends on a card reading "
-            f'"Gin Rummy Super - Play Now!" and "Game link in Bio" with a QR code. '
+            f'"{self.end_title}" and "Game link in Bio" with a QR code. '
             f"The person or animal in the opening clip is stock footage, not a "
             f"player: never describe them as one or quote them."
         )
@@ -131,6 +144,21 @@ class CutPlan:
 def _config(asset_slug: str) -> dict[str, Any] | None:
     block = compliance.load_asset_record(asset_slug).get("video_cut")
     return block if isinstance(block, dict) else None
+
+
+def _game_and_title(asset_slug: str, cfg: dict[str, Any]) -> tuple[str, str]:
+    """
+    The game's name for the brief and the end card's title line.
+
+    `video_cut.game_name` wins, else the record's `name`; `video_cut.end_title`
+    wins, else "<game> - Play Now!". Gin Rummy Super sets neither, and its
+    record's name gives exactly the strings this module used to hard-code.
+    """
+    game = str(cfg.get("game_name") or "").strip()
+    if not game:
+        game = str(compliance.load_asset_record(asset_slug).get("name") or asset_slug)
+    title = str(cfg.get("end_title") or "").strip() or f"{game} - Play Now!"
+    return game, title
 
 
 def cuts(asset_slug: str, kind: str) -> bool:
@@ -302,6 +330,8 @@ def plan_for(
         asset_slug, [hook.text, headline, *(str(b.get("text", "")) for b in beats)]
     )
     hook_dur = min(hook.trim_dur, STORY_HOOK_MAX_S) if story else hook.trim_dur
+    game, end_title = _game_and_title(asset_slug, cfg)
+    _require_clean_on_screen(asset_slug, [end_title])
     key = f"{body_id}{'s' if story else ''}:{hook.hook_id}:{headline_index % len(headlines)}"
     return CutPlan(
         key=key,
@@ -316,6 +346,8 @@ def plan_for(
         hook_dur=hook_dur,
         shows=str(body.get("shows") or ""),
         angle=str(body.get("angle") or ""),
+        game=game,
+        end_title=end_title,
     )
 
 
@@ -367,8 +399,16 @@ def render(
         "out": str(out),
         "logo": str(logo) if logo.is_file() else None,
         "transition": str(cfg.get("transition") or "fadewhite"),
-        "brand": "grs",
+        # The renderer's colour/title preset (grs_video_builder.BRANDS).
+        "brand": str(cfg.get("brand") or "grs"),
     }
+    # Set only when the record asks, so an asset that omits them renders with
+    # the renderer's own defaults exactly as before (zoom 1.2, the preset's
+    # title). Word Match's 848x384 captures need zoom <= 1.1 to stay sharp.
+    if cfg.get("zoom") is not None:
+        job["zoom"] = float(cfg["zoom"])
+    if cfg.get("end_title"):
+        job["end_title"] = plan.end_title
     result = builder.build(job, argparse.Namespace(keep_temp=False))
     hook_s = float(result.get("hook_s") or plan.hook_dur)
     body_s = float(result.get("body_s") or plan.body_dur)
