@@ -155,6 +155,31 @@ class Puzzle:
     def can_knock(self) -> bool:
         return self.deadwood_after <= 10
 
+    def plain_explanation(self) -> str:
+        """The answer in words only -- no suit glyphs -- for body type and copy."""
+        plural = {"A": "aces", "J": "jacks", "Q": "queens", "K": "kings", "6": "sixes"}
+        parts = []
+        for meld in self.melds_after:
+            cards = sorted(meld, key=lambda c: c.rank)
+            if len({c.rank for c in cards}) == 1:
+                label = cards[0].label
+                parts.append(f"a set of {plural.get(label, label + 's')}")
+            else:
+                parts.append(
+                    f"a {'-'.join(c.label for c in cards)} run of {SUIT_NAME[cards[0].suit]}"
+                )
+        kept = ", ".join(parts[:-1]) + (" and " if len(parts) > 1 else "") + parts[-1]
+        outcome = (
+            "that's gin" if self.deadwood_after == 0
+            else f"you're left with {self.deadwood_after} deadwood"
+            + (", low enough to knock" if self.can_knock else "")
+        )
+        return (
+            f"Throw the {self.answer.spoken()}. You keep {kept}, and {outcome}. "
+            f"Throwing the {self.runner_up.spoken()} instead leaves "
+            f"{self.runner_up_deadwood}."
+        )
+
     def explanation(self) -> str:
         groups = "; ".join(
             " ".join(str(c) for c in sorted(m, key=lambda c: (c.suit, c.rank)))

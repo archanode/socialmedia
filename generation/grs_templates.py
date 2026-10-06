@@ -358,3 +358,208 @@ def render_moment(kit: Any, frame: pathlib.Path, m: dict[str, Any], out: pathlib
     out.parent.mkdir(parents=True, exist_ok=True)
     base.save(out, quality=95)
     return out
+
+
+# --------------------------------------------------------------------------- 2026-10-06, round 2
+#
+# Operator: "add to the templates carousels, tag posts as well ... the full list
+# of 15 room names (Room Ladder), posts dedicated to all the different mini
+# games". The fifteen rooms are the playbook's own list (image.md section 4,
+# "a real, legible ladder"). Mini-games are drawn ONLY from reviewed recording
+# windows -- the video poker table and the paid prize wheel are rejected in
+# `gameplay.video` and can never reach a frame here.
+
+ROOMS = (
+    "Amateur", "Rookie", "Novice", "Expert", "Pro", "Champion", "Exclusive",
+    "Card Shark", "All Star", "Epic", "Premiere", "Prestige", "Elite", "Master",
+    "Legend",
+)
+
+
+def _page(img: Image.Image, k: _Kit, page: int | None, pages: int | None) -> None:
+    """Carousel page marker top-right, and a swipe cue on every slide but the last."""
+    if not page or not pages:
+        return
+    d = ImageDraw.Draw(img)
+    f = k.font("body", 30)
+    label = f"{page}/{pages}"
+    tw = d.textlength(label, font=f)
+    d.rounded_rectangle([W - MARGIN - tw - 36, 22, W - MARGIN, 72], radius=25, fill=k.p["purple_deep"])
+    d.text((W - MARGIN - tw - 18, 30), label, font=f, fill=k.p["white"])
+    if page < pages:
+        # The arrow is DRAWN: Lilita One has no arrow glyph and renders nothing.
+        cue = "Swipe"
+        cf = k.font("head", 40)
+        cw = d.textlength(cue, font=cf)
+        ax = W - MARGIN - 34
+        ay = H - MARGIN - 60
+        d.text((ax - 14 - cw, H - MARGIN - 82), cue, font=cf, fill=k.p["gold"])
+        d.polygon([(ax, ay - 16), (ax + 30, ay), (ax, ay + 16)], fill=k.p["gold"])
+
+
+def render_room_ladder(kit: Any, ladder: dict[str, Any], out: pathlib.Path,
+                       *, page: int | None = None, pages: int | None = None) -> pathlib.Path:
+    """Archetype 4: the fifteen rooms as a ladder, Amateur at the bottom."""
+    k = _Kit(kit)
+    img = _ground(k)
+    d = ImageDraw.Draw(img)
+    font, lines = _fit(d, ladder["hook"], k, "head", 76, W - 2 * MARGIN, 2)
+    y = _text_block(d, lines, font, y=MARGIN + 6, fill=k.p["white"])
+    top, bottom = y + 24, H - MARGIN - 150
+    n = len(ROOMS)
+    step = (bottom - top) / n
+    pill_h = int(step * 0.78)
+    highlight = set(ladder.get("highlight", ()))
+    rf = k.font("head", int(pill_h * 0.62))
+    for i, room in enumerate(reversed(ROOMS)):  # Legend first, at the top
+        py = int(top + i * step)
+        width = 380 + int(i * 22)                 # wider toward the bottom, like a ladder
+        x0 = (W - width) // 2
+        hot = room in highlight
+        d.rounded_rectangle([x0, py, x0 + width, py + pill_h], radius=pill_h // 2,
+                            fill=k.p["gold"] if hot else k.p["purple"])
+        tw = d.textlength(room, font=rf)
+        d.text(((W - tw) / 2, py + pill_h * 0.12), room, font=rf,
+               fill=k.p["ink"] if hot else k.p["white"])
+    _footer(img, k, cta=ladder.get("cta", "Name your room"))
+    _page(img, k, page, pages)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    img.save(out, quality=95)
+    return out
+
+
+def render_who_taught(kit: Any, t: dict[str, Any], out: pathlib.Path) -> pathlib.Path:
+    """Archetype 5 as a tag post: warm, text-led, names the relationships."""
+    from generation.gin_rules import parse
+
+    k = _Kit(kit)
+    img = _ground(k)
+    d = ImageDraw.Draw(img)
+    # A loose fan of real cards low in the frame, behind nothing.
+    for i, card in enumerate(parse(t.get("fan", "KH QH JH 10H 9H"))):
+        face = _card(k, card, 170).rotate(24 - i * 12, expand=True, resample=Image.BICUBIC)
+        img.paste(face, (W // 2 - 400 + i * 130, H - MARGIN - 430 + abs(i - 2) * 26), face)
+    font, lines = _fit(d, t["hook"], k, "head", 96, W - 2 * MARGIN, 4)
+    y = _text_block(d, lines, font, y=MARGIN + 20, fill=k.p["white"])
+    if t.get("sub"):
+        sf, sl = _fit(d, t["sub"], k, "body", 42, W - 2 * MARGIN, 3)
+        y = _text_block(d, sl, sf, y=y + 20, fill=k.p["gold"], gap=1.25)
+    chips = t.get("chips", ["Grandma", "Mom", "Dad", "An aunt", "A neighbour"])
+    cf = k.font("body", 36)
+    widths = [d.textlength(c, font=cf) + 56 for c in chips]
+    rows: list[list[tuple[str, float]]] = []
+    row: list[tuple[str, float]] = []
+    rw = 0.0
+    for c, w_ in zip(chips, widths):
+        if rw + w_ > W - 2 * MARGIN and row:
+            rows.append(row)
+            row, rw = [], 0.0
+        row.append((c, w_))
+        rw += w_ + 16
+    rows.append(row)
+    cy = y + 34
+    for row in rows:
+        total = sum(w_ for _, w_ in row) + 16 * (len(row) - 1)
+        x = (W - total) / 2
+        for c, w_ in row:
+            d.rounded_rectangle([x, cy, x + w_, cy + 64], radius=32, outline=k.p["gold"], width=3,
+                                fill=k.p["purple_deep"])
+            d.text((x + 28, cy + 11), c, font=cf, fill=k.p["white"])
+            x += w_ + 16
+        cy += 80
+    _footer(img, k, cta=t.get("cta", "Tag them below"))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    img.save(out, quality=95)
+    return out
+
+
+def render_minigame(kit: Any, frame: pathlib.Path, g: dict[str, Any], out: pathlib.Path,
+                    *, page: int | None = None, pages: int | None = None) -> pathlib.Path:
+    """A mini-game spotlight: its name, a real frame, one plain line."""
+    render_moment(kit, frame, {"headline": g["headline"], "sub": g.get("sub", "")}, out)
+    k = _Kit(kit)
+    img = Image.open(out).convert("RGB")
+    d = ImageDraw.Draw(img)
+    kf = k.font("body", 30)
+    kicker = f"MINI-GAME · {g['name'].upper()}"
+    tw = d.textlength(kicker, font=kf)
+    d.rounded_rectangle([MARGIN, 18, MARGIN + tw + 48, 66], radius=24, fill=k.p["gold"])
+    d.text((MARGIN + 24, 24), kicker, font=kf, fill=k.p["ink"])
+    _page(img, k, page, pages)
+    img.save(out, quality=95)
+    return out
+
+
+def render_puzzle_answer(kit: Any, puzzle: Puzzle, out: pathlib.Path,
+                         *, page: int | None = None, pages: int | None = None) -> pathlib.Path:
+    """Carousel slide 2: the answer, the hand regrouped into its melds."""
+    k = _Kit(kit)
+    img = _ground(k)
+    d = ImageDraw.Draw(img)
+    font, lines = _fit(d, f"Throw the {puzzle.answer.spoken()}.", k, "head", 84, W - 2 * MARGIN, 2)
+    y = _text_block(d, lines, font, y=MARGIN + 40, fill=k.p["gold"])
+    eleven = [*puzzle.hand, puzzle.drawn]
+    kept = [c for c in eleven if c != puzzle.answer]
+    melded = [sorted(m, key=lambda c: (c.suit, c.rank)) for m in puzzle.melds_after]
+    loose = sorted((c for c in kept if not any(c in m for m in puzzle.melds_after)), key=lambda c: c.rank)
+    groups = melded + ([loose] if loose else [])
+    cw = 112
+    gy = y + 30
+    lf = k.font("body", 32)
+    for gi, group in enumerate(groups):
+        is_loose = bool(loose) and gi == len(groups) - 1
+        label = "Deadwood" if is_loose else ("Set" if len({c.rank for c in group}) == 1 else "Run")
+        d.text((MARGIN, gy + 58), label, font=lf, fill=k.p["gold"] if is_loose else k.p["white"])
+        x = MARGIN + 200
+        for c in group:
+            face = _card(k, c, cw)
+            img.paste(face, (x, gy), face)
+            x += cw + 10
+        gy += int(cw * 1.4) + 22
+    big = k.font("head", 88)
+    res = "Gin!" if puzzle.deadwood_after == 0 else f"{puzzle.deadwood_after} deadwood. Knock."
+    d.text(((W - d.textlength(res, font=big)) / 2, gy + 10), res, font=big, fill=k.p["white"])
+    _footer(img, k)
+    _page(img, k, page, pages)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    img.save(out, quality=95)
+    return out
+
+
+def render_text_slide(kit: Any, s: dict[str, Any], out: pathlib.Path,
+                      *, page: int | None = None, pages: int | None = None) -> pathlib.Path:
+    """A carousel title / explanation / closing slide: kicker, headline, body, CTA."""
+    k = _Kit(kit)
+    img = _ground(k)
+    d = ImageDraw.Draw(img)
+    y = MARGIN + 90
+    if s.get("kicker"):
+        kf = k.font("body", 36)
+        d.text(((W - d.textlength(s["kicker"], font=kf)) / 2, y), s["kicker"], font=kf, fill=k.p["gold"])
+        y += 70
+    font, lines = _fit(d, s["headline"], k, "head", 110, W - 2 * MARGIN, 4)
+    y = _text_block(d, lines, font, y=y, fill=k.p["white"])
+    if s.get("body"):
+        bf, bl = _fit(d, s["body"], k, "body", 46, W - 2 * MARGIN - 40, 7)
+        _text_block(d, bl, bf, y=y + 40, fill=k.p["white"], gap=1.32)
+    _footer(img, k, cta=s.get("cta"))
+    _page(img, k, page, pages)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    img.save(out, quality=95)
+    return out
+
+
+def as_story(kit: Any, still: pathlib.Path, out: pathlib.Path) -> pathlib.Path:
+    """Any 4:5 template on a 9:16 Story ground, inside the Stories safe zones."""
+    k = _Kit(kit)
+    sw, sh = 1080, 1920
+    ground = Image.new("RGB", (sw, sh), k.p["ink"])
+    card = Image.open(still).convert("RGB")
+    # Stories safe zones: ~250px top (profile bar), ~340px bottom (reply bar).
+    top, bottom = 250, sh - 340
+    scale = min((bottom - top) / card.height, sw / card.width)
+    card = card.resize((int(card.width * scale), int(card.height * scale)), Image.LANCZOS)
+    ground.paste(card, ((sw - card.width) // 2, top + (bottom - top - card.height) // 2))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    ground.save(out, quality=95)
+    return out
