@@ -1,6 +1,5 @@
 """
-Gin Rummy Super's image strategy: WHICH template each image post uses, and
-building it.
+The image-template rotation: WHICH template each image post uses, and building it.
 
 OPERATOR, 2026-10-06: "you constantly do the same concept of an image post ...
 i want you to build a strategy and tactics for 6 different image post templates
@@ -9,6 +8,18 @@ carousels, tag posts as well". The strategy itself -- templates, weekly
 targets, content banks -- lives in the asset record under `image_templates`;
 this module is the rotation that reads it and the builder that turns one
 choice into slides.
+
+BUILT FOR GIN RUMMY SUPER, NOW ANY ASSET (operator, same day): "same template
+concepts we made for gin rummy super ... i want for word match" and "for
+clickbid i want now a collection of templates for image posts/carousels,
+questions and many different types of posts". The name stays (the stage
+imports it by this name and another engineer owns that file); nothing in the
+rotation is Gin Rummy Super's any more. What differs per asset is in its
+record: the templates it uses (`targets_per_week`), its banks, and its LOOK
+(`theme`, `motif`, `kickers`, `footnote` -- see `grs_templates.Look`).
+Templates that only make sense for one product register for that asset alone
+(`REGISTRY[...].assets`): the computed gin hand needs gin rules, the word puzzle
+needs a letter set.
 
 WHY A RULE AND NOT A MODEL. The calendar decides THAT an image goes out on a
 day and in which format; a prompt deciding which template it is would drift
@@ -22,8 +33,9 @@ each bank entry as an attribute of its own.
 
 WHAT IS DRAWN AND WHAT IS NOT. Every template here is drawn by
 `generation.grs_templates` from the brand kit (no model, no credits) except
-`phone_in_hand`, the old concept, which stays on the vendor lane and is capped by
-its target. Carousels take only FEED slots and publish to Instagram only.
+those an asset lists under `vendor_templates` (GRS's `phone_in_hand`), which
+stay on the vendor lane, capped by their target. Carousels take only FEED slots
+and publish to Instagram only.
 """
 
 from __future__ import annotations
@@ -32,7 +44,7 @@ import dataclasses
 import datetime as dt
 import pathlib
 import subprocess
-from typing import Any
+from typing import Any, Callable
 
 from generation import compliance
 
@@ -46,12 +58,17 @@ TERMINAL_UNUSED = ("cancelled", "declined", "discarded")
 #: layout every time; hashing the whole frame measures the layout and refuses
 #: distinct posts as duplicates (13 of 780 puzzle pairs at 256 bits, measured
 #: 2026-10-06), while the region that CHANGES separates them (0 of 780, closest
-#: 6, a re-encode 2). `tests/test_grs_image_lane.py` measures every bank entry.
+#: 6, a re-encode 2). `tests/test_*_image_lane.py` measure every bank entry.
+#: `word_puzzle`'s region is the card's own tile band (`puzzle_card.tile_band`),
+#: which moves with the layout rather than being a box written out here.
 PHASH_REGION: dict[str, tuple[int, int, int, int]] = {
     "hand_puzzle": (60, 420, 1020, 1120),
     "puzzle_carousel": (60, 420, 1020, 1120),
 }
 TEXT_REGION = (0, 0, 1080, 1150)
+
+#: Templates whose bank key is the content item id: a new puzzle per item.
+SEEDED = frozenset({"hand_puzzle", "puzzle_carousel", "word_puzzle", "word_puzzle_carousel", "longest_word"})
 
 
 @dataclasses.dataclass(frozen=True)
@@ -91,6 +108,20 @@ def parse_template_id(value: str | None) -> tuple[str, str] | None:
     return None
 
 
+def copy_rules(asset_slug: str) -> str | None:
+    """
+    The asset's own caption rules for template posts, or None (GRS: the stage's).
+
+    `orchestrator/stages/generation_stage.TEMPLATE_COPY_RULES` was written for
+    Gin Rummy Super (her persona, its card emoji). Until the stage reads this,
+    `build` puts the same text at the top of `describe`, so a Word Match or
+    ClickBid caption is told its own voice first.
+    """
+    value = (config(asset_slug) or {}).get("copy_rules")
+    return " ".join(str(value).split()) if value else None
+
+
+#: template -> the bank (list in the asset record) its keys come from.
 _BANK = {
     "rule_card": "rule_cards",
     "two_option": "two_option",
@@ -101,6 +132,15 @@ _BANK = {
     "moment": "moments",
     "minigame": "minigames",
     "teach_carousel": "teach_carousels",
+    "word_duel": "word_duels",
+    "which_game": "which_game",
+    "straight_answer": "straight_answers",
+    "step_card": "step_cards",
+    "no_app": "no_app",
+    "wallet_spotlight": "wallet_spotlight",
+    "product_screen": "product_screens",
+    "how_it_works": "how_it_works",
+    "faq_carousel": "faq_carousels",
 }
 
 
@@ -143,6 +183,7 @@ def choose(
     cfg = config(asset_slug) or {}
     targets: dict[str, float] = {k: float(v) for k, v in (cfg.get("targets_per_week") or {}).items()}
     carousels = set(cfg.get("carousels") or ())
+    vendor = set(cfg.get("vendor_templates") or ())
     fmt = str(content_format or "single_image").lower()
     ref = planned_for or dt.datetime.now(dt.timezone.utc)
     history = _history(conn, asset_id, item_id, ref - dt.timedelta(days=60))
@@ -161,6 +202,8 @@ def choose(
             continue
         if template in carousels and (fmt != "single_image" or not carousel_routable):
             continue    # carousels are feed posts; Stories take single templates
+        if template not in vendor and not registered(template, asset_slug):
+            continue    # a template this asset cannot draw is never chosen
         if template in _BANK and not _bank(cfg, template):
             continue
         eligible.append(template)
@@ -177,9 +220,9 @@ def choose(
 
     template = sorted(eligible, key=lambda t: (-deficit(t), last_used(t), t))[0]
 
-    if template in ("hand_puzzle", "puzzle_carousel"):
+    if template in SEEDED:
         return template, str(item_id)          # the seed: a new puzzle per item
-    if template == "phone_in_hand":
+    if template in vendor:
         return template, "vendor"
     if template == "minigame_carousel":
         return template, "tour"
@@ -198,7 +241,7 @@ def pick_key(bank: list[dict[str, Any]], template: str, history: list[tuple[str,
     return sorted(bank, key=lambda e: (uses[e["key"]], seen.get(e["key"], floor), bank.index(e)))[0]["key"]
 
 
-# --------------------------------------------------------------------------- building
+# --------------------------------------------------------------------------- media
 
 
 def _entry(cfg: dict[str, Any], template: str, key: str) -> dict[str, Any]:
@@ -224,11 +267,558 @@ def _frame(asset_slug: str, file: str, t: float, out: pathlib.Path) -> pathlib.P
     return out
 
 
+def _screen(asset_slug: str, name: str) -> pathlib.Path:
+    """
+    One screenshot the asset's creative manifest LISTS and does not refuse.
+
+    The manifest (`config/assets/creatives/<slug>.yaml`) is the review: every
+    entry was opened and described, and refusals carry their reason. A file
+    that is only in the folder has not been looked at, so it is refused here
+    too. The lane may refuse MORE than the manifest (`screen_refusals`, e.g.
+    ClickBid's screenshots that carry earnings figures), never less.
+    """
+    from generation.gameplay import manifest_for, rejected_files
+
+    cfg = config(asset_slug) or {}
+    if name in rejected_files(asset_slug) or name in set(cfg.get("screen_refusals") or ()):
+        raise ValueError(f"{name} is a refused screenshot for {asset_slug}")
+    for c in manifest_for(asset_slug):
+        if c.path.as_posix().endswith("/" + name) or c.path.name == name:
+            if not c.path.is_file():
+                raise ValueError(f"{c.path} is listed but missing")
+            return c.path
+    raise ValueError(f"{name} is not a reviewed screenshot for {asset_slug}")
+
+
+def _media(asset_slug: str, e: dict[str, Any], out: pathlib.Path) -> pathlib.Path:
+    if e.get("screen"):
+        return _screen(asset_slug, str(e["screen"]))
+    return _frame(asset_slug, e["file"], float(e["t"]), out)
+
+
 def _crop(still: pathlib.Path, box: tuple[int, int, int, int], out: pathlib.Path) -> pathlib.Path:
     from PIL import Image
 
     Image.open(still).convert("RGB").crop(box).save(out, quality=95)
     return out
+
+
+# --------------------------------------------------------------------------- the look
+
+
+def look_for(kit: Any, asset_slug: str) -> Any:
+    """The asset's `Look`, or the bare kit for an asset that declares none (GRS)."""
+    from generation import grs_templates as T
+
+    cfg = config(asset_slug) or {}
+    if not any(cfg.get(k) for k in ("theme", "motif", "kickers", "footnote", "icon")):
+        return kit
+    icon = cfg.get("icon")
+    return T.Look(
+        kit=kit,
+        theme=dict(cfg.get("theme") or {}),
+        motif=str(cfg.get("motif") or "cards"),
+        kickers=dict(cfg.get("kickers") or {}),
+        footnote=cfg.get("footnote"),
+        icon=(REPO / str(icon)) if icon else None,
+    )
+
+
+# --------------------------------------------------------------------------- builders
+
+
+@dataclasses.dataclass
+class _Ctx:
+    look: Any
+    asset_slug: str
+    cfg: dict[str, Any]
+    work: pathlib.Path
+    story: bool
+    extra: dict[str, Any]
+    name: str
+    #: A builder may draw its own 9:16 Story and its own duplicate-gate stills.
+    story_slide: pathlib.Path | None = None
+    stills: tuple[pathlib.Path, ...] | None = None
+
+
+Builder = Callable[[_Ctx, str], tuple[list[pathlib.Path], str]]
+
+
+@dataclasses.dataclass(frozen=True)
+class _Reg:
+    build: Builder
+    assets: frozenset[str] | None = None     # None: any asset with a bank
+
+
+REGISTRY: dict[str, _Reg] = {}
+
+
+def register(name: str, *, assets: tuple[str, ...] | None = None) -> Callable[[Builder], Builder]:
+    def deco(fn: Builder) -> Builder:
+        REGISTRY[name] = _Reg(fn, frozenset(assets) if assets else None)
+        return fn
+    return deco
+
+
+def registered(template: str, asset_slug: str) -> bool:
+    reg = REGISTRY.get(template)
+    return reg is not None and (reg.assets is None or asset_slug in reg.assets)
+
+
+def _T():
+    from generation import grs_templates as T
+
+    return T
+
+
+# ----- Gin Rummy Super only ------------------------------------------------------
+
+
+@register("hand_puzzle", assets=("ginrummysuper",))
+def _hand_puzzle(c: _Ctx, key: str):
+    from generation.gin_rules import discard_puzzle
+
+    T = _T()
+    puzzle = discard_puzzle(int(key))
+    loose = len(puzzle.hand) + 1 - 1 - sum(len(m) for m in puzzle.melds_after)
+    c.extra["puzzle_answer"] = puzzle.plain_explanation()
+    c.extra["puzzle_options"] = [puzzle.answer.spoken(), puzzle.runner_up.spoken()]
+    hook = "You're one card from gin. Which one goes?" if loose == 1 else "Which card do you throw?"
+    slides = [T.render_hand_puzzle(c.look, puzzle, c.work / "s1.jpg", hook=hook)]
+    describe = (
+        f"A drawn gin rummy hand on a green table: ten cards held plus the card just drawn "
+        f"({puzzle.drawn.spoken()}), under the question \"{hook}\". The answer is NOT on the "
+        f"image and must NOT appear or be hinted in the caption. Invite people to call their "
+        f"discard in the comments, for example: \"{c.extra['puzzle_options'][0]}, or the "
+        f"{c.extra['puzzle_options'][1]}?\" -- name both, never say which is right, and ask for "
+        f"her reasoning rather than a one-word answer. Do "
+        f"not say how close the hand is to gin or how much deadwood it holds."
+    )
+    return slides, describe
+
+
+@register("puzzle_carousel", assets=("ginrummysuper",))
+def _puzzle_carousel(c: _Ctx, key: str):
+    from generation.gin_rules import discard_puzzle
+
+    T = _T()
+    puzzle = discard_puzzle(int(key))
+    c.extra["puzzle_answer"] = puzzle.plain_explanation()
+    c.extra["puzzle_options"] = [puzzle.answer.spoken(), puzzle.runner_up.spoken()]
+    hook = "Which card goes? Answer on the next slide."
+    slides = [
+        T.render_hand_puzzle(c.look, puzzle, c.work / "s1.jpg", hook=hook),
+        T.render_puzzle_answer(c.look, puzzle, c.work / "s2.jpg", page=2, pages=3),
+        T.render_text_slide(
+            c.look, {"kicker": "WHY IT WORKS", "headline": "Keep the melds, drop the loner.",
+                     "body": puzzle.plain_explanation(), "cta": "Did you get it?"},
+            c.work / "s3.jpg", page=3, pages=3),
+    ]
+    describe = (
+        "A three-slide carousel. Slide 1: a drawn gin rummy hand and the question "
+        "\"Which card goes?\". Slide 2: the answer, the hand regrouped into its melds. "
+        f"Slide 3: why -- {puzzle.plain_explanation()} Ask people to guess before they "
+        "swipe and to say in the comments whether they got it."
+    )
+    return slides, describe
+
+
+@register("room_ladder", assets=("ginrummysuper",))
+def _room_ladder(c: _Ctx, key: str):
+    e = _entry(c.cfg, "room_ladder", key)
+    slides = [_T().render_room_ladder(c.look, e, c.work / "s1.jpg")]
+    return slides, (
+        f"The fifteen Gin Rummy Super rooms drawn as a ladder, Amateur at the bottom and Legend "
+        f"at the top, with {', '.join(e.get('highlight', []))} highlighted, under \"{e['hook']}\". "
+        f"Ask where she is on the ladder and where she's headed. Never imply money or luck; rooms are about skill.")
+
+
+@register("minigame", assets=("ginrummysuper",))
+def _minigame(c: _Ctx, key: str):
+    e = _entry(c.cfg, "minigame", key)
+    frame = _frame(c.asset_slug, e["file"], float(e["t"]), c.work / "frame.png")
+    slides = [_T().render_minigame(c.look, frame, e, c.work / "s1.jpg")]
+    return slides, (
+        f"A real frame of the {e['name']} bonus in Gin Rummy Super, shown before anything is "
+        f"revealed: \"{e['headline']}\" {e.get('sub', '')} Describe the feature; never mention "
+        f"luck, prizes, amounts or winning.")
+
+
+@register("minigame_carousel", assets=("ginrummysuper",))
+def _minigame_carousel(c: _Ctx, key: str):
+    T = _T()
+    games = list(c.cfg.get("minigames") or [])
+    n = len(games) + 1
+    slides = [T.render_text_slide(
+        c.look, {"kicker": "BETWEEN HANDS", "headline": "Little extras in Gin Rummy Super",
+                 "body": "Free to play, between your hands. Swipe to see them."}, c.work / "s1.jpg", page=1, pages=n)]
+    for i, g in enumerate(games, 2):
+        frame = _frame(c.asset_slug, g["file"], float(g["t"]), c.work / f"frame{i}.png")
+        slides.append(T.render_minigame(c.look, frame, g, c.work / f"s{i}.jpg", page=i, pages=n))
+    return slides, ("A carousel touring the free bonus features between hands: "
+                    + ", ".join(g["name"] for g in games)
+                    + ". Each is shown before anything is revealed. Describe the features; never mention "
+                      "luck, prizes, amounts or winning.")
+
+
+# ----- Word Match only: the word puzzle, from the drawn puzzle lane ------------------
+
+
+def _letter_set(key: str):
+    from generation import letter_sets
+
+    return letter_sets.letter_set_for(int(key))
+
+
+def _answer_set(key: str):
+    """
+    A letter set whose all-tiles answer is a COMMON word, for posts that print it.
+
+    `letter_set_for` draws pangrams from ENABLE, which is defensible but
+    includes words like HAGRIDE and COQUETS -- correct, and a poor reveal. A post
+    that SHOWS the answer walks a deterministic sequence of seeds (`<id>:0`,
+    `<id>:1`, ...) until the pangram is on the common-words display list
+    (`story_concepts.load_display_words`). Same item, same set, always.
+    """
+    from generation import letter_sets, story_concepts
+
+    common = story_concepts.load_display_words() or frozenset()
+    for attempt in range(60):
+        ls = letter_sets.letter_set_for(f"{key}:{attempt}")  # type: ignore[arg-type]
+        if ls.pangram.lower() in common:
+            return ls
+    return letter_sets.letter_set_for(int(key))
+
+
+def _found_words(ls: Any, *, n: int = 3) -> list[str]:
+    """A few common words from the set, longest first, never the answer itself."""
+    from generation import story_concepts
+
+    common = story_concepts.load_display_words() or frozenset()
+    words = [w for w in ls.solutions if w in common and w != ls.pangram and 4 <= len(w) <= 6]
+    words.sort(key=lambda w: (-len(w), w))
+    return [w.upper() for w in words[:n]]
+
+
+def _puzzle_card(c: _Ctx, out: pathlib.Path, *, letters: str, headline: str, cta: str | None,
+                 slots: int | None = None, layout: str = "feed") -> pathlib.Path:
+    from generation.puzzle_card import render_puzzle_card
+
+    kit = getattr(c.look, "kit", c.look)
+    return render_puzzle_card(out, layout=layout, brand_kit=kit, letters=letters, headline=headline,
+                              cta=cta, answer_slots=slots)
+
+
+def _band(c: _Ctx, card: pathlib.Path, name: str) -> pathlib.Path:
+    from PIL import Image
+
+    from generation.puzzle_card import tile_band
+
+    out = c.work / f"phash-{name}.jpg"
+    tile_band(Image.open(card).convert("RGB")).save(out, quality=95)
+    return out
+
+
+#: On-image CTAs for the word puzzle. The playbook blueprint's "Best word in the
+#: comments" is close to comment-a-token bait; these ask for her own answer.
+_PUZZLE_CTAS = (
+    "What's the longest word you found?",
+    "Which word did you spot first?",
+    "How many did you get?",
+)
+
+
+def _seeded_pick(options: tuple[str, ...], key: str) -> str:
+    import hashlib
+
+    return options[int(hashlib.sha256(f"wm-cta:{key}".encode()).hexdigest(), 16) % len(options)]
+
+
+@register("word_puzzle", assets=("word-match",))
+def _word_puzzle(c: _Ctx, key: str):
+    """Archetype 1, The Daily Puzzle: seven tiles from the dictionary, the count stated."""
+    from generation import letter_sets
+
+    ls = _letter_set(key)
+    hook, _ = letter_sets.blueprint_copy(ls)
+    cta = _seeded_pick(_PUZZLE_CTAS, key)
+    c.extra["letters"] = ls.letters
+    c.extra["solutions"] = len(ls.solutions)
+    c.extra["pangram"] = ls.pangram.upper()
+    card = _puzzle_card(c, c.work / "s1.jpg", letters=ls.letters, headline=hook, cta=cta)
+    c.stills = (_band(c, card, "s1"),)
+    if c.story:
+        c.story_slide, c.stills = _word_story(c, key, ls, hook, cta)
+    describe = (
+        f"A daily word puzzle: {len(ls.letters)} letter tiles, {' '.join(ls.letters)}, under the "
+        f"hook \"{hook}\". There are {len(ls.solutions)} words of three or more letters in them "
+        f"and one uses every tile. Do NOT state or hint any answer, and do not say how many most "
+        f"people find. Ask for the longest word she found, in her own words."
+    )
+    return [card], describe
+
+
+def _word_story(c: _Ctx, key: str, ls: Any, hook: str, cta: str):
+    """A 9:16 Story: a duel or a ladder when the letters carry one, else the tall card."""
+    from generation import story_concepts
+    from generation.puzzle_card import render_duel_story, render_ladder_story, story_style_for
+
+    kit = getattr(c.look, "kit", c.look)
+    out = c.work / "story.jpg"
+    story = story_concepts.plan_story(int(key), c.asset_slug)
+    style = story_style_for(story_concepts.look_index(int(key)))
+    seed = story_concepts.look_seed(int(key))
+    if isinstance(story, story_concepts.DuelStory):
+        render_duel_story(out, brand_kit=kit, letters=story.letters, yours=story.yours, theirs=story.theirs,
+                          headline=story.headline, cta="Which would you play, and why?", style=style, seed=seed)
+    elif story is not None:
+        render_ladder_story(out, brand_kit=kit, rungs=list(story.rungs), withheld=story.withheld,
+                            headline=story.headline, cta="What's your word for the top rung?",
+                            style=style, seed=seed, letters=story.letters)
+    else:
+        _puzzle_card(c, out, letters=ls.letters, headline=hook, cta=cta, layout="story")
+    return out, (out,)
+
+
+@register("longest_word", assets=("word-match",))
+def _longest_word(c: _Ctx, key: str):
+    """Archetype 2, The Longest Word: the tiles and one empty slot per letter of the answer."""
+    ls = _answer_set(key)
+    n = len(ls.letters)
+    hook = f"{n} letters. One word uses all of them."
+    c.extra["letters"] = ls.letters
+    c.extra["pangram"] = ls.pangram.upper()
+    card = _puzzle_card(c, c.work / "s1.jpg", letters=ls.letters, headline=hook,
+                        cta="Can you fill every slot?", slots=n)
+    c.stills = (_band(c, card, "s1"),)
+    return [card], (
+        f"The Longest Word: {n} letter tiles ({' '.join(ls.letters)}) with {n} empty slots beneath, "
+        f"under \"{hook}\". One real word uses every tile. Do NOT state, spell or hint it. Ask how "
+        f"long it took her, or what her best try was, in her own words.")
+
+
+@register("word_puzzle_carousel", assets=("word-match",))
+def _word_puzzle_carousel(c: _Ctx, key: str):
+    """The Longest Word with its answer on slide 2 -- the pangram the set was built from."""
+    T = _T()
+    ls = _answer_set(key)
+    n = len(ls.letters)
+    answer = ls.pangram.upper()
+    found = _found_words(ls)
+    c.extra["letters"] = ls.letters
+    c.extra["pangram"] = answer
+    # Slides 1-2 are the puzzle card itself, whose headline owns the top band,
+    # so they carry no page pill: the CTA says "swipe" in words instead.
+    s1 = _puzzle_card(c, c.work / "s1.jpg", letters=ls.letters,
+                      headline=f"{n} letters. One word uses all of them. Answer on the next slide.",
+                      cta="Got it? Swipe.", slots=n)
+    s2 = _puzzle_card(c, c.work / "s2.jpg", letters=answer, headline=f"The {n}-letter word: {answer}",
+                      cta="Did you get it? Swipe.")
+    s3 = T.render_text_slide(
+        c.look, {"kicker": "IN THE SAME SEVEN TILES" if n == 7 else "IN THE SAME TILES",
+                 "headline": f"{len(ls.solutions)} words in all",
+                 "tiles": found,
+                 "body": "A few of them. Three letters or longer, every one a real word.",
+                 "cta": "What was your best?"},
+        c.work / "s3.jpg", page=3, pages=3)
+    c.stills = (_band(c, s1, "s1"), _band(c, s2, "s2"), _crop(s3, TEXT_REGION, c.work / "phash-s3.jpg"))
+    return [s1, s2, s3], (
+        f"A three-slide word puzzle carousel. Slide 1: {n} letter tiles ({' '.join(ls.letters)}) with "
+        f"{n} empty slots -- one word uses every tile. Slide 2: the answer, {answer}, spelled in the "
+        f"tiles. Slide 3: there are {len(ls.solutions)} words of three or more letters in the set, "
+        f"with a few shown: {', '.join(found)}. Ask her to guess before swiping and to say whether "
+        f"she got it. Do not put the answer in the caption.")
+
+
+# ----- any asset with a bank ----------------------------------------------------
+
+
+@register("rule_card")
+def _rule_card(c: _Ctx, key: str):
+    e = _entry(c.cfg, "rule_card", key)
+    slides = [_T().render_rule_card(c.look, e, c.work / "s1.jpg")]
+    ex = e.get("example") or {}
+    if "result" in ex:
+        worked = f" Worked example: {ex['text']} {ex['result']}."
+    elif ex.get("tiles"):
+        worked = f" Example on the card: the words {', '.join(ex['tiles'])} drawn as tiles."
+    else:
+        worked = ""
+    if c.asset_slug == "ginrummysuper":
+        return slides, (f"A 'Gin Rummy 101' rule card titled \"{e['title']}\": {e['body']} Worked example: "
+                        f"{e['example']['text']} {e['example']['result']}. Teach plainly; ask a question about it.")
+    return slides, (f"A rule card titled \"{e['title']}\": {e['body']}{worked} State only the rule as "
+                    f"written here. Teach plainly; ask a real question about it.")
+
+
+@register("two_option")
+def _two_option(c: _Ctx, key: str):
+    e = _entry(c.cfg, "two_option", key)
+    slides = [_T().render_two_option(c.look, e, c.work / "s1.jpg")]
+    return slides, (f"A two-option question card: \"{e['question']}\" A: {e['a']}. B: {e['b']}. "
+                    f"Ask which she'd choose and why, in her own words. Never ask her to comment a letter or vote.")
+
+
+@register("which_game")
+def _which_game(c: _Ctx, key: str):
+    e = _entry(c.cfg, "which_game", key)
+    slides = [_T().render_two_option(c.look, e, c.work / "s1.jpg")]
+    return slides, (f"A question card: \"{e['question']}\" One: {e['a']}. Two: {e['b']}. Ask which "
+                    f"kind of game she'd try first and why, in her own words. Name no game or publisher. "
+                    f"Never ask her to comment a number or vote.")
+
+
+@register("this_or_that")
+def _this_or_that(c: _Ctx, key: str):
+    e = _entry(c.cfg, "this_or_that", key)
+    slides = [_T().render_this_or_that(c.look, e, c.work / "s1.jpg")]
+    return slides, (f"A 'This or that?' card. {e['context']} 1: {e['this']}, or 2: {e['that']}. "
+                    f"Ask which one is her, and why. Light and warm. Never ask her to comment a number or vote.")
+
+
+@register("nemesis")
+def _nemesis(c: _Ctx, key: str):
+    e = _entry(c.cfg, "nemesis", key)
+    slides = [_T().render_nemesis(c.look, e, c.work / "s1.jpg")]
+    return slides, (f"A 'nemesis' card: two hands facing off across a green table, \"{e['hook']}\" "
+                    f"({e['left']} vs {e['right']}). Ask her about her own nemesis -- who they are "
+                    f"to her and what makes them so hard to beat. Never ask her to tag anyone.")
+
+
+@register("word_duel")
+def _word_duel(c: _Ctx, key: str):
+    e = _entry(c.cfg, "word_duel", key)
+    slides = [_T().render_nemesis(c.look, e, c.work / "s1.jpg")]
+    return slides, (f"A 1v1 word duel card: your letter tiles spelling {e.get('hand', 'DUEL')} against "
+                    f"an opponent's face-down tiles, under \"{e['hook']}\" ({e['left']} vs {e['right']}). "
+                    f"Ask about the person she always ends up dueling with words -- who they are to her "
+                    f"and the story of one game. Never ask her to tag anyone.")
+
+
+@register("who_taught")
+def _who_taught(c: _Ctx, key: str):
+    e = _entry(c.cfg, "who_taught", key)
+    slides = [_T().render_who_taught(c.look, e, c.work / "s1.jpg")]
+    what = "play gin rummy" if c.asset_slug == "ginrummysuper" else "love words"
+    if c.asset_slug == "ginrummysuper":
+        return slides, (f"A warm, text-led card: \"{e['hook']}\" {e.get('sub', '')} Ask her to tell the story "
+                        f"of who taught her. Never ask her to tag anyone. The post is about the memory, not the sell.")
+    return slides, (f"A warm, text-led card: \"{e['hook']}\" {e.get('sub', '')} Ask her to tell the story "
+                    f"of who taught her to {what}. Never ask her to tag anyone. The post is about the memory, "
+                    f"not the sell.")
+
+
+@register("moment")
+def _moment(c: _Ctx, key: str):
+    e = _entry(c.cfg, "moment", key)
+    media = _media(c.asset_slug, e, c.work / "frame.png")
+    slides = [_T().render_moment(c.look, media, e, c.work / "s1.jpg")]
+    if c.asset_slug == "ginrummysuper":
+        return slides, f"A real frame from a Gin Rummy Super hand, framed: \"{e['headline']}\" {e.get('sub', '')}"
+    return slides, f"A real frame from {c.name}, framed: \"{e['headline']}\" {e.get('sub', '')}".rstrip()
+
+
+@register("product_screen")
+def _product_screen(c: _Ctx, key: str):
+    e = _entry(c.cfg, "product_screen", key)
+    media = _media(c.asset_slug, e, c.work / "frame.png")
+    slides = [_T().render_moment(c.look, media, e, c.work / "s1.jpg")]
+    return slides, (f"A real, uncropped capture of {e.get('shows', 'the ' + c.name + ' site')}, framed under "
+                    f"\"{e['headline']}\" {e.get('sub', '')} Describe only what the screen shows. "
+                    f"State no amount of money.")
+
+
+@register("straight_answer")
+def _straight_answer(c: _Ctx, key: str):
+    e = _entry(c.cfg, "straight_answer", key)
+    slides = [_T().render_straight_answer(c.look, e, c.work / "s1.jpg")]
+    return slides, (f"A straight-answer card. The question people ask: \"{e['question']}\" The answer: "
+                    f"\"{e['answer']}\" {e.get('body', '')} Keep the caption as plain as the card; "
+                    f"ask what else she'd want to know before trying it.")
+
+
+@register("step_card")
+def _step_card(c: _Ctx, key: str):
+    e = _entry(c.cfg, "step_card", key)
+    slides = [_T().render_step_card(c.look, e, c.work / "s1.jpg")]
+    return slides, (f"A single how-it-works step card, step {e['step']}: \"{e['headline']}\" "
+                    f"{e.get('body', '')} Explain this one step plainly; ask a real question about it.")
+
+
+def _statement(template: str):
+    def build(c: _Ctx, key: str):
+        e = _entry(c.cfg, template, key)
+        slides = [_T().render_statement(c.look, e, c.work / "s1.jpg")]
+        points = " ".join(e.get("points") or [])
+        return slides, (f"A plain text-led card with the real brand icon: \"{e['headline']}\" "
+                        f"{e.get('body', '')} {points} Say it as plainly as the card does; ask a real "
+                        f"question.").replace("  ", " ")
+    return build
+
+
+register("no_app")(_statement("no_app"))
+register("wallet_spotlight")(_statement("wallet_spotlight"))
+
+
+def _slides_carousel(template: str):
+    """A carousel built from a bank entry's `slides` list. Each slide has a `style`."""
+    def build(c: _Ctx, key: str):
+        T = _T()
+        e = _entry(c.cfg, template, key)
+        n = len(e["slides"])
+        slides = []
+        for i, s in enumerate(e["slides"], 1):
+            style = s.get("style", "text")
+            out = c.work / f"s{i}.jpg"
+            if style == "step":
+                slides.append(T.render_step_card(c.look, s, out, page=i, pages=n))
+            elif style == "answer":
+                slides.append(T.render_straight_answer(c.look, s, out, page=i, pages=n))
+            elif style == "statement":
+                slides.append(T.render_statement(c.look, s, out, page=i, pages=n))
+            elif style == "screen":
+                media = _media(c.asset_slug, s, c.work / f"frame{i}.png")
+                slides.append(T.render_moment(c.look, media, s, out, page=i, pages=n))
+            else:
+                slides.append(T.render_text_slide(c.look, s, out, page=i, pages=n))
+
+        def line(s: dict[str, Any]) -> str:
+            head = s.get("headline") or s.get("question", "")
+            tail = s.get("body") or s.get("answer", "")
+            note = f" [{s['note']}]" if s.get("note") else ""
+            return f"{head} -- {tail}{note}"
+
+        if c.asset_slug == "ginrummysuper":
+            return slides, (f"A {n}-slide teaching carousel. " + " | ".join(
+                f"Slide {i}: {s['headline']} -- {s.get('body', '')}" for i, s in enumerate(e["slides"], 1))
+                + " Invite people to swipe and to try it in their next hand.")
+        describe = (f"A {n}-slide carousel. " + " | ".join(
+            f"Slide {i}: {line(s)}" for i, s in enumerate(e["slides"], 1))
+            + " Invite people to swipe through.")
+        return slides, describe
+    return build
+
+
+register("teach_carousel")(_slides_carousel("teach_carousel"))
+register("how_it_works")(_slides_carousel("how_it_works"))
+register("faq_carousel")(_slides_carousel("faq_carousel"))
+
+
+# --------------------------------------------------------------------------- build
+
+
+def _neutral(text: str) -> str:
+    """
+    The shared briefs say "she" because GRS's audience is a woman 45+ ([V] in its
+    record). Word Match's record says its demographic is NOT ESTABLISHED and
+    ClickBid's is "All", so their briefs address the reader, not a persona.
+    """
+    import re
+
+    for pat, rep in ((r"\bshe'd\b", "they'd"), (r"\bShe'd\b", "They'd"), (r"\bher own\b", "their own"),
+                     (r"\bshe\b", "they"), (r"\bher\b", "them")):
+        text = re.sub(pat, rep, text)
+    return text.replace("which one is them", "which one they are")
 
 
 def build(
@@ -242,117 +832,33 @@ def build(
 ) -> Built:
     """Render one post. Stories get the single template on a 9:16 ground."""
     from generation import grs_templates as T
-    from generation.gin_rules import discard_puzzle
 
     cfg = config(asset_slug) or {}
+    if not registered(template, asset_slug):
+        raise ValueError(f"{template} is not a drawn template for {asset_slug}")
     work.mkdir(parents=True, exist_ok=True)
     story = str(content_format or "").lower().startswith("story")
-    slides: list[pathlib.Path] = []
-    extra: dict[str, Any] = {}
+    look = look_for(kit, asset_slug)
+    ctx = _Ctx(look=look, asset_slug=asset_slug, cfg=cfg, work=work, story=story, extra={},
+               name=str(cfg.get("copy_name") or "Gin Rummy Super"))
+    slides, describe = REGISTRY[template].build(ctx, key)
 
-    if template in ("hand_puzzle", "puzzle_carousel"):
-        puzzle = discard_puzzle(int(key))
-        loose = len(puzzle.hand) + 1 - 1 - sum(len(m) for m in puzzle.melds_after)
-        extra["puzzle_answer"] = puzzle.plain_explanation()
-        extra["puzzle_options"] = [puzzle.answer.spoken(), puzzle.runner_up.spoken()]
-        if template == "hand_puzzle":
-            hook = "You're one card from gin. Which one goes?" if loose == 1 else "Which card do you throw?"
-            slides.append(T.render_hand_puzzle(kit, puzzle, work / "s1.jpg", hook=hook))
-            describe = (
-                f"A drawn gin rummy hand on a green table: ten cards held plus the card just drawn "
-                f"({puzzle.drawn.spoken()}), under the question \"{hook}\". The answer is NOT on the "
-                f"image and must NOT appear or be hinted in the caption. Invite people to call their "
-                f"discard in the comments, for example: \"{extra['puzzle_options'][0]}, or the "
-                f"{extra['puzzle_options'][1]}?\" -- name both, never say which is right, and ask for "
-                f"her reasoning rather than a one-word answer. Do "
-                f"not say how close the hand is to gin or how much deadwood it holds."
-            )
-        else:
-            hook = "Which card goes? Answer on the next slide."
-            slides.append(T.render_hand_puzzle(kit, puzzle, work / "s1.jpg", hook=hook))
-            slides.append(T.render_puzzle_answer(kit, puzzle, work / "s2.jpg", page=2, pages=3))
-            slides.append(T.render_text_slide(
-                kit, {"kicker": "WHY IT WORKS", "headline": "Keep the melds, drop the loner.",
-                      "body": puzzle.plain_explanation(), "cta": "Did you get it?"},
-                work / "s3.jpg", page=3, pages=3))
-            describe = (
-                "A three-slide carousel. Slide 1: a drawn gin rummy hand and the question "
-                "\"Which card goes?\". Slide 2: the answer, the hand regrouped into its melds. "
-                f"Slide 3: why -- {puzzle.plain_explanation()} Ask people to guess before they "
-                "swipe and to say in the comments whether they got it."
-            )
-    elif template == "rule_card":
-        e = _entry(cfg, template, key)
-        slides.append(T.render_rule_card(kit, e, work / "s1.jpg"))
-        describe = (f"A 'Gin Rummy 101' rule card titled \"{e['title']}\": {e['body']} Worked example: "
-                    f"{e['example']['text']} {e['example']['result']}. Teach plainly; ask a question about it.")
-    elif template == "two_option":
-        e = _entry(cfg, template, key)
-        slides.append(T.render_two_option(kit, e, work / "s1.jpg"))
-        describe = (f"A two-option question card: \"{e['question']}\" A: {e['a']}. B: {e['b']}. "
-                    f"Ask which she'd choose and why, in her own words. Never ask her to comment a letter or vote.")
-    elif template == "this_or_that":
-        e = _entry(cfg, template, key)
-        slides.append(T.render_this_or_that(kit, e, work / "s1.jpg"))
-        describe = (f"A 'This or that?' card. {e['context']} 1: {e['this']}, or 2: {e['that']}. "
-                    f"Ask which one is her, and why. Light and warm. Never ask her to comment a number or vote.")
-    elif template == "nemesis":
-        e = _entry(cfg, template, key)
-        slides.append(T.render_nemesis(kit, e, work / "s1.jpg"))
-        describe = (f"A 'nemesis' card: two hands facing off across a green table, \"{e['hook']}\" "
-                    f"({e['left']} vs {e['right']}). Ask her about her own nemesis -- who they are "
-                    f"to her and what makes them so hard to beat. Never ask her to tag anyone.")
-    elif template == "who_taught":
-        e = _entry(cfg, template, key)
-        slides.append(T.render_who_taught(kit, e, work / "s1.jpg"))
-        describe = (f"A warm, text-led card: \"{e['hook']}\" {e.get('sub', '')} Ask her to tell the story "
-                    f"of who taught her. Never ask her to tag anyone. The post is about the memory, not the sell.")
-    elif template == "room_ladder":
-        e = _entry(cfg, template, key)
-        slides.append(T.render_room_ladder(kit, e, work / "s1.jpg"))
-        describe = (f"The fifteen Gin Rummy Super rooms drawn as a ladder, Amateur at the bottom and Legend "
-                    f"at the top, with {', '.join(e.get('highlight', []))} highlighted, under \"{e['hook']}\". "
-                    f"Ask where she is on the ladder and where she's headed. Never imply money or luck; rooms are about skill.")
-    elif template == "moment":
-        e = _entry(cfg, template, key)
-        frame = _frame(asset_slug, e["file"], float(e["t"]), work / "frame.png")
-        slides.append(T.render_moment(kit, frame, e, work / "s1.jpg"))
-        describe = f"A real frame from a Gin Rummy Super hand, framed: \"{e['headline']}\" {e.get('sub', '')}"
-    elif template == "minigame":
-        e = _entry(cfg, template, key)
-        frame = _frame(asset_slug, e["file"], float(e["t"]), work / "frame.png")
-        slides.append(T.render_minigame(kit, frame, e, work / "s1.jpg"))
-        describe = (f"A real frame of the {e['name']} bonus in Gin Rummy Super, shown before anything is "
-                    f"revealed: \"{e['headline']}\" {e.get('sub', '')} Describe the feature; never mention "
-                    f"luck, prizes, amounts or winning.")
-    elif template == "teach_carousel":
-        e = _entry(cfg, template, key)
-        n = len(e["slides"])
-        for i, s in enumerate(e["slides"], 1):
-            slides.append(T.render_text_slide(kit, s, work / f"s{i}.jpg", page=i, pages=n))
-        describe = (f"A {n}-slide teaching carousel. " + " | ".join(
-            f"Slide {i}: {s['headline']} -- {s.get('body', '')}" for i, s in enumerate(e["slides"], 1))
-            + " Invite people to swipe and to try it in their next hand.")
-    elif template == "minigame_carousel":
-        games = list(cfg.get("minigames") or [])
-        n = len(games) + 1
-        slides.append(T.render_text_slide(
-            kit, {"kicker": "BETWEEN HANDS", "headline": "Little extras in Gin Rummy Super",
-                  "body": "Free to play, between your hands. Swipe to see them."}, work / "s1.jpg", page=1, pages=n))
-        for i, g in enumerate(games, 2):
-            frame = _frame(asset_slug, g["file"], float(g["t"]), work / f"frame{i}.png")
-            slides.append(T.render_minigame(kit, frame, g, work / f"s{i}.jpg", page=i, pages=n))
-        describe = ("A carousel touring the free bonus features between hands: "
-                    + ", ".join(g["name"] for g in games)
-                    + ". Each is shown before anything is revealed. Describe the features; never mention "
-                      "luck, prizes, amounts or winning.")
+    rules = copy_rules(asset_slug)
+    if asset_slug != "ginrummysuper":
+        describe = _neutral(describe)
+    if rules:
+        # Read FIRST: the stage appends Gin Rummy Super's persona after this.
+        describe = f"VOICE FOR THIS POST, which overrides any persona or emoji list below: {rules}\n\n{describe}"
+
+    if ctx.stills is not None:
+        stills = ctx.stills
     else:
-        raise ValueError(f"{template} is not a drawn template")
-
-    region = PHASH_REGION.get(template, TEXT_REGION)
-    stills = tuple(_crop(s, region, work / f"phash-{s.stem}.jpg") for s in slides)
+        region = PHASH_REGION.get(template, TEXT_REGION)
+        stills = tuple(_crop(s, region, work / f"phash-{s.stem}.jpg") for s in slides)
     if story:
         if len(slides) > 1:
             raise ValueError("a Story cannot carry a carousel")
-        slides = [T.as_story(kit, slides[0], work / "story.jpg")]
-    return Built(template, key, tuple(slides), stills, describe, extra)
+        slides = [ctx.story_slide or T.as_story(look, slides[0], work / "story.jpg")]
+        if ctx.story_slide is None:
+            stills = stills[:1]
+    return Built(template, key, tuple(slides), tuple(stills), describe, ctx.extra)
