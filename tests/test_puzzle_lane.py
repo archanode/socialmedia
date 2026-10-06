@@ -288,9 +288,11 @@ def test_only_the_asset_that_declared_it_is_routed_to_the_drawn_lane():
     """
     from orchestrator.stages.generation_stage import puzzle_formats_for
 
-    assert puzzle_formats_for("word-match") == frozenset(
-        {"single_image", "story_image"}
-    )
+    # EMPTIED 2026-10-06 (operator): Word Match's drawn puzzle is now a
+    # template inside the image rotation (`generation/grs_image_lane.py`,
+    # `word_puzzle`), which the stage reaches only when this lane declines.
+    # The isolation property still holds: an empty list routes nothing here.
+    assert puzzle_formats_for("word-match") == frozenset()
     assert puzzle_formats_for("ginrummysuper") == frozenset()
     assert puzzle_formats_for("clickbid") == frozenset()
     # An asset with no record at all is "not configured", not an error: the
