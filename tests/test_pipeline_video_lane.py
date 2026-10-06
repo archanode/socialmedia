@@ -982,8 +982,13 @@ def test_the_cover_frame_is_persisted_on_the_variant_row(
 
 
 def test_a_unanimous_panel_reject_blocks_the_video_end_to_end(
-    asset_and_item, db_conn, clip_files, tmp_path
+    asset_and_item, db_conn, clip_files, tmp_path, monkeypatch
 ):
+    # The mechanism, kept for a calibrated panel; shipped empty since
+    # 2026-10-06 (operator: "panel advisory only").
+    import sandbox.gates as _sg
+
+    monkeypatch.setattr(_sg, "BLOCKING_LANES", frozenset({"video"}))
     from sandbox import personas as personas_mod
     from sandbox.gates import SANDBOX_BLOCK_KEY, SANDBOX_KEY
 
@@ -1048,6 +1053,9 @@ def test_a_unanimous_panel_reject_blocks_the_video_end_to_end(
 def test_a_logging_failure_on_the_block_path_cannot_wedge_the_variant(
     asset_and_item, db_conn, clip_files, tmp_path, monkeypatch
 ):
+    import sandbox.gates as _sg
+
+    monkeypatch.setattr(_sg, "BLOCKING_LANES", frozenset({"video"}))
     """
     The P0 regression itself, held structurally: whatever goes wrong INSIDE
     the block's forensic event -- an unimported name then, a dead pool at

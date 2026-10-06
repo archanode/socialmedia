@@ -626,7 +626,15 @@ def test_the_sandbox_package_is_inside_the_permission_perimeter():
 # ---------------------------------------------------------------------------
 
 
-def test_a_unanimous_reject_blocks_a_video_and_a_majority_does_not():
+def test_a_unanimous_reject_blocks_a_video_and_a_majority_does_not(monkeypatch):
+    """
+    THE MECHANISM, kept for a calibrated panel. Since 2026-10-06 the shipped
+    `BLOCKING_LANES` is empty (operator: "panel advisory only"), so this test
+    re-enables the video lane to keep the rule itself honest.
+    """
+    import sandbox.gates as _sg
+
+    monkeypatch.setattr(_sg, "BLOCKING_LANES", frozenset({"video"}))
     """
     The rule, at both edges. See `sandbox.gates.BLOCKING_LANES`.
 
@@ -817,3 +825,15 @@ def test_the_pipeline_hands_the_panel_the_caption_it_will_publish(
     )
     assert judge.calls == 1
     assert CLEAN_CAPTION in judge.prompts[0]
+
+
+
+def test_the_uncalibrated_panel_blocks_nothing():
+    """
+    Operator 2026-10-06: the fixture panel (built from no data, one card-game
+    audience for every brand) is advisory until calibrated. A unanimous reject
+    is recorded and blocks nothing.
+    """
+    from sandbox import gates as sg
+
+    assert sg.BLOCKING_LANES == frozenset()

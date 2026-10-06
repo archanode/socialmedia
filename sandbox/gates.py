@@ -344,7 +344,20 @@ def aggregate_panel(verdicts: Sequence[SandboxVerdict]) -> AggregateVerdict:
 #: does not contain the word "sandbox", `all_passed` is untouched, and the entry
 #: this module writes into `qa_json` still carries no `passed` key. The block is
 #: applied by the PIPELINE, named separately, and recorded in its own field.
-BLOCKING_LANES: frozenset[str] = frozenset({"video"})
+#:
+#: EMPTY since 2026-10-06, OPERATOR DECISION: "panel advisory only". The panel
+#: is built from `fixture_cohort()` -- constructed from no data, mostly card-game
+#: players aged 25-44 -- and it judges every brand with that one audience. Its
+#: first verdict on ClickBid's new motion explainer was 15/15 reject with
+#: reasons like "not a card game" and "'featured games' is too vague": a wrong
+#: audience, not a defect. Fitting it per brand is a persona change, which D-53.3
+#: permits only on calibration evidence that does not exist yet. So it blocks
+#: nothing until it has been calibrated against real published-post results;
+#: every verdict is still recorded (`SANDBOX_KEY`), and a calibrated panel can
+#: re-enter a lane here by name. What this gives up: the 2026-09-11 catch of an
+#: impossible-card AI video, which the strengthened `garbled_text` prompt in
+#: `qa_gates.VISION_QA_PROMPT` now covers on its own.
+BLOCKING_LANES: frozenset[str] = frozenset()
 
 
 def blocks_publication(aggregate: AggregateVerdict | None, *, kind: str) -> bool:
