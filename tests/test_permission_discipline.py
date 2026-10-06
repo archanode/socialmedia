@@ -1655,6 +1655,11 @@ CASCADE_EXTRA_MODULES = (
 #: `test_the_cascade_scan_scope_covers_every_module_that_joins_the_cascade`
 #: proves each is still real, so an exemption cannot outlive its reason.
 CASCADE_SCAN_EXEMPT = {
+    "generation/grs_image_lane.py": (
+        "imports one constant (agents.hypotheses.PLATFORM_FORMATS) to know "
+        "whether a carousel is routable before choosing one; it makes no model "
+        "call and is otherwise a deterministic template rotation"
+    ),
     "ops/submit.py": (
         "imports one constant (strategy.correlation.CATEGORICAL_COLUMNS) and "
         "is otherwise the operator submit path, which legitimately carries "
