@@ -235,11 +235,9 @@ PAUSED_LANES: frozenset[str] = frozenset()
 #: EMPTY as of 2026-10-04. Built 2026-10-02 to pause Gin Rummy Super (6) video
 #: while the operator remade its recordings; reopened when the recordings and
 #: the new video strategy (`generation.grs_cut`) arrived.
-#: 1 (Word Match) video, 2026-10-06: the operator judged its phone-composited
-#: videos misaligned and glitchy and asked for Gin Rummy Super's format instead.
-#: Paused until that lane (a `video_cut` block for word-match) ships, so the
-#: old lane builds nothing new in the meantime.
-PAUSED_ASSET_LANES: dict[int, frozenset[str]] = {1: frozenset({"video"})}
+#: Word Match (1) was paused the same way on 2026-10-06 and reopened that day
+#: when its `video_cut` block shipped.
+PAUSED_ASSET_LANES: dict[int, frozenset[str]] = {}
 
 #: The gates whose refusal is a COIN FLIP about one render, not a judgement
 #: about the item: a re-render of the same brief can legitimately pass every
@@ -1694,7 +1692,7 @@ def _build_cut_item(
             occasion_brief=(
                 f"{plan.describe()}\n\nWrite the caption only; the on-screen text "
                 f"is already set. Follow the operator's caption rules for "
-                f"Gin Rummy Super video posts:\n{copy_rules}"
+                f"{getattr(plan, 'game', asset_slug)} video posts:\n{copy_rules}"
             ),
             attribution_url=attribution_url if link_in_caption else None,
             also_published_to=_other_target_platforms(
