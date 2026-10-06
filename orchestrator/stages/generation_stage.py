@@ -235,7 +235,11 @@ PAUSED_LANES: frozenset[str] = frozenset()
 #: EMPTY as of 2026-10-04. Built 2026-10-02 to pause Gin Rummy Super (6) video
 #: while the operator remade its recordings; reopened when the recordings and
 #: the new video strategy (`generation.grs_cut`) arrived.
-PAUSED_ASSET_LANES: dict[int, frozenset[str]] = {}
+#: 1 (Word Match) video, 2026-10-06: the operator judged its phone-composited
+#: videos misaligned and glitchy and asked for Gin Rummy Super's format instead.
+#: Paused until that lane (a `video_cut` block for word-match) ships, so the
+#: old lane builds nothing new in the meantime.
+PAUSED_ASSET_LANES: dict[int, frozenset[str]] = {1: frozenset({"video"})}
 
 #: The gates whose refusal is a COIN FLIP about one render, not a judgement
 #: about the item: a re-render of the same brief can legitimately pass every
