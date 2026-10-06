@@ -2611,6 +2611,173 @@ def generate_cut_variant(
     }
 
 
+TEMPLATE_JOB_TYPE = "grs_template"
+
+
+def generate_template_variant(
+    conn: Any,
+    *,
+    content_item_id: int,
+    brand_kit: BrandKit,
+    built: Any,
+    asset_slug: str,
+    caption: str,
+    platform: str,
+    attribution_url: str | None,
+    classifier: Callable[..., Any] | None = None,
+    sandbox_personas: Sequence[PersonaRecord] | None = None,
+    sandbox_classifier: Callable[..., Any] | None = None,
+    work_dir: pathlib.Path | None = None,
+) -> dict[str, Any]:
+    """
+    A Gin Rummy Super drawn template post: one still, or a 2-10 slide carousel.
+
+    OPERATOR, 2026-10-06 -- see `generation.grs_image_lane`. Drawn from the
+    brand kit, so zero cost and no model render; every number on a card was
+    computed (`generation.gin_rules`), never generated.
+
+    EVERY SLIDE IS GATED AND SIGNED. A carousel publishes every slide, so each
+    one passes spec / phash / vision_qa / safety on its own and carries its own
+    C2PA manifest (REQ-002 -- the publish path verifies each before uploading
+    any). phash hashes each slide's CHANGING region at the template hash size;
+    a drawn layout hashed whole is the layout, not the post (`PHASH_REGION`).
+    The sandbox panel judges the cover, which is what the feed shows first.
+
+    `asset_path` is slide 1. A carousel also writes `media_paths` -- every slide
+    in order, slide 1 first (migration 036); single stills leave it NULL so
+    every single-media reader behaves exactly as before.
+    """
+    asset_id = _asset_id_for_item(conn, content_item_id)
+    cap_usd, window_days = settings.get_spend_cap()
+    check_spend_cap(conn, asset_id, cap_usd, window_days)
+
+    work = pathlib.Path(work_dir or tempfile.mkdtemp(prefix=f"tpl-{content_item_id}-"))
+    work.mkdir(parents=True, exist_ok=True)
+    label = f"{built.template}:{built.key}"[:60]
+    variant_id = conn.execute(
+        "INSERT INTO content_variants (content_item_id, label, qa_json, is_selected) "
+        "VALUES (%s, %s, %s, false) RETURNING id",
+        (content_item_id, label, "{}"),
+    ).fetchone()[0]
+    request = {
+        "job_type": TEMPLATE_JOB_TYPE,
+        "template": built.template,
+        "key": built.key,
+        "slides": len(built.slides),
+        "cost": {"credits": "0", "amount_usd": "0", "why": "drawn from the brand kit"},
+    }
+    generation_job_id = conn.execute(
+        "INSERT INTO generation_jobs "
+        "(variant_id, provider, model, request_json, status, started_at) "
+        "VALUES (%s, %s, %s, %s, 'running', now()) RETURNING id",
+        (variant_id, LOCAL_PROVIDER, TEMPLATE_JOB_TYPE, _json(request)),
+    ).fetchone()[0]
+    conn.execute(
+        "INSERT INTO cost_ledger "
+        "(asset_id, agent_role, provider, category, amount_usd, ref_id) "
+        "VALUES (%s, %s, %s, 'generation', %s, %s)",
+        (asset_id, AGENT_ROLE, LOCAL_PROVIDER, Decimal("0"), f"generation_job:{generation_job_id}"),
+    )
+
+    brand_colors = ", ".join(f"{k}={v}" for k, v in brand_kit.palette.items())
+    slide_verdicts: list[dict[str, Any]] = []
+    for index, (slide, still) in enumerate(zip(built.slides, built.phash_stills)):
+        slide_verdicts.append(
+            qa_gates.run_gates(
+                slide,
+                conn=conn,
+                asset_id=asset_id,
+                # The caption judges once, with the cover; it is one caption.
+                caption=caption if index == 0 else None,
+                platform=platform,
+                asset_slug=asset_slug if index == 0 else None,
+                classifier=classifier,
+                brand_colors=brand_colors,
+                expected_text=None,
+                phash_still=still,
+                phash_hash_size=qa_gates.PHASH_TEMPLATE_HASH_SIZE,
+            )
+        )
+    verdicts = dict(slide_verdicts[0])
+    if built.carousel:
+        verdicts["slides"] = slide_verdicts
+    if built.extra:
+        verdicts["template_extra"] = built.extra
+    selected = all(qa_gates.all_passed(v) for v in slide_verdicts)
+
+    cover = built.slides[0]
+    sandbox_run = run_sandbox(
+        variant_id,
+        cover,
+        default_panel() if sandbox_personas is None else sandbox_personas,
+        conn=conn,
+        asset_id=asset_id,
+        classifier=sandbox_classifier,
+        caption=caption,
+    )
+    if sandbox_run.aggregate is not None:
+        verdicts[SANDBOX_KEY] = qa_json_entry(sandbox_run.aggregate)
+    if blocks_publication(sandbox_run.aggregate, kind="image"):
+        selected = False
+        verdicts[SANDBOX_BLOCK_KEY] = {
+            "blocked": True,
+            "lane": "image",
+            "n_reject": sandbox_run.aggregate.n_reject,
+            "n_personas": sandbox_run.aggregate.n_personas,
+            "rank_score": sandbox_run.aggregate.rank_score,
+            "rule": "unanimous panel reject on a blocking lane (D-69)",
+        }
+
+    durable: list[pathlib.Path] = []
+    for index, slide in enumerate(built.slides):
+        signed = c2pa_embed.embed_manifest(
+            slide,
+            work / f"final-{variant_id}-{index + 1}{slide.suffix}",
+            model=TEMPLATE_JOB_TYPE,
+            prompt_digest=c2pa_embed.digest_prompt(
+                f"{TEMPLATE_JOB_TYPE}:{built.template}:{built.key}:slide{index + 1}"
+            ),
+        )
+        durable.append(
+            _persist_durable(
+                conn, signed, content_item_id=content_item_id, variant_id=variant_id,
+                what="asset" if index == 0 else f"slide{index + 1}",
+            )
+        )
+    conn.execute(
+        "UPDATE content_variants SET asset_path = %s, cover_path = NULL, caption_text = %s, "
+        "attribution_url = %s, qa_json = %s, is_selected = %s, generation_job_id = %s "
+        "WHERE id = %s",
+        (str(durable[0]), caption, attribution_url, _json(verdicts), selected,
+         generation_job_id, variant_id),
+    )
+    if built.carousel:
+        conn.execute(
+            "UPDATE content_variants SET media_paths = %s WHERE id = %s",
+            (_json([str(p) for p in durable]), variant_id),
+        )
+    conn.execute(
+        "UPDATE generation_jobs SET status = 'completed', completed_at = now(), "
+        "cost_usd = %s WHERE id = %s",
+        (Decimal("0"), generation_job_id),
+    )
+    return {
+        "variant_id": variant_id,
+        "generation_job_id": generation_job_id,
+        "generation_job_ids": [generation_job_id],
+        "job_id": None,
+        "job_ids": [],
+        "kind": "image",
+        "asset_path": str(durable[0]),
+        "media_paths": [str(p) for p in durable] if built.carousel else None,
+        "cover_path": None,
+        "qa_json": verdicts,
+        "is_selected": selected,
+        "credits": Decimal("0"),
+        "cost_usd": Decimal("0"),
+    }
+
+
 def _explainer_cut(
     recording: pathlib.Path,
     work: pathlib.Path,

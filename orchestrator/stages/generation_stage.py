@@ -76,6 +76,7 @@ from generation import (
     compliance,
     gameplay,
     grs_cut,
+    grs_image_lane,
     pipeline,
     treatment,
 )
@@ -799,6 +800,29 @@ def run_generation_stage(
                 sandbox_classifier=sandbox_classifier,
                 work_dir=work_dir,
             )
+            continue
+
+        # -- THE TEMPLATE LANE (Gin Rummy Super images), before direction ----
+        #
+        # Operator 2026-10-06: alternate between distinct image templates
+        # instead of one concept forever. The rotation picks; drawn templates
+        # are built here. A vendor template (the capped phone-in-hand) returns
+        # False and falls through to the art-directed lane below, unchanged.
+        if grs_image_lane.handles(asset_slug, item["kind"]) and _build_template_item(
+            conn,
+            stage_id,
+            item,
+            outcome,
+            asset_slug=asset_slug,
+            asset_id=asset_id,
+            kit=kit,
+            stored=stored,
+            write_copy=write_copy,
+            classifier=classifier,
+            sandbox_personas=sandbox_personas,
+            sandbox_classifier=sandbox_classifier,
+            work_dir=work_dir,
+        ):
             continue
 
         # -- THE TREATED LANE, before any direction call --------------------
@@ -1735,6 +1759,174 @@ def _build_cut_item(
     # No stochastic retry: the same item resolves to the same plan, so a second
     # attempt would be refused for the identical reason.
     _record_variant_outcome(conn, stage_id, result, outcome)
+
+
+#: Caption rules common to every drawn Gin Rummy Super template, from the
+#: playbook's voice and compliance sections (image.md sections 9 and 11).
+TEMPLATE_COPY_RULES = (
+    "Write like a woman in her fifties who plays every night and is good at it: "
+    "plain, warm, a little dry. Sell her competence, never relaxation or luck. "
+    "Never state a statistic about players that is not on the image. Never "
+    "mention money, prizes, amounts or winning big. At most two or three emoji, "
+    "only from: \U0001f0cf ♠ ♥ \U0001f3c6 ☕ \U0001f44f, at the end "
+    "of a line. End with the question or the ask -- the comments are the point."
+)
+
+
+def _build_template_item(
+    conn: Any,
+    stage_id: int,
+    item: dict[str, Any],
+    outcome: dict[str, Any],
+    *,
+    asset_slug: str,
+    asset_id: int,
+    kit: Any,
+    stored: dict[str, Any] | None,
+    write_copy: Callable[..., Any],
+    classifier: Callable[..., Any] | None,
+    sandbox_personas: Any,
+    sandbox_classifier: Callable[..., Any] | None,
+    work_dir: pathlib.Path | None,
+) -> bool:
+    """
+    Choose and build one Gin Rummy Super image template. Never raises.
+
+    Returns False ONLY when the rotation chose a vendor template
+    (`phone_in_hand`): the choice is recorded and the item continues down the
+    art-directed lane exactly as before. Every other outcome -- built, refused,
+    failed -- is handled here and returns True.
+
+    THE CHOICE IS WRITTEN FIRST. `template_id` lands on `content_attributes`
+    before anything renders, so a crash between the write and the render
+    rebuilds the SAME post on the next tick (the parsed id wins over a fresh
+    choice) rather than drawing a different one.
+    """
+    if stored is not None and stored.get("decision") == REJECTED:
+        conn.execute(
+            "UPDATE content_items SET status = %s WHERE id = %s",
+            (STATUS_DECLINED, item["id"]),
+        )
+        outcome.setdefault("brief_rejected", []).append(item["id"])
+        return True
+
+    try:
+        row = conn.execute(
+            "SELECT ci.planned_for, ca.format, ca.hook_type, ca.cta_type, "
+            "ca.length_bucket, ca.template_id FROM content_items ci "
+            "LEFT JOIN content_attributes ca ON ca.content_item_id = ci.id "
+            "WHERE ci.id = %s",
+            (item["id"],),
+        ).fetchone()
+        planned_for, content_format, hook_type, cta_type, length_bucket, tid = row
+        content_format = content_format or item.get("format") or "single_image"
+        parsed = grs_image_lane.parse_template_id(tid)
+        if parsed is None:
+            template, key = grs_image_lane.choose(
+                conn, asset_slug=asset_slug, asset_id=asset_id, item_id=item["id"],
+                content_format=content_format, planned_for=planned_for,
+            )
+            cfg = grs_image_lane.config(asset_slug) or {}
+            if template in (cfg.get("carousels") or ()):
+                content_format = "carousel"
+            conn.execute(
+                "UPDATE content_attributes SET template_id = %s, format = %s "
+                "WHERE content_item_id = %s",
+                (grs_image_lane.template_id(template, key), content_format, item["id"]),
+            )
+        else:
+            template, key = parsed
+        cfg = grs_image_lane.config(asset_slug) or {}
+        if template in (cfg.get("vendor_templates") or ()):
+            return False
+        built = grs_image_lane.build(
+            kit, asset_slug=asset_slug, template=template, key=key,
+            content_format=content_format,
+            work=pathlib.Path(work_dir or ".") / f"tpl-{item['id']}",
+        )
+    except Exception as exc:  # noqa: BLE001 -- one item's problem, not the tick's
+        conn.execute(
+            "UPDATE content_items SET status = %s WHERE id = %s",
+            (STATUS_UNDIRECTED, item["id"]),
+        )
+        outcome["undirected"].append(
+            {"content_item_id": item["id"], "why": f"{type(exc).__name__}: {exc}"}
+        )
+        return True
+
+    platform = "instagram"
+    attribution_url, link_in_caption = attribution.attribution_for_post(
+        asset_slug, item["uuid"], platform=platform
+    )
+    try:
+        copy_set = write_copy(
+            conn,
+            asset_slug=asset_slug,
+            platform=platform,
+            occasion_brief=(
+                f"{built.describe}\n\nWrite the caption only; the words on the "
+                f"image are already set. {TEMPLATE_COPY_RULES}"
+            ),
+            attribution_url=attribution_url if link_in_caption else None,
+            also_published_to=_other_target_platforms(conn, asset_id, item["id"], platform),
+            hook_type=hook_type,
+            cta_type=cta_type,
+            length_bucket=length_bucket,
+        )
+    except (CopyGenerationFailed, CopyRefused, OccasionBriefRefused) as exc:
+        conn.execute(
+            "UPDATE content_items SET status = %s WHERE id = %s",
+            (STATUS_GATE_FAILED, item["id"]),
+        )
+        outcome["gate_failed"].append(
+            {"content_item_id": item["id"], "why": f"{type(exc).__name__}: {exc}"}
+        )
+        return True
+
+    try:
+        result = pipeline.generate_template_variant(
+            conn,
+            content_item_id=item["id"],
+            brand_kit=kit,
+            built=built,
+            asset_slug=asset_slug,
+            caption=copy_set.caption,
+            platform=platform,
+            attribution_url=attribution_url,
+            classifier=classifier,
+            sandbox_personas=sandbox_personas,
+            sandbox_classifier=sandbox_classifier,
+            work_dir=work_dir,
+        )
+    except Exception as exc:  # noqa: BLE001 -- see `run_generation_stage`
+        conn.execute(
+            "UPDATE content_items SET status = %s WHERE id = %s",
+            (STATUS_GENERATION_FAILED, item["id"]),
+        )
+        outcome["unresumable"].append(
+            {
+                "variant_id": None,
+                "content_item_id": item["id"],
+                "reason": "template_failed",
+                "status": STATUS_GENERATION_FAILED,
+                "why": f"{type(exc).__name__}: {exc}",
+            }
+        )
+        _dead_letter(
+            conn,
+            stage_id,
+            {
+                "error": "generation.template_failed",
+                "reason": "template_failed",
+                "content_item_id": item["id"],
+                "detail": f"{type(exc).__name__}: {exc}",
+            },
+        )
+        return True
+
+    outcome.setdefault("template", []).append(result["variant_id"])
+    _record_variant_outcome(conn, stage_id, result, outcome)
+    return True
 
 
 def _puzzle_layout(platform: str, content_format: str | None) -> str:

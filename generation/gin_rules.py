@@ -197,6 +197,15 @@ class Puzzle:
         )
 
 
+def _ace_high_could_matter(cards: Sequence[Card]) -> bool:
+    """True if an ace shares a suit with a king plus a queen or a two."""
+    for ace in (c for c in cards if c.rank == 1):
+        suited = {c.rank for c in cards if c.suit == ace.suit}
+        if 13 in suited and (12 in suited or 2 in suited):
+            return True
+    return False
+
+
 def discard_puzzle(seed: int, *, max_tries: int = 20000) -> Puzzle:
     """
     A deterministic Hand Puzzle from `seed`: 10 held + 1 drawn, with a UNIQUE
@@ -220,6 +229,12 @@ def discard_puzzle(seed: int, *, max_tries: int = 20000) -> Puzzle:
         if second_dw - best_dw < 2:         # unique, and not a coin-flip
             continue
         if answer == drawn:                  # "throw what you drew" is no puzzle
+            continue
+        # ACE-HIGH IS UNCONFIRMED for GRS: the operator's round_end analysis
+        # fixed the scoring, not whether Q-K-A or K-A-2 runs exist. A hand
+        # where such a run is even possible could have a different answer under
+        # the other rule, so it is never offered.
+        if _ace_high_could_matter(eleven):
             continue
         # The answer must not be the single highest card -- a puzzle a
         # beginner solves by "drop the king" proves nothing.

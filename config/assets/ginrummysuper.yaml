@@ -228,6 +228,183 @@ video_cut:
     Coins and rewards are in-game only: never mention money, cash value or prizes of any value.
     Never present the person in the hook clip as a real player or quote them.
 
+# ------------------------------------------------------------- image templates
+# THE IMAGE STRATEGY, operator 2026-10-06: "you constantly do the same concept
+# of an image post ... i want you to build a strategy and tactics for 6
+# different image post templates ... and alternate between different image
+# posts", plus carousels, surveys, tag posts, the Room Ladder and mini-games.
+# Read by generation/grs_image_lane.py; drawn by generation/grs_templates.py.
+#
+# Each template is one of the operator's own playbook archetypes
+# (config/assets/guides/ginrummysuper/image.md, section 8). The playbook's
+# performance claims ("highest comment velocity", "highest share rate") are
+# [M] at best: the weekly targets below are a starting MIX TO TEST, not a
+# ranking. `content_attributes.template_id` records which template and which
+# bank entry every post used, so the learning loop measures each as its own
+# attribute (REQ-006 posteriors; nothing is promoted before REQ-005's threshold).
+#
+# ROTATION RULES (enforced in code, not left to a model):
+#   * never the same template twice in a row on this asset;
+#   * each template's count over the last 14 days is held near its weekly
+#     target x 2 -- the template furthest below target goes next;
+#   * phone_in_hand (the old concept) is capped by its target, ~1 in 6;
+#   * carousels only take FEED (single_image) slots and publish to Instagram
+#     only; Stories get the single templates on a 9:16 ground.
+#
+# COMPLIANCE, from the playbook's own section 11 and the operator's
+# 2026-10-06 decision: mini-games are shown FEATURE-FIRST -- before any reveal,
+# no coin amounts, no luck framing. Ducky Fun is excluded from images (its own
+# screens say "test your luck" / "win big prizes"). The video poker table and
+# the paid prize wheel are rejected in `gameplay.video` and never appear.
+#
+# RULES CONTENT uses only what the operator's round_end analysis established
+# (gin_rules below). Two things are deliberately never stated: laying off
+# against a gin (unresolved in the data) and whether the ace can be high
+# (unconfirmed; the puzzle generator also avoids any hand where it would matter).
+gin_rules:
+  source: "[E] operator analysis of ~30k live round_end rows, 2026-10-06"
+  knock_limit: 10
+  knock_win: "opponent deadwood minus knocker deadwood, no bonus"
+  undercut: "25 + the deadwood difference; a tie goes to the defender"
+  gin: "25 + opponent deadwood"
+  super_gin: "31 + opponent deadwood (all 11 cards melded)"
+  game_lengths: [1, 10, 30, 50]
+  unresolved: ["laying off against a gin, or a 25-point gin minimum", "ace high"]
+
+image_templates:
+  # Weekly targets per asset (one item publishes to every channel whose
+  # platform supports its format). Roughly 12 image slots a week today.
+  targets_per_week:
+    hand_puzzle: 2          # archetype 1, the flagship
+    two_option: 1           # archetype 11, the survey
+    this_or_that: 1         # archetype 11, lifestyle form
+    rule_card: 1            # archetype 2, one-card teach
+    moment: 1               # a real frame of the game
+    nemesis: 1              # archetype 6, tag post
+    who_taught: 0.5         # archetype 5, tag post ("do not burn it")
+    room_ladder: 0.5        # archetype 4
+    minigame: 0.5           # feature-first spotlight
+    puzzle_carousel: 1      # archetype 1 with the answer on slide 2-3
+    teach_carousel: 1       # archetype 2, the Three-Move Teach
+    minigame_carousel: 0    # OFF: with two feature-first games its slides ARE the minigame
+                            # singles (phash distance 2-4, measured 2026-10-06). Re-enable
+                            # when a third reviewed mini-game recording exists.
+    phone_in_hand: 1.5      # the existing concept, now capped
+  carousels: [puzzle_carousel, teach_carousel, minigame_carousel]
+  vendor_templates: [phone_in_hand]
+
+  rule_cards:
+    - key: knock
+      title: "The Knock"
+      body: "When your deadwood is 10 or less, you can knock and end the hand. You score the difference between your deadwood and theirs."
+      example: {text: "They hold 22. You hold 7.", result: "15 points"}
+    - key: undercut
+      title: "The Undercut"
+      body: "Knock with 10 or less. But if your opponent's deadwood comes in equal to or lower than yours, they undercut you."
+      example: {text: "You knock with 8. They finish with 6. They score 25 + the 2-point difference.", result: "27 to them"}
+    - key: tie
+      title: "A Tie Is Not a Draw"
+      body: "If you knock and your opponent's deadwood matches yours exactly, it counts as an undercut. The defender takes the hand."
+      example: {text: "You knock with 5. They finish with 5. Undercut: 25 + 0.", result: "25 to them"}
+    - key: gin
+      title: "Going Gin"
+      body: "Meld all ten cards, with no deadwood at all, and you go gin."
+      example: {text: "Worth 25 plus every point of your opponent's deadwood. They hold 14:", result: "39 points"}
+    - key: super_gin
+      title: "Super Gin"
+      body: "Meld all eleven cards, including the one you just drew, and you go out with Super Gin."
+      example: {text: "In Gin Rummy Super it's worth 31 plus every point of your opponent's deadwood. They hold 18:", result: "49 points"}
+    - key: deadwood
+      title: "What Counts as Deadwood"
+      body: "Any card that isn't part of a run or a set. Face cards count 10, an ace counts 1, every other card counts its number."
+      example: {text: "A king, a 7 and an ace left over:", result: "18 deadwood"}
+    - key: melds
+      title: "Runs and Sets"
+      body: "A set is three or four cards of the same rank. A run is three or more cards in a row, all in one suit."
+      example: {text: "7-8-9 of hearts is a run. Three queens is a set.", result: "Both count"}
+
+  two_option:
+    - {key: knock_or_gin, question: "Knock at 10, or hold out for gin?", a: "Knock now", b: "Hold for gin"}
+    - {key: sort, question: "How do you sort your hand?", a: "By suit", b: "By run"}
+    - {key: upcard, question: "First turn: take the up-card, or pass?", a: "Take it", b: "Pass"}
+    - {key: discard_high, question: "Early on, do you throw your high cards first?", a: "Always", b: "Depends on the hand"}
+    - {key: knock_early, question: "Knock the first chance you get?", a: "Yes, end it", b: "No, play it out"}
+    - {key: watch, question: "Do you watch what your opponent picks up?", a: "Every card", b: "I play my own hand"}
+    - {key: game_length, question: "Short game or long game?", a: "To 10 points", b: "To 50 points"}
+    - {key: when, question: "When do you play your best gin?", a: "Morning", b: "Evening"}
+    - {key: rules, question: "Learned the rules from a person, or figured them out?", a: "Somebody taught me", b: "Figured it out"}
+    - {key: undercut_risk, question: "Holding 9 deadwood. Knock, or wait a turn?", a: "Knock", b: "Wait"}
+    - {key: table_or_phone, question: "Kitchen table or phone?", a: "Kitchen table", b: "Phone, any time"}
+    - {key: pairs, question: "Keep a pair, or keep two cards in a row?", a: "The pair", b: "The two in a row"}
+
+  this_or_that:
+    - {key: drink, context: "Your card-table drink:", this: "Coffee", that: "Tea"}
+    - {key: snack, context: "Card-table snack:", this: "Something sweet", that: "Something salty"}
+    - {key: seat, context: "Where you play:", this: "Favourite chair", that: "Kitchen table"}
+    - {key: sound, context: "While you play:", this: "Music on", that: "Quiet, please"}
+    - {key: deck, context: "Your deck:", this: "Brand new", that: "Soft and worn"}
+    - {key: dealer, context: "Who deals?", this: "Always me", that: "Never me"}
+    - {key: hour, context: "Best time for a hand:", this: "First coffee", that: "After dinner"}
+    - {key: opponent, context: "Your opponent:", this: "Family", that: "Someone new"}
+    - {key: suit, context: "Favourite suit:", this: "Hearts", that: "Spades"}
+    - {key: weather, context: "Perfect card weather:", this: "Rainy afternoon", that: "Summer porch"}
+
+  nemesis:
+    - {key: one_person, hook: "Everyone has one person they can never beat.", left: "You", right: "Your sister?"}
+    - {key: holidays, hook: "The relative who shows up to every holiday with a deck.", left: "You", right: "That cousin"}
+    - {key: neighbour, hook: "The neighbour who still brings up the hand you won.", left: "You", right: "The neighbour"}
+    - {key: spouse, hook: "Married long enough to know every one of their tells.", left: "You", right: "Your other half"}
+    - {key: mom, hook: "Some of us learned to lose from our mothers first.", left: "You", right: "Mom"}
+    - {key: friend, hook: "The friend who counts your deadwood out loud.", left: "You", right: "That friend"}
+
+  who_taught:
+    - {key: who, hook: "Somebody taught you to play gin rummy. Who was it?", sub: "Tag them, and tell us if they'd still beat you."}
+    - {key: first_hand, hook: "Who dealt you your very first hand of gin?", sub: "Tag them below. They'll know what they did."}
+    - {key: rule, hook: "Who taught you a gin rule you still swear by?", sub: "Tag them, and tell us the rule."}
+    - {key: table, hook: "Whose kitchen table did you learn gin at?", sub: "Tag them, or tell us their name."}
+
+  room_ladder:
+    - {key: highest, hook: "Name the highest room you've ever played in.", highlight: ["Card Shark"]}
+    - {key: most, hook: "Which room do you play in most?", highlight: ["Expert"]}
+    - {key: next, hook: "Which room are you climbing toward next?", highlight: ["All Star"]}
+    - {key: legend, hook: "Fifteen rooms. Who's made it to Legend?", highlight: ["Legend"]}
+
+  # Real frames from REVIEWED gameplay windows only (seconds into the file).
+  moments:
+    - {key: knock_burst, file: "gin1.mp4", t: 32.0, headline: "Knock for 6. Rosanna never saw it coming.", sub: "A real hand from Gin Rummy Super."}
+    - {key: knock_button, file: "gin1.mp4", t: 30.0, headline: "Knock for 6, or keep going?", sub: "What would you do here?"}
+    - {key: take_a_card, file: "gin1.mp4", t: 21.0, headline: "Rosanna's watching your every pick.", sub: "A real table in Gin Rummy Super."}
+    - {key: fresh_deal, file: "gin2.mp4", t: 2.0, headline: "A fresh deal. Where do you start?", sub: "A real hand from Gin Rummy Super."}
+    - {key: oh_la_la, file: "gin2.mp4", t: 5.0, headline: "Some hands just start right.", sub: "A real deal from Gin Rummy Super."}
+    - {key: mid_hand, file: "gin2.mp4", t: 25.0, headline: "Two runs building. What goes next?", sub: "A real hand from Gin Rummy Super."}
+
+  # Feature-first: the game before any reveal; no amounts, no luck words.
+  minigames:
+    - {key: royalty_spread, name: "Royalty Hunt", file: "gin4.mp4", t: 6.0, headline: "Royalty Hunt: the golden spread is open.", sub: "A bonus round between hands, free to play."}
+    - {key: chest, name: "Reward Chest", file: "gin5.mp4", t: 3.0, headline: "A chest waiting for you between hands.", sub: "Free to open in Gin Rummy Super."}
+
+  teach_carousels:
+    - key: scoring
+      slides:
+        - {kicker: "GIN RUMMY 101", headline: "How a hand scores in Gin Rummy Super", body: "Four ways a hand can end. Swipe through, it takes twenty seconds."}
+        - {kicker: "1 · THE KNOCK", headline: "Knock with 10 or less", body: "You score the difference between your deadwood and theirs. They hold 22, you hold 7: 15 points to you."}
+        - {kicker: "2 · THE UNDERCUT", headline: "Equal or lower beats a knock", body: "If their deadwood is equal to or lower than yours, they score 25 plus the difference. A tie goes to them."}
+        - {kicker: "3 · GIN", headline: "Zero deadwood", body: "Meld all ten cards and score 25 plus every point of their deadwood."}
+        - {kicker: "4 · SUPER GIN", headline: "All eleven cards", body: "Meld all eleven, including the one you just drew: 31 plus their deadwood.", cta: "Try it tonight"}
+    - key: habits
+      slides:
+        - {kicker: "THREE HABITS", headline: "Three habits that shrink your deadwood", body: "Number two is the one most people skip. Swipe through."}
+        - {kicker: "1 · SHED THE HEAVY CARDS", headline: "Lose the loose kings and queens early", body: "An unmatched face card costs you 10 if they knock. Early in the hand, it's the first thing to go."}
+        - {kicker: "2 · KEEP THE FLEXIBLE CARDS", headline: "Hold cards that can grow two ways", body: "The 7 of hearts next to the 8 of hearts can become a run from either end. A lone king can't."}
+        - {kicker: "3 · WATCH THE DISCARDS", headline: "Their pickups tell you their hand", body: "If they take a 9 from the pile, think twice before you throw the 10 of the same suit.", cta: "Try it next hand"}
+    - key: words
+      slides:
+        - {kicker: "GIN TALK", headline: "Five words every gin player uses", body: "Swipe for the short version of each."}
+        - {kicker: "MELD", headline: "Meld", body: "A run or a set. Three or more cards that belong together."}
+        - {kicker: "DEADWOOD", headline: "Deadwood", body: "Every card that isn't in a meld. Lower is better."}
+        - {kicker: "KNOCK", headline: "Knock", body: "Ending the hand with 10 deadwood or less."}
+        - {kicker: "UNDERCUT", headline: "Undercut", body: "When the defender's deadwood is equal to or lower than the knocker's. They take the hand.", cta: "Which word do you use most?"}
+
 # ------------------------------------------------------------- attribution
 # Per-post tracking links (D-51). Read by generation/attribution.py.
 attribution:

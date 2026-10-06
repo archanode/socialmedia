@@ -192,6 +192,17 @@ def a_generous_reserve_floor(monkeypatch):
     monkeypatch.setattr(settings, "get_credit_reserve_floor", lambda **_: Decimal("100"))
 
 
+@pytest.fixture(autouse=True)
+def the_vendor_image_lane(monkeypatch):
+    """
+    This module drives the ART-DIRECTED lane, and its seeded asset happens to
+    carry the Gin Rummy Super slug -- whose images go through the template lane
+    since 2026-10-06 (`generation.grs_image_lane`). Kept on the lane these
+    tests are about; the template lane's own tests re-enable it explicitly.
+    """
+    monkeypatch.setattr(generation_stage.grs_image_lane, "handles", lambda slug, kind: False)
+
+
 @pytest.fixture()
 def seeded(clean_b5_tables, clean_ops_tables, db_conn):
     """One active asset, one run, one planned image item."""
@@ -2144,3 +2155,83 @@ def test_a_refused_cut_brief_fails_its_item_not_the_tick(
     assert db_conn.execute(
         "SELECT status FROM content_items WHERE id = %s", (item_id,)
     ).fetchone()[0] == "gate_failed"
+
+
+# ---------------------------------------------------------------------------
+# The template lane (operator 2026-10-06): Gin Rummy Super images alternate
+# between drawn templates; the old concept is one capped template among them.
+# ---------------------------------------------------------------------------
+
+
+def _attrs(db_conn, item_id, fmt="single_image"):
+    db_conn.execute(
+        "INSERT INTO content_attributes (content_item_id, hook_type, format, "
+        "topic_cluster, cta_type, length_bucket, time_block) VALUES "
+        "(%s, 'question', %s, 'rules_strategy', 'answer_in_comments', 'short', 'evening')",
+        (item_id, fmt),
+    )
+    db_conn.commit()
+
+
+def test_a_gin_rummy_image_is_built_from_a_template_and_the_choice_is_recorded(
+    seeded, db_conn, background, tmp_path, monkeypatch
+):
+    from generation import grs_image_lane
+
+    monkeypatch.setattr(generation_stage.grs_image_lane, "handles", lambda slug, kind: kind == "image")
+    monkeypatch.setattr(grs_image_lane, "choose", lambda conn, **kw: ("two_option", "sort"))
+    _attrs(db_conn, seeded["item_id"])
+    called, briefs = {}, []
+
+    def fake_template(conn, **kwargs):
+        called.update(kwargs)
+        raise RuntimeError("stub renderer")
+
+    def recording_copywriter(conn, **kwargs):
+        briefs.append(kwargs["occasion_brief"])
+        return fake_copywriter(conn, **kwargs)
+
+    def no_brief(conn, item):
+        raise AssertionError("a drawn template must not ask the Art Director")
+
+    monkeypatch.setattr(pipeline, "generate_template_variant", fake_template)
+    from generation.brand_kit import load_brand_kit
+
+    outcome = tick(db_conn, seeded, StagePort(background), tmp_path,
+                   brief_for=no_brief, copywriter=recording_copywriter,
+                   brand_kit=load_brand_kit("ginrummysuper"))
+
+    assert called, {k: v for k, v in outcome.items() if v}
+    assert called["content_item_id"] == seeded["item_id"]
+    assert called["built"].template == "two_option" and called["built"].key == "sort"
+    assert any("By suit" in b and "the comments are the point" in b for b in briefs)
+    tid = db_conn.execute(
+        "SELECT template_id FROM content_attributes WHERE content_item_id = %s",
+        (seeded["item_id"],),
+    ).fetchone()[0]
+    assert tid == "tpl:two_option:sort", "the choice is written before anything renders"
+    assert [e["reason"] for e in outcome["unresumable"]] == ["template_failed"]
+
+
+def test_the_capped_old_concept_falls_through_to_the_art_directed_lane(
+    seeded, db_conn, background, tmp_path, monkeypatch
+):
+    from generation import grs_image_lane
+
+    monkeypatch.setattr(generation_stage.grs_image_lane, "handles", lambda slug, kind: kind == "image")
+    monkeypatch.setattr(grs_image_lane, "choose", lambda conn, **kw: ("phone_in_hand", "vendor"))
+    monkeypatch.setattr(pipeline, "generate_template_variant",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("not a drawn template")))
+    _attrs(db_conn, seeded["item_id"])
+    asked = []
+
+    def brief_for(conn, item):
+        asked.append(item["id"])
+        return BRIEF
+
+    tick(db_conn, seeded, StagePort(background), tmp_path, brief_for=brief_for)
+    assert asked == [seeded["item_id"]]
+    assert db_conn.execute(
+        "SELECT template_id FROM content_attributes WHERE content_item_id = %s",
+        (seeded["item_id"],),
+    ).fetchone()[0] == "tpl:phone_in_hand:vendor"
