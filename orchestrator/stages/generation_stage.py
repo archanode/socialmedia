@@ -1981,6 +1981,30 @@ TEMPLATE_COPY_RULES = (
 )
 
 
+#: The rules every template caption follows, whatever the brand (2026-10-06):
+#: no engagement bait, no invented claims, no talk about the picture.
+TEMPLATE_COMMON_RULES = (
+    "End with a real question the reader would want to answer in their own "
+    "words. Never ask anyone to tag someone, to comment a letter, number or "
+    "emoji, to vote, react or share (Meta demotes those as engagement bait). "
+    "Never state a statistic about players or results that the brief does not "
+    "state. Never refer to 'the image', 'the picture', 'this post' or how it "
+    "was made; talk to the reader about the game."
+)
+
+
+def _template_copy_rules(asset_slug: str) -> str:
+    """
+    The brand's own caption voice plus the common rules; GRS keeps its rules.
+
+    TEMPLATE_COPY_RULES was written for Gin Rummy Super (her persona, its card
+    emoji). Word Match and ClickBid declare `image_templates.copy_rules` in
+    their records (merged 2026-10-06), so they get their own voice.
+    """
+    own = grs_image_lane.copy_rules(asset_slug)
+    return f"{own} {TEMPLATE_COMMON_RULES}" if own else TEMPLATE_COPY_RULES
+
+
 def _build_template_item(
     conn: Any,
     stage_id: int,
@@ -2073,7 +2097,7 @@ def _build_template_item(
             platform=platform,
             occasion_brief=(
                 f"{built.describe}\n\nWrite the caption only; the words on the "
-                f"image are already set. {TEMPLATE_COPY_RULES}"
+                f"image are already set. {_template_copy_rules(asset_slug)}"
             ),
             attribution_url=attribution_url if link_in_caption else None,
             also_published_to=_other_target_platforms(conn, asset_id, item["id"], platform),
