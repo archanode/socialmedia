@@ -310,10 +310,19 @@ video_cut:
 # an REQ-011 hypothesis, never as attribution.
 attribution:
   provider: singular
-  # Play, not the App Store: source §1.4 establishes 548 of 631 US users are on
-  # Android, and every dollar of real IAP revenue came from that cohort. A
-  # single destination has to be the one the audience is actually on.
-  base_url: "https://play.google.com/store/apps/details?id=com.zarzilla.wordmatch"
+  # Operator 2026-10-07: Word Match's own Singular link, attributed per post the
+  # way Gin Rummy Super's is -- "each posts gets its own unique link so we can
+  # track them seperetly". The per-post link is
+  # `https://wordmatch.sng.link/C27bk/3gdg/751y?pcrid=<content uuid>`; `pcrid` is
+  # Singular's creative-id granularity parameter (verified for GRS 2026-09-03,
+  # see that record), so each post reads back as its own `creative_id`.
+  # Same caveat GRS carries: Singular short links expire after 30 days, so an
+  # old post's link stops attributing. No trailing slash (query shape).
+  #
+  # Replaced the Play Store URL, which attributed nothing per post. Play was
+  # chosen because 548 of 631 US users are on Android (source §1.4); the
+  # Singular link now routes by device.
+  base_url: "https://wordmatch.sng.link/C27bk/3gdg/751y"
   per_post_param: pcrid
 
 # Recorded but not wired, from source §1.5:
