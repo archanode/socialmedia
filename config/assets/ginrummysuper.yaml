@@ -178,7 +178,7 @@ video_cut:
   recordings_dir: "creatives/Gin Rummy Super/video"
   # No transparent logo PNG exists yet (visual_identity.still_needed); the
   # guide's fallback is the splash screenshot.
-  logo: "creatives/Gin Rummy Super/WhatsApp Image 2026-09-20 at 10.50.43.jpeg"
+  logo: "creatives/Gin Rummy Super/loading_screen_logo_card_packs.jpeg"
   transition: fadewhite
   # Every window below must sit inside a reviewed `gameplay.video` segment of
   # the same file (tests/test_grs_cut.py). Beat `t` is seconds from body start.
@@ -287,15 +287,26 @@ gin_rules:
   unresolved: ["laying off against a gin, or a 25-point gin minimum", "ace high"]
 
 image_templates:
+  # THE GAME'S OWN LOOK, operator 2026-10-07: "all the image posts so far
+  # basically looked the same" -- every template was a flat purple ground. Now
+  # the ground is the game's loading-screen art without the logo (made by the
+  # operator; brand/ginrummysuper/game/SOURCE.md), cover-fitted to 4:5, 9:16
+  # and landscape; text sits on the game's panels with a gold rim; tables are
+  # the green felt in its gold rim; buttons are the game's green.
+  style: game
+  ground_art:
+    - config/assets/brand/ginrummysuper/game/burst.jpg
+  theme:
+    panel_rim: gold
   # Weekly targets per asset (one item publishes to every channel whose
-  # platform supports its format). Roughly 12 image slots a week today.
+  # platform supports its format). Roughly 13 image slots a week.
   targets_per_week:
     hand_puzzle: 2          # archetype 1, the flagship
     two_option: 1           # archetype 11, the survey
     this_or_that: 1         # archetype 11, lifestyle form
     rule_card: 1            # archetype 2, one-card teach
     moment: 1               # a real frame of the game
-    nemesis: 1              # archetype 6, tag post
+    nemesis: 0.5            # archetype 6, tag post
     who_taught: 0.5         # archetype 5, tag post ("do not burn it")
     room_ladder: 0.5        # archetype 4
     minigame: 0.5           # feature-first spotlight
@@ -304,8 +315,18 @@ image_templates:
     minigame_carousel: 0    # OFF: with two feature-first games its slides ARE the minigame
                             # singles (phash distance 2-4, measured 2026-10-06). Re-enable
                             # when a third reviewed mini-game recording exists.
-    phone_in_hand: 1.5      # the existing concept, now capped
-  carousels: [puzzle_carousel, teach_carousel, minigame_carousel]
+    # DROPPED 2026-10-07, operator agreed: the generated phone-in-hand photo
+    # was the one concept every post before Oct 6 used -- "all the image posts
+    # so far basically looked the same".
+    phone_in_hand: 0
+    # 2026-10-07, round 4 -- the shareable formats: recognise-yourself humour
+    # and real questions, never tag / vote / comment-a-token bait.
+    red_flags: 1            # list meme: "Gin rummy red flags"
+    hot_take: 1             # one playful opinion; agree, and why?
+    finish_line: 1          # finish the sentence, in her own words
+    expect_reality: 1       # two real hands: the one you hope for, the one you get
+    player_types: 0.5       # carousel: "Which gin rummy player are you?"
+  carousels: [puzzle_carousel, teach_carousel, minigame_carousel, player_types]
   vendor_templates: [phone_in_hand]
 
   rule_cards:
@@ -397,6 +418,109 @@ image_templates:
   minigames:
     - {key: royalty_spread, name: "Royalty Hunt", file: "gin4.mp4", t: 6.0, headline: "Royalty Hunt: the golden spread is open.", sub: "A bonus round between hands, free to play."}
     - {key: chest, name: "Reward Chest", file: "gin5.mp4", t: 3.0, headline: "A chest waiting for you between hands.", sub: "Free to open in Gin Rummy Super."}
+
+  red_flags:
+    - key: table_red_flags
+      title: "Gin rummy red flags"
+      items:
+        - "Sorts their hand for a full minute before every single move."
+        - "Knocks at 10. Every time. Without blinking."
+        - "Asks what deadwood is. In round four."
+        - "Picks up your discard and just smiles."
+      cta: "What's yours?"
+    - key: green_flags
+      title: "Gin rummy green flags"
+      flag: green
+      items:
+        - "Explains the undercut before it happens to you."
+        - "Says \"good hand\" and actually means it."
+        - "Lets you finish sorting before they draw."
+      cta: "What's on your list?"
+    - key: table_crimes
+      title: "Crimes at the card table"
+      items:
+        - "Telling a long story while holding the deck."
+        - "Counting your deadwood for you. Out loud. Wrong."
+        - "Knocking, then explaining why for five minutes."
+        - "\"I wasn't watching the discards.\" They were."
+      cta: "Add one to the list"
+
+  hot_takes:
+    - key: gin_over_knock
+      kicker: "HOT TAKE"
+      quote: "Knocking at 10 is the safe move. Holding out for gin is the fun one."
+      sub: "Agree or not? Tell us why."
+      cta: "Tell us why"
+    - key: sort_by_suit
+      kicker: "HOT TAKE"
+      quote: "Sorting your hand by suit beats sorting it by rank."
+      sub: "Which way do you sort, and why?"
+      cta: "How do you sort?"
+    - key: undercut_best
+      kicker: "HOT TAKE"
+      quote: "An undercut is the most satisfying move in the whole game."
+      sub: "Has one ever saved your night?"
+      cta: "Tell us yours"
+    - key: almost_threw
+      kicker: "HOT TAKE"
+      quote: "The best card of the night is the one you almost threw away."
+      sub: "What's the card you're glad you kept?"
+      cta: "Tell us about it"
+
+  finish_lines:
+    - key: good_night
+      kicker: "FINISH THE SENTENCE"
+      quote: "You know it's a good night of cards when ______."
+      cta: "Finish it below"
+    - key: house_rule
+      kicker: "FINISH THE SENTENCE"
+      quote: "The rule we play by at our table that nobody else does: ______."
+      cta: "Finish it below"
+    - key: one_away
+      kicker: "FINISH THE SENTENCE"
+      quote: "The worst card to draw when you're one away from gin is ______."
+      cta: "Finish it below"
+    - key: first_taught
+      kicker: "FINISH THE SENTENCE"
+      quote: "The first thing anyone ever told me about gin rummy was ______."
+      cta: "Finish it below"
+
+  expect_reality:
+    - key: three_draws
+      title: "Expectation vs reality"
+      expect: "7H 8H 9H 10H JH QS QD"
+      expect_note: "Gin in three draws"
+      reality: "2C 7D KS 4H 9C JD 5S"
+      reality_note: "Nothing matches"
+      cta: "Which was your last hand?"
+    - key: plan_vs_get
+      title: "The hand you plan vs the hand you get"
+      left_label: "THE PLAN"
+      right_label: "THE HAND"
+      expect: "AS 2S 3S 4S KD KH KC"
+      expect_note: "Run and a set"
+      reality: "AS 5D 9H JC 3H 8S QD"
+      reality_note: "Seven strangers"
+      cta: "Sound familiar?"
+    - key: start_vs_end
+      title: "How the night starts vs how it's going"
+      left_label: "FIRST HAND"
+      right_label: "FIFTH HAND"
+      expect: "QS QD QC 5H 6H 7H 8H"
+      expect_note: "Ready to knock"
+      reality: "2D 9S KH 4C 7S JD 3H"
+      reality_note: "Still sorting"
+      cta: "Where's your night at?"
+
+  player_types:
+    - key: at_every_table
+      slides:
+        - {kicker: "AT EVERY TABLE", headline: "Which gin rummy player are you?", body: "Five types. Swipe, and be honest."}
+        - {kicker: "1 · THE KNOCKER", headline: "The Knocker", body: "Hits 10 deadwood and knocks before you've finished sorting.", cards: "QS QD QC 5H 6H 7H 3D"}
+        - {kicker: "2 · THE GIN CHASER", headline: "The Gin Chaser", body: "Could knock at 3. Won't. It's gin or nothing.", cards: "7H 8H 9H 10H JH"}
+        - {kicker: "3 · THE SORTER", headline: "The Sorter", body: "Rearranges every card twice. Before every move. Every one."}
+        - {kicker: "4 · THE QUIET ONE", headline: "The Quiet Undercutter", body: "Says nothing all hand. Then lays down lower deadwood than yours."}
+        - {kicker: "5 · THE RULES EXPERT", headline: "The Rules Expert", body: "Knows the scoring by heart, and will explain it. In detail.", cta: "Which one are you?"}
 
   teach_carousels:
     - key: scoring

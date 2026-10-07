@@ -520,7 +520,9 @@ def test_the_unapproved_recordings_can_never_be_selected():
         # Re-reviewed 2026-10-04 after the operator replaced every recording:
         # gin6 is a video poker table with a paytable and TOTAL BET.
         "ginrummysuper": {"gin6.mp4"},
-        "word-match": {"spin the wheel.mp4", "emotes library how to use.mp4"},
+        # "spin the wheel.mp4" was deleted by the operator 2026-10-07; the
+        # emote file is the refused recording still on disk.
+        "word-match": {"emotes library how to use.mp4"},
     }
     for slug, forbidden in banned.items():
         config = gameplay_config(slug)
@@ -747,11 +749,20 @@ def test_a_hook_too_wide_for_the_frame_is_wrapped_not_clipped():
 
 REFUSED_STILLS = {
     "ginrummysuper": [
-        "WhatsApp Image 2026-09-20 at 10.50.42.jpeg",        # spin-to-win wheels
-        "WhatsApp Image 2026-09-20 at 10.50.42 (1).jpeg",    # video poker, TOTAL BET
-        "WhatsApp Image 2026-09-20 at 10.50.42 (2).jpeg",    # staked lobby tiers
-        "WhatsApp Image 2026-09-20 at 10.50.42 (3).jpeg",    # daily gift streak
-        "WhatsApp Image 2026-09-20 at 10.50.42 (4).jpeg",    # daily gift ladder
+        "REFUSED_minigame_spin_to_win_prize_wheels.jpeg",        # spin-to-win wheels
+        "REFUSED_minigame_video_poker_total_bet.jpeg",    # video poker, TOTAL BET
+        "REFUSED_lobby_rooms_coin_entry_tiers.jpeg",    # staked lobby tiers
+        "REFUSED_daily_gift_streak_bonus_modal.jpeg",    # daily gift streak
+        "REFUSED_daily_gift_seven_day_ladder.jpeg",    # daily gift ladder
+        # Reviewed 2026-10-07: eight monetisation / casino screens the operator added.
+        "REFUSED_offer_vip_club_special_gift.png",
+        "REFUSED_offer_pick_a_card_win_big.png",
+        "REFUSED_offer_royal_fortune_jqk_cards.png",
+        "REFUSED_offer_royal_treasure_chest_coins.png",
+        "REFUSED_minigames_scratch_and_win_casino_tiles.png",
+        "REFUSED_challenges_lobby_vip_casino_city.png",
+        "REFUSED_missions_daily_weekly_coin_rewards.png",
+        "REFUSED_store_bundles_frenzy_sale_prices.png",
     ],
     "word-match": [
         "WhatsApp Image 2026-09-20 at 10.52.566.jpeg",       # staked lobby tiers

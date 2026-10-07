@@ -373,9 +373,12 @@ def _tile_row(img: Image.Image, k: _Kit, word: str, *, size: int, y: int, cx: in
 
 def _felt(img: Image.Image, box: tuple[int, int, int, int], k: _Kit | None = None) -> None:
     """The table the game itself is played on (green felt for GRS)."""
-    if k is not None and k.game:
+    if k is not None and k.game and k.motif == "tiles":
         _gingham(img, box)
         return
+    if k is not None and k.game:
+        # Gin Rummy Super's own table: green felt in a gold rim, on a shadow.
+        _shadow(img, tuple(int(v) for v in box), 48, offset=10, blur=14, alpha=110)
     d = ImageDraw.Draw(img)
     fill = k.p["table"] if k else (23, 105, 52)
     edge = k.p["table_edge"] if k else (201, 140, 40)
@@ -390,7 +393,7 @@ def _centred(img: Image.Image, k: _Kit, content, top: int, bottom: int) -> int:
     other motif is centred, because a short rule or slide top-anchored leaves
     half the canvas empty (measured on the first Word Match samples).
     """
-    if k.motif == "cards":
+    if k.motif == "cards" and not k.game:
         return content(img, top)
     layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     end = content(layer, top)
@@ -524,6 +527,17 @@ def _split(img: Image.Image, k: _Kit, top: int, left: str, right: str, tags: Seq
         x0 = MARGIN + i * (half + gap)
         if k.game:
             _panel(img, k, (x0, top, x0 + half, bottom), role, radius=40)
+            if k.motif == "cards":
+                # A large faded suit behind each option: ♠ on one side, ♥ on the
+                # other -- the panels stop being two empty boxes.
+                glyph = "♠" if i == 0 else "♥"
+                sf = k.font("suit", int(half * 0.62))
+                wm = Image.new("RGBA", (half, bottom - top), (0, 0, 0, 0))
+                wd = ImageDraw.Draw(wm)
+                bb = wd.textbbox((0, 0), glyph, font=sf)
+                wd.text(((half - (bb[2] - bb[0])) / 2 - bb[0], (bottom - top) * 0.10 - bb[1]), glyph, font=sf,
+                        fill=(255, 255, 255, 40))
+                img.paste(wm, (x0, top), wm)
         else:
             d.rounded_rectangle([x0, top, x0 + half, bottom], radius=40, fill=k.p[role],
                                 **({"outline": k.p["panel_edge"], "width": 3} if "panel_edge" in k.p else {}))
@@ -689,18 +703,29 @@ def render_room_ladder(kit: Any, ladder: dict[str, Any], out: pathlib.Path,
     y = _text_block(d, lines, font, y=MARGIN + 6, fill=k.p["text"])
     top, bottom = y + 24, H - MARGIN - 150
     rungs = tuple(ladder.get("rungs") or ROOMS)
+    if k.game and not ladder.get("rungs"):
+        # Fifteen rungs are unreadable on a phone (2026-10-07 review): show the
+        # highlighted room with two either side, the way a level map scrolls.
+        hl = next((r for r in rungs if r in set(ladder.get("highlight", ()))), rungs[len(rungs) // 2])
+        i = rungs.index(hl)
+        lo = max(0, min(i - 2, len(rungs) - 5))
+        rungs = rungs[lo:lo + 5]
     n = len(rungs)
     step = (bottom - top) / n
-    pill_h = int(step * 0.78)
+    pill_h = min(int(step * 0.78), 132 if k.game else 10_000)
     highlight = set(ladder.get("highlight", ()))
     rf = k.font("head", int(pill_h * 0.62))
     for i, room in enumerate(reversed(rungs)):  # the top rung first
         py = int(top + i * step)
-        width = 380 + int(i * 22)                 # wider toward the bottom, like a ladder
+        width = (600 + int(i * 50)) if k.game else (380 + int(i * 22))   # wider toward the bottom
         x0 = (W - width) // 2
         hot = room in highlight
-        d.rounded_rectangle([x0, py, x0 + width, py + pill_h], radius=pill_h // 2,
-                            fill=k.p["accent"] if hot else k.p["panel"])
+        if k.game:
+            _panel(img, k, (x0, py, x0 + width, py + pill_h), "panel_alt" if hot else "panel",
+                   radius=pill_h // 2, rim=6)
+        else:
+            d.rounded_rectangle([x0, py, x0 + width, py + pill_h], radius=pill_h // 2,
+                                fill=k.p["accent"] if hot else k.p["panel"])
         tw = d.textlength(room, font=rf)
         d.text(((W - tw) / 2, py + pill_h * 0.12), room, font=rf,
                fill=k.p["on_accent"] if hot else k.p["panel_text"])
@@ -799,6 +824,13 @@ def render_puzzle_answer(kit: Any, puzzle: Any, out: pathlib.Path,
     cw = 112
     gy = y + 30
     lf = k.font("body", 32)
+    if k.game:
+        # The worked answer on the game's felt table: labels and cards on the
+        # bright burst were unreadable (2026-10-07 review).
+        gy += 30
+        table_h = len(groups) * (int(cw * 1.4) + 22) + 150
+        _felt(img, (MARGIN - 30, gy - 30, W - MARGIN + 30, gy - 30 + table_h), k)
+        d = ImageDraw.Draw(img)
     for gi, group in enumerate(groups):
         is_loose = bool(loose) and gi == len(groups) - 1
         label = "Deadwood" if is_loose else ("Set" if len({c.rank for c in group}) == 1 else "Run")
@@ -832,6 +864,8 @@ def render_text_slide(kit: Any, s: dict[str, Any], out: pathlib.Path,
             y += 70
         font, lines = _fit(d, s["headline"], k, "head", 110, W - 2 * MARGIN, 4)
         y = _text_block(d, lines, font, y=y, fill=k.p["text"])
+        if s.get("cards") and k.motif == "cards":
+            y = _card_fan(layer, k, s["cards"], cx=W // 2, top=y + 40, w=150) + 10
         if s.get("tiles"):
             words = [w.upper() for w in s["tiles"]]
             size = min(130, int((W - 2 * MARGIN) / (max(len(w) for w in words) * 1.14)))
@@ -1191,7 +1225,7 @@ def _panel(img: Image.Image, k: _Kit, box: tuple[int, int, int, int], role: str 
     _shadow(img, (x0, y0, x1, y1), radius, offset=8, blur=10, alpha=80)
     w, h = x1 - x0, y1 - y0
     # Blue panels wear the gold rim; gold panels wear the deep-blue one.
-    rim_col = k.p["panel_alt"] if role == "panel" else k.p["panel"]
+    rim_col = k.p.get("panel_rim") or (k.p["panel_alt"] if role == "panel" else k.p["panel"])
     img.paste(Image.new("RGB", (w, h), rim_col), (x0, y0), _rounded_mask((w, h), radius))
     iw, ih = w - 2 * rim, h - 2 * rim
     if iw <= 0 or ih <= 0:
@@ -1239,8 +1273,10 @@ def _game_button(img: Image.Image, k: _Kit, label: str, *, right: int, top: int)
     x0 = int(x1 - tw - 80)
     h = 84
     _shadow(img, (x0, top, x1, top + h), h // 2, offset=6, blur=8, alpha=90)
-    img.paste(Image.new("RGB", (x1 - x0, h), _BUTTON_RIM), (x0, top), _rounded_mask((x1 - x0, h), h // 2))
-    body = _vgrad((x1 - x0 - 8, h - 10), _BUTTON_TOP, k.p["cta"])
+    rim = _BUTTON_RIM if k.motif == "tiles" else _mix(k.p["cta"], (0, 0, 0), 0.35)
+    top_col = _BUTTON_TOP if k.motif == "tiles" else _mix(k.p["cta"], (255, 255, 255), 0.30)
+    img.paste(Image.new("RGB", (x1 - x0, h), rim), (x0, top), _rounded_mask((x1 - x0, h), h // 2))
+    body = _vgrad((x1 - x0 - 8, h - 10), top_col, k.p["cta"])
     img.paste(body, (x0 + 4, top + 3), _rounded_mask(body.size, (h - 10) // 2))
     bb = d.textbbox((0, 0), label, font=font)
     d.text((x0 + 40, top + 3 + (h - 10) / 2 - (bb[1] + bb[3]) / 2), label, font=font, fill=k.p["cta_text"])
@@ -1318,3 +1354,121 @@ def render_word_puzzle(kit: Any, out: pathlib.Path, *, letters: str, headline: s
         _save(img, tmp)
         return as_story(kit, tmp, out), band
     return _save(img, out), band
+
+
+# --------------------------------------------------------------------------- 2026-10-07, round 4
+#
+# Operator: "come up with innovative creative ideas for engaging, viral, funny
+# and effective templates". Formats people share because they recognise
+# themselves -- the list meme, the hot take, finish-the-sentence, expectation
+# versus reality, "which player are you" -- each ending on a real question
+# answered in her own words (never tag / vote / comment-a-token: Meta demotes
+# engagement bait). Every card is a real card from the downloaded deck.
+
+
+def _flag(d: ImageDraw.ImageDraw, x: int, y: int, s: int, colour: tuple[int, int, int]) -> None:
+    """A small red flag: pole and pennant (the list meme's bullet)."""
+    d.rectangle([x, y, x + max(3, s // 9), y + s], fill=(240, 240, 240))
+    d.polygon([(x + s // 9, y), (x + s, y + s * 0.22), (x + s // 9, y + s * 0.48)], fill=colour)
+
+
+def _card_fan(img: Image.Image, k: _Kit, hand: str, *, cx: int, top: int, w: int, spread: float = 0.62,
+              tilt: float = 6.0) -> int:
+    """Real cards fanned from the downloaded deck (cards motif); returns the bottom edge."""
+    from generation.gin_rules import parse
+
+    cards = parse(hand)
+    n = len(cards)
+    bottom = top
+    for i, card in enumerate(cards):
+        off = i - (n - 1) / 2
+        face = _card(k, card, w).rotate(-off * tilt, expand=True, resample=Image.BICUBIC)
+        x = int(cx + off * w * spread - face.width / 2)
+        y = int(top + abs(off) * w * 0.06)
+        img.paste(face, (x, y), face)
+        bottom = max(bottom, y + face.height)
+    return bottom
+
+
+def render_list_card(kit: Any, e: dict[str, Any], out: pathlib.Path) -> pathlib.Path:
+    """The list meme ("Gin rummy red flags"): a title and 3-5 short lines on a panel."""
+    k = _Kit(kit)
+    img = _ground(k)
+    d = ImageDraw.Draw(img)
+    font, lines = _fit(d, e["title"], k, "head", 96, W - 2 * MARGIN, 2)
+    y = _text_block(d, lines, font, y=MARGIN + 6, fill=k.p["text"])
+    items = list(e["items"])
+    inner = W - 2 * MARGIN - 150
+    item_font = k.font("body", 44)
+    wrapped = [_wrap(d, it, item_font, inner) for it in items]
+    lh = int(sum(item_font.getmetrics()) * 1.2)
+    block = sum(len(w) * lh + 34 for w in wrapped) + 50
+    top = y + 40 + max(0, ((H - MARGIN - 170) - (y + 40) - block) // 2)
+    _panel(img, k, (MARGIN - 16, top, W - MARGIN + 16, top + block), "panel", radius=44)
+    d = ImageDraw.Draw(img)
+    iy = top + 40
+    for wl in wrapped:
+        if e.get("marker", "flag") == "flag":
+            _flag(d, MARGIN + 34, iy + 4, 52, (46, 163, 19) if e.get("flag") == "green" else (226, 38, 50))
+        for j, line in enumerate(wl):
+            d.text((MARGIN + 110, iy + j * lh), line, font=item_font, fill=k.p["panel_text"])
+        iy += len(wl) * lh + 34
+    _footer(img, k, cta=e.get("cta", "What's yours?"))
+    return _save(img, out)
+
+
+def render_quote(kit: Any, e: dict[str, Any], out: pathlib.Path) -> pathlib.Path:
+    """A hot take or a finish-the-sentence: one big line, a kicker, the question."""
+    k = _Kit(kit)
+    img = _ground(k)
+
+    def content(layer: Image.Image, y: int) -> int:
+        d = ImageDraw.Draw(layer)
+        kf = k.font("body", 38)
+        kicker = e.get("kicker", "")
+        if kicker:
+            d.text(((W - d.textlength(kicker, font=kf)) / 2, y), kicker, font=kf, fill=k.p["accent"])
+            y += 74
+        qf = k.font("head", 150)
+        d.text(((W - d.textlength("“", font=qf)) / 2, y - 30), "“", font=qf, fill=k.p["accent"])
+        y += 90
+        font, lines = _fit(d, e["quote"], k, "head", 92, W - 2 * MARGIN - 40, 5)
+        y = _text_block(d, lines, font, y=y, fill=k.p["text"], gap=1.15)
+        if e.get("sub"):
+            sf, sl = _fit(d, e["sub"], k, "body", 42, W - 2 * MARGIN - 60, 3)
+            y = _text_block(d, sl, sf, y=y + 30, fill=k.p["text"], gap=1.25)
+        return y
+
+    _centred(img, k, content, MARGIN + 30, H - MARGIN - 170)
+    _footer(img, k, cta=e.get("cta", "Tell us why"))
+    return _save(img, out)
+
+
+def render_expect_reality(kit: Any, e: dict[str, Any], out: pathlib.Path) -> pathlib.Path:
+    """Expectation vs reality, two panels, each holding a real hand (or tiles)."""
+    k = _Kit(kit)
+    img = _ground(k)
+    d = ImageDraw.Draw(img)
+    font, lines = _fit(d, e.get("title", "Expectation vs reality"), k, "head", 84, W - 2 * MARGIN, 2)
+    y = _text_block(d, lines, font, y=MARGIN + 6, fill=k.p["text"])
+    avail = (H - MARGIN - 160) - (y + 30)
+    ph = (avail - 30) // 2
+    for i, (label, hand, note) in enumerate(((e.get("left_label", "EXPECTATION"), e["expect"], e.get("expect_note", "")),
+                                             (e.get("right_label", "REALITY"), e["reality"], e.get("reality_note", "")))):
+        top = y + 30 + i * (ph + 30)
+        role = "panel" if i == 0 else "panel_alt"
+        _panel(img, k, (MARGIN - 16, top, W - MARGIN + 16, top + ph), role, radius=40)
+        d = ImageDraw.Draw(img)
+        lf = k.font("head", 52)
+        d.text((MARGIN + 20, top + 22), label, font=lf, fill=k.p[f"{role}_accent"])
+        if note:
+            nf = k.font("body", 34)
+            d.text((W - MARGIN - 20 - d.textlength(note, font=nf), top + 34), note, font=nf, fill=k.p[f"{role}_text"])
+        if k.motif == "cards":
+            cw = min(150, int((ph - 110) / 1.45))
+            _card_fan(img, k, hand, cx=W // 2, top=top + 96, w=cw)
+        else:
+            size = min(120, int((W - 2 * MARGIN - 60) / (len(hand) * 1.14)))
+            _tile_row(img, k, hand.replace(" ", ""), size=size, y=top + 100 + (ph - 110 - size) // 2)
+    _footer(img, k, cta=e.get("cta", "Which one is your night?"))
+    return _save(img, out)

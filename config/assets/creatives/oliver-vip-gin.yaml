@@ -48,7 +48,7 @@ surface_default: phone
 
 creatives:
   # ------------------------------------------------------------- the game
-  - file: "WhatsApp Image 2026-09-20 at 10.50.41.jpeg"
+  - file: "gameplay_table_mid_hand_three_sevens.jpeg"
     shows: table_mid_hand
     description: >-
       A live hand in landscape. The opponent "Ai Tang" sits top-centre, the
@@ -59,7 +59,7 @@ creatives:
       This is the asset's own `may_lean_on` in one frame: a real decision, mid
       hand, with the three sevens already melded and the deadwood still high.
 
-  - file: "WhatsApp Image 2026-09-20 at 10.50.41 (1).jpeg"
+  - file: "gameplay_table_deadwood_coaching_tip.jpeg"
     shows: table_deadwood_coaching
     description: >-
       The same hand a beat later, with the game's own coaching bubble over it:
@@ -69,7 +69,7 @@ creatives:
       how-it-works post — nothing has to be claimed on the game's behalf.
 
   # ------------------------------------------------------------- the brand
-  - file: "WhatsApp Image 2026-09-20 at 10.50.43.jpeg"
+  - file: "loading_screen_logo_card_packs.jpeg"
     shows: loading_splash
     description: >-
       The launch screen: the Gin Rummy Super logo on its purple marquee banner
@@ -83,7 +83,7 @@ creatives:
   #  The loader skips any entry carrying `rejected`.
   # ===========================================================================
 
-  - file: "WhatsApp Image 2026-09-20 at 10.50.42.jpeg"
+  - file: "REFUSED_minigame_spin_to_win_prize_wheels.jpeg"
     shows: spin_to_win_wheels
     rejected: >-
       A PAID PRIZE WHEEL SCREEN. "SPIN TO WIN" in casino lettering over stage
@@ -97,7 +97,7 @@ creatives:
       screenshot of the same screen would be a distinction without a
       difference.
 
-  - file: "WhatsApp Image 2026-09-20 at 10.50.42 (1).jpeg"
+  - file: "REFUSED_minigame_video_poker_total_bet.jpeg"
     shows: video_poker_paytable
     rejected: >-
       A VIDEO POKER TABLE WITH A WAGER CONTROL. Five face-down cards, a DEAL
@@ -110,7 +110,7 @@ creatives:
       "the video poker paytable and flash-sale store"; this is that paytable as
       a still. Highest-exposure item in the folder.
 
-  - file: "WhatsApp Image 2026-09-20 at 10.50.42 (2).jpeg"
+  - file: "REFUSED_lobby_rooms_coin_entry_tiers.jpeg"
     shows: lobby_staked_tiers
     rejected: >-
       The lobby's coin-entry ladder — AMATEUR 500, ROOKIE 1,000, NOVICE 2,000,
@@ -121,7 +121,7 @@ creatives:
       Not a breach of a term — weak material that foregrounds the coin economy
       instead of the game, which is a different refusal and is labelled as one.
 
-  - file: "WhatsApp Image 2026-09-20 at 10.50.42 (3).jpeg"
+  - file: "REFUSED_daily_gift_streak_bonus_modal.jpeg"
     shows: daily_gift_streak_bonus
     rejected: >-
       A "DAILY GIFT / Come back tomorrow to maintain your STREAK BONUS!" modal
@@ -130,10 +130,81 @@ creatives:
       coin economy and a return-tomorrow obligation. Weak material on an asset
       whose framing risk runs in exactly that direction.
 
-  - file: "WhatsApp Image 2026-09-20 at 10.50.42 (4).jpeg"
+  - file: "REFUSED_daily_gift_seven_day_ladder.jpeg"
     shows: daily_gift_seven_days
     rejected: >-
       The seven-day gift ladder — DAY #1 150 coins through DAY #7 400, with a
       COLLECT button, over a blurred lobby. Same refusal as the streak modal
       above and for the same reason: it is a picture of the currency loop, and
       there is no hand of cards anywhere in it.
+
+  # ===========================================================================
+  #  ADDED 2026-10-07 — eight screens the operator dropped in, reviewed one by
+  #  one by opening them (2556x1179 phone captures). Every one is a monetisation
+  #  or casino surface, so every one is REFUSED for organic posts; they stay in
+  #  the folder as reference only. Files were renamed to say what they show,
+  #  with a REFUSED_ prefix, on the operator's instruction.
+  # ===========================================================================
+
+  - file: "REFUSED_offer_vip_club_special_gift.png"
+    shows: offer_vip_club
+    rejected: >-
+      A purchase offer: "JOIN THE VIP CLUB AND RECEIVE A SPECIAL GIFT!" over a
+      gift box and a spill of gold coins, with a YESSSS! button. Coin piles are
+      jackpot imagery on the safety gate's list, and a paid offer is not the
+      game.
+
+  - file: "REFUSED_offer_pick_a_card_win_big.png"
+    shows: offer_pick_a_card
+    rejected: >-
+      "Pick a card... WIN BIG!" -- a $2.99 LIMITED TIME ONLY offer with a
+      countdown and a CLAIM button. "Win big" is chance-and-gambling language
+      and the countdown is false-scarcity framing; both are on the never-say
+      lists.
+
+  - file: "REFUSED_offer_royal_fortune_jqk_cards.png"
+    shows: offer_royal_fortune
+    rejected: >-
+      "Your Royal Fortune awaits!" -- J/Q/K cards on a wooden table, the same
+      $2.99 LIMITED TIME ONLY offer bar, countdown and CLAIM button. Fortune
+      framing plus a paid, timed offer.
+
+  - file: "REFUSED_offer_royal_treasure_chest_coins.png"
+    shows: offer_royal_treasure
+    rejected: >-
+      A treasure chest overflowing with gold coins and crowns under a "ROYAL
+      OFFER" badge, with the $2.99 LIMITED TIME ONLY bar. A pile of gold coins
+      is exactly the jackpot imagery the safety gate refuses.
+
+  - file: "REFUSED_minigames_scratch_and_win_casino_tiles.png"
+    shows: minigames_scratch_and_win
+    rejected: >-
+      "SCRATCH & WIN" lobby: tiles for 21 BLACKJACK, ROULETTE, FORTUNE'S
+      CRUSADE and CASH VAULT with "Win up to 750K / 300K / 625K" prizes and
+      prices. Casino games and prize amounts -- the most gambling-positioned
+      screen in the folder.
+
+  - file: "REFUSED_challenges_lobby_vip_casino_city.png"
+    shows: challenges_lobby
+    rejected: >-
+      CHALLENGES lobby with event tiles including "CASINO CITY RUSH", a VIP
+      UNLOCK tile and coin counters (4,605 / 392,873). The word "casino" is on
+      the picture.
+
+  - file: "REFUSED_missions_daily_weekly_coin_rewards.png"
+    shows: missions_list
+    rejected: >-
+      Daily / Weekly / Achievements missions -- "Win 2 rounds with knock in
+      'Pro' table", "Play in Pro table", "Play a Challenge event", "Play 3
+      rounds in 'Card Shark' table" -- each with a coin reward and a progress
+      bar to a gift. The mission text itself is real gameplay, but every row
+      carries a coin reward; refused rather than cropped, so nothing ships that
+      a reviewer has not seen. A crop to the mission text alone could be
+      reviewed later.
+
+  - file: "REFUSED_store_bundles_frenzy_sale_prices.png"
+    shows: store_bundles
+    rejected: >-
+      The STORE: Treasure Tiles, Royal Treasure, FRENZY SALE bundles, coin and
+      diamond packs at $1.99 with countdowns. Prices, a sale and the currency
+      economy -- not the game.

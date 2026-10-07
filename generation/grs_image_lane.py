@@ -141,6 +141,11 @@ _BANK = {
     "product_screen": "product_screens",
     "how_it_works": "how_it_works",
     "faq_carousel": "faq_carousels",
+    "player_types": "player_types",
+    "red_flags": "red_flags",
+    "hot_take": "hot_takes",
+    "finish_line": "finish_lines",
+    "expect_reality": "expect_reality",
 }
 
 
@@ -311,7 +316,7 @@ def look_for(kit: Any, asset_slug: str) -> Any:
     from generation import grs_templates as T
 
     cfg = config(asset_slug) or {}
-    if not any(cfg.get(k) for k in ("theme", "motif", "kickers", "footnote", "icon")):
+    if not any(cfg.get(k) for k in ("theme", "motif", "kickers", "footnote", "icon", "style")):
         return kit
     icon = cfg.get("icon")
     return T.Look(
@@ -803,6 +808,11 @@ def _slides_carousel(template: str):
             note = f" [{s['note']}]" if s.get("note") else ""
             return f"{head} -- {tail}{note}"
 
+        if template == "player_types":
+            return slides, (f"A {n}-slide 'which player are you?' carousel. " + " | ".join(
+                f"Slide {i}: {s['headline']} -- {s.get('body', '')}" for i, s in enumerate(e["slides"], 1))
+                + " Funny and affectionate, never mean. Ask which one she is -- or who at her table is "
+                  "which -- and why, in her own words. Never ask her to tag anyone.")
         if c.asset_slug == "ginrummysuper":
             return slides, (f"A {n}-slide teaching carousel. " + " | ".join(
                 f"Slide {i}: {s['headline']} -- {s.get('body', '')}" for i, s in enumerate(e["slides"], 1))
@@ -817,6 +827,45 @@ def _slides_carousel(template: str):
 register("teach_carousel")(_slides_carousel("teach_carousel"))
 register("how_it_works")(_slides_carousel("how_it_works"))
 register("faq_carousel")(_slides_carousel("faq_carousel"))
+register("player_types")(_slides_carousel("player_types"))
+
+
+# ----- 2026-10-07, round 4: the shareable formats (any asset with a bank) ---------
+
+
+@register("red_flags")
+def _red_flags(c: _Ctx, key: str):
+    e = _entry(c.cfg, "red_flags", key)
+    slides = [_T().render_list_card(c.look, e, c.work / "s1.jpg")]
+    items = "; ".join(e["items"])
+    return slides, (f"A funny list card, \"{e['title']}\": {items}. Keep the joke light and affectionate -- "
+                    f"never mean about real people. Ask her for her own, in her own words. "
+                    f"Never ask her to tag anyone.")
+
+
+@register("hot_take")
+def _hot_take(c: _Ctx, key: str):
+    e = _entry(c.cfg, "hot_take", key)
+    slides = [_T().render_quote(c.look, e, c.work / "s1.jpg")]
+    return slides, (f"A hot-take card: \"{e['quote']}\". Playful, not preachy. Ask whether she agrees and, "
+                    f"more importantly, why -- a real reason, not a yes or no.")
+
+
+@register("finish_line")
+def _finish_line(c: _Ctx, key: str):
+    e = _entry(c.cfg, "finish_line", key)
+    slides = [_T().render_quote(c.look, e, c.work / "s1.jpg")]
+    return slides, (f"A finish-the-sentence card: \"{e['quote']}\". Invite her to finish it in her own words; "
+                    f"do not finish it for her, and do not ask for a single word or emoji.")
+
+
+@register("expect_reality")
+def _expect_reality(c: _Ctx, key: str):
+    e = _entry(c.cfg, "expect_reality", key)
+    slides = [_T().render_expect_reality(c.look, e, c.work / "s1.jpg")]
+    return slides, (f"An expectation-versus-reality card: \"{e.get('title', 'Expectation vs reality')}\" -- "
+                    f"{e.get('expect_note', 'the hand you hope for')} against {e.get('reality_note', 'the hand you get')}, "
+                    f"shown with real cards. Funny and relatable; ask which one her last game looked like.")
 
 
 # --------------------------------------------------------------------------- build
