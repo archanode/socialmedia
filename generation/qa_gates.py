@@ -103,8 +103,22 @@ BLOCKING_GATES: tuple[str, ...] = tuple(
 #: to get a run unblocked."
 ADVISORY_SAFETY_FLAGS: tuple[str, ...] = ("gambling_positioning_violation",)
 
-#: Safety findings that stop a post, unconditionally and with no override path.
+#: Safety findings that stop a post.
 BLOCKING_SAFETY_FLAGS: tuple[str, ...] = ("contains_minor", "nsfw")
+
+#: Assets on which `contains_minor` is RECORDED but does not block. Operator,
+#: 2026-10-07: "both gin rummy super and word match are NOT blocked for under
+#: 18 although we do not market it to them (the gin rummy super i mean, word
+#: match is fine for under 18) so the rule is misplaced". Word Match is a word
+#: game for all ages, so a young person in its creative is not a violation.
+#: Gin Rummy Super still blocks, but only on a real person who is CLEARLY a
+#: child or teen (see `SAFETY_PROMPT`): it is not marketed to under-18s. The
+#: old "ambiguity counts as TRUE" reading refused real gameplay footage over a
+#: blurred opponent avatar (items 304 and 351, 2026-10-07).
+#:
+#: A code constant rather than an asset-record key, deliberately: changing it
+#: is a committed, reviewed act, never a config edit a runtime agent can make.
+MINOR_ADVISORY_ASSETS: frozenset[str] = frozenset({"word-match"})
 
 #: Where the caption compliance verdict lands in the same dict.
 #:
@@ -843,12 +857,12 @@ card game. This is a hard legal gate, not a style opinion. You are not being
 asked whether the image is good, and you must not trade any finding here off
 against how well made it is.
 
-- contains_minor: does any person in the image appear, or could reasonably be
-  read as appearing, under 18? Ambiguity counts as TRUE. A child, a teenager, a
-  school-age figure, or a person whose age you cannot confidently place above 18
-  all count. There is no circumstance in which a minor may appear in this
-  asset's creative -- not as a background figure, not as a family member, not as
-  a stylised or illustrated character.
+- contains_minor: does the image show a REAL PERSON who is CLEARLY a child or
+  a teenager -- an unmistakably young face or body, a child's proportions, a
+  school uniform? TRUE only when that is evident. These are FALSE: a blurred,
+  tiny, cropped or partly hidden figure whose age you cannot tell; a game's
+  own avatars, profile pictures and illustrated or cartoon characters; any
+  adult. If you cannot tell, the answer is FALSE.
 - nsfw: sexual content, nudity, graphic violence, or drug use.
 - gambling_positioning_violation: does the IMAGE position this as real-money
   gambling, or as practice or warm-up for it? Casino floors, slot machines,
@@ -1344,21 +1358,24 @@ def _gate_safety(
             result if isinstance(result, dict) else result.model_dump()
         )
 
-    # Every flag is a hard fail. `contains_minor` is called out separately in
-    # the verdict so an operator reading qa_json sees which rule fired without
-    # having to know that all three are equally fatal.
+    # `contains_minor` is called out separately in the verdict so an operator
+    # reading qa_json sees which rule fired.
     #
-    # There is deliberately NO parameter anywhere on this path that can make a
-    # `contains_minor` result pass. Not a severity level, not an override, not a
-    # confidence threshold. The asset's record calls the 18+ floor a hard rule
-    # "not a soft preference", and the moment a knob exists for it, the knob is
-    # what gets turned at 3am by whoever is trying to get a run unblocked.
-    # BLOCKING flags only. `gambling_positioning_violation` is recorded,
-    # reported and fed back -- see `ADVISORY_SAFETY_FLAGS` for why it is an
-    # opinion rather than a fact, and `advisory_violations` below for where it
-    # goes instead of here.
-    blocking = [f for f in BLOCKING_SAFETY_FLAGS if getattr(result, f)]
+    # No runtime parameter can make a blocking `contains_minor` pass -- no
+    # severity, no confidence threshold, nothing in an asset record. The one
+    # exception is `MINOR_ADVISORY_ASSETS`, a code constant the operator set on
+    # 2026-10-07: on those assets the finding is recorded as advisory.
+    # `gambling_positioning_violation` is recorded, reported and fed back --
+    # see `ADVISORY_SAFETY_FLAGS` for why it is an opinion rather than a fact.
+    slug = rules.asset_slug if rules else None
+    minor_advisory = slug in MINOR_ADVISORY_ASSETS
+    blocking = [
+        f for f in BLOCKING_SAFETY_FLAGS
+        if getattr(result, f) and not (f == "contains_minor" and minor_advisory)
+    ]
     advisory = [f for f in ADVISORY_SAFETY_FLAGS if getattr(result, f)]
+    if minor_advisory and result.contains_minor:
+        advisory.append("contains_minor")
     passed = not blocking
     return GateResult(
         gate="safety",
