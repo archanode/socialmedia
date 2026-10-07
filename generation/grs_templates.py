@@ -1027,7 +1027,21 @@ def as_story(kit: Any, still: pathlib.Path, out: pathlib.Path) -> pathlib.Path:
     k = _Kit(kit)
     sw, sh = 1080, 1920
     if k.game and k.look.ground_art:
-        ground = _game_ground(k, sw, sh, 1)
+        # Full width, its top and bottom feathered into the same meadow, so the
+        # Story reads as one scene rather than a card pasted on a background.
+        ground = _game_ground(k, sw, sh, 0)
+        card = Image.open(still).convert("RGB").resize((sw, int(sw * 1350 / 1080)), Image.LANCZOS)
+        y0 = 250 + (sh - 340 - 250 - card.height) // 2
+        # Short at the top: the headline starts ~70px into the card.
+        mask = Image.new("L", (1, card.height), 255)
+        for y in range(50):
+            mask.putpixel((0, y), int(255 * y / 50))
+        for y in range(140):
+            mask.putpixel((0, card.height - 1 - y), int(255 * y / 140))
+        ground.paste(card, (0, y0), mask.resize(card.size))
+        out.parent.mkdir(parents=True, exist_ok=True)
+        ground.save(out, quality=95)
+        return out
     else:
         ground = Image.new("RGB", (sw, sh), k.p["ground"])
     card = Image.open(still).convert("RGB")
@@ -1203,10 +1217,16 @@ def _gingham(img: Image.Image, box: tuple[int, int, int, int]) -> None:
 
 def _game_button(img: Image.Image, k: _Kit, label: str, *, right: int, top: int) -> None:
     """The game's round yellow button, its label in the deep blue."""
-    font = k.font("head", 40)
     d = ImageDraw.Draw(img)
-    tw = d.textlength(label, font=font)
     x1 = right
+    # Never over the logo: the label shrinks until the button clears it.
+    size = 40
+    while True:
+        font = k.font("head", size)
+        tw = d.textlength(label, font=font)
+        if x1 - tw - 80 >= MARGIN + 200 or size <= 26:
+            break
+        size -= 2
     x0 = int(x1 - tw - 80)
     h = 84
     _shadow(img, (x0, top, x1, top + h), h // 2, offset=6, blur=8, alpha=90)
