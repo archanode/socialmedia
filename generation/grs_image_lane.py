@@ -386,7 +386,7 @@ def _hand_puzzle(c: _Ctx, key: str):
     hook = "You're one card from gin. Which one goes?" if loose == 1 else "Which card do you throw?"
     slides = [T.render_hand_puzzle(c.look, puzzle, c.work / "s1.jpg", hook=hook)]
     describe = (
-        f"A drawn gin rummy hand on a green table: ten cards held plus the card just drawn "
+        f"A gin rummy hand of real playing cards on a green table: ten cards held plus the card just drawn "
         f"({puzzle.drawn.spoken()}), under the question \"{hook}\". The answer is NOT on the "
         f"image and must NOT appear or be hinted in the caption. Invite people to call their "
         f"discard in the comments, for example: \"{c.extra['puzzle_options'][0]}, or the "
@@ -415,7 +415,7 @@ def _puzzle_carousel(c: _Ctx, key: str):
             c.work / "s3.jpg", page=3, pages=3),
     ]
     describe = (
-        "A three-slide carousel. Slide 1: a drawn gin rummy hand and the question "
+        "A three-slide carousel. Slide 1: a gin rummy hand and the question "
         "\"Which card goes?\". Slide 2: the answer, the hand regrouped into its melds. "
         f"Slide 3: why -- {puzzle.plain_explanation()} Ask people to guess before they "
         "swipe and to say in the comments whether they got it."

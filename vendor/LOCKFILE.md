@@ -26,6 +26,8 @@ fetched from `raw.githubusercontent.com` at the same SHA.
 | Hainrixz/open-carrusel | 8ba717ba4d59c8a9a5f64d278f6e83cbea34efde | MIT | rejected |
 | remotion-dev/skills | 473352613039e718e46655a26df224851e84c4aa | none found (no LICENSE file in the tree; the GitHub API reports none) | rejected |
 | charlesdove977/carousel-builder | 0dce953acf19bae8633bfe66a17df8ffbbce92dd | MIT | rejected (deferred) |
+| notpeter/Vector-Playing-Cards (cards-svg, 52 faces) | 72cb5b288ed61251ef344e369446687cd51281a4 | Public domain / WTFPL | used (art, rasterised into generation/assets/cards/) |
+| Wikimedia Commons File:Card_back_red.svg | n/a (Commons file) | CC0 | used (art, generation/assets/cards/back.png) |
 
 The stripped-content counts below are approximate. They count regex-matched lines carrying a percentage, multiplier,
 "N seconds" threshold, character-count or clock-time claim in the files used, so read them as an order of magnitude.

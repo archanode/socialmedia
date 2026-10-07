@@ -28,6 +28,11 @@ GRS, letter tiles for Word Match, the real brand icon for ClickBid). A bare
 byte-identical to what it was before the change (measured, 376 slides and
 stills, 2026-10-06).
 
+PLAYING CARDS ARE PASTED, NEVER DRAWN (operator, 2026-10-07: "dont generate
+yourself"). Every card face and back comes from a downloaded public-domain deck
+in `generation/assets/cards/` (`SOURCE.md` there has the licences); the text,
+layout and frame are still Pillow's.
+
 Every renderer draws on the asset's own brand kit (`generation.brand_kit`), and
 a theme may only name pairs the kit lists as approved -- `tests/` checks every
 theme's text/ground pairs against `approved_pairs`. 4:5, 1080x1350.
@@ -36,6 +41,7 @@ theme's text/ground pairs against `approved_pairs`. 4:5, 1080x1350.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import pathlib
 from typing import Any, Mapping, Sequence
 
@@ -236,88 +242,58 @@ def _footer(img: Image.Image, k: _Kit, *, cta: str | None = None) -> None:
         draw.text(((W - draw.textlength(note, font=ff)) / 2, H - MARGIN + 6), note, font=ff, fill=k.p["muted"])
 
 
-def _card(k: _Kit, card: Any, w: int, *, highlight: bool = False) -> Image.Image:
-    """One face-up card, GRS style: white face, red and deep-blue suits."""
+CARD_ART_DIR = pathlib.Path(__file__).resolve().parent / "assets" / "cards"
+
+
+@functools.lru_cache(maxsize=None)
+def _card_art(name: str) -> Image.Image:
+    """
+    One card image from the downloaded deck, `AS` .. `KC` or `back`.
+
+    NEVER DRAWN, operator 2026-10-07: "only use the exact same card designs as
+    are in the gin rummy super game, or alternatively download a playing card
+    design set to use but dont generate yourself". The cards drawn here before
+    looked home-made next to the game. Provenance and licences:
+    `generation/assets/cards/SOURCE.md`. A missing file raises -- a post with a
+    blank where a card should be is worse than no post.
+    """
+    path = CARD_ART_DIR / f"{name}.png"
+    if not path.is_file():
+        raise FileNotFoundError(f"card art {path} is missing")
+    return Image.open(path).convert("RGBA")
+
+
+def _fit_card(art: Image.Image, w: int) -> Image.Image:
+    """
+    The art inside the layout's card box (w x 1.4w), aspect kept, centred.
+
+    Every layout in this module spaces cards on a 1.4 ratio; the deck is ~1.46.
+    Fitting by height keeps every layout as it was and never stretches the art.
+    """
     h = int(w * 1.4)
-    pad = 10 if highlight else 0
-    img = Image.new("RGBA", (w + 2 * pad, h + 2 * pad), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    if highlight:
-        d.rounded_rectangle([0, 0, w + 2 * pad - 1, h + 2 * pad - 1], radius=int(w * 0.14) + pad, fill=k.p["accent"])
-    d.rounded_rectangle([pad, pad, pad + w - 1, pad + h - 1], radius=int(w * 0.12), fill=(255, 255, 255),
-                        outline=(205, 205, 215), width=2)
-    colour = k.p["suit_red"] if card.red else k.p["suit_blue"]
-    rank_font = k.font("head", int(w * 0.30))
-    suit_small = k.font("suit", int(w * 0.20))
-    d.text((pad + w * 0.07, pad + h * 0.03), card.label, font=rank_font, fill=colour)
-    d.text((pad + w * 0.09, pad + h * 0.03 + w * 0.34), card.glyph, font=suit_small, fill=colour)
+    scale = min(w / art.width, h / art.height)
+    face = art.resize((max(1, round(art.width * scale)), max(1, round(art.height * scale))), Image.LANCZOS)
+    box = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    box.paste(face, ((w - face.width) // 2, (h - face.height) // 2), face)
+    return box
 
-    def glyph_at(x: float, y: float, size: float, text: str, font_kind: str = "suit") -> None:
-        f = k.font(font_kind, max(8, int(size)))
-        bb = d.textbbox((0, 0), text, font=f)
-        d.text((pad + x - (bb[2] - bb[0]) / 2 - bb[0], pad + y - (bb[3] - bb[1]) / 2 - bb[1]),
-               text, font=f, fill=colour)
 
-    # REAL PIP LAYOUTS, measured 2026-10-06: a corner "10" over ONE big suit
-    # (the in-game style) was read by the vision gate as "a rank that disagrees
-    # with the pips" -- garbled_text -- and refused a correct card. That rule is
-    # right for generated cards, so the card is drawn the way a deck prints it:
-    # n pips for 2-10, one large pip for an ace, a large letter for a face card.
-    cx = w * 0.58
-    lx, rx = w * 0.40, w * 0.76
-    top, bottom = h * 0.30, h * 0.86
-    mid = (top + bottom) / 2
-    q1, q3 = top + (bottom - top) / 3, top + 2 * (bottom - top) / 3
-    pip = w * 0.20
-    layouts = {
-        2: [(cx, top), (cx, bottom)],
-        3: [(cx, top), (cx, mid), (cx, bottom)],
-        4: [(lx, top), (rx, top), (lx, bottom), (rx, bottom)],
-        5: [(lx, top), (rx, top), (cx, mid), (lx, bottom), (rx, bottom)],
-        6: [(lx, top), (rx, top), (lx, mid), (rx, mid), (lx, bottom), (rx, bottom)],
-        7: [(lx, top), (rx, top), (cx, (top + mid) / 2), (lx, mid), (rx, mid), (lx, bottom), (rx, bottom)],
-        8: [(lx, top), (rx, top), (cx, (top + mid) / 2), (lx, mid), (rx, mid), (cx, (mid + bottom) / 2),
-            (lx, bottom), (rx, bottom)],
-        9: [(lx, top), (rx, top), (lx, q1), (rx, q1), (cx, mid), (lx, q3), (rx, q3), (lx, bottom), (rx, bottom)],
-        10: [(lx, top), (rx, top), (cx, (top + q1) / 2), (lx, q1), (rx, q1), (lx, q3), (rx, q3),
-             (cx, (q3 + bottom) / 2), (lx, bottom), (rx, bottom)],
-    }
-    if card.rank == 1:
-        glyph_at(cx, h * 0.60, w * 0.56, card.glyph)
-    elif card.rank >= 11:
-        glyph_at(cx, h * 0.52, w * 0.52, card.label, "head")
-        glyph_at(cx, h * 0.80, w * 0.24, card.glyph)
-    else:
-        for x, y in layouts[card.rank]:
-            glyph_at(x, y, pip, card.glyph)
+def _card(k: _Kit, card: Any, w: int, *, highlight: bool = False) -> Image.Image:
+    """One face-up card from the downloaded deck; `highlight` rings it in the accent."""
+    face = _fit_card(_card_art(f"{card.label}{card.suit}"), w)
+    if not highlight:
+        return face
+    pad = 10
+    img = Image.new("RGBA", (face.width + 2 * pad, face.height + 2 * pad), (0, 0, 0, 0))
+    ImageDraw.Draw(img).rounded_rectangle([0, 0, img.width - 1, img.height - 1], radius=int(w * 0.12) + pad,
+                                          fill=k.p["accent"])
+    img.paste(face, (pad, pad), face)
     return img
 
 
 def _card_back(k: _Kit, w: int) -> Image.Image:
-    h = int(w * 1.4)
-    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    d.rounded_rectangle([0, 0, w - 1, h - 1], radius=int(w * 0.12), fill=(255, 255, 255))
-    inner = [int(w * 0.08), int(w * 0.08), int(w * 0.92), int(h - w * 0.08)]
-    d.rounded_rectangle(inner, radius=int(w * 0.08), fill=k.p["card_back"])
-    # Diamond lattice, the classic card back, in gold on purple.
-    step = max(10, w // 6)
-    lattice = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    ld = ImageDraw.Draw(lattice)
-    for x in range(-h, w + h, step):
-        ld.line([(x, 0), (x + h, h)], fill=k.p["accent"] + (150,), width=2)
-        ld.line([(x, h), (x + h, 0)], fill=k.p["accent"] + (150,), width=2)
-    mask = Image.new("L", (w, h), 0)
-    ImageDraw.Draw(mask).rounded_rectangle(inner, radius=int(w * 0.08), fill=255)
-    img.paste(lattice, (0, 0), Image.composite(lattice.getchannel("A"), mask, mask))
-    d.rounded_rectangle(inner, radius=int(w * 0.08), outline=k.p["accent"], width=3)
-    pip = k.font("suit", int(w * 0.42))
-    bb = d.textbbox((0, 0), "♣", font=pip)
-    cx, cy = w / 2, h / 2
-    d.ellipse([cx - w * 0.28, cy - w * 0.28, cx + w * 0.28, cy + w * 0.28], fill=k.p["card_back_inner"],
-              outline=k.p["accent"], width=3)
-    d.text((cx - (bb[2] - bb[0]) / 2 - bb[0], cy - (bb[3] - bb[1]) / 2 - bb[1]), "♣", font=pip, fill=k.p["accent"])
-    return img
+    """A face-down card: the downloaded deck's back."""
+    return _fit_card(_card_art("back"), w)
 
 
 def _tile(k: _Kit, letter: str | None, size: int) -> Image.Image:

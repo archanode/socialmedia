@@ -196,3 +196,33 @@ def test_no_two_bank_posts_look_like_duplicates_to_the_gate(tmp_path):
     close = [(a, b, hashes[a] - hashes[b]) for a, b in itertools.combinations(hashes, 2)
              if hashes[a] - hashes[b] <= qa_gates.PHASH_DUPLICATE_DISTANCE]
     assert not close, close
+
+
+def test_every_playing_card_is_downloaded_art_never_drawn(monkeypatch):
+    """
+    Operator 2026-10-07: "only use the exact same card designs as are in the gin
+    rummy super game, or alternatively download a playing card design set to use
+    but dont generate yourself". Every face and the back must exist as art, and
+    a card must come out of that art -- with the art gone, rendering one fails
+    rather than falling back to drawing.
+    """
+    from generation import grs_templates as T
+    from generation.brand_kit import load_brand_kit
+    from generation.gin_rules import RANKS, SUITS, Card
+
+    names = [f"{r}{s}" for r in RANKS for s in SUITS] + ["back"]
+    assert all((T.CARD_ART_DIR / f"{n}.png").is_file() for n in names)
+    assert (T.CARD_ART_DIR / "SOURCE.md").is_file()
+
+    kit = T._Kit(load_brand_kit("ginrummysuper"))
+    face = T._card(kit, Card(12, "S"), 150)
+    assert face.size == (150, 210)
+    assert face.getextrema()[3][1] == 255  # opaque art, not an empty box
+
+    T._card_art.cache_clear()
+    monkeypatch.setattr(T, "CARD_ART_DIR", T.CARD_ART_DIR / "missing")
+    with pytest.raises(FileNotFoundError):
+        T._card(kit, Card(1, "H"), 150)
+    with pytest.raises(FileNotFoundError):
+        T._card_back(kit, 120)
+    T._card_art.cache_clear()
