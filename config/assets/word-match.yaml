@@ -564,7 +564,10 @@ image_templates:
   # into brand.yaml, every text pair computed and approved there. The previous
   # cocoa/red/teal theme is in git history (before this date).
   style: game
+  # Rotated post by post (grs_image_lane.build). burst.jpg is the operator's
+  # own background, 2026-10-07: the loading-screen art without the logo.
   ground_art:
+    - config/assets/brand/word-match/game/burst.jpg
     - config/assets/brand/word-match/game/meadow_left.jpg
     - config/assets/brand/word-match/game/meadow_right.jpg
   theme:

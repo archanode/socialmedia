@@ -46,7 +46,7 @@ import functools
 import pathlib
 from typing import Any, Mapping, Sequence
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageStat
 
 W, H = 1080, 1350
 MARGIN = 64
@@ -126,8 +126,11 @@ class Look:
     #: game". See `_game_ground` and friends.
     style: str = "flat"
     #: Real game art for the "game" ground, cropped not redrawn (provenance in
-    #: the kit's game/SOURCE.md). Feed uses the first, Stories the second.
+    #: the kit's game/SOURCE.md). Each post uses `ground_art[ground_index % n]`,
+    #: cover-fitted to the canvas, so one landscape file serves 4:5 and 9:16.
     ground_art: tuple[pathlib.Path, ...] = ()
+    #: Which art this post uses; the lane sets it per post (template + key).
+    ground_index: int = 0
 
     def kicker(self, template: str, default: str) -> str:
         return str(self.kickers.get(template, default))
@@ -551,7 +554,8 @@ def render_this_or_that(kit: Any, q: dict[str, Any], out: pathlib.Path) -> pathl
     d = ImageDraw.Draw(img)
     kicker = k.font("head", 96)
     title = q.get("title", "This or that?")
-    d.text(((W - d.textlength(title, font=kicker)) / 2, MARGIN), title, font=kicker, fill=k.p["accent"])
+    rim = {"stroke_width": 7, "stroke_fill": k.p["ground"]} if k.game else {}
+    d.text(((W - d.textlength(title, font=kicker)) / 2, MARGIN), title, font=kicker, fill=k.p["accent"], **rim)
     sub_font, sub_lines = _fit(d, q.get("context", "At the card table:"), k, "body", 42, W - 2 * MARGIN, 2)
     y = _text_block(d, sub_lines, sub_font, y=MARGIN + 130, fill=k.p["text"])
     _split(img, k, y + 30, q["this"], q["that"], ("", ""))
@@ -1112,16 +1116,21 @@ def _shadow(img: Image.Image, box: tuple[int, int, int, int], radius: int, *, of
 def _game_ground(k: _Kit, w: int, h: int, which: int) -> Image.Image:
     """The game's own meadow art, cover-fitted, with a blue scrim where the title sits."""
     arts = k.look.ground_art
-    art = Image.open(arts[which % len(arts)]).convert("RGB")
+    art = Image.open(arts[(which + k.look.ground_index) % len(arts)]).convert("RGB")
     scale = max(w / art.width, h / art.height)
     art = art.resize((int(art.width * scale + 0.5), int(art.height * scale + 0.5)), Image.LANCZOS)
     left, top = (art.width - w) // 2, (art.height - h) // 2
     art = art.crop((left, top, left + w, top + h)).filter(ImageFilter.GaussianBlur(1.2))
     over = Image.new("RGB", (w, h), k.p["ground"])
+    # A bright art (the light-burst loading screen, mean ~198 vs the meadows'
+    # ~163) keeps its light: a blue haze over sunshine reads as grey, so the
+    # scrim there is light and the type carries the game's dark title rim.
+    bright = ImageStat.Stat(art.convert("L")).mean[0] > 180
+    top_a, bottom_a = (95, 70) if bright else (175, 120)
     mask = Image.new("L", (1, h))
     for y in range(h):
         f = y / h
-        a = 175 * max(0.0, 1 - f / 0.42) + 120 * max(0.0, (f - 0.72) / 0.28)
+        a = top_a * max(0.0, 1 - f / 0.42) + bottom_a * max(0.0, (f - 0.72) / 0.28)
         mask.putpixel((0, y), int(min(255, a)))
     art.paste(over, (0, 0), mask.resize((w, h)))
     return art

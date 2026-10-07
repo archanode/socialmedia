@@ -854,6 +854,13 @@ def build(
     work.mkdir(parents=True, exist_ok=True)
     story = str(content_format or "").lower().startswith("story")
     look = look_for(kit, asset_slug)
+    if getattr(look, "ground_art", ()):
+        # Rotate the game backgrounds post by post, deterministically: the same
+        # template and key always get the same ground.
+        import hashlib
+
+        h = int(hashlib.sha256(f"ground:{template}:{key}".encode()).hexdigest(), 16)
+        look = dataclasses.replace(look, ground_index=h % len(look.ground_art))
     ctx = _Ctx(look=look, asset_slug=asset_slug, cfg=cfg, work=work, story=story, extra={},
                name=str(cfg.get("copy_name") or "Gin Rummy Super"))
     slides, describe = REGISTRY[template].build(ctx, key)
