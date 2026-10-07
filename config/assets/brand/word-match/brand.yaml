@@ -56,6 +56,13 @@ palette:
   # text on light grounds where the cocoa stroke is too heavy. The one INVENTED
   # value in this file, said so plainly.
   ink: "#1B1210"
+  # THE GAME'S OWN UI, sampled from the Word Match screenshots 2026-10-07
+  # (operator: "should be in the design language of the game"). Provenance:
+  # game/SOURCE.md. The pill panel, its gold rim and the round button.
+  game_blue: "#0A5FB4"
+  game_blue_deep: "#023A7E"
+  game_gold: "#F9B42D"
+  game_orange: "#F7931E"
 
 roles:
   headline: match_yellow      # on a cocoa or red ground
@@ -78,6 +85,15 @@ approved_pairs:
   - { fg: stroke_cocoa,  bg: duel_teal,     ratio: 7.05,  level: AAA }
   - { fg: ink,           bg: duel_teal,     ratio: 10.01, level: AAA }
   - { fg: ink,           bg: keyline_white, ratio: 18.41, level: AAA }
+  # Game UI pairs, computed 2026-10-07 with puzzle_card._relative_luminance
+  # (match_yellow on game_blue is 4.31 and is deliberately NOT approved).
+  - { fg: keyline_white,  bg: game_blue_deep, ratio: 11.00, level: AAA }
+  - { fg: match_yellow,   bg: game_blue_deep, ratio: 7.48,  level: AAA }
+  - { fg: keyline_white,  bg: game_blue,      ratio: 6.35,  level: AA }
+  - { fg: game_blue_deep, bg: match_yellow,   ratio: 7.48,  level: AAA }
+  - { fg: game_blue_deep, bg: game_gold,      ratio: 6.07,  level: AA }
+  - { fg: ink,            bg: game_gold,      ratio: 10.17, level: AAA }
+  - { fg: game_blue_deep, bg: keyline_white,  ratio: 11.00, level: AAA }
 
 # Pairs that FAIL, listed so nobody rediscovers them by shipping one.
 forbidden_pairs:

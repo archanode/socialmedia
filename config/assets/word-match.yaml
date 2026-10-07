@@ -532,6 +532,9 @@ story_concepts:
 # ~2 posts a day per channel (operator, 2026-10-06): the targets sum to 14.
 image_templates:
   targets_per_week:
+    # REDESIGNED 2026-10-07 (operator rejected the old puzzle card): drawn in the
+    # game's own look by grs_templates.render_word_puzzle -- the game's letter
+    # cards fanned on its gingham table, over its meadow art.
     word_puzzle: 3            # archetype 1, the flagship (a new dictionary set per item)
     longest_word: 1           # archetype 2: the tiles and one slot per letter of the answer
     word_puzzle_carousel: 1   # archetype 2 with the answer (the set's pangram) on slide 2
@@ -553,24 +556,35 @@ image_templates:
   #   with a stroke_cocoa label (the cocoa/yellow pair, 8.82).
   motif: tiles
   copy_name: "Word Match"
+  # THE GAME'S OWN LOOK, operator 2026-10-07: "all your templates if not
+  # directly based on game graphics should be in the design language of the
+  # game". The ground is the game's real meadow art (cropped, never redrawn --
+  # brand/word-match/game/SOURCE.md); panels, buttons, letter cards and the
+  # gingham table follow the game's UI. Colours are the game_* keys sampled
+  # into brand.yaml, every text pair computed and approved there. The previous
+  # cocoa/red/teal theme is in git history (before this date).
+  style: game
+  ground_art:
+    - config/assets/brand/word-match/game/meadow_left.jpg
+    - config/assets/brand/word-match/game/meadow_right.jpg
   theme:
-    ground: stroke_cocoa
-    glow: stroke_cocoa
+    ground: game_blue_deep
+    glow: game_blue
     text: keyline_white
     accent: match_yellow
-    on_accent: stroke_cocoa
-    panel: word_red
+    on_accent: game_blue_deep
+    panel: game_blue_deep
     panel_text: keyline_white
     panel_accent: match_yellow
-    panel_alt: duel_teal
-    panel_alt_text: ink
-    panel_alt_accent: stroke_cocoa
+    panel_alt: game_gold
+    panel_alt_text: game_blue_deep
+    panel_alt_accent: game_blue_deep
     cta: match_yellow
-    cta_text: stroke_cocoa
-    table: word_red
-    table_edge: match_yellow
-    table_text: keyline_white
-    table_accent: match_yellow
+    cta_text: game_blue_deep
+    table: keyline_white
+    table_edge: game_gold
+    table_text: game_blue_deep
+    table_accent: word_red
     tile_face: keyline_white
     tile_text: ink
     muted: keyline_white
@@ -661,8 +675,8 @@ image_templates:
     - {key: laid_down, file: "tutorial how to play.mp4", t: 56.0, headline: "FUN, PLAY, and a Joker for WIN.", sub: "A real finish in Word Match."}
     - {key: take_the_k, file: "intro of the game.mp4", t: 29.0, headline: "Take the K, or pass?", sub: "What would you do with this hand?"}
     - {key: suit_you, file: "tutorial how to play.mp4", t: 11.0, headline: "This U can suit you. Take it?", sub: "A real turn in Word Match."}
-    - {key: finish_moves, file: "tutorial explainer in words.mp4", t: 14.0, headline: "Three ways to finish a round.", sub: "Knock, YOLO and Super YOLO, from the game's own tutorial."}
-    - {key: undercut, file: "tutorial explainer in words.mp4", t: 18.0, headline: "The undercut works both ways.", sub: "From the game's own tutorial."}
+    # finish_moves and undercut removed 2026-10-07: their source recording,
+    # "tutorial explainer in words.mp4", was deleted by the operator.
     - {key: rules_card, screen: "WhatsApp Image 2026-09-20 at 10.52.562.jpeg", headline: "Form as many words as you can.", sub: "Words of 3 or more letters lower your deadwood."}
     - {key: cent_down, screen: "WhatsApp Image 2026-09-20 at 10.52.56.jpeg", headline: "CENT is down. What comes next?", sub: "A real hand in Word Match."}
     - {key: splash, screen: "WhatsApp Image 2026-09-20 at 10.52.5743.jpeg", headline: "Word Match. 1v1, in real time.", sub: "Real-time 1v1 duels against real players."}

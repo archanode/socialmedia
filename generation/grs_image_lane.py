@@ -321,6 +321,8 @@ def look_for(kit: Any, asset_slug: str) -> Any:
         kickers=dict(cfg.get("kickers") or {}),
         footnote=cfg.get("footnote"),
         icon=(REPO / str(icon)) if icon else None,
+        style=str(cfg.get("style") or "flat"),
+        ground_art=tuple(REPO / str(a) for a in (cfg.get("ground_art") or ())),
     )
 
 
@@ -504,6 +506,14 @@ def _puzzle_card(c: _Ctx, out: pathlib.Path, *, letters: str, headline: str, cta
                  slots: int | None = None, layout: str = "feed") -> pathlib.Path:
     from generation.puzzle_card import render_puzzle_card
 
+    if getattr(c.look, "style", "flat") == "game":
+        # Operator 2026-10-07: the puzzle in the game's own look (cards, table,
+        # meadow). The table box is what changes between puzzles, so it is
+        # what the duplicate gate hashes (`_band`).
+        path, box = _T().render_word_puzzle(c.look, out, letters=letters, headline=headline, cta=cta,
+                                            slots=slots, story=layout == "story")
+        c.extra.setdefault("_bands", {})[str(path)] = box
+        return path
     kit = getattr(c.look, "kit", c.look)
     return render_puzzle_card(out, layout=layout, brand_kit=kit, letters=letters, headline=headline,
                               cta=cta, answer_slots=slots)
@@ -515,7 +525,9 @@ def _band(c: _Ctx, card: pathlib.Path, name: str) -> pathlib.Path:
     from generation.puzzle_card import tile_band
 
     out = c.work / f"phash-{name}.jpg"
-    tile_band(Image.open(card).convert("RGB")).save(out, quality=95)
+    box = (c.extra.get("_bands") or {}).get(str(card))
+    img = Image.open(card).convert("RGB")
+    (img.crop(box) if box else tile_band(img)).save(out, quality=95)
     return out
 
 
@@ -565,6 +577,9 @@ def _word_story(c: _Ctx, key: str, ls: Any, hook: str, cta: str):
 
     kit = getattr(c.look, "kit", c.look)
     out = c.work / "story.jpg"
+    if getattr(c.look, "style", "flat") == "game":
+        _puzzle_card(c, out, letters=ls.letters, headline=hook, cta=cta, layout="story")
+        return out, (_band(c, out, "story"),)
     story = story_concepts.plan_story(int(key), c.asset_slug)
     style = story_style_for(story_concepts.look_index(int(key)))
     seed = story_concepts.look_seed(int(key))

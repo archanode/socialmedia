@@ -40,6 +40,7 @@ theme's text/ground pairs against `approved_pairs`. 4:5, 1080x1350.
 
 from __future__ import annotations
 
+import contextvars
 import dataclasses
 import functools
 import pathlib
@@ -118,6 +119,15 @@ class Look:
     kickers: Mapping[str, str] = dataclasses.field(default_factory=dict)
     footnote: str | None = None
     icon: pathlib.Path | None = None
+    #: "flat" (the kit's colours on a plain ground) or "game": the asset's own
+    #: game UI -- real game art behind, the game's panels, buttons and letter
+    #: cards. Operator 2026-10-07 for Word Match: "all your templates if not
+    #: directly based on game graphics should be in the design language of the
+    #: game". See `_game_ground` and friends.
+    style: str = "flat"
+    #: Real game art for the "game" ground, cropped not redrawn (provenance in
+    #: the kit's game/SOURCE.md). Feed uses the first, Stories the second.
+    ground_art: tuple[pathlib.Path, ...] = ()
 
     def kicker(self, template: str, default: str) -> str:
         return str(self.kickers.get(template, default))
@@ -147,6 +157,10 @@ class _Kit:
         self.suit = next((str(p) for p in SUIT_FONT_CANDIDATES if p.exists()), self.body)
         self.logo_plate = bool((getattr(kit, "logo_rules", None) or {}).get("scrim_required_over"))
         self.motif = look.motif
+        self.game = look.style == "game"
+        # Game titles are outlined (white or yellow letters with a dark rim), so
+        # every light line `_text_block` draws in this render gets the rim.
+        _STROKE.set(self.p.get("ground") if self.game else None)
 
     def font(self, which: str, size: int) -> ImageFont.FreeTypeFont:
         return ImageFont.truetype({"head": self.head, "body": self.body, "suit": self.suit}[which], size)
@@ -184,12 +198,25 @@ def _fit(draw, text, k: _Kit, which: str, max_size: int, width: int, max_lines: 
     return font, _wrap(draw, text, font, width)
 
 
+#: The outline colour for light text in the current render ("game" style only).
+_STROKE: contextvars.ContextVar[tuple[int, int, int] | None] = contextvars.ContextVar("_STROKE", default=None)
+
+
+def _is_light(rgb: Any) -> bool:
+    r, g, b = rgb[:3]
+    return 0.299 * r + 0.587 * g + 0.114 * b > 150
+
+
 def _text_block(draw, lines, font, *, y: int, fill, x_center: int = W // 2, gap: float = 1.12) -> int:
     asc, desc = font.getmetrics()
     lh = int((asc + desc) * gap)
+    rim = _STROKE.get()
+    stroke = {}
+    if rim is not None and _is_light(fill):
+        stroke = {"stroke_width": max(2, int(font.size * 0.075)), "stroke_fill": rim}
     for line in lines:
         tw = draw.textlength(line, font=font)
-        draw.text((x_center - tw / 2, y), line, font=font, fill=fill)
+        draw.text((x_center - tw / 2, y), line, font=font, fill=fill, **stroke)
         y += lh
     return y
 
@@ -204,6 +231,8 @@ def _block_height(lines, font, gap: float = 1.12) -> int:
 
 def _ground(k: _Kit) -> Image.Image:
     """Ink ground with a soft glow from the top -- the kit's surface roles."""
+    if k.game and k.look.ground_art:
+        return _game_ground(k, W, H, 0)
     img = Image.new("RGB", (W, H), k.p["ground"])
     glow = Image.new("RGB", (W, H), k.p["glow"])
     mask = Image.new("L", (W, H), 0)
@@ -218,16 +247,20 @@ def _footer(img: Image.Image, k: _Kit, *, cta: str | None = None) -> None:
     base_y = H - MARGIN - 110
     if k.logo and k.logo.exists():
         logo = Image.open(k.logo).convert("RGBA")
-        logo.thumbnail((260, 150) if not k.logo_plate else (200, 112))
+        logo.thumbnail((260, 150) if not k.logo_plate or k.game else (200, 112))
         ly = base_y + (96 - logo.height) // 2
-        if k.logo_plate:
+        # The plate is required only over red / orange / dark brown; the game
+        # ground puts the mark on grass, where it stands on its own.
+        if k.logo_plate and not k.game:
             # The kit's own rule (`logo_rules.scrim_required_over`): a light
             # plate BEHIND the unmodified mark on a dark ground. Word Match.
             pad = 10
             draw.rounded_rectangle([MARGIN - pad, ly - pad, MARGIN + logo.width + pad, ly + logo.height + pad],
                                    radius=18, fill=(255, 255, 255))
         img.paste(logo, (MARGIN, ly), logo)
-    if cta:
+    if cta and k.game:
+        _game_button(img, k, cta, right=W - MARGIN, top=base_y + 4)
+    elif cta:
         font = k.font("head", 40)
         tw = draw.textlength(cta, font=font)
         x1 = W - MARGIN
@@ -304,6 +337,8 @@ def _tile(k: _Kit, letter: str | None, size: int) -> Image.Image:
     No point value in the corner -- a drawn number would be an invented game
     value, and the playbook bans corner-numbered tiles (Scrabble trade dress).
     """
+    if k.game:
+        return _game_tile(k, letter, size)
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     r = int(size * 0.18)
@@ -335,6 +370,9 @@ def _tile_row(img: Image.Image, k: _Kit, word: str, *, size: int, y: int, cx: in
 
 def _felt(img: Image.Image, box: tuple[int, int, int, int], k: _Kit | None = None) -> None:
     """The table the game itself is played on (green felt for GRS)."""
+    if k is not None and k.game:
+        _gingham(img, box)
+        return
     d = ImageDraw.Draw(img)
     fill = k.p["table"] if k else (23, 105, 52)
     edge = k.p["table_edge"] if k else (201, 140, 40)
@@ -353,9 +391,28 @@ def _centred(img: Image.Image, k: _Kit, content, top: int, bottom: int) -> int:
         return content(img, top)
     layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     end = content(layer, top)
+    if k.game:
+        # The game's dialog behind the text, as the tutorial draws it: small
+        # white type over pale sky and grass is not readable on a phone.
+        pad = 44
+        end = end + pad
+        off = max(0, (bottom - top - (end - top)) // 2)
+        _panel(img, k, (MARGIN - 16, top + off - pad + 20, W - MARGIN + 16, end + off), "panel", radius=44)
+        img.paste(layer, (0, off + 20), layer)
+        return end + off
     off = max(0, (bottom - top - (end - top)) // 2)
     img.paste(layer, (0, off), layer)
     return end + off
+
+
+def _on_panel(img: Image.Image, k: _Kit, content, top: int) -> int:
+    """Top-anchored content on the game's dialog panel. Returns the panel's bottom."""
+    pad = 40
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    end = content(layer, top + pad)
+    _panel(img, k, (MARGIN - 16, top, W - MARGIN + 16, end + pad), "panel", radius=44)
+    img.paste(layer, (0, 0), layer)
+    return end + pad
 
 
 def _save(img: Image.Image, out: pathlib.Path) -> pathlib.Path:
@@ -416,7 +473,9 @@ def render_rule_card(kit: Any, rule: dict[str, Any], out: pathlib.Path) -> pathl
                                      W - 2 * MARGIN - 40, 5)
         return _text_block(d, body_lines, body_font, y=y + 26, fill=k.p["text"], gap=1.3)
 
-    if example or k.motif == "cards":
+    if k.game and example:
+        y = _on_panel(img, k, content, MARGIN + 6)
+    elif example or k.motif == "cards":
         y = content(img, MARGIN + 6)
     else:
         y = _centred(img, k, content, MARGIN + 6, H - MARGIN - 170)
@@ -430,7 +489,7 @@ def render_rule_card(kit: Any, rule: dict[str, Any], out: pathlib.Path) -> pathl
         box_h = 40 + text_h + len(words) * (size + 24) + 30
         free = (H - MARGIN - 170) - (y + 34)
         top = y + 34 + max(0, (free - box_h) // 2)
-        d.rounded_rectangle((MARGIN, top, W - MARGIN, top + box_h), radius=36, fill=k.p["panel_alt"])
+        _panel(img, k, (MARGIN, top, W - MARGIN, top + box_h), "panel_alt", radius=36)
         ey = top + 40
         if example.get("text"):
             ey = _text_block(d, el, ef, y=ey, fill=k.p["panel_alt_text"], gap=1.25)
@@ -444,7 +503,7 @@ def render_rule_card(kit: Any, rule: dict[str, Any], out: pathlib.Path) -> pathl
         box_h = 40 + len(el) * line_h + 20 + 150 + 30
         free = (H - MARGIN - 170) - (y + 34)
         top = y + 34 + max(0, (free - box_h) // 2)
-        d.rounded_rectangle((MARGIN, top, W - MARGIN, top + box_h), radius=36, fill=k.p["panel_alt"])
+        _panel(img, k, (MARGIN, top, W - MARGIN, top + box_h), "panel_alt", radius=36)
         ey = _text_block(d, el, ef, y=top + 40, fill=k.p["panel_alt_text"], gap=1.25)
         result = str(example["result"])
         d.text(((W - d.textlength(result, font=big)) / 2, ey + 14), result, font=big, fill=k.p["panel_alt_accent"])
@@ -460,8 +519,11 @@ def _split(img: Image.Image, k: _Kit, top: int, left: str, right: str, tags: Seq
     sides = ((left, tags[0], "panel"), (right, tags[1], "panel_alt"))
     for i, (word, tag, role) in enumerate(sides):
         x0 = MARGIN + i * (half + gap)
-        d.rounded_rectangle([x0, top, x0 + half, bottom], radius=40, fill=k.p[role],
-                            **({"outline": k.p["panel_edge"], "width": 3} if "panel_edge" in k.p else {}))
+        if k.game:
+            _panel(img, k, (x0, top, x0 + half, bottom), role, radius=40)
+        else:
+            d.rounded_rectangle([x0, top, x0 + half, bottom], radius=40, fill=k.p[role],
+                                **({"outline": k.p["panel_edge"], "width": 3} if "panel_edge" in k.p else {}))
         tf = k.font("head", 150)
         d.text((x0 + (half - d.textlength(tag, font=tf)) / 2, top + 40), tag, font=tf, fill=k.p[f"{role}_accent"])
         wf, wl = _fit(d, word, k, "head", 72, half - 60, 4)
@@ -686,8 +748,11 @@ def render_who_taught(kit: Any, t: dict[str, Any], out: pathlib.Path) -> pathlib
         total = sum(w_ for _, w_ in row) + 16 * (len(row) - 1)
         x = (W - total) / 2
         for c, w_ in row:
-            d.rounded_rectangle([x, cy, x + w_, cy + 64], radius=32, outline=k.p["accent"], width=3,
-                                fill=k.p["panel_alt"])
+            if k.game:
+                _panel(img, k, (int(x), cy, int(x + w_), cy + 64), "panel_alt", radius=32, rim=4)
+            else:
+                d.rounded_rectangle([x, cy, x + w_, cy + 64], radius=32, outline=k.p["accent"], width=3,
+                                    fill=k.p["panel_alt"])
             bb = d.textbbox((0, 0), c, font=cf)
             ty = cy + 11 if k.motif == "cards" else cy + 32 - (bb[1] + bb[3]) / 2
             d.text((x + 28, ty), c, font=cf, fill=k.p["panel_alt_text"])
@@ -780,7 +845,7 @@ def render_text_slide(kit: Any, s: dict[str, Any], out: pathlib.Path,
         nf, nl = _fit(d, s["note"], k, "body", 34, W - 2 * MARGIN - 80, 3)
         nh = _block_height(nl, nf, 1.3)
         top = max(y + 40, H - MARGIN - 190 - nh - 60)
-        d.rounded_rectangle([MARGIN, top, W - MARGIN, top + nh + 50], radius=28, fill=k.p["panel"])
+        _panel(img, k, (MARGIN, top, W - MARGIN, top + nh + 50), "panel", radius=28)
         _text_block(d, nl, nf, y=top + 25, fill=k.p["panel_text"], gap=1.3)
     _footer(img, k, cta=s.get("cta"))
     _page(img, k, page, pages)
@@ -961,7 +1026,10 @@ def as_story(kit: Any, still: pathlib.Path, out: pathlib.Path) -> pathlib.Path:
     """Any 4:5 template on a 9:16 Story ground, inside the Stories safe zones."""
     k = _Kit(kit)
     sw, sh = 1080, 1920
-    ground = Image.new("RGB", (sw, sh), k.p["ground"])
+    if k.game and k.look.ground_art:
+        ground = _game_ground(k, sw, sh, 1)
+    else:
+        ground = Image.new("RGB", (sw, sh), k.p["ground"])
     card = Image.open(still).convert("RGB")
     # Stories safe zones: ~250px top (profile bar), ~340px bottom (reply bar).
     top, bottom = 250, sh - 340
@@ -971,3 +1039,253 @@ def as_story(kit: Any, still: pathlib.Path, out: pathlib.Path) -> pathlib.Path:
     out.parent.mkdir(parents=True, exist_ok=True)
     ground.save(out, quality=95)
     return out
+
+
+# --------------------------------------------------------------------------- 2026-10-07, the game look
+#
+# Operator, on Word Match: "make the design based on word match so it will be
+# similar to the app in design language, card designs, backgrounds ... all your
+# templates if not directly based on game graphics should be in the design
+# language of the game". Sampled from the game's own screens: the meadow scene
+# (REAL art, cropped -- `Look.ground_art`), the blue pill panel with its gold
+# rim, the round button, the gingham table, and the letter cards -- white,
+# rounded, an orange-gradient letter with a dark rim. Only `Look.style ==
+# "game"` reaches anything below; every other asset renders as before.
+
+_LETTER_TOP = (255, 196, 26)
+_LETTER_BOTTOM = (242, 74, 10)
+_LETTER_RIM = (122, 29, 0)
+_CARD_EDGE = (206, 208, 220)
+_FACE_DOWN = (229, 50, 59)
+_GINGHAM_CLOTH = (255, 244, 232)
+_GINGHAM_CHECK = (229, 100, 106)
+_WOOD = (168, 101, 43)
+_WOOD_DARK = (120, 68, 26)
+_BUTTON_TOP = (255, 228, 92)
+_BUTTON_RIM = (200, 138, 0)
+
+
+def _vgrad(size: tuple[int, int], top: tuple[int, int, int], bottom: tuple[int, int, int]) -> Image.Image:
+    w, h = size
+    col = Image.new("RGB", (1, max(1, h)))
+    for y in range(max(1, h)):
+        f = y / max(1, h - 1)
+        col.putpixel((0, y), tuple(int(a + (b - a) * f) for a, b in zip(top, bottom)))
+    return col.resize((max(1, w), max(1, h)))
+
+
+def _mix(a: tuple[int, int, int], b: tuple[int, int, int], f: float) -> tuple[int, int, int]:
+    return tuple(int(x + (y - x) * f) for x, y in zip(a, b))  # type: ignore[return-value]
+
+
+def _rounded_mask(size: tuple[int, int], radius: int) -> Image.Image:
+    m = Image.new("L", size, 0)
+    ImageDraw.Draw(m).rounded_rectangle([0, 0, size[0] - 1, size[1] - 1], radius=radius, fill=255)
+    return m
+
+
+def _shadow(img: Image.Image, box: tuple[int, int, int, int], radius: int, *, offset: int = 10,
+            blur: int = 14, alpha: int = 90) -> None:
+    x0, y0, x1, y1 = (int(v) for v in box)
+    pad = blur * 3
+    sh = Image.new("RGBA", (x1 - x0 + 2 * pad, y1 - y0 + 2 * pad), (0, 0, 0, 0))
+    ImageDraw.Draw(sh).rounded_rectangle([pad, pad, pad + x1 - x0, pad + y1 - y0], radius=radius,
+                                         fill=(0, 20, 50, alpha))
+    sh = sh.filter(ImageFilter.GaussianBlur(blur))
+    img.paste(sh, (x0 - pad, y0 - pad + offset), sh)
+
+
+def _game_ground(k: _Kit, w: int, h: int, which: int) -> Image.Image:
+    """The game's own meadow art, cover-fitted, with a blue scrim where the title sits."""
+    arts = k.look.ground_art
+    art = Image.open(arts[which % len(arts)]).convert("RGB")
+    scale = max(w / art.width, h / art.height)
+    art = art.resize((int(art.width * scale + 0.5), int(art.height * scale + 0.5)), Image.LANCZOS)
+    left, top = (art.width - w) // 2, (art.height - h) // 2
+    art = art.crop((left, top, left + w, top + h)).filter(ImageFilter.GaussianBlur(1.2))
+    over = Image.new("RGB", (w, h), k.p["ground"])
+    mask = Image.new("L", (1, h))
+    for y in range(h):
+        f = y / h
+        a = 175 * max(0.0, 1 - f / 0.42) + 120 * max(0.0, (f - 0.72) / 0.28)
+        mask.putpixel((0, y), int(min(255, a)))
+    art.paste(over, (0, 0), mask.resize((w, h)))
+    return art
+
+
+def _game_tile(k: _Kit, letter: str | None, size: int) -> Image.Image:
+    """A Word Match letter card: white, rounded, the orange-gradient letter with a dark rim."""
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    cw, ch = int(size * 0.80), size - 6
+    x0 = (size - cw) // 2
+    r = int(cw * 0.14)
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle([x0, 5, x0 + cw, ch + 5], radius=r, fill=_CARD_EDGE)  # the card's edge
+    if letter is None:
+        # The game's deck back: red, a white keyline, soft rings in a lighter red.
+        d.rounded_rectangle([x0, 0, x0 + cw, ch], radius=r, fill=_FACE_DOWN)
+        light = _mix(_FACE_DOWN, (255, 255, 255), 0.22)
+        step = max(10, cw // 3)
+        for yy in range(-step // 2, ch, step):
+            for xx in range(x0 - step // 2, x0 + cw, step):
+                d.ellipse([xx + 3, yy + 3, xx + step - 3, yy + step - 3], outline=light, width=max(2, size // 40))
+        mask = _rounded_mask((cw + 1, ch + 1), r)
+        card = img.crop((x0, 0, x0 + cw + 1, ch + 1))
+        edge = Image.new("RGBA", card.size, (0, 0, 0, 0))
+        edge.paste(card, (0, 0), mask)
+        img.paste((0, 0, 0, 0), (x0, 0, x0 + cw + 1, ch + 1))
+        ImageDraw.Draw(img).rounded_rectangle([x0, 5, x0 + cw, ch + 5], radius=r, fill=_CARD_EDGE)
+        img.paste(edge, (x0, 0), edge)
+        inset = max(5, size // 18)
+        ImageDraw.Draw(img).rounded_rectangle([x0 + inset, inset, x0 + cw - inset, ch - inset],
+                                              radius=max(2, r - inset), outline=(255, 255, 255),
+                                              width=max(2, size // 36))
+        return img
+    d.rounded_rectangle([x0, 0, x0 + cw, ch], radius=r, fill=(255, 255, 255))
+    f = k.font("head", int(size * 0.66))
+    rim = max(2, int(size * 0.045))
+    bb = d.textbbox((0, 0), letter, font=f, stroke_width=rim)
+    tx = x0 + (cw - (bb[2] - bb[0])) / 2 - bb[0]
+    ty = (ch - (bb[3] - bb[1])) / 2 - bb[1] + size * 0.02
+    d.text((tx, ty), letter, font=f, fill=_LETTER_RIM, stroke_width=rim, stroke_fill=_LETTER_RIM)
+    mask = Image.new("L", (size, size), 0)
+    ImageDraw.Draw(mask).text((tx, ty), letter, font=f, fill=255)
+    gb = mask.getbbox() or (0, 0, size, size)
+    grad = Image.new("RGB", (size, size), _LETTER_BOTTOM)
+    grad.paste(_LETTER_TOP, (0, 0, size, gb[1]))
+    grad.paste(_vgrad((size, gb[3] - gb[1]), _LETTER_TOP, _LETTER_BOTTOM), (0, gb[1]))
+    img.paste(grad, (0, 0), mask)
+    return img
+
+
+def _panel(img: Image.Image, k: _Kit, box: tuple[int, int, int, int], role: str = "panel", *,
+           radius: int = 36, rim: int = 7) -> None:
+    """The game's dialog: a rim around a top-lit fill, on a soft shadow. Flat elsewhere."""
+    x0, y0, x1, y1 = (int(v) for v in box)
+    if not k.game:
+        ImageDraw.Draw(img).rounded_rectangle([x0, y0, x1, y1], radius=radius, fill=k.p[role])
+        return
+    _shadow(img, (x0, y0, x1, y1), radius, offset=8, blur=10, alpha=80)
+    w, h = x1 - x0, y1 - y0
+    # Blue panels wear the gold rim; gold panels wear the deep-blue one.
+    rim_col = k.p["panel_alt"] if role == "panel" else k.p["panel"]
+    img.paste(Image.new("RGB", (w, h), rim_col), (x0, y0), _rounded_mask((w, h), radius))
+    iw, ih = w - 2 * rim, h - 2 * rim
+    if iw <= 0 or ih <= 0:
+        return
+    base = k.p[role]
+    top_col = _mix(base, k.p["glow"], 0.55) if role == "panel" else _mix(base, (255, 255, 255), 0.30)
+    img.paste(_vgrad((iw, ih), top_col, base), (x0 + rim, y0 + rim), _rounded_mask((iw, ih), max(4, radius - rim)))
+    gloss = Image.new("RGBA", (iw, ih), (0, 0, 0, 0))
+    ImageDraw.Draw(gloss).rounded_rectangle([0, 0, iw - 1, int(ih * 0.42)], radius=max(4, radius - rim),
+                                            fill=(255, 255, 255, 26))
+    img.paste(gloss, (x0 + rim, y0 + rim), gloss)
+
+
+def _gingham(img: Image.Image, box: tuple[int, int, int, int]) -> None:
+    """The game's picnic table: a gingham cloth inside a wooden rim."""
+    x0, y0, x1, y1 = (int(v) for v in box)
+    w, h = x1 - x0, y1 - y0
+    _shadow(img, (x0, y0, x1, y1), 44, offset=10, blur=14, alpha=90)
+    img.paste(_vgrad((w, h), _WOOD, _WOOD_DARK), (x0, y0), _rounded_mask((w, h), 44))
+    inset = 14
+    cw, chh = w - 2 * inset, h - 2 * inset
+    cloth = Image.new("RGBA", (cw, chh), _GINGHAM_CLOTH + (255,))
+    step, band = 92, 46
+    for vertical in (True, False):
+        stripes = Image.new("RGBA", (cw, chh), (0, 0, 0, 0))
+        sd = ImageDraw.Draw(stripes)
+        for v in range(-band, cw if vertical else chh, step):
+            sd.rectangle([v, 0, v + band, chh] if vertical else [0, v, cw, v + band], fill=_GINGHAM_CHECK + (70,))
+        cloth.alpha_composite(stripes)
+    img.paste(cloth.convert("RGB"), (x0 + inset, y0 + inset), _rounded_mask((cw, chh), 32))
+
+
+def _game_button(img: Image.Image, k: _Kit, label: str, *, right: int, top: int) -> None:
+    """The game's round yellow button, its label in the deep blue."""
+    font = k.font("head", 40)
+    d = ImageDraw.Draw(img)
+    tw = d.textlength(label, font=font)
+    x1 = right
+    x0 = int(x1 - tw - 80)
+    h = 84
+    _shadow(img, (x0, top, x1, top + h), h // 2, offset=6, blur=8, alpha=90)
+    img.paste(Image.new("RGB", (x1 - x0, h), _BUTTON_RIM), (x0, top), _rounded_mask((x1 - x0, h), h // 2))
+    body = _vgrad((x1 - x0 - 8, h - 10), _BUTTON_TOP, k.p["cta"])
+    img.paste(body, (x0 + 4, top + 3), _rounded_mask(body.size, (h - 10) // 2))
+    bb = d.textbbox((0, 0), label, font=font)
+    d.text((x0 + 40, top + 3 + (h - 10) / 2 - (bb[1] + bb[3]) / 2), label, font=font, fill=k.p["cta_text"])
+
+
+def _fan(img: Image.Image, k: _Kit, letters: str, *, size: int, cx: int, top: int, spread: float = 0.84,
+         tilt: float = 4.0, arc: float = 5.0) -> tuple[int, int]:
+    """Letter cards fanned like the hand in the game. Returns the (top, bottom) it covered."""
+    n = len(letters)
+    step = size * spread
+    lo, hi = top + 10_000, 0
+    for i, ch in enumerate(letters):
+        off = i - (n - 1) / 2
+        tile = _tile(k, ch.upper(), size).rotate(-off * tilt, expand=True, resample=Image.BICUBIC)
+        x = int(cx + off * step - tile.width / 2)
+        y = int(top + off * off * arc)
+        img.paste(tile, (x, y), tile)
+        lo, hi = min(lo, y), max(hi, y + tile.height)
+    return lo, hi
+
+
+def _slot_size(n: int, max_w: int) -> int:
+    return min(92, int((max_w - 80) / (n * 1.18)))
+
+
+def _slots(img: Image.Image, k: _Kit, n: int, *, cx: int, top: int, max_w: int) -> int:
+    """The empty answer slots, one per letter, on the game's blue pill."""
+    s = _slot_size(n, max_w)
+    gap = int(s * 0.18)
+    span = n * s + (n - 1) * gap
+    box = (cx - span // 2 - 34, top, cx + span // 2 + 34, top + s + 52)
+    _panel(img, k, box, "panel", radius=(s + 52) // 2, rim=6)
+    d = ImageDraw.Draw(img)
+    x = cx - span // 2
+    for _ in range(n):
+        d.rounded_rectangle([x, top + 26, x + s, top + 26 + s], radius=int(s * 0.18), fill=(255, 255, 255),
+                            outline=_BUTTON_RIM, width=3)
+        x += s + gap
+    return box[3]
+
+
+def render_word_puzzle(kit: Any, out: pathlib.Path, *, letters: str, headline: str, cta: str | None = None,
+                       slots: int | None = None, story: bool = False
+                       ) -> tuple[pathlib.Path, tuple[int, int, int, int]]:
+    """
+    The Word Match puzzle in the game's look: the letters as the game's cards,
+    fanned on its picnic table, the empty answer slots on its blue pill.
+
+    Returns the path and the region the duplicate gate hashes: the headline down
+    to the table's edge, because the letters AND the question are what change
+    from one puzzle to the next (two templates can share a letter set). A Story
+    is the feed card on the game's 9:16 ground (`as_story`).
+    """
+    k = _Kit(kit)
+    img = _ground(k)
+    d = ImageDraw.Draw(img)
+    font, lines = _fit(d, headline, k, "head", 92, W - 2 * MARGIN, 3)
+    y = _text_block(d, lines, font, y=MARGIN + 6, fill=k.p["text"])
+    n = len(letters)
+    size = min(170, int((W - 2 * MARGIN - 40) / (n * 0.84 + 0.3)))
+    tiles_h = size + int(((n - 1) / 2) ** 2 * 5) + 30
+    slots_h = (_slot_size(slots, W - 2 * MARGIN) + 52 + 40) if slots else 0
+    table_h = 70 + tiles_h + slots_h + 50
+    free_top, free_bottom = y + 30, H - MARGIN - 150
+    top = free_top + max(0, (free_bottom - free_top - table_h) // 2)
+    table = (MARGIN - 20, top, W - MARGIN + 20, top + table_h)
+    _felt(img, table, k)
+    _, fan_bottom = _fan(img, k, letters, size=size, cx=W // 2, top=top + 60)
+    if slots:
+        _slots(img, k, slots, cx=W // 2, top=fan_bottom + 30, max_w=W - 2 * MARGIN)
+    _footer(img, k, cta=cta)
+    band = (0, MARGIN, W, table[3])
+    if story:
+        tmp = out.with_name(out.stem + "-feed" + out.suffix)
+        _save(img, tmp)
+        return as_story(kit, tmp, out), band
+    return _save(img, out), band
