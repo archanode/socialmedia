@@ -837,3 +837,78 @@ def test_the_uncalibrated_panel_blocks_nothing():
     from sandbox import gates as sg
 
     assert sg.BLOCKING_LANES == frozenset()
+
+
+class _SilentOnce:
+    """Answers every call except one, which comes back with no answer."""
+
+    def __init__(self, silent_call: int) -> None:
+        self.calls = 0
+        self.silent_call = silent_call
+
+    def __call__(self, rendered_path, *, prompt, schema, on_cost=None):
+        from orchestrator.agent_stage import StructuredCallFailed
+
+        self.calls += 1
+        if self.calls == self.silent_call:
+            raise StructuredCallFailed("the call succeeded with empty structured_output")
+        return schema(verdict="accept", rank_score=0.5, reason="constructed")
+
+
+def test_an_unanswered_persona_is_skipped_on_an_advisory_lane(asset_and_variant, tmp_path):
+    """
+    Measured 2026-10-06/07: one persona of fifteen returning nothing failed the
+    whole video, though the panel could not block it. On a lane outside
+    `BLOCKING_LANES` the rest of the panel answers and the summary says who
+    did not.
+    """
+    from sandbox import gates as sg
+
+    conn, asset_id, variant_id = asset_and_variant
+    panel = sg.default_panel()
+    assert "video" not in sg.BLOCKING_LANES
+    judge = _SilentOnce(silent_call=3)
+    run = sg.run_sandbox(variant_id, tmp_path / "r.jpg", panel, conn=conn, asset_id=asset_id,
+                         classifier=judge, kind="video")
+    assert judge.calls == len(panel)
+    assert run.unanswered == (2,)
+    assert run.aggregate is not None and run.aggregate.n_personas == len(panel) - 1
+    assert len(run.reservations) == len(panel), "the silent call still spent; it stays ledgered"
+
+
+def test_an_unanswered_persona_still_raises_where_the_panel_can_block(
+    asset_and_variant, tmp_path, monkeypatch
+):
+    """A panel that can veto a post must finish to veto it; no `kind` is the old contract."""
+    from orchestrator.agent_stage import StructuredCallFailed
+    from sandbox import gates as sg
+
+    conn, asset_id, variant_id = asset_and_variant
+    panel = sg.default_panel()
+    with pytest.raises(StructuredCallFailed):
+        sg.run_sandbox(variant_id, tmp_path / "r.jpg", panel, conn=conn, asset_id=asset_id,
+                       classifier=_SilentOnce(silent_call=1))
+    monkeypatch.setattr(sg, "BLOCKING_LANES", frozenset({"video"}))
+    with pytest.raises(StructuredCallFailed):
+        sg.run_sandbox(variant_id, tmp_path / "r.jpg", panel, conn=conn, asset_id=asset_id,
+                       classifier=_SilentOnce(silent_call=1), kind="video")
+
+
+def test_only_a_silent_call_is_forgiven(asset_and_variant, tmp_path):
+    """Any other failure is still an error the caller must see."""
+    from sandbox import gates as sg
+
+    conn, asset_id, variant_id = asset_and_variant
+    with pytest.raises(RuntimeError, match="never answered"):
+        sg.run_sandbox(variant_id, tmp_path / "r.jpg", sg.default_panel(), conn=conn,
+                       asset_id=asset_id, classifier=RaisingJudge(), kind="video")
+
+
+def test_every_pipeline_panel_names_its_lane():
+    """Without `kind` the advisory skip never applies, so every call site must pass one."""
+    import re
+
+    src = PIPELINE_SOURCE.read_text(encoding="utf-8")
+    calls = re.findall(r"run_sandbox\((.*?)\n    \)", src, flags=re.S)
+    assert len(calls) == 6, len(calls)
+    assert all("kind=" in c for c in calls)

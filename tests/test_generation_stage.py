@@ -2157,6 +2157,57 @@ def test_a_refused_cut_brief_fails_its_item_not_the_tick(
     ).fetchone()[0] == "gate_failed"
 
 
+def test_a_failed_cut_leaves_no_job_for_the_next_tick_to_reenter(
+    seeded, db_conn, background, tmp_path, monkeypatch
+):
+    """
+    Measured 2026-10-06/07: a cut that raised after inserting its variant left
+    the job `running`, the next tick re-entered it as pending and filed a SECOND
+    dead letter (`no_variant_context`) for the one failure -- the doubled count
+    paused the brand. The failed item's local job must be closed with the reason.
+    """
+    from generation import grs_cut
+
+    item_id = db_conn.execute(
+        "INSERT INTO content_items (asset_id, kind, status) "
+        "VALUES (%s, 'video', 'planned') RETURNING id",
+        (seeded["asset_id"],),
+    ).fetchone()[0]
+    db_conn.commit()
+
+    class StubPlan:
+        key = "B1:H01:0"
+
+        def describe(self):
+            return "stub plan"
+
+    def half_made_cut(conn, *, content_item_id, **_):
+        vid = conn.execute(
+            "INSERT INTO content_variants (content_item_id, label, qa_json, is_selected) "
+            "VALUES (%s, 'B1:H01:0', '{}', false) RETURNING id",
+            (content_item_id,),
+        ).fetchone()[0]
+        conn.execute(
+            "INSERT INTO generation_jobs (variant_id, provider, model, request_json, status, started_at) "
+            "VALUES (%s, %s, 'grs_cut', '{}', 'running', now())",
+            (vid, pipeline.LOCAL_PROVIDER),
+        )
+        raise RuntimeError("a gate call came back empty")
+
+    monkeypatch.setattr(grs_cut, "plan_for", lambda *a, **k: StubPlan())
+    monkeypatch.setattr(pipeline, "generate_cut_variant", half_made_cut)
+
+    tick(db_conn, seeded, StagePort(background), tmp_path, max_items=2)
+
+    status, error = db_conn.execute(
+        "SELECT g.status, g.error FROM generation_jobs g JOIN content_variants v "
+        "ON v.id = g.variant_id WHERE v.content_item_id = %s",
+        (item_id,),
+    ).fetchone()
+    assert status == "failed" and "came back empty" in error
+    assert pipeline.pending_variants(db_conn, seeded["asset_id"]) == []
+
+
 # ---------------------------------------------------------------------------
 # The template lane (operator 2026-10-06): Gin Rummy Super images alternate
 # between drawn templates; the old concept is one capped template among them.

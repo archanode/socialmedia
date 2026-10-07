@@ -58,6 +58,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import logging
 import pathlib
 import statistics
 from decimal import Decimal
@@ -65,12 +66,16 @@ from typing import Any, Callable, Literal, Sequence
 
 from pydantic import BaseModel, Field
 
+from orchestrator.agent_stage import StructuredCallFailed
+
 from sandbox.personas import (
     PERSONA_SET_VERSION,
     PersonaRecord,
     build_personas,
     fixture_cohort,
 )
+
+log = logging.getLogger(__name__)
 
 #: The one value `sandbox_verdicts.provenance` may hold.
 #:
@@ -231,6 +236,9 @@ class SandboxRun:
     per_persona: tuple[SandboxVerdict, ...]
     aggregate: AggregateVerdict | None
     reservations: tuple[LedgerReservation, ...] = ()
+    #: Ordinals of personas whose call returned no answer on an ADVISORY lane
+    #: (see `run_sandbox`'s `kind`). Always empty on a blocking lane, which raises.
+    unanswered: tuple[int, ...] = ()
 
     @property
     def measured_usd(self) -> Decimal | None:
@@ -760,6 +768,7 @@ def run_sandbox(
     asset_id: int | None,
     classifier: Callable[..., Any] | None = None,
     caption: str | None = None,
+    kind: str | None = None,
 ) -> SandboxRun:
     """
     Ask each persona about one rendered variant; persist each answer as it comes.
@@ -786,6 +795,19 @@ def run_sandbox(
     about its own failures: a call that never answered is an error, and the
     caller decides what to do about it.
 
+    `kind` IS THAT DECISION, for one failure only. When the caller names a lane
+    `BLOCKING_LANES` does not contain, a persona call that raised
+    `StructuredCallFailed` (it came back with no answer) is skipped and the
+    panel carries on: its verdict cannot stop the post, so one silent persona
+    must not either. Measured 2026-10-06/07, with the panel advisory on every
+    lane: two of three overnight video failures were ONE persona of fifteen
+    returning nothing -- the post was lost and the brand's ticks paused behind
+    the dead letters. The summary then covers the personas that answered
+    (`n_personas` says how many) and names the rest `unanswered`, so it is
+    never a summary of answers nobody gave. On a blocking lane, or with no
+    `kind`, it raises as before: a panel that can veto must finish to veto.
+    Any other exception always raises.
+
     `caption` is the published string the image will appear UNDER. Passed to
     every persona, because the artifact a viewer actually scrolls past is the
     picture WITH its words -- a panel judging the picture alone predicts a post
@@ -810,6 +832,7 @@ def run_sandbox(
 
     produced: list[SandboxVerdict] = []
     reservations: list[LedgerReservation] = []
+    unanswered: list[int] = []
 
     for ordinal, persona in enumerate(personas):
         # BEFORE the call, not after (WR-05). A call which crashed still
@@ -821,15 +844,25 @@ def run_sandbox(
         )
         reservations.append(reservation)
 
-        answer = judge(
-            rendered_path,
-            prompt=f"{_SYSTEM_PROMPT}\n\n{persona_prompt(persona)}{caption_block}",
-            schema=PersonaJudgment,
-            # Reconciles the row written a line ago with what the call really
-            # cost. See `_cost_sink`, and 04-VERIFICATION for the 20x
-            # under-recording this exists to prevent.
-            on_cost=_cost_sink(conn, reservation),
-        )
+        try:
+            answer = judge(
+                rendered_path,
+                prompt=f"{_SYSTEM_PROMPT}\n\n{persona_prompt(persona)}{caption_block}",
+                schema=PersonaJudgment,
+                # Reconciles the row written a line ago with what the call really
+                # cost. See `_cost_sink`, and 04-VERIFICATION for the 20x
+                # under-recording this exists to prevent.
+                on_cost=_cost_sink(conn, reservation),
+            )
+        except StructuredCallFailed as exc:
+            if kind is None or kind in BLOCKING_LANES:
+                raise
+            log.warning(
+                "sandbox: persona %s gave no answer for variant %s on advisory lane %s: %s",
+                ordinal, content_variant_id, kind, exc,
+            )
+            unanswered.append(ordinal)
+            continue
 
         verdict = SandboxVerdict(
             persona_ordinal=ordinal,
@@ -845,7 +878,10 @@ def run_sandbox(
         produced.append(verdict)
 
     if not produced:
-        return SandboxRun(per_persona=(), aggregate=None, reservations=())
+        return SandboxRun(
+            per_persona=(), aggregate=None, reservations=tuple(reservations),
+            unanswered=tuple(unanswered),
+        )
 
     aggregate = aggregate_panel(produced)
     _store_verdict(
@@ -863,6 +899,7 @@ def run_sandbox(
             detail={
                 "model": SANDBOX_MODEL,
                 "aggregation": "strict_majority_reject / mean_rank",
+                **({"unanswered": unanswered} if unanswered else {}),
                 **qa_json_entry(aggregate),
             },
         ),
@@ -871,4 +908,5 @@ def run_sandbox(
         per_persona=tuple(produced),
         aggregate=aggregate,
         reservations=tuple(reservations),
+        unanswered=tuple(unanswered),
     )

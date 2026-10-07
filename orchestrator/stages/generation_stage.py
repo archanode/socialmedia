@@ -1445,6 +1445,7 @@ def _draw_puzzle_item(
             "UPDATE content_items SET status = %s WHERE id = %s",
             (STATUS_GENERATION_FAILED, item["id"]),
         )
+        _close_abandoned_jobs(conn, item["id"], exc)
         outcome["unresumable"].append(
             {
                 "variant_id": None,
@@ -1620,6 +1621,7 @@ def _build_treated_item(
             "UPDATE content_items SET status = %s WHERE id = %s",
             (STATUS_GENERATION_FAILED, item["id"]),
         )
+        _close_abandoned_jobs(conn, item["id"], exc)
         outcome["unresumable"].append(
             {
                 "variant_id": None,
@@ -1647,6 +1649,31 @@ def _build_treated_item(
     # the same screenshot, so a second attempt would spend the gate calls again
     # to be refused for the identical reason.
     _record_variant_outcome(conn, stage_id, result, outcome)
+
+
+def _close_abandoned_jobs(conn: Any, content_item_id: int, exc: BaseException) -> None:
+    """
+    Mark a failed item's still-open LOCAL generation jobs failed.
+
+    The local lanes (puzzle card, treated, cut, motion, template) insert a
+    variant and a `running` job, then render and gate in-process. When that
+    raises, the item is marked failed and dead-lettered -- but the job stayed
+    `running` with no `variant_context`, so the next tick's `pending_variants`
+    re-entered it and filed a SECOND dead letter (`no_variant_context`) for the
+    same failure. Measured 2026-10-06/07: every overnight cut failure did this,
+    and the doubled count is what tripped the asset's dead-letter pause. There
+    is nothing to resume -- the work ran here and stopped -- so the job is
+    closed, with the reason, not parked. Remote provider jobs are untouched:
+    their bytes may still arrive and reconciliation owns them.
+    """
+    conn.execute(
+        "UPDATE generation_jobs g SET status = 'failed', completed_at = now(), "
+        "error = %s FROM content_variants v "
+        "WHERE g.variant_id = v.id AND v.content_item_id = %s "
+        "AND v.asset_path IS NULL AND g.provider = %s "
+        "AND g.status IN ('submitted', 'running')",
+        (f"{type(exc).__name__}: {exc}"[:1000], content_item_id, pipeline.LOCAL_PROVIDER),
+    )
 
 
 def _build_cut_item(
@@ -1762,6 +1789,7 @@ def _build_cut_item(
             "UPDATE content_items SET status = %s WHERE id = %s",
             (STATUS_GENERATION_FAILED, item["id"]),
         )
+        _close_abandoned_jobs(conn, item["id"], exc)
         outcome["unresumable"].append(
             {
                 "variant_id": None,
@@ -1932,6 +1960,7 @@ def _build_motion_item(
             "UPDATE content_items SET status = %s WHERE id = %s",
             (STATUS_GENERATION_FAILED, item["id"]),
         )
+        _close_abandoned_jobs(conn, item["id"], exc)
         outcome["unresumable"].append(
             {
                 "variant_id": None,
@@ -2135,6 +2164,7 @@ def _build_template_item(
             "UPDATE content_items SET status = %s WHERE id = %s",
             (STATUS_GENERATION_FAILED, item["id"]),
         )
+        _close_abandoned_jobs(conn, item["id"], exc)
         outcome["unresumable"].append(
             {
                 "variant_id": None,

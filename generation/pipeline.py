@@ -1259,6 +1259,7 @@ def generate_variant(
         # gate already cleared travels with the frame, because that pair is what
         # a viewer actually sees and what the calibration record must predict.
         caption=caption,
+        kind=kind,
     )
     if sandbox_run.aggregate is not None:
         # The companion verdict, recorded UNDER ITS OWN KEY beside the five
@@ -2014,6 +2015,7 @@ def _local_image_variant(
         asset_id=asset_id,
         classifier=sandbox_classifier,
         caption=caption,
+        kind="image",
     )
     if sandbox_run.aggregate is not None:
         verdicts[SANDBOX_KEY] = qa_json_entry(sandbox_run.aggregate)
@@ -2340,6 +2342,7 @@ def generate_explainer_variant(
         asset_id=asset_id,
         classifier=sandbox_classifier,
         caption=caption,
+        kind="video",
     )
     if sandbox_run.aggregate is not None:
         verdicts[SANDBOX_KEY] = qa_json_entry(sandbox_run.aggregate)
@@ -2540,6 +2543,7 @@ def generate_cut_variant(
         asset_id=asset_id,
         classifier=sandbox_classifier,
         caption=caption,
+        kind="video",
     )
     if sandbox_run.aggregate is not None:
         verdicts[SANDBOX_KEY] = qa_json_entry(sandbox_run.aggregate)
@@ -2735,6 +2739,7 @@ def generate_motion_variant(
         asset_id=asset_id,
         classifier=sandbox_classifier,
         caption=caption,
+        kind="video",
     )
     if sandbox_run.aggregate is not None:
         verdicts[SANDBOX_KEY] = qa_json_entry(sandbox_run.aggregate)
@@ -2908,6 +2913,7 @@ def generate_template_variant(
         asset_id=asset_id,
         classifier=sandbox_classifier,
         caption=caption,
+        kind="image",
     )
     if sandbox_run.aggregate is not None:
         verdicts[SANDBOX_KEY] = qa_json_entry(sandbox_run.aggregate)
