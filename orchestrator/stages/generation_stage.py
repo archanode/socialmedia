@@ -1721,6 +1721,28 @@ def _build_cut_item(
         content_format, hook_type, cta_type, length_bucket, template_id = (
             row if row is not None else (item.get("format"), None, None, None, None)
         )
+        if not template_id:
+            # The calendar left the cut unplanned: pick one this asset has not
+            # used, and record it so a retry builds the same cut.
+            used = {
+                str(r[0]) for r in conn.execute(
+                    "SELECT a.template_id FROM content_attributes a "
+                    "JOIN content_items i ON i.id = a.content_item_id "
+                    "WHERE i.asset_id = %s AND a.template_id IS NOT NULL "
+                    "AND a.template_id NOT LIKE 'tpl:%%' AND a.template_id NOT LIKE 'mv:%%' "
+                    "UNION SELECT v.label FROM content_variants v "
+                    "JOIN content_items i ON i.id = v.content_item_id "
+                    "WHERE i.asset_id = %s AND v.label ~ '^B[0-9]+s?:'",
+                    (asset_id, asset_id),
+                ).fetchall()
+            }
+            used = {u.replace("s:", ":", 1) if u[:4].rstrip(":").endswith("s") else u for u in used}
+            template_id = grs_cut.fresh_template(asset_slug, item["id"], content_format, used)
+            if template_id:
+                conn.execute(
+                    "UPDATE content_attributes SET template_id = %s WHERE content_item_id = %s",
+                    (template_id, item["id"]),
+                )
         plan = grs_cut.plan_for(item["id"], asset_slug, content_format, template_id)
     except Exception as exc:  # noqa: BLE001 -- one item's problem, not the tick's
         conn.execute(

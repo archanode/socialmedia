@@ -440,3 +440,46 @@ def verify_qr(video: pathlib.Path, link: str, *, at_s: Sequence[float]) -> None:
                 raise QrMismatch(
                     f"QR at {t:.1f}s decodes to {found or 'nothing'}, not {link}"
                 )
+
+
+def fresh_template(asset_slug: str, item_id: int, content_format: str | None,
+                   used: set[str]) -> str | None:
+    """
+    A cut for an item the calendar left unplanned, avoiding pairs already used.
+
+    Measured 2026-10-08: picking the body as `item_id % len(bodies)` and the
+    hook as `(item_id * 7) % len(hooks)` repeats every 18 items on Word Match
+    (6 default bodies, 18 hooks), so item 372 was the same cut as item 354 and
+    the duplicate gate refused it -- four of the week's new videos at once.
+    Instead every (body, hook) pair is ordered by a hash of the item id and the
+    first pair this asset has not used yet wins; when every pair is used, the
+    first unused (body, hook, headline) triple. Deterministic: the same item
+    and history give the same cut. Returns None when nothing is left.
+    """
+    import hashlib
+
+    cfg = _config(asset_slug)
+    if cfg is None:
+        return None
+    bodies: dict[str, Any] = cfg.get("bodies") or {}
+    story = str(content_format or "").strip().lower() in STORY_FORMATS
+    names = [b for b in dict.fromkeys(cfg.get("default_bodies") or sorted(bodies))
+             if b in bodies and (not story or bodies[b].get("story"))]
+    hooks = [h.hook_id for h in ready_hooks(asset_slug)]
+    if not names or not hooks:
+        return None
+
+    def rank(*parts: Any) -> str:
+        return hashlib.sha256(":".join(str(p) for p in (asset_slug, item_id, *parts)).encode()).hexdigest()
+
+    used_pairs = {tuple(u.split(":")[:2]) for u in used if u.count(":") == 2}
+    pairs = sorted(((b, h) for b in names for h in hooks), key=lambda p: rank(*p))
+    for b, h in pairs:
+        if (b, h) not in used_pairs:
+            n = len(bodies[b].get("headlines") or [""])
+            return f"{b}:{h}:{item_id % n}"
+    for b, h in pairs:
+        for i in range(len(bodies[b].get("headlines") or [""])):
+            if f"{b}:{h}:{i}" not in used:
+                return f"{b}:{h}:{i}"
+    return None

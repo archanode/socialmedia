@@ -304,3 +304,21 @@ def test_the_gin_rummy_job_is_unchanged(monkeypatch):
 def test_gin_rummy_plans_still_describe_gin_rummy():
     game, title = grs_cut._game_and_title("ginrummysuper", grs_cut._config("ginrummysuper"))
     assert (game, title) == ("Gin Rummy Super", "Gin Rummy Super - Play Now!")
+
+
+def test_unplanned_items_never_repeat_a_cut():
+    """
+    2026-10-08: the item-id arithmetic repeated every 18 items, so item 372 was
+    item 354's cut and the duplicate gate refused it. Forty items in a row, each
+    seeing the ones before it, must get forty different (body, hook) pairs, and
+    a Story only bodies that declare a story cut.
+    """
+    used: set[str] = set()
+    for item_id in range(372, 412):
+        t = grs_cut.fresh_template(SLUG, item_id, "reel", used)
+        assert t is not None
+        assert tuple(t.split(":")[:2]) not in {tuple(u.split(":")[:2]) for u in used}, (item_id, t)
+        used.add(t)
+        grs_cut.plan_for(item_id, SLUG, "reel", t)        # and it is a valid plan
+    s = grs_cut.fresh_template(SLUG, 999, "story_video", set())
+    assert _cfg()["bodies"][s.split(":")[0]].get("story")

@@ -286,6 +286,22 @@ gin_rules:
   game_lengths: [1, 10, 30, 50]
   unresolved: ["laying off against a gin, or a 25-point gin minimum", "ace high"]
 
+# Appended to the vision gate's prompt (generation/qa_gates._vision_notes_for).
+# 2026-10-07: a correct puzzle carousel (item 368) on the new game background was
+# refused as garbled text; the decoration's tiny angled logos are the suspect.
+qa_vision_notes: >-
+  This is Gin Rummy Super, a card game. Playing cards are real printed card
+  designs: a rank in the corner and the matching number of suit pips, or a
+  court figure for J, Q and K drawn head-to-tail as real decks print them --
+  that double-ended figure is NOT mirrored or garbled.
+  BACKGROUND ART: the image may sit on the game's own decorative art (a light
+  burst with flying collectible card packs, letter cards and stars). Logos and
+  lettering printed small, angled or blurred on that decoration are part of
+  the artwork, not text to judge; judge the headline, the panels and the
+  cards in play. VERTICAL VIDEO FRAMES: the band above and below the gameplay
+  is a deliberately blurred, enlarged copy of the same footage -- that blur is
+  a framing choice, not an artifact.
+
 image_templates:
   # THE GAME'S OWN LOOK, operator 2026-10-07: "all the image posts so far
   # basically looked the same" -- every template was a flat purple ground. Now

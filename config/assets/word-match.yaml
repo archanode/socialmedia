@@ -36,6 +36,13 @@ qa_vision_notes: >-
   whose letter is malformed, doubled, mirrored or not a letter IS garbled, but a
   correctly drawn row of letters that spells no word is NOT garbled. Words the
   game highlights as formed (e.g. WIN, PLAY, FUN) should be real words.
+  BACKGROUND ART: the image may sit on the game's own decorative art (a light
+  burst with flying collectible card packs, letter cards and stars). Logos and
+  lettering printed small, angled or blurred on that decoration are part of
+  the artwork, not text to judge; judge the headline, the panels and the
+  cards in play. VERTICAL VIDEO FRAMES: the band above and below the gameplay
+  is a deliberately blurred, enlarged copy of the same footage -- that blur is
+  a framing choice, not an artifact.
 
 name: "Word Match: 1v1 Word Duel"   # [V] Google Play listing
 vertical: "Mobile gaming — free-to-play real-time PVP word games"   # [V]
