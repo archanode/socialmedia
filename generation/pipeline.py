@@ -1161,6 +1161,9 @@ def generate_variant(
     # compliance record for a caption-less run would make every image variant
     # depend on an asset yaml existing, which would turn a missing config file
     # into a generation outage for work that never needed the record.
+    if kind == "video":
+        rendered = _with_soundtrack(conn, rendered, asset_id=asset_id, seed=str(variant_id))
+
     verdicts = qa_gates.run_gates(
         rendered,
         conn=conn,
@@ -2312,6 +2315,8 @@ def generate_explainer_variant(
         )
         phash_still = None
 
+    rendered = _with_soundtrack(conn, rendered, asset_id=asset_id, seed=str(variant_id))
+
     verdicts = qa_gates.run_gates(
         rendered,
         conn=conn,
@@ -2423,6 +2428,28 @@ def generate_explainer_variant(
     }
 
 
+def _with_soundtrack(conn: Any, rendered: pathlib.Path, *, asset_id: int, seed: str) -> pathlib.Path:
+    """
+    The rendered video with its soundtrack (`generation.soundtrack`), or the
+    video unchanged when the brand has none or the mix fails. Operator
+    2026-10-08: every video post, every brand, every channel gets music.
+
+    Mixed BEFORE the gates, so the spec gate judges the file that ships and
+    C2PA signs it. Recorded as an event; never a reason to lose the post.
+    """
+    from generation import soundtrack
+
+    row = conn.execute("SELECT slug FROM assets WHERE id = %s", (asset_id,)).fetchone()
+    if row is None:
+        return rendered
+    out = rendered.with_name(f"{rendered.stem}-music{rendered.suffix}")
+    info = soundtrack.add(rendered, out, asset_slug=str(row[0]), seed=seed)
+    if info is None:
+        return rendered
+    _log_event(conn, "generation.soundtrack", asset_id=asset_id, variant_seed=seed, **info)
+    return out
+
+
 def generate_cut_variant(
     conn: Any,
     *,
@@ -2516,6 +2543,8 @@ def generate_cut_variant(
     phash_still = qa_gates.video_strip(
         rendered, at_s=(min(hook_s / 2, 1.0), gate_still_at)
     )
+
+    rendered = _with_soundtrack(conn, rendered, asset_id=asset_id, seed=str(variant_id))
 
     verdicts = qa_gates.run_gates(
         rendered,
@@ -2702,6 +2731,8 @@ def generate_motion_variant(
     gate_still_at, strip_at = motion.gate_times(variation, cfg, story=story)
     cover = qa_gates.video_still(rendered, at_s=gate_still_at)
     phash_still = qa_gates.video_strip(rendered, at_s=strip_at)
+
+    rendered = _with_soundtrack(conn, rendered, asset_id=asset_id, seed=str(variant_id))
 
     verdicts = qa_gates.run_gates(
         rendered,

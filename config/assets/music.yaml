@@ -1,0 +1,60 @@
+# =============================================================================
+#  Soundtracks for video posts -- operator, 2026-10-08: "add soundtrack to all
+#  the video posts/stories/reels ... do this to all projects in all channels".
+# =============================================================================
+#
+# Read by `generation/soundtrack.py`. Every track is ROYALTY-FREE and licensed
+# for commercial use with no attribution (Mixkit Music Free License, the same
+# vendor and licence family as the stock hook clips); the source and licence of
+# each file are recorded below so the licence travels with the file. Files live
+# in `creatives/music/<mood>/` (the operator's drop box, not in git).
+#
+# WHY BAKED IN, measured 2026-10-08 against Zernio's docs: Instagram's own
+# music catalogue (incl. trending audio) can be attached ONLY to Instagram
+# Reels, and only for accounts connected with Facebook Login; Facebook Reels,
+# videos and all Stories have no music option through the API. A soundtrack
+# mixed into the file reaches every channel and every format.
+#
+# A video that already has sound (the cut lane's hook and game audio) gets the
+# music UNDER it at `bed_gain_db`; a silent video (the motion lane, generated
+# clips) gets the music as its only audio at `solo_gain_db`. The track and the
+# start point are seeded by the variant, so a rebuild picks the same music.
+
+music_dir: creatives/music
+bed_gain_db: -10
+solo_gain_db: 0
+fade_in_s: 0.4
+fade_out_s: 1.2
+
+# Which moods each brand draws from. A brand not listed gets no soundtrack.
+brands:
+  ginrummysuper: [uplifting, happy]
+  oliver-vip-gin: [uplifting, happy]
+  word-match: [lively, pop]
+  clickbid: [pop, lively]
+
+tracks:
+  - {id: mixkit-32, file: "uplifting/mixkit-32.mp3", mood: uplifting, seconds: 102, source_url: "https://assets.mixkit.co/music/32/32.mp3", license: "Mixkit Music Free License", license_url: "https://mixkit.co/license/#musicFree"}
+  - {id: mixkit-682, file: "uplifting/mixkit-682.mp3", mood: uplifting, seconds: 113, source_url: "https://assets.mixkit.co/music/682/682.mp3", license: "Mixkit Music Free License", license_url: "https://mixkit.co/license/#musicFree"}
+  - {id: mixkit-839, file: "uplifting/mixkit-839.mp3", mood: uplifting, seconds: 140, source_url: "https://assets.mixkit.co/music/839/839.mp3", license: "Mixkit Music Free License", license_url: "https://mixkit.co/license/#musicFree"}
+  - {id: mixkit-684, file: "uplifting/mixkit-684.mp3", mood: uplifting, seconds: 137, source_url: "https://assets.mixkit.co/music/684/684.mp3", license: "Mixkit Music Free License", license_url: "https://mixkit.co/license/#musicFree"}
+  - {id: mixkit-31, file: "uplifting/mixkit-31.mp3", mood: uplifting, seconds: 110, source_url: "https://assets.mixkit.co/music/31/31.mp3", license: "Mixkit Music Free License", license_url: "https://mixkit.co/license/#musicFree"}
+  - {id: mixkit-963, file: "uplifting/mixkit-963.mp3", mood: uplifting, seconds: 125, source_url: "https://assets.mixkit.co/music/963/963.mp3", license: "Mixkit Music Free License", license_url: "https://mixkit.co/license/#musicFree"}
+  - {id: mixkit-1076, file: "happy/mixkit-1076.mp3", mood: happy, seconds: 97, source_url: "https://assets.mixkit.co/music/1076/1076.mp3", license: "Mixkit Music Free License", license_url: "https://mixkit.co/license/#musicFree"}
+  - {id: mixkit-5, file: "happy/mixkit-5.mp3", mood: happy, seconds: 148, source_url: "https://assets.mixkit.co/music/5/5.mp3", license: "Mixkit Music Free License", license_url: "https://mixkit.co/license/#musicFree"}
+  - {id: mixkit-801, file: "happy/mixkit-801.mp3", mood: happy, seconds: 110, source_url: "https://assets.mixkit.co/music/801/801.mp3", license: "Mixkit Music Free License", license_url: "https://mixkit.co/license/#musicFree"}
+  - {id: mixkit-1072, file: "happy/mixkit-1072.mp3", mood: happy, seconds: 160, source_url: "https://assets.mixkit.co/music/1072/1072.mp3", license: "Mixkit Music Free License", license_url: "https://mixkit.co/license/#musicFree"}
+  - {id: mixkit-91, file: "happy/mixkit-91.mp3", mood: happy, seconds: 96, source_url: "https://assets.mixkit.co/music/91/91.mp3", license: "Mixkit Music Free License", license_url: "https://mixkit.co/license/#musicFree"}
+  - {id: mixkit-3, file: "happy/mixkit-3.mp3", mood: happy, seconds: 142, source_url: "https://assets.mixkit.co/music/3/3.mp3", license: "Mixkit Music Free License", license_url: "https://mixkit.co/license/#musicFree"}
+  - {id: mixkit-644, file: "lively/mixkit-644.mp3", mood: lively, seconds: 110, source_url: "https://assets.mixkit.co/music/644/644.mp3", license: "Mixkit Music Free License", license_url: "https://mixkit.co/license/#musicFree"}
+  - {id: mixkit-33, file: "lively/mixkit-33.mp3", mood: lively, seconds: 96, source_url: "https://assets.mixkit.co/music/33/33.mp3", license: "Mixkit Music Free License", license_url: "https://mixkit.co/license/#musicFree"}
+  - {id: mixkit-1077, file: "lively/mixkit-1077.mp3", mood: lively, seconds: 96, source_url: "https://assets.mixkit.co/music/1077/1077.mp3", license: "Mixkit Music Free License", license_url: "https://mixkit.co/license/#musicFree"}
+  - {id: mixkit-859, file: "lively/mixkit-859.mp3", mood: lively, seconds: 103, source_url: "https://assets.mixkit.co/music/859/859.mp3", license: "Mixkit Music Free License", license_url: "https://mixkit.co/license/#musicFree"}
+  - {id: mixkit-808, file: "lively/mixkit-808.mp3", mood: lively, seconds: 110, source_url: "https://assets.mixkit.co/music/808/808.mp3", license: "Mixkit Music Free License", license_url: "https://mixkit.co/license/#musicFree"}
+  - {id: mixkit-849, file: "lively/mixkit-849.mp3", mood: lively, seconds: 94, source_url: "https://assets.mixkit.co/music/849/849.mp3", license: "Mixkit Music Free License", license_url: "https://mixkit.co/license/#musicFree"}
+  - {id: mixkit-288, file: "pop/mixkit-288.mp3", mood: pop, seconds: 100, source_url: "https://assets.mixkit.co/music/288/288.mp3", license: "Mixkit Music Free License", license_url: "https://mixkit.co/license/#musicFree"}
+  - {id: mixkit-250, file: "pop/mixkit-250.mp3", mood: pop, seconds: 102, source_url: "https://assets.mixkit.co/music/250/250.mp3", license: "Mixkit Music Free License", license_url: "https://mixkit.co/license/#musicFree"}
+  - {id: mixkit-1000, file: "pop/mixkit-1000.mp3", mood: pop, seconds: 110, source_url: "https://assets.mixkit.co/music/1000/1000.mp3", license: "Mixkit Music Free License", license_url: "https://mixkit.co/license/#musicFree"}
+  - {id: mixkit-200, file: "pop/mixkit-200.mp3", mood: pop, seconds: 143, source_url: "https://assets.mixkit.co/music/200/200.mp3", license: "Mixkit Music Free License", license_url: "https://mixkit.co/license/#musicFree"}
+  - {id: mixkit-837, file: "pop/mixkit-837.mp3", mood: pop, seconds: 99, source_url: "https://assets.mixkit.co/music/837/837.mp3", license: "Mixkit Music Free License", license_url: "https://mixkit.co/license/#musicFree"}
+  - {id: mixkit-935, file: "pop/mixkit-935.mp3", mood: pop, seconds: 98, source_url: "https://assets.mixkit.co/music/935/935.mp3", license: "Mixkit Music Free License", license_url: "https://mixkit.co/license/#musicFree"}
