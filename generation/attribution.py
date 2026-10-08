@@ -132,6 +132,14 @@ class AttributionConfig:
     #: code change. Defaults to `DEFAULT_FIRST_COMMENT_PLATFORMS` when the
     #: record lists no channels at all.
     first_comment_platforms: frozenset[str] = DEFAULT_FIRST_COMMENT_PLATFORMS
+    #: The first comment's lead-in for the main link; None means the caption's
+    #: own `ATTRIBUTION_CALL_TO_ACTION`. Operator 2026-10-08 (Oliver VIP): the
+    #: link said "Play Now" while pointing at the web store.
+    call_to_action: str | None = None
+    #: Further links in the same first comment, one line each, every one
+    #: carrying the SAME per-post id as the main link so a click on any of them
+    #: is attributable to the post: ({label, base_url, per_post_param}, ...).
+    extra_links: tuple[dict[str, str], ...] = ()
 
 
 def load_attribution_config(asset_slug: str) -> AttributionConfig:
@@ -196,6 +204,13 @@ def load_attribution_config(asset_slug: str) -> AttributionConfig:
         per_post_param=str(block.get("per_post_param") or DEFAULT_PER_POST_PARAM),
         caption_link_platforms=frozenset(caption_platforms),
         first_comment_platforms=first_comment_platforms,
+        call_to_action=(str(block["call_to_action"]).strip() if block.get("call_to_action") else None),
+        extra_links=tuple(
+            {"label": str(x["label"]).strip(), "base_url": str(x["base_url"]).strip(),
+             "per_post_param": str(x.get("per_post_param") or DEFAULT_PER_POST_PARAM)}
+            for x in (block.get("extra_links") or ())
+            if isinstance(x, dict) and x.get("label") and x.get("base_url")
+        ),
     )
 
 
@@ -348,6 +363,18 @@ def first_comment_for_post(
     config = load_attribution_config(asset_slug)
     if str(platform).strip().lower() not in config.first_comment_platforms:
         return None
+    from urllib.parse import parse_qs, urlsplit
+
     from generation.copy import ATTRIBUTION_CALL_TO_ACTION
 
-    return f"{ATTRIBUTION_CALL_TO_ACTION} {str(attribution_url).strip()}"
+    url = str(attribution_url).strip()
+    lines = [f"{config.call_to_action or ATTRIBUTION_CALL_TO_ACTION} {url}"]
+    if config.extra_links:
+        # The per-post id is read back off the stored link, so every line of
+        # the comment carries the same id the variant row recorded.
+        post_id = (parse_qs(urlsplit(url).query).get(config.per_post_param) or [None])[0]
+        if post_id:
+            for extra in config.extra_links:
+                link = build_attribution_url(extra["base_url"], post_id, param=extra["per_post_param"])
+                lines.append(f"{extra['label']} {link}")
+    return "\n".join(lines)

@@ -135,10 +135,21 @@ gameplay:
 # asset -- the click lives in Zarzilla's analytics only. Chosen because the
 # redirector's destinations are fixed GRS app-store routes (site/api/g.js) and
 # the strategy asked for store UTMs specifically.
+# Operator 2026-10-08: "your putting links to the store but they say play now,
+# instead i want you to put in the comment of posts 1) link to the gin rummy
+# super game (singular link) with text that says play now, and 2) a link to the
+# store that says get 30% less on all prices". Both lines carry the same
+# per-post id (the content uuid), so either click is attributable to the post.
+# The 30% figure is the operator's own statement about the web store's prices.
 attribution:
-  provider: utm
-  base_url: "https://store.ginrummysuper.com/shop?utm_source=facebook&utm_medium=vip_page&utm_campaign=oliver_vip"
-  per_post_param: utm_content
+  provider: singular
+  base_url: "https://gin.sng.link/D2ghj/1517/2ixb"
+  per_post_param: pcrid
+  call_to_action: "Play now:"
+  extra_links:
+    - label: "Get 30% less on all prices:"
+      base_url: "https://store.ginrummysuper.com/shop?utm_source=facebook&utm_medium=vip_page&utm_campaign=oliver_vip"
+      per_post_param: utm_content
 
 meta:
   asset_id: grs_vip

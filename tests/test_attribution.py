@@ -468,3 +468,22 @@ def test_the_migration_is_not_numbered_004(tmp_path):
     prefixes = [n.split("_", 1)[0] for n in names]
     assert len(prefixes) == len(set(prefixes)), f"duplicate migration numbers: {names}"
     assert "005_attribution_url.sql" in names
+
+
+def test_oliver_comment_carries_play_now_and_the_store_offer_with_one_post_id():
+    """
+    Operator 2026-10-08: Oliver's comment said "Play Now" over a store link.
+    Now line 1 is the game's Singular link under "Play now:", line 2 the web
+    store under the operator's own offer line, both with the same post id.
+    """
+    from generation.attribution import attribution_for_post, first_comment_for_post
+
+    uuid = "11111111-2222-3333-4444-555555555555"
+    url, _ = attribution_for_post("oliver-vip-gin", uuid, platform="facebook")
+    lines = first_comment_for_post("oliver-vip-gin", url, platform="facebook").split("\n")
+    assert lines[0] == f"Play now: https://gin.sng.link/D2ghj/1517/2ixb?pcrid={uuid}"
+    assert lines[1].startswith("Get 30% less on all prices: https://store.ginrummysuper.com/shop?")
+    assert lines[1].endswith(f"&utm_content={uuid}")
+    # Every other asset keeps its single-line comment.
+    gin, _ = attribution_for_post("ginrummysuper", uuid, platform="facebook")
+    assert "\n" not in first_comment_for_post("ginrummysuper", gin, platform="facebook")
