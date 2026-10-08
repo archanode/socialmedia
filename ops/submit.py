@@ -399,6 +399,7 @@ def post_info_for(
     content_format: str | None = None,
     first_comment: str | None = None,
     media_paths: Sequence[str] | None = None,
+    audio_configuration: dict | None = None,
 ) -> dict:
     """
     THE production payload construction site. Dispatch only -- it builds nothing.
@@ -499,6 +500,9 @@ def post_info_for(
             media_items=media_items,
             caption=caption,
             first_comment=first_comment,
+            # A trending catalogue track on Reels only (2026-10-08); the caller
+            # resolves it and passes None for everything else.
+            **({"audioConfiguration": audio_configuration} if audio_configuration else {}),
             **(
                 {}
                 if media_items is not None
@@ -690,6 +694,55 @@ def _first_comment_for(
             platform=platform,
             error=f"{type(exc).__name__}: {exc}",
         )
+        return None
+
+
+#: Trending audio for one Instagram account, cached for an hour so a burst of
+#: Reels costs one catalogue call: {account_id: (fetched_at, tracks)}.
+_AUDIO_CACHE: dict[str, tuple[float, list[dict]]] = {}
+
+
+def _trending_audio_for(
+    conn: Any, *, adapter: Any, platform: str, content_format: str | None, seed: str | None
+) -> dict | None:
+    """
+    `audioConfiguration` for an Instagram Reel -- a TRENDING catalogue track --
+    or None, and None never blocks. Operator 2026-10-08: "i think instagram
+    even enables you to add trendy soundtracks". [CITED] Zernio: catalogue
+    audio is Reels-only and needs a Facebook-Login account.
+
+    `videoVolume: 0` mutes the file's own sound: the file already carries a
+    baked soundtrack (`generation.soundtrack`, for every other channel), and two
+    songs at once is worse than either. The track is chosen from the current
+    trending list by a hash of the post, so a retry picks the same one.
+    """
+    import hashlib
+    import time
+
+    if str(platform).lower() != "instagram" or str(content_format or "").lower() != "reel":
+        return None
+    search = getattr(adapter, "instagram_audio", None)
+    account_id = str(getattr(adapter, "account_id", "") or "")
+    if search is None or not account_id or not seed:
+        return None
+    try:
+        cached = _AUDIO_CACHE.get(account_id)
+        if cached and time.time() - cached[0] < 3600:
+            tracks = cached[1]
+        else:
+            tracks = search()
+            _AUDIO_CACHE[account_id] = (time.time(), tracks)
+        music = [t for t in tracks if str(t.get("audioType") or "music").lower() == "music"][:15]
+        if not music:
+            return None
+        pick = music[int(hashlib.sha256(f"ig-audio:{seed}".encode()).hexdigest(), 16) % len(music)]
+        log_event(conn, "publish.trending_audio", platform="instagram", account_id=account_id,
+                  audio_id=str(pick["audioId"]), title=pick.get("title"), artist=pick.get("displayArtist"),
+                  content_uuid=seed)
+        return {"audioId": str(pick["audioId"]), "audioVolume": 100, "videoVolume": 0}
+    except Exception as exc:  # noqa: BLE001 -- trending audio is never worth the post
+        log_event(conn, "publish.trending_audio_unavailable", platform="instagram",
+                  account_id=account_id, error=f"{type(exc).__name__}: {exc}"[:400])
         return None
 
 
@@ -1353,6 +1406,18 @@ def _variant_channel_plan(
                 error=adapter.reason,
             )
             continue
+        # A trending catalogue track on Instagram Reels (operator 2026-10-08),
+        # found through THIS channel's adapter -- the real bridge in production,
+        # a fake without a catalogue in tests -- and attached by the payload
+        # module. None (no catalogue, wrong format, any error) leaves the
+        # payload exactly as built.
+        audio = _trending_audio_for(conn, adapter=adapter, platform=target.platform,
+                                    content_format=item.get("format"), seed=item.get("content_uuid"))
+        if audio:
+            from connectors.payload_builders import with_instagram_audio
+
+            target = ChannelTarget(channel_id=target.channel_id, platform=target.platform,
+                                   post_info=with_instagram_audio(target.post_info, audio))
         publishable.append(target)
     return refusals, adapters, publishable
 

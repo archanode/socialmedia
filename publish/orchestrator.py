@@ -1237,6 +1237,13 @@ def _payload_of(exc: BaseException) -> str | None:
     return _as_log_text(getattr(exc, "payload", None))
 
 
+#: Payload fields that must cost themselves, never the post, when the bridge
+#: refuses a payload: the D-71 first comment, and (2026-10-08) the Instagram
+#: catalogue track -- Zernio documents that a track withdrawn between choice and
+#: publish FAILS the post rather than substituting.
+_OPTIONAL_FIELDS = ("firstComment", "audioConfiguration")
+
+
 def _first_comment_retryable(exc: BaseException, post_info: Any) -> bool:
     """
     May this publish failure be retried once without `firstComment`? D-71.
@@ -1263,7 +1270,7 @@ def _first_comment_retryable(exc: BaseException, post_info: Any) -> bool:
     else is one extra refused call, after which the original failure is
     recorded exactly as it would have been.
     """
-    if not isinstance(post_info, dict) or "firstComment" not in post_info:
+    if not isinstance(post_info, dict) or not any(k in post_info for k in _OPTIONAL_FIELDS):
         return False
     status = getattr(exc, "status", None)
     return isinstance(status, int) and 400 <= status < 500 and status != 429
@@ -1704,7 +1711,7 @@ def _publish_one_channel(
                 status=getattr(exc, "status", None),
             )
             stripped = {
-                k: v for k, v in target.post_info.items() if k != "firstComment"
+                k: v for k, v in target.post_info.items() if k not in _OPTIONAL_FIELDS
             }
             try:
                 response = adapter.publish(

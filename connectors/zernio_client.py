@@ -619,6 +619,26 @@ class ZernioPublisher:
             "Accept": "application/json",
         }
 
+    # -- Instagram audio catalogue (read-only) --------------------------------
+
+    def instagram_audio(self, *, audio_type: str = "music", query: str | None = None) -> list[dict[str, Any]]:
+        """
+        Tracks from Instagram's audio catalogue; TRENDING when `query` is None.
+
+        [CITED] docs.zernio.com/platforms/instagram: `GET /v1/accounts/{id}/
+        instagram/audio?audioType=music[&q=]`, returning `{"audio": [{audioId,
+        title, audioType, durationInMs, displayArtist, ...}]}`. Requires the
+        account to be connected with Facebook Login; otherwise a 400 (measured
+        2026-10-08: GRS and Word Match qualify, ClickBid does not). Read-only.
+        """
+        params: dict[str, Any] = {"audioType": audio_type}
+        if query:
+            params["q"] = query
+        payload, _status, _rl = self._request(
+            "GET", f"/v1/accounts/{self.account_id}/instagram/audio", params=params
+        )
+        return [a for a in (payload.get("audio") or []) if isinstance(a, dict) and a.get("audioId")]
+
     # -- the one transport method every request surface goes through ---------
 
     def _request(

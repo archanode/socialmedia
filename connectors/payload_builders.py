@@ -483,6 +483,29 @@ def build_instagram_post_info(
     return post_info
 
 
+def with_instagram_audio(post_info: dict, audio: dict) -> dict:
+    """
+    An Instagram Reel payload with a catalogue track attached (2026-10-08).
+
+    [CITED] docs.zernio.com/platforms/instagram: `audioConfiguration` --
+    `{audioId, audioVolume, videoVolume}`, volumes 0-100 -- inside the Instagram
+    platform entry's `platformSpecificData`, Reels only. Returns a NEW dict; the
+    disclosure flag is re-asserted, never removed.
+    """
+    if not isinstance(audio, dict) or not str(audio.get("audioId") or "").strip():
+        raise _refuse("an audioConfiguration needs an audioId")
+    if str(post_info.get("contentType") or "").lower() == "story":
+        raise _refuse("catalogue audio is Reels-only; this payload is a Story")
+    out = dict(post_info)
+    out["audioConfiguration"] = {
+        "audioId": str(audio["audioId"]).strip(),
+        "audioVolume": max(0, min(100, int(audio.get("audioVolume", 100)))),
+        "videoVolume": max(0, min(100, int(audio.get("videoVolume", 100)))),
+    }
+    out["isAiGenerated"] = True
+    return out
+
+
 #: Instagram's carousel ceiling. `publish/upload.MAX_SLIDES` and migration 036's
 #: CHECK hold the same number; restated rather than imported because this module
 #: imports nothing from the publish package (it is the payload leaf both the
