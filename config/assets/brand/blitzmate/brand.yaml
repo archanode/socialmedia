@@ -66,8 +66,8 @@ credits:
 provenance:
   sampled_from: "Blitzmate repo src/theme/colors.ts and web-invite/public/site.css, via the developer's source pack"
   sampled_on: "2026-10-13"
-  logo: "brand/logo/lockup_icon_wordmark_on_dark_transparent.png -- PROVISIONAL, awaiting operator approval of the lockups"
-  operator_signed_off: false
+  logo: "brand/logo/lockup_icon_wordmark_on_dark_transparent.png -- APPROVED by the operator 2026-10-13 (\"i approve the logo you have\")"
+  operator_signed_off: true    # 2026-10-13
   fonts:
     headline: "Space Grotesk 700 (SIL OFL 1.1) -- the game's logo/number/title face"
     body: "Hanken Grotesk 500 (SIL OFL 1.1) -- the game's body face"

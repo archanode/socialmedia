@@ -506,6 +506,25 @@ def with_instagram_audio(post_info: dict, audio: dict) -> dict:
     return out
 
 
+def with_instagram_audio_name(post_info: dict, name: str) -> dict:
+    """
+    An Instagram Reel payload whose own sound is NAMED (2026-10-13).
+
+    [CITED] docs.zernio.com/platforms/instagram: `audioName` "Renames the Reel's
+    own audio (replaces 'Original Audio'). Set at creation only." Reels only;
+    works on Instagram-Login accounts, unlike catalogue audio. New dict;
+    disclosure re-asserted.
+    """
+    if not str(name or "").strip():
+        raise _refuse("an audioName needs a name")
+    if str(post_info.get("contentType") or "").lower() == "story":
+        raise _refuse("audioName is Reels-only; this payload is a Story")
+    out = dict(post_info)
+    out["audioName"] = str(name).strip()[:100]
+    out["isAiGenerated"] = True
+    return out
+
+
 #: Instagram's carousel ceiling. `publish/upload.MAX_SLIDES` and migration 036's
 #: CHECK hold the same number; restated rather than imported because this module
 #: imports nothing from the publish package (it is the payload leaf both the

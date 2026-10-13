@@ -74,3 +74,18 @@ def test_a_refused_track_is_stripped_on_the_retry():
     assert "audioConfiguration" in _OPTIONAL_FIELDS
     assert _first_comment_retryable(E(), {"audioConfiguration": {"audioId": "1"}})
     assert not _first_comment_retryable(E(), {"isAiGenerated": True})
+
+
+def test_an_instagram_login_reel_gets_a_named_sound_instead():
+    """2026-10-13: Blitzmate and ClickBid cannot use the catalogue; their Reels name their own sound."""
+    from connectors.payload_builders import with_instagram_audio_name
+    from generation.soundtrack import instagram_audio_name
+    from publish.orchestrator import _OPTIONAL_FIELDS
+
+    assert instagram_audio_name("blitzmate") == "Blitzmate · Think fast. Mate faster."
+    assert instagram_audio_name("ginrummysuper") is None        # it gets catalogue audio
+    out = with_instagram_audio_name({"isAiGenerated": True}, "Blitzmate · Think fast. Mate faster.")
+    assert out["audioName"].startswith("Blitzmate") and out["isAiGenerated"] is True
+    with pytest.raises(PlatformError):
+        with_instagram_audio_name({"contentType": "story"}, "x")
+    assert "audioName" in _OPTIONAL_FIELDS

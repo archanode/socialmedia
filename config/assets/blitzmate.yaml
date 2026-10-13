@@ -8,11 +8,13 @@
 #   * blitzmate/blitzmate-marketing.md -- the operator's SEO system's research
 #     brief, every claim evidence-tagged [V]/[E]/[M]/[F].
 # Operator answers 2026-10-13: chess-first (no stakes/pot/coins in posts);
+# age: go by Google Play's "Everyone", never say 13+; new slogans replace
+# "Fast chess. Real stakes."; logo lockup approved;
 # Cburnett pieces with credit; UTM tracking to the browser game; budget as GRS;
 # 2 posts per channel per day; fully automatic; credit name "Blitzmate".
 #
 # THE ONE RULE THAT MATTERS MOST. Blitzmate's product is coin-staked speed
-# chess (winner takes the pot) rated 13+. Apple calls "betting or wagering
+# chess (winner takes the pot). Apple calls "betting or wagering
 # without using real money" simulated gambling (18+ when frequent); Meta and
 # TikTok restrict social-casino-style ads to 18+; Bingo Blitz was sued by the
 # Washington AG in Feb 2026 [V, marketing brief 5.6]. So posts sell the CHESS --
@@ -223,14 +225,16 @@ gambling_positioning:
       "Pot {n}" label, the coin glyph, the wallet and the store may not.
 
 age_rating:
-  effective: "13+ (Apple 13+; website 13+; Google Play shows 'Everyone' -- unresolved, brief 7.2)"
+  # Operator 2026-10-13: "always go by everyone, no need for 13+". Google
+  # Play rates Blitzmate Everyone; posts never state an age. Chess-first keeps
+  # every post free of the staking that made the research brief cautious.
+  effective: "Everyone (Google Play) -- operator 2026-10-13; never state an age in posts"
   consequence:
-    min_target_age: 13
+    min_target_age: 0
     creative_rule: >-
-      Never child-appealing: no cartoon mascots, school settings, or people who
-      look under 18 (under 25 near anything game-of-chance-like) -- COPPA,
-      CAP Code 5 / 16.3.12-14, Google Play target-audience rules [V]. Adult
-      chess culture only.
+      Suitable for everyone: chess culture, the board, the clock. Never
+      sexual, violent or mean, never a stake, prize or reward, and never
+      written as a children's product (no cartoon mascots, no school settings).
 
 # Every caption carries the piece credit: the Cburnett set is CC BY-SA 3.0 and
 # most posts show it (operator 2026-10-13: "Use them + credit").
@@ -474,6 +478,17 @@ competitor_traps:
   - "ChessMate – Chess AI Copilot -- a cheating aid: never pun on mate = assistant"
   - "YouTube/TikTok/X @blitzmate -- exist, NOT official"
 
+# Approved slogans, operator 2026-10-13: "use different slogans instead" of
+# "Fast chess. Real stakes." / "Real-stakes speed chess". All chess-first; the
+# first is the game's own splash line [V dev pack]. Used on CTAs and in copy.
+taglines:
+  - "Think fast. Mate faster."
+  - "Pure speed. Pure skill."
+  - "Speed chess against real people."
+  - "Every second counts."
+  - "Bullet, blitz, rapid. Your move."
+  - "Skill decides every game."
+
 research_terms:
   - "speed chess"
   - "bullet chess"
@@ -484,8 +499,7 @@ research_terms:
   - "play chess with friends"
 
 open_questions:
-  - "Approve the provisional logo lockup (icon + wordmark)."
-  - "Reconnect Instagram in Zernio with Facebook Login for trending Reel audio."
-  - "Google Play rating 'Everyone' vs 13+ (brief 7.2)."
   - "Anti-cheat / audit-ledger / lag claims: confirm before any post uses them."
   - "Real gameplay recordings: operator-recorded, or a permission rule for automated two-account capture."
+  # Answered 2026-10-13: logo approved; Instagram stays on Instagram Login (no
+  # catalogue audio -- named original audio instead); age goes by "Everyone".

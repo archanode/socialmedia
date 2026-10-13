@@ -1241,7 +1241,7 @@ def _payload_of(exc: BaseException) -> str | None:
 #: refuses a payload: the D-71 first comment, and (2026-10-08) the Instagram
 #: catalogue track -- Zernio documents that a track withdrawn between choice and
 #: publish FAILS the post rather than substituting.
-_OPTIONAL_FIELDS = ("firstComment", "audioConfiguration")
+_OPTIONAL_FIELDS = ("firstComment", "audioConfiguration", "audioName")
 
 
 def _first_comment_retryable(exc: BaseException, post_info: Any) -> bool:

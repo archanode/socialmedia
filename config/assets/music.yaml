@@ -32,6 +32,15 @@ brands:
   oliver-vip-gin: [uplifting, happy]
   word-match: [lively, pop]
   clickbid: [pop, lively]
+  blitzmate: [lively, pop]          # speed chess: fast, energetic (2026-10-13)
+
+# Instagram Reels whose account cannot use the catalogue (Instagram Login --
+# Blitzmate and ClickBid, 2026-10-13) get their OWN sound named instead of
+# "Original Audio": [CITED] Zernio `audioName`, Reels only, works on Instagram
+# Login. A named sound is reusable by others and carries the brand on the Reel.
+instagram_audio_names:
+  blitzmate: "Blitzmate · Think fast. Mate faster."
+  clickbid: "ClickBid"
 
 tracks:
   - {id: mixkit-32, file: "uplifting/mixkit-32.mp3", mood: uplifting, seconds: 102, source_url: "https://assets.mixkit.co/music/32/32.mp3", license: "Mixkit Music Free License", license_url: "https://mixkit.co/license/#musicFree"}

@@ -697,6 +697,19 @@ def _first_comment_for(
         return None
 
 
+def _audio_name_for(conn: Any, asset_id: Any) -> str | None:
+    """The asset's configured Reel sound name, or None. Never raises."""
+    try:
+        row = conn.execute("SELECT slug FROM assets WHERE id = %s", (asset_id,)).fetchone()
+        if row is None:
+            return None
+        from generation.soundtrack import instagram_audio_name
+
+        return instagram_audio_name(str(row[0]))
+    except Exception:  # noqa: BLE001 -- a sound name is never worth the post
+        return None
+
+
 #: Trending audio for one Instagram account, cached for an hour so a burst of
 #: Reels costs one catalogue call: {account_id: (fetched_at, tracks)}.
 _AUDIO_CACHE: dict[str, tuple[float, list[dict]]] = {}
@@ -1418,6 +1431,15 @@ def _variant_channel_plan(
 
             target = ChannelTarget(channel_id=target.channel_id, platform=target.platform,
                                    post_info=with_instagram_audio(target.post_info, audio))
+        elif str(target.platform).lower() == "instagram" and str(item.get("format") or "").lower() == "reel":
+            # No catalogue track (an Instagram-Login account, 2026-10-13): name
+            # the Reel's own sound -- the baked soundtrack -- after the brand.
+            name = _audio_name_for(conn, item.get("asset_id"))
+            if name:
+                from connectors.payload_builders import with_instagram_audio_name
+
+                target = ChannelTarget(channel_id=target.channel_id, platform=target.platform,
+                                       post_info=with_instagram_audio_name(target.post_info, name))
         publishable.append(target)
     return refusals, adapters, publishable
 

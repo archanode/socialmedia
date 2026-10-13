@@ -82,6 +82,12 @@ def pick(asset_slug: str, seed: str, duration_s: float) -> tuple[Track, float] |
     return track, float(start)
 
 
+def instagram_audio_name(asset_slug: str) -> str | None:
+    """The name for a Reel's own sound when the catalogue is unavailable, or None."""
+    name = ((_config().get("instagram_audio_names") or {}).get(asset_slug) or "").strip()
+    return name or None
+
+
 def _ffmpeg() -> tuple[str, str]:
     from ops.install_ffmpeg import FFMPEG, FFPROBE
 
