@@ -65,7 +65,7 @@ def test_a_puzzle_post_never_carries_its_answer(tmp_path):
                 content_format="single_image", work=tmp_path / "p")
     answer = b.extra["puzzle_answer"]
     assert answer and answer.split()[0] not in b.describe
-    assert "Never mention coins" in b.describe
+    assert "Talk only about the chess" in b.describe
 
 
 def test_the_carousel_answer_is_the_banks_line(tmp_path):
@@ -76,3 +76,23 @@ def test_the_carousel_answer_is_the_banks_line(tmp_path):
     assert len(b.slides) == 2 and len(b.phash_stills) == 2
     p = L._chess_puzzle_for("77", kind="mateIn2")
     assert p["solution_san"] in b.describe
+
+
+@pytest.mark.parametrize("template", sorted(t for t, n in L.config(SLUG)["targets_per_week"].items() if n > 0))
+def test_every_template_brief_clears_the_brief_gate(tmp_path, template):
+    """
+    2026-10-13: the puzzle brief said "never mention coins, stakes or prizes" and
+    the gate refused it -- naming a banned term is refused even inside "never".
+    Every Blitzmate brief, as the copywriter will receive it, must clear the gate.
+    """
+    from generation import compliance
+    from generation.brand_kit import load_brand_kit
+    from generation.copy import refuse_blocked_brief
+    from orchestrator.stages.generation_stage import _template_copy_rules
+
+    cfg = L.config(SLUG)
+    key = "101" if template in L.SEEDED else str(L._bank(cfg, template)[0]["key"])
+    b = L.build(load_brand_kit(SLUG), asset_slug=SLUG, template=template, key=key,
+                content_format="single_image", work=tmp_path / template)
+    brief = b.describe + "\n\n" + _template_copy_rules(SLUG)
+    refuse_blocked_brief(brief, compliance.load_compliance_rules(SLUG))

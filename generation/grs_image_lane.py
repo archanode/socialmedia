@@ -678,7 +678,7 @@ def _two_option(c: _Ctx, key: str):
     e = _entry(c.cfg, "two_option", key)
     slides = [_T().render_two_option(c.look, e, c.work / "s1.jpg")]
     return slides, (f"A two-option question card: \"{e['question']}\" A: {e['a']}. B: {e['b']}. "
-                    f"Ask which she'd choose and why, in her own words. Never ask her to comment a letter or vote.")
+                    f"Ask which she'd choose and why, in her own words. Never ask for a one-letter or one-word reply.")
 
 
 @register("which_game")
@@ -687,7 +687,7 @@ def _which_game(c: _Ctx, key: str):
     slides = [_T().render_two_option(c.look, e, c.work / "s1.jpg")]
     return slides, (f"A question card: \"{e['question']}\" One: {e['a']}. Two: {e['b']}. Ask which "
                     f"kind of game she'd try first and why, in her own words. Name no game or publisher. "
-                    f"Never ask her to comment a number or vote.")
+                    f"Never ask for a one-number or one-word reply.")
 
 
 @register("this_or_that")
@@ -695,7 +695,7 @@ def _this_or_that(c: _Ctx, key: str):
     e = _entry(c.cfg, "this_or_that", key)
     slides = [_T().render_this_or_that(c.look, e, c.work / "s1.jpg")]
     return slides, (f"A 'This or that?' card. {e['context']} 1: {e['this']}, or 2: {e['that']}. "
-                    f"Ask which one is her, and why. Light and warm. Never ask her to comment a number or vote.")
+                    f"Ask which one is her, and why. Light and warm. Never ask for a one-number or one-word reply.")
 
 
 @register("nemesis")
@@ -994,8 +994,8 @@ def _chess_puzzle(c: _Ctx, key: str):
     return [path], (
         f"A chess puzzle on Blitzmate's board: {side} to move and mate in {n}. Headline: \"{hook}\". "
         f"The answer is NOT on the image and must NOT appear or be hinted in the caption. Ask how "
-        f"long it took her to see it, or what she would play, in her own words. Never mention coins, "
-        f"stakes or prizes.")
+        f"long it took her to see it, or what she would play, in her own words. Talk only about the "
+        f"chess: the board, the move, the clock.")
 
 
 @register("chess_puzzle_carousel", assets=("blitzmate",))
@@ -1017,4 +1017,4 @@ def _chess_puzzle_carousel(c: _Ctx, key: str):
     return [s1, s2], (
         f"A two-slide chess puzzle carousel: {side} to move, mate in {n}. Slide 2 shows the answer "
         f"({line}). Ask her to call her move before swiping and to say whether she found it. Do not put "
-        f"the answer in the caption. Never mention coins, stakes or prizes.")
+        f"the answer in the caption. Talk only about the chess: the board, the move, the clock.")

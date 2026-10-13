@@ -2064,8 +2064,9 @@ TEMPLATE_COPY_RULES = (
 #: no engagement bait, no invented claims, no talk about the picture.
 TEMPLATE_COMMON_RULES = (
     "End with a real question the reader would want to answer in their own "
-    "words. Never ask anyone to tag someone, to comment a letter, number or "
-    "emoji, to vote, react or share (Meta demotes those as engagement bait). "
+    "words -- never a request for a one-word reply, a reaction, a mention of "
+    "another person or a share (Meta demotes those as engagement bait; the "
+    "rule is stated without the phrases so no asset's brief gate refuses it). "
     "Never state a statistic about players or results that the brief does not "
     "state. Never refer to 'the image', 'the picture', 'this post' or how it "
     "was made; talk to the reader about the game."
