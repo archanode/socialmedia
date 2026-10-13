@@ -67,6 +67,8 @@ PyYAML==6.0.3
 # web search still surfaces 0.2.1, seventy-odd releases stale -- pin from the
 # registry, never from a search result.
 Pillow==12.3.0
+chess==1.11.2          # Blitzmate puzzles: legal-move generation and mate verification (2026-10-13)
+zstandard==0.25.0     # reading the Lichess puzzle database (.csv.zst) for the Blitzmate puzzle bank
 imagehash==4.3.2
 c2pa-python==0.37.8
 

@@ -1472,3 +1472,134 @@ def render_expect_reality(kit: Any, e: dict[str, Any], out: pathlib.Path) -> pat
             _tile_row(img, k, hand.replace(" ", ""), size=size, y=top + 100 + (ph - 110 - size) // 2)
     _footer(img, k, cta=e.get("cta", "Which one is your night?"))
     return _save(img, out)
+
+
+# --------------------------------------------------------------------------- 2026-10-13, Blitzmate
+#
+# Chess posts drawn from the GAME'S OWN ART: the board is the app's flat squares
+# in its own colours (src/theme/colors.ts), the pieces are the exact in-game
+# Cburnett PNGs (config/assets/brand/blitzmate/game/, CC BY-SA 3.0 -- credited
+# in every caption by the asset's mandatory footer). Positions come from the
+# verified Lichess puzzle bank (data/chess/puzzles.csv, CC0). Nothing about a
+# piece is drawn here; only the board squares, coordinates and the answer arrow.
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+BLITZ_PIECES = REPO_ROOT / "config" / "assets" / "brand" / "blitzmate" / "game" / "pieces"
+_PIECE_NAMES = {"k": "king", "q": "queen", "r": "rook", "b": "bishop", "n": "knight", "p": "pawn"}
+
+
+@functools.lru_cache(maxsize=None)
+def _chess_piece(symbol: str) -> Image.Image:
+    colour = "white" if symbol.isupper() else "black"
+    path = BLITZ_PIECES / f"piece_{colour}_{_PIECE_NAMES[symbol.lower()]}.png"
+    if not path.is_file():
+        raise FileNotFoundError(f"piece art {path} is missing")
+    return Image.open(path).convert("RGBA")
+
+
+def _board_image(k: _Kit, fen: str, size: int, *, white_bottom: bool,
+                 last_move: str | None = None, arrows: Sequence[str] = ()) -> Image.Image:
+    """The game's board: flat squares, coordinates, last-move tint, real pieces."""
+    import chess
+
+    board = chess.Board(fen)
+    sq = size // 8
+    size = sq * 8
+    pal = k.look.kit.palette
+    light, dark = _rgb(pal["board_light"]), _rgb(pal["board_dark"])
+    lm_light, lm_dark = _rgb(pal.get("last_move_light", "#D8B49E")), _rgb(pal.get("last_move_dark", "#6E5650"))
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    hl = set()
+    if last_move:
+        m = chess.Move.from_uci(last_move)
+        hl = {m.from_square, m.to_square}
+
+    def xy(square: int) -> tuple[int, int]:
+        f, r = chess.square_file(square), chess.square_rank(square)
+        col = f if white_bottom else 7 - f
+        row = 7 - r if white_bottom else r
+        return col * sq, row * sq
+
+    cf = k.font("body", max(12, int(sq * 0.16)))
+    for s in chess.SQUARES:
+        x, y = xy(s)
+        is_light = (chess.square_file(s) + chess.square_rank(s)) % 2 == 1
+        fill = (lm_light if is_light else lm_dark) if s in hl else (light if is_light else dark)
+        d.rectangle([x, y, x + sq - 1, y + sq - 1], fill=fill)
+    # Coordinates, as the current build prints them: files on the bottom rank,
+    # ranks on the left file, in the opposite square colour.
+    for i in range(8):
+        file_char = "abcdefgh"[i if white_bottom else 7 - i]
+        rank_char = str(8 - i if white_bottom else i + 1)
+        bx, by = i * sq, 7 * sq
+        on_light = (i + 7) % 2 == 0
+        d.text((bx + sq - cf.size * 0.75, by + sq - cf.size * 1.25), file_char, font=cf, fill=dark if on_light else light)
+        on_light_r = i % 2 == 0
+        d.text((4, i * sq + 2), rank_char, font=cf, fill=dark if on_light_r else light)
+    for s, piece in board.piece_map().items():
+        art = _chess_piece(piece.symbol())
+        p = art.resize((int(sq * 0.92), int(sq * 0.92)), Image.LANCZOS)
+        x, y = xy(s)
+        img.paste(p, (x + (sq - p.width) // 2, y + (sq - p.height) // 2), p)
+    # The answer arrow(s): the brand's coral, semi-opaque, square centre to centre.
+    if arrows:
+        layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
+        ad = ImageDraw.Draw(layer)
+        coral = k.p["accent"] + (215,)
+        for uci in arrows:
+            m = chess.Move.from_uci(uci)
+            (x0, y0), (x1, y1) = xy(m.from_square), xy(m.to_square)
+            x0, y0, x1, y1 = x0 + sq / 2, y0 + sq / 2, x1 + sq / 2, y1 + sq / 2
+            import math
+            ang = math.atan2(y1 - y0, x1 - x0)
+            head = sq * 0.42
+            ex, ey = x1 - math.cos(ang) * head * 0.8, y1 - math.sin(ang) * head * 0.8
+            ad.line([(x0, y0), (ex, ey)], fill=coral, width=max(6, int(sq * 0.16)))
+            left = (x1 - math.cos(ang) * head + math.sin(ang) * head * 0.6, y1 - math.sin(ang) * head - math.cos(ang) * head * 0.6)
+            right = (x1 - math.cos(ang) * head - math.sin(ang) * head * 0.6, y1 - math.sin(ang) * head + math.cos(ang) * head * 0.6)
+            ad.polygon([(x1, y1), left, right], fill=coral)
+        img.alpha_composite(layer)
+    mask = _rounded_mask(img.size, max(6, size // 70))
+    out = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    out.paste(img, (0, 0), mask)
+    return out
+
+
+def render_chess_puzzle(kit: Any, out: pathlib.Path, *, fen: str, kicker: str, headline: str,
+                        cta: str | None = None, last_move: str | None = None, arrows: Sequence[str] = (),
+                        sub: str | None = None, page: int | None = None, pages: int | None = None,
+                        story: bool = False) -> tuple[pathlib.Path, tuple[int, int, int, int]]:
+    """
+    One chess position on the game's board under a kicker and a headline.
+
+    The side to move sits at the bottom, as the app shows it. Returns the path
+    and the board box -- the region the duplicate gate hashes. A Story is the
+    feed card on the 9:16 ground (`as_story`).
+    """
+    import chess
+
+    k = _Kit(kit)
+    img = _ground(k)
+    d = ImageDraw.Draw(img)
+    kf = k.font("body", 34)
+    d.text(((W - d.textlength(kicker, font=kf)) / 2, MARGIN + 8), kicker, font=kf, fill=k.p["accent"])
+    font, lines = _fit(d, headline, k, "head", 76, W - 2 * MARGIN, 2)
+    y = _text_block(d, lines, font, y=MARGIN + 60, fill=k.p["text"])
+    if sub:
+        sf, sl = _fit(d, sub, k, "body", 36, W - 2 * MARGIN, 2)
+        y = _text_block(d, sl, sf, y=y + 6, fill=k.p["muted"], gap=1.2)
+    size = min(W - 2 * MARGIN + 40, (H - MARGIN - 150) - (y + 24))
+    white_bottom = chess.Board(fen).turn == chess.WHITE
+    board = _board_image(k, fen, size, white_bottom=white_bottom, last_move=last_move, arrows=arrows)
+    bx, by = (W - board.width) // 2, y + 24
+    _shadow(img, (bx, by, bx + board.width, by + board.height), 12, offset=10, blur=16, alpha=120)
+    img.paste(board, (bx, by), board)
+    _footer(img, k, cta=cta)
+    _page(img, k, page, pages)
+    box = (bx, by, bx + board.width, by + board.height)
+    if story:
+        tmp = out.with_name(out.stem + "-feed" + out.suffix)
+        _save(img, tmp)
+        return as_story(kit, tmp, out), box
+    return _save(img, out), box

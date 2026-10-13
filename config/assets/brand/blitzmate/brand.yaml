@@ -15,6 +15,8 @@ palette:
   board_light: "#C9C3B6"     # [V] light squares (both themes)
   board_dark: "#45454D"      # [V] dark squares (both themes)
   ink: "#0E0E11"             # = bg_app; the dark label colour on coral buttons
+  last_move_light: "#D8B49E"   # [V] last-move highlight on a light square
+  last_move_dark: "#6E5650"    # [V] last-move highlight on a dark square
   white: "#FFFFFF"
 
 roles:
@@ -39,8 +41,10 @@ approved_pairs:
   - { fg: positive,       bg: bg_app,         ratio: 8.50,  level: AAA }
   - { fg: ink,            bg: board_light,    ratio: 10.98, level: AAA }
   - { fg: text_primary,   bg: board_dark,     ratio: 8.49,  level: AAA }
+  - { fg: accent,         bg: surface_raised, ratio: 5.39,  level: AA }
 
 forbidden_pairs:
+  - { fg: accent, bg: board_dark, why: "3.08 -- no coral text on the dark squares" }
   - { fg: white, bg: accent, why: "3.08 -- white on the coral fails AA; the site's buttons use dark labels" }
 
 logo_rules:

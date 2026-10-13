@@ -41,6 +41,7 @@ and publish to Instagram only.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import datetime as dt
 import pathlib
 import subprocess
@@ -68,7 +69,8 @@ PHASH_REGION: dict[str, tuple[int, int, int, int]] = {
 TEXT_REGION = (0, 0, 1080, 1150)
 
 #: Templates whose bank key is the content item id: a new puzzle per item.
-SEEDED = frozenset({"hand_puzzle", "puzzle_carousel", "word_puzzle", "word_puzzle_carousel", "longest_word"})
+SEEDED = frozenset({"hand_puzzle", "puzzle_carousel", "word_puzzle", "word_puzzle_carousel", "longest_word",
+                    "chess_puzzle", "chess_puzzle_carousel"})
 
 
 @dataclasses.dataclass(frozen=True)
@@ -933,3 +935,86 @@ def build(
         if ctx.story_slide is None:
             stills = stills[:1]
     return Built(template, key, tuple(slides), tuple(stills), describe, ctx.extra)
+
+
+# ----- 2026-10-13: Blitzmate chess puzzles -----------------------------------------
+
+
+@functools.lru_cache(maxsize=1)
+def _chess_bank() -> tuple[dict[str, str], ...]:
+    """The verified puzzle bank (data/chess/puzzles.csv; see data/chess/SOURCE.md)."""
+    import csv
+
+    path = REPO / "data" / "chess" / "puzzles.csv"
+    with open(path, encoding="utf-8") as f:
+        return tuple(csv.DictReader(f))
+
+
+def _chess_puzzle_for(key: str, *, kind: str | None = None) -> dict[str, str]:
+    """One puzzle per item, deterministic: a hash of the item id into the bank."""
+    import hashlib
+
+    bank = [p for p in _chess_bank() if kind is None or p["kind"] == kind]
+    h = int(hashlib.sha256(f"blitzmate-puzzle:{key}".encode()).hexdigest(), 16)
+    return bank[h % len(bank)]
+
+
+def _mate_words(p: dict[str, str]) -> tuple[str, str]:
+    side = "White" if p["to_move"] == "white" else "Black"
+    n = "1" if p["kind"] == "mateIn1" else "2"
+    return side, n
+
+
+_CHESS_HOOKS = (
+    "Find the checkmate.",
+    "One move. Find it.",
+    "Mate is on the board. Where?",
+    "Your move. Finish it.",
+    "Spot it before your clock runs out.",
+)
+_CHESS_CTAS = ("Your move?", "How fast did you see it?", "Got it?")
+
+
+@register("chess_puzzle", assets=("blitzmate",))
+def _chess_puzzle(c: _Ctx, key: str):
+    """Mate in 1 or 2 from the verified bank. The answer is never on the image."""
+    p = _chess_puzzle_for(key)
+    side, n = _mate_words(p)
+    hook = _seeded_pick(_CHESS_HOOKS, key)
+    cta = _seeded_pick(_CHESS_CTAS, key)
+    kicker = f"{side.upper()} TO MOVE · MATE IN {n}"
+    out = c.work / "s1.jpg"
+    path, box = _T().render_chess_puzzle(c.look, out, fen=p["fen"], kicker=kicker, headline=hook, cta=cta,
+                                         last_move=p["last_move"], story=c.story)
+    c.extra["_bands"] = {str(path): box}
+    c.extra["puzzle_answer"] = p["solution_san"]
+    c.stills = (_band(c, path, "s1"),)
+    if c.story:
+        c.story_slide = path
+    return [path], (
+        f"A chess puzzle on Blitzmate's board: {side} to move and mate in {n}. Headline: \"{hook}\". "
+        f"The answer is NOT on the image and must NOT appear or be hinted in the caption. Ask how "
+        f"long it took her to see it, or what she would play, in her own words. Never mention coins, "
+        f"stakes or prizes.")
+
+
+@register("chess_puzzle_carousel", assets=("blitzmate",))
+def _chess_puzzle_carousel(c: _Ctx, key: str):
+    """Mate in 2 with the answer on slide 2: the first move as an arrow, the line spelled out."""
+    p = _chess_puzzle_for(key, kind="mateIn2")
+    side, n = _mate_words(p)
+    T = _T()
+    first = p["solution_uci"].split()[0]
+    s1, b1 = T.render_chess_puzzle(c.look, c.work / "s1.jpg", fen=p["fen"], kicker=f"{side.upper()} TO MOVE · MATE IN {n}",
+                                   headline="Find the mate. Answer on the next slide.", cta="Swipe for it",
+                                   last_move=p["last_move"], page=1, pages=2)
+    line = p["solution_san"]
+    s2, b2 = T.render_chess_puzzle(c.look, c.work / "s2.jpg", fen=p["fen"], kicker="THE ANSWER",
+                                   headline=line.split()[0] + " starts it.", sub=f"The line: {line}",
+                                   cta="Did you see it?", arrows=(first,), page=2, pages=2)
+    c.extra["_bands"] = {str(s1): b1, str(s2): b2}
+    c.stills = (_band(c, s1, "s1"), _band(c, s2, "s2"))
+    return [s1, s2], (
+        f"A two-slide chess puzzle carousel: {side} to move, mate in {n}. Slide 2 shows the answer "
+        f"({line}). Ask her to call her move before swiping and to say whether she found it. Do not put "
+        f"the answer in the caption. Never mention coins, stakes or prizes.")

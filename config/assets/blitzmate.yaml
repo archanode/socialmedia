@@ -271,6 +271,151 @@ lane_mix:
   image: 1.0      # the chess image templates first; a video lane follows (real captures or animated boards)
   video: 0.0
 
+# ---------------------------------------------------------------- image templates
+# Drawn by generation/grs_templates.py through generation/grs_image_lane.py.
+# The LOOK is the app's own: flat dark surfaces, the coral accent, the real
+# board and pieces -- Blitzmate draws no image backgrounds, so `style: flat`
+# with the game's tokens IS the game's design language. 14 a week (2 a day).
+image_templates:
+  motif: chess
+  copy_name: "Blitzmate"
+  theme:
+    ground: bg_app
+    glow: surface_raised
+    text: text_primary
+    accent: accent
+    on_accent: ink
+    panel: surface_card
+    panel_text: text_primary
+    panel_accent: accent
+    panel_alt: surface_raised
+    panel_alt_text: text_primary
+    panel_alt_accent: accent
+    cta: accent
+    cta_text: ink
+    table: surface_card
+    table_edge: surface_raised
+    table_text: text_primary
+    table_accent: accent
+    tile_face: board_light
+    tile_text: ink
+    muted: text_secondary
+  kickers:
+    rule_card: "SPEED CHESS 101"
+  targets_per_week:
+    chess_puzzle: 4             # [V] Lichess's puzzle prompts are its steadiest format
+    chess_puzzle_carousel: 2    # mate in 2, the answer on slide 2
+    hot_take: 2
+    red_flags: 1
+    finish_line: 1
+    two_option: 1
+    this_or_that: 1
+    player_types: 1
+    rule_card: 1
+  carousels: [chess_puzzle_carousel, player_types]
+  vendor_templates: []
+  copy_rules: >-
+    Write like a strong club player talking to a friend: direct, confident,
+    short, energetic, never hype, never condescending. American English, short
+    sentences, active voice. Call a player's strength their "rating".
+    Chess-first: talk only about the chess -- the board, the move, the clock,
+    the opponent, the rating. Nothing about the in-game currency, rewards or
+    anything of value, and nothing that frames a game as anything but skill --
+    not even as a joke. Do not explain how the pieces move. No player counts, no rankings, no competitor names. At most two emoji,
+    only from: ♟️ ⏱️ ⚡ 🔥 🧠, at the end of a line. End with one real question the
+    reader would answer in their own words -- never a request for a one-word
+    reply, a reaction, a mention of another person or a share.
+
+  hot_takes:
+    - key: bullet_is_chess
+      kicker: "HOT TAKE"
+      quote: "Bullet is real chess. The clock is just another piece."
+      sub: "Agree or not? Tell us why."
+      cta: "Tell us why"
+    - key: increment_saves
+      kicker: "HOT TAKE"
+      quote: "Two seconds of increment fixes everything wrong with blitz."
+      sub: "3+0 or 3+2 -- which is the real test?"
+      cta: "Which is it?"
+    - key: resign_early
+      kicker: "HOT TAKE"
+      quote: "Never resign in bullet. Make them find the mate."
+      sub: "Fighting on, or good manners?"
+      cta: "Tell us why"
+    - key: premove_art
+      kicker: "HOT TAKE"
+      quote: "A good bullet player wins on the clock as often as on the board."
+      sub: "Skill or cheap? Make your case."
+      cta: "Make your case"
+
+  finish_lines:
+    - key: lost_on_time
+      kicker: "FINISH THE SENTENCE"
+      quote: "The worst way to lose a winning position is ______."
+      cta: "Finish it below"
+    - key: best_opening
+      kicker: "FINISH THE SENTENCE"
+      quote: "In bullet, my first move is always ______."
+      cta: "Finish it below"
+    - key: one_more
+      kicker: "FINISH THE SENTENCE"
+      quote: "You know you've played enough blitz tonight when ______."
+      cta: "Finish it below"
+
+  red_flags:
+    - key: opponent_flags
+      title: "Speed chess red flags"
+      items:
+        - "Opens with the same four moves every game. Every game."
+        - "Plays instantly in a lost position and somehow flags you."
+        - "Offers a draw down a queen."
+        - "Says 'good game' only when they win."
+      cta: "What's yours?"
+    - key: green_flags
+      title: "Speed chess green flags"
+      flag: green
+      items:
+        - "Says 'good game' either way."
+        - "Asks for a rematch after you beat them."
+        - "Plays it out to mate instead of letting the clock run."
+      cta: "Add one"
+
+  two_option:
+    - {key: clock_choice, question: "Pick your clock for tonight.", a: "Bullet 1+0", b: "Rapid 10+5", cta: "Which, and why?"}
+    - {key: trade_queens, question: "Up a pawn in blitz. Trade queens, or keep the attack?", a: "Trade", b: "Attack", cta: "Which, and why?"}
+    - {key: low_clock, question: "Ten seconds left, winning position.", a: "Play safe", b: "Go for mate", cta: "Which, and why?"}
+
+  this_or_that:
+    - {key: openings, title: "This or that?", context: "Your opening as White:", this: "1. e4", that: "1. d4", cta: "Which is you?"}
+    - {key: time_controls, title: "This or that?", context: "One time control forever:", this: "Blitz 3+2", that: "Bullet 1+0", cta: "Which is you?"}
+    - {key: board_theme, title: "This or that?", context: "Your board:", this: "Dark mode", that: "Light mode", cta: "Which is you?"}
+
+  rule_cards:
+    - key: time_controls
+      title: "Bullet, blitz, rapid"
+      body: "Bullet is 1 or 2 minutes. Blitz is 3 or 5. Rapid is 10 or 15. Twelve clocks in all."
+      example: {text: "The number after the plus is the increment -- seconds added after every move:", result: "3+2"}
+    - key: increment
+      title: "What +2 means"
+      body: "In 3+2 you start with three minutes, and every move you make adds two seconds back to your clock."
+      example: {text: "Forty moves in 3+2 adds up to:", result: "+80 s"}
+    - key: flag
+      title: "Flagging"
+      body: "Run out of time and you lose -- unless your opponent can't possibly checkmate you. Then it's a draw."
+    - key: real_opponents
+      title: "Real opponents"
+      body: "Every ranked game on Blitzmate is against a real person, with every move and every clock checked on the server."
+
+  player_types:
+    - key: at_every_board
+      slides:
+        - {kicker: "SPEED CHESS", headline: "Which speed chess player are you?", body: "Five types. Swipe, and be honest."}
+        - {kicker: "1 · THE PREMOVER", headline: "The Premover", body: "Plays the next three moves before you've finished yours."}
+        - {kicker: "2 · THE GRINDER", headline: "The Grinder", body: "Down a piece, twelve seconds left, still playing for mate."}
+        - {kicker: "3 · THE OPENING BOOK", headline: "The Opening Book", body: "Twenty moves of theory, then panics on move twenty-one."}
+        - {kicker: "4 · THE ATTACKER", headline: "The Attacker", body: "Sacrifices first, asks questions never."}
+        - {kicker: "5 · THE CALM ONE", headline: "The Calm One", body: "Rapid player energy, even in bullet. Somehow it works.", cta: "Which one are you?"}
+
 # ---------------------------------------------------------------- attribution
 # No MMP in the app [V dev pack]: the browser game is the only trackable path.
 # Each post's link carries its own utm_content (GA4, consent-gated), and the

@@ -1,0 +1,437 @@
+id,kind,fen,to_move,last_move,solution_uci,solution_san,rating,popularity,plays,source
+001cr,mateIn1,8/3B2pp/p5k1/6P1/1ppp1K2/8/1P6/8 w - - 0 39,white,c5c4,d7e8,Be8#,1517,94,3475,https://lichess.org/training/001cr
+002HE,mateIn1,1qr2rk1/1p1p1ppp/pB2p1n1/7n/2P1P3/1Q2NP1P/PP2BKPb/3R1R2 b - - 2 20,black,g1f2,b8g3,Qg3#,1116,94,509,https://lichess.org/training/002HE
+003AX,mateIn1,2r2rk1/5ppp/bq2p3/p2pP1N1/Pb1p2P1/1P2P2P/2QN4/2R1K2R w K - 0 19,white,c5d4,c2h7,Qxh7#,1014,94,677,https://lichess.org/training/003AX
+003IX,mateIn1,8/3pk3/R7/1R2PK1p/2PPn1r1/8/8/8 b - - 0 43,black,f4f5,e4g3,Ng3#,1698,89,2265,https://lichess.org/training/003IX
+004JD,mateIn1,3r4/R7/2p5/p1P2p2/1p4k1/nP2K3/P3NP2/8 b - - 4 41,black,d2e3,a3c2,Nc2#,1291,91,2796,https://lichess.org/training/004JD
+008rw,mateIn1,rn2kb1r/pp2pp1p/2p2np1/4q3/8/2N4Q/PPPPBPPP/R1B1K2R w KQkq - 0 9,white,g7g6,h3c8,Qc8#,912,100,507,https://lichess.org/training/008rw
+009J1,mateIn1,rn3k1r/pp2bp1p/2p1pNp1/6B1/5P2/7P/PPP4P/2K1RR2 w - - 4 18,white,e8f8,g5h6,Bh6#,1243,98,1131,https://lichess.org/training/009J1
+00AfZ,mateIn1,2r3kq/Q7/8/1brpN3/5Pp1/4P1P1/6K1/1B6 w - - 0 44,white,f6h8,a7f7,Qf7#,925,100,564,https://lichess.org/training/00AfZ
+00CWE,mateIn1,3r4/1p4p1/2pB1bBp/p1Pk4/3rp3/P7/1PK2P2/4R3 w - - 2 32,white,e6d5,g6f7,Bf7#,1503,94,3731,https://lichess.org/training/00CWE
+00FH6,mateIn1,r6r/1q2bpk1/7p/p1p1pPpn/Pp2P1nP/1P1B1N2/1BP3P1/3RR1QK b - - 8 30,black,c1b2,h5g3,Ng3#,910,100,749,https://lichess.org/training/00FH6
+00GY4,mateIn1,3k2r1/pR5R/3r4/4p3/7q/3Pn1PP/PP5K/8 w - - 0 28,white,g5h4,b7b8,Rb8#,1156,94,1273,https://lichess.org/training/00GY4
+00H1C,mateIn1,r3r3/1kpR1qpp/p1n2p2/Qp2P2P/1N6/4Pb2/PPP3P1/2K2R2 w - - 1 23,white,e7c6,a5c7,Qxc7#,1249,93,3370,https://lichess.org/training/00H1C
+00HXr,mateIn1,2k4r/Q1p2pp1/5n2/3rNq2/4p3/6pb/PPP1BP1P/R3R1K1 w - - 0 23,white,h4g3,a7a8,Qa8#,1437,100,896,https://lichess.org/training/00HXr
+00HoG,mateIn1,5r1k/8/2b2rQp/1p1p2p1/1q4P1/8/8/1B3R1K w - - 0 37,white,f7f6,g6h7,Qh7#,1487,89,4656,https://lichess.org/training/00HoG
+00Hut,mateIn1,r4rk1/4p1bp/3p2p1/q1pP1P2/4QP2/4B3/1pK4P/1B1R3R b - - 1 22,black,c1c2,a5c3,Qc3#,1162,94,3136,https://lichess.org/training/00Hut
+00IPp,mateIn1,4Q3/6pk/p3p2p/5P2/1p1P4/4q2P/2B1n2B/7K b - - 0 35,black,g4f5,e3f3,Qf3#,1520,90,2718,https://lichess.org/training/00IPp
+00LPw,mateIn1,1rb4r/pp1nb1pp/6k1/3np3/2q1P3/2N2Q2/PPP2PPP/R1B1K2R w KQ - 0 13,white,f6d5,f3f5,Qf5#,1207,96,1300,https://lichess.org/training/00LPw
+00MYL,mateIn1,1R6/5Q2/p1kb1p2/2r1p3/3n4/P6P/5PP1/4qBK1 w - - 2 41,white,d7c6,f7b7,Qb7#,1100,94,628,https://lichess.org/training/00MYL
+00Mbv,mateIn1,2k2b1r/pp3ppp/8/BN2p1P1/2n1Nn1P/8/PP3P2/2KR4 w - - 0 25,white,b6c4,d1d8,Rd8#,1551,94,5219,https://lichess.org/training/00Mbv
+00O9q,mateIn1,5r2/5p2/4nP1k/4N1p1/8/6P1/6K1/R7 w - - 2 79,white,h7h6,a1h1,Rh1#,1291,87,731,https://lichess.org/training/00O9q
+00Pw1,mateIn1,5r1k/2p3Rp/3p4/p2Pn3/1p2B3/1P6/PKP1r2P/6R1 w - - 2 29,white,f2e2,g7h7,Rxh7#,1077,98,1599,https://lichess.org/training/00Pw1
+00QkV,mateIn1,5k1r/p3R1bp/3N1pp1/4nbB1/2P5/3rP3/q4PPP/3Q1RK1 w - - 0 17,white,f7f6,e7e8,Re8#,1094,100,887,https://lichess.org/training/00QkV
+00Qpu,mateIn1,3r1b1r/2pn4/1p1p3p/2kP2qn/Q3P3/4pp2/1P4PP/4R1K1 w - - 0 27,white,f4e3,e1c1,Rc1#,1301,87,738,https://lichess.org/training/00Qpu
+00Qqp,mateIn1,6k1/4P3/p5p1/8/8/2P3PP/1r5r/R3RK2 b - - 0 46,black,e6e7,h2h1,Rh1#,1592,99,2302,https://lichess.org/training/00Qqp
+00RoG,mateIn1,2kr2nr/pp2nppp/2pp4/2b2PP1/4NPq1/3B1R1P/PPP5/R2QB2K b - - 0 18,black,h2h3,g4g1,Qg1#,1015,94,705,https://lichess.org/training/00RoG
+00SfT,mateIn1,r4rk1/pb2ppb1/1q6/6PQ/8/2NP1N2/PP1K1PP1/n6R w - - 0 17,white,c2a1,h5h7,Qh7#,1068,93,968,https://lichess.org/training/00SfT
+00T85,mateIn1,8/8/8/8/8/4K3/5Q2/1qk5 w - - 6 54,white,b2c1,f2d2,Qd2#,1039,93,1530,https://lichess.org/training/00T85
+00VIe,mateIn1,8/8/8/P6p/8/2Rnk3/r7/3KN3 b - - 2 60,black,f3e1,a2d2,Rd2#,1667,94,22390,https://lichess.org/training/00VIe
+00WAp,mateIn1,r5k1/4p2p/p5p1/1p1b2Q1/2p5/P4q2/1P3P2/R2R2KN b - - 0 28,black,g3h1,f3h1,Qxh1#,1004,100,540,https://lichess.org/training/00WAp
+00X5a,mateIn1,3N3k/pQ5p/4p1p1/3q4/8/2b1P1PK/P3RP1P/4n3 b - - 2 28,black,g2h3,d5h5,Qh5#,1366,91,890,https://lichess.org/training/00X5a
+00YqR,mateIn1,5k2/p1p4Q/1pPpBp2/2qP3b/8/2P5/P6P/7K b - - 0 33,black,d3h7,h5f3,Bf3#,938,92,599,https://lichess.org/training/00YqR
+00Zwc,mateIn1,r2k4/pp1nRr2/2pP1N1p/8/3P3p/8/PPP3P1/6K1 w - - 0 25,white,f8f7,e7e8,Re8#,1328,93,845,https://lichess.org/training/00Zwc
+00bJi,mateIn1,7k/1p2R3/p3N3/3p4/2n5/2PK4/PP5r/8 b - - 4 36,black,c2d3,h2d2,Rd2#,1458,89,2147,https://lichess.org/training/00bJi
+00cl7,mateIn1,r5k1/ppp1p1b1/4N1Q1/3pq1Bp/7P/5N2/PPP2rP1/2KR4 b - - 2 17,black,d2f3,e5b2,Qxb2#,941,100,651,https://lichess.org/training/00cl7
+00eNa,mateIn1,rnb1k2r/p1p2ppp/1p3n2/2b3B1/3qP3/3P1N2/PPP3PP/RN1QKB1R b KQkq - 2 8,black,e5f3,d4f2,Qf2#,1045,93,618,https://lichess.org/training/00eNa
+00ems,mateIn1,2r1r1k1/1bpn1ppp/p4n2/1p6/1P1N2q1/P3P3/1BB1QPPP/3R1RK1 b - - 7 18,black,f3d4,g4g2,Qxg2#,960,96,1438,https://lichess.org/training/00ems
+00fDM,mateIn1,3rr1k1/2p3b1/1p2q2Q/3p4/1P6/2B4P/6P1/3R2K1 w - - 0 34,white,f8g7,h6g7,Qxg7#,928,99,891,https://lichess.org/training/00fDM
+00fXd,mateIn1,8/Q5b1/p3p3/1p1kqpN1/1P6/P7/4nPP1/5K2 w - - 6 47,white,d6d5,a7c5,Qc5#,1341,94,2997,https://lichess.org/training/00fXd
+00fZM,mateIn1,5rk1/1q3r2/3p2pQ/3p4/3B4/2P2P2/P5PP/6K1 w - - 0 31,white,h7g6,h6h8,Qh8#,989,96,2552,https://lichess.org/training/00fZM
+00j1r,mateIn1,8/2r1b3/1pk5/6P1/5q2/3R4/Q1P1K3/8 w - - 5 38,white,d7c6,a2d5,Qd5#,1568,88,4898,https://lichess.org/training/00j1r
+00jPw,mateIn1,r3r1k1/ppp2R2/1b5Q/3PP2n/2B3bq/2N5/PP4PP/R6K b - - 0 18,black,f1f7,h5g3,Ng3#,1159,95,2806,https://lichess.org/training/00jPw
+00pDE,mateIn1,r3k2r/pp3p2/1qN1p2p/3p4/P7/8/1PPK1bPP/R2Q1B1R b kq - 1 17,black,e1d2,b6e3,Qe3#,971,100,501,https://lichess.org/training/00pDE
+00pmn,mateIn1,8/P6p/6p1/1k6/3Qq3/1PP5/6PP/6K1 b - - 0 35,black,d1d4,e4e1,Qe1#,947,95,1773,https://lichess.org/training/00pmn
+00qoE,mateIn1,1n1q2rk/p3b3/1pr1p1Rp/2p1P3/4N3/2PP1N1P/P3B2K/6R1 w - - 0 29,white,g7h6,g6h6,Rxh6#,1251,93,2669,https://lichess.org/training/00qoE
+00rTX,mateIn1,3r2k1/pp3ppp/4p3/2N5/7q/1Q3P2/PP1R2PP/4R2K b - - 0 24,black,d1d2,h4e1,Qxe1#,971,89,789,https://lichess.org/training/00rTX
+00sMF,mateIn1,r1bqr1k1/p4pPp/2p1p3/2bp3Q/8/2Nn4/PPP3PP/R1B2R1K w - - 0 16,white,e5d3,h5f7,Qxf7#,923,97,955,https://lichess.org/training/00sMF
+00swU,mateIn1,3rkb1r/pppqp1pp/2n5/1QN2p2/8/1P2P3/PBP2PPP/R3KB1R b KQk - 1 12,black,e4c5,d7d2,Qd2#,1141,100,845,https://lichess.org/training/00swU
+00u3h,mateIn1,8/2p2r1p/1p4pk/p2PQ3/2P3P1/1P1q1B1P/P1n3K1/8 w - - 8 42,white,g7h6,g4g5,g5#,1213,99,1639,https://lichess.org/training/00u3h
+00uJL,mateIn1,7Q/5p2/6p1/R3pk1p/P2q2PK/7P/5P2/7r b - - 0 41,black,g2g4,d4g4,Qxg4#,1544,91,1282,https://lichess.org/training/00uJL
+00xDa,mateIn1,R7/3kbpp1/4p3/1p1pP3/2pPb1P1/1PP1B3/1Q3P1r/6K1 b - - 0 28,black,a1a8,h2h1,Rh1#,1294,88,900,https://lichess.org/training/00xDa
+00y2j,mateIn1,3B4/1p4kp/2b1Pp2/1pN2RpK/1P6/7P/6r1/8 b - - 0 34,black,c7d8,c6e8,Be8#,1522,91,10746,https://lichess.org/training/00y2j
+00ySR,mateIn1,4rk2/pprR3p/1b4p1/6B1/4p2P/1B6/PP3PP1/6K1 w - - 1 32,white,c8c7,g5h6,Bh6#,1483,94,4379,https://lichess.org/training/00ySR
+00zqB,mateIn1,3r1rk1/pp6/5pb1/5q2/2p5/P2P4/1PP4Q/2K3RR w - - 0 28,white,c5c4,h2h7,Qh7#,1800,88,1342,https://lichess.org/training/00zqB
+0104L,mateIn1,6k1/pQ3pp1/7p/8/3P4/6Pb/PPR2r1P/6K1 b - - 0 25,black,c1c2,f2f1,Rf1#,1010,99,983,https://lichess.org/training/0104L
+013fd,mateIn1,8/1P6/6p1/3B3p/R3P3/5PkP/1q4P1/R6K b - - 0 46,black,b6b7,b2g2,Qxg2#,974,92,649,https://lichess.org/training/013fd
+01485,mateIn1,r2qrk2/p2n2p1/b1pb1n1p/8/1p1P1N2/1Q3N1P/PP3PP1/R1B1R1K1 w - - 2 17,white,f7f8,f4g6,Ng6#,1182,98,1331,https://lichess.org/training/01485
+014gw,mateIn1,r2qkb1r/1p2pppp/p2p1n2/2p1N3/P1B1P3/3P3P/1PPN1PP1/R1Bb1RK1 w kq - 0 10,white,h5d1,c4f7,Bxf7#,1103,93,1835,https://lichess.org/training/014gw
+015mX,mateIn1,r3k2r/1ppqb2p/p1b1N3/3pPp2/3P2Q1/2P5/PP4PP/RNB3K1 w kq - 0 15,white,g6f5,g4h5,Qh5#,1394,97,5700,https://lichess.org/training/015mX
+016I9,mateIn1,8/1b2R2p/p5k1/3p2P1/PP1n2KP/2r5/3N4/8 w - - 6 47,white,g7g6,h4h5,h5#,1140,93,1167,https://lichess.org/training/016I9
+016fz,mateIn1,8/8/3R4/1P3k2/2Bb2p1/6K1/7r/8 b - - 2 63,black,h4g3,d4e5,Be5#,1733,91,1560,https://lichess.org/training/016fz
+0184P,mateIn1,1r6/3R2p1/p5kp/4p2N/2pn2K1/1P6/P5PP/8 w - - 0 31,white,b5c4,d7g7,Rxg7#,1167,97,4553,https://lichess.org/training/0184P
+019tx,mateIn1,4Q2r/pp2b1k1/2pq1p2/8/3p4/1BP4P/PP1B2P1/6K1 w - - 0 33,white,f8e7,e8f7,Qf7#,1162,94,794,https://lichess.org/training/019tx
+01HI3,mateIn1,Q3R3/5Rpk/7p/8/2p5/2P5/1Pr4r/4K3 b - - 0 54,black,b7f7,c2c1,Rc1#,1217,94,1194,https://lichess.org/training/01HI3
+01L59,mateIn1,rnb2rk1/pp1p1ppp/4p3/4P3/3b1Pnq/2N3P1/PPPNB2P/R1BQ1R1K b - - 0 12,black,g2g3,h4h2,Qxh2#,1073,90,1420,https://lichess.org/training/01L59
+01Lyl,mateIn1,3r1rk1/pp4b1/2p2p2/5P1p/6n1/2N2B2/PPP1Q1Pq/3RRK2 b - - 3 26,black,g1f1,h2h1,Qh1#,936,88,551,https://lichess.org/training/01Lyl
+01N7F,mateIn1,6k1/8/6p1/2Q4p/P6P/1P3qPK/2P5/8 b - - 0 46,black,a7c5,f3h1,Qh1#,1384,94,4565,https://lichess.org/training/01N7F
+01Ptp,mateIn1,r1b2k2/1pq3b1/p2N2Q1/2PB4/1P1p4/3Pp3/P4rpP/R5KR w - - 2 31,white,g8f8,g6e8,Qe8#,1418,89,734,https://lichess.org/training/01Ptp
+01QId,mateIn1,8/2Q2pk1/1Pq3p1/8/4RKP1/4RP1P/P7/6r1 b - - 10 43,black,a7c7,c6f6,Qf6#,1092,97,1103,https://lichess.org/training/01QId
+01Qv4,mateIn1,r4bnr/ppq2Qp1/2pkPn1p/3p4/3P3P/8/PPP5/RNB1K1NR w KQ - 5 15,white,e7d6,c1f4,Bf4#,1100,94,522,https://lichess.org/training/01Qv4
+01V7x,mateIn1,4kr2/1R6/p1pKP3/P4r2/8/8/8/8 w - - 0 50,white,c5f5,b7b8,Rb8#,1326,91,1101,https://lichess.org/training/01V7x
+01Vky,mateIn1,1r2k1nr/3b1ppp/1q1Qp3/8/8/B3P1P1/5P1P/5RK1 w k - 1 25,white,b1b6,d6f8,Qf8#,1227,92,2524,https://lichess.org/training/01Vky
+01Xg6,mateIn1,B2Qnk1r/p1p2pp1/6q1/2b5/1P3B2/2P2Np1/P3P2P/R4R1K b - - 0 19,black,b2b4,g3g2,g2#,1151,92,1510,https://lichess.org/training/01Xg6
+01akv,mateIn1,7r/p1Q4p/1p3kp1/2pq1r2/3p4/2PP4/PP3P1P/4RRK1 w - - 5 25,white,f7f6,c7e7,Qe7#,986,95,1706,https://lichess.org/training/01akv
+01bSB,mateIn1,8/8/p7/2Q5/k1K5/8/8/7q w - - 2 53,white,a5a4,c5b4,Qb4#,966,89,878,https://lichess.org/training/01bSB
+01bwq,mateIn1,r1b2k1r/ppp2ppp/1n1q4/1B1PQ1B1/8/2P5/P4PPP/R3K2R w KQ - 3 16,white,d7d6,e5e8,Qe8#,1228,96,12561,https://lichess.org/training/01bwq
+01eLb,mateIn1,8/7R/4kp2/2K2Npp/4P3/5P2/8/3r2n1 w - - 4 58,white,f7e6,h7e7,Re7#,1176,95,583,https://lichess.org/training/01eLb
+01f6o,mateIn1,r3kb1r/pp1qp1p1/2npNp2/8/4Q2p/6P1/PPP1PPKP/R1B2R2 w kq - 0 14,white,h5h4,e4g6,Qg6#,992,95,700,https://lichess.org/training/01f6o
+01fz7,mateIn1,r2qkb1r/pp1bpppp/8/1Np5/Q1P5/8/PP1P1PPP/R1B1R1K1 w kq - 0 14,white,e6d7,b5d6,Nd6#,1251,89,3771,https://lichess.org/training/01fz7
+01hf5,mateIn1,8/1p5p/5Qpk/3pP2r/4qP2/8/P1rB1R2/6K1 w - - 3 35,white,g7h6,f6f8,Qf8#,1763,92,1342,https://lichess.org/training/01hf5
+01iWy,mateIn1,r1b5/ppp3pp/3k4/4p2Q/1q5P/3BK3/P3R3/4R3 b - - 10 30,black,d2e3,b4f4,Qf4#,1458,91,1680,https://lichess.org/training/01iWy
+01liD,mateIn1,8/1pp2p2/p4qp1/2R4p/kP6/7P/5PP1/1R4K1 w - - 5 37,white,b5a4,c5a5,Ra5#,1097,94,570,https://lichess.org/training/01liD
+01naC,mateIn1,r1bq3r/1ppkbQp1/p1n1p2p/3n1p2/3PN3/2PB2B1/PP3PPP/R3K1NR w KQ - 4 12,white,f8e7,e4c5,Nc5#,1273,93,640,https://lichess.org/training/01naC
+01oZW,mateIn1,2kr3r/ppp1n2p/2Nb1p2/3p2pq/3P4/2P5/PPQN1P2/R1B1RBK1 b - - 0 15,black,e5c6,h5h2,Qh2#,1081,92,934,https://lichess.org/training/01oZW
+01p5M,mateIn1,1r6/p1p2n2/1pk2Pp1/6r1/8/2N5/PPP4K/3R2R1 b - - 3 24,black,f1g1,b8h8,Rh8#,1132,96,8824,https://lichess.org/training/01p5M
+01rgi,mateIn1,r2qkbnr/pp1npppb/2p4p/7P/2P1N3/3B1N2/PP2QPP1/R1B1K2R w KQkq - 1 11,white,b8d7,e4d6,Nd6#,1043,91,738,https://lichess.org/training/01rgi
+01tFL,mateIn1,r1bq1rnk/pp2p2p/3p2RQ/2p5/8/1B1P4/PPP2bPP/RNB4K w - - 4 16,white,f6g8,h6g7,Qg7#,1438,91,636,https://lichess.org/training/01tFL
+01ur6,mateIn1,r2q2k1/4p1b1/5pN1/2p2Qp1/8/3P2P1/1PpK2P1/7R w - - 0 29,white,b3c2,f5e6,Qe6#,1497,87,2311,https://lichess.org/training/01ur6
+01z4c,mateIn1,2rQN1k1/1p3pb1/4p1p1/3pP3/3P3p/1B5P/PP3KP1/2r2n2 w - - 6 32,white,c6c8,e8f6,Nf6#,1045,100,641,https://lichess.org/training/01z4c
+01zLs,mateIn1,7r/1p6/2p3R1/2PpR3/7k/6b1/p4P1K/8 w - - 0 40,white,f4g3,f2g3,fxg3#,1131,98,770,https://lichess.org/training/01zLs
+021U1,mateIn1,r7/bp6/4kNQ1/1b2Pp1p/p2R1P1N/P1q5/5KPP/7R b - - 6 31,black,f3f2,a7d4,Bxd4#,1638,94,8226,https://lichess.org/training/021U1
+022Dh,mateIn1,5r2/p3p1kp/1p4p1/4rp2/2P5/3P1Q1P/R4KP1/2q2BNR b - - 8 32,black,e2f2,c1e1,Qe1#,1171,95,1758,https://lichess.org/training/022Dh
+022JP,mateIn1,1r6/6b1/4R3/2p3pp/3k1p2/P1N5/2K2PPP/8 w - - 2 44,white,f8g7,e6e4,Re4#,1346,94,3096,https://lichess.org/training/022JP
+023qj,mateIn1,r1b1Q2r/pp1p1p1k/5Bnp/1q4p1/5p2/8/PPP3PP/2KR3R w - - 2 21,white,g8h7,e8f7,Qxf7#,1276,96,3459,https://lichess.org/training/023qj
+024TD,mateIn1,7q/1r2pQ2/2p5/p1B1P1pB/3Pk3/2p1b3/P1P3P1/7K w - - 2 38,white,f4e4,f7f3,Qf3#,1035,92,1028,https://lichess.org/training/024TD
+0252h,mateIn1,r2qkb1r/p5pp/2p1p3/3p4/3P3n/2P2Q1P/PP4P1/RNB2RK1 w kq - 4 17,white,f5h4,f3f7,Qf7#,1235,94,2051,https://lichess.org/training/0252h
+0257T,mateIn1,r2qnr1k/pppb2pp/2n4B/3Nb3/8/P5QP/1PP1B1P1/R4RK1 w - - 0 19,white,f6e5,f1f8,Rxf8#,1475,92,8729,https://lichess.org/training/0257T
+025Cu,mateIn1,rnbqk2r/pp3ppp/3b4/2p5/2B5/2N2Q2/PP1Pn1PP/R1B1K2R w KQkq - 0 10,white,f4e2,f3f7,Qxf7#,1355,91,581,https://lichess.org/training/025Cu
+028b4,mateIn1,r1b2rk1/p4pp1/1bN1p2p/8/1PPq4/P2B3P/5PP1/R2QK2R b KQ - 0 18,black,e5c6,d4f2,Qxf2#,1153,100,903,https://lichess.org/training/028b4
+029AH,mateIn1,5r1k/6rn/2Qp3p/5B2/4p3/P7/5qPP/R3R1NK b - - 0 38,black,g4f5,f2g2,Qxg2#,907,100,565,https://lichess.org/training/029AH
+02Am1,mateIn1,2Q5/4R3/5k2/1B1p4/N2Ppn2/4K3/2r5/8 b - - 0 54,black,c7c8q,f4g2,Ng2#,1720,95,2403,https://lichess.org/training/02Am1
+02Cy0,mateIn1,r5qr/1p3Qpk/2p2n1p/p2n1N1P/3P1P2/2P5/PP1B2P1/2K1R3 w - - 5 26,white,d8g8,f7g6,Qg6#,1118,100,525,https://lichess.org/training/02Cy0
+02D9n,mateIn1,2rk1b1r/pQ1bp1pp/3pP3/5q2/5N2/7P/PP1n1PP1/R4RK1 w - - 0 22,white,c4d2,b7d7,Qxd7#,1251,91,681,https://lichess.org/training/02D9n
+02DhH,mateIn1,r4rk1/pbp1bp1p/1p2pRp1/3q2N1/3P3Q/3BB3/PPP3PP/R5K1 b - - 0 14,black,f1f6,d5g2,Qxg2#,1261,93,562,https://lichess.org/training/02DhH
+02EUf,mateIn1,1Q4r1/8/2B5/8/3k3p/3pp2P/1R6/4K3 b - - 0 53,black,b7b8q,g8g1,Rg1#,1170,100,1151,https://lichess.org/training/02EUf
+02FVj,mateIn1,2kr2R1/p4p2/1p5p/2p1Pp1P/2Pp1P1Q/3P1q2/PP6/1K1R4 b - - 0 28,black,g1g8,f3d1,Qxd1#,980,99,1425,https://lichess.org/training/02FVj
+02Int,mateIn1,r2qkbnr/1p1bnppp/p2p4/1Np5/Q3P3/2PB4/PP3PPP/RNB1K2R w KQkq - 0 10,white,a7a6,b5d6,Nxd6#,938,94,561,https://lichess.org/training/02Int
+02P4S,mateIn1,r1bq1rk1/ppp3p1/7p/4Pp1Q/2P1p3/P3P1P1/1PnNKPP1/3R1B1R b - - 0 15,black,d4e5,d8d3,Qd3#,1112,98,3470,https://lichess.org/training/02P4S
+02Pxu,mateIn1,6k1/R7/6K1/7P/8/8/6p1/7r w - - 0 59,white,g3g2,a7a8,Ra8#,929,96,3822,https://lichess.org/training/02Pxu
+02SWp,mateIn1,Q7/6pk/7p/6PP/8/1q6/p4PK1/8 w - - 0 40,white,a3a2,g5g6,g6#,1217,92,2258,https://lichess.org/training/02SWp
+02U15,mateIn1,3rkb1r/pp1bnppp/2n5/2pBP3/4NP2/5N2/PP4PP/R1B1K2R w KQk - 7 13,white,g8e7,e4d6,Nd6#,1077,97,3393,https://lichess.org/training/02U15
+02YDP,mateIn1,1r4k1/q4pp1/2Q5/1B1Kp1B1/1PP5/6P1/5P2/8 b - - 2 47,black,c5d5,a7d4,Qd4#,1486,88,2501,https://lichess.org/training/02YDP
+02Ylx,mateIn1,1br2rk1/ppq1nppp/8/5N2/2PP4/PB1n4/1BQN1PPP/R4RK1 b - - 0 18,black,h4f5,c7h2,Qxh2#,900,99,688,https://lichess.org/training/02Ylx
+02Zr8,mateIn1,2k5/p1p2ppp/2R5/8/8/6Pb/PPQ1qb1P/R6K b - - 1 22,black,g1h1,e2f3,Qf3#,1173,97,2308,https://lichess.org/training/02Zr8
+02b0F,mateIn1,2kr1br1/3q4/p1p1pp2/N2n1bp1/3P3p/1QP4P/PP3PPB/R4RK1 w - - 0 21,white,b7a6,b3b8,Qb8#,1185,95,1089,https://lichess.org/training/02b0F
+02btz,mateIn1,r6k/1pq3pp/p1n5/4Np2/7Q/1B6/PP3PPP/3b2K1 w - - 0 24,white,h5d1,e5g6,Ng6#,1595,98,3567,https://lichess.org/training/02btz
+02chE,mateIn1,r4rk1/1p4p1/2pp3p/p1bPp3/2P1Pp2/2N4K/PP2Bq2/R4Q1R b - - 1 26,black,d1f1,f2g3,Qg3#,1086,100,514,https://lichess.org/training/02chE
+02hO3,mateIn1,8/1b6/pk2p3/1p1pb3/1P2PP2/P1PBK1P1/3R2rr/1N1R4 b - - 0 35,black,f2f4,g2g3,Rxg3#,1280,99,2790,https://lichess.org/training/02hO3
+02jGG,mateIn1,Q1bqk2r/5ppp/4p3/1p2P3/1b2p3/8/PP2KPPP/R1B4R b k - 0 14,black,d4e5,d8d3,Qd3#,1076,100,561,https://lichess.org/training/02jGG
+02k1g,mateIn1,6k1/2R4p/6p1/5p2/4nPP1/4NK2/r6P/8 b - - 0 40,black,g2g4,a2f2,Rf2#,1063,99,2084,https://lichess.org/training/02k1g
+02m0s,mateIn1,8/p3kpp1/8/3R1r2/8/4P1Q1/PPr4n/6KR b - - 9 32,black,f1g1,f5f1,Rf1#,1156,95,2000,https://lichess.org/training/02m0s
+02s7w,mateIn1,2r3k1/5q2/p2p1BpQ/P7/2b5/5N1P/1P2r1P1/R6K w - - 1 32,white,d5f7,h6h8,Qh8#,921,93,994,https://lichess.org/training/02s7w
+02tIz,mateIn1,4r1k1/p7/1p2r2p/3Q2p1/8/2P1q2P/P5P1/2RK1R2 b - - 1 30,black,e2d1,e3e2,Qe2#,1058,100,1273,https://lichess.org/training/02tIz
+02uft,mateIn1,r1b1k1r1/ppp2p1p/2q2B2/2b1Pn2/1PP2K1N/8/P5PP/R2Q1B1R b q - 2 17,black,e4f4,c5e3,Be3#,1151,96,4455,https://lichess.org/training/02uft
+02w5A,mateIn1,8/p5kp/1p6/3P2P1/3RK1bP/5r2/PP3P1R/3r4 b - - 0 31,black,e3e4,d1e1,Re1#,1169,100,1137,https://lichess.org/training/02w5A
+02yT2,mateIn1,rnq4r/ppN1kp1p/4pp2/8/4b3/5Q2/PPP3PP/2KR2NR w - - 0 16,white,g7f6,f3a3,Qa3#,1540,87,2976,https://lichess.org/training/02yT2
+02zIn,mateIn1,3r1Q2/2r2p1k/4bBpp/1p5q/8/8/P4PPP/5RK1 w - - 0 36,white,c8d8,f8g7,Qg7#,1036,100,819,https://lichess.org/training/02zIn
+030I0,mateIn1,5r2/4r1k1/3p1pbp/1Pp5/2P5/P2PqR2/4P1Bp/1R2QK2 b - - 1 32,black,h3g2,e3g1,Qg1#,1120,96,5907,https://lichess.org/training/030I0
+031G5,mateIn1,r1bqk1r1/ppp2p2/2np1n1p/4p1pQ/2B1P2N/2PPb2P/PP3PP1/RN3RK1 w q - 0 11,white,b6e3,h5f7,Qxf7#,1017,88,3819,https://lichess.org/training/031G5
+0399s,mateIn1,r1bq1b1r/ppp2Qpp/2nkpp2/3p1n2/3P4/2NBP3/PPP3PP/R1B1K1NR w KQ - 0 9,white,e7f5,c3b5,Nb5#,1164,98,3299,https://lichess.org/training/0399s
+039qo,mateIn1,r2qrk2/pb2np1Q/1p3b2/2p3N1/8/P2P2P1/1P2PPBP/R4RK1 w - - 2 19,white,g8f8,h7f7,Qxf7#,1192,100,726,https://lichess.org/training/039qo
+03DV5,mateIn1,6k1/1p3pp1/p1pQ3p/8/2P1Nnq1/1P3N2/1P4PP/6K1 b - - 0 29,black,g3e4,g4g2,Qxg2#,1135,98,607,https://lichess.org/training/03DV5
+03F8X,mateIn1,2R5/5pkp/1p5q/p5p1/8/Q4BK1/PP3PP1/4r3 b - - 2 35,black,h2g3,h6h4,Qh4#,951,97,541,https://lichess.org/training/03F8X
+03I4i,mateIn1,r1bqk1r1/4npQN/1pn1p1p1/p1p5/4P3/P1PP4/B1P2PPP/R3K2R w KQq - 7 18,white,f8g8,h7f6,Nf6#,1090,99,1251,https://lichess.org/training/03I4i
+03KUd,mateIn1,1qr1k3/1p2r2p/p1n1Q3/8/8/P5P1/1P3PP1/2RR2K1 w - - 1 24,white,g7e7,e6g8,Qg8#,1129,95,2851,https://lichess.org/training/03KUd
+03OqO,mateIn1,4Q3/6k1/8/p4Bp1/P2PQ3/4P2K/5q2/4b3 b - - 6 50,black,g2h3,f2g3,Qg3#,1165,98,1532,https://lichess.org/training/03OqO
+03PL7,mateIn1,8/p1pb4/5k2/6q1/3P4/2P2B2/P5RK/6R1 b - - 5 38,black,g3h2,g5h4,Qh4#,1041,93,568,https://lichess.org/training/03PL7
+03RFF,mateIn1,2r1nrk1/4qbp1/p1p5/np4NQ/8/7P/PP3PP1/R1B1R1K1 w - - 0 22,white,g6f7,h5h7,Qh7#,903,94,1243,https://lichess.org/training/03RFF
+03SLJ,mateIn1,8/4RNkP/1r6/6K1/8/8/8/1q6 w - - 2 57,white,h8g7,h7h8q,h8=Q#,1685,89,8902,https://lichess.org/training/03SLJ
+03URI,mateIn1,3n2rk/pp4p1/3qp1Qp/6r1/2p3N1/1P5P/PB3PP1/5RK1 w - - 6 31,white,f5g5,g6h6,Qxh6#,1522,88,1724,https://lichess.org/training/03URI
+03US3,mateIn1,r4rk1/ppp3pp/2n5/1B1p4/3P3n/2P1qNPb/PP5P/R1BQ1R1K b - - 4 19,black,d2f3,h3g2,Bg2#,1488,87,989,https://lichess.org/training/03US3
+03Vqc,mateIn1,r3k1nr/pb1p1pQp/1p2p2B/8/2PbP3/2N5/PP3qPP/R2K1B1R w kq - 2 12,white,c5d4,g7f8,Qf8#,973,98,528,https://lichess.org/training/03Vqc
+03X8P,mateIn1,6k1/p4p2/P3pQ2/1p4P1/6q1/1KP5/1P6/8 b - - 1 46,black,h6f6,g4a4,Qa4#,1073,97,3928,https://lichess.org/training/03X8P
+03XGG,mateIn1,1b3r1k/p5p1/7p/3Q2p1/5q2/5P2/P6P/4RR1K b - - 0 27,black,e6d5,f4h2,Qxh2#,986,97,1706,https://lichess.org/training/03XGG
+03Xd6,mateIn1,r1b1r3/ppp5/3pk3/4npB1/8/2N4Q/Pq4PK/5R2 w - - 0 29,white,f7f5,h3f5,Qxf5#,1170,100,2836,https://lichess.org/training/03Xd6
+03XdS,mateIn1,4rk2/ppp2p1p/2qp4/8/8/2PK4/PP1P1Q1P/R1B3N1 b - - 0 17,black,c2c3,c6e4,Qe4#,1226,94,2565,https://lichess.org/training/03XdS
+03YMa,mateIn1,r1b1k2r/pp5p/2nQ2p1/q4pN1/4p3/1B2P3/P2P1PPP/bN2K2R w Kkq - 0 18,white,b2a1,b3f7,Bf7#,1119,94,505,https://lichess.org/training/03YMa
+03YTT,mateIn1,r3k2r/ppp1Npp1/1bnp4/4p2b/2B1P1n1/1QPP3P/PP1N2P1/R1B1RK2 b kq - 0 14,black,f5e7,g4h2,Nh2#,1388,95,3630,https://lichess.org/training/03YTT
+03YfR,mateIn1,rn1qkbnr/pp2pppp/2p5/4N3/2BP4/8/PPP3PP/RNBbK2R w KQkq - 0 7,white,g4d1,c4f7,Bxf7#,969,95,1053,https://lichess.org/training/03YfR
+03bJr,mateIn1,rn2n1k1/1q4r1/3p2Q1/p5N1/1ppP4/2P3P1/PP5P/R5K1 w - - 0 27,white,f6e8,g6e8,Qxe8#,1011,99,1229,https://lichess.org/training/03bJr
+03cJb,mateIn1,rn5r/ppp1kB1p/3pP3/7Q/3q4/2N3p1/PPP4P/R4K1R b - - 0 15,black,e5e6,d4f2,Qf2#,1083,94,1881,https://lichess.org/training/03cJb
+03dPw,mateIn1,r5k1/6B1/2p2QPp/2Pp4/p7/P4pPq/1P1b3P/6K1 w - - 0 36,white,a5d2,f6f7,Qf7#,1245,93,1048,https://lichess.org/training/03dPw
+03hK3,mateIn1,5r1k/p4p1p/q3p2Q/8/P7/1r6/2p1RPPb/3R1K2 w - - 0 32,white,c3c2,h6f8,Qxf8#,1057,96,572,https://lichess.org/training/03hK3
+03kn3,mateIn1,4k3/1pp4R/p1p1p3/4P3/1QPPq3/KP3r2/6r1/8 w - - 8 56,white,d7e8,b4e7,Qe7#,1093,99,1083,https://lichess.org/training/03kn3
+03mE3,mateIn1,r6r/1ppbk3/1b1p4/pP1PpnN1/P1P5/3P2p1/4N1PP/R2Q1R1K b - - 0 24,black,e4g5,h8h2,Rxh2#,1225,97,2899,https://lichess.org/training/03mE3
+03pES,mateIn1,r1b3k1/p4qpp/1pp2p2/8/3P1b2/1QP2N1P/PP3PP1/4R1K1 w - - 0 19,white,f8f7,e1e8,Re8#,1127,100,995,https://lichess.org/training/03pES
+03pLv,mateIn1,8/5n2/p3p3/1p6/1Pk3N1/2P4p/P2K1P2/8 w - - 0 45,white,h4h3,g4e3,Ne3#,1566,88,3106,https://lichess.org/training/03pLv
+03rBl,mateIn1,r7/ppp1q1p1/2nk3r/2p1p3/4P1Q1/2NP2P1/PPP5/R4RK1 w - - 4 19,white,d8e7,c3b5,Nb5#,1019,100,567,https://lichess.org/training/03rBl
+03rfy,mateIn1,4r1k1/p4pp1/8/2RKP2Q/q7/2R1P3/8/8 b - - 0 41,black,d4e5,e8d8,Rd8#,1380,99,4722,https://lichess.org/training/03rfy
+03u0X,mateIn1,r1b4k/7p/3p1P1P/2p3p1/1NP2p2/2KB4/r4P2/6RR b - - 0 32,black,d5b4,a8a3,R8a3#,1329,98,581,https://lichess.org/training/03u0X
+03vEG,mateIn1,8/6p1/1qn1p2p/3kP3/2R4Q/7P/r4PP1/6K1 w - - 1 40,white,b4c6,h4e4,Qe4#,1174,98,2419,https://lichess.org/training/03vEG
+03zSt,mateIn1,r4r1k/1pq1p2n/2p3Q1/p2pNb2/P2P3R/1PP1P2P/6P1/R5K1 w - - 5 25,white,d7f5,h4h7,Rxh7#,1624,86,1335,https://lichess.org/training/03zSt
+040nu,mateIn1,r1bqkbnr/1pp1p3/p1n4p/3pNpp1/3P1B2/4P3/PPPN1PPP/R2QKB1R w KQkq - 0 7,white,g7g5,d1h5,Qh5#,1094,94,999,https://lichess.org/training/040nu
+040x1,mateIn1,5k2/ppr2pp1/1q2p3/3pPn2/3P3Q/5N2/PP3P1P/1R4K1 w - - 3 24,white,e7f5,h4d8,Qd8#,1404,90,3511,https://lichess.org/training/040x1
+0421L,mateIn1,r7/p7/bp2NQpk/2p5/3p4/3P4/PPP1K2P/2q5 w - - 1 40,white,a1c1,f6h4,Qh4#,1589,91,4916,https://lichess.org/training/0421L
+042LP,mateIn1,rk6/p1R2Q2/2ppN2B/3q4/5K2/6rP/6P1/8 b - - 5 38,black,e4f4,d5e5,Qe5#,1335,94,1627,https://lichess.org/training/042LP
+045Xz,mateIn1,6k1/pq5p/5Qp1/2p1Bp2/5P2/7P/3r2R1/7K b - - 0 35,black,g1g2,b7g2,Qxg2#,1136,95,1231,https://lichess.org/training/045Xz
+046t6,mateIn1,r1b2rk1/pppp1pp1/1bn4p/7n/2B1PN1q/P1NP4/1PPB2PP/R2Q1R1K b - - 6 13,black,e2f4,h5g3,Ng3#,1182,93,1181,https://lichess.org/training/046t6
+0473A,mateIn1,4r1k1/pp2Rppp/2p2p2/3q4/3P1n2/2P3NP/PPQ2PP1/R5K1 b - - 0 18,black,e1e7,d5g2,Qxg2#,974,98,621,https://lichess.org/training/0473A
+04EiG,mateIn1,3k4/6Q1/1p5p/pB2q3/3p4/4r1PP/6PK/8 w - - 2 42,white,d6e5,g7d7,Qd7#,968,90,744,https://lichess.org/training/04EiG
+04FKm,mateIn1,r4rk1/ppnqbppp/2p5/5b2/3QpP2/PP2P1P1/1BP1N1BP/R4RK1 w - - 2 15,white,d6e7,d4g7,Qxg7#,1040,95,676,https://lichess.org/training/04FKm
+04Hd0,mateIn1,8/1p4k1/p1q2p2/2b5/7p/2B3rP/PP2Q1P1/R3R2K b - - 2 34,black,d2c3,g3h3,Rxh3#,1240,100,1507,https://lichess.org/training/04Hd0
+04KXp,mateIn1,2kr4/Qpp2B2/3q1B2/8/6b1/2P3P1/PP5r/R4RK1 b - - 0 21,black,g5f6,d6g3,Qxg3#,910,94,513,https://lichess.org/training/04KXp
+04LbM,mateIn1,r4rk1/6pp/p3pp2/1pRq2n1/3P4/3NP1P1/PP3P1P/3Q1RK1 b - - 3 18,black,c7c5,g5h3,Nh3#,1212,94,1550,https://lichess.org/training/04LbM
+04QtS,mateIn1,5rk1/1pp3B1/4p3/Pn2N1Q1/1P1qP3/3P2nP/6K1/1R6 b - - 4 32,black,g1g2,d4f2,Qf2#,1218,89,697,https://lichess.org/training/04QtS
+04R1U,mateIn1,4rrk1/3q2p1/2p3PQ/p1P4P/1p1BR3/5P2/PP1K4/8 w - - 1 36,white,h8g8,h6h7,Qh7#,1035,93,1348,https://lichess.org/training/04R1U
+04RUC,mateIn1,r3k3/ppp3p1/3bp1b1/4q3/4P1Q1/2P5/PP1N4/R1B2RKB b q - 0 20,black,g2h1,e5h2,Qh2#,1237,94,1225,https://lichess.org/training/04RUC
+04S2V,mateIn1,rn4k1/p1p3pp/1p1pp2r/5p1q/2PP4/B1PBP3/P2Q1PKP/6RR b - - 8 17,black,f3g2,h5h3,Qh3#,1573,92,3952,https://lichess.org/training/04S2V
+04Sre,mateIn1,r2qkb1r/pp1npppp/2p2n2/4N3/2B5/6N1/PPPP1PPP/R1BbK2R w KQkq - 0 8,white,g4d1,c4f7,Bxf7#,932,98,592,https://lichess.org/training/04Sre
+04SwP,mateIn1,6k1/pp6/8/5b2/1pP2P2/1P5N/Pr1p4/R2K3R b - - 0 39,black,g5h3,f5g4,Bg4#,1363,93,4542,https://lichess.org/training/04SwP
+04Tjo,mateIn1,8/pp3p2/2p4k/3p1QNq/3PnP2/2P3P1/PP1br3/R4K2 w - - 4 31,white,f6e4,f5h7,Qh7#,1530,93,2611,https://lichess.org/training/04Tjo
+04UYi,mateIn1,r5k1/pp4p1/3bp3/3P3p/2P5/PP5n/1B1QB1P1/6RK b - - 0 26,black,a1g1,h3f2,Nf2#,969,99,743,https://lichess.org/training/04UYi
+04XCB,mateIn1,5r2/1pp2pkp/3p1np1/8/4PP2/1BpQ1N1P/qP4P1/rNKRR3 b - - 0 21,black,c2b3,a2b2,Qxb2#,1410,98,1766,https://lichess.org/training/04XCB
+04Y9V,mateIn1,1r6/8/p2p2p1/2p1q1P1/4Pk2/P5RR/2P3PK/8 w - - 9 38,white,g4f4,h3h4,Rh4#,1182,100,519,https://lichess.org/training/04Y9V
+04YfJ,mateIn1,2k2r1N/pbpp2q1/1p1bpp1p/8/3P4/2PB4/PP1N2PP/R2Q1RK1 b - - 0 16,black,g6h8,g7g2,Qxg2#,1145,100,615,https://lichess.org/training/04YfJ
+04Z1t,mateIn1,r4rk1/5pp1/8/1pp1P2p/7P/qN4P1/2P5/1KQR3R b - - 1 28,black,f4c1,a3a2,Qa2#,1030,96,1932,https://lichess.org/training/04Z1t
+04ZIs,mateIn1,4r3/ppR5/3P2pk/3N2p1/2Bb2n1/1P5P/P5P1/1R3K2 b - - 2 32,black,g1f1,g4h2,Nh2#,1397,94,3181,https://lichess.org/training/04ZIs
+04d74,mateIn1,7r/p4p2/1p2k1p1/6K1/2P2R1P/P3n3/8/7R b - - 1 47,black,g4g5,h8h5,Rh5#,1134,85,882,https://lichess.org/training/04d74
+04dFj,mateIn1,2r2rk1/1b1n1pp1/p3p2p/qp1pP3/1P6/3BPNP1/P2KQPP1/3R3R b - - 0 18,black,b2b4,a5b4,Qxb4#,1370,93,2201,https://lichess.org/training/04dFj
+04dNC,mateIn1,r4k2/1p1b2p1/p1n2p2/6N1/7P/1B6/PP3P2/4R1K1 w - - 0 25,white,f7f6,g5h7,Nh7#,908,93,817,https://lichess.org/training/04dNC
+04dnJ,mateIn1,3rkb1r/1p2npp1/p6p/n1p1Pb2/P1N2B1P/2P2N2/1P3PP1/R1K2B1R b k - 2 14,black,d2c4,a5b3,Nb3#,1117,95,2071,https://lichess.org/training/04dnJ
+04fTt,mateIn1,8/8/4p1p1/P2pPk2/3P2pQ/6K1/5PP1/r1q5 w - - 2 49,white,g5f5,h4g4,Qxg4#,1134,98,921,https://lichess.org/training/04fTt
+04gjJ,mateIn1,rnbqrk2/ppp2pp1/3p4/b2nP1NQ/3P4/P7/1P1N1PPP/R1B1K2R w KQ - 4 13,white,g8f8,h5f7,Qxf7#,1185,100,2936,https://lichess.org/training/04gjJ
+04mwo,mateIn1,6k1/1ppn2p1/3p3p/3Np3/1PP5/5Nr1/7q/1R1QRK2 b - - 2 29,black,d2f3,h2g2,Qg2#,1284,92,3481,https://lichess.org/training/04mwo
+04o8W,mateIn1,3r4/R7/8/4R3/1P3p2/3k4/P3pKPP/2r5 b - - 3 43,black,e1f2,c1f1,Rf1#,1080,92,1373,https://lichess.org/training/04o8W
+04pB2,mateIn1,5k2/Q6p/1p2p3/1q6/3PK3/P1P1P1P1/6P1/R7 b - - 2 34,black,d3e4,b5f5,Qf5#,1388,88,1074,https://lichess.org/training/04pB2
+04q4h,mateIn1,2q3k1/6pp/2p1p2P/1p1r4/4R1Q1/8/1PP2PP1/2b3K1 w - - 0 25,white,g5c1,g4g7,Qxg7#,1089,92,1555,https://lichess.org/training/04q4h
+04rVW,mateIn1,8/4q1pk/7p/p2Q1p2/b3p2P/2K5/3R1PP1/8 b - - 0 36,black,b2c3,e7b4,Qb4#,1507,89,2092,https://lichess.org/training/04rVW
+04sGR,mateIn1,r1b4r/1p1p1p2/p1n1kbpp/4pN2/2P1P3/5N2/PP3PPP/2KR1B1R w - - 0 15,white,g7g6,d1d6,Rd6#,1064,97,3892,https://lichess.org/training/04sGR
+04tyZ,mateIn1,4k3/p7/1p1Q4/1P1p2p1/P2b2q1/2p4p/2B2P1P/5K2 w - - 4 50,white,f8e8,c2g6,Bg6#,1025,99,3274,https://lichess.org/training/04tyZ
+04vvt,mateIn1,8/8/2R2N2/4P1k1/3PK1P1/r7/4b3/8 b - - 0 52,black,e6c6,e2f3,Bf3#,1289,91,2610,https://lichess.org/training/04vvt
+04waG,mateIn1,4r2k/6p1/p6q/1p4N1/1P1P1p2/P1r4P/5PP1/4R1K1 w - - 0 34,white,c8e8,e1e8,Rxe8#,1463,94,3705,https://lichess.org/training/04waG
+04wme,mateIn1,2k5/1p1R1p1r/p3n1p1/4b1P1/4P3/1Pq1B2P/P1PQ2B1/2K5 b - - 0 29,black,d5d7,c3a1,Qa1#,1239,91,657,https://lichess.org/training/04wme
+04xFI,mateIn1,1k5r/pp3p2/4p3/3pP1p1/1Q1P4/PP2qRK1/3N4/8 b - - 1 28,black,f6f3,e3g1,Qg1#,1340,100,1977,https://lichess.org/training/04xFI
+04zRh,mateIn1,8/5pkp/4p1p1/p3b3/N3b3/1B4PP/PP3P1K/3Qq3 b - - 4 33,black,d8d1,e1f2,Qxf2#,1277,98,3023,https://lichess.org/training/04zRh
+04zhG,mateIn1,r1b2r2/ppp1Npbk/3p1np1/6BP/3pqP2/4P2R/PPP1Q3/R3K1N1 w Q - 1 17,white,d7f6,h5g6,hxg6#,1025,95,664,https://lichess.org/training/04zhG
+0507E,mateIn1,rnbBk2r/ppp3pp/8/2bp4/4n3/2N2N2/PPP1PPPP/R2QKB1R b KQkq - 0 7,black,g5d8,c5f2,Bxf2#,971,97,950,https://lichess.org/training/0507E
+050re,mateIn1,6k1/5pp1/R3p2p/4N3/P3PK2/5P2/2n3rP/8 b - - 0 34,black,a3a4,g7g5,g5#,944,91,577,https://lichess.org/training/050re
+052IQ,mateIn1,5k2/4pp2/8/1P1P4/4P2n/6p1/4Nr2/3RK3 b - - 3 47,black,f1e1,h4f3,Nf3#,1602,90,1976,https://lichess.org/training/052IQ
+052Zq,mateIn1,5rk1/4pp2/p2p2P1/3P2b1/2r2P1Q/8/q6P/5RK1 w - - 0 33,white,f6g5,h4h7,Qh7#,951,100,547,https://lichess.org/training/052Zq
+053dH,mateIn1,rn2kb1r/pQp1pppp/8/3bq3/8/8/PP1PBPPP/R1B1K1NR w KQkq - 1 9,white,c4d5,b7c8,Qc8#,1140,94,5303,https://lichess.org/training/053dH
+054Pk,mateIn1,rn4rk/pp4pp/2p4N/q3p3/8/1PP1n3/P5PP/2KR2NR w - - 0 21,white,f8g8,h6f7,Nf7#,997,89,802,https://lichess.org/training/054Pk
+055Yq,mateIn1,5k2/p4P2/1p6/2pR4/B1P3rp/8/PP1prRPb/5K2 b - - 1 40,black,g1f1,e2e1,Re1#,1439,88,987,https://lichess.org/training/055Yq
+056MT,mateIn1,1rr3k1/2qN1p2/b3p1pQ/n1p5/P1P2P2/P3P2R/1b4PP/R5K1 w - - 0 24,white,f6b2,h6h7,Qh7#,1589,96,5754,https://lichess.org/training/056MT
+057jr,mateIn1,r3r1k1/pp3ppp/2q2b2/2p5/3N4/8/PPQ2PPP/1RB1R1K1 b - - 0 19,black,f3d4,e8e1,Rxe1#,1185,90,506,https://lichess.org/training/057jr
+05A2g,mateIn1,r5k1/1p3p1p/p1bppB2/4P2Q/P2p4/1B1P2P1/1PP5/4qRK1 b - - 0 32,black,h2g3,e1g3,Qxg3#,1013,99,1216,https://lichess.org/training/05A2g
+05Ajc,mateIn1,r3k3/ppp2p1p/3p4/3N3Q/4P2b/3PB3/PPP2qrP/R2K3R b q - 6 16,black,c1e3,f2c2,Qxc2#,1630,91,2835,https://lichess.org/training/05Ajc
+000Zo,mateIn2,4r3/1k6/pp3P2/1b5p/3R1p2/P1R2P2/1P4PP/6K1 b - - 0 35,black,e5f6,e8e1 g1f2 e1f1,Re1+ Kf2 Rf1#,1363,86,657,https://lichess.org/training/000Zo
+000hf,mateIn2,r1bq3r/pp1nbkp1/2p1p2p/8/2BP4/1PN3P1/P3QP1P/3R1RK1 w - - 0 20,white,e8f7,e2e6 f7f8 e6f7,Qxe6+ Kf8 Qf7#,1391,92,783,https://lichess.org/training/000hf
+005Bm,mateIn2,4rk2/p4q2/1p3Q1b/8/1p5N/2P1p3/P3P3/2K5 w - - 1 44,white,c7f7,h4g6 f8g8 f6h8,Ng6+ Kg8 Qh8#,1434,96,6584,https://lichess.org/training/005Bm
+005nD,mateIn2,3rk2r/2qn2p1/p1Q1p3/3n3p/8/8/PP4PP/5R1K w k - 0 24,white,f7e6,c6e6 d5e7 e6f7,Qxe6+ Ne7 Qf7#,1111,96,1417,https://lichess.org/training/005nD
+006HV,mateIn2,1r6/5k2/2Q1pNp1/p5Pp/1p2P2P/2P4R/KP3P2/3q4 b - - 0 31,black,c4c6,b4b3 a2a3 d1a1,b3+ Ka3 Qa1#,1159,93,1015,https://lichess.org/training/006HV
+006pe,mateIn2,r4r2/2q1Nb2/5Qpk/2n4p/pp5P/8/1PP2PP1/2KR3R w - - 0 29,white,e6f7,e7f5 h6h7 f6g7,Nf5+ Kh7 Qg7#,1588,96,5618,https://lichess.org/training/006pe
+007ku,mateIn2,r1bq3Q/1np3p1/p5k1/1p1Pp3/1Pn2BP1/2b2P2/P3K3/R4N2 w - - 0 36,white,f7g6,h8h5 g6f6 f4g5,Qh5+ Kf6 Bg5#,1663,89,965,https://lichess.org/training/007ku
+009BH,mateIn2,3r3k/6p1/4Q3/4B3/1p3P2/4PKP1/3q4/8 w - - 18 52,white,g8h8,e6h6 h8g8 h6g7,Qh6+ Kg8 Qxg7#,1513,96,8612,https://lichess.org/training/009BH
+009IO,mateIn2,3r4/4kp1r/p2Np1p1/3bP3/P2n4/8/1P3RPP/5RK1 w - - 5 26,white,e8e7,f2f7 h7f7 f1f7,Rxf7+ Rxf7 Rxf7#,1162,87,547,https://lichess.org/training/009IO
+009lk,mateIn2,1R6/6pk/2p4p/3bP2r/5B1P/2P1RqP1/P4P1Q/6K1 b - - 3 40,black,e1e3,f3d1 e3e1 d1e1,Qd1+ Re1 Qxe1#,915,96,907,https://lichess.org/training/009lk
+009oc,mateIn2,5Q2/pbp3np/1p1pq1pk/1P6/P6P/6K1/8/8 w - - 0 33,white,e4e6,f8f4 g6g5 f4g5,Qf4+ g5 Qxg5#,1165,89,770,https://lichess.org/training/009oc
+009wR,mateIn2,1R2R3/p7/1p1k3p/1Pb5/P5p1/6P1/5r1P/7K b - - 7 41,black,g2h1,f2f1 h1g2 f1g1,Rf1+ Kg2 Rg1#,1250,93,561,https://lichess.org/training/009wR
+00CtS,mateIn2,Q7/5qk1/p2p4/b1p1pr2/P7/6P1/4KP1R/8 w - - 4 39,white,g8g7,a8h8 g7g6 h8h6,Qh8+ Kg6 Qh6#,967,96,3149,https://lichess.org/training/00CtS
+00FND,mateIn2,8/1P6/8/7p/3P4/3k1p1P/4p3/4K3 b - - 1 49,black,d1e1,d3e3 h3h4 f3f2,Ke3 h4 f2#,1828,96,4003,https://lichess.org/training/00FND
+00IUW,mateIn2,8/2p1r1kp/5pp1/3P3r/4P3/2N1QbPq/PPP2R1P/5RK1 b - - 4 23,black,a7e3,h3g3 h2g3 h5h1,Qxg3+ hxg3 Rh1#,1615,97,3184,https://lichess.org/training/00IUW
+00J1Y,mateIn2,1q3r2/p5k1/1p2pbpp/2p5/2P1p3/2P2PQP/PP3P2/6RK w - - 0 30,white,f5e4,g3g6 g7h8 g6h6,Qxg6+ Kh8 Qxh6#,1139,93,819,https://lichess.org/training/00J1Y
+00KHR,mateIn2,8/6pk/1Q1p2n1/4p3/2P3P1/P2PPK1P/1B6/4q3 b - - 2 35,black,g2f3,g6h4 f3e4 e1h1,Nh4+ Ke4 Qh1#,1426,93,1547,https://lichess.org/training/00KHR
+00KYU,mateIn2,3r1k2/p2n3p/1p2Bpp1/2r2N2/4q3/6QP/P5P1/5R1K w - - 2 41,white,g7f8,g3d6 f8e8 d6e7,Qd6+ Ke8 Qe7#,1262,93,1815,https://lichess.org/training/00KYU
+00LNB,mateIn2,kr6/1pR4p/p4R2/n7/P3p3/3rB3/6PP/6K1 w - - 1 39,white,d5d3,f6a6 b7a6 c7a7,Rxa6+ bxa6 Ra7#,1074,98,3165,https://lichess.org/training/00LNB
+00MFe,mateIn2,7k/p5pp/2r2q2/2p4Q/8/8/P5PP/3r1R1K w - - 0 30,white,d8d1,h5e8 f6f8 e8f8,Qe8+ Qf8 Qxf8#,1294,93,2142,https://lichess.org/training/00MFe
+00MGA,mateIn2,r3r1k1/6b1/p2Nn2p/1P1Qp3/6nq/2P3P1/1PB2P2/R1B1R1K1 b - - 0 30,black,g2g3,h4h2 g1f1 h2f2,Qh2+ Kf1 Qxf2#,915,91,887,https://lichess.org/training/00MGA
+00NEO,mateIn2,4qr2/pR4pk/2b2p1p/4pPP1/3bB3/3P3Q/P1r4P/4BR1K w - - 1 25,white,d7c6,h3h6 h7g8 h6g7,Qxh6+ Kg8 Qxg7#,1863,93,1823,https://lichess.org/training/00NEO
+00NUS,mateIn2,4rk2/pbp2pp1/1p1N4/3P1q2/QPBP4/1KP2P2/P5r1/R3R3 b - - 0 25,black,e4d6,f5c2 b3a3 c2b2,Qc2+ Ka3 Qb2#,1355,98,8414,https://lichess.org/training/00NUS
+00OCQ,mateIn2,1rr3k1/5p1p/p5pQ/4p3/4q3/B1P1P3/PP1R1PPP/2KR4 b - - 0 27,black,c2c3,c8c3 b2c3 b8b1,Rxc3+ bxc3 Rb1#,1174,98,1210,https://lichess.org/training/00OCQ
+00QZ3,mateIn2,r1bq1k1r/ppppn1pp/2n5/b5N1/4P3/B1P5/P4PPP/RN1QK2R w KQ - 2 10,white,f7f8,d1f3 f8e8 f3f7,Qf3+ Ke8 Qf7#,1207,92,1683,https://lichess.org/training/00QZ3
+00ROK,mateIn2,8/p1p2k2/1r2rp2/3p1Q2/2qP2R1/2P4P/6PK/4q3 w - - 0 34,white,f8f7,f5h7 f7f8 g4g8,Qh7+ Kf8 Rg8#,1363,89,781,https://lichess.org/training/00ROK
+00Se9,mateIn2,5rk1/pp1n1r2/3p2N1/2pQ4/2P5/4P1P1/qP2KPP1/7R w - - 2 25,white,g7f7,g6e7 g8g7 d5g5,Ne7+ Kg7 Qg5#,1791,95,5650,https://lichess.org/training/00Se9
+00SsI,mateIn2,6R1/p4p1p/2p1pp1k/6b1/2N5/6R1/4K1PP/2q5 w - - 2 30,white,e3g5,g3h3 g5h4 h3h4,Rh3+ Bh4 Rxh4#,1154,94,819,https://lichess.org/training/00SsI
+00Sz9,mateIn2,1r4k1/p4ppp/4p3/p5n1/4P3/1P3PPq/QB3N1P/R5K1 b - - 0 30,black,d3f2,g5f3 g1h1 h3h2,Nxf3+ Kh1 Qxh2#,1008,90,819,https://lichess.org/training/00Sz9
+00TJN,mateIn2,r3r1k1/pp3pB1/2q3pp/3R4/8/P4Q2/BP3PPP/1b4K1 w - - 0 24,white,f5b1,f3f7 g8f7 d5d7,Qxf7+ Kxf7 Rd7#,1800,100,1045,https://lichess.org/training/00TJN
+00TQf,mateIn2,4r1k1/p1R1n2p/4N3/5r2/6K1/6PP/P3R3/8 b - - 4 46,black,g5g4,h7h5 g4h4 e7g6,h5+ Kh4 Ng6#,1204,93,2020,https://lichess.org/training/00TQf
+00TRo,mateIn2,7k/2r3p1/1p2p2b/3p2NQ/1q1P4/1p6/5R2/6K1 w - - 2 39,white,f8b4,h5e8 b4f8 f2f8,Qe8+ Qf8 Rxf8#,1671,93,4035,https://lichess.org/training/00TRo
+00Tya,mateIn2,r4rk1/6pp/1p1Bp3/p7/P1PP4/4nqP1/Q2R3P/4R1K1 b - - 2 25,black,c2a2,f3f1 e1f1 f8f1,Qf1+ Rxf1 Rxf1#,1167,96,2323,https://lichess.org/training/00Tya
+00Ueq,mateIn2,r1b3k1/pp4b1/n1pqprQ1/4p3/2P2PP1/P2B4/1P6/R1B1K2R w KQ - 2 20,white,f8f6,h1h8 g8h8 g6h7,Rh8+ Kxh8 Qh7#,1843,98,1877,https://lichess.org/training/00Ueq
+00Us6,mateIn2,3r1rk1/p3R2p/2p2p2/1pP5/1n1P1P2/1q4P1/1B2Q2P/2K1R3 w - - 4 33,white,d5b3,e2g4 g8h8 g4g7,Qg4+ Kh8 Qg7#,1240,94,531,https://lichess.org/training/00Us6
+00V0G,mateIn2,8/6P1/5k1K/8/8/3p4/P2R4/6r1 b - - 2 49,black,b2d2,g1h1 d2h2 h1h2,Rh1+ Rh2 Rxh2#,1122,91,721,https://lichess.org/training/00V0G
+00VSe,mateIn2,6nr/1pN2ppp/p2Qbk2/4p3/3Bq3/8/PP2BPPP/5K1R b - - 0 19,black,c5d4,e4b1 e2d1 b1d1,Qb1+ Bd1 Qxd1#,978,95,571,https://lichess.org/training/00VSe
+00Vdx,mateIn2,2k3rB/ppp2p1p/2np4/8/4P3/2NB1b2/PPP2PPP/R4RK1 b - - 0 13,black,f6h8,g8g2 g1h1 g2g4,Rxg2+ Kh1 Rg4#,1453,85,596,https://lichess.org/training/00Vdx
+00WDP,mateIn2,4kb1r/p4ppp/Qrn5/2qpP1Bb/8/5N1P/P2N1PP1/R4RK1 w k - 3 17,white,b8b6,a6c8 c6d8 c8d8,Qc8+ Nd8 Qxd8#,1181,90,514,https://lichess.org/training/00WDP
+00WqT,mateIn2,r4r2/1ppb1p2/p2p2p1/5P1k/4P3/2PBB1R1/PKP2P1q/8 w - - 5 27,white,h6h5,d3e2 h5h4 e3g5,Be2+ Kh4 Bg5#,1592,97,22793,https://lichess.org/training/00WqT
+00Wyh,mateIn2,2r5/8/8/pNp1r2p/4NppP/1P1k4/2R2K2/8 w - - 0 43,white,d4d3,c2d2 d3e4 b5d6,Rd2+ Kxe4 Nd6#,1718,94,13101,https://lichess.org/training/00Wyh
+00YbZ,mateIn2,b6k/8/1Q4p1/4q2p/5r1P/P1N3R1/1PP3PK/8 b - - 4 35,black,b4b6,f4h4 h2g1 e5e1,Rxh4+ Kg1 Qe1#,1344,94,5377,https://lichess.org/training/00YbZ
+00ZEc,mateIn2,1r3b2/5p1k/3P1qRP/r1n1p3/ppB5/P2Q1P2/1PP5/1K6 w - - 1 36,white,g8h7,g6g7 h7h6 d3h7,Rg7+ Kxh6 Qh7#,1693,96,21042,https://lichess.org/training/00ZEc
+00Zit,mateIn2,r3kb1r/ppp2pp1/3p4/1P2p3/2P3Qn/2N1P2q/PB1P1P1N/R4RK1 b kq - 0 15,black,d1g4,h4f3 h2f3 h3g4,Nf3+ Nxf3 Qxg4#,1259,91,602,https://lichess.org/training/00Zit
+00aCb,mateIn2,r2q1rk1/pp2bpp1/2p1b2p/4P3/3PNn2/1P1Q3P/P4BP1/1BR2RK1 w - - 5 26,white,d5f4,e4f6 g7f6 d3h7,Nf6+ gxf6 Qh7#,1148,97,1083,https://lichess.org/training/00aCb
+00aDl,mateIn2,r5k1/1p3p2/2p1ppp1/3p4/2nP4/1QB4P/rPP1BPP1/qNKR3R b - - 4 22,black,f3e2,a1b1 c1b1 a2a1,Qxb1+ Kxb1 Ra1#,1358,95,35148,https://lichess.org/training/00aDl
+00fwM,mateIn2,Qn1qk2r/p4ppp/2p5/2bn4/4pPb1/2N4P/PPPP2P1/R1B1KBNR b KQk - 0 9,black,h2h3,d8h4 g2g3 h4g3,Qh4+ g3 Qxg3#,1152,94,4405,https://lichess.org/training/00fwM
+00hSr,mateIn2,r4rk1/8/1q2pnpP/p2p4/1ppP4/2P1P3/PPQN1P2/2K4R w - - 0 22,white,f7g6,c2g6 g8h8 g6g7,Qxg6+ Kh8 Qg7#,1119,94,5779,https://lichess.org/training/00hSr
+00he6,mateIn2,2k5/pp3p2/5q2/2bNp1p1/4P1Pr/1n3BK1/PPP3P1/R2Q4 b - - 4 23,black,c3d5,f6f4 d5f4 e5f4,Qf4+ Nxf4 exf4#,1782,93,1291,https://lichess.org/training/00he6
+00jNk,mateIn2,7r/5pb1/3Qpk1p/5Bp1/3P4/1N2P1P1/Pr2qPP1/R5KR b - - 0 29,black,c7d6,e2f2 g1h2 f2g2,Qxf2+ Kh2 Qxg2#,1063,93,2887,https://lichess.org/training/00jNk
+00k2Z,mateIn2,5rk1/8/8/p1pR4/P1Pb4/1P1p2P1/6P1/1R2K3 b - - 4 38,black,f1e1,d4c3 e1d1 f8f1,Bc3+ Kd1 Rf1#,1509,95,1846,https://lichess.org/training/00k2Z
+00mFI,mateIn2,4r2k/2q4r/2p4Q/p5P1/1p1Pp1P1/2P1N2P/PP6/4bRK1 w - - 1 29,white,e7h7,f1f8 e8f8 h6f8,Rf8+ Rxf8 Qxf8#,1270,93,4546,https://lichess.org/training/00mFI
+00mRr,mateIn2,8/2Q3pp/1p1pk1r1/1PnN4/2P1n3/6P1/1r3PK1/8 w - - 7 42,white,f7e6,c7e7 e6f5 d5e3,Qe7+ Kf5 Ne3#,1830,95,17020,https://lichess.org/training/00mRr
+00nZE,mateIn2,r1b1r3/pp1p1p1k/2n2Bp1/2p1qp2/2B1P3/3P1R2/PPP3PP/R5K1 w - - 0 17,white,g8h7,f3h3 h7g8 h3h8,Rh3+ Kg8 Rh8#,1052,93,2348,https://lichess.org/training/00nZE
+00ouE,mateIn2,2r5/2r3k1/1p2Qp1p/p2p2p1/3P4/4P1P1/PPq2P1R/KR6 b - - 0 30,black,e5e6,c2b1 a1b1 c7c1,Qxb1+ Kxb1 Rc1#,1345,97,7256,https://lichess.org/training/00ouE
+00pER,mateIn2,r2q1r1k/4N1bp/p2p2p1/2p3N1/Pp4P1/1Q5P/1P1n1P2/5RK1 w - - 1 22,white,g8h8,b3g8 f8g8 g5f7,Qg8+ Rxg8 Nf7#,1529,87,8890,https://lichess.org/training/00pER
+00qX2,mateIn2,1r2r2k/Q1R4p/6p1/4qb2/8/8/PP3PPP/3R2K1 w - - 0 29,white,e6e5,c7h7 h8g8 a7f7,Rxh7+ Kg8 Qf7#,1223,92,1022,https://lichess.org/training/00qX2
+00qk4,mateIn2,3r4/ppN1kppp/5n2/8/1n3Nb1/4P3/1B3PPP/2R1KB1R b K - 1 18,black,a1c1,b4c2 c1c2 d8d1,Nc2+ Rxc2 Rd1#,1577,97,6782,https://lichess.org/training/00qk4
+00rNc,mateIn2,1q5r/p3kpp1/2Q1p2p/3pP2P/2n3P1/2N2P2/PrP1N3/K3R2R b - - 1 26,black,g1e2,b2a2 c3a2 b8b2,Rxa2+ Nxa2 Qb2#,1577,96,28585,https://lichess.org/training/00rNc
+00rqm,mateIn2,2r2r1k/7n/p6q/1p1nNb2/7P/3P2Q1/PPP2P2/1K4RR w - - 1 31,white,d7f5,g3g8 f8g8 e5f7,Qg8+ Rxg8 Nf7#,1820,96,9831,https://lichess.org/training/00rqm
+00rwh,mateIn2,5k2/2p5/N1PpQp2/1p2p1b1/1P2P1p1/r5Pq/5P2/R2R2K1 b - - 0 37,black,c5a6,a3g3 f2g3 g5e3,Rxg3+ fxg3 Be3#,1569,85,545,https://lichess.org/training/00rwh
+00sd6,mateIn2,r2brk1n/pp3pp1/1q1pb3/1Bp1p1P1/4P3/P1PPBN2/5P2/1R2K2R w K - 0 27,white,g6h8,h1h8 f8e7 h8e8,Rxh8+ Ke7 Rxe8#,1097,94,500,https://lichess.org/training/00sd6
+00sw5,mateIn2,3r2k1/1p3pp1/pq1b3p/3P4/P7/3Q1N2/1r3PPP/1R1R2K1 b - - 1 23,black,a1b1,b6f2 g1h1 f2g2,Qxf2+ Kh1 Qxg2#,1172,94,1922,https://lichess.org/training/00sw5
+00tgU,mateIn2,r4rk1/pbpp2p1/1p4Qp/3Nn3/3q1N2/3B4/PP3PPP/5RK1 w - - 6 21,white,c6e5,d5e7 g8h8 g6h7,Ne7+ Kh8 Qh7#,1543,95,17643,https://lichess.org/training/00tgU
+00vl5,mateIn2,5r2/p1k2qpp/2n5/2N1p3/2b5/1PP1B3/P2Q2PP/4R1K1 b - - 0 24,black,b2b3,f7f1 e1f1 f8f1,Qf1+ Rxf1 Rxf1#,1066,93,596,https://lichess.org/training/00vl5
+00voi,mateIn2,1r6/5p1R/7R/4pPk1/2r2n2/1P3P1P/P4K2/8 w - - 0 44,white,c7c4,h3h4 g5f5 h7f7,h4+ Kxf5 Rxf7#,1444,95,29726,https://lichess.org/training/00voi
+00wPZ,mateIn2,r1b2rk1/ppp2ppp/8/1B1p4/3bn3/5N2/PPP2qPP/RNBQR2K b - - 1 12,black,e5f3,f2g1 f3g1 e4f2,Qg1+ Nxg1 Nf2#,1394,85,3446,https://lichess.org/training/00wPZ
+00wft,mateIn2,3r2k1/pp3pp1/7p/b3N3/2b3Q1/P2qP2P/3N1PP1/3RK2R b K - 1 30,black,f3e5,a5d2 d1d2 d3d2,Bxd2+ Rxd2 Qxd2#,1469,96,13110,https://lichess.org/training/00wft
+00yHW,mateIn2,8/6r1/pR6/6pk/8/6PP/6K1/8 w - - 0 41,white,b7a6,g3g4 h5h4 b6h6,g4+ Kh4 Rh6#,937,96,1139,https://lichess.org/training/00yHW
+00yzf,mateIn2,3rk3/3N2R1/4P1pr/3pP3/2p5/8/PP4p1/2K5 w - - 0 30,white,g3g2,d7f6 e8f8 g7f7,Nf6+ Kf8 Rf7#,1884,94,3744,https://lichess.org/training/00yzf
+00zNz,mateIn2,r1bqk2r/pp1np1bp/2p5/3pNp2/3P1B2/4P3/PPP2PPP/R2QK2R w KQkq - 0 11,white,g6f5,d1h5 e8f8 h5f7,Qh5+ Kf8 Qf7#,1121,94,5557,https://lichess.org/training/00zNz
+00zeF,mateIn2,1k3b1r/1p4pp/pN2p3/8/4n1Pq/3r3P/PQ3P2/2R1K2R w K - 2 21,white,c7b8,c1c8 b8a7 c8a8,Rc8+ Ka7 Ra8#,1807,92,614,https://lichess.org/training/00zeF
+015Di,mateIn2,r2k1bnr/p1pp1Bpp/1p6/4N1q1/3p4/2P5/PP2QPbP/RN2K2R w KQ - 0 11,white,f6g5,e5c6 g2c6 e2e8,Nc6+ Bxc6 Qe8#,1673,90,2572,https://lichess.org/training/015Di
+0198M,mateIn2,6rk/p1N2R1p/1n1Q4/2p1p3/8/7P/PPP3PK/4q3 b - - 2 33,black,h1h2,e1g3 h2g1 g3g2,Qg3+ Kg1 Qxg2#,942,97,1428,https://lichess.org/training/0198M
+01CAb,mateIn2,8/p2Q1p2/1p3p1p/2b5/5k2/8/PPBr1q1P/R6K w - - 0 32,white,e5f4,d7f5 f4e3 f5e4,Qf5+ Ke3 Qe4#,1456,86,745,https://lichess.org/training/01CAb
+01CQ7,mateIn2,1n3r1k/p5pp/8/7Q/4P3/2NPB3/PPP3qP/R2KRr2 b - - 4 21,black,d2e3,f1e1 d1e1 f8f1,Rxe1+ Kxe1 Rf1#,1527,94,1613,https://lichess.org/training/01CQ7
+01Dt6,mateIn2,3r2k1/1bqPn1pp/p3p3/1pp2pPQ/8/8/PPP4P/1K1R1R2 w - - 0 29,white,f6f5,h5e8 d8e8 d7e8q,Qe8+ Rxe8 dxe8=Q#,1412,88,1935,https://lichess.org/training/01Dt6
+01EMd,mateIn2,r6k/3nq1pp/3pBp2/2p1nP2/1p2R2Q/1P5P/r5P1/2B1R1K1 w - - 7 32,white,b6d7,h4h7 h8h7 e4h4,Qxh7+ Kxh7 Rh4#,1328,93,7194,https://lichess.org/training/01EMd
+01EUl,mateIn2,r2qk2r/ppp2pp1/2p2n2/7p/3bP1b1/2N3QP/PPP2PP1/R1B1KB1R b KQkq - 0 9,black,h2h3,d4c3 g3c3 d8d1,Bxc3+ Qxc3 Qd1#,1337,96,36424,https://lichess.org/training/01EUl
+01G4i,mateIn2,6r1/1pp2rpk/p5R1/3qpP1n/8/2P3Q1/PP3P1K/6R1 w - - 0 36,white,f6h5,g6h6 g7h6 g3g8,Rh6+ gxh6 Qxg8#,1743,95,4581,https://lichess.org/training/01G4i
+01GBu,mateIn2,5r1k/3p2bp/p4pp1/qp1Pr3/8/1Q4B1/PP2RPPP/4R1K1 b - - 0 23,black,e4d5,a5e1 e2e1 e5e1,Qxe1+ Rxe1 Rxe1#,1257,94,5060,https://lichess.org/training/01GBu
+01Gqt,mateIn2,4Q3/6bk/6pp/pp6/8/P2qBP1P/1P6/K1R5 b - - 0 37,black,a2a3,d3a3 a1b1 a3b2,Qxa3+ Kb1 Qxb2#,1382,98,3993,https://lichess.org/training/01Gqt
+01Hgu,mateIn2,2k5/p1p5/r6B/3b4/8/3P4/PPP2P1P/R4RK1 b - - 0 31,black,c1h6,a6g6 h6g5 g6g5,Rg6+ Bg5 Rxg5#,1035,94,6162,https://lichess.org/training/01Hgu
+01IFU,mateIn2,r1b2rk1/pp3pp1/3b3p/3Bn3/P4q2/2P4P/1P2NPP1/RN1Q1RK1 b - - 2 17,black,d4e2,e5f3 g2f3 f4h2,Nf3+ gxf3 Qh2#,1020,95,2371,https://lichess.org/training/01IFU
+01IFr,mateIn2,6k1/pp6/1bpN3p/4P1p1/7q/3Q3P/PP4P1/7K w - - 0 29,white,h8g8,d3g6 g8h8 d6f7,Qg6+ Kh8 Nf7#,981,92,1737,https://lichess.org/training/01IFr
+01IvQ,mateIn2,8/2rN1p1k/2P4p/pB6/1b4RP/5K2/8/4r3 w - - 5 45,white,g7h7,d7f6 h7h8 g4g8,Nf6+ Kh8 Rg8#,1160,88,563,https://lichess.org/training/01IvQ
+01J3q,mateIn2,r3r1k1/ppq1pp2/2p3nb/2Pp3p/3Pn2N/1P2P2P/PB3QP1/R4RK1 w - - 0 24,white,g7h6,f2f7 g8h8 h4g6,Qxf7+ Kh8 Nxg6#,1144,96,22585,https://lichess.org/training/01J3q
+01LA9,mateIn2,2r3k1/p7/4q1pQ/1p1nP3/3P4/8/5PP1/6KR w - - 0 33,white,f7e6,h6h8 g8f7 h1h7,Qh8+ Kf7 Rh7#,1456,85,1324,https://lichess.org/training/01LA9
+01LGs,mateIn2,5r2/ppp2q1k/3p2p1/2bP4/4rPP1/1RBQ4/P6P/7K w - - 0 33,white,e8e4,d3h3 h7g8 h3h8,Qh3+ Kg8 Qh8#,1248,88,1612,https://lichess.org/training/01LGs
+01LO7,mateIn2,r3rbk1/1pqb1p1p/4p1nQ/p2p3N/3p4/P2B1P2/1PP2P1P/R3R1K1 w - - 1 18,white,c5f8,h5f6 g8h8 h6h7,Nf6+ Kh8 Qxh7#,1109,94,739,https://lichess.org/training/01LO7
+01NfS,mateIn2,3rk2r/pp2bppp/2pQ4/2Bn4/6P1/3P4/PPP4P/1K2R1Nq w k - 4 20,white,a8d8,e1e7 d5e7 d6e7,Rxe7+ Nxe7 Qxe7#,1160,97,13232,https://lichess.org/training/01NfS
+01O3y,mateIn2,8/1Q5p/3q1pp1/2p1p1k1/4P1P1/1PP2PK1/r2r4/7R w - - 14 45,white,h6g5,h1h5 g6h5 b7g7,Rh5+ gxh5 Qg7#,1688,100,510,https://lichess.org/training/01O3y
+01Pe4,mateIn2,r2qkb1r/1b3ppp/p1p1p3/2ppN3/4nPP1/1P1PP3/PBP4P/RN1QK2R b KQkq - 0 10,black,d2d3,d8h4 e1f1 h4f2,Qh4+ Kf1 Qf2#,1163,92,1341,https://lichess.org/training/01Pe4
+01Qdr,mateIn2,6k1/pp4p1/7p/1PPp4/P2b2rq/5QN1/6PP/4R2K b - - 0 30,black,d1f3,h4h2 h1h2 g4h4,Qxh2+ Kxh2 Rh4#,1730,94,4524,https://lichess.org/training/01Qdr
+01QgQ,mateIn2,r1qk4/pp4Q1/4p3/2p1Pp1B/7P/6P1/P5K1/8 w - - 0 42,white,c6c5,g7f8 d8c7 f8d6,Qf8+ Kc7 Qd6#,1650,97,3450,https://lichess.org/training/01QgQ
+01QgT,mateIn2,8/8/p1p2R2/1ppkrp2/8/1P1K4/P1P5/8 w - - 2 37,white,d6d5,c2c4 b5c4 b3c4,c4+ bxc4+ bxc4#,909,98,988,https://lichess.org/training/01QgT
+01Qwv,mateIn2,5rk1/p3Q1pp/2p5/8/4p1B1/6PP/4P1K1/3q4 w - - 4 32,white,d5d1,g4e6 g8h8 e7f8,Be6+ Kh8 Qxf8#,988,95,1622,https://lichess.org/training/01Qwv
+01TEE,mateIn2,2r1r1k1/pp2bppp/1q6/4B3/4n3/1P3Q2/P5PP/3R1R1K w - - 0 19,white,f6e4,f3f7 g8h8 f7g7,Qxf7+ Kh8 Qxg7#,1029,94,1323,https://lichess.org/training/01TEE
+01VQD,mateIn2,r1b2rk1/ppp2p1p/6p1/1N1P2q1/1PPbBp2/6P1/1P2Q1P1/R1B2R1K b - - 0 18,black,h2g3,g5h6 e2h5 h6h5,Qh6+ Qh5 Qxh5#,1316,97,7629,https://lichess.org/training/01VQD
+01Vnj,mateIn2,8/5p1k/p3pBr1/2Pp2Q1/q1pP3P/P4P2/5K2/8 w - - 0 34,white,g8g6,g5h5 g6h6 h5f7,Qh5+ Rh6 Qxf7#,1103,100,634,https://lichess.org/training/01Vnj
+01WoU,mateIn2,6k1/1p4pp/p3N3/2b1r3/8/2P5/PP2n1PP/2B1RR1K b - - 0 26,black,f4e6,e2g3 h2g3 e5h5,Ng3+ hxg3 Rh5#,1128,95,14934,https://lichess.org/training/01WoU
+01XlK,mateIn2,r3qr2/2pn3k/p2p1P1b/1p4pp/3PN3/P2Q4/1PP2P2/2K4R w - - 1 23,white,g7h6,e4g5 h7h8 d3h7,Nxg5+ Kh8 Qh7#,1661,98,6400,https://lichess.org/training/01XlK
+01Xzx,mateIn2,3r2k1/2R1qpp1/7p/8/5Q2/1PP5/5PPP/3r1RK1 b - - 0 26,black,b7c7,d1f1 g1f1 d8d1,Rxf1+ Kxf1 Rd1#,1130,100,508,https://lichess.org/training/01Xzx
+01Y67,mateIn2,3rr3/3q2pk/5b1p/pppB1b1Q/2P5/KP1n4/P4P2/2B3RR w - - 0 34,white,b7b5,h5h6 g7h6 h1h6,Qxh6+ gxh6 Rxh6#,1594,93,817,https://lichess.org/training/01Y67
+01YHD,mateIn2,8/p1p3p1/1pp4p/3kp2b/KP2N2P/P2P4/6R1/8 b - - 3 37,black,f2g2,h5d1 g2c2 d1c2,Bd1+ Rc2 Bxc2#,1623,93,506,https://lichess.org/training/01YHD
+01YlD,mateIn2,8/P7/7p/1N1b4/5k2/7K/3r4/R7 b - - 0 48,black,a6a7,d5e6 h3h4 d2h2,Be6+ Kh4 Rh2#,1883,96,1818,https://lichess.org/training/01YlD
+01Yqt,mateIn2,8/2p5/3b2kp/3p2p1/P3p1KP/1P2R3/1B4P1/8 b - - 0 36,black,h3h4,h6h5 g4h3 g5g4,h5+ Kh3 g4#,1186,97,11784,https://lichess.org/training/01Yqt
+01awh,mateIn2,3r3k/p3Q1pp/8/8/2p2q1n/2B2p2/PP3P1P/1K4NN b - - 0 27,black,b7e7,d8d1 b1c2 f4c1,Rd1+ Kc2 Qc1#,1168,93,3734,https://lichess.org/training/01awh
+01b3S,mateIn2,r2q1r1k/4b1p1/p3b2p/4B1pQ/4P3/1p1p3P/P2P1P2/2KR2R1 w - - 0 23,white,c4b3,h5h6 h8g8 h6g7,Qxh6+ Kg8 Qxg7#,1346,93,1139,https://lichess.org/training/01b3S
+01c20,mateIn2,2kr3r/Qpp3pp/6n1/nq1Pp1p1/4B1P1/B1P4P/1P6/2KbR3 w - - 0 25,white,b3d1,e4f5 d8d7 a7a8,Bf5+ Rd7 Qa8#,1504,94,1223,https://lichess.org/training/01c20
+01cKS,mateIn2,k1r4r/3bbppp/1Qn1q3/1N1n4/5B2/5N2/PPP2PPP/R4RK1 w - - 5 18,white,f6d5,b6a6 c6a7 a6a7,Qa6+ Na7 Qxa7#,1505,97,2984,https://lichess.org/training/01cKS
+01ehq,mateIn2,2kr3r/1bpp1ppp/1b4q1/p3Pn2/PpN5/1BPP1P2/3BQ1PP/R4R1K b - - 0 18,black,b2c3,f5g3 h2g3 g6h5,Ng3+ hxg3 Qh5#,1415,95,16897,https://lichess.org/training/01ehq
+01eqy,mateIn2,6r1/p1qk4/QbN5/3p1p2/8/4P1P1/P7/1R2R1K1 b - - 0 32,black,h2g3,c7g3 g1f1 g3g2,Qxg3+ Kf1 Qg2#,1470,94,4427,https://lichess.org/training/01eqy
+01f0q,mateIn2,3r1rk1/ppp1qpp1/1nn1b2p/2b1p3/4N3/2PQ1N1P/PPB2PP1/R1B2RK1 w - - 8 15,white,a8d8,e4f6 g7f6 d3h7,Nf6+ gxf6 Qh7#,1092,94,520,https://lichess.org/training/01f0q
+01f7r,mateIn2,3r3k/7p/6p1/4p3/4Bp2/q4P1Q/2R1K1PP/8 b - - 2 39,black,c4c2,a3e3 e2f1 d8d1,Qe3+ Kf1 Rd1#,1423,91,1405,https://lichess.org/training/01f7r
+01fF8,mateIn2,8/6kp/Q5p1/8/2q5/2P4P/5PPK/R3r3 b - - 2 33,black,g1h2,c4f4 g2g3 f4f2,Qf4+ g3 Qxf2#,1157,92,724,https://lichess.org/training/01fF8
+01faz,mateIn2,3nrr1k/1ppR2p1/p6p/6NQ/2B2p1P/1P6/P1PK1PP1/7q w - - 0 23,white,a1h1,h5h6 g7h6 d7h7,Qxh6+ gxh6 Rh7#,1793,91,1961,https://lichess.org/training/01faz
+01hEk,mateIn2,4r2r/p1p2kp1/2p2p2/2Qb4/8/2B3Nq/PPP2R1P/5RK1 b - - 11 30,black,a1f1,h3g3 h2g3 h8h1,Qxg3+ hxg3 Rh1#,1580,95,5015,https://lichess.org/training/01hEk
+01hRk,mateIn2,3k3r/ppNb4/3B1p2/6pp/2B1P1n1/3P2KP/PPn3P1/7R b - - 0 19,black,h2h3,h5h4 g3f3 c2d4,h4+ Kf3 Nd4#,1403,94,4176,https://lichess.org/training/01hRk
+01hmS,mateIn2,r4Bk1/p4ppp/Q7/3pb3/3Np2q/P3P3/4BPK1/1RR5 b - - 0 26,black,b4f8,h4h2 g2f1 h2h1,Qh2+ Kf1 Qh1#,1183,86,807,https://lichess.org/training/01hmS
+01jao,mateIn2,2kr3r/ppp2ppp/2nbp3/6B1/P2P2n1/2N2N1q/1PP2P2/R2QRBK1 b - - 3 14,black,e2f1,d6h2 g1h1 g4f2,Bh2+ Kh1 Nxf2#,1338,95,22722,https://lichess.org/training/01jao
+01l8L,mateIn2,3r2rk/1p2qpp1/p2pbR1p/8/8/3B4/PPPQ1PPP/3R2K1 w - - 2 25,white,c7e7,f6h6 g7h6 d2h6,Rxh6+ gxh6 Qxh6#,981,97,870,https://lichess.org/training/01l8L
+01lcr,mateIn2,2r3k1/5p1p/4pQpP/Bb1p4/p2P4/q2BPP2/1rPK2P1/3R3R b - - 0 25,black,h4f6,a3d3 d2e1 d3e3,Qxd3+ Ke1 Qxe3#,1761,99,1508,https://lichess.org/training/01lcr
+01m5k,mateIn2,4r1k1/pp2rp1p/5Rp1/1q6/P7/1P4Q1/5PPP/5RK1 b - - 0 22,black,a2a4,b5f1 g1f1 e7e1,Qxf1+ Kxf1 Re1#,1249,93,2686,https://lichess.org/training/01m5k
+01mLC,mateIn2,7k/p1q4p/5Pp1/1ppb4/3n1PQ1/2KP4/PP6/2R1R3 b - - 1 27,black,h1e1,c7a5 b2b4 a5b4,Qa5+ b4 Qxb4#,1755,95,16160,https://lichess.org/training/01mLC
+01mxD,mateIn2,rn3rk1/p1b2ppp/1p1qp3/1P1p2n1/3P4/PN1QPN2/5PPP/R3BRK1 b - - 0 17,black,b4b5,g5f3 g2f3 d6h2,Nxf3+ gxf3 Qxh2#,1135,98,2161,https://lichess.org/training/01mxD
+01q3y,mateIn2,rnb2r2/ppp2B1k/3p3p/2b4Q/4P3/3P4/Pq1NKPPP/8 w - - 0 15,white,a1b2,h5g6 h7h8 g6h6,Qg6+ Kh8 Qxh6#,1154,97,7658,https://lichess.org/training/01q3y
+01qh2,mateIn2,r1b1r1k1/pp1p1Npp/2p2q2/2bB3Q/8/3P4/PPP2PPP/R1B2RK1 b - - 0 12,black,c4d5,f6f2 g1h1 f2f1,Qxf2+ Kh1 Qxf1#,1880,95,19179,https://lichess.org/training/01qh2
+01rH2,mateIn2,r4rk1/pp1q1p2/2np2pP/2p5/2B1PB1b/5P1b/PPP3Q1/R3R1K1 w - - 0 21,white,f5h3,g2g6 g8h8 g6g7,Qxg6+ Kh8 Qg7#,1483,92,971,https://lichess.org/training/01rH2
+01t6f,mateIn2,r4rk1/2qb2pp/p2bp3/1p2nN2/1P2Q3/P1n3N1/2B2PPP/R1B2RK1 w - - 0 22,white,d5c3,f5h6 g7h6 e4h7,Nh6+ gxh6 Qxh7#,1896,96,13766,https://lichess.org/training/01t6f
+01tol,mateIn2,4nrk1/2pR2pp/8/p4p2/P5QP/1q6/1B4P1/1K6 w - - 0 28,white,f6f5,d7g7 e8g7 g4g7,Rxg7+ Nxg7 Qxg7#,1386,92,674,https://lichess.org/training/01tol
+01tyT,mateIn2,8/5p2/8/2Q3pk/PP4qp/6P1/5PKP/8 b - - 3 48,black,d6c5,h4h3 g2f1 g4d1,h3+ Kf1 Qd1#,1313,94,656,https://lichess.org/training/01tyT
+01w3s,mateIn2,r4r1k/ppp1q1p1/6p1/5Q2/2B5/2P5/P1P2PPP/2KR4 w - - 0 22,white,h7g6,f5h3 e7h4 h3h4,Qh3+ Qh4 Qxh4#,1171,98,5994,https://lichess.org/training/01w3s
+01wIv,mateIn2,3r4/p5R1/8/2p2p1k/4rB2/1KP2bR1/PP3P2/8 b - - 4 40,black,c4b3,f3d1 b3a3 e4a4,Bd1+ Ka3 Ra4#,1648,98,6536,https://lichess.org/training/01wIv
+01wS5,mateIn2,b5rk/6p1/1qpQR2p/5p2/3P4/5P2/1P4PP/6K1 w - - 0 33,white,a6b6,e6h6 g7h6 d6h6,Rxh6+ gxh6 Qxh6#,929,99,3084,https://lichess.org/training/01wS5
+01xnx,mateIn2,7k/ppp3p1/1b4qp/8/1P3R2/PQ6/2bBrPPP/6K1 w - - 0 26,white,f5c2,f4f8 h8h7 b3g8,Rf8+ Kh7 Qg8#,991,91,639,https://lichess.org/training/01xnx
+01ySx,mateIn2,3r2k1/p4q1p/1p4p1/4Q3/1P2p3/P3P3/3r1PPP/2R1R1K1 b - - 1 27,black,b2e5,f7f2 g1h1 f2g2,Qxf2+ Kh1 Qxg2#,940,96,2716,https://lichess.org/training/01ySx
+01z9G,mateIn2,2kr1b1r/pp1n1pp1/2p1pnp1/8/2Bq1BP1/2N2Q1P/PPP2P2/2K1R2R w - - 0 16,white,b6d4,f3c6 b7c6 c4a6,Qxc6+ bxc6 Ba6#,1029,89,2500,https://lichess.org/training/01z9G
+020Jm,mateIn2,2N5/1b4kp/p2P2p1/5p2/3Rpq2/1Q5P/PPr3P1/3R2K1 b - - 0 32,black,b6c8,f4f2 g1h2 f2g2,Qf2+ Kh2 Qxg2#,1099,100,572,https://lichess.org/training/020Jm
+021Dc,mateIn2,r2q1rk1/pbp2pb1/1p1pp1p1/n5n1/3BP3/P1NP3Q/BPP2PP1/R3K2R w KQ - 0 15,white,h7g5,h3h8 g7h8 h1h8,Qh8+ Bxh8 Rxh8#,1601,94,3010,https://lichess.org/training/021Dc
+021GH,mateIn2,8/pp4Q1/3R3p/7k/2P4n/4P2P/5qPK/8 b - - 0 37,black,g8g7,h4f3 h2h1 f2e1,Nf3+ Kh1 Qe1#,1304,92,2225,https://lichess.org/training/021GH
+022ib,mateIn2,2kr4/2p2pp1/8/1R2PP1p/6n1/8/1Q4PP/3q2BK b - - 2 28,black,e2b2,d1g1 h1g1 d8d1,Qxg1+ Kxg1 Rd1#,1526,96,29732,https://lichess.org/training/022ib
+023E4,mateIn2,1r5N/1p2R1bp/p2k4/2pN3B/2Pn1P2/8/b5PP/6K1 w - - 2 26,white,d7d6,h8f7 d6c6 e7c7,Nf7+ Kc6 Rc7#,1354,95,16047,https://lichess.org/training/023E4
+024CM,mateIn2,r3r1k1/pp3pp1/5Q1p/2b1q3/8/4PP1P/P2PKP2/6RR w - - 1 20,white,d5e5,g1g7 g8h8 f6h6,Rxg7+ Kh8 Qxh6#,1535,93,1424,https://lichess.org/training/024CM
+0265C,mateIn2,6k1/2p1r3/1p1p2p1/p2P2N1/P1P3PQ/3bq2P/5R1K/8 w - - 1 41,white,f5d3,f2f8 g8f8 h4h8,Rf8+ Kxf8 Qh8#,1453,94,12432,https://lichess.org/training/0265C
+026wE,mateIn2,1rbr2k1/ppN2ppp/3p4/4R2q/8/1B4Q1/PPP2PPP/3R2K1 b - - 0 19,black,e1e5,h5d1 e5e1 d1e1,Qxd1+ Re1 Qxe1#,924,96,1824,https://lichess.org/training/026wE
+0279c,mateIn2,r3k2r/pp1bbpR1/1q2p2p/3p3Q/4n3/2NB1P1P/PPPB1P2/R3K3 b Qkq - 2 17,black,h4h5,b6f2 e1d1 f2d2,Qxf2+ Kd1 Qxd2#,1233,92,1016,https://lichess.org/training/0279c
+028B5,mateIn2,2r5/kpQ2p2/r2R3p/4pb2/2N1q3/8/PP3P1P/K1R5 w - - 4 28,white,h8c8,d6a6 a7a6 c7a5,Rxa6+ Kxa6 Qa5#,1332,94,27928,https://lichess.org/training/028B5
+028W0,mateIn2,1k6/1p4p1/1pp1p3/8/5q2/Q4P1p/PPP3r1/1K1R4 w - - 0 32,white,h4h3,d1d8 b8c7 a3e7,Rd8+ Kc7 Qe7#,1382,93,5786,https://lichess.org/training/028W0
+029mV,mateIn2,8/8/5k2/1R4p1/3P2K1/6R1/3r2b1/8 b - - 0 37,black,b4b5,d2d4 g4h5 d4h4,Rxd4+ Kh5 Rh4#,965,97,4147,https://lichess.org/training/029mV
+02AKn,mateIn2,7k/p4Qqp/3b2p1/3B4/8/5RP1/PP3P1K/2r5 b - - 0 42,black,g2g3,g7h6 h2g2 h6h1,Qh6+ Kg2 Qh1#,966,99,1640,https://lichess.org/training/02AKn
+02BZl,mateIn2,2k5/2p2B2/Kp3Q1p/4p3/1B2P3/3r1Pr1/P1q5/R2R4 b - - 0 30,black,b5a6,c2a4 b4a5 a4a5,Qa4+ Ba5 Qxa5#,1156,95,3042,https://lichess.org/training/02BZl
+02Cq3,mateIn2,r1k4r/1p1nQ1p1/p4p2/1N3P1p/3P4/2P5/q5PP/4R2K w - - 0 26,white,a7a6,e7e8 h8e8 e1e8,Qe8+ Rxe8 Rxe8#,1551,95,18538,https://lichess.org/training/02Cq3
+02D70,mateIn2,1r4k1/pr2Bpp1/2p3b1/3n4/N1B5/P4P2/KP5P/R5R1 b - - 0 24,black,g5e7,b7b2 a4b2 d5c3,Rxb2+ Nxb2 Nc3#,1797,93,1536,https://lichess.org/training/02D70
+02DgT,mateIn2,3r3r/4kp2/4p1p1/4P3/2Q2P2/4q3/P5PP/2R2R1K b - - 2 27,black,g1h1,h8h2 h1h2 d8h8,Rxh2+ Kxh2 Rh8#,1246,92,1315,https://lichess.org/training/02DgT
+02DwR,mateIn2,k7/P7/1K6/1N6/2n5/4p1p1/8/8 w - - 2 60,white,d2c4,b6a6 e3e2 b5c7,Ka6 e2 Nc7#,1542,96,31257,https://lichess.org/training/02DwR
+02EhR,mateIn2,3rk2r/pQ3pp1/4p3/4P2p/q2n3P/P3B3/5PP1/R4RK1 b k - 0 20,black,e4b7,d4e2 g1h1 a4h4,Ne2+ Kh1 Qxh4#,997,95,3638,https://lichess.org/training/02EhR
+02FvD,mateIn2,3R4/5k1p/4p1p1/4q3/pr4PP/2P5/5P2/K2R4 w - - 0 32,white,g7f7,d1d7 f7f6 d8f8,R1d7+ Kf6 Rf8#,1135,92,683,https://lichess.org/training/02FvD
+02GG8,mateIn2,4r3/K1B4R/P1kP2p1/8/8/r5P1/7P/8 b - - 0 41,black,a5a6,a3a6 a7a6 e8a8,Rxa6+ Kxa6 Ra8#,1587,92,4995,https://lichess.org/training/02GG8
+02HLs,mateIn2,8/6k1/8/3Bq3/2p5/2P2Rp1/1P4P1/5R1K b - - 0 43,black,f7d5,e5h5 h1g1 h5h2,Qh5+ Kg1 Qh2#,1183,98,2439,https://lichess.org/training/02HLs
+02HX9,mateIn2,rn4rk/pp3p2/4p2p/4N2N/3p4/P7/1PP5/2K3R1 w - - 4 27,white,f8g8,e5f7 h8h7 h5f6,Nxf7+ Kh7 Nf6#,1257,87,798,https://lichess.org/training/02HX9
+02I9K,mateIn2,6k1/4Q1n1/4p3/p7/1p6/1Pq5/PB3P2/K7 b - - 4 40,black,c1b2,c3e1 b2c1 e1c1,Qe1+ Bc1 Qxc1#,932,96,992,https://lichess.org/training/02I9K
+02IiD,mateIn2,r5kr/5N1p/p1q3p1/3np3/4R3/b1P5/1P4PP/2B2R1K w - - 0 30,white,f8a3,f7h6 g8g7 f1f7,Nh6+ Kg7 Rf7#,1180,96,22243,https://lichess.org/training/02IiD
+02Jjx,mateIn2,2r2k2/p4p2/1p2p2P/6QP/2r1P3/2q5/P7/1K1R3R w - - 3 30,white,g8f8,d1d8 c8d8 g5d8,Rd8+ Rxd8 Qxd8#,1526,98,3379,https://lichess.org/training/02Jjx
+02L8F,mateIn2,6r1/1p2kp2/p1r1p3/4B2p/4b3/P5P1/1PPR3P/2K2R2 w - - 4 26,white,e8e7,e5f6 e7f8 d2d8,Bf6+ Kf8 Rd8#,1009,99,799,https://lichess.org/training/02L8F
+02LIr,mateIn2,1k6/1p6/6p1/2q1P2p/4Q1n1/1P4P1/P1P3KP/4R3 b - - 6 36,black,g1g2,c5f2 g2h3 f2h2,Qf2+ Kh3 Qxh2#,1089,100,1038,https://lichess.org/training/02LIr
+02LST,mateIn2,8/R1P5/7k/3n3p/P5p1/4P1P1/r4PKP/8 b - - 0 39,black,c6c7,d5e3 g2h1 a2a1,Nxe3+ Kh1 Ra1#,1278,92,625,https://lichess.org/training/02LST
+02LXB,mateIn2,1br1r1k1/p1qb1ppp/5n2/1p1N4/1P1P3n/3QPN1P/3BBPP1/2R2RK1 b - - 0 20,black,c3d5,h4f3 g2f3 c7h2,Nxf3+ gxf3 Qh2#,1584,94,4405,https://lichess.org/training/02LXB
+02MTH,mateIn2,6kr/pp6/7p/3P4/6nb/NQP5/PP4PP/4rRK1 b - - 2 28,black,f7f1,h4f2 g1h1 e1f1,Bf2+ Kh1 Rxf1#,1111,97,816,https://lichess.org/training/02MTH
+02Mh7,mateIn2,1r1q1rk1/2p5/3pbnpP/4p3/p3P3/P2PP3/1P4Q1/2KR3R w - - 0 26,white,b3e6,g2g6 g8h8 g6g7,Qxg6+ Kh8 Qg7#,949,97,766,https://lichess.org/training/02Mh7
+02MnG,mateIn2,8/8/7R/P5p1/7P/3R1P1K/5kr1/3b4 b - - 0 49,black,d5d3,g5g4 f3g4 d1g4,g4+ fxg4 Bxg4#,1808,93,845,https://lichess.org/training/02MnG
+02Mt2,mateIn2,6k1/R5Np/8/5p2/5P2/5RP1/P2r3n/5BK1 b - - 0 32,black,e6g7,h2f3 g1h1 d2h2,Nxf3+ Kh1 Rh2#,901,94,1170,https://lichess.org/training/02Mt2
+02MvQ,mateIn2,2kr3r/pppn1ppp/8/8/3P2n1/5N1q/PPP1BN2/R1BQR1K1 b - - 0 20,black,e4f2,h3g3 g1f1 g3f2,Qg3+ Kf1 Qxf2#,1612,96,25467,https://lichess.org/training/02MvQ
+02NrU,mateIn2,r4r1k/1pq3p1/2pbp1p1/p3P1N1/8/2P1PQ2/PP4P1/2K5 w - - 0 21,white,g8h8,f3h3 h8g8 h3h7,Qh3+ Kg8 Qh7#,1192,100,1095,https://lichess.org/training/02NrU
+02Nya,mateIn2,3k3r/pp3Bb1/2npQ2p/q5p1/5p2/8/PPP2BPP/3N2K1 w - - 0 21,white,c7d6,e6d6 d8c8 f7e6,Qxd6+ Kc8 Be6#,1098,100,1987,https://lichess.org/training/02Nya
+02Oc8,mateIn2,8/Q5p1/4pk2/p2q4/P1pn4/8/5PPP/3R2K1 b - - 3 29,black,a1d1,d4e2 g1f1 d5d1,Ne2+ Kf1 Qxd1#,1118,94,1106,https://lichess.org/training/02Oc8
+02Pjf,mateIn2,5R1r/ppk5/1n3p2/2N1pB2/6P1/5K2/P6r/3R4 b - - 4 37,black,f2f3,h8h3 f3e4 h2e2,R8h3+ Ke4 Re2#,1129,100,728,https://lichess.org/training/02Pjf
+02QDV,mateIn2,4nrk1/5p1p/6pQ/p4N2/1p2P3/5K1P/PPr1B3/6q1 w - - 0 34,white,b6g1,f5e7 g8h8 h6f8,Ne7+ Kh8 Qxf8#,1376,93,1139,https://lichess.org/training/02QDV
+02QKd,mateIn2,6k1/1p1p1ppp/1P2p3/2r5/6n1/7q/1PPPPP1P/R1BQ1nK1 w - - 1 19,white,c8c5,a1a8 c5c8 a8c8,Ra8+ Rc8 Rxc8#,955,96,2031,https://lichess.org/training/02QKd
+02SDA,mateIn2,r2q2rk/1bpnpp2/pp1p1n2/4P1QP/3P4/2NB4/PPP2PP1/R3K2R w KQ - 1 16,white,f8g8,g5h6 f6h7 h6h7,Qh6+ Nh7 Qxh7#,1061,87,563,https://lichess.org/training/02SDA
+02T16,mateIn2,3r2k1/5rp1/7p/4Q3/P1P1p1qP/1PB2bR1/5P1K/R7 b - - 0 34,black,g1g3,g4h4 g3h3 h4f2,Qxh4+ Rh3 Qxf2#,1184,93,1296,https://lichess.org/training/02T16
+02TfH,mateIn2,rnbqk2r/pp2b3/2p1p1pp/3pN2Q/3P1P2/8/PPPN1PPP/R3K2R w KQkq - 0 11,white,f7g6,h5g6 e8f8 g6f7,Qxg6+ Kf8 Qf7#,1087,89,528,https://lichess.org/training/02TfH
+02VgX,mateIn2,r1bq2k1/5R2/pp2p2b/2ppN3/3P4/3B4/PPP3PP/6K1 w - - 0 25,white,g7h6,d3h7 g8h8 e5g6,Bh7+ Kh8 Ng6#,1039,94,2335,https://lichess.org/training/02VgX
+02WG2,mateIn2,1r2r2k/pp2Np1p/6p1/2p1b1Q1/8/8/PPP2PK1/3q4 w - - 0 24,white,d4e5,g5e5 f7f6 e5f6,Qxe5+ f6 Qxf6#,1153,88,1852,https://lichess.org/training/02WG2
+02Wym,mateIn2,r1b1r1k1/ppp2ppp/1n6/8/3qNPQ1/6P1/P5BP/R3RK2 w - - 4 19,white,d7b6,e4f6 g8h8 e1e8,Nf6+ Kh8 Rxe8#,1318,92,1156,https://lichess.org/training/02Wym
+02X70,mateIn2,5rk1/5ppp/rn6/q1Q3P1/1p5P/1P6/P3R3/1K1R4 w - - 3 28,white,a3a5,c5f8 g8f8 d1d8,Qxf8+ Kxf8 Rd8#,1089,94,1063,https://lichess.org/training/02X70
+02XHQ,mateIn2,4k2r/3pq2p/7Q/2p2p2/2N5/2Pp3N/P2K1PPP/R7 b k - 0 23,black,h1a1,e7e2 d2c1 e2c2,Qe2+ Kc1 Qc2#,991,90,1449,https://lichess.org/training/02XHQ
+02YCM,mateIn2,4rrk1/2p2pbp/1p6/4PNNp/3q1P2/pP1P3P/P2Q4/2KR3R b - - 0 23,black,g3f5,d4a1 c1c2 a1b2,Qa1+ Kc2 Qb2#,1341,99,3446,https://lichess.org/training/02YCM
+02YGv,mateIn2,1r3rk1/p7/2Q3pp/3p4/7P/4q3/2PR4/2K3R1 w - - 4 27,white,e4e3,c6g6 g8h8 g6g7,Qxg6+ Kh8 Qg7#,1371,97,6429,https://lichess.org/training/02YGv
+02a72,mateIn2,4R3/6Q1/2p5/7p/1P4nq/3P3P/2Pk1rP1/5RK1 b - - 2 35,black,b8e8,f2f1 g1f1 h4f2,Rxf1+ Kxf1 Qf2#,1728,93,4265,https://lichess.org/training/02a72
+02dCg,mateIn2,8/rR4pk/8/6PK/r7/7P/8/8 w - - 2 42,white,a6a7,g5g6 h7h8 b7b8,g6+ Kh8 Rb8#,993,88,565,https://lichess.org/training/02dCg
+02dZy,mateIn2,8/6kr/3Q2p1/3p4/4b1P1/2P2r1P/PP3P1K/5R2 b - - 2 42,black,c6d6,f3h3 h2g1 h3h1,Rfxh3+ Kg1 Rh1#,1680,91,813,https://lichess.org/training/02dZy
+02dgL,mateIn2,r1b2r1k/p2n3p/2p1B1pQ/q2p2B1/4p3/2P5/P1P4P/R3K2R w KQ - 1 21,white,d8a5,h6f8 d7f8 g5f6,Qxf8+ Nxf8 Bf6#,1526,89,1426,https://lichess.org/training/02dgL
+02fdp,mateIn2,4r2k/p1p3p1/Q6p/8/3q4/3B4/P1P2PPP/3KR3 b - - 1 26,black,h1e1,d4a1 d1d2 a1e1,Qa1+ Kd2 Qxe1#,1340,99,2846,https://lichess.org/training/02fdp
+02g7h,mateIn2,2kr1Q2/pR4pp/2p1r3/N2n4/3q4/6P1/P4PKP/8 w - - 12 32,white,d6d8,b7b8 c8b8 f8d8,Rb8+ Kxb8 Qxd8#,1549,93,592,https://lichess.org/training/02g7h
+02g8I,mateIn2,5rk1/3nQ1pp/1qp1n3/pp2p3/4P3/N1PP2RP/P1B3P1/7K b - - 4 25,black,g5e7,f8f1 h1h2 b6g1,Rf1+ Kh2 Qg1#,912,93,2668,https://lichess.org/training/02g8I
+02gM8,mateIn2,4k1r1/8/p7/2pP2b1/P5p1/7p/2BNr1PP/R3R2K b - - 1 34,black,f1e1,h3g2 h1g1 g5e3,hxg2+ Kg1 Be3#,1563,94,2918,https://lichess.org/training/02gM8
+02gZJ,mateIn2,6k1/p4p1p/8/2bB2p1/4r1P1/5Q1P/PP3PK1/4q3 w - - 0 38,white,e7e4,f3f7 g8h8 f7g8,Qxf7+ Kh8 Qg8#,1192,94,585,https://lichess.org/training/02gZJ
+02hB2,mateIn2,r7/5p2/7p/3R2p1/6P1/2k1P2P/5r2/1K1B3R b - - 2 37,black,a1b1,f2b2 b1c1 a8a1,Rb2+ Kc1 Ra1#,1068,92,15620,https://lichess.org/training/02hB2
+02kCY,mateIn2,8/8/8/7p/p1b4k/P6P/2p3P1/2B3K1 w - - 8 47,white,g3h4,g1h2 c4f1 g2g3,Kh2 Bf1 g3#,1460,95,36331,https://lichess.org/training/02kCY
+02l1m,mateIn2,r5k1/p3rppb/7p/1ppQn1q1/3p4/P2P4/BPP1N3/R3K2R w KQ - 2 24,white,e8e7,d5a8 e7e8 a8e8,Qxa8+ Re8 Qxe8#,1104,87,811,https://lichess.org/training/02l1m
+02ljf,mateIn2,2kr2n1/pppnqp2/6p1/4p2r/3BNP1p/3P1Q1P/P1P3B1/R5K1 w - - 0 17,white,d6e5,e4d6 c7d6 f3b7,Nd6+ cxd6 Qxb7#,1603,100,1042,https://lichess.org/training/02ljf
+02luq,mateIn2,6r1/2pk1p2/p7/1p1PQP2/8/2P4q/P1B4R/4R2K b - - 1 32,black,e2h2,h3f3 h2g2 f3g2,Qf3+ Rg2 Qxg2#,1144,96,5321,https://lichess.org/training/02luq
+02mvf,mateIn2,3r4/1Q3ppk/1p2q2p/1R6/2P1p3/1P2P1PP/5P2/3R3K b - - 0 34,black,a1d1,e6h3 h1g1 d8d1,Qxh3+ Kg1 Rxd1#,1389,93,1271,https://lichess.org/training/02mvf
+02mx1,mateIn2,2bk4/1p2b2p/6p1/1B2np2/4p3/2B1P2P/1P3PP1/5K2 w - - 0 35,white,c6e5,c3a5 b7b6 a5b6,Ba5+ b6 Bxb6#,966,97,1387,https://lichess.org/training/02mx1
+02ncI,mateIn2,2k4r/pp3p2/2qP2p1/5p2/1P6/PQ4Kn/2R4P/R7 b - - 0 29,black,f2c2,f5f4 g3g4 f7f5,f4+ Kg4 f5#,1260,95,20987,https://lichess.org/training/02ncI
+02nli,mateIn2,r2q2rk/pp1n2np/2p5/3pPp2/3P1Q1N/8/PPP2PPP/R4RK1 w - f6 0 19,white,f7f5,h4g6 h7g6 f4h6,Ng6+ hxg6 Qh6#,1632,96,22161,https://lichess.org/training/02nli
+02o2h,mateIn2,r5k1/pQp2ppp/5q2/2P5/7r/P3B3/1P2nPPP/R4R1K b - - 0 19,black,d5b7,h4h2 h1h2 f6h4,Rxh2+ Kxh2 Qh4#,1676,91,1256,https://lichess.org/training/02o2h
+02oX3,mateIn2,rn3rk1/p1q2p1p/1pp1pbp1/4P2N/8/7Q/PPP2PPP/3R1bK1 w - - 0 18,white,g7f6,h5f6 g8g7 h3h7,Nxf6+ Kg7 Qxh7#,1013,100,513,https://lichess.org/training/02oX3
+02pdf,mateIn2,r1b3k1/pp5p/2p3r1/3p4/2Pb3q/3P1R2/PP2Q1B1/R4K2 w - - 0 27,white,f4h4,e2e8 g8g7 e8f8,Qe8+ Kg7 Qf8#,1750,96,8148,https://lichess.org/training/02pdf
+02ufd,mateIn2,1r3r2/5qbk/Rp1p2np/2pNp1p1/1PP1P3/3PB1Pb/2Q4P/4R1KB b - - 2 25,black,d2e3,f7f1 e1f1 f8f1,Qf1+ Rxf1 Rxf1#,972,94,1580,https://lichess.org/training/02ufd
+02wWR,mateIn2,rn1kr3/pbpp2pp/1p6/2b1N3/3p1B2/5N2/PPP2PPP/4RRK1 w - - 14 18,white,e7d8,e5f7 d8c8 e1e8,Nf7+ Kc8 Rxe8#,1194,97,2058,https://lichess.org/training/02wWR
+02y7C,mateIn2,r1bqr1k1/p4ppp/5b1B/3pQ2n/8/1PN5/PP3PPP/R3R1K1 w - - 5 19,white,e7f6,e5e8 d8e8 e1e8,Qxe8+ Qxe8 Rxe8#,969,95,706,https://lichess.org/training/02y7C
+02zWb,mateIn2,4r2r/ppp3pp/2b2k2/5pN1/5P2/4R3/PPP4P/2K1R3 w - - 8 24,white,a8e8,e3e6 e8e6 e1e6,Re6+ Rxe6 Rxe6#,1604,94,3339,https://lichess.org/training/02zWb
+02zuS,mateIn2,2r3rk/3R2pp/8/4B2b/2q1p1Q1/8/6PK/8 w - - 0 41,white,g6h5,e5g7 g8g7 g4g7,Bxg7+ Rxg7 Qxg7#,1159,96,18612,https://lichess.org/training/02zuS
+030o8,mateIn2,5r1k/6p1/p1R5/1p4PP/6R1/P5K1/5r2/8 b - - 1 39,black,g2g3,f8f3 g3h4 f2h2,R8f3+ Kh4 Rh2#,928,97,849,https://lichess.org/training/030o8
+0339q,mateIn2,8/2pbb2p/3k4/2p2pP1/2PpB3/1P1N1K2/r6P/2B5 w - - 4 38,white,e5d6,c1f4 d6e6 e4d5,Bf4+ Ke6 Bd5#,1317,94,2433,https://lichess.org/training/0339q
+033jV,mateIn2,8/2p3k1/2Pp2P1/2pP1p2/5P1Q/P2q4/7K/4q3 w - - 0 58,white,e2e1q,h4h7 g7f6 h7f7,Qh7+ Kf6 Qf7#,1167,97,1050,https://lichess.org/training/033jV
+034rS,mateIn2,2r1k2r/5pbp/1Q4p1/Bp6/2q1p3/8/PP3PPP/1K1RR3 w k - 0 26,white,e5e4,d1d8 c8d8 b6d8,Rd8+ Rxd8 Qxd8#,1124,96,3991,https://lichess.org/training/034rS
+035m4,mateIn2,4r3/5k2/6R1/5PP1/6K1/r7/4p3/4R3 b - - 1 37,black,f3g4,e8e4 g4h5 a3h3,Re4+ Kh5 Rh3#,1165,100,2145,https://lichess.org/training/035m4
