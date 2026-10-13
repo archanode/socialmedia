@@ -375,6 +375,9 @@ def first_comment_for_post(
         post_id = (parse_qs(urlsplit(url).query).get(config.per_post_param) or [None])[0]
         if post_id:
             for extra in config.extra_links:
-                link = build_attribution_url(extra["base_url"], post_id, param=extra["per_post_param"])
+                # `per_post_param: none` = a plain link (an app-store URL with
+                # no SDK to read a parameter: adding one would track nothing).
+                link = (extra["base_url"] if extra["per_post_param"].lower() == "none"
+                        else build_attribution_url(extra["base_url"], post_id, param=extra["per_post_param"]))
                 lines.append(f"{extra['label']} {link}")
     return "\n".join(lines)

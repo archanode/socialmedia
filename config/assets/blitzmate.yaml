@@ -1,0 +1,346 @@
+# =============================================================================
+#  Blitzmate -- asset record (fifth asset). Built 2026-10-13.
+# =============================================================================
+#
+# Sources, both delivered 2026-10-13:
+#   * creatives/Blitzmate/BLITZMATE_GAME_SOURCE.md -- the developer session's
+#     source pack; every fact cites a path in the Blitzmate repo.
+#   * blitzmate/blitzmate-marketing.md -- the operator's SEO system's research
+#     brief, every claim evidence-tagged [V]/[E]/[M]/[F].
+# Operator answers 2026-10-13: chess-first (no stakes/pot/coins in posts);
+# Cburnett pieces with credit; UTM tracking to the browser game; budget as GRS;
+# 2 posts per channel per day; fully automatic; credit name "Blitzmate".
+#
+# THE ONE RULE THAT MATTERS MOST. Blitzmate's product is coin-staked speed
+# chess (winner takes the pot) rated 13+. Apple calls "betting or wagering
+# without using real money" simulated gambling (18+ when frequent); Meta and
+# TikTok restrict social-casino-style ads to 18+; Bingo Blitz was sued by the
+# Washington AG in Feb 2026 [V, marketing brief 5.6]. So posts sell the CHESS --
+# speed, skill, puzzles, real opponents, the clock -- and never the stake.
+
+slug: blitzmate
+name: "Blitzmate"                     # operator 2026-10-13: the credit name
+vertical: "Mobile and web gaming -- real-time 1v1 speed chess"   # [V] store categories Board/Strategy
+one_liner: "Speed chess -- bullet, blitz and rapid -- against real people, in the browser or on iOS and Android."
+status: active
+
+# Items publish to every channel whose platform supports the format, so the
+# per-platform split is what gives each channel 14 a week (2 a day) -- the
+# REQ-012 band-legal values, as for the other assets.
+channel_posts_per_week: {instagram: 8, facebook: 6}
+
+goal: installs
+goal_priority:
+  1: browser_plays            # clicks to play.blitzmate.co (the only tracked path: UTM + GA4)
+  2: channel_followers        # both channels are brand new
+  3: post_engagement
+
+monthly_budget_cap: 500       # operator 2026-10-13: "same like the gin rummy super"
+monthly_budget_currency: EUR
+autonomy_level: unattended    # operator 2026-10-13: fully automatic; applied with ops.set_autonomy
+
+qa_vision_notes: >-
+  This is Blitzmate, a chess game. Images show a real chess board and chess
+  pieces drawn from the game's own art: standard Staunton-style pieces (the
+  Cburnett set), each piece a single clean symbol -- that is correct, not
+  garbled. Square coordinates (a-h, 1-8) may be printed small along the edges.
+  The board uses the game's flat light and dark squares; a softly tinted
+  square marks the last move. Judge the headline and panels for text quality.
+
+# ---------------------------------------------------------------- voice
+voice:
+  adjectives: [direct, confident, short, energetic, competitive]
+  anti_adjectives: [hype, condescending, salesy, gambling-adjacent, childish]
+  notes: |
+    [V-owner, brief 5.3] "Direct, confident and short. Energetic, not hype."
+    Write like a strong club player talking to a friend: competitive, never
+    condescending. Short sentences, active voice, American English. Preferred
+    words: "speed chess", "bullet", "blitz", "rapid", "time control",
+    "increment", "real opponents". Don't explain how the pieces move except in
+    beginner content. Say "rating", never "Elo" (the system is Glicko).
+
+audience: |
+  [V-owner] Chess players who want fast games against real people: intermediate
+  players who already know the rules and the bullet / blitz / rapid time
+  controls; many play on their phone. Blitzmate's own audience data: UNKNOWN
+  (no reviews yet, Play "10+" installs). Owner's target markets: US, DE, GB,
+  CA, AU, IE, NZ, RU, KZ, BY, UA.
+audience_evidence:
+  age_profile: null
+  gender_profile: null
+  note: "Category proxies (Chess.com / Lichess) only; nothing measured for Blitzmate. Treat every audience claim as [M]."
+
+content_pillars:
+  - id: tactics_in_ten_seconds
+    what: "One position, find the move: mate in 1, mate in 2, the winning tactic. Real board, real pieces."
+    why: "[V] Lichess daily-puzzle prompts; [M] tactic reels in Chess.com's mix. Zero stake surface."
+  - id: speed_chess_moments
+    what: "Bullet scrambles, clock drama, the last-second save -- the feel of fast chess."
+    why: "[M] Fits the core product; scramble and tilt language recurs in the audience's own words."
+  - id: fair_play_and_server_clock
+    what: "Real opponents, no bots in ranked play, server-side clocks and validation."
+    why: "[M] Answers the audience's top frustrations (lag, cheaters). Claims limited to 5.5's list."
+  - id: challenge_a_friend
+    what: "Challenge anyone by username; settle it over the board."
+    why: "[V] product feature; 'play chess with friends' has search demand."
+  - id: chess_culture
+    what: "Relatable humour: tilt, rating swings, 'one more game', the bullet player's habits."
+    why: "[M] Chess.com's meme-led approach. Never mean about real people; never 'addiction' as a selling point."
+
+# ---------------------------------------------------------------- compliance
+never_say:
+  real_world_value:
+    terms:
+      - "win money"
+      - "win real money"
+      - "cash out"
+      - "cash prize"
+      - "real prizes"
+      - "earn money"
+      - "make money"
+      - "side hustle"
+      - "withdraw"
+      - "redeem"
+      - "payout"
+    rule: >-
+      False -- coins have no cash value and cannot be withdrawn or exchanged
+      [V]. ASA ruling on Mobee Co Ltd (2024); FTC deception rules.
+  wagering_language:
+    terms:
+      - "bet"
+      - "betting"
+      - "wager"
+      - "gamble"
+      - "gambling"
+      - "jackpot"
+      - "all-in"
+      - "double or nothing"
+      - "casino"
+      - "odds"
+      - "luck"
+      - "lucky"
+      - "chance"
+      - "stake"
+      - "stakes"
+      - "pot"
+      - "winner takes"
+      - "real stakes"
+    rule: >-
+      Operator 2026-10-13: chess-first -- no stakes, pot or coins in posts.
+      Apple defines simulated gambling as "betting or wagering without using
+      real money" [V]; the developer's own copy rules ban bet/gambling/casino/
+      odds/luck/chance [dev note].
+  coin_language:
+    terms:
+      - "coins"
+      - "coin"
+      - "free coins"
+      - "coin pack"
+      - "coin match"
+    rule: >-
+      Chess-first: the currency never appears in a post. (The research brief's
+      "coin match" wording is for the owner's own copy, not this system's.)
+  outcome_promises:
+    terms:
+      - "guaranteed win"
+      - "win more"
+      - "always win"
+      - "free forever"
+    rule: "Brand guide [V-owner]; CAP 5.6.3; Apple 5.6."
+  health_and_cognition:
+    terms:
+      - "makes you smarter"
+      - "boosts iq"
+      - "raises iq"
+      - "prevents alzheimer"
+      - "better grades"
+      - "brain training"
+    rule: "FTC v. Lumosity (2016). '[F] chess makes you smarter' is folklore and excluded."
+  cheating_adjacent:
+    terms:
+      - "copilot"
+      - "ai assistant"
+      - "move suggestions"
+      - "engine help"
+    rule: "Name trap [brief 4.2]: ChessMate – Chess AI Copilot is a cheating aid. Never pun on mate = assistant."
+  claims_and_counts:
+    terms:
+      - "elo"
+      - "players online"
+      - "million players"
+      - "#1 chess"
+      - "best chess app"
+    rule: >-
+      No player counts, rankings or review scores [V-owner]. Say "rating", not
+      "Elo" -- the system is Glicko [dev pack].
+  engagement_bait:
+    terms:
+      - "tag a friend"
+      - "tag someone"
+      - "comment below"
+      - "drop a"
+      - "vote"
+      - "like if"
+      - "share if"
+    rule: "Meta Content Distribution Guidelines demote engagement bait [V]. Ask a real question instead."
+
+gambling_positioning:
+  may_lean_on:
+    - "speed chess -- bullet, blitz and rapid"
+    - "real opponents, not bots"
+    - "every move and every clock checked on the server"
+    - "twelve time controls, from 1+0 to 15+5"
+    - "separate ratings for bullet, blitz and rapid"
+    - "challenge anyone by username"
+    - "play in your browser, on iPhone or on Android"
+    - "free to play"
+    - "skill decides every game"
+    - "think fast, mate faster"
+  must_never_imply:
+    - "that anything won in Blitzmate has real-world value"
+    - "that players stake, bet or wager anything"
+    - "that a game is decided by chance"
+    - "that coins can be bought, won, gifted, traded or redeemed"
+    - "urgency or pressure to buy -- countdowns, expiring offers"
+    - "that Blitzmate is for children"
+    - "anything resembling Bingo Blitz or social-casino coin imagery"
+  casino_word_policy:
+    blocked_terms_social:
+      - "casino"
+      - "jackpot"
+      - "bet"
+      - "wager"
+      - "stake"
+      - "pot"
+      - "odds"
+      - "slots"
+      - "spin to win"
+      - "loot box"
+      - "coin shower"
+    rule: >-
+      Chess-first everywhere (operator 2026-10-13). The board, the pieces, the
+      clock, the rating and the opponent may appear; the stake picker, the
+      "Pot {n}" label, the coin glyph, the wallet and the store may not.
+
+age_rating:
+  effective: "13+ (Apple 13+; website 13+; Google Play shows 'Everyone' -- unresolved, brief 7.2)"
+  consequence:
+    min_target_age: 13
+    creative_rule: >-
+      Never child-appealing: no cartoon mascots, school settings, or people who
+      look under 18 (under 25 near anything game-of-chance-like) -- COPPA,
+      CAP Code 5 / 16.3.12-14, Google Play target-audience rules [V]. Adult
+      chess culture only.
+
+# Every caption carries the piece credit: the Cburnett set is CC BY-SA 3.0 and
+# most posts show it (operator 2026-10-13: "Use them + credit").
+mandatory_creative_footer: "Chess pieces: Cburnett (CC BY-SA 3.0)"
+
+topics_off_limits:
+  - "the stake picker, the pot, the wallet, the store, coin packs or the offerwall"
+  - "lag, disconnects or cheating shown as happening (frustration content is fine as humour about OTHER apps' habits, never naming them)"
+  - "competitors by name (brand guide: no disparaging competitors)"
+  - "player counts, rankings, review scores"
+  - "the anti-cheat and audit-ledger claims until the owner confirms them (brief 5.5)"
+  - "the lag-protection claim until there is product proof (brief 5.5)"
+
+# ---------------------------------------------------------------- channels
+channels:
+  - platform: facebook
+    handle: "Blitzmate - speed chess"
+    zernio_account: "6ace61ea5bf793eefca7227f"     # [V] Zernio, 2026-10-13
+    url: "https://www.facebook.com/profile.php?id=61594957277320"
+    status: active
+    disclosure_via: caption
+    link_in_caption: false
+    link_in_first_comment: true
+  - platform: instagram
+    handle: "@blitzmatespeedchess"
+    zernio_account: "6ace6248d745882f1145d8ae"     # [V] Zernio, 2026-10-13
+    url: "https://www.instagram.com/blitzmatespeedchess/"
+    status: active
+    disclosure_via: caption
+    link_in_caption: false
+    link_in_first_comment: true
+    note: >-
+      Connected through Instagram Login (2026-10-13: the audio catalogue
+      answered 400), so Reels get the baked soundtrack but no trending audio
+      until the operator reconnects it with Facebook Login.
+
+lane_mix:
+  image: 1.0      # the chess image templates first; a video lane follows (real captures or animated boards)
+  video: 0.0
+
+# ---------------------------------------------------------------- attribution
+# No MMP in the app [V dev pack]: the browser game is the only trackable path.
+# Each post's link carries its own utm_content (GA4, consent-gated), and the
+# store links ride along plain.
+attribution:
+  provider: utm
+  base_url: "https://play.blitzmate.co/?utm_source=social&utm_medium=organic&utm_campaign=media_system"
+  per_post_param: utm_content
+  call_to_action: "Play in your browser:"
+  extra_links:
+    - label: "iPhone:"
+      base_url: "https://apps.apple.com/app/blitzmate/id6786650208"
+      per_post_param: none
+    - label: "Android:"
+      base_url: "https://play.google.com/store/apps/details?id=com.blitzmate.app"
+      per_post_param: none
+
+meta:
+  asset_id: blitzmate
+  legal_entity: "Blitzmate"          # operator 2026-10-13 (stores differ: Dan Ghitza / Praxis Studio)
+  support_email: support@blitzmate.co
+  website: https://blitzmate.co
+  store_ids:
+    apple: "id6786650208"
+    google_play: "com.blitzmate.app"
+
+# ---------------------------------------------------------------- competitors
+# Handles only where the publisher's own site or listing links them (brief 4.1).
+competitors:
+  - name: "Chess.com"
+    publisher: "Chess.com"
+    why: "The category default; meme, personality and tactic-reel playbook [M]."
+    verification: "Handles linked from chess.com (brief 4.1)"
+    platform_handles:
+      - { platform: instagram, handle: "@wwwchesscom" }
+  - name: "Lichess"
+    publisher: "lichess.org (non-profit)"
+    why: "Puzzle prompts and feature demos perform [V]; community-first tone."
+    verification: "Handles linked from lichess.org/about [V]"
+    platform_handles:
+      - { platform: instagram, handle: "@lichessdotorg" }
+      - { platform: facebook,  handle: "lichessdotorg" }
+  - name: "Chess Clash (Miniclip)"
+    publisher: "Miniclip"
+    why: "Closest mechanic (arenas with coin prizes). No game-specific accounts."
+    verification: "Miniclip corporate handles linked from miniclip.com [V]"
+    platform_handles:
+      - { platform: instagram, handle: "@miniclip" }
+      - { platform: facebook,  handle: "Miniclip" }
+competitors_unverified:
+  - "Chess Universe (Kings of Games) -- only LinkedIn linked"
+  - "Chess Stars Multiplayer Online (Turbo Labz) -- no handles linked"
+  - "Chess Royale (SayGames) -- handles UNKNOWN"
+competitor_traps:
+  - "Bingo Blitz (Playtika) -- social casino sued by the Washington AG, Feb 2026: never resemble its coin imagery"
+  - "ChessMate – Chess AI Copilot -- a cheating aid: never pun on mate = assistant"
+  - "YouTube/TikTok/X @blitzmate -- exist, NOT official"
+
+research_terms:
+  - "speed chess"
+  - "bullet chess"
+  - "blitz chess"
+  - "live chess"
+  - "chess puzzle"
+  - "chess 1v1"
+  - "play chess with friends"
+
+open_questions:
+  - "Approve the provisional logo lockup (icon + wordmark)."
+  - "Reconnect Instagram in Zernio with Facebook Login for trending Reel audio."
+  - "Google Play rating 'Everyone' vs 13+ (brief 7.2)."
+  - "Anti-cheat / audit-ledger / lag claims: confirm before any post uses them."
+  - "Real gameplay recordings: operator-recorded, or a permission rule for automated two-account capture."

@@ -487,3 +487,19 @@ def test_oliver_comment_carries_play_now_and_the_store_offer_with_one_post_id():
     # Every other asset keeps its single-line comment.
     gin, _ = attribution_for_post("ginrummysuper", uuid, platform="facebook")
     assert "\n" not in first_comment_for_post("ginrummysuper", gin, platform="facebook")
+
+
+def test_blitzmate_comment_tracks_the_browser_game_and_keeps_store_links_plain():
+    """2026-10-13: no MMP in the app -- the browser game is the tracked path."""
+    from generation.attribution import attribution_for_post, first_comment_for_post
+
+    uuid = "11111111-2222-3333-4444-555555555555"
+    url, in_caption = attribution_for_post("blitzmate", uuid, platform="instagram")
+    assert url.startswith("https://play.blitzmate.co/?") and url.endswith(f"&utm_content={uuid}")
+    assert in_caption is False
+    lines = first_comment_for_post("blitzmate", url, platform="instagram").split("\n")
+    assert lines == [
+        f"Play in your browser: {url}",
+        "iPhone: https://apps.apple.com/app/blitzmate/id6786650208",
+        "Android: https://play.google.com/store/apps/details?id=com.blitzmate.app",
+    ]
