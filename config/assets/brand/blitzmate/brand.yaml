@@ -1,0 +1,69 @@
+# Blitzmate brand kit -- built 2026-10-13 from the developer's source pack
+# (creatives/Blitzmate/BLITZMATE_GAME_SOURCE.md §7, citing src/theme/colors.ts,
+# web-invite/public/site.css). The DARK theme is the game's default and the
+# brand's face; light-theme values are in the source pack if a post needs them.
+
+palette:
+  bg_app: "#0E0E11"          # [V] colors.ts bgApp -- screen background
+  surface_card: "#17171B"    # [V] surfaceCard -- cards, chips, rows
+  surface_raised: "#1E1E23"  # [V] surfaceRaised -- secondary buttons
+  accent: "#FF5A4D"          # [V] accentPrimary -- logo "MATE", primary buttons, your clock
+  accent_hot: "#FF7A6E"      # [V] accentPrimaryHot -- active text on red-tinted surfaces
+  text_primary: "#F4F2EE"    # [V] textPrimary -- headings, primary text
+  text_secondary: "#8C8B92"  # [V] textSecondary -- body text
+  positive: "#5BBF8A"        # [V] wins, gains
+  board_light: "#C9C3B6"     # [V] light squares (both themes)
+  board_dark: "#45454D"      # [V] dark squares (both themes)
+  ink: "#0E0E11"             # = bg_app; the dark label colour on coral buttons
+  white: "#FFFFFF"
+
+roles:
+  headline: text_primary
+  body: text_secondary
+  ground_dark: bg_app
+  accent: accent
+
+contrast_standard: "WCAG 2.1, relative luminance, computed not estimated"
+
+# Computed 2026-10-13 with puzzle_card._relative_luminance.
+approved_pairs:
+  - { fg: text_primary,   bg: bg_app,         ratio: 17.24, level: AAA }
+  - { fg: text_primary,   bg: surface_card,   ratio: 15.99, level: AAA }
+  - { fg: text_primary,   bg: surface_raised, ratio: 14.85, level: AAA }
+  - { fg: accent,         bg: bg_app,         ratio: 6.26,  level: AA }
+  - { fg: accent,         bg: surface_card,   ratio: 5.81,  level: AA }
+  - { fg: accent_hot,     bg: bg_app,         ratio: 7.58,  level: AAA }
+  - { fg: text_secondary, bg: bg_app,         ratio: 5.71,  level: AA }
+  - { fg: ink,            bg: accent,         ratio: 6.26,  level: AA }
+  - { fg: ink,            bg: text_primary,   ratio: 17.24, level: AAA }
+  - { fg: positive,       bg: bg_app,         ratio: 8.50,  level: AAA }
+  - { fg: ink,            bg: board_light,    ratio: 10.98, level: AAA }
+  - { fg: text_primary,   bg: board_dark,     ratio: 8.49,  level: AAA }
+
+forbidden_pairs:
+  - { fg: white, bg: accent, why: "3.08 -- white on the coral fails AA; the site's buttons use dark labels" }
+
+logo_rules:
+  # No brand-usage policy exists in the Blitzmate repo (source pack UNKNOWN 4).
+  # Conservative defaults until the operator approves the lockups.
+  aspect_ratio_locked: true
+  rotation_allowed: false
+  recolouring_allowed: false
+  cropping_allowed: false
+  extra_effects_allowed: false
+  scrim_required_over: []
+  do_not_use: "the OLD red rounded tile with a white knight (design_splash / store mockups)"
+
+credits:
+  # CC BY-SA 3.0 attribution, required on every post that shows the pieces
+  # (operator 2026-10-13: "Use them + credit").
+  chess_pieces: "Chess pieces: Cburnett (CC BY-SA 3.0)"
+
+provenance:
+  sampled_from: "Blitzmate repo src/theme/colors.ts and web-invite/public/site.css, via the developer's source pack"
+  sampled_on: "2026-10-13"
+  logo: "brand/logo/lockup_icon_wordmark_on_dark_transparent.png -- PROVISIONAL, awaiting operator approval of the lockups"
+  operator_signed_off: false
+  fonts:
+    headline: "Space Grotesk 700 (SIL OFL 1.1) -- the game's logo/number/title face"
+    body: "Hanken Grotesk 500 (SIL OFL 1.1) -- the game's body face"
