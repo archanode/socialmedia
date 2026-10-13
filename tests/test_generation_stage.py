@@ -671,10 +671,52 @@ def test_a_live_balance_below_the_floor_refuses_before_any_port_call(
     the USD cap is nowhere near tripping. The pool is drained anyway, because it
     is shared with the operator's manual Studio use. Without this check the
     stage launches, generates, and dies on a vendor error mid-cycle.
+
+    Operator 2026-10-13: an exhausted balance holds only the lanes that spend
+    it. The stage no longer fails, but the vendor is still never called: the
+    art-directed item waits in the queue, untouched, for the top-up.
     """
     port = StagePort(background)
-    with pytest.raises(spend_guard.CreditBalanceExhausted):
-        tick(db_conn, seeded, port, tmp_path, balance_reader=lambda: Decimal("4"))
+    outcome = tick(db_conn, seeded, port, tmp_path, balance_reader=lambda: Decimal("4"))
+    assert port.calls == []
+    held = outcome.get("held_no_credits") or []
+    assert held, outcome
+    for item_id in held:
+        assert db_conn.execute(
+            "SELECT status FROM content_items WHERE id = %s", (item_id,)
+        ).fetchone()[0] == "planned"
+
+
+def test_an_exhausted_balance_still_builds_the_lanes_that_spend_nothing(
+    seeded, db_conn, background, tmp_path, monkeypatch
+):
+    """The cut lane spends no credits, so a zero balance must not stop it."""
+    from generation import grs_cut
+
+    item_id = db_conn.execute(
+        "INSERT INTO content_items (asset_id, kind, status) "
+        "VALUES (%s, 'video', 'planned') RETURNING id",
+        (seeded["asset_id"],),
+    ).fetchone()[0]
+    db_conn.commit()
+
+    class StubPlan:
+        key = "B1:H01:0"
+
+        def describe(self):
+            return "stub plan"
+
+    called = {}
+
+    def fake_cut(conn, **kwargs):
+        called["item"] = kwargs["content_item_id"]
+        raise RuntimeError("stub renderer")
+
+    monkeypatch.setattr(grs_cut, "plan_for", lambda *a, **k: StubPlan())
+    monkeypatch.setattr(pipeline, "generate_cut_variant", fake_cut)
+    port = StagePort(background)
+    tick(db_conn, seeded, port, tmp_path, balance_reader=lambda: Decimal("0"), max_items=3)
+    assert called.get("item") == item_id
     assert port.calls == []
 
 

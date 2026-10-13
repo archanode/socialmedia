@@ -68,7 +68,7 @@ from typing import Any, Callable, Sequence
 
 from config import settings
 from db.client import log_event
-from db.spend_guard import check_credit_floor
+from db.spend_guard import CreditBalanceExhausted, check_credit_floor
 from generation import (
     art_direction,
     attribution,
@@ -469,35 +469,55 @@ def run_generation_stage(
         # not need it.
         window_days = None
 
-    balance = check_credit_floor(
-        conn,
-        # WR-02. `check_credit_floor` invokes the reader as `balance_reader()`,
-        # so a bare `credit_balance` runs with `conn=None` -- and then
-        # `call_with_credential_watch(..., conn=None)` cannot write
-        # `higgsfield.credential_rotated`. The call it makes is `workspace
-        # list`, the exact command 03-RESEARCH measured silently rotating the
-        # token [V, 2026-09-03], and it now runs on EVERY generation tick. The
-        # credential-watch machinery was fully built and its most frequent
-        # production trigger was forensically blind; the raise still worked, so
-        # nothing looked broken.
-        balance_reader=(
-            balance_reader
-            if balance_reader is not None
-            else functools.partial(credit_balance, conn=conn)
-        ),
-        # WR-01. This is the composition root, so it is the place that knows the
-        # vendor's exception vocabulary. `CredentialsTorn` must arrive at the
-        # state machine as itself: "re-authenticate, do not retry" is the
-        # opposite instruction from `CreditBalanceUnreadable`'s "fix the vendor
-        # connection", and the pager reads the type.
-        reraise_types=(CredentialsTorn,),
-        provider=PROVIDER,
-        asset_id=asset_id,
-        window_days=window_days,
-        run_id=run_id,
-        stage_id=stage_id,
-        stage_name=STAGE_NAME,
-    )
+    # AN EXHAUSTED BALANCE HOLDS ONLY THE LANES THAT SPEND IT (operator,
+    # 2026-10-13: "in the mean time do 2", waiting on the monthly Higgsfield
+    # top-up). Most posts no longer touch Higgsfield -- drawn puzzles and
+    # templates, the cut lane, the motion lane, the treated lane -- and a zero
+    # balance had stopped ALL of them for every brand since 2026-10-12 19:05.
+    # So `CreditBalanceExhausted` is caught HERE and only here: the refusal is
+    # still logged by `check_credit_floor` (the operator is still told), and
+    # every item that would reach the art-directed lane -- the one place this
+    # stage spends credits -- is held in the queue untouched below. An
+    # UNREADABLE balance and torn credentials still refuse the whole stage:
+    # those say nothing about what is affordable, so nothing is assumed.
+    credits_exhausted: CreditBalanceExhausted | None = None
+    try:
+        balance = check_credit_floor(
+            conn,
+            # WR-02. `check_credit_floor` invokes the reader as `balance_reader()`,
+            # so a bare `credit_balance` runs with `conn=None` -- and then
+            # `call_with_credential_watch(..., conn=None)` cannot write
+            # `higgsfield.credential_rotated`. The call it makes is `workspace
+            # list`, the exact command 03-RESEARCH measured silently rotating the
+            # token [V, 2026-09-03], and it now runs on EVERY generation tick. The
+            # credential-watch machinery was fully built and its most frequent
+            # production trigger was forensically blind; the raise still worked, so
+            # nothing looked broken.
+            balance_reader=(
+                balance_reader
+                if balance_reader is not None
+                else functools.partial(credit_balance, conn=conn)
+            ),
+            # WR-01. This is the composition root, so it is the place that knows the
+            # vendor's exception vocabulary. `CredentialsTorn` must arrive at the
+            # state machine as itself: "re-authenticate, do not retry" is the
+            # opposite instruction from `CreditBalanceUnreadable`'s "fix the vendor
+            # connection", and the pager reads the type.
+            reraise_types=(CredentialsTorn,),
+            provider=PROVIDER,
+            asset_id=asset_id,
+            window_days=window_days,
+            run_id=run_id,
+            stage_id=stage_id,
+            stage_name=STAGE_NAME,
+        )
+    except CreditBalanceExhausted as exc:
+        credits_exhausted = exc
+        balance = getattr(exc, "balance", None)
+        logger.warning(
+            "generation stage %s: credit balance exhausted (%s); building only "
+            "the lanes that spend no credits", asset_slug, exc,
+        )
 
     # -- 1b. NOTHING TO DO IS NOT A FAILURE ----------------------------------
     #
@@ -880,6 +900,14 @@ def run_generation_stage(
                 sandbox_classifier=sandbox_classifier,
                 work_dir=work_dir,
             )
+            continue
+
+        # -- HELD: the art-directed lane spends Higgsfield credits ------------
+        # Everything above spends none. Below this line an item is directed and
+        # rendered by the vendor, so with the balance exhausted it waits in the
+        # queue, untouched, for the top-up (see the floor check above).
+        if credits_exhausted is not None:
+            outcome.setdefault("held_no_credits", []).append(item["id"])
             continue
 
         # An undecided brief on a lane that is NO LONGER gated proceeds on the
