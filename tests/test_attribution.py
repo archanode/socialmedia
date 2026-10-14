@@ -489,17 +489,24 @@ def test_oliver_comment_carries_play_now_and_the_store_offer_with_one_post_id():
     assert "\n" not in first_comment_for_post("ginrummysuper", gin, platform="facebook")
 
 
-def test_blitzmate_comment_tracks_the_browser_game_and_keeps_store_links_plain():
-    """2026-10-13: no MMP in the app -- the browser game is the tracked path."""
+def test_blitzmate_comment_tracks_the_browser_game_and_tags_store_links_per_channel():
+    """
+    2026-10-13: no MMP in the app -- the browser game is the tracked path.
+    2026-10-14, owner: store links tagged one per channel, never untagged; the
+    App Store line waits for the provider id.
+    """
     from generation.attribution import attribution_for_post, first_comment_for_post
 
     uuid = "11111111-2222-3333-4444-555555555555"
     url, in_caption = attribution_for_post("blitzmate", uuid, platform="instagram")
     assert url.startswith("https://play.blitzmate.co/?") and url.endswith(f"&utm_content={uuid}")
     assert in_caption is False
-    lines = first_comment_for_post("blitzmate", url, platform="instagram").split("\n")
-    assert lines == [
-        f"Play in your browser: {url}",
-        "iPhone: https://apps.apple.com/app/blitzmate/id6786650208",
-        "Android: https://play.google.com/store/apps/details?id=com.blitzmate.app",
-    ]
+    for platform in ("instagram", "facebook"):
+        comment = first_comment_for_post("blitzmate", url, platform=platform)
+        lines = comment.splitlines()
+        assert lines == [
+            f"Play in your browser: {url}",
+            "Android: https://play.google.com/store/apps/details?id=com.blitzmate.app&referrer="
+            f"utm_source%3D{platform}%26utm_medium%3Dsocial%26utm_campaign%3Dprelaunch",
+        ]
+        assert "apps.apple.com" not in comment

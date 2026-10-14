@@ -286,3 +286,40 @@ Tension with the owner: the brand's own copy uses "Real stakes", "Stake and win"
 17. Approved visuals and off-limits imagery?
 18. Reddit mentions (not covered).
 19. Hashtag and ASO volumes (no tool).
+
+---
+
+## 8. ADDENDUM: OWNER ANSWERS TO SECTION 7 (2026-10-14)
+
+These override anything above that conflicts.
+
+**Listings**
+- Publisher: Praxis Studio is NOT a registered company. Say "Blitzmate" or "Blitzmate by Dan Ghitza". Never present Praxis Studio as a company.
+- Age: say "13+" in all marketing. Store ratings stay as they are.
+- The offerwall has no casino or gambling partners. Do not promote offerwall install rewards.
+
+**Product (facts you may use)**
+- Coins cannot be gifted, traded, transferred or cashed out. Say it plainly: "Coins can't be cashed out or traded."
+- Every rated match uses coins; there are no stake-free rated matches.
+- Anti-cheat (engine-assist, multi-account and collusion detection) and the auditable coin ledger are live. You may use them as trust points.
+- Do NOT use the "a laggy connection never costs you a game" claim.
+
+**Stage**
+- Pre-launch: testers only. No audience data yet. Facebook and Instagram are new (0 followers). Plan organic content from zero ("building in public", beta, tester invites).
+- No paid ads yet. When ads start, target 18+ only.
+- TikTok, X and YouTube handles: the owner will claim them (preferred @blitzmate, fallback @blitzmatespeedchess). Prioritise TikTok and YouTube Shorts.
+
+**Wording (mandatory in social and ads)**
+- "coin match" instead of "stake"; "match reward" or "coins on the line" instead of "pot".
+- Never use: bet, wager, jackpot, win big, cash, money emojis.
+- No casino imagery (chips, slots, dollar signs). No children in visuals.
+- Logo files, colours and fonts: the owner will supply them later. Until then, use the site's og.png style.
+
+**Store links:** always use the tagged links below, one per channel. Never post untagged store links. Replace PROVIDER_ID with the number the owner gives you.
+- Google Play: `https://play.google.com/store/apps/details?id=com.blitzmate.app&referrer=utm_source%3D<channel>%26utm_medium%3Dsocial%26utm_campaign%3Dprelaunch`
+- App Store: `https://apps.apple.com/app/apple-store/id6786650208?pt=PROVIDER_ID&ct=<channel>&mt=8`
+- `<channel>` = instagram, facebook, tiktok, youtube or x.
+
+**Later (not now):** Reddit research, hashtag volumes and app-store keyword volumes.
+
+*Applied in the media system 2026-10-14: `config/assets/blitzmate.yaml`. Posts stay chess-first (no coin wording at all), which is stricter than the wording rules above. The App Store line is held out of first comments until the provider id arrives.*

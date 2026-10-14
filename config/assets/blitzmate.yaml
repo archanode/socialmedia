@@ -8,10 +8,16 @@
 #   * blitzmate/blitzmate-marketing.md -- the operator's SEO system's research
 #     brief, every claim evidence-tagged [V]/[E]/[M]/[F].
 # Operator answers 2026-10-13: chess-first (no stakes/pot/coins in posts);
-# age: go by Google Play's "Everyone", never say 13+; new slogans replace
+# age: SUPERSEDED 2026-10-14 by the owner's addendum -- say "13+"; new slogans replace
 # "Fast chess. Real stakes."; logo lockup approved;
 # Cburnett pieces with credit; UTM tracking to the browser game; budget as GRS;
 # 2 posts per channel per day; fully automatic; credit name "Blitzmate".
+# Owner addendum 2026-10-14 (blitzmate/blitzmate-marketing.md, "Addendum"):
+# age "13+" in marketing; never present Praxis Studio as a company; store links
+# tagged per channel, never untagged; anti-cheat + coin ledger confirmed live
+# (trust points); the lag claim is banned; pre-launch, testers only, build from
+# zero ("building in public", beta, tester invites); no ads yet (18+ when they
+# start); no casino imagery, no children in visuals.
 #
 # THE ONE RULE THAT MATTERS MOST. Blitzmate's product is coin-staked speed
 # chess (winner takes the pot). Apple calls "betting or wagering
@@ -80,8 +86,8 @@ content_pillars:
     what: "Bullet scrambles, clock drama, the last-second save -- the feel of fast chess."
     why: "[M] Fits the core product; scramble and tilt language recurs in the audience's own words."
   - id: fair_play_and_server_clock
-    what: "Real opponents, no bots in ranked play, server-side clocks and validation."
-    why: "[M] Answers the audience's top frustrations (lag, cheaters). Claims limited to 5.5's list."
+    what: "Real opponents, no bots in ranked play, server-side clocks and validation, anti-cheat (engine-assist, multi-account, collusion) and an auditable ledger."
+    why: "[M] Answers the audience's top frustrations (lag, cheaters). Anti-cheat + ledger confirmed live by the owner 2026-10-14; never the lag claim."
   - id: challenge_a_friend
     what: "Challenge anyone by username; settle it over the board."
     why: "[V] product feature; 'play chess with friends' has search demand."
@@ -127,6 +133,12 @@ never_say:
       - "pot"
       - "winner takes"
       - "real stakes"
+      - "win big"
+      - "cash"
+      - "💰"
+      - "💵"
+      - "💸"
+      - "🤑"
     rule: >-
       Operator 2026-10-13: chess-first -- no stakes, pot or coins in posts.
       Apple defines simulated gambling as "betting or wagering without using
@@ -225,16 +237,18 @@ gambling_positioning:
       "Pot {n}" label, the coin glyph, the wallet and the store may not.
 
 age_rating:
-  # Operator 2026-10-13: "always go by everyone, no need for 13+". Google
-  # Play rates Blitzmate Everyone; posts never state an age. Chess-first keeps
-  # every post free of the staking that made the research brief cautious.
-  effective: "Everyone (Google Play) -- operator 2026-10-13; never state an age in posts"
+  # Owner addendum 2026-10-14 overrides 2026-10-13's "always go by everyone":
+  # 'say "13+" in all marketing. Store ratings stay as they are.' Where a post
+  # states an age it says 13+. Ads (none yet) will target 18+ only.
+  effective: "13+ in marketing (owner 2026-10-14); store ratings unchanged"
   consequence:
-    min_target_age: 0
+    min_target_age: 13
     creative_rule: >-
       Suitable for everyone: chess culture, the board, the clock. Never
       sexual, violent or mean, never a stake, prize or reward, and never
       written as a children's product (no cartoon mascots, no school settings).
+      No children in visuals and no casino imagery -- chips, slots, dollar
+      signs (owner 2026-10-14).
 
 # Every caption carries the piece credit: the Cburnett set is CC BY-SA 3.0 and
 # most posts show it (operator 2026-10-13: "Use them + credit").
@@ -245,8 +259,15 @@ topics_off_limits:
   - "lag, disconnects or cheating shown as happening (frustration content is fine as humour about OTHER apps' habits, never naming them)"
   - "competitors by name (brand guide: no disparaging competitors)"
   - "player counts, rankings, review scores"
-  - "the anti-cheat and audit-ledger claims until the owner confirms them (brief 5.5)"
-  - "the lag-protection claim until there is product proof (brief 5.5)"
+  - "the lag-protection claim -- owner 2026-10-14: never use 'a laggy connection never costs you a game'"
+  - "offerwall install rewards (owner 2026-10-14)"
+  - "Praxis Studio as a company -- it is not registered; say Blitzmate or 'Blitzmate by Dan Ghitza' (owner 2026-10-14)"
+
+# Owner 2026-10-14: confirmed live, usable as trust points. The audience's own
+# top frustration is cheaters [M brief], so these are the honest answer to it.
+trust_points:
+  - "Anti-cheat: engine-assist, multi-account and collusion detection."
+  - "An auditable ledger behind every rated result."
 
 # ---------------------------------------------------------------- channels
 channels:
@@ -422,24 +443,26 @@ image_templates:
 
 # ---------------------------------------------------------------- attribution
 # No MMP in the app [V dev pack]: the browser game is the only trackable path.
-# Each post's link carries its own utm_content (GA4, consent-gated), and the
-# store links ride along plain.
+# Each post's link carries its own utm_content (GA4, consent-gated). Store
+# links are TAGGED PER CHANNEL (owner 2026-10-14: "never post untagged store
+# links"); `{channel}` is filled with the platform at publish time
+# (generation/attribution.first_comment_for_post). The App Store line is held
+# OUT until the owner supplies the provider id -- its tagged form needs
+# pt=PROVIDER_ID, and the untagged form is forbidden. Add it back as:
+#   https://apps.apple.com/app/apple-store/id6786650208?pt=<ID>&ct={channel}&mt=8
 attribution:
   provider: utm
   base_url: "https://play.blitzmate.co/?utm_source=social&utm_medium=organic&utm_campaign=media_system"
   per_post_param: utm_content
   call_to_action: "Play in your browser:"
   extra_links:
-    - label: "iPhone:"
-      base_url: "https://apps.apple.com/app/blitzmate/id6786650208"
-      per_post_param: none
     - label: "Android:"
-      base_url: "https://play.google.com/store/apps/details?id=com.blitzmate.app"
+      base_url: "https://play.google.com/store/apps/details?id=com.blitzmate.app&referrer=utm_source%3D{channel}%26utm_medium%3Dsocial%26utm_campaign%3Dprelaunch"
       per_post_param: none
 
 meta:
   asset_id: blitzmate
-  legal_entity: "Blitzmate"          # operator 2026-10-13 (stores differ: Dan Ghitza / Praxis Studio)
+  legal_entity: "Blitzmate"          # owner 2026-10-14: "Blitzmate" or "Blitzmate by Dan Ghitza"; Praxis Studio is NOT a registered company
   support_email: support@blitzmate.co
   website: https://blitzmate.co
   store_ids:
@@ -499,7 +522,9 @@ research_terms:
   - "play chess with friends"
 
 open_questions:
-  - "Anti-cheat / audit-ledger / lag claims: confirm before any post uses them."
+  - "App Store provider id (pt=) for the tagged App Store link -- the App Store line is held out until it arrives."
+  - "TikTok / YouTube / X handles: owner to claim (@blitzmate, fallback @blitzmatespeedchess); TikTok + YouTube Shorts are the priority."
+  - "Logo files, colours, fonts: owner to supply; until then the site's og.png style."
   - "Real gameplay recordings: operator-recorded, or a permission rule for automated two-account capture."
   # Answered 2026-10-13: logo approved; Instagram stays on Instagram Login (no
   # catalogue audio -- named original audio instead); age goes by "Everyone".

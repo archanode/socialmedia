@@ -285,3 +285,31 @@ def test_an_item_with_no_stored_link_gets_no_comment(board):
     assert result.ok
     last = adapters[channels["instagram"]].calls[-1]
     assert "firstComment" not in last["post_info"]
+
+
+def test_a_store_link_is_tagged_with_the_channel_it_is_posted_on(monkeypatch):
+    """
+    Blitzmate owner 2026-10-14: "always use the tagged links, one per channel.
+    Never post untagged store links." `{channel}` in an extra link's base_url
+    becomes the platform the comment is built for.
+    """
+    play = ("https://play.google.com/store/apps/details?id=com.blitzmate.app&referrer="
+            "utm_source%3D{channel}%26utm_medium%3Dsocial%26utm_campaign%3Dprelaunch")
+    monkeypatch.setattr(
+        "generation.compliance.load_asset_record",
+        lambda _slug: {
+            "attribution": {
+                "provider": "utm",
+                "base_url": "https://play.example.co/?utm_source=social",
+                "per_post_param": "utm_content",
+                "call_to_action": "Play:",
+                "extra_links": [{"label": "Android:", "base_url": play, "per_post_param": "none"}],
+            },
+            "channels": [{"platform": "facebook"}, {"platform": "instagram"}],
+        },
+    )
+    url = "https://play.example.co/?utm_source=social&utm_content=abc"
+    for platform in ("facebook", "instagram"):
+        comment = first_comment_for_post("x", url, platform=platform)
+        assert f"utm_source%3D{platform}%26" in comment
+        assert "{channel}" not in comment

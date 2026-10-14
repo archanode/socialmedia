@@ -377,7 +377,10 @@ def first_comment_for_post(
             for extra in config.extra_links:
                 # `per_post_param: none` = a plain link (an app-store URL with
                 # no SDK to read a parameter: adding one would track nothing).
-                link = (extra["base_url"] if extra["per_post_param"].lower() == "none"
-                        else build_attribution_url(extra["base_url"], post_id, param=extra["per_post_param"]))
+                # `{channel}` = the platform this comment is for (Blitzmate's
+                # owner, 2026-10-14: store links tagged one per channel).
+                base = extra["base_url"].replace("{channel}", str(platform).strip().lower())
+                link = (base if extra["per_post_param"].lower() == "none"
+                        else build_attribution_url(base, post_id, param=extra["per_post_param"]))
                 lines.append(f"{extra['label']} {link}")
     return "\n".join(lines)
