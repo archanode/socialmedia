@@ -322,4 +322,4 @@ These override anything above that conflicts.
 
 **Later (not now):** Reddit research, hashtag volumes and app-store keyword volumes.
 
-*Applied in the media system 2026-10-14: `config/assets/blitzmate.yaml`. Posts stay chess-first (no coin wording at all), which is stricter than the wording rules above. The App Store line is held out of first comments until the provider id arrives.*
+*Applied in the media system 2026-10-14: `config/assets/blitzmate.yaml`. Posts stay chess-first (no coin wording at all), which is stricter than the wording rules above. App Store provider id 128781918 received 2026-10-14; the App Store line is live with `ct=<channel>`.*

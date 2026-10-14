@@ -448,16 +448,17 @@ image_templates:
 # Each post's link carries its own utm_content (GA4, consent-gated). Store
 # links are TAGGED PER CHANNEL (owner 2026-10-14: "never post untagged store
 # links"); `{channel}` is filled with the platform at publish time
-# (generation/attribution.first_comment_for_post). The App Store line is held
-# OUT until the owner supplies the provider id -- its tagged form needs
-# pt=PROVIDER_ID, and the untagged form is forbidden. Add it back as:
-#   https://apps.apple.com/app/apple-store/id6786650208?pt=<ID>&ct={channel}&mt=8
+# (generation/attribution.first_comment_for_post). App Store provider id
+# 128781918 supplied by the operator 2026-10-14 (Apple campaign link).
 attribution:
   provider: utm
   base_url: "https://play.blitzmate.co/?utm_source=social&utm_medium=organic&utm_campaign=media_system"
   per_post_param: utm_content
   call_to_action: "Play in your browser:"
   extra_links:
+    - label: "iPhone:"
+      base_url: "https://apps.apple.com/app/apple-store/id6786650208?pt=128781918&ct={channel}&mt=8"
+      per_post_param: none
     - label: "Android:"
       base_url: "https://play.google.com/store/apps/details?id=com.blitzmate.app&referrer=utm_source%3D{channel}%26utm_medium%3Dsocial%26utm_campaign%3Dprelaunch"
       per_post_param: none
@@ -524,7 +525,6 @@ research_terms:
   - "play chess with friends"
 
 open_questions:
-  - "App Store provider id (pt=) for the tagged App Store link -- the App Store line is held out until it arrives."
   - "TikTok / YouTube / X handles: owner to claim (@blitzmate, fallback @blitzmatespeedchess); TikTok + YouTube Shorts are the priority."
   - "Logo files, colours, fonts: owner to supply; until then the site's og.png style."
   - "Real gameplay recordings: operator-recorded, or a permission rule for automated two-account capture."

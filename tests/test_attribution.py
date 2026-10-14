@@ -492,8 +492,8 @@ def test_oliver_comment_carries_play_now_and_the_store_offer_with_one_post_id():
 def test_blitzmate_comment_tracks_the_browser_game_and_tags_store_links_per_channel():
     """
     2026-10-13: no MMP in the app -- the browser game is the tracked path.
-    2026-10-14, owner: store links tagged one per channel, never untagged; the
-    App Store line waits for the provider id.
+    2026-10-14, owner: store links tagged one per channel, never untagged.
+    App Store provider id 128781918 from the operator's Apple campaign link.
     """
     from generation.attribution import attribution_for_post, first_comment_for_post
 
@@ -506,7 +506,8 @@ def test_blitzmate_comment_tracks_the_browser_game_and_tags_store_links_per_chan
         lines = comment.splitlines()
         assert lines == [
             f"Play in your browser: {url}",
+            f"iPhone: https://apps.apple.com/app/apple-store/id6786650208?pt=128781918&ct={platform}&mt=8",
             "Android: https://play.google.com/store/apps/details?id=com.blitzmate.app&referrer="
             f"utm_source%3D{platform}%26utm_medium%3Dsocial%26utm_campaign%3Dprelaunch",
         ]
-        assert "apps.apple.com" not in comment
+        assert "{channel}" not in comment
