@@ -350,6 +350,8 @@ image_templates:
     only from: ♟️ ⏱️ ⚡ 🔥 🧠, at the end of a line. End with one real question the
     reader would answer in their own words -- never a request for a one-word
     reply, a reaction, a mention of another person or a share.
+    The links are posted in the first comment: if a caption points to them it
+    says "Links in the first comment", never the profile or bio (2026-10-14).
 
   hot_takes:
     - key: bullet_is_chess
