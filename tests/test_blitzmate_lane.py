@@ -96,3 +96,28 @@ def test_every_template_brief_clears_the_brief_gate(tmp_path, template):
                 content_format="single_image", work=tmp_path / template)
     brief = b.describe + "\n\n" + _template_copy_rules(SLUG)
     refuse_blocked_brief(brief, compliance.load_compliance_rules(SLUG))
+
+
+def test_a_carousel_cta_pill_is_never_drawn_over(tmp_path):
+    """
+    2026-10-14: items 447 and 451 failed vision QA with garbled_text. `_page`
+    drew its accent "Swipe" cue and arrow in the bottom-right corner on every
+    slide but the last, on top of the accent CTA pill, cutting through "Swipe
+    for it". The pill region of slide 1 must match the same render with no
+    page marker at all.
+    """
+    from PIL import Image, ImageChops
+
+    from generation import grs_templates as T
+    from generation.brand_kit import load_brand_kit
+
+    kit = L.look_for(load_brand_kit(SLUG), SLUG)
+    fen = L._chess_puzzle_for("77", kind="mateIn2")["fen"]
+    kw = dict(fen=fen, kicker="K", headline="Find the mate.", cta="Swipe for it")
+    paged, _ = T.render_chess_puzzle(kit, tmp_path / "paged.jpg", page=1, pages=2, **kw)
+    plain, _ = T.render_chess_puzzle(kit, tmp_path / "plain.jpg", **kw)
+    base_y = T.H - T.MARGIN - 110
+    pill = (T.W // 2, base_y, T.W, T.H)
+    a = Image.open(paged).convert("L").crop(pill)
+    b = Image.open(plain).convert("L").crop(pill)
+    assert ImageChops.difference(a, b).getbbox() is None

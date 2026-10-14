@@ -244,8 +244,12 @@ def _ground(k: _Kit) -> Image.Image:
     return img
 
 
-def _footer(img: Image.Image, k: _Kit, *, cta: str | None = None) -> None:
-    """Logo bottom-left, optional CTA pill bottom-right (the action colour = action only)."""
+def _footer(img: Image.Image, k: _Kit, *, cta: str | None = None) -> bool:
+    """
+    Logo bottom-left, optional CTA pill bottom-right (the action colour = action only).
+
+    Returns whether a CTA was drawn, so `_page` knows the corner is taken.
+    """
     draw = ImageDraw.Draw(img)
     base_y = H - MARGIN - 110
     if k.logo and k.logo.exists():
@@ -276,6 +280,7 @@ def _footer(img: Image.Image, k: _Kit, *, cta: str | None = None) -> None:
         ff = k.font("body", 24)
         note = k.look.footnote
         draw.text(((W - draw.textlength(note, font=ff)) / 2, H - MARGIN + 6), note, font=ff, fill=k.p["muted"])
+    return bool(cta)
 
 
 CARD_ART_DIR = pathlib.Path(__file__).resolve().parent / "assets" / "cards"
@@ -651,8 +656,8 @@ def render_moment(kit: Any, frame: pathlib.Path, m: dict[str, Any], out: pathlib
     base.paste(pic, (px, py))
     if m.get("sub"):
         _text_block(d, sl, sf, y=py + pic.height + 40, fill=k.p["text"], gap=1.25)
-    _footer(base, k, cta=m.get("cta"))
-    _page(base, k, page, pages)
+    cta_drawn = _footer(base, k, cta=m.get("cta"))
+    _page(base, k, page, pages, cue=not cta_drawn)
     return _save(base, out)
 
 
@@ -672,8 +677,15 @@ ROOMS = (
 )
 
 
-def _page(img: Image.Image, k: _Kit, page: int | None, pages: int | None) -> None:
-    """Carousel page marker top-right, and a swipe cue on every slide but the last."""
+def _page(img: Image.Image, k: _Kit, page: int | None, pages: int | None, *, cue: bool = True) -> None:
+    """
+    Carousel page marker top-right, and a swipe cue on every slide but the last.
+
+    `cue=False` when `_footer` drew a CTA: the cue sits in the pill's corner in
+    the pill's own accent colour, and drawn over it cut "Swipe for it" into the
+    garbled_text that failed items 447 and 451 (2026-10-14). The CTA wins; the
+    page marker and the platform's own dots still say it is a carousel.
+    """
     if not page or not pages:
         return
     d = ImageDraw.Draw(img)
@@ -682,7 +694,7 @@ def _page(img: Image.Image, k: _Kit, page: int | None, pages: int | None) -> Non
     tw = d.textlength(label, font=f)
     d.rounded_rectangle([W - MARGIN - tw - 36, 22, W - MARGIN, 72], radius=25, fill=k.p["panel_alt"])
     d.text((W - MARGIN - tw - 18, 30), label, font=f, fill=k.p["panel_alt_text"])
-    if page < pages:
+    if page < pages and cue:
         # The arrow is DRAWN: Lilita One has no arrow glyph and renders nothing.
         cue = "Swipe"
         cf = k.font("head", 40)
@@ -729,8 +741,8 @@ def render_room_ladder(kit: Any, ladder: dict[str, Any], out: pathlib.Path,
         tw = d.textlength(room, font=rf)
         d.text(((W - tw) / 2, py + pill_h * 0.12), room, font=rf,
                fill=k.p["on_accent"] if hot else k.p["panel_text"])
-    _footer(img, k, cta=ladder.get("cta", "Where are you?"))
-    _page(img, k, page, pages)
+    cta_drawn = _footer(img, k, cta=ladder.get("cta", "Where are you?"))
+    _page(img, k, page, pages, cue=not cta_drawn)
     return _save(img, out)
 
 
@@ -844,8 +856,8 @@ def render_puzzle_answer(kit: Any, puzzle: Any, out: pathlib.Path,
     big = k.font("head", 88)
     res = "Gin!" if puzzle.deadwood_after == 0 else f"{puzzle.deadwood_after} deadwood. Knock."
     d.text(((W - d.textlength(res, font=big)) / 2, gy + 10), res, font=big, fill=k.p["text"])
-    _footer(img, k)
-    _page(img, k, page, pages)
+    cta_drawn = _footer(img, k)
+    _page(img, k, page, pages, cue=not cta_drawn)
     return _save(img, out)
 
 
@@ -885,8 +897,8 @@ def render_text_slide(kit: Any, s: dict[str, Any], out: pathlib.Path,
         top = max(y + 40, H - MARGIN - 190 - nh - 60)
         _panel(img, k, (MARGIN, top, W - MARGIN, top + nh + 50), "panel", radius=28)
         _text_block(d, nl, nf, y=top + 25, fill=k.p["panel_text"], gap=1.3)
-    _footer(img, k, cta=s.get("cta"))
-    _page(img, k, page, pages)
+    cta_drawn = _footer(img, k, cta=s.get("cta"))
+    _page(img, k, page, pages, cue=not cta_drawn)
     return _save(img, out)
 
 
@@ -983,8 +995,8 @@ def render_statement(kit: Any, s: dict[str, Any], out: pathlib.Path,
         return y
 
     _compose(img, k, content, MARGIN + 40 + (40 if page else 0), H - MARGIN - 180)
-    _footer(img, k, cta=s.get("cta"))
-    _page(img, k, page, pages)
+    cta_drawn = _footer(img, k, cta=s.get("cta"))
+    _page(img, k, page, pages, cue=not cta_drawn)
     return _save(img, out)
 
 
@@ -1011,8 +1023,8 @@ def render_straight_answer(kit: Any, s: dict[str, Any], out: pathlib.Path,
         return y
 
     _compose(img, k, content, MARGIN + 40 + (40 if page else 0), H - MARGIN - 180)
-    _footer(img, k, cta=s.get("cta"))
-    _page(img, k, page, pages)
+    cta_drawn = _footer(img, k, cta=s.get("cta"))
+    _page(img, k, page, pages, cue=not cta_drawn)
     return _save(img, out)
 
 
@@ -1055,8 +1067,8 @@ def render_step_card(kit: Any, s: dict[str, Any], out: pathlib.Path,
         top = H - MARGIN - 180 - note_h
         d.rounded_rectangle([MARGIN, top, W - MARGIN, top + note_h], radius=28, fill=k.p["panel"])
         _text_block(d, nl, nf2, y=top + 25, fill=k.p["panel_text"], gap=1.3)
-    _footer(img, k, cta=s.get("cta"))
-    _page(img, k, page, pages)
+    cta_drawn = _footer(img, k, cta=s.get("cta"))
+    _page(img, k, page, pages, cue=not cta_drawn)
     return _save(img, out)
 
 
@@ -1595,8 +1607,8 @@ def render_chess_puzzle(kit: Any, out: pathlib.Path, *, fen: str, kicker: str, h
     bx, by = (W - board.width) // 2, y + 24
     _shadow(img, (bx, by, bx + board.width, by + board.height), 12, offset=10, blur=16, alpha=120)
     img.paste(board, (bx, by), board)
-    _footer(img, k, cta=cta)
-    _page(img, k, page, pages)
+    cta_drawn = _footer(img, k, cta=cta)
+    _page(img, k, page, pages, cue=not cta_drawn)
     box = (bx, by, bx + board.width, by + board.height)
     if story:
         tmp = out.with_name(out.stem + "-feed" + out.suffix)
