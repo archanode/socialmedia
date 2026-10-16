@@ -374,3 +374,19 @@ def test_the_guard_runs_before_the_parent_is_read():
 
     src = inspect.getsource(regenerate.regenerate_item)
     assert src.index("_refuse_retired_parent") < src.index("SELECT id, asset_id")
+
+
+def test_a_parent_with_no_attributes_is_refused_without_leaving_a_child(failed_item, db_conn):
+    """
+    2026-10-16: E4 item 521 failed before its calendar wrote an attributes row.
+    `regenerate_item` INSERTed the child first, then raised on the missing
+    attributes -- and the half-made child (531) survived, doubling the slot.
+    """
+    item = failed_item["item_id"]
+    db_conn.execute("DELETE FROM content_attributes WHERE content_item_id = %s", (item,))
+    db_conn.commit()
+    before = db_conn.execute("SELECT count(*) FROM content_items").fetchone()[0]
+    with pytest.raises(ValueError, match="no attributes row"):
+        regenerate_item(db_conn, item, reason=REASON, author="test")
+    db_conn.commit()
+    assert db_conn.execute("SELECT count(*) FROM content_items").fetchone()[0] == before

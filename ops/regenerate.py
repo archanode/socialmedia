@@ -209,15 +209,9 @@ def regenerate_item(
             f"the button."
         )
 
-    child_id = int(
-        conn.execute(
-            "INSERT INTO content_items "
-            "(asset_id, tactic_id, kind, planned_for, is_exploration, status) "
-            "VALUES (%s, %s, %s, %s, %s, 'planned') RETURNING id",
-            (parent[1], parent[2], parent[3], parent[4], parent[5]),
-        ).fetchone()[0]
-    )
-
+    # BEFORE the child INSERT (2026-10-16): checked after it, the raise left a
+    # half-made child behind on an autocommit connection -- E4 item 531, a
+    # second item in item 532's slot.
     attrs = conn.execute(
         "SELECT hook_type, format, topic_cluster, cta_type, length_bucket, "
         "time_block FROM content_attributes WHERE content_item_id = %s",
@@ -228,6 +222,15 @@ def regenerate_item(
             f"item {parent_item_id} has no attributes row; the calendar never "
             f"finished designing it and there is nothing to clone"
         )
+
+    child_id = int(
+        conn.execute(
+            "INSERT INTO content_items "
+            "(asset_id, tactic_id, kind, planned_for, is_exploration, status) "
+            "VALUES (%s, %s, %s, %s, %s, 'planned') RETURNING id",
+            (parent[1], parent[2], parent[3], parent[4], parent[5]),
+        ).fetchone()[0]
+    )
     conn.execute(
         "INSERT INTO content_attributes "
         "(content_item_id, hook_type, format, topic_cluster, cta_type, "
