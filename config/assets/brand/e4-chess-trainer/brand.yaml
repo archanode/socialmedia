@@ -66,7 +66,7 @@ credits:
 provenance:
   sampled_from: "https://e4chess.training site CSS + og.png; app.e4chess.training bundle (board theme 'teal', piece sets)"
   sampled_on: "2026-10-16"
-  logo: "logo.png -- lockup built 2026-10-16 from the app's own mark (app.e4chess.training/brand/e4-mark-on-dark.png) + 'Chess Trainer' in DM Sans, as on the site's og.png"
+  logo: "logo.png (1609x300) -- lockup rebuilt 2026-10-16 from the operator-delivered design pack mark (E4-Website-Update/logo/e4-mark-on-dark.png, 824x580; same mark the app ships at 196x136) + 'Chess Trainer' in DM Sans, as on the site's og.png"
   operator_signed_off: false
   fonts:
     headline: "DM Sans 700 (SIL OFL 1.1) -- the site's face"
