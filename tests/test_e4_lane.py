@@ -107,3 +107,23 @@ def test_every_template_builds_and_its_brief_clears_the_brief_gate(tmp_path, tem
     assert b.slides
     brief = b.describe + "\n\n" + _template_copy_rules(SLUG)
     refuse_blocked_brief(brief, compliance.load_compliance_rules(SLUG))
+
+
+@pytest.mark.parametrize("slug", ["e4-chess-trainer", "blitzmate", "ginrummysuper", "word-match", "clickbid"])
+def test_the_mandatory_footer_clears_its_own_assets_compliance(slug):
+    """
+    2026-10-16: E4's ban list held "-3.0" and the term matched the "3.0" in its
+    own mandatory "CC BY-SA 3.0" credit, so every caption was refused. A
+    footer the system must append can never be a blocked term.
+    """
+    from generation import compliance
+
+    rules = compliance.load_compliance_rules(slug)
+    if not rules.mandatory_footer:
+        pytest.skip("no mandatory footer")
+    for term in rules.blocked_terms if hasattr(rules, "blocked_terms") else ():
+        assert not compliance.term_pattern(term).search(rules.mandatory_footer), term
+    for platform in ("instagram", "facebook"):
+        v = compliance.check_caption("A real question? Made with AI.\n\n" + rules.mandatory_footer,
+                                     platform=platform, rules=rules)
+        assert v.status != "deny", v.reasons

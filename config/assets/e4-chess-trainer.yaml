@@ -122,8 +122,8 @@ never_say:
       - "blunder"
       - "elo"
       - "engine eval"
-      - "+2.5"
-      - "-3.0"
+      # No literal numbers here: "-3.0" matched the mandatory "CC BY-SA 3.0"
+      # credit and refused item 521's caption (2026-10-16).
       - "you suck"
       - "noob"
       - "dumb move"
