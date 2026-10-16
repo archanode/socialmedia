@@ -1547,7 +1547,11 @@ def _board_image(k: _Kit, fen: str, size: int, *, white_bottom: bool,
         row = 7 - r if white_bottom else r
         return col * sq, row * sq
 
-    cf = k.font("body", max(12, int(sq * 0.16)))
+    # 0.25 of a square, not 0.16 (2026-10-16): at 0.16 the coordinates were
+    # ~12px in the gate's 1024px inspection copy and vision QA read them as
+    # garbled_text on 3 of 5 runs (E4 item 532); at 0.25, 0 of 6. Beginners
+    # need them legible anyway to follow an answer like "Qh4+".
+    cf = k.font("body", max(18, int(sq * 0.25)))
     for s in chess.SQUARES:
         x, y = xy(s)
         is_light = (chess.square_file(s) + chess.square_rank(s)) % 2 == 1
