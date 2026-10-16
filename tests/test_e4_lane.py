@@ -1,0 +1,109 @@
+"""
+E4 Chess Trainer's image lane (2026-10-16): calm coaching templates on E4's own
+teal board, puzzles from the easier end of the verified Lichess (CC0) bank.
+
+E4 IS NOT BLITZMATE (operator 2026-10-16: "make sure we dont confuse this with
+blitzmate"). The isolation tests here fail if either brand can reach the other's
+templates, kit, pieces, name or voice.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from generation import grs_image_lane as L
+from tests import _image_lane_checks as C
+
+SLUG = "e4-chess-trainer"
+
+
+def test_bank_lines_clear_the_asset_lists_and_the_rotation_is_two_a_day():
+    C.check_compliance(SLUG)
+    C.check_no_bait(SLUG)
+    C.check_theme_pairs(SLUG)
+    C.check_targets(SLUG, 14)
+
+
+def test_e4_and_blitzmate_cannot_reach_each_others_templates():
+    for t in ("e4_puzzle", "e4_puzzle_carousel"):
+        assert L.registered(t, SLUG) and not L.registered(t, "blitzmate")
+    for t in ("chess_puzzle", "chess_puzzle_carousel"):
+        assert L.registered(t, "blitzmate") and not L.registered(t, SLUG)
+    blitz = set(L.config("blitzmate")["targets_per_week"])
+    e4 = set(L.config(SLUG)["targets_per_week"])
+    assert not {"e4_puzzle", "e4_puzzle_carousel"} & blitz
+    assert not {"chess_puzzle", "chess_puzzle_carousel"} & e4
+
+
+def test_e4_kit_is_its_own_and_never_blitzmates():
+    import pathlib
+
+    from generation import grs_templates as T
+    from generation.brand_kit import load_brand_kit
+
+    e4, blitz = load_brand_kit(SLUG), load_brand_kit("blitzmate")
+    e4_dir = pathlib.Path(e4.logo_path).parent
+    assert e4_dir.name == SLUG
+    for path in (e4.logo_path, e4.font_path, e4.body_font_path):
+        assert "blitzmate" not in str(path).lower()
+    assert e4.palette != blitz.palette
+    pieces = T._pieces_dir(T._Kit(L.look_for(e4, SLUG)))
+    assert pieces == e4_dir / "game" / "pieces" and "blitzmate" not in str(pieces)
+    assert len(list(pieces.glob("piece_*.png"))) == 12
+
+
+def test_no_e4_line_names_blitzmate_and_no_blitzmate_line_names_e4():
+    import yaml
+
+    from generation.compliance import load_asset_record
+
+    e4 = yaml.safe_dump(L.config(SLUG)).lower()
+    blitz = yaml.safe_dump(L.config("blitzmate")).lower()
+    assert "blitzmate" not in e4
+    assert "e4 chess" not in blitz
+    assert load_asset_record(SLUG)["name"] == "E4 Chess Trainer"
+
+
+def test_e4_puzzles_come_from_the_easier_end_with_their_own_seed():
+    for key in map(str, range(40)):
+        p = L._e4_puzzle_for(key)
+        assert int(p["rating"]) <= L.E4_MAX_RATING
+    picks_e4 = [L._e4_puzzle_for(str(k))["id"] for k in range(30)]
+    picks_blitz = [L._chess_puzzle_for(str(k))["id"] for k in range(30)]
+    assert picks_e4 != picks_blitz
+
+
+def test_an_e4_puzzle_never_carries_its_answer_and_speaks_as_a_calm_coach(tmp_path):
+    from generation.brand_kit import load_brand_kit
+
+    b = L.build(load_brand_kit(SLUG), asset_slug=SLUG, template="e4_puzzle", key="4242",
+                content_format="single_image", work=tmp_path / "p")
+    answer = b.extra["puzzle_answer"]
+    assert answer and answer.split()[0] not in b.describe
+    assert "E4 Chess Trainer" in b.describe and "Blitzmate" not in b.describe
+    assert "no clock" in b.describe and "never to a child" in b.describe
+
+
+def test_the_e4_carousel_answer_is_the_banks_line(tmp_path):
+    from generation.brand_kit import load_brand_kit
+
+    b = L.build(load_brand_kit(SLUG), asset_slug=SLUG, template="e4_puzzle_carousel", key="77",
+                content_format="single_image", work=tmp_path / "c")
+    assert len(b.slides) == 2 and len(b.phash_stills) == 2
+    assert L._e4_puzzle_for("77", kind="mateIn2")["solution_san"] in b.describe
+
+
+@pytest.mark.parametrize("template", sorted(t for t, n in L.config(SLUG)["targets_per_week"].items() if n > 0))
+def test_every_template_builds_and_its_brief_clears_the_brief_gate(tmp_path, template):
+    from generation import compliance
+    from generation.brand_kit import load_brand_kit
+    from generation.copy import refuse_blocked_brief
+    from orchestrator.stages.generation_stage import _template_copy_rules
+
+    cfg = L.config(SLUG)
+    key = "101" if template in L.SEEDED else str(L._bank(cfg, template)[0]["key"])
+    b = L.build(load_brand_kit(SLUG), asset_slug=SLUG, template=template, key=key,
+                content_format="single_image", work=tmp_path / template)
+    assert b.slides
+    brief = b.describe + "\n\n" + _template_copy_rules(SLUG)
+    refuse_blocked_brief(brief, compliance.load_compliance_rules(SLUG))

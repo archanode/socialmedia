@@ -70,7 +70,7 @@ TEXT_REGION = (0, 0, 1080, 1150)
 
 #: Templates whose bank key is the content item id: a new puzzle per item.
 SEEDED = frozenset({"hand_puzzle", "puzzle_carousel", "word_puzzle", "word_puzzle_carousel", "longest_word",
-                    "chess_puzzle", "chess_puzzle_carousel"})
+                    "chess_puzzle", "chess_puzzle_carousel", "e4_puzzle", "e4_puzzle_carousel"})
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1018,3 +1018,81 @@ def _chess_puzzle_carousel(c: _Ctx, key: str):
         f"A two-slide chess puzzle carousel: {side} to move, mate in {n}. Slide 2 shows the answer "
         f"({line}). Ask her to call her move before swiping and to say whether she found it. Do not put "
         f"the answer in the caption. Talk only about the chess: the board, the move, the clock.")
+
+
+# ----- 2026-10-16: E4 Chess Trainer -------------------------------------------------
+#
+# E4 IS NOT BLITZMATE (operator 2026-10-16: "make sure we dont confuse this with
+# blitzmate"). Same verified Lichess bank, but E4's own templates: a separate
+# selection seed, the EASIER end of the bank (E4 coaches beginners, kids and
+# adults), and a calm coach's voice -- no clock, no speed, never shaming -- in
+# E4's own kit (teal board, gold accent, its own copy of its pieces).
+
+E4_MAX_RATING = 1400
+
+
+def _e4_puzzle_for(key: str, *, kind: str | None = None) -> dict[str, str]:
+    import hashlib
+
+    bank = [p for p in _chess_bank()
+            if int(p["rating"]) <= E4_MAX_RATING and (kind is None or p["kind"] == kind)]
+    h = int(hashlib.sha256(f"e4-puzzle:{key}".encode()).hexdigest(), 16)
+    return bank[h % len(bank)]
+
+
+_E4_HOOKS = (
+    "Take your time. One move wins.",
+    "Look for the checkmate.",
+    "There's a mate here. Can you see it?",
+    "Find the move a coach would point to.",
+)
+_E4_CTAS = ("What would you play?", "Found it?", "Your move?")
+_E4_TALK = (
+    "Write as a calm, patient coach talking to a parent or an adult learner -- never to a "
+    "child directly. No time pressure, no speed, no clock, no rating, no engine numbers, "
+    "and never shame a wrong answer.")
+
+
+@register("e4_puzzle", assets=("e4-chess-trainer",))
+def _e4_puzzle(c: _Ctx, key: str):
+    """A calm mate-in-1 or 2 on E4's board. The answer is never on the image."""
+    p = _e4_puzzle_for(key)
+    side, n = _mate_words(p)
+    hook = _seeded_pick(_E4_HOOKS, key)
+    cta = _seeded_pick(_E4_CTAS, key)
+    path, box = _T().render_chess_puzzle(c.look, c.work / "s1.jpg", fen=p["fen"],
+                                         kicker=f"{side.upper()} TO MOVE · MATE IN {n}", headline=hook,
+                                         cta=cta, last_move=p["last_move"], story=c.story)
+    c.extra["_bands"] = {str(path): box}
+    c.extra["puzzle_answer"] = p["solution_san"]
+    c.stills = (_band(c, path, "s1"),)
+    if c.story:
+        c.story_slide = path
+    return [path], (
+        f"A chess puzzle on E4 Chess Trainer's board: {side} to move and mate in {n}. Headline: "
+        f"\"{hook}\". The answer is NOT on the image and must NOT appear or be hinted in the caption. "
+        f"Invite the reader to look for it and say what they would play, in their own words. "
+        + _E4_TALK)
+
+
+@register("e4_puzzle_carousel", assets=("e4-chess-trainer",))
+def _e4_puzzle_carousel(c: _Ctx, key: str):
+    """Mate in 2, the answer on slide 2 with the whole line written out."""
+    p = _e4_puzzle_for(key, kind="mateIn2")
+    side, n = _mate_words(p)
+    T = _T()
+    first = p["solution_uci"].split()[0]
+    line = p["solution_san"]
+    s1, b1 = T.render_chess_puzzle(c.look, c.work / "s1.jpg", fen=p["fen"],
+                                   kicker=f"{side.upper()} TO MOVE · MATE IN {n}",
+                                   headline="Take your time. The answer is on the next slide.",
+                                   cta="Then swipe", last_move=p["last_move"], page=1, pages=2)
+    s2, b2 = T.render_chess_puzzle(c.look, c.work / "s2.jpg", fen=p["fen"], kicker="THE ANSWER",
+                                   headline=line.split()[0] + " starts it.", sub=f"The whole line: {line}",
+                                   cta="Did you find it?", arrows=(first,), page=2, pages=2)
+    c.extra["_bands"] = {str(s1): b1, str(s2): b2}
+    c.stills = (_band(c, s1, "s1"), _band(c, s2, "s2"))
+    return [s1, s2], (
+        f"A two-slide chess puzzle carousel on E4 Chess Trainer's board: {side} to move, mate in "
+        f"{n}. Slide 2 shows the answer ({line}). Invite the reader to try before swiping and to "
+        f"say whether they found it. Do not put the answer in the caption. " + _E4_TALK)

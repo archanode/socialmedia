@@ -1500,10 +1500,24 @@ BLITZ_PIECES = REPO_ROOT / "config" / "assets" / "brand" / "blitzmate" / "game" 
 _PIECE_NAMES = {"k": "king", "q": "queen", "r": "rook", "b": "bishop", "n": "knight", "p": "pawn"}
 
 
+def _pieces_dir(k: _Kit) -> pathlib.Path:
+    """
+    The asset's OWN piece folder, `<kit>/game/pieces` beside its logo.
+
+    2026-10-16: E4 Chess Trainer is the second chess asset. Each kit carries its
+    own copy of its pieces, so one brand's render can never read the other's
+    folder -- the operator's "make sure we dont confuse this with blitzmate".
+    """
+    logo = getattr(k.look.kit, "logo_path", None)
+    if not logo:
+        raise FileNotFoundError("a chess render needs a kit with a logo path to locate its pieces")
+    return pathlib.Path(logo).parent / "game" / "pieces"
+
+
 @functools.lru_cache(maxsize=None)
-def _chess_piece(symbol: str) -> Image.Image:
+def _chess_piece(symbol: str, pieces: pathlib.Path = BLITZ_PIECES) -> Image.Image:
     colour = "white" if symbol.isupper() else "black"
-    path = BLITZ_PIECES / f"piece_{colour}_{_PIECE_NAMES[symbol.lower()]}.png"
+    path = pieces / f"piece_{colour}_{_PIECE_NAMES[symbol.lower()]}.png"
     if not path.is_file():
         raise FileNotFoundError(f"piece art {path} is missing")
     return Image.open(path).convert("RGBA")
@@ -1549,16 +1563,17 @@ def _board_image(k: _Kit, fen: str, size: int, *, white_bottom: bool,
         d.text((bx + sq - cf.size * 0.75, by + sq - cf.size * 1.25), file_char, font=cf, fill=dark if on_light else light)
         on_light_r = i % 2 == 0
         d.text((4, i * sq + 2), rank_char, font=cf, fill=dark if on_light_r else light)
+    pieces = _pieces_dir(k)
     for s, piece in board.piece_map().items():
-        art = _chess_piece(piece.symbol())
+        art = _chess_piece(piece.symbol(), pieces)
         p = art.resize((int(sq * 0.92), int(sq * 0.92)), Image.LANCZOS)
         x, y = xy(s)
         img.paste(p, (x + (sq - p.width) // 2, y + (sq - p.height) // 2), p)
-    # The answer arrow(s): the brand's coral, semi-opaque, square centre to centre.
+    # The answer arrow(s): the brand's accent, semi-opaque, square centre to centre.
     if arrows:
         layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
         ad = ImageDraw.Draw(layer)
-        coral = k.p["accent"] + (215,)
+        accent = k.p["accent"] + (215,)
         for uci in arrows:
             m = chess.Move.from_uci(uci)
             (x0, y0), (x1, y1) = xy(m.from_square), xy(m.to_square)
@@ -1567,10 +1582,10 @@ def _board_image(k: _Kit, fen: str, size: int, *, white_bottom: bool,
             ang = math.atan2(y1 - y0, x1 - x0)
             head = sq * 0.42
             ex, ey = x1 - math.cos(ang) * head * 0.8, y1 - math.sin(ang) * head * 0.8
-            ad.line([(x0, y0), (ex, ey)], fill=coral, width=max(6, int(sq * 0.16)))
+            ad.line([(x0, y0), (ex, ey)], fill=accent, width=max(6, int(sq * 0.16)))
             left = (x1 - math.cos(ang) * head + math.sin(ang) * head * 0.6, y1 - math.sin(ang) * head - math.cos(ang) * head * 0.6)
             right = (x1 - math.cos(ang) * head - math.sin(ang) * head * 0.6, y1 - math.sin(ang) * head + math.cos(ang) * head * 0.6)
-            ad.polygon([(x1, y1), left, right], fill=coral)
+            ad.polygon([(x1, y1), left, right], fill=accent)
         img.alpha_composite(layer)
     mask = _rounded_mask(img.size, max(6, size // 70))
     out = Image.new("RGBA", img.size, (0, 0, 0, 0))

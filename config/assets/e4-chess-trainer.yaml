@@ -1,0 +1,483 @@
+# =============================================================================
+#  E4 Chess Trainer -- asset record (sixth asset). Built 2026-10-16.
+# =============================================================================
+#
+# E4 IS NOT BLITZMATE (operator 2026-10-16: "make sure we dont confuse this
+# with blitzmate"). Both are chess brands on this system and share NOTHING but
+# the CC0 Lichess puzzle data: own record, own kit (config/assets/brand/
+# e4-chess-trainer/, teal + gold, its own copy of its pieces), own templates
+# (e4_puzzle, e4_puzzle_carousel), own voice. Blitzmate is fast competitive
+# speed chess; E4 is calm, patient coaching for beginners, kids and adults.
+# tests/test_e4_lane.py fails if either brand's assets or templates leak.
+#
+# Sources:
+#   * https://e4chess.training -- the operator's named source for "all the
+#     info needed" (2026-10-16): home, /how-to-learn-chess,
+#     /daily-chess-puzzles, /chess-game-review, /chess-openings-for-beginners,
+#     read 2026-10-16. Every product line below is quoted or tightly
+#     paraphrased from those pages. [V] = read on the site that day.
+#   * app.e4chess.training bundle: board theme "teal", piece sets.
+# Operator answers 2026-10-16: one project (the empty `e4` + `chesstrainer`
+# drafts merged into this one, asset id 14); website facts; posts speak to
+# PARENTS and ADULT LEARNERS, never to children; unattended from day 1; 2 a day
+# per channel; 500 EUR/month; the website's look (teal + gold); the name
+# "E4 Chess Trainer"; never the gold "E4 Chess Academy" crest.
+
+slug: e4-chess-trainer
+name: "E4 Chess Trainer"              # operator 2026-10-16: the website's name, not "E4 Chess Training"
+vertical: "Education -- chess coaching web app for kids and adults"
+one_liner: "Calm, plain-language chess coaching for kids and adults: a daily plan, puzzles and game reviews in a coach's voice. Free to start."   # [V] site meta description
+status: active
+
+# Items publish to every channel whose platform supports the format, so the
+# per-platform split is what gives each channel 14 a week (2 a day) -- the
+# REQ-012 band-legal values, as for the other assets.
+channel_posts_per_week: {instagram: 8, facebook: 6}
+
+goal: signups
+goal_priority:
+  1: web_signups              # clicks to app.e4chess.training/sign-up (UTM; the only tracked path)
+  2: channel_followers        # both channels are brand new
+  3: post_engagement
+
+monthly_budget_cap: 500       # operator 2026-10-16: "2/day, 500 EUR/mo"
+monthly_budget_currency: EUR
+autonomy_level: unattended    # operator 2026-10-16: "Unattended from day 1"; applied with ops.set_autonomy
+
+qa_vision_notes: >-
+  This is E4 Chess Trainer, a chess coaching app. Images show a real chess
+  board in the app's teal theme (cream and teal squares) with standard
+  Staunton-style pieces (the Cburnett set), each piece a single clean symbol --
+  that is correct, not garbled. Square coordinates (a-h, 1-8) are printed small
+  along the edges; when Black is to move the board is shown from Black's side,
+  so they read h-a and 1-8 top to bottom, which is correct. A gold tint marks
+  the last move. The logo is a serif "E4" with a small checkered square, next
+  to the words "Chess Trainer". Judge the headline and panels for text quality.
+
+# ---------------------------------------------------------------- voice
+voice:
+  adjectives: [calm, patient, warm, plain, encouraging]
+  anti_adjectives: [hype, competitive, shaming, technical, salesy, childish]
+  notes: |
+    [V] The site's own voice: "A patient coach, never an engine number." "No
+    engine numbers, no shaming, no ELO anxiety." Write like a calm human coach:
+    plain words, short sentences, one idea at a time. Explain the WHY of a move
+    in everyday language. A wrong move is a moment to learn from, never a
+    harsh label. British English, as on the site (centre, practise, colour).
+
+audience: |
+  [V] The site: "for kids and adults". Social speaks to two groups (operator
+  2026-10-16): PARENTS choosing a calm way for a child to learn, and ADULT
+  LEARNERS -- beginners and improvers who want to learn without rating
+  pressure. Never written to children. E4's own audience data: NONE (web app
+  only, apps "coming soon", new FB/IG accounts with 0 followers).
+
+audience_evidence:
+  age_profile: null
+  gender_profile: null
+  note: "Nothing measured for E4. Treat every audience claim as [M] until the learning loop has data."
+
+content_pillars:
+  - id: calm_puzzles
+    what: "One position, take your time: a mate in 1 or 2 on E4's board, the answer on the next slide or not at all."
+    why: "[V] Daily puzzles are a core E4 feature (one daily set free); [M] puzzle prompts are the steadiest chess format."
+  - id: learn_one_thing
+    what: "One principle at a time: the opening principles, the basic checkmates, forks and pins, reviewing a game."
+    why: "[V] /how-to-learn-chess: 'learn one thing at a time and practise a little every day'."
+  - id: no_shame_learning
+    what: "Learning without rating anxiety: no engine numbers, no harsh labels, progress as New / Learning / Practiced / Mastered."
+    why: "[V] The product's positioning on every page."
+  - id: for_parents
+    what: "What a parent should know: guardian consent under 13, quiet hours, a weekly report, no leaderboards, no public chat."
+    why: "[V] The site's 'For parents' section. Speaks to the parent, never the child."
+  - id: adults_can_learn
+    what: "It is never too late: the same plan works at any age."
+    why: "[V] /how-to-learn-chess: 'Yes. Many people start as adults.'"
+
+# ---------------------------------------------------------------- compliance
+never_say:
+  outcome_promises:
+    terms:
+      - "guaranteed"
+      - "become a grandmaster"
+      - "master chess in"
+      - "in just days"
+      - "overnight"
+      - "never lose"
+      - "always win"
+    rule: "No promised results or timelines. FTC/CAP truthful-claims rules; the site makes none."
+  health_and_cognition:
+    terms:
+      - "makes you smarter"
+      - "makes kids smarter"
+      - "boosts iq"
+      - "raises iq"
+      - "better grades"
+      - "brain training"
+      - "prevents alzheimer"
+      - "improves memory"
+    rule: "FTC v. Lumosity (2016). '[F] chess makes you smarter' is folklore and excluded."
+  shaming_and_numbers:
+    terms:
+      - "blunder"
+      - "elo"
+      - "engine eval"
+      - "+2.5"
+      - "-3.0"
+      - "you suck"
+      - "noob"
+      - "dumb move"
+    rule: >-
+      [V] The product promise: "Never an engine number · Never shaming" and it
+      "never labels a move a blunder". A post that shames or quotes engine
+      numbers contradicts the brand. Say "rating" only when saying E4 has none.
+  claims_and_counts:
+    terms:
+      - "players online"
+      - "million players"
+      - "#1 chess"
+      - "best chess app"
+      - "ai coach"
+      - "chatgpt"
+      - "on the app store"
+      - "download now"
+    rule: >-
+      No user counts, rankings or review scores (none exist). The site never
+      calls the coach "AI" -- do not either. iOS and Android are "coming soon":
+      never imply a store download exists.
+  pricing_promises:
+    terms:
+      - "free forever"
+      - "lifetime"
+      - "limited time"
+      - "offer ends"
+      - "discount"
+    rule: >-
+      [V] "Billing isn't live yet ... prices are launch estimates and may
+      change." Say "free to start" only. No urgency, no discounts.
+  engagement_bait:
+    terms:
+      - "tag a friend"
+      - "tag someone"
+      - "comment below"
+      - "drop a"
+      - "vote"
+      - "like if"
+      - "share if"
+    rule: "Meta Content Distribution Guidelines demote engagement bait [V]. Ask a real question instead."
+
+# The loader's approved-positioning block. The key name is historical (it was
+# written for the card-game assets); for E4 it carries the coaching claims.
+gambling_positioning:
+  may_lean_on:
+    - "a patient coach, never an engine number"
+    - "chess that teaches like a human coach would"
+    - "reviews in plain words, no engine numbers, no harsh labels"
+    - "one daily plan with one clear next move"
+    - "puzzles with mastery, not scores: New, Learning, Practiced, Mastered"
+    - "spaced review brings puzzles back so the ideas stick"
+    - "no leaderboards, no public chat, no rating to fall behind on"
+    - "guardian consent for under-13s, quiet hours, a weekly progress report"
+    - "free to start, no card, works in your browser"
+    - "English and Russian"
+  must_never_imply:
+    - "that E4 has iOS or Android apps available now (they are 'coming soon')"
+    - "that paid plans can be bought now, or that prices are final"
+    - "that the coach is a human person, or that it is 'AI'"
+    - "that chess or E4 raises intelligence, grades or health"
+    - "a promised rating, result or timeline"
+    - "that a child can sign up without a guardian"
+    - "anything that shames a player or a move"
+  casino_word_policy:
+    blocked_terms_social:
+      - "casino"
+      - "bet"
+      - "wager"
+      - "jackpot"
+      - "win money"
+    rule: "Irrelevant to E4's product but kept closed: a learning brand never borrows wagering language."
+
+age_rating:
+  # Operator 2026-10-16: posts speak to parents and adult learners. The product
+  # serves kids (under-13 with guardian consent) -- social does not address them.
+  effective: "Social audience 18+ (parents and adult learners); product for kids and adults"
+  consequence:
+    min_target_age: 18
+    creative_rule: >-
+      Speak to parents and adult learners. A post may mention "your child" when
+      talking to a parent, but never addresses a child directly, never shows a
+      child, and never invites a child to sign up. Calm and warm; no cartoon
+      mascots.
+
+# Every caption carries the piece credit: E4's app's default set is Cburnett,
+# CC BY-SA 3.0, and most posts show it.
+mandatory_creative_footer: "Chess pieces: Cburnett (CC BY-SA 3.0)"
+
+topics_off_limits:
+  - "competitors by name"
+  - "user counts, rankings, review scores"
+  - "prices as final, or anything as purchasable today (billing is not live)"
+  - "the iOS / Android apps as available (coming soon)"
+  - "children in visuals, or posts written to children"
+  - "engine numbers or harsh labels for moves"
+
+trust_points:
+  - "No leaderboards, no public chat, no rating to fall behind on."   # [V] site
+  - "Guardian consent required for under-13s; quiet hours 21:00-08:00; weekly progress report."   # [V] site
+  - "Every reviewed game is engine-checked; the coach explains it in plain words."   # [V] /daily-chess-puzzles
+  - "A person replies to every support message."   # [V] /daily-chess-puzzles
+  - "WCAG 2.1 AA accessible; light and dark themes."   # [V] site
+
+# ---------------------------------------------------------------- channels
+channels:
+  - platform: facebook
+    handle: "E4 Chess Training"                     # the page's current display name
+    zernio_account: "6ad13b77551c0063a81937d9"     # [V] Zernio, 2026-10-16
+    url: "https://www.facebook.com/profile.php?id=61595537482001"   # [V] linked from e4chess.training
+    status: active
+    disclosure_via: caption
+    link_in_caption: false
+    link_in_first_comment: true
+  - platform: instagram
+    handle: "@e4chesstraining"
+    zernio_account: "6ad13d01d3c385531d95869c"     # [V] Zernio, 2026-10-16
+    url: "https://www.instagram.com/e4chesstraining/"   # [V] linked from e4chess.training
+    status: active
+    disclosure_via: caption
+    link_in_caption: false
+    link_in_first_comment: true
+
+lane_mix:
+  image: 1.0      # image templates first; no video lane yet
+  video: 0.0
+
+# ---------------------------------------------------------------- image templates
+# Drawn by generation/grs_templates.py through generation/grs_image_lane.py in
+# E4's own kit: the site's dark teal ground, gold accent, ivory text, DM Sans,
+# the app's teal board. 14 a week (2 a day).
+image_templates:
+  motif: chess
+  copy_name: "E4 Chess Trainer"
+  theme:
+    ground: bg_dark
+    glow: teal_deep
+    text: ivory
+    accent: gold
+    on_accent: ink
+    panel: surface
+    panel_text: ivory
+    panel_accent: gold
+    panel_alt: teal_deep
+    panel_alt_text: ivory
+    panel_alt_accent: gold
+    cta: gold
+    cta_text: ink
+    table: surface
+    table_edge: teal_deep
+    table_text: ivory
+    table_accent: gold
+    tile_face: board_light
+    tile_text: ink
+    muted: muted
+  kickers:
+    rule_card: "COACH'S NOTE"
+    straight_answer: "STRAIGHT ANSWER"
+  targets_per_week:
+    e4_puzzle: 4                # calm mate in 1 / 2, E4's board
+    e4_puzzle_carousel: 2       # mate in 2, the answer on slide 2
+    rule_card: 2                # one principle, from the site's guides
+    straight_answer: 2          # the questions people ask, answered as the site does
+    step_card: 1                # how E4 works, one step
+    teach_carousel: 1           # the site's own step-by-step plans
+    two_option: 1               # a learning choice, never a sell
+    red_flags: 1                # green flags of good learning
+  carousels: [e4_puzzle_carousel, teach_carousel]
+  vendor_templates: []
+  copy_rules: >-
+    Write as a calm, patient chess coach talking to a parent or an adult
+    learner, in British English: plain words, short sentences, warm, never hype,
+    never competitive. Address the reader as "you". Never write to a child.
+    Explain the why in everyday language. Never shame a move or give it a harsh
+    label, never quote an engine number or a rating. No time pressure: no
+    clock, no speed, no "fast". Never promise a result, a rating or a timeline.
+    E4 works in the browser today; never imply an app download. Never call the
+    coach AI. At most two emoji, only from: ♟️ 🧠 ✨ 🌱, at the end of a line.
+    End with one real question the reader would answer in their own words --
+    never a request for a one-word reply, a reaction, a mention of another
+    person or a share. The link is posted in the first comment: if a caption
+    points to it, it says "Link in the first comment", never the profile or bio.
+
+  rule_cards:
+    - key: opening_principles
+      title: "The opening, in four rules"
+      body: "Fight for the centre. Develop your knights and bishops. Castle early. Don't bring your queen out too soon."
+    - key: one_thing
+      title: "One thing at a time"
+      body: "Learn one idea, then practise it a little every day. You do not need to memorise long lines."
+    - key: basic_mates
+      title: "Learn the basic checkmates"
+      body: "King and queen, then king and rook. They turn a won position into a win."
+    - key: tactics_decide
+      title: "Tactics decide early games"
+      body: "Forks, pins, skewers and simple mates decide most early games. A few puzzles a day builds the eye for them."
+    - key: review_one_idea
+      title: "After every game"
+      body: "Look back at the moments that mattered and leave with one thing to notice next game."
+    - key: queen_out
+      title: "Why not the queen early?"
+      body: "Bring her out too soon and she becomes a target. Every move spent saving her is a move your other pieces don't get."
+    - key: scholars_mate
+      title: "Scholar's Mate, defended"
+      body: "After 1.e4 e5 2.Bc4 Nc6 3.Qh5, don't play 3...Nf6. Defend f7 with 3...g6 or 3...Qe7."
+    - key: connect_rooks
+      title: "When is the opening over?"
+      body: "Minor pieces out, king castled, rooks connected. Then the middlegame begins."
+
+  straight_answers:
+    - {key: adults, question: "Can adults learn chess?", answer: "Yes. Many people start as adults.", body: "The same plan works at any age.", cta: "When did you start?"}
+    - {key: openings, question: "Do I need to memorise openings?", answer: "No. Principles first.", body: "Centre, develop, castle early. Long lines can wait.", cta: "What would you ask next?"}
+    - {key: no_rating, question: "Is there really no rating?", answer: "No rating, no leaderboard, no engine numbers.", body: "Progress shows as New, Learning, Practiced or Mastered.", cta: "Would that help you?"}
+    - {key: under_13, question: "Can a child under 13 use it?", answer: "Yes, with a guardian's consent.", body: "Quiet hours at night, a weekly progress report, no public chat.", cta: "What else would you want to know?"}
+    - {key: phone, question: "Does it work on my phone?", answer: "In your browser, today.", body: "iOS and Android apps are coming soon.", cta: "Questions? Ask below"}
+    - {key: cost, question: "What does it cost?", answer: "Free to start. No card.", body: "Paid plans are not billed yet; everyone starts on Free.", cta: "What would you ask next?"}
+    - {key: harsh_labels, question: "Will it tell me off for a bad move?", answer: "Never.", body: "The coach puts the reason into words instead.", cta: "Does that matter to you?"}
+
+  step_cards:
+    - {key: calibrate, step: 1, kicker: "HOW IT WORKS", headline: "Calibrate gently", body: "A few positions or a quick self-rating. No timed test, no score.", cta: "Questions? Ask below"}
+    - {key: plan, step: 2, kicker: "HOW IT WORKS", headline: "Get one daily plan", body: "A puzzle theme, a drill and a review. Always one clear next move.", cta: "Questions? Ask below"}
+    - {key: grow, step: 3, kicker: "HOW IT WORKS", headline: "Grow, visibly but calmly", body: "Streaks and mastery dots. No points, no public rating.", cta: "Questions? Ask below"}
+
+  teach_carousels:
+    - key: learn_plan
+      slides:
+        - {kicker: "HOW TO LEARN CHESS", headline: "A plan that works at any age", body: "One thing at a time, a little every day. Swipe through."}
+        - {kicker: "STEP 1", headline: "Learn the basic checkmates", body: "King and queen, then king and rook."}
+        - {kicker: "STEP 2", headline: "A few puzzles every day", body: "Forks, pins and simple mates decide most early games."}
+        - {kicker: "STEP 3", headline: "Simple opening principles", body: "Centre, develop, castle early. No long lines."}
+        - {kicker: "STEP 4", headline: "Play, then review", body: "Look back at the key moments after every game."}
+        - {kicker: "STEP 5", headline: "Work on one thing at a time", body: "Pick one idea from your review and practise it.", cta: "Which step are you on?"}
+    - key: game_review
+      slides:
+        - {kicker: "GAME REVIEW", headline: "Review a game without the anxiety", body: "Four steps, in plain words. Swipe through."}
+        - {kicker: "1", headline: "Find the key moments", body: "You don't need to replay every move."}
+        - {kicker: "2", headline: "Ask what you were trying to do", body: "Then look at what else was available."}
+        - {kicker: "3", headline: "Try the better move yourself", body: "Choose your move before you look at the answer."}
+        - {kicker: "4", headline: "Leave with one idea", body: "One thing to notice in your next game.", cta: "How do you review your games?"}
+
+  two_option:
+    - {key: practice_style, question: "How do you like to practise?", a: "A few puzzles a day", b: "One long session a week", cta: "Which, and why?"}
+    - {key: after_a_loss, question: "After a loss, you'd rather:", a: "Look at what happened", b: "Play another game", cta: "Which, and why?"}
+    - {key: first_move, question: "Your first move as White:", a: "1. e4", b: "1. d4", cta: "Which, and why?"}
+
+  red_flags:
+    - key: good_learning
+      title: "Green flags of good chess practice"
+      flag: green
+      items:
+        - "You review your losses, not just your wins."
+        - "You practise one idea until it sticks."
+        - "You solve a few puzzles most days."
+        - "You castle before you attack."
+      cta: "Add one"
+
+# ---------------------------------------------------------------- attribution
+# The web app is the only product today; sign-up is the tracked path. Each
+# post's link carries its own utm_content. No store links: iOS and Android are
+# "coming soon" [V].
+attribution:
+  provider: utm
+  base_url: "https://app.e4chess.training/sign-up?utm_source=social&utm_medium=organic&utm_campaign=media_system"
+  per_post_param: utm_content
+  call_to_action: "Start free in your browser:"
+
+meta:
+  asset_id: e4-chess-trainer
+  legal_entity: "E4 Chess Trainer"   # [V] site footer "© 2026 E4 Chess Trainer", "Made in Malta"
+  support_email: support@e4chess.training   # [V] /daily-chess-puzzles
+  website: https://e4chess.training
+  web_app: https://app.e4chess.training
+  languages: [en, ru]                # [V]; posts are English only for now
+
+# ---------------------------------------------------------------- competitors
+# Handles only where the publisher's own site or listing links them.
+# Research pass 2026-10-16: raw HTML of each publisher's own pages searched for
+# social links; only handles linked there are listed. [M] = observed, not measured.
+competitors:
+  - name: "ChessKid"
+    publisher: "Chess.com"
+    why: "The kids-chess default; sets the parent-safety bar (no chat, auto usernames, reports) [V site]."
+    verification: "Linked from chesskid.com [V 2026-10-16]"
+    platform_handles:
+      - { platform: facebook, handle: "chesskidcom" }
+  - name: "Chess.com"
+    publisher: "Chess.com"
+    why: "The category default; lessons and the Dr. Wolf coach bot sit inside it [V site]."
+    verification: "Linked from chess.com [V 2026-10-16]"
+    platform_handles:
+      - { platform: instagram, handle: "@wwwchesscom" }
+      - { platform: facebook,  handle: "chess" }
+      - { platform: tiktok,    handle: "@chess" }
+  - name: "Chessable"
+    publisher: "Chess.com"
+    why: "Course-based learning with spaced repetition -- E4's closest method overlap [V site]."
+    verification: "Linked from chessable.com/blog/about [V 2026-10-16]"
+    platform_handles:
+      - { platform: instagram, handle: "@chessable" }
+      - { platform: facebook,  handle: "chessable" }
+  - name: "Lichess"
+    publisher: "lichess.org (non-profit)"
+    why: "Free learn and puzzle tools; community-first tone [V site]."
+    verification: "Linked from lichess.org/about [V 2026-10-16]"
+    platform_handles:
+      - { platform: instagram, handle: "@lichessdotorg" }
+      - { platform: facebook,  handle: "lichessdotorg" }
+      - { platform: tiktok,    handle: "@lichessdotorg" }
+  - name: "Aimchess"
+    publisher: "Aimchess"
+    why: "Digital coach for improvers; Premium $7.99/mo [V aimchess.com]."
+    verification: "Linked from aimchess.com [V 2026-10-16]"
+    platform_handles:
+      - { platform: instagram, handle: "@aimchess_digital_coach" }
+      - { platform: facebook,  handle: "theaimchess" }
+  - name: "Story Time Chess"
+    publisher: "Story Time Chess"
+    why: "Teaches young children through stories; speaks to parents [V site]."
+    verification: "Linked from storytimechess.com [V 2026-10-16]"
+    platform_handles:
+      - { platform: instagram, handle: "@storytimechessofficial" }
+      - { platform: facebook,  handle: "StoryTimeChessOfficial" }
+      - { platform: tiktok,    handle: "@storytimechess" }
+competitors_unverified:
+  - "Noctie (EUR 14/mo, EUR 96/yr [V noctie.ai]) -- only YouTube @noctieai linked"
+  - "Chessly (GothamChess) -- only the GothamChess YouTube linked; @gothamchess / @levyrozman are personal accounts, NOT Chessly's"
+competitor_traps:
+  - "E4 Chess Academy (gold crest logo) -- not this brand's look; never use (operator 2026-10-16)"
+  - "Blitzmate -- another asset on THIS system: speed chess, coins. Never borrow its voice, templates or claims."
+audience_pain_points:   # [M] forum and parent-community phrasing, research pass 2026-10-16
+  - "Rating anxiety: avoiding rated games, afraid to lose points"
+  - "Losing feels bad in itself, apart from the number"
+  - "Harsh move labels that never say why; engine lines beginners can't follow"
+  - "Too many resources, no idea where to start"
+  - "Returning adults who feel overwhelmed; 'am I too old or a slow learner?'"
+  - "Children melting down after a loss"
+  - "Parents worried about chat and age limits on general chess sites"
+
+taglines:
+  - "Chess that teaches like a human coach would."   # [V] site hero
+  - "A patient coach, never an engine number."       # [V] site
+  - "One clear next move."                           # [V] site
+  - "Every great game starts with one good move."    # brand pack cover line
+
+research_terms:
+  - "learn chess"
+  - "chess for beginners"
+  - "chess for kids"
+  - "chess puzzles"
+  - "chess openings for beginners"
+  - "chess game review"
+  - "chess coach"
+
+open_questions:
+  - "A higher-resolution E4 mark (the app's is 196x136) for a sharper logo lockup."
+  - "TikTok / YouTube handles, if E4 wants them."
+  - "Russian-language posts? The site is EN + RU; posts are English only for now."

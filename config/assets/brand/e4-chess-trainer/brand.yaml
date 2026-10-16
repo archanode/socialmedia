@@ -1,0 +1,74 @@
+# E4 Chess Trainer brand kit -- built 2026-10-16 from the LIVE website, not
+# from any other asset. Operator 2026-10-16: posts use the website's look
+# (teal + gold), the name "E4 Chess Trainer", and NOT the gold "E4 Chess
+# Academy" crest or the emerald/mint Desktop brand pack.
+#
+# E4 IS NOT BLITZMATE. Both are chess brands on this system; nothing here is
+# shared with config/assets/brand/blitzmate/ -- not the palette, the logo, the
+# fonts or the piece files (E4 keeps its own copy under game/pieces).
+
+palette:
+  bg_dark: "#04191A"       # [V] site CSS .dark --background
+  ink: "#022B2D"           # [V] site CSS --brand-ink
+  teal_deep: "#004E52"     # [V] site CSS --brand-teal-deep; app board frame (teal theme)
+  teal: "#018E91"          # [V] site CSS --brand-teal
+  gold: "#D4AF5A"          # [V] site CSS --brand-gold
+  ivory: "#F3EDE1"         # [V] site CSS --brand-ivory
+  muted: "#93AEAC"         # [V] site CSS secondary text colour
+  surface: "#0A2A2C"       # derived: a panel one step above bg_dark, between bg_dark and ink
+  board_light: "#EFE9DC"   # [V] app bundle board theme "teal" lightSq
+  board_dark: "#017B7E"    # [V] app bundle board theme "teal" darkSq
+  last_move_light: "#E6D39C"  # derived: gold tint on a light square
+  last_move_dark: "#4E9C82"   # derived: gold-green tint on a teal square
+  white: "#FFFFFF"
+
+roles:
+  headline: ivory
+  body: muted
+  ground_dark: bg_dark
+  accent: gold
+
+contrast_standard: "WCAG 2.1, relative luminance, computed not estimated"
+
+# Computed 2026-10-16 with puzzle_card._relative_luminance.
+approved_pairs:
+  - { fg: ivory,   bg: bg_dark,     ratio: 15.54, level: AAA }
+  - { fg: ivory,   bg: ink,         ratio: 13.00, level: AAA }
+  - { fg: ivory,   bg: surface,     ratio: 13.05, level: AAA }
+  - { fg: ivory,   bg: teal_deep,   ratio: 8.14,  level: AAA }
+  - { fg: gold,    bg: bg_dark,     ratio: 8.70,  level: AAA }
+  - { fg: gold,    bg: surface,     ratio: 7.30,  level: AAA }
+  - { fg: gold,    bg: teal_deep,   ratio: 4.56,  level: AA }
+  - { fg: ink,     bg: gold,        ratio: 7.27,  level: AAA }
+  - { fg: muted,   bg: bg_dark,     ratio: 7.67,  level: AAA }
+  - { fg: ink,     bg: board_light, ratio: 12.52, level: AAA }
+  - { fg: ivory,   bg: board_dark,  ratio: 4.36,  level: "AA large" }
+
+forbidden_pairs:
+  - { fg: ivory, bg: teal, why: "3.41 -- fails AA for body text" }
+  - { fg: white, bg: teal, why: "3.98 -- fails AA for body text" }
+
+logo_rules:
+  # No brand-usage policy published by E4. Conservative defaults.
+  aspect_ratio_locked: true
+  rotation_allowed: false
+  recolouring_allowed: false
+  cropping_allowed: false
+  extra_effects_allowed: false
+  scrim_required_over: []
+  do_not_use: "the gold 'E4 Chess Academy' crest (operator 2026-10-16) and the emerald/mint E4 Chess Training pack"
+
+credits:
+  # E4's app ships Cburnett as its default piece set (bundle: pieceSet.default
+  # "cburnett", license "CC BY-SA 3.0"); attribution required where shown.
+  chess_pieces: "Chess pieces: Cburnett (CC BY-SA 3.0)"
+
+provenance:
+  sampled_from: "https://e4chess.training site CSS + og.png; app.e4chess.training bundle (board theme 'teal', piece sets)"
+  sampled_on: "2026-10-16"
+  logo: "logo.png -- lockup built 2026-10-16 from the app's own mark (app.e4chess.training/brand/e4-mark-on-dark.png) + 'Chess Trainer' in DM Sans, as on the site's og.png"
+  operator_signed_off: false
+  fonts:
+    headline: "DM Sans 700 (SIL OFL 1.1) -- the site's face"
+    body: "DM Sans 500 (SIL OFL 1.1)"
+    mono: "DM Mono 500 (SIL OFL 1.1) -- the site's kicker/label face"
