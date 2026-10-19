@@ -2306,6 +2306,41 @@ def test_a_gin_rummy_image_is_built_from_a_template_and_the_choice_is_recorded(
     assert [e["reason"] for e in outcome["unresumable"]] == ["template_failed"]
 
 
+def test_a_template_item_with_no_attributes_row_is_refused_not_rendered(
+    seeded, db_conn, background, tmp_path, monkeypatch
+):
+    """
+    E4, 2026-10-16: ten items seeded with no `content_attributes` row. The
+    lane's `UPDATE content_attributes SET template_id` matched nothing, the
+    posts rendered anyway, and every one was refused at publish time by
+    `publish/guard.AttributesNotSet` -- three days of slots lost, no alarm at
+    generation. The lane may not write the row itself (REQ-021: attributes are
+    chosen at planning, never repaired later), so it refuses the item instead.
+    """
+    from generation import grs_image_lane
+
+    monkeypatch.setattr(generation_stage.grs_image_lane, "handles", lambda slug, kind: kind == "image")
+    monkeypatch.setattr(grs_image_lane, "choose", lambda conn, **kw: ("two_option", "sort"))
+    rendered = []
+    monkeypatch.setattr(pipeline, "generate_template_variant",
+                        lambda *a, **k: rendered.append(k) or (_ for _ in ()).throw(RuntimeError("rendered")))
+    from generation.brand_kit import load_brand_kit
+
+    outcome = tick(db_conn, seeded, StagePort(background), tmp_path,
+                   brand_kit=load_brand_kit("ginrummysuper"))
+
+    assert rendered == [], "an item the publish guard will refuse must not be rendered"
+    assert [e["content_item_id"] for e in outcome["undirected"]] == [seeded["item_id"]]
+    assert "content_attributes" in outcome["undirected"][0]["why"]
+    assert db_conn.execute(
+        "SELECT status FROM content_items WHERE id = %s", (seeded["item_id"],)
+    ).fetchone()[0] == generation_stage.STATUS_UNDIRECTED
+    assert db_conn.execute(
+        "SELECT count(*) FROM content_attributes WHERE content_item_id = %s",
+        (seeded["item_id"],),
+    ).fetchone()[0] == 0, "the lane must never write the row itself"
+
+
 def test_the_capped_old_concept_falls_through_to_the_art_directed_lane(
     seeded, db_conn, background, tmp_path, monkeypatch
 ):

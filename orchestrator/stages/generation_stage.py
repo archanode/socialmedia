@@ -2141,11 +2141,20 @@ def _build_template_item(
             cfg = grs_image_lane.config(asset_slug) or {}
             if template in (cfg.get("carousels") or ()):
                 content_format = "carousel"
-            conn.execute(
+            recorded = conn.execute(
                 "UPDATE content_attributes SET template_id = %s, format = %s "
                 "WHERE content_item_id = %s",
                 (grs_image_lane.template_id(template, key), content_format, item["id"]),
-            )
+            ).rowcount
+            if recorded == 0:
+                # No row to record the choice on, so `publish/guard` will refuse
+                # this post (REQ-021) -- E4's go-live seed, 2026-10-16, rendered
+                # ten of them. Refuse here instead; writing the row would choose
+                # attributes after planning, which the guard exists to forbid.
+                raise LookupError(
+                    f"item {item['id']} has no content_attributes row; it was "
+                    f"planned without attributes and cannot publish"
+                )
         else:
             template, key = parsed
         cfg = grs_image_lane.config(asset_slug) or {}
