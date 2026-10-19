@@ -323,8 +323,18 @@ def _slug(text: str) -> str:
 
 
 def _git(*args: str, check: bool = True) -> str:
+    # The service runs as LocalSystem and the repo is owned by the operator, so
+    # bare git refuses with "detected dubious ownership" -- every proof failed
+    # that way from 2026-10-15 until this flag. Same remedy as
+    # `ops/health.py::_current_git_sha`: scoped per command to this repo (and
+    # to the scratch worktree a `-C` call names), never `*`, never written into
+    # a gitconfig where it would widen every git command on the machine.
+    safe = [str(REPO_ROOT)]
+    if len(args) >= 2 and args[0] == "-C":
+        safe.append(args[1])
+    exemptions = [flag for path in safe for flag in ("-c", f"safe.directory={path}")]
     completed = subprocess.run(
-        ["git", *args],
+        ["git", *exemptions, *args],
         cwd=str(REPO_ROOT),
         capture_output=True,
         text=True,

@@ -170,3 +170,56 @@ def test_a_protected_path_is_refused_before_any_file_is_touched():
                 ),
             )
         )
+
+
+def test_every_git_call_carries_a_scoped_ownership_exemption(monkeypatch):
+    """
+    The service runs as LocalSystem and the repo is owned by the operator, so a
+    bare `git worktree add` dies with "detected dubious ownership" before any
+    proof starts -- which is what every maintainer patch did from 2026-10-15:
+    `maintenance.patch_unproven`, autofix silently off. `ops/health.py` solved
+    the same refusal on 2026-09-17 with `-c safe.directory=<repo>`; this pins
+    the proof gate to the same fix, including the `-C <worktree>` calls, whose
+    metadata lives under the operator-owned `.git`.
+
+    The argv is captured rather than run: the refusal needs a second Windows
+    account to reproduce, and the property worth pinning is the scope anyway.
+    """
+    import maintenance.proof as proof
+
+    calls: list[list[str]] = []
+
+    class _Done:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def _capture(argv, **_kwargs):
+        calls.append(list(argv))
+        return _Done()
+
+    monkeypatch.setattr(proof.subprocess, "run", _capture)
+    proof._git("worktree", "add", "--detach", "C:/tmp/wt", "HEAD")
+    proof._git("-C", "C:/tmp/wt", "add", "-A")
+
+    root_flag = f"safe.directory={proof.REPO_ROOT}"
+    assert root_flag in calls[0]
+    assert root_flag in calls[1]
+    assert "safe.directory=C:/tmp/wt" in calls[1]
+    assert all("safe.directory=*" not in argv for argv in calls)
+
+
+def test_the_proof_gate_never_widens_git_config():
+    """
+    TRIPWIRE, mirroring `test_health.py`: the exemption is a per-command flag,
+    never `safe.directory=*` and never written into a global gitconfig.
+    """
+    from maintenance.guard import REPO_ROOT
+
+    source = (REPO_ROOT / "maintenance" / "proof.py").read_text(encoding="utf-8")
+    code = "\n".join(
+        line for line in source.splitlines() if not line.lstrip().startswith("#")
+    )
+    assert "safe.directory=*" not in code
+    assert "--global" not in code
+    assert "--system" not in code
