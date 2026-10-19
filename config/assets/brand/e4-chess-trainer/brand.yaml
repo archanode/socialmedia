@@ -56,7 +56,7 @@ logo_rules:
   cropping_allowed: false
   extra_effects_allowed: false
   scrim_required_over: []
-  do_not_use: "the gold 'E4 Chess Academy' crest (operator 2026-10-16) and the emerald/mint E4 Chess Training pack"
+  do_not_use: "any 'E4 Chess Academy' logo (a separate, not-yet-set-up project: e4-chess-academy/) and the emerald/mint E4 Chess Training pack"
 
 credits:
   # E4's app ships Cburnett as its default piece set (bundle: pieceSet.default
@@ -67,6 +67,7 @@ provenance:
   sampled_from: "https://e4chess.training site CSS + og.png; app.e4chess.training bundle (board theme 'teal', piece sets)"
   sampled_on: "2026-10-16"
   logo: "logo.png (1609x300) -- lockup rebuilt 2026-10-16 from the operator-delivered design pack mark (E4-Website-Update/logo/e4-mark-on-dark.png, 824x580; same mark the app ships at 196x136) + 'Chess Trainer' in DM Sans, as on the site's og.png"
+  avatar: "avatar.png -- the sunglasses-knight profile picture on both E4 Chess Trainer pages (design pack Social/profile-facebook-instagram-1080.png). Operator 2026-10-16: use it in the posts; drawn as a round badge beside the logo on every template."
   operator_signed_off: false
   fonts:
     headline: "DM Sans 700 (SIL OFL 1.1) -- the site's face"

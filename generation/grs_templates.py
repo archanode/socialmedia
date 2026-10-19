@@ -157,6 +157,11 @@ class _Kit:
         self.head = str(kit.font_path)
         self.body = str(kit.body_font_path or kit.font_path)
         self.logo = pathlib.Path(kit.logo_path) if kit.logo_path else None
+        # Optional `avatar.png` beside the logo: the page's profile picture, so a
+        # post reads as coming from the account people already follow. Opt-in per
+        # kit (E4 Chess Trainer's sunglasses knight, operator 2026-10-16).
+        avatar = self.logo.parent / "avatar.png" if self.logo else None
+        self.avatar = avatar if avatar and avatar.exists() else None
         self.suit = next((str(p) for p in SUIT_FONT_CANDIDATES if p.exists()), self.body)
         self.logo_plate = bool((getattr(kit, "logo_rules", None) or {}).get("scrim_required_over"))
         self.motif = look.motif
@@ -252,6 +257,9 @@ def _footer(img: Image.Image, k: _Kit, *, cta: str | None = None) -> bool:
     """
     draw = ImageDraw.Draw(img)
     base_y = H - MARGIN - 110
+    lx = MARGIN
+    if k.avatar:
+        lx += _paste_avatar(img, k, x=MARGIN, cy=base_y + 48) + 22
     if k.logo and k.logo.exists():
         logo = Image.open(k.logo).convert("RGBA")
         logo.thumbnail((260, 150) if not k.logo_plate or k.game else (200, 112))
@@ -264,7 +272,7 @@ def _footer(img: Image.Image, k: _Kit, *, cta: str | None = None) -> bool:
             pad = 10
             draw.rounded_rectangle([MARGIN - pad, ly - pad, MARGIN + logo.width + pad, ly + logo.height + pad],
                                    radius=18, fill=(255, 255, 255))
-        img.paste(logo, (MARGIN, ly), logo)
+        img.paste(logo, (lx, ly), logo)
     if cta and k.game:
         _game_button(img, k, cta, right=W - MARGIN, top=base_y + 4)
     elif cta:
@@ -281,6 +289,34 @@ def _footer(img: Image.Image, k: _Kit, *, cta: str | None = None) -> bool:
         note = k.look.footnote
         draw.text(((W - draw.textlength(note, font=ff)) / 2, H - MARGIN + 6), note, font=ff, fill=k.p["muted"])
     return bool(cta)
+
+
+AVATAR_D = 112
+
+
+@functools.lru_cache(maxsize=None)
+def _avatar_disc(path: str, d: int, ring: tuple[int, int, int]) -> Image.Image:
+    """The profile picture as a round badge with a thin accent ring, like the page's own avatar."""
+    src = Image.open(path).convert("RGBA")
+    side = min(src.size)
+    src = src.crop(((src.width - side) // 2, (src.height - side) // 2,
+                    (src.width + side) // 2, (src.height + side) // 2))
+    s = 4  # draw the mask big, then shrink, so the edge is smooth
+    inner = d - 8
+    mask = Image.new("L", (inner * s, inner * s), 0)
+    ImageDraw.Draw(mask).ellipse([0, 0, inner * s - 1, inner * s - 1], fill=255)
+    disc = Image.new("RGBA", (d * s, d * s), (0, 0, 0, 0))
+    ImageDraw.Draw(disc).ellipse([0, 0, d * s - 1, d * s - 1], fill=ring + (255,))
+    face = src.resize((inner * s, inner * s), Image.LANCZOS)
+    disc.paste(face, (4 * s, 4 * s), mask)
+    return disc.resize((d, d), Image.LANCZOS)
+
+
+def _paste_avatar(img: Image.Image, k: _Kit, *, x: int, cy: int) -> int:
+    """Paste the kit's avatar centred on `cy`; returns its width."""
+    disc = _avatar_disc(str(k.avatar), AVATAR_D, k.p["accent"])
+    img.paste(disc, (x, cy - AVATAR_D // 2), disc)
+    return AVATAR_D
 
 
 CARD_ART_DIR = pathlib.Path(__file__).resolve().parent / "assets" / "cards"

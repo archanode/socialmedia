@@ -127,3 +127,27 @@ def test_the_mandatory_footer_clears_its_own_assets_compliance(slug):
         v = compliance.check_caption("A real question? Made with AI.\n\n" + rules.mandatory_footer,
                                      platform=platform, rules=rules)
         assert v.status != "deny", v.reasons
+
+
+def test_only_e4_carries_the_sunglasses_knight_avatar(tmp_path):
+    """
+    Operator 2026-10-16: the sunglasses knight is the profile picture on both
+    E4 pages and goes on every E4 post. It is E4's alone -- no other kit has
+    an avatar, and Blitzmate in particular never gets the knight.
+    """
+    from PIL import Image
+
+    from generation import grs_templates as T
+    from generation.brand_kit import load_brand_kit
+
+    e4 = T._Kit(L.look_for(load_brand_kit(SLUG), SLUG))
+    assert e4.avatar and e4.avatar.parent.name == SLUG
+    for slug in ("blitzmate", "ginrummysuper", "word-match", "clickbid"):
+        assert T._Kit(L.look_for(load_brand_kit(slug), slug)).avatar is None, slug
+    b = L.build(load_brand_kit(SLUG), asset_slug=SLUG, template="rule_card",
+                key=str(L._bank(L.config(SLUG), "rule_card")[0]["key"]),
+                content_format="single_image", work=tmp_path / "r")
+    img = Image.open(b.slides[0]).convert("RGB")
+    cy = T.H - T.MARGIN - 110 + 48
+    ring = img.getpixel((T.MARGIN + 2, cy))
+    assert all(abs(a - c) < 40 for a, c in zip(ring, e4.p["accent"])), ring

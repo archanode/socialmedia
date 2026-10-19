@@ -52,7 +52,10 @@ qa_vision_notes: >-
   along the edges; when Black is to move the board is shown from Black's side,
   so they read h-a and 1-8 top to bottom, which is correct. A gold tint marks
   the last move. The logo is a serif "E4" with a small checkered square, next
-  to the words "Chess Trainer". Judge the headline and panels for text quality.
+  to the words "Chess Trainer". Beside it, a small round badge shows a dark
+  chess knight wearing gold sunglasses on teal: the brand's own mascot and
+  profile picture, intended, not an artefact. Judge the headline and panels for
+  text quality.
 
 # ---------------------------------------------------------------- voice
 voice:
@@ -451,7 +454,7 @@ competitors_unverified:
   - "Noctie (EUR 14/mo, EUR 96/yr [V noctie.ai]) -- only YouTube @noctieai linked"
   - "Chessly (GothamChess) -- only the GothamChess YouTube linked; @gothamchess / @levyrozman are personal accounts, NOT Chessly's"
 competitor_traps:
-  - "E4 Chess Academy (gold crest logo) -- not this brand's look; never use (operator 2026-10-16)"
+  - "E4 Chess Academy (gold crest logo) -- a SEPARATE project, parked in e4-chess-academy/, not set up; never use in this brand (operator 2026-10-16)"
   - "Blitzmate -- another asset on THIS system: speed chess, coins. Never borrow its voice, templates or claims."
 audience_pain_points:   # [M] forum and parent-community phrasing, research pass 2026-10-16
   - "Rating anxiety: avoiding rated games, afraid to lose points"
