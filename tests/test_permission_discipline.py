@@ -1602,6 +1602,9 @@ CASCADE_PACKAGES = ("agents", "community", "learning", "strategy")
 #: something else, and a stage-body module is not something else.
 CASCADE_EXTRA_MODULES = (
     "orchestrator/stages/strategy_stage.py",
+    # The operator's CLI over `strategy.cross_promo` (2026-10-21): it plans
+    # calendar rows, so it is held to every claim a cascade module is.
+    "ops/schedule_cross_promos.py",
     "orchestrator/stages/learning_stage.py",
     # The production brief source. It lives under `generation/` because what it
     # returns is a generation input, but it MAKES A CASCADE CALL -- through

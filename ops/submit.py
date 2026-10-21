@@ -62,6 +62,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import datetime as dt
 import hashlib
 import json
 import logging
@@ -653,6 +654,43 @@ def _caption_with_link_in_comments(caption: str, first_comment: str) -> str:
     if url and url in text:
         return text.replace(url, "link in the comments")
     return text
+
+
+def _campaign_text_for(
+    conn: Any, item: dict[str, Any], platform: str
+) -> tuple[str, str | None] | None:
+    """
+    `(caption, first_comment)` with this channel's campaign link, or None.
+
+    None means the asset uses no campaign links (`attribution.campaign_links`)
+    and the stored per-post link path below applies, unchanged. Blitzmate's
+    operator instructions (2026-10-21) need a DIFFERENT link per platform --
+    another base and `pscn` -- so the link is built here, per channel, from the
+    post's id, go-live date and template family: deterministic, so the same
+    post always gets the same link and `ops.blitzmate_link_ledger` can list it.
+    A link the builder refuses RAISES, and the caller refuses the channel: an
+    invalid link is never posted.
+    """
+    if not item.get("content_item_id"):
+        return None
+    row = conn.execute(
+        "SELECT slug FROM assets WHERE id = %s", (item["asset_id"],)
+    ).fetchone()
+    if row is None:
+        return None
+    from generation.attribution import campaign_post_text
+
+    live_at = item.get("planned_for") or dt.datetime.now(dt.timezone.utc)
+    return campaign_post_text(
+        str(row[0]),
+        caption=item["caption"],
+        platform=platform,
+        content_format=item.get("format"),
+        item_id=int(item["content_item_id"]),
+        live_at=live_at.astimezone(dt.timezone.utc) if live_at.tzinfo else live_at,
+        template_id=item.get("template_id"),
+        topic_cluster=item.get("topic_cluster"),
+    )
 
 
 def _first_comment_for(
@@ -1365,17 +1403,33 @@ def _variant_channel_plan(
                 error=unsupported,
             )
             continue
-        first_comment = _first_comment_for(
-            conn,
-            asset_id=int(item["asset_id"]),
-            attribution_url=item.get("attribution_url"),
-            platform=platform,
-        )
+        caption = item["caption"]
+        try:
+            campaign = _campaign_text_for(conn, item, platform)
+        except Exception as exc:  # noqa: BLE001 -- a bad link is refused, never posted
+            refusals[channel_id] = _refuse_channel(
+                conn,
+                content_item_id=content_item_id,
+                channel_id=channel_id,
+                platform=platform,
+                reason="tracking_link_invalid",
+                error=f"{type(exc).__name__}: {exc}",
+            )
+            continue
+        if campaign is not None:
+            caption, first_comment = campaign
+        else:
+            first_comment = _first_comment_for(
+                conn,
+                asset_id=int(item["asset_id"]),
+                attribution_url=item.get("attribution_url"),
+                platform=platform,
+            )
         try:
             post_info = post_info_for(
                 conn,
                 platform=platform,
-                caption=item["caption"],
+                caption=caption,
                 kind=item["kind"],
                 # The calendar's format decides the PLACEMENT -- a story_image
                 # is a Story and a reel is not. `None` for a hand-written item,
@@ -1699,7 +1753,10 @@ def _publishable_variant(conn: Any, content_item_id: int) -> dict:
                ) AS has_lineage,
                at.format,
                cv.attribution_url,
-               cv.media_paths
+               cv.media_paths,
+               ci.planned_for,
+               at.template_id,
+               at.topic_cluster
           FROM content_items ci
           LEFT JOIN content_variants cv
             ON cv.content_item_id = ci.id AND cv.is_selected
@@ -1726,6 +1783,9 @@ def _publishable_variant(conn: Any, content_item_id: int) -> dict:
         content_format,
         attribution_url,
         media_paths,
+        planned_for,
+        template_id,
+        topic_cluster,
     ) = row
 
     if variant_id is None:
@@ -1841,6 +1901,12 @@ def _publishable_variant(conn: Any, content_item_id: int) -> dict:
         "attribution_url": attribution_url,
         # A carousel's ordered slides, validated above; None for single media.
         "media_paths": media_paths,
+        # What a campaign link is built from (Blitzmate, 2026-10-21): the
+        # post's id, its go-live date and its template family.
+        "content_item_id": content_item_id,
+        "planned_for": planned_for,
+        "template_id": template_id,
+        "topic_cluster": topic_cluster,
     }
 
 

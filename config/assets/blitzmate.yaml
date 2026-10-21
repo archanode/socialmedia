@@ -277,8 +277,8 @@ channels:
     url: "https://www.facebook.com/profile.php?id=61594957277320"
     status: active
     disclosure_via: caption
-    link_in_caption: false
-    link_in_first_comment: true
+    link_in_caption: false        # the campaign link is placed at publish (attribution.campaign_links)
+    link_in_first_comment: false
   - platform: instagram
     handle: "@blitzmatespeedchess"
     zernio_account: "6ace6248d745882f1145d8ae"     # [V] Zernio, 2026-10-13
@@ -350,8 +350,8 @@ image_templates:
     only from: ♟️ ⏱️ ⚡ 🔥 🧠, at the end of a line. End with one real question the
     reader would answer in their own words -- never a request for a one-word
     reply, a reaction, a mention of another person or a share.
-    The links are posted in the first comment: if a caption points to them it
-    says "Links in the first comment", never the profile or bio (2026-10-14).
+    Never say where the link is (no "link in bio", no "first comment"): each
+    platform's link line is added when the post goes out (2026-10-21).
 
   hot_takes:
     - key: bullet_is_chess
@@ -451,17 +451,32 @@ image_templates:
 # (generation/attribution.first_comment_for_post). App Store provider id
 # 128781918 supplied by the operator 2026-10-14 (Apple campaign link).
 attribution:
-  provider: utm
-  base_url: "https://play.blitzmate.co/?utm_source=social&utm_medium=organic&utm_campaign=media_system"
-  per_post_param: utm_content
-  call_to_action: "Play in your browser:"
-  extra_links:
-    - label: "iPhone:"
-      base_url: "https://apps.apple.com/app/apple-store/id6786650208?pt=128781918&ct={channel}&mt=8"
-      per_post_param: none
-    - label: "Android:"
-      base_url: "https://play.google.com/store/apps/details?id=com.blitzmate.app&referrer=utm_source%3D{channel}%26utm_medium%3Dsocial%26utm_campaign%3Dprelaunch"
-      per_post_param: none
+  # OPERATOR 2026-10-21, "Tracking links for Blitzmate posts (Singular)": every
+  # published link is a Singular link, one base PER PLATFORM, a unique link per
+  # post (pcn/pscn/pcrn/pcrid + utm_* mirrors). The base link itself routes iOS
+  # to the App Store, Android to Google Play, opens the app if installed and
+  # escapes the in-app browser -- which is why the browser and store links that
+  # sat here (2026-10-14) are gone: one tracked link replaces all three.
+  # `campaign_links` drives everything published (generation/attribution.py
+  # campaign_post_text, built per channel at publish). `base_url` below is only
+  # the per-post id recorded on the variant row; it is never published.
+  provider: singular
+  base_url: "https://blitzmate.sng.link/Eidqjk/3biz"
+  per_post_param: pcrid
+  call_to_action: "Play Blitzmate:"
+  campaign_links:
+    base_urls:
+      instagram: "https://blitzmate.sng.link/Eidqjk/3biz"   # never swap these two
+      facebook: "https://blitzmate.sng.link/Eidqjk/o82t"
+    # Facebook links are clickable in the post text; Instagram captions are not,
+    # so Instagram says "Link in bio." and its first comment carries an
+    # instagram_comment link. The bio link is set ONCE by hand (operator
+    # 2026-10-21: "Set it once, no rotation"): python -m ops.campaign_links bio --asset blitzmate
+    in_caption: [facebook]
+    in_first_comment: [instagram]
+    caption_pointer:
+      instagram: "Link in bio."
+    lead_in: "Play Blitzmate:"
 
 meta:
   asset_id: blitzmate

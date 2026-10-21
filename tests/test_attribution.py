@@ -489,25 +489,19 @@ def test_oliver_comment_carries_play_now_and_the_store_offer_with_one_post_id():
     assert "\n" not in first_comment_for_post("ginrummysuper", gin, platform="facebook")
 
 
-def test_blitzmate_comment_tracks_the_browser_game_and_tags_store_links_per_channel():
+def test_blitzmate_records_a_singular_id_and_publishes_only_campaign_links():
     """
-    2026-10-13: no MMP in the app -- the browser game is the tracked path.
-    2026-10-14, owner: store links tagged one per channel, never untagged.
-    App Store provider id 128781918 from the operator's Apple campaign link.
+    2026-10-21, operator's Singular instructions: every published Blitzmate link
+    is a Singular campaign link built per channel at publish
+    (tests/test_campaign_links.py). The browser and store links of 2026-10-14
+    are gone -- the Singular base routes to the stores itself. The per-post id
+    on the variant row is recorded, never published, and puts nothing in a
+    caption.
     """
-    from generation.attribution import attribution_for_post, first_comment_for_post
+    from generation.attribution import attribution_for_post, load_campaign_links
 
     uuid = "11111111-2222-3333-4444-555555555555"
     url, in_caption = attribution_for_post("blitzmate", uuid, platform="instagram")
-    assert url.startswith("https://play.blitzmate.co/?") and url.endswith(f"&utm_content={uuid}")
+    assert url == f"https://blitzmate.sng.link/Eidqjk/3biz?pcrid={uuid}"
     assert in_caption is False
-    for platform in ("instagram", "facebook"):
-        comment = first_comment_for_post("blitzmate", url, platform=platform)
-        lines = comment.splitlines()
-        assert lines == [
-            f"Play in your browser: {url}",
-            f"iPhone: https://apps.apple.com/app/apple-store/id6786650208?pt=128781918&ct={platform}&mt=8",
-            "Android: https://play.google.com/store/apps/details?id=com.blitzmate.app&referrer="
-            f"utm_source%3D{platform}%26utm_medium%3Dsocial%26utm_campaign%3Dprelaunch",
-        ]
-        assert "{channel}" not in comment
+    assert load_campaign_links("blitzmate") is not None

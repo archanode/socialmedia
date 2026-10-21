@@ -384,3 +384,203 @@ def first_comment_for_post(
                         else build_attribution_url(base, post_id, param=extra["per_post_param"]))
                 lines.append(f"{extra['label']} {link}")
     return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------- campaign links
+#
+# OPERATOR, 2026-10-21, Blitzmate's tracking-link instructions: one Singular
+# base link PER PLATFORM (Instagram and Facebook never swapped), and every post
+# its own link built by appending pcn / pscn / pcrn / pcrid plus utm_* mirrors.
+# Every plain value is ^[a-z0-9_]+$, no other parameters, under 2,000 chars.
+# Placement: Facebook carries the link in the post text (clickable there);
+# Instagram captions are not clickable, so the caption says "Link in bio." and
+# the first comment carries an `instagram_comment` link. The bio link itself is
+# set ONCE by the operator (operator 2026-10-21: "Set it once, no rotation") --
+# nothing here can edit a bio, and the instructions' per-post rotation was
+# declined for that reason. `campaign_links` in the asset record switches this
+# on; an asset without it keeps the per-post `attribution` link above.
+
+import re as _re
+
+CAMPAIGN_KEY = "campaign_links"
+CAMPAIGN_VALUE = _re.compile(r"^[a-z0-9_]+$")
+CAMPAIGN_MAX_URL = 2000
+
+#: The instructions' allowed `pscn` values, per platform.
+ALLOWED_PSCN = frozenset({
+    "instagram_reel", "instagram_post", "instagram_carousel", "instagram_story",
+    "instagram_profile", "instagram_comment",
+    "facebook_post", "facebook_reel", "facebook_video", "facebook_story",
+    "facebook_comment", "facebook_group", "facebook_page_button",
+})
+
+#: Calendar format -> the `{platform}_{format}` half of pscn for a post's own text.
+_PSCN_FORMAT = {
+    "single_image": "post", "carousel": "post", "reel": "reel", "native_video": "video",
+    "story_image": "story", "story_video": "story",
+}
+
+
+@dataclasses.dataclass(frozen=True)
+class CampaignLinks:
+    asset_slug: str
+    base_urls: dict[str, str]          # platform -> base link
+    caption_platforms: frozenset[str]  # the link goes in the post text
+    comment_platforms: frozenset[str]  # the link goes in the first comment
+    caption_pointers: dict[str, str]   # platform -> line the caption carries instead
+    lead_in: str
+
+
+def load_campaign_links(asset_slug: str) -> CampaignLinks | None:
+    """The asset's `attribution.campaign_links` block, or None when it has none."""
+    try:
+        record = compliance.load_asset_record(asset_slug)
+    except Exception:  # noqa: BLE001 -- no record means no campaign links, not a refusal
+        return None
+    block = (record.get(CONFIG_KEY) or {}).get(CAMPAIGN_KEY)
+    if not isinstance(block, dict):
+        return None
+    bases = {str(k).lower(): str(v).strip() for k, v in (block.get("base_urls") or {}).items()}
+    for platform, url in bases.items():
+        parsed = urlsplit(url)
+        if parsed.scheme != "https" or not parsed.netloc or parsed.query:
+            raise AttributionNotConfigured(
+                asset_slug, f"{CAMPAIGN_KEY}.base_urls.{platform}",
+                f"{url!r} must be a bare https base link with no query")
+    return CampaignLinks(
+        asset_slug=asset_slug,
+        base_urls=bases,
+        caption_platforms=frozenset(str(p).lower() for p in block.get("in_caption") or ()),
+        comment_platforms=frozenset(str(p).lower() for p in block.get("in_first_comment") or ()),
+        caption_pointers={str(k).lower(): str(v) for k, v in (block.get("caption_pointer") or {}).items()},
+        lead_in=str(block.get("lead_in") or "Play now:").strip(),
+    )
+
+
+def _slug(value: Any) -> str:
+    return _re.sub(r"_+", "_", _re.sub(r"[^a-z0-9]+", "_", str(value or "").lower())).strip("_")
+
+
+def campaign_link(
+    cfg: CampaignLinks,
+    *,
+    platform: str,
+    placement: str,
+    item_id: int,
+    live_at: Any,
+    theme: str,
+) -> str:
+    """
+    One post's link on one platform: the instructions' section 2, exactly.
+
+    pcn  {yyyymm}_{theme}              theme = the post's template family
+    pscn {platform}_{format}           `placement` is the format half
+    pcrn {yyyymmdd}_{theme}_{id}_a     unique per post: the item id is in it
+    pcrid p{item id}                   the internal id the ledger is keyed on
+    utm_* mirror the platform, the format, pcn and pcrn.
+    Refuses (ValueError) anything the instructions' checklist would refuse.
+    """
+    platform = platform.strip().lower()
+    base = cfg.base_urls.get(platform)
+    if not base:
+        raise ValueError(f"{cfg.asset_slug} has no campaign base link for {platform}")
+    theme = _slug(theme) or "post"
+    pcn = f"{live_at:%Y%m}_{theme}"
+    pscn = f"{platform}_{placement}"
+    pcrn = f"{live_at:%Y%m%d}_{theme}_{int(item_id)}_a"
+    params = [("pcn", pcn), ("pscn", pscn), ("pcrn", pcrn), ("pcrid", f"p{int(item_id)}"),
+              ("utm_source", platform), ("utm_medium", placement),
+              ("utm_campaign", pcn), ("utm_content", pcrn)]
+    if pscn not in ALLOWED_PSCN:
+        raise ValueError(f"pscn {pscn!r} is not on the allowed list")
+    for key, value in params:
+        if not CAMPAIGN_VALUE.match(value):
+            raise ValueError(f"{key}={value!r} is not ^[a-z0-9_]+$")
+    url = f"{base}?{urlencode(params)}"
+    if len(url) >= CAMPAIGN_MAX_URL:
+        raise ValueError(f"campaign link is {len(url)} characters")
+    return url
+
+
+#: Sentences written under the 2026-10-14 rule ("Links in the first comment"),
+#: which no longer holds on a platform that carries the link in its text.
+_OLD_POINTER = _re.compile(
+    r"[ \t]*\bLinks? (?:are |is )?(?:posted )?in the first comment\.?", _re.IGNORECASE)
+
+
+def _insert_before_hashtags(caption: str, line: str) -> str:
+    text = caption.rstrip()
+    paragraphs = text.split("\n\n")
+    if len(paragraphs) > 1 and all(w.startswith("#") for w in paragraphs[-1].split()):
+        return "\n\n".join(paragraphs[:-1] + [line, paragraphs[-1]])
+    return f"{text}\n\n{line}"
+
+
+def campaign_post_text(
+    asset_slug: str,
+    *,
+    caption: str,
+    platform: str,
+    content_format: str | None,
+    item_id: int,
+    live_at: Any,
+    template_id: str | None,
+    topic_cluster: str | None = None,
+) -> tuple[str, str | None] | None:
+    """
+    `(caption, first_comment)` for one post on one channel, or None when the
+    asset uses no campaign links (the caller keeps its per-post link path).
+    """
+    cfg = load_campaign_links(asset_slug)
+    if cfg is None:
+        return None
+    platform = platform.strip().lower()
+    links = dict(campaign_links_for_post(cfg, platform=platform, content_format=content_format,
+                                         item_id=item_id, live_at=live_at, template_id=template_id,
+                                         topic_cluster=topic_cluster))
+    text = _OLD_POINTER.sub("", str(caption or ""))
+    text = _re.sub(r"[ \t]+\n", "\n", text)
+    if "caption" in links:
+        text = _insert_before_hashtags(text, f"{cfg.lead_in} {links['caption']}")
+    elif cfg.caption_pointers.get(platform):
+        text = _insert_before_hashtags(text, cfg.caption_pointers[platform])
+    first_comment = f"{cfg.lead_in} {links['first_comment']}" if "first_comment" in links else None
+    return text, first_comment
+
+
+def campaign_links_for_post(
+    cfg: CampaignLinks,
+    *,
+    platform: str,
+    content_format: str | None,
+    item_id: int,
+    live_at: Any,
+    template_id: str | None,
+    topic_cluster: str | None = None,
+) -> list[tuple[str, str]]:
+    """Every link one post carries on one platform, as `(where, url)`. The ledger reads this too."""
+    platform = platform.strip().lower()
+    parts = str(template_id or "").split(":")
+    theme = parts[1] if len(parts) == 3 else (topic_cluster or "post")
+    out = []
+    if platform in cfg.caption_platforms:
+        placement = _PSCN_FORMAT.get(str(content_format or "single_image").lower(), "post")
+        out.append(("caption", campaign_link(cfg, platform=platform, placement=placement,
+                                             item_id=item_id, live_at=live_at, theme=theme)))
+    if platform in cfg.comment_platforms:
+        out.append(("first_comment", campaign_link(cfg, platform=platform, placement="comment",
+                                                   item_id=item_id, live_at=live_at, theme=theme)))
+    return out
+
+
+def campaign_bio_link(asset_slug: str, *, platform: str, set_on: Any, theme: str = "profile") -> str:
+    """The one bio link the operator sets by hand (pscn `{platform}_profile`)."""
+    cfg = load_campaign_links(asset_slug)
+    if cfg is None:
+        raise ValueError(f"{asset_slug} uses no campaign links")
+    pcn = f"{set_on:%Y%m}_{_slug(theme)}"
+    pcrn = f"bio_{set_on:%Y%m%d}_{_slug(theme)}"
+    params = [("pcn", pcn), ("pscn", f"{platform}_profile"), ("pcrn", pcrn),
+              ("utm_source", platform), ("utm_medium", "profile"),
+              ("utm_campaign", pcn), ("utm_content", pcrn)]
+    return f"{cfg.base_urls[platform]}?{urlencode(params)}"
