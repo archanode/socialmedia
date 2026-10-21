@@ -430,6 +430,16 @@ image_templates:
     - {key: oh_la_la, file: "gin2.mp4", t: 5.0, headline: "Some hands just start right.", sub: "A real deal from Gin Rummy Super."}
     - {key: mid_hand, file: "gin2.mp4", t: 25.0, headline: "Two runs building. What goes next?", sub: "A real hand from Gin Rummy Super."}
 
+  # CROSS-PROMOTION, operator 2026-10-21: Word Match on this page, twice a week,
+  # titled "Have you tried our other games?" and linked to Word Match's own
+  # Singular link. Media is WORD MATCH's reviewed media (`promote`), drawn in
+  # Word Match's look. Scheduled only by strategy.cross_promo; never rotated.
+  cross_promotion: {promote: word-match, days: [tue, fri], local_time: "17:00"}
+  cross_promos:
+    - {key: wm_fun_play, promote: word-match, file: "tutorial how to play.mp4", t: 50.0, headline: "Have you tried our other games?", sub: "Word Match: the rummy you know, played with letters.", cta: "Try Word Match"}
+    - {key: wm_splash, promote: word-match, screen: "WhatsApp Image 2026-09-20 at 10.52.5743.jpeg", headline: "Have you tried our other games?", sub: "Word Match: real-time 1v1 word duels.", cta: "Try Word Match"}
+    - {key: wm_cent_down, promote: word-match, screen: "WhatsApp Image 2026-09-20 at 10.52.56.jpeg", headline: "Have you tried our other games?", sub: "Word Match: build words, lower your deadwood.", cta: "Try Word Match"}
+
   # Feature-first: the game before any reveal; no amounts, no luck words.
   minigames:
     - {key: royalty_spread, name: "Royalty Hunt", file: "gin4.mp4", t: 6.0, headline: "Royalty Hunt: the golden spread is open.", sub: "A bonus round between hands, free to play."}

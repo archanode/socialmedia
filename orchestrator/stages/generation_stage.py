@@ -2179,6 +2179,14 @@ def _build_template_item(
     attribution_url, link_in_caption = attribution.attribution_for_post(
         asset_slug, item["uuid"], platform=platform
     )
+    promoted = built.extra.get("promoted_asset")
+    if promoted:
+        # A cross-promotion (operator 2026-10-21) links to the game it shows,
+        # with THIS post's uuid as the per-post id; where the link goes on the
+        # page (caption or first comment) stays the host channel's policy.
+        attribution_url, _ = attribution.attribution_for_post(
+            promoted, item["uuid"], platform=platform
+        )
     try:
         copy_set = write_copy(
             conn,

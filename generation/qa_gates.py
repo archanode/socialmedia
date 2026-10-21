@@ -1444,6 +1444,7 @@ def run_gates(
     still_at_s: float | None = None,
     phash_still: str | pathlib.Path | None = None,
     phash_hash_size: int = PHASH_HASH_SIZE,
+    vision_notes: str | None = None,
 ) -> dict[str, dict[str, Any]]:
     """
     Run all five gates in `GATE_ORDER`, short-circuiting on the first BLOCKING
@@ -1587,7 +1588,9 @@ def run_gates(
         classifier=classifier,
         brand_colors=brand_colors,
         on_cost=_cost_sink(conn, reservation),
-        vision_notes=_vision_notes_for(conn, asset_id, asset_slug),
+        # An explicit note wins: a cross-promotion shows ANOTHER game, which
+        # the host asset's own lettering note would misjudge (2026-10-21).
+        vision_notes=vision_notes or _vision_notes_for(conn, asset_id, asset_slug),
     )
     record(vision)
     record(aesthetic)

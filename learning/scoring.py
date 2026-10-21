@@ -174,6 +174,11 @@ CENTRAL_METRIC_BY_PLATFORM: dict[str, str] = {
 #: let the two drift.
 COMPARISON_WINDOW_DAYS = RETENTION_DAYS
 
+#: Cross-promotions never enter scoring or a comparison pool
+#: (`_unscored_candidates`). The template id is written at planning time by
+#: `strategy.cross_promo`, so the exclusion holds from the first publish.
+CROSS_PROMO_TEMPLATE_LIKE = "tpl:cross_promo:%"
+
 #: The smallest comparison set a percentile may be computed over.
 #:
 #: A MODULE CONSTANT, not a governance number, and the difference matters. A
@@ -1167,17 +1172,20 @@ def _comparator_rows(
         "  FROM publications p "
         "  JOIN channels c ON c.id = p.channel_id "
         "  JOIN content_items i ON i.id = p.content_item_id "
+        "  LEFT JOIN content_attributes ca ON ca.content_item_id = i.id "
         " WHERE p.channel_id = ANY(%s) "
         "   AND i.kind = %s "
         "   AND p.status = 'published' "
         "   AND p.published_at IS NOT NULL "
         "   AND p.published_at >= %s "
         "   AND p.boosted_at IS NULL "  # Stage 1.1: a boosted post's paid reach
+        "   AND COALESCE(ca.template_id, '') NOT LIKE %s "  # cross-promotions
         "   AND p.id <> %s",            # would inflate every other post's baseline
         (
             list(channels),
             candidate.kind,
             now - dt.timedelta(days=COMPARISON_WINDOW_DAYS),
+            CROSS_PROMO_TEMPLATE_LIKE,
             candidate.publication_id,
         ),
     ).fetchall()
@@ -1428,16 +1436,25 @@ def _unscored_candidates(conn: psycopg.Connection) -> list[int]:
     quality. This narrowing is safe unconditionally (excluding contaminated data
     always is), which is why it lives in the query rather than behind a
     governance flag, and why it is the one filter here that is not "merely quiet".
+
+    CROSS-PROMOTIONS are the second (operator 2026-10-21): a post on one game's
+    page about ANOTHER game (`template_id` `tpl:cross_promo:*`) measures the
+    other game's pull, not the host's content, so scoring it would fold its
+    format and time block into the host's posteriors. Same reasoning, same
+    place: excluding data that describes something else is always safe.
     """
     rows = conn.execute(
         "SELECT p.id "
         "  FROM publications p "
         "  LEFT JOIN post_scores s ON s.publication_id = p.id "
+        "  LEFT JOIN content_attributes ca ON ca.content_item_id = p.content_item_id "
         " WHERE p.status = 'published' "
         "   AND p.published_at IS NOT NULL "
         "   AND s.publication_id IS NULL "
         "   AND p.boosted_at IS NULL "
-        " ORDER BY p.id"
+        "   AND COALESCE(ca.template_id, '') NOT LIKE %s "
+        " ORDER BY p.id",
+        (CROSS_PROMO_TEMPLATE_LIKE,),
     ).fetchall()
     return [int(row[0]) for row in rows]
 

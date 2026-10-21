@@ -672,6 +672,18 @@ image_templates:
     - {key: cent_down, screen: "WhatsApp Image 2026-09-20 at 10.52.56.jpeg", headline: "CENT is down. What comes next?", sub: "A real hand in Word Match."}
     - {key: splash, screen: "WhatsApp Image 2026-09-20 at 10.52.5743.jpeg", headline: "Word Match. 1v1, in real time.", sub: "Real-time 1v1 duels against real players."}
 
+  # CROSS-PROMOTION, operator 2026-10-21: Gin Rummy Super on this page, twice a
+  # week, titled "Have you tried our other games?" and linked to GRS's own
+  # Singular link. Operator chose "Both, with 18+ wording": GRS is 18+
+  # (simulated gambling, ginrummysuper.yaml age_rating) and this audience is
+  # 13+, so every entry says "For players 18+." on the image and in the caption,
+  # and frames are cropped below the coin bar (crop_top) -- no balance, no
+  # multiplier. Media is GRS's reviewed media, drawn in GRS's look.
+  cross_promotion: {promote: ginrummysuper, days: [tue, fri], local_time: "17:00"}
+  cross_promos:
+    - {key: grs_fresh_deal, promote: ginrummysuper, file: "gin2.mp4", t: 2.0, crop_top: 0.16, headline: "Have you tried our other games?", sub: "Gin Rummy Super: the classic card game, 1v1. For players 18+.", cta: "Try Gin Rummy Super", copy_note: "Gin Rummy Super is for adults only: say plainly that it is for players 18+, and never address children or teens. Talk only about the cards and the skill of the game; never mention coins, prizes, rewards, luck or winning anything."}
+    - {key: grs_mid_hand, promote: ginrummysuper, file: "gin2.mp4", t: 25.0, crop_top: 0.16, headline: "Have you tried our other games?", sub: "Gin Rummy Super: build your melds, then knock. For players 18+.", cta: "Try Gin Rummy Super", copy_note: "Gin Rummy Super is for adults only: say plainly that it is for players 18+, and never address children or teens. Talk only about the cards and the skill of the game; never mention coins, prizes, rewards, luck or winning anything."}
+
   teach_carousels:
     - key: duel
       slides:

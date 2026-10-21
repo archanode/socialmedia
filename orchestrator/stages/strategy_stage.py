@@ -1642,6 +1642,26 @@ def run_weekly_calendar_tick(
             else:
                 output["weeks_reused"] += 1
 
+    # Operator cross-promotion slots (2026-10-21), outside the calendar on
+    # purpose -- `strategy.cross_promo` says why. A failure here is recorded
+    # and never costs any asset its planned week.
+    try:
+        from strategy import cross_promo
+
+        with conn.transaction():  # a savepoint: a DB error here leaves `conn` usable
+            output["cross_promos"] = [
+                r.get("content_item_id") for r in cross_promo.plan_week(conn, week_start, now=now)
+            ]
+    except Exception as exc:  # noqa: BLE001 -- recorded, per the comment above
+        output["cross_promos_error"] = f"{type(exc).__name__}: {exc}"
+        log_event(
+            conn,
+            "strategy.cross_promo_skipped",
+            week_start=week_start.isoformat(),
+            reason=type(exc).__name__,
+            detail=str(exc)[:500],
+        )
+
     log_event(
         conn,
         "strategy.weekly_calendar_tick_complete",

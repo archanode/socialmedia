@@ -2926,6 +2926,7 @@ def generate_template_variant(
                 expected_text=None,
                 phash_still=still,
                 phash_hash_size=qa_gates.PHASH_TEMPLATE_HASH_SIZE,
+                vision_notes=built.extra.get("vision_notes"),
             )
         )
     verdicts = dict(slide_verdicts[0])

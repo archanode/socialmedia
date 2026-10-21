@@ -148,6 +148,7 @@ _BANK = {
     "hot_take": "hot_takes",
     "finish_line": "finish_lines",
     "expect_reality": "expect_reality",
+    "cross_promo": "cross_promos",
 }
 
 
@@ -748,6 +749,67 @@ def _product_screen(c: _Ctx, key: str):
     return slides, (f"A real, uncropped capture of {e.get('shows', 'the ' + c.name + ' site')}, framed under "
                     f"\"{e['headline']}\" {e.get('sub', '')} Describe only what the screen shows. "
                     f"State no amount of money.")
+
+
+# ----- 2026-10-21: cross-promotion between the studio's own games -----------------
+#
+# OPERATOR, 2026-10-21: on Gin Rummy Super's channels, posts for Word Match
+# titled "Have you tried our other games?" with Word Match's Singular link, and
+# the reverse on Word Match's channels, twice a week each. The post is drawn in
+# the PROMOTED game's look, from the promoted game's own reviewed media, and
+# links to the promoted game (`generation_stage._build_template_item` reads
+# `extra["promoted_asset"]`). Never rotation-picked: it is in no asset's
+# `targets_per_week`, so only `strategy.cross_promo` schedules it, with the
+# template id written at planning time. Kept out of learning by that id
+# (`learning.scoring`): a post about another game says nothing about the host's.
+#
+# GIN RUMMY SUPER ON WORD MATCH, operator 2026-10-21 ("Both, with 18+ wording"):
+# GRS is 18+ (simulated gambling) and Word Match's audience is 13+, so those
+# entries say "For players 18+." on the image and carry a `copy_note` the
+# caption must follow, and their frames are cropped below the coin bar
+# (`crop_top`) so no balance or multiplier is shown.
+
+CROSS_PROMO = "cross_promo"
+
+
+@register(CROSS_PROMO, assets=("ginrummysuper", "word-match"))
+def _cross_promo(c: _Ctx, key: str):
+    from generation.brand_kit import load_brand_kit
+    from PIL import Image
+
+    e = _entry(c.cfg, CROSS_PROMO, key)
+    other = str(e["promote"])
+    if other == c.asset_slug:
+        raise ValueError(f"{c.asset_slug} cannot cross-promote itself")
+    look = look_for(load_brand_kit(other), other)
+    if getattr(look, "ground_art", ()):
+        import hashlib
+
+        h = int(hashlib.sha256(f"ground:{CROSS_PROMO}:{key}".encode()).hexdigest(), 16)
+        look = dataclasses.replace(look, ground_index=h % len(look.ground_art))
+    media = _media(other, e, c.work / "frame.png")
+    if e.get("crop_top"):
+        shot = Image.open(media).convert("RGB")
+        top = int(shot.height * float(e["crop_top"]))
+        media = c.work / "cropped.png"
+        shot.crop((0, top, shot.width, shot.height)).save(media)
+    slides = [_T().render_moment(look, media, e, c.work / "s1.jpg")]
+    record = compliance.load_asset_record(other)
+    # The short name captions use; GRS declares none, and its record's `name`
+    # is the store title (Word Match's is "Word Match: 1v1 Word Duel").
+    name = str((config(other) or {}).get("copy_name") or record.get("name") or other)
+    c.extra["promoted_asset"] = other
+    notes = record.get("qa_vision_notes")
+    if notes:
+        c.extra["vision_notes"] = f"This post shows {name}, a sister game, not {c.name}. " + " ".join(str(notes).split())
+    return slides, (
+        f"FOR THIS POST, read before anything else: this is a CROSS-PROMOTION. It is posted on "
+        f"{c.name}'s page but is about {name}, another game from the same studio. The image shows "
+        f"a real screen from {name} under \"{e['headline']}\" {e.get('sub', '')} Write a short, warm "
+        f"caption that invites people who enjoy {c.name} to try {name}, and describe only what the "
+        f"screen shows and what {name} is. The link to {name} is added for you below the caption "
+        f"or in the first comment: do not write a link, a URL or 'link in bio'. Do not compare the "
+        f"two games or say one is better. {e.get('copy_note', '')}").rstrip()
 
 
 @register("straight_answer")
