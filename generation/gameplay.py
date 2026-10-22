@@ -43,7 +43,7 @@ import pathlib
 from dataclasses import dataclass
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from generation import compliance
 
@@ -55,6 +55,7 @@ __all__ = [
     "GameplayUnavailable",
     "VideoSegment",
     "ScreenNotFound",
+    "ScreenPartiallyKeyed",
     "ScreenWrongOrientation",
     "creative_for",
     "gameplay_config",
@@ -144,6 +145,21 @@ MIN_SCREEN_FRACTION = 0.004
 #: `_largest_region` -- this covers the antialiased rim, not the screen.
 _RIM_DILATION = 3
 
+#: The placed region must cover at least this much of its own corner quad.
+#:
+#: The corners are fitted to the region, so a region that fills little of its
+#: quad is not a screen-shaped field: it is a torn piece of one, and warping the
+#: capture onto those corners distorts it. A thumb over a corner takes a tenth
+#: or so; 0.70 refuses only shapes no hand explains. An engineering default --
+#: move it on a real refusal of a good render, not on a guess.
+_MIN_QUAD_FILL = 0.70
+
+#: Key-coloured pixels left UNPLACED near the phone, as a fraction of the placed
+#: region, above which the render is refused. Measured against the finished
+#: Oliver defects, where the leftover was a third to a half of the screen; a
+#: one-percent floor leaves room for colour fringes on the bezel.
+_MAX_LEFTOVER_KEY = 0.01
+
 #: The asset-record block naming this asset's gameplay materials.
 GAMEPLAY_KEY_NAME = "gameplay"
 
@@ -184,6 +200,17 @@ class ScreenNotFound(RuntimeError):
     a picture on it, or no phone at all. Stochastic, so it is worth re-rolling
     rather than terminal; what it must never be is ignored, because ignoring it
     publishes the invented screen.
+    """
+
+
+class ScreenPartiallyKeyed(ScreenNotFound):
+    """
+    The render's key screen cannot be filled in one piece.
+
+    A subclass of `ScreenNotFound` on purpose: the pipeline already refuses and
+    re-rolls on that, and this is the same verdict -- the model did not give us
+    one clean screen to place onto. Placing anyway is what published Oliver VIP
+    items 517 and 518 with half a phone of purple beside a squeezed capture.
     """
 
 
@@ -1153,6 +1180,124 @@ def read_screen_box(
         return None
 
 
+def _relaxed_key_mask(pixels: "np.ndarray") -> "np.ndarray":
+    """
+    Key HUE at the relaxed spread: magenta, lavender, a dimmer or paler key.
+
+    Never a placement decision on its own -- see `screen_region` and
+    `unfilled_screen_fraction` for what each pairs it with.
+    """
+    channels = pixels.astype(np.int32)
+    red, green, blue = channels[:, :, 0], channels[:, :, 1], channels[:, :, 2]
+    return (
+        (np.minimum(red, blue) - green >= _UNFILLED_SPREAD)
+        & (np.abs(red - blue) <= _MAX_KEY_IMBALANCE)
+        & (np.minimum(red, blue) >= _MIN_KEY_LEVEL)
+    )
+
+
+#: The leftover check's extra reach into a DIM key: a screen the model lit as if
+#: in shadow. Measured on a real refused render (item 257, variant 331): its key
+#: sat at (158, 43, 112) -- hue intact, but min(r, b) = 112 is under
+#: `_MIN_KEY_LEVEL`, so only a bright sliver was found and filled. The tighter
+#: imbalance keeps Gin Rummy Super's brand purple #7402A7 (r-b = 51) out.
+_DIM_KEY_LEVEL = 90
+_DIM_KEY_IMBALANCE = 50
+
+
+def _leftover_key_mask(pixels: "np.ndarray") -> "np.ndarray":
+    """
+    Anything that could be unplaced key: relaxed key, or the same hue dimmer.
+
+    For the leftover CHECK only, never for placement -- a false positive here
+    costs a re-roll, one there pastes a card game onto a purple cushion.
+    """
+    channels = pixels.astype(np.int32)
+    red, green, blue = channels[:, :, 0], channels[:, :, 1], channels[:, :, 2]
+    dim = (
+        (np.minimum(red, blue) - green >= _UNFILLED_SPREAD)
+        & (np.abs(red - blue) <= _DIM_KEY_IMBALANCE)
+        & (np.minimum(red, blue) >= _DIM_KEY_LEVEL)
+    )
+    return _relaxed_key_mask(pixels) | dim
+
+
+def _grow_into_key_shades(region: "np.ndarray", relaxed: "np.ndarray") -> "np.ndarray":
+    """
+    The strict region plus every relaxed-key run TOUCHING it.
+
+    Oliver VIP item 517: the model rendered half the screen magenta and half a
+    paler lavender. The strict mask found the magenta half, the corners were
+    fitted to it, and the capture was squeezed into it with lavender beside.
+    A paler run joined to the strict screen is the same screen. A paler run
+    elsewhere -- a cushion across the room -- does not touch it and is not
+    taken, which is the guard `_MIN_KEY_SPREAD` exists for.
+    """
+    from scipy import ndimage
+
+    labelled, count = ndimage.label(relaxed | region)
+    if count == 0:
+        return region
+    touching = np.unique(labelled[region])
+    grown = np.isin(labelled, touching[touching > 0])
+    return ndimage.binary_dilation(
+        ndimage.binary_fill_holes(grown), iterations=_RIM_DILATION
+    )
+
+
+def _quad_mask(shape: tuple[int, ...], corners: list[tuple[float, float]]) -> "np.ndarray":
+    area = Image.new("L", (shape[1], shape[0]), 0)
+    ImageDraw.Draw(area).polygon([tuple(c) for c in corners], fill=255)
+    return np.asarray(area) > 0
+
+
+def _require_whole_screen(
+    pixels: "np.ndarray", mask: "np.ndarray", corners: list[tuple[float, float]]
+) -> None:
+    """
+    Refuse a render whose key cannot be placed in ONE piece.
+
+    Two failures, both shipped on Oliver VIP's page before this existed:
+
+    * key left OVER. Item 518: a glare band split the screen, one piece was
+      filled and the other stayed magenta. Any key-hued run near the phone that
+      the placement will not cover is a hole that would publish.
+    * a region that is not screen-SHAPED. Corners fitted to a torn piece warp
+      the capture into a shape no phone has.
+
+    Looked at on the RENDER, before anything is pasted -- afterwards the
+    capture's own purple UI is indistinguishable from leftover key.
+    """
+    region_px = float(mask.sum())
+    quad = _quad_mask(mask.shape, corners)
+    if quad.sum() and float((mask & quad).sum()) / float(quad.sum()) < _MIN_QUAD_FILL:
+        raise ScreenPartiallyKeyed(
+            "the key region fills too little of its own corners to be one "
+            "screen; placing onto it would distort the capture"
+        )
+
+    from scipy import ndimage
+
+    ys, xs = np.nonzero(mask)
+    pad_y = (ys.max() - ys.min()) // 2 + 1
+    pad_x = (xs.max() - xs.min()) // 2 + 1
+    near = np.zeros_like(mask)
+    near[
+        max(0, ys.min() - pad_y) : ys.max() + pad_y,
+        max(0, xs.min() - pad_x) : xs.max() + pad_x,
+    ] = True
+    leftover = _leftover_key_mask(pixels) & ~mask & near
+    labelled, count = ndimage.label(leftover)
+    if count:
+        largest = float(np.bincount(labelled.ravel())[1:].max())
+        if largest > _MAX_LEFTOVER_KEY * region_px:
+            raise ScreenPartiallyKeyed(
+                f"key colour the placement would not cover is left beside the "
+                f"screen ({largest / region_px:.0%} of it) -- it would publish "
+                f"as a purple patch on the phone"
+            )
+
+
 def screen_region(pixels: "np.ndarray") -> "np.ndarray | None":
     """
     The screen to place gameplay onto in this render, or None.
@@ -1163,9 +1308,9 @@ def screen_region(pixels: "np.ndarray") -> "np.ndarray | None":
     shot read as "a shot with no phone in it", placement skipped it, and the
     raw screen shipped to live accounts. Twice.
 
-    TIER 1 IS UNCHANGED. A region the strict mask finds is used exactly as
-    before: same pixels, same result, no new behaviour on any render that works
-    today. This function only gets a second opinion where the old one said no.
+    TIER 1 is the strict mask, GROWN since 2026-10-22 into any paler run of key
+    joined to it (`_grow_into_key_shades`). Before that it used the strict
+    pixels alone, and an unevenly rendered key placed onto half a screen.
 
     TIER 2 RELAXES THE COLOUR TEST AND PAYS FOR IT WITH FLATNESS, which is the
     trade `test_the_key_threshold_is_not_loosened_to_paper_over_this` refused --
@@ -1184,17 +1329,15 @@ def screen_region(pixels: "np.ndarray") -> "np.ndarray | None":
     uniform. `_key_mask` itself is untouched, so everything asserting on it
     still asserts on the same function.
     """
+    channels = pixels.astype(np.int32)
+    candidate = _relaxed_key_mask(pixels)
+
     strict = _largest_region(_key_mask(pixels))
     if strict.sum() >= MIN_SCREEN_FRACTION * strict.size:
-        return strict
+        # TIER 1 NOW GROWS (2026-10-22): a paler run of key joined to the strict
+        # screen is part of it. See `_grow_into_key_shades` for item 517.
+        return _grow_into_key_shades(strict, candidate)
 
-    channels = pixels.astype(np.int32)
-    red, green, blue = channels[:, :, 0], channels[:, :, 1], channels[:, :, 2]
-    candidate = (
-        (np.minimum(red, blue) - green >= _UNFILLED_SPREAD)
-        & (np.abs(red - blue) <= _MAX_KEY_IMBALANCE)
-        & (np.minimum(red, blue) >= _MIN_KEY_LEVEL)
-    )
     if not candidate.any():
         return None
     region = _largest_region(candidate)
@@ -1248,6 +1391,7 @@ def place_gameplay(
         )
 
     corners = _corners(mask)
+    _require_whole_screen(pixels, mask, corners)
     shot = Image.open(screenshot_path).convert("RGB")
 
     # CONTAIN, NOT STRETCH, when the creative is not a full screen.

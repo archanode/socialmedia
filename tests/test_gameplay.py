@@ -1017,3 +1017,112 @@ def test_an_unreadable_file_never_aborts_the_variant(tmp_path):
     broken.write_bytes(b"\x00\x01\x02 definitely not a PNG")
     assert gameplay.has_key_screen(broken) is False
     assert gameplay.has_key_screen(tmp_path / "does-not-exist.png") is False
+
+
+# ---------------------------------------------------------------------------
+# 11. A PARTIALLY keyed screen -- the Oliver VIP defects of 2026-10-19..22
+# ---------------------------------------------------------------------------
+#
+# Items 517 and 518 published to Oliver's page, and 620-622 were queued, with
+# real gameplay covering only PART of the phone and a purple or lavender field
+# left beside or above it. The model rendered the key unevenly -- one half pure
+# magenta, the other a lighter lavender, or a glare band across the middle --
+# and the strict mask found only one piece. The corners were fitted to that
+# piece, so the capture was also squeezed into it: the "distorted image" the
+# operator reported is the same defect as the purple.
+
+#: A lighter, lavender rendering of the key: the hue is intact, the spread
+#: (min(r,b) - g = 60) is below the strict floor of 80.
+LAVENDER = (200, 140, 230)
+
+
+def _relaxed_key_left(out, quad) -> float:
+    """Fraction of the screen quad still showing a relaxed key colour."""
+    from generation.gameplay import _relaxed_key_mask
+
+    pixels = np.asarray(Image.open(out).convert("RGB"))
+    area = Image.new("L", (pixels.shape[1], pixels.shape[0]), 0)
+    ImageDraw.Draw(area).polygon(quad, fill=255)
+    inside = np.asarray(area) > 0
+    return float((_relaxed_key_mask(pixels) & inside).sum()) / float(inside.sum())
+
+
+def test_a_two_tone_key_is_filled_across_the_whole_screen(tmp_path):
+    """Item 517: left half magenta, right half lavender. Both halves are screen."""
+    quad = [(150, 500), (930, 500), (930, 860), (150, 860)]
+    image = Image.new("RGB", (1080, 1350), (90, 80, 70))
+    draw = ImageDraw.Draw(image)
+    draw.polygon(quad, fill=GAMEPLAY_KEY)
+    draw.rectangle((540, 500, 930, 860), fill=LAVENDER)
+    scene = tmp_path / "two-tone.jpg"
+    image.save(scene)
+
+    out = place_gameplay(scene, corner_pattern(tmp_path), tmp_path / "out.jpg")
+    placed = np.asarray(Image.open(out).convert("RGB")).astype(int)
+
+    assert _relaxed_key_left(out, quad) < 0.01, "a lavender half of the screen shipped"
+    # The capture spans the WHOLE screen, not the magenta half: its top-right
+    # corner colour must be at the screen's top-right.
+    got = sample_near(placed, quad, 1)
+    assert max(abs(int(g) - w) for g, w in zip(got, CORNERS["top_right"])) < 70, (
+        f"top-right of the screen shows {tuple(int(c) for c in got)} -- the capture "
+        f"was squeezed into the magenta half"
+    )
+
+
+def test_a_lighter_patch_touching_the_key_is_screen_too(tmp_path):
+    """Item 620: a pink shape left on an otherwise placed screen."""
+    quad = [(150, 500), (930, 500), (930, 860), (150, 860)]
+    image = Image.new("RGB", (1080, 1350), (90, 80, 70))
+    draw = ImageDraw.Draw(image)
+    draw.polygon(quad, fill=GAMEPLAY_KEY)
+    draw.ellipse((400, 700, 520, 860), fill=(215, 130, 205))
+    scene = tmp_path / "patch.jpg"
+    image.save(scene)
+
+    out = place_gameplay(scene, corner_pattern(tmp_path), tmp_path / "out.jpg")
+    assert _relaxed_key_left(out, quad) < 0.01, "a pink patch survived on the screen"
+
+
+def test_a_screen_split_by_a_band_is_refused_not_half_filled(tmp_path):
+    """
+    Item 518: a warm glare band right across the screen splits the key in two.
+    Filling one piece squeezes the capture into it and leaves the other purple;
+    there is no correct single placement, so the render is refused and re-rolled.
+    """
+    from generation.gameplay import ScreenPartiallyKeyed
+
+    image = Image.new("RGB", (1080, 1350), (90, 80, 70))
+    draw = ImageDraw.Draw(image)
+    draw.polygon([(150, 500), (930, 500), (930, 860), (150, 860)], fill=GAMEPLAY_KEY)
+    draw.rectangle((150, 640, 930, 700), fill=(230, 180, 140))
+    scene = tmp_path / "split.jpg"
+    image.save(scene)
+
+    with pytest.raises(ScreenPartiallyKeyed):
+        place_gameplay(scene, corner_pattern(tmp_path), tmp_path / "out.jpg")
+
+
+def test_a_partial_screen_is_still_a_screen_not_found_to_the_pipeline():
+    """
+    The refusal must ride the pipeline's EXISTING re-roll path, which catches
+    `ScreenNotFound` -- a new exception type the pipeline does not catch would
+    kill the stage instead of re-rolling the render.
+    """
+    from generation.gameplay import ScreenPartiallyKeyed
+
+    assert issubclass(ScreenPartiallyKeyed, ScreenNotFound)
+
+
+def test_a_thumb_over_the_screen_is_not_a_partial_key(tmp_path):
+    """A hand covering a corner of a fully keyed screen must still place."""
+    quad = [(150, 500), (930, 500), (930, 860), (150, 860)]
+    image = Image.new("RGB", (1080, 1350), (90, 80, 70))
+    draw = ImageDraw.Draw(image)
+    draw.polygon(quad, fill=GAMEPLAY_KEY)
+    draw.ellipse((820, 760, 1000, 920), fill=(205, 160, 135))  # skin
+    scene = tmp_path / "thumb.jpg"
+    image.save(scene)
+
+    out = place_gameplay(scene, corner_pattern(tmp_path), tmp_path / "out.jpg")
+    assert _relaxed_key_left(out, quad) < 0.01
