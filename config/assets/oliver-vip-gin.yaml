@@ -230,7 +230,7 @@ voice:
     # strategy/directives.identity_for reads only name, vertical, goal,
     # audience, voice, content_pillars and topics_off_limits. A rule that lives
     # only in its own block reaches NEITHER the copywriter nor the CMO.
-    - "No invented offers: never state a price, discount, code, deadline, 'new offer today' or a named event unless the brief supplies it from a live-ops offer brief. Evergreen features (VIP wheels, collections, card hunt, missions, the VIP shop) may be mentioned without numbers."
+    - "No invented offers: never state a price, discount, code, deadline, 'new offer today' or a named event unless the brief supplies it from a live-ops offer brief. Evergreen features (VIP wheels, collections, card hunt, missions, the VIP shop) may be mentioned without numbers. The operator's standing facts in `offer_and_event_rules` (web store 30% less on all prices, VIP special deals, preferred support from Oliver's team) may be stated exactly as written there."
     - "Never mention the VIP subscription in any form — it is paused."
     - "No coin amounts, balances or prize sizes."
     - "Never name a player or say a specific real player did something — celebrate the moment, not a person."
@@ -330,20 +330,25 @@ facebook_growth_directives:
 # weights by it. Review at 30/60/90 days and drop pillars that don't earn
 # comments [OP-DOC] -- the learning loop decides that, not this file.
 content_pillars:
+  # Shares rebalanced 2026-10-22 when the operator added `webstore_deals` and
+  # `vip_privileges` ("add 2 strategies to the oliver page - suggesting deals
+  # from the webstore ... posts about VIP privileges (like preferred support by
+  # oliver, special deals etc.)"). `offers_pointer` was folded into
+  # `webstore_deals`, which is what it was waiting to become.
   - id: hand_puzzles
     name: "Hand puzzles"
-    share: 0.25
+    share: 0.20
     what: "'What would you discard?' on a real GRS hand image, lettered options."
     why: "[M] Comments are the strongest reach signal; experts love to show skill."
   - id: vip_moments
     name: "VIP moments"
-    share: 0.20
+    share: 0.15
     what: "Super Gins, collection completions, milestones. Player-of-the-week ONLY with the player's opt-in, first name + avatar."
     why: "[M] Celebration posts get likes and congratulations from strangers."
     constraint: "See `player_feature_rules`: no named or implied real player until opt-in exists."
   - id: olivers_lounge
     name: "Oliver's lounge"
-    share: 0.15
+    share: 0.10
     what: "Oliver's weekly note, behind-the-scenes, what's always on for VIPs (the VIP wheels, collections, card hunt, missions)."
     constraint: "Name a specific event or 'this week on the VIP wheel' item only from a live-ops brief -- see `offer_and_event_rules`."
     why: "[M] Human voice builds loyalty; drives return visits."
@@ -354,21 +359,60 @@ content_pillars:
     why: "[M] Highly shareable with this age group; brings non-players in."
   - id: event_feature_guides
     name: "Event and feature guides"
-    share: 0.15
+    share: 0.10
     what: "How to get the most from the holiday event, collections, card hunt, missions."
     why: "[M] Useful, saved and shared; supports activity."
-  - id: offers_pointer
-    name: "Offers pointer"
-    share: 0.10
-    what: "'Something new in the VIP shop today', pointing to the store link in the first comment. No invented numbers."
-    why: "[M] Measurable clicks, kept rare so the page is not a sales feed."
-    constraint: "DORMANT until live-ops offer briefs exist -- see `offer_and_event_rules`."
+  - id: webstore_deals
+    name: "Web store deals"
+    share: 0.15
+    what: >-
+      Point VIPs to the Gin Rummy Super VIP Store (store.ginrummysuper.com,
+      log in with your player ID) as the better-value way to top up: prices
+      there are 30% lower than in the app. The store link with that line is
+      already in the first comment of every post. Frame it as Oliver's tip to
+      his members ("a little tip from me"), never as a sales push.
+    why: "[M] Measurable clicks (utm_content per post); operator-requested 2026-10-22."
+    constraint: >-
+      The ONLY standing facts are the store itself, logging in with a player
+      ID, and "30% less on all prices" (see `offer_and_event_rules`). Never
+      name a specific bundle, coin amount, price, code, end date or "new today"
+      unless the brief supplies it from a live-ops offer brief. At most one in
+      every five or six posts, so the page never reads as a sales feed.
+  - id: vip_privileges
+    name: "VIP privileges"
+    share: 0.15
+    what: >-
+      What being a VIP means: preferred, personal support from Oliver's team;
+      special deals for VIPs in the VIP Store; the always-on VIP features (VIP
+      wheels, collections, card hunt, missions). Celebrate the TREATMENT a VIP
+      gets.
+    why: "[M] Recognition drives VIP retention, this page's goal. Operator-requested 2026-10-22."
+    constraint: >-
+      Never say how to become VIP, what it costs, or tie status or treatment to
+      spending (`never_say.vip_spend_and_offers`). Never publish a support
+      email or route until `support_routing` confirms one -- say "Oliver's team"
+      / "in-game support". Never mention the VIP subscription or the private
+      group (both blocked, see below). No tier names or per-tier benefits until
+      the VIP benefit sheet exists.
 
 # ------------------------------------------------- VIP rules the strategy adds
 # These bind the CMO and the Copywriter. The literal-term half is also in
 # `never_say.vip_spend_and_offers` below, where the copy gate enforces it.
 offer_and_event_rules: |
   [OP-DOC] "The system never invents a price, discount, code or deadline."
+  - STANDING FACTS, operator-stated (2026-10-08 "get 30% less on all prices";
+    2026-10-22 "suggesting deals from the webstore ... VIP privileges like
+    preferred support by oliver, special deals"). These may be said on any
+    post without an offer brief, and nothing beyond them:
+      * the Gin Rummy Super VIP Store at store.ginrummysuper.com, where you
+        log in with your player ID;
+      * prices in the web store are 30% less than in the app ("30% less on
+        all prices");
+      * VIPs get special deals in the VIP Store (no specifics);
+      * VIPs get preferred, personal support from Oliver's team.
+    The store's offers are behind the player login, so this system cannot see
+    which deal is live today -- a named bundle, amount or end date still needs
+    a live-ops offer brief.
   - DEFAULT MODE: no specific offer at all. Oliver may say the VIP shop and
     the VIP wheels exist, because they are always on. He may NOT say
     "something new just landed", "a new offer today" or name an event, because
@@ -604,7 +648,7 @@ never_say:
     rules:
       - "any dollar amount, spend threshold, or tier described by what it costs"
       - "'spend more to unlock' or any framing that ties status or treatment to paying"
-      - "any price, discount, code, offer or deadline not taken from a live-ops offer brief with start and end dates"
+      - "any price, discount, code, offer or deadline not taken from a live-ops offer brief with start and end dates -- EXCEPT the operator's standing facts in `offer_and_event_rules` (the VIP Store, '30% less on all prices' in the web store, VIP special deals and preferred support from Oliver's team), which are allowed as stated and never embellished"
       - "promising a price or offer to the whole page when GRS offers are segment-targeted"
       - "winners' coin balances, wheel or prize coin amounts, or anything about an individual's purchases"
       - "naming or implying a real, specific player without their in-game opt-in (none exists yet)"
