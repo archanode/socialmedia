@@ -26,6 +26,13 @@ solo_gain_db: 0
 fade_in_s: 0.4
 fade_out_s: 1.2
 
+# Brands whose videos NEVER keep their own audio: the source sound (game music
+# in the screen recordings, the stock hook's sound) is dropped and the music
+# above is the only audio, at `solo_gain_db`. Operator, 2026-10-23, GRS: "do
+# not take the original music from the video" -- under `bed` the recording's
+# music took over from ours a few seconds in.
+music_only: [ginrummysuper]
+
 # Which moods each brand draws from. A brand not listed gets no soundtrack.
 brands:
   ginrummysuper: [uplifting, happy]

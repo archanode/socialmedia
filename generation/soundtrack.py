@@ -13,6 +13,11 @@ Two modes, decided by measuring the video's own audio:
   solo  the video is silent (the motion lane, generated clips): the music is
         the audio, at `solo_gain_db`.
 
+A brand listed under `music_only` always gets `solo`: its video's own audio is
+DROPPED and the music is the only sound. Operator, 2026-10-23, on Gin Rummy
+Super: the screen recordings carry the game's own music, and under `bed` it
+took over from ours a few seconds in.
+
 Deterministic: the track and its start point are seeded by `seed` (the
 variant), so a rebuilt post carries the same music. Never raises for a
 missing library or an unlisted brand -- it returns None and the post ships
@@ -127,7 +132,8 @@ def add(video: pathlib.Path, out: pathlib.Path, *, asset_slug: str, seed: str) -
             return None
         track, start = chosen
         cfg = _config()
-        bed = has_audio and mean > SILENT_DB
+        replaced = asset_slug in set(cfg.get("music_only") or ())
+        bed = has_audio and mean > SILENT_DB and not replaced
         gain = float(cfg.get("bed_gain_db", -15) if bed else cfg.get("solo_gain_db", -3))
         fin, fout = float(cfg.get("fade_in_s", 0.4)), float(cfg.get("fade_out_s", 1.2))
         music = (f"[1:a]atrim=0:{duration:.3f},asetpts=PTS-STARTPTS,"
@@ -145,7 +151,8 @@ def add(video: pathlib.Path, out: pathlib.Path, *, asset_slug: str, seed: str) -
                         "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-shortest", "-movflags", "+faststart",
                         str(out)], check=True, capture_output=True, timeout=300)
         return {"track": track.id, "mood": track.mood, "start_s": round(start, 2),
-                "mode": "bed" if bed else "solo", "gain_db": gain}
+                "mode": "bed" if bed else "solo", "gain_db": gain,
+                "source_audio": "dropped" if replaced and has_audio else "kept" if bed else "none"}
     except Exception as exc:  # noqa: BLE001 -- a soundtrack is never worth a lost post
         log.warning("soundtrack: none added to %s (%s: %s)", video.name, type(exc).__name__, exc)
         return None
