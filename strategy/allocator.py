@@ -335,8 +335,11 @@ def slot_planned_for(
     tagged `evening` and scheduled for 04:00). See `TIME_BLOCK_LOCAL_HOUR`. The
     UTC date of `week_start + day_offset` is used as the local calendar date:
     week_start is a midnight-UTC Monday, so this reads as "day N of the week at
-    evening-local", which is the intent, and keeps every slot inside
-    `[week_start, week_start + 7 days)` that `test_weekly_calendar` relies on.
+    evening-local", which is the intent. It keeps every slot inside the week
+    in the AUDIENCE's days, NOT always inside `[week_start, week_start + 7
+    days)` in UTC: a Sunday slot at 20:00 ET or later (19:00 once DST ends) is
+    Monday in UTC. `_week_already_planned` counts the week in local days for
+    exactly that reason (2026-10-23).
     """
     day_offset = index * 7 // slots
     local_hour, _source = block_local_hour(time_block, time_block_hour)

@@ -65,7 +65,7 @@ from learning.playbook import playbook_prompt_region
 from learning.posteriors import make_confidence_bandit
 from orchestrator.state_machine import PIPELINES, STAGE_REGISTRY
 from strategy import StrategyRow
-from strategy.allocator import build_week_calendar
+from strategy.allocator import AUDIENCE_TZ, build_week_calendar
 from strategy.cascade import (
     STATUS_ROLLED_BACK,
     ActivationRefused,
@@ -1092,6 +1092,15 @@ def _week_already_planned(
     the discriminator is the deliberate human act of retirement, not the item's
     own fate.
 
+    A REGENERATION FILLS ITS PARENT'S SLOT, IT DOES NOT ADD ONE (2026-10-23).
+    `ops.regenerate.regenerate_item` clones a terminal item into the same slot
+    and records the pair in `content_regenerations`; the parent still counts
+    (its fate does not matter, above), so counting the child too made every
+    regenerated week look padded. Measured: the operator remade two GRS videos
+    for the week of 2026-10-26 and the next emergency re-run refused the week
+    as "16 planned items ... designed with 14". A clone is the same designed
+    slot, so it is not counted; a row added any other way still is.
+
     What "torn" is measured against, and why it is not `slots` (WR-01)
     -------------------------------------------------------------------
     The first version of this refused on `0 < count < slots`, and that argument
@@ -1119,6 +1128,18 @@ def _week_already_planned(
         strategy decision for the NEXT week to act on, not a reason to fail
         this one or to quietly re-label its size.
     """
+    # The week in the AUDIENCE's days, the frame `slot_planned_for` writes in:
+    # day N at a local hour. Measured 2026-10-23: US DST ends Sunday Nov 1, so
+    # a Sunday 19:00 ET slot is 00:00 UTC MONDAY -- outside a UTC window, so
+    # every rerun of that week counted one short and refused it as torn (and
+    # a 21:00 'night' slot spills every Sunday of the year).
+    local_start = dt.datetime.combine(
+        week_start.astimezone(dt.timezone.utc).date(), dt.time(), AUDIENCE_TZ
+    )
+    window = (
+        local_start,
+        dt.datetime.combine(local_start.date() + dt.timedelta(days=7), dt.time(), AUDIENCE_TZ),
+    )
     count = int(
         conn.execute(
             "SELECT count(*) FROM content_items ci "
@@ -1126,12 +1147,13 @@ def _week_already_planned(
             "  JOIN strategies s ON s.id = t.strategy_id "
             " WHERE s.channel_id = %s "
             "   AND s.status <> %s "
-            "   AND ci.planned_for >= %s AND ci.planned_for < %s",
+            "   AND ci.planned_for >= %s AND ci.planned_for < %s"
+            "   AND NOT EXISTS (SELECT 1 FROM content_regenerations r "
+            "                    WHERE r.child_item_id = ci.id)",
             (
                 channel_id,
                 STATUS_ROLLED_BACK,
-                week_start,
-                week_start + dt.timedelta(days=7),
+                *window,
             ),
         ).fetchone()[0]
     )

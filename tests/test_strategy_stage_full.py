@@ -1632,6 +1632,34 @@ def test_a_week_with_MORE_items_than_it_was_designed_with_is_refused(
     assert "designed with 10" in error
 
 
+
+def test_a_regenerated_item_fills_its_parents_slot_and_the_week_is_reused(
+    clean_b5_tables, monkeypatch
+):
+    """
+    2026-10-23, measured: two GRS videos remade with `regenerate_item` made the
+    next emergency re-run refuse the week as "16 ... designed with 14". A clone
+    sits in its parent's slot and is recorded in `content_regenerations`, so
+    the week is still the ten slots it was designed with.
+    """
+    from ops.regenerate import regenerate_item
+
+    conn = clean_b5_tables
+    seed, channel_ids = seed_two_channel_asset(conn, channels=1)
+    wire(monkeypatch, full_run_stream(1, cited=seed.finding_ids))
+    assert resume_run(conn, open_run(conn, seed.asset_id)) == "completed"
+    parent = conn.execute("SELECT id FROM content_items ORDER BY id LIMIT 1").fetchone()[0]
+    conn.execute("UPDATE content_items SET status = 'gate_failed' WHERE id = %s", (parent,))
+    regenerate_item(conn, parent, reason="test: remade after a fix", author="test")
+    assert conn.execute("SELECT count(*) FROM content_items").fetchone()[0] == 11
+
+    second = open_run(conn, seed.asset_id)
+    wire(monkeypatch, full_run_stream(1, cited=seed.finding_ids))
+    assert resume_run(conn, second) == "completed", _calendar_error(conn, second)
+    output = stage_output(conn, second, STAGE_CALENDAR)
+    assert output["weeks_reused"] == 1 and output["weeks_written"] == 0
+    assert conn.execute("SELECT count(*) FROM content_items").fetchone()[0] == 11
+
 def test_items_with_no_recorded_design_are_refused_as_written_by_something_else(
     clean_b5_tables, monkeypatch
 ):
