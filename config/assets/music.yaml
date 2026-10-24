@@ -31,7 +31,7 @@ fade_out_s: 1.2
 # above is the only audio, at `solo_gain_db`. Operator, 2026-10-23, GRS: "do
 # not take the original music from the video" -- under `bed` the recording's
 # music took over from ours a few seconds in.
-music_only: [ginrummysuper]
+music_only: [ginrummysuper, word-match, blitzmate, e4-chess-trainer]   # operator 2026-10-24: all screen-capture videos
 
 # Which moods each brand draws from. A brand not listed gets no soundtrack.
 brands:
@@ -40,6 +40,7 @@ brands:
   word-match: [lively, pop]
   clickbid: [pop, lively]
   blitzmate: [lively, pop]          # speed chess: fast, energetic (2026-10-13)
+  e4-chess-trainer: [uplifting]     # calm coaching; the library has no calm mood yet (2026-10-24)
 
 # Instagram Reels whose account cannot use the catalogue (Instagram Login --
 # Blitzmate and ClickBid, 2026-10-13) get their OWN sound named instead of
