@@ -464,7 +464,7 @@ minutes. Worth it or not?” — often outperforms a designed
 post because it does not look like marketing. 1–2× a week
 Stories 1080×1920 Daily presence, polls, link stickers Post daily even when the feed is quiet. Stickers are free
 engagement and free audience research
-Pinned post Any Permanent top-of-page slot for every
+Pinned post Any Permanent top-of-page spot for every
 new visitor
 Always occupied, always Route A, refreshed monthly. This is the
 closest thing Facebook has to a landing page and for a wary
@@ -526,7 +526,7 @@ Caption Up to ~4,000 chars Long-form text under a carousel The one channel where
 static image is a good idea. Put the full oﬀer walkthrough here,
 friction included
 Text post Text only Question and confession formats Cheap; the ﬂat-statement register plays natively here. Weekly
-slot. A single static photo is the weakest thing you can post here
+spot. A single static photo is the weakest thing you can post here
 — always use two or more
 Sound selection Trending or evergreen Distribution — TikTok surfaces by
 sound
@@ -1155,7 +1155,7 @@ burst of forty.
 Timing
 The team works Europe/Malta time; the audience is in the United States. Every scheduled time is set in US Eastern and weighted toward
 Eastern and Central. Malta is six hours ahead of ET, so an 8pm ET post publishes at 2am Malta — scheduling is not optional.
-Slot (ET) Best for Why
+Time (ET) Best for Why
 6:30–8:30am Dead Time, Wallet Nudge, Stories Commute and ﬁrst-coﬀee scroll. The “might as well” register lands here
 better than anywhere
 12:00–1:30pm The Catch, questions, Requirement Lunch scroll. Good comment velocity on posts that invite an opinion
@@ -1163,8 +1163,8 @@ better than anywhere
 receptive to “small money you left on the table”
 Sunday afternoon Shortlists, long captions, Behind the Card Highest leisure-reading and sharing behaviour of the week
 Validate these windows against your own data before locking the calendar
-The slots above are a standard behaviour pattern for this audience, not a ClickBid measurement. Before the calendar is ﬁxed, pull the actual
-hourly distribution of site sessions and pass adds from ClickBid's own analytics for US traﬃc and re-weight the slots to match. If real peak sits at
+The times above are a standard behaviour pattern for this audience, not a ClickBid measurement. Before the calendar is ﬁxed, pull the actual
+hourly distribution of site sessions and pass adds from ClickBid's own analytics for US traﬃc and re-weight the times to match. If real peak sits at
 9pm ET rather than 7pm, every scheduled post in this document moves with it. One query, large payoﬀ.
 The monthly rhythm
 Unlike GRS, ClickBid has no 14-day event cycle to hang a calendar on. Build the rhythm from the content instead:

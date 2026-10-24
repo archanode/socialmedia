@@ -306,7 +306,7 @@ efficient, culturally primed for
 word puzzles. Small but cheap.
 British spelling. This is not cosmetic — see Section 10.
 Otherwise the same assets as the US cluster, posted in a
-different slot.
+different time.
 Philippines 0.4% On paper the most social-
 media-saturated market you
 could target: Facebook
@@ -480,7 +480,7 @@ Messenger — Philippines specifically Messenger reaches roughly 91% of Filipino
 internet users. If the Philippines experiment
 runs, a Messenger presence is not optional
 there.
-Pinned post Any Permanent slot for every new
+Pinned post Any Permanent spot for every new
 visitor
 Always occupied, always Route A. For a game
 nobody has heard of, this is your landing
@@ -607,10 +607,10 @@ C O P Y  B L U E P R I N T
 Body One of them uses all seven.
 CTA Best word in the comments. No dictionaries.
 2 · The Longest Word ENGAGEMENT + ROUTE D · FB / IG / X / TIKTOK
-Visual: The same letter tiles with a row of empty slots beneath, one slot per letter of the target word. The empty slots
+Visual: The same letter tiles with a row of empty spaces beneath, one space per letter of the target word. The empty spaces
 are the hook — they state exactly how long the answer is and dare the reader to fill them.
 Why: this is the game's actual core mechanic — build words using as many letters as possible — rendered as a static
-image. It is the most direct possible demonstration of the product, and the slot count converts a vague question into a
+image. It is the most direct possible demonstration of the product, and the space count converts a vague question into a
 specific, competitive challenge.
 C O P Y  B L U E P R I N T
 Hook Seven letters. One word uses all of them.
@@ -630,7 +630,7 @@ C O P Y  B L U E P R I N T
 CTA Which side of this board would you be on?
 4 · The Challenge Card ROUTE D · FB / IG FEED / IG STORY / TIKTOK
 Visual: A puzzle plus a score to beat, framed like a gauntlet thrown down. Two facing avatars or a large "VS" between
-the score and an empty slot. Designed to be screenshotted and sent to one person.
+the score and an empty space. Designed to be screenshotted and sent to one person.
 Why: the highest-volume install route in the catalog, because direct friend challenges are a shipped feature and the
 ask therefore describes the product rather than interrupting it. The rule that makes it work: name a type of person,
 never “a friendˮ. Generic tagging instructions produce nothing; specific ones produce threads.
@@ -641,7 +641,7 @@ C O P Y  B L U E P R I N T
 Rotate the person: the friend who thinks they're fast · the one who always wins at Scrabble-style games · your sibling · the
 colleague who uses long words in emails · the person who beat you last time.
 5 · The Word Nobody Found ENGAGEMENT · FB / IG / X — ALWAYS A FOLLOW-UP
-Visual: Yesterday's letter set with the high-scoring word revealed in the slots, highlighted. A small "0.4% of players
+Visual: Yesterday's letter set with the high-scoring word revealed in the spaces, highlighted. A small "0.4% of players
 found this" style stat if you have it.
 Why: it closes the loop on the daily puzzle, which gives people a reason to come back to the account, and it delivers
 the small pleasure of learning a word. It also naturally drives the highest save and share rates in the catalog, because
@@ -833,7 +833,7 @@ scores explain the entire product instantly.
 The three theme worlds as backdrops, to keep the
 grid from looking like a spreadsheet.
 ✓
-Empty slots. A row of blanks is a stronger hook
+Empty spaces. A row of blanks is a stronger hook
 than any headline you could write over it.
 ✓
 Timers and counts. Numbers make a puzzle feel
@@ -871,7 +871,7 @@ Word Match sells into the US, India, the UK, Ireland, South Africa, Nigeria and 
 British spelling differ, Indian English mostly follows British conventions, and a word game that appears not to know
 this loses credibility instantly. The workable policy:
 Captions default to US spelling, since the US is the largest market — except on posts scheduled specifically for
-the UK/IE/ZA slot, which use British spelling.
+the UK/IE/ZA time, which use British spelling.
 Puzzle answers never turn on a variant spelling. Never build a puzzle whose target word is color, realize, traveled
 or any other word that is spelled differently elsewhere. Pick words that are identical in both.
 Spelling-trap posts must use variant-neutral words. “Definitelyˮ is safe. “Judgmentˮ is not.
@@ -1017,7 +1017,7 @@ Word Match · Social Image & Text Post Playbook v1.0 28
 S E C T I O N  1 3
 Cadence across three time zones
 GRS had one audience in one country and one evening window. Word Match's two biggest markets — the US
-and India — are roughly nine and a half hours apart, which makes a single posting slot structurally impossible.
+and India — are roughly nine and a half hours apart, which makes a single posting time structurally impossible.
 Weekly volume
 Channel Feed posts Stories Notes
 Facebook 45 / week Daily One is Route A with a verified link. Pinned post is
@@ -1030,10 +1030,10 @@ TikTok 34 carousels / week Optional Always with audio and a pinned CTA commen
 word list in the caption.
 X 57 / week — Highest post count, lowest cost — mostly derived
 assets and text polls. Reply to every correct answer.
-The three-slot clock
-Set everything in UTC and schedule it; nobody in Malta is posting live for an Indian evening. The three slots, and what
+The three-time clock
+Set everything in UTC and schedule it; nobody in Malta is posting live for an Indian evening. The three times, and what
 belongs in each:
-Slot Reaches Best content
+Time Reaches Best content
 13001500 UTC
 evening IST
 India — 28% of installs Competitive archetypes: Challenge Cards, Ten-Second Tests,
@@ -1055,7 +1055,7 @@ Route A link post.
 Philippines, if the experiment runs: roughly 11001400 UTC (evening PHT, Facebook and Messenger only.
 Validate this against your own data
 These windows are the standard behaviour pattern for each market, not a Word Match measurement. Once the
-attribution break in Section 2 is fixed, pull session-start distribution by hour and country and re-weight the slots. Until
+attribution break in Section 2 is fixed, pull session-start distribution by hour and country and re-weight the times. Until
 then, treat the clock as a hypothesis.
 Word Match · Social Image & Text Post Playbook v1.0 29
 
@@ -1066,7 +1066,7 @@ understands. Build the puzzle template and the letter-set generator now, because
 them.
 Days 1530 — introduce the duel. Add Duel Scoreboards and Challenge Cards. This is where Route D starts and where
 the first organic installs should become visible — assuming attribution is fixed by then.
-Days 3145 — widen. Add Spelling Traps, Real Word polls, Word Origins and Theme Worlds. Begin the India-specific slot
+Days 3145 — widen. Add Spelling Traps, Real Word polls, Word Origins and Theme Worlds. Begin the India-specific time
 properly. Start the Philippines experiment, or formally drop the market.
 Days 4660 — measure and cut. Rank every archetype by tagged comments and shares. Kill the bottom third. Push the
 top three into Meta paid creative. The Google Ads pool has been filling automatically since day one.
@@ -1147,7 +1147,7 @@ and spend figures are from Singular for the 30 days to 19 September 2026 and are
 Section 2. Platform and ad-format specifications are current as of September 2026 and should be re-verified each quarter.
 The brief names a route letter — A, B, C, D or E — and the CTA matches it.✓
 The post uses one of the fifteen archetypes, not an improvised idea.✓
-The geo slot is chosen, and the spelling variant matches that slot.✓
+The geo time is chosen, and the spelling variant matches that time.✓
 If it is a high-reach post, it has an exit: a link, a pinned comment, or a profile prompt.✓
 Letter set run through the offensive-word blocklist — every word formable from those letters, not just the intended
 answer.

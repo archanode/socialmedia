@@ -42,7 +42,7 @@ needs a meme to already be known, cruelty toward older people, "grandma is so ou
 the joke's premise is that she is old, it's dead on arrival. If the joke's premise is that she is sharper than
 everyone thinks, it works.
 Things to keep out of every script:
-Gambling language or imagery — no chips, casinos, cash pots, betting odds, slot reels. Gin Rummy
+Gambling language or imagery — no chips, casinos, cash pots, betting odds, gambling reels. Gin Rummy
 Super is a skill card game and reads as one.
 Gen Z-coded editing: speed ramps, zoom-punch on every beat, glitch eﬀects, tiny 18px captions,
 TikTok in-jokes.

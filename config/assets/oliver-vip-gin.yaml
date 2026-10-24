@@ -538,6 +538,18 @@ gambling_positioning:
       and get sign-off before repeating 'no pay-to-win' in paid creative at scale.
 
 never_say:
+  no_slot_word:
+    # OPERATOR 2026-10-24, every project: "there is never a need to use the
+    # word slots for any of the projects posts". Banned in EVERY sense, not
+    # only the casino one: Oliver's Oct 31 caption was refused for "two empty
+    # slots" (an unfinished collection) -- the everyday sense is what the
+    # model reaches for, so the rule names it.
+    terms:
+      - "slot"
+    rule: >-
+      Never write the word "slot" or "slots" in any sense -- not for a
+      collection's empty places, a time, a schedule, a seat or a game feature.
+      Say "spot", "space", "gap", "place" or "time" instead.
   # Enforce as a pre-publish reject filter. Case-insensitive substring + regex.
   #
   # SYNTAX FIXED 2026-09-01. As originally written this block used

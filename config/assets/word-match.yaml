@@ -810,6 +810,18 @@ content_pillars:
 # ============================================================================
 
 never_say:
+  no_slot_word:
+    # OPERATOR 2026-10-24, every project: "there is never a need to use the
+    # word slots for any of the projects posts". Banned in EVERY sense, not
+    # only the casino one: Oliver's Oct 31 caption was refused for "two empty
+    # slots" (an unfinished collection) -- the everyday sense is what the
+    # model reaches for, so the rule names it.
+    terms:
+      - "slot"
+    rule: >-
+      Never write the word "slot" or "slots" in any sense -- not for a
+      collection's empty places, a time, a schedule, a seat or a game feature.
+      Say "spot", "space", "gap", "place" or "time" instead.
   real_world_value:
     terms:
       - "win real money"

@@ -390,7 +390,7 @@ tournaments with a real date
 Fits the 14-day Holiday Event cycle
 perfectly and gives members a reminder
 notification that the feed will not.
-Pinned post Any Permanent top-of-page slot for
+Pinned post Any Permanent top-of-page spot for
 every new visitor
 Always occupied, always Route A with a
 link, refreshed monthly. This is the
@@ -487,7 +487,7 @@ here — it is the one channel where a
 a good idea.
 Text post Text only Question and story formats
 without any asset
-Cheap to produce, worth a weekly slot
+Cheap to produce, worth a weekly spot
 for the nostalgia and “who taught youˮ
 prompts.
 Sound selection Trending or
@@ -705,7 +705,7 @@ person.
 Neon-on-black arcade aesthetics. Reads as a
 game for someone else's son.
 ✕
-Casino signalling. Chips, dice, roulette, slot
+Casino signalling. Chips, dice, roulette, gambling
 reels, dollar signs, coin fountains. Wrong
 emotionally and a genuine account risk — see
 Section 11.
@@ -826,7 +826,7 @@ C O P Y  B L U E P R I N T
 Hook Your daily gift is sitting there getting cold.
 CTA Tap up and collect it before tomorrow's replaces it.
 9 · The Collection Progress ROUTE C · IG CAROUSEL / FB MULTI-PHOTO
-Visual: A collection or Card Hunt set with some slots filled and some conspicuously empty. The empty slots are the
+Visual: A collection or Card Hunt set with some spaces filled and some conspicuously empty. The empty spaces are the
 entire point — an incomplete set is visually uncomfortable in a way that is genuinely motivating.
 Why: this is the honest, compliant replacement for v1's gacha archetype. It uses a real GRS feature, it drives the
 completion instinct, and it does so without a single frame of pull-mechanic or loot-box language. Read Section 11
@@ -836,7 +836,7 @@ C O P Y  B L U E P R I N T
 Turn Collection name] has been sitting at X/Y] for a week.
 CTA Which collection are you stuck on?
 Banned in this archetype: pull, drop rate, odds, rare, jackpot, spin, luck, "the luck gods", and any depiction of a reel, wheel or
-slot.
+gambling machine.
 Gin Rummy Super · Social Image & Text Post Playbook v2.0 21
 
 10 · The Event
@@ -1022,7 +1022,7 @@ Coin fountain / cash imagery The room badge, the hand, the scoreboard
 Never imply real money. No dollar signs, no cash imagery, no "win real money", no "payout", "cash out", "bet",
 "wager", "odds", "stake", or "jackpot". GRS coins are a game score. Talk about them that way.
 ✕
-Never show casino furniture. No slot reels, roulette wheels, dice, poker chips, or neon casino signage — even
+Never show casino furniture. No gambling reels, roulette wheels, dice, poker chips, or neon casino signage — even
 decoratively, even as a joke.
 ✕
 Never show or simulate a randomised pull. This is why v1's gacha archetype is deleted rather than adapted. No "rate
@@ -1071,7 +1071,7 @@ Timing
 The team works Europe/Malta time; the audience is in the United States. Every scheduled time must be set in US Eastern
 and the volume weighted toward the Eastern and Central zones where most of the audience sits. Malta is six hours ahead
 of ET, so an 8pm ET post publishes at 2am Malta — scheduling is not optional.
-Slot (ET) Best for Why
+Time (ET) Best for Why
 700900am Daily Ritual, daily gift Stories Early-morning phone check with coffee. Strong for this age
 group.
 1200130pm Hand Puzzles, polls Lunch scroll; good comment velocity on quick-decision posts.
@@ -1082,8 +1082,8 @@ Sunday afternoon Nostalgia, Seasonal, long
 captions
 Highest leisure-reading and sharing behaviour of the week.
 Validate these windows against your own data before locking the calendar
-The slots above are the standard behaviour pattern for this audience, not a GRS measurement. Before this calendar
-is fixed, pull actual session-start distribution by hour from ClickHouse for US players only and re-weight the slots to
+The times above are the standard behaviour pattern for this audience, not a GRS measurement. Before this calendar
+is fixed, pull actual session-start distribution by hour from ClickHouse for US players only and re-weight the times to
 match. If GRS's real peak sits at 9pm ET rather than 7pm, every scheduled post in this document should move with
 it — this is a one-query check with a large payoff.
 The 14-day event rhythm
