@@ -101,6 +101,10 @@ class ShrinkageStrengthNotSet(InvariantNotSet):
     """`pooling_shrinkage_k` is null, so partial pooling cannot be weighted."""
 
 
+class CrossGenreFactorNotSet(InvariantNotSet):
+    """`pooling_cross_genre_factor` is null or outside [0, 1]."""
+
+
 class FreezeWindowNotSet(InvariantNotSet):
     """`step_change_freeze_cycles` is null, so REQ-024 cannot freeze."""
 
@@ -650,6 +654,35 @@ def get_pooling_shrinkage_k() -> float:
             f"that does not shrink."
         )
     return k
+
+
+def get_pooling_cross_genre_factor() -> float:
+    """
+    How much of a brand's borrowed prior another GENRE may fill (per-brand learning).
+
+    Operator decision 3, 2026-10-25: same-genre brands lend at full weight,
+    other genres at this fraction and only for the part of the `k` cap their
+    own genre cannot fill. See `learning.posteriors.read_pooled_posterior`.
+
+    Fail-closed like `get_pooling_shrinkage_k`. 0 is a legal DECISION (genres
+    never lend) and 1 is "no discount"; null is neither, and outside [0, 1] a
+    discount would amplify another genre's evidence or invert it.
+    """
+    value = load_invariants().get("pooling_cross_genre_factor")
+    if value is None:
+        raise CrossGenreFactorNotSet(
+            "pooling_cross_genre_factor is null in config/invariants.yaml. "
+            "Per-brand pooling is refused until an operator says how much one "
+            "genre's audience may say about another's."
+        )
+    factor = float(value)
+    if not math.isfinite(factor) or not (0.0 <= factor <= 1.0):
+        raise CrossGenreFactorNotSet(
+            f"pooling_cross_genre_factor is {value!r}; it must be in [0, 1]. "
+            f"Above 1 another genre would count for MORE than the brand's own "
+            f"genre, and below 0 it would subtract evidence."
+        )
+    return factor
 
 
 def get_step_change_freeze_cycles() -> int:

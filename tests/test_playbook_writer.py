@@ -58,6 +58,23 @@ MIGRATION_014 = (
 )
 
 
+def _declaring_migration(constraint: str) -> pathlib.Path:
+    """
+    The NEWEST migration file that adds `constraint` -- the text the live CHECK
+    should match. 014 declared both vocabularies; 037 re-declares them (adding
+    'own_pooled' and 'portfolio'), and a later file may again. Reading 014
+    forever would compare the database against a superseded declaration.
+    """
+    pattern = re.compile(rf"ADD CONSTRAINT\s+{constraint}\b")
+    declaring = [
+        path
+        for path in sorted(pathlib.Path(migrate.MIGRATIONS_DIR).glob("*.sql"))
+        if pattern.search(path.read_text(encoding="utf-8"))
+    ]
+    assert declaring, f"no migration adds {constraint}"
+    return declaring[-1]
+
+
 # ---------------------------------------------------------------------------
 # 1. The migrated schema
 # ---------------------------------------------------------------------------
@@ -174,11 +191,13 @@ def test_migration_014s_declared_playbook_vocabulary_matches_the_live_check(
     declared = re.search(
         r"ADD CONSTRAINT\s+playbook_evidence_source_vocabulary\s+CHECK\s*\("
         r"(.*?)\);",
-        MIGRATION_014.read_text(encoding="utf-8"),
+        _declaring_migration("playbook_evidence_source_vocabulary").read_text(
+            encoding="utf-8"
+        ),
         re.S,
     )
     assert declared is not None, (
-        f"{MIGRATION_014.name} no longer adds a constraint named "
+        f"no migration adds a constraint named "
         f"playbook_evidence_source_vocabulary; the live CHECK is then the "
         f"residue of a migration this repository no longer contains"
     )
@@ -211,17 +230,25 @@ def test_migration_014s_declared_prior_source_vocabulary_matches_the_live_check(
     declared = re.search(
         r"ADD CONSTRAINT\s+posteriors_prior_source_vocabulary\s+CHECK\s*\("
         r"(.*?)\);",
-        MIGRATION_014.read_text(encoding="utf-8"),
+        _declaring_migration("posteriors_prior_source_vocabulary").read_text(
+            encoding="utf-8"
+        ),
         re.S,
     )
     assert declared is not None, (
-        f"{MIGRATION_014.name} no longer adds "
+        f"no migration adds "
         f"posteriors_prior_source_vocabulary"
     )
     file_values = set(re.findall(r"'([^']*)'", declared.group(1)))
 
-    live = _checks(db_conn, "posteriors", "prior_source")
-    assert len(live) == 1 and live[0][0] == "posteriors_prior_source_vocabulary"
+    # By NAME since 037: `posteriors_asset_rows_uninformative` also mentions
+    # prior_source, and it is a rule about brand rows, not the vocabulary.
+    live = [
+        check
+        for check in _checks(db_conn, "posteriors", "prior_source")
+        if check[0] == "posteriors_prior_source_vocabulary"
+    ]
+    assert len(live) == 1
     db_values = set(re.findall(r"'([^']*)'", live[0][1]))
     constants = set(posteriors_module.PRIOR_SOURCES)
 

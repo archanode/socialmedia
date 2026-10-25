@@ -33,16 +33,15 @@ What each group proves
 * THE BANDIT: minimum own-`n_obs` across a combination's constituents,
   deterministic, blind to prior mass, and never raising on a missing row.
 
-The schema limitation this file works around, said out loud
--------------------------------------------------------------
-`posteriors` is keyed `(scope, attribute, value)` and has NO channel column
-(06-01-SUMMARY records this as a deferred item, not as an oversight). So two
-different channels cannot both hold a `scope='channel'` belief about the SAME
-attribute-value at the same time. REQ-022's thin channel and its strong
-counterpart are therefore constructed on two different attribute VALUES, each
-with its own parent. That is a faithful test of the MECHANISM and it is not a
-test of two real channels -- criterion 5's live half needs a channel key on the
-table and two channels of matured volume, and has neither today.
+The shape this file tests, said out loud
+-----------------------------------------
+Since migration 037 the levels are brand (`scope='asset'`, keyed by
+`asset_id`) and portfolio (`global`); 'channel' and 'platform' left with it.
+REQ-022's "thin channel" is tested here as a thin BRAND row pooled toward the
+portfolio row, which is the level this system actually has. The thin and the
+strong belief are still constructed on two different attribute VALUES of one
+constructed brand -- a faithful test of the MECHANISM, not of two real brands.
+The leave-one-out, genre-discounted read is `tests/test_per_asset_pooling.py`.
 """
 
 from __future__ import annotations
@@ -107,7 +106,27 @@ POOLING_PROVEN_ONLY_UNDER_AN_EXPLICIT_K = (
 # ---------------------------------------------------------------------------
 
 
-def constructed_belief(conn, *, scope, attribute, value, successes, failures):
+def constructed_brand(conn, slug="constructed-brand"):
+    """
+    An `assets` row for a brand-level belief to belong to (037's FK). Invented;
+    idempotent per slug within a test, because `clean_b5_tables` truncates
+    `assets` between tests.
+    """
+    row = conn.execute("SELECT id FROM assets WHERE slug = %s", (slug,)).fetchone()
+    if row is not None:
+        return int(row[0])
+    return int(
+        conn.execute(
+            "INSERT INTO assets (slug, name, status) VALUES (%s, %s, 'active') "
+            "RETURNING id",
+            (slug, slug),
+        ).fetchone()[0]
+    )
+
+
+def constructed_belief(
+    conn, *, scope, attribute, value, successes, failures, asset_id=None
+):
     """
     One `posteriors` row built from INVENTED successes and failures.
 
@@ -123,6 +142,7 @@ def constructed_belief(conn, *, scope, attribute, value, successes, failures):
         value=value,
         successes=successes,
         failures=failures,
+        asset_id=asset_id,
     )
 
 
@@ -157,7 +177,8 @@ def test_a_twelve_observation_channel_sits_strictly_between_its_rate_and_the_poo
     conn = clean_b5_tables
     child = constructed_belief(
         conn,
-        scope="channel",
+        scope="asset",
+        asset_id=constructed_brand(conn),
         attribute="hook_type",
         value="question",
         successes=11,
@@ -177,7 +198,8 @@ def test_a_twelve_observation_channel_sits_strictly_between_its_rate_and_the_poo
         conn,
         attribute="hook_type",
         value="question",
-        scope="channel",
+        scope="asset",
+        asset_id=constructed_brand(conn),
         parent_scope="global",
         k=TEST_SHRINKAGE_K,
     )
@@ -211,7 +233,8 @@ def test_a_channel_with_strong_contrary_evidence_is_not_shrunk_to_the_pool(
     conn = clean_b5_tables
     child = constructed_belief(
         conn,
-        scope="channel",
+        scope="asset",
+        asset_id=constructed_brand(conn),
         attribute="hook_type",
         value="statement",
         successes=180,
@@ -231,7 +254,8 @@ def test_a_channel_with_strong_contrary_evidence_is_not_shrunk_to_the_pool(
         conn,
         attribute="hook_type",
         value="statement",
-        scope="channel",
+        scope="asset",
+        asset_id=constructed_brand(conn),
         parent_scope="global",
         k=TEST_SHRINKAGE_K,
     )
@@ -269,7 +293,8 @@ def test_the_thin_and_the_strong_channel_differ_in_the_direction_req_022_names(
     ):
         constructed_belief(
             conn,
-            scope="channel",
+            scope="asset",
+            asset_id=constructed_brand(conn),
             attribute="hook_type",
             value=value,
             successes=successes,
@@ -288,7 +313,8 @@ def test_the_thin_and_the_strong_channel_differ_in_the_direction_req_022_names(
         conn,
         attribute="hook_type",
         value="thin",
-        scope="channel",
+        scope="asset",
+        asset_id=constructed_brand(conn),
         parent_scope="global",
         k=TEST_SHRINKAGE_K,
     )
@@ -296,7 +322,8 @@ def test_the_thin_and_the_strong_channel_differ_in_the_direction_req_022_names(
         conn,
         attribute="hook_type",
         value="strong",
-        scope="channel",
+        scope="asset",
+        asset_id=constructed_brand(conn),
         parent_scope="global",
         k=TEST_SHRINKAGE_K,
     )
@@ -318,14 +345,16 @@ def test_the_thin_and_the_strong_channel_differ_in_the_direction_req_022_names(
 def test_a_channel_with_no_own_observations_is_exactly_the_pool(clean_b5_tables):
     """`w = 0` at `n = 0`: the correct behaviour, and the first pinned point."""
     conn = clean_b5_tables
-    seed_prior(
+    # A brand row with no own posts: Beta(1,1), n = 0. Since 037 a brand row
+    # cannot carry a seeded prior, so its raw rate is the uninformative 0.5.
+    constructed_belief(
         conn,
-        scope="channel",
+        scope="asset",
+        asset_id=constructed_brand(conn),
         attribute="format",
         value="b_roll",
-        alpha0=4.0,
-        beta0=2.0,
-        source="uninformative",
+        successes=0,
+        failures=0,
     )
     parent = constructed_belief(
         conn,
@@ -340,7 +369,8 @@ def test_a_channel_with_no_own_observations_is_exactly_the_pool(clean_b5_tables)
         conn,
         attribute="format",
         value="b_roll",
-        scope="channel",
+        scope="asset",
+        asset_id=constructed_brand(conn),
         parent_scope="global",
         k=TEST_SHRINKAGE_K,
     )
@@ -360,7 +390,8 @@ def test_at_n_equal_to_k_the_shrunk_rate_is_the_exact_midpoint(clean_b5_tables):
     k = 12.0
     child = constructed_belief(
         conn,
-        scope="channel",
+        scope="asset",
+        asset_id=constructed_brand(conn),
         attribute="cta_type",
         value="follow",
         successes=11,
@@ -380,7 +411,8 @@ def test_at_n_equal_to_k_the_shrunk_rate_is_the_exact_midpoint(clean_b5_tables):
         conn,
         attribute="cta_type",
         value="follow",
-        scope="channel",
+        scope="asset",
+        asset_id=constructed_brand(conn),
         parent_scope="global",
         k=k,
     )
@@ -429,7 +461,8 @@ def test_pooling_with_nothing_at_any_parent_scope_refuses_by_name(clean_b5_table
     conn = clean_b5_tables
     constructed_belief(
         conn,
-        scope="channel",
+        scope="asset",
+        asset_id=constructed_brand(conn),
         attribute="hook_type",
         value="stat",
         successes=6,
@@ -441,12 +474,13 @@ def test_pooling_with_nothing_at_any_parent_scope_refuses_by_name(clean_b5_table
             conn,
             attribute="hook_type",
             value="stat",
-            scope="channel",
+            scope="asset",
+            asset_id=constructed_brand(conn),
             k=TEST_SHRINKAGE_K,
         )
     message = str(refusal.value)
-    assert "channel" in message, "the refusal must name the scope that asked"
-    assert "platform" in message and "global" in message, (
+    assert "asset" in message, "the refusal must name the scope that asked"
+    assert "global" in message, (
         "the refusal must name the scopes it looked at, or nobody can tell a "
         "missing parent from a misspelled attribute"
     )
@@ -467,7 +501,8 @@ def test_pooling_a_child_that_does_not_exist_refuses_by_name(clean_b5_tables):
             conn,
             attribute="hook_type",
             value="stat",
-            scope="channel",
+            scope="asset",
+            asset_id=constructed_brand(conn),
             parent_scope="global",
             k=TEST_SHRINKAGE_K,
         )
@@ -486,14 +521,14 @@ def test_pooling_refuses_when_neither_side_holds_one_own_observation(
     reached through arithmetic rather than through prose.
     """
     conn = clean_b5_tables
-    seed_prior(
+    constructed_belief(
         conn,
-        scope="channel",
+        scope="asset",
+        asset_id=constructed_brand(conn),
         attribute="topic_cluster",
         value="howto",
-        alpha0=3.0,
-        beta0=1.0,
-        source="uninformative",
+        successes=0,
+        failures=0,
     )
     seed_prior(
         conn,
@@ -509,7 +544,8 @@ def test_pooling_refuses_when_neither_side_holds_one_own_observation(
             conn,
             attribute="topic_cluster",
             value="howto",
-            scope="channel",
+            scope="asset",
+            asset_id=constructed_brand(conn),
             parent_scope="global",
             k=TEST_SHRINKAGE_K,
         )
@@ -529,7 +565,8 @@ def test_the_production_path_refuses_while_pooling_shrinkage_k_is_null(
     conn = clean_b5_tables
     constructed_belief(
         conn,
-        scope="channel",
+        scope="asset",
+        asset_id=constructed_brand(conn),
         attribute="hook_type",
         value="question",
         successes=11,
@@ -556,7 +593,7 @@ def test_the_production_path_refuses_while_pooling_shrinkage_k_is_null(
 
     with pytest.raises(ShrinkageStrengthNotSet) as refusal:
         shrunk_rate(
-            conn, attribute="hook_type", value="question", scope="channel"
+            conn, attribute="hook_type", value="question", scope="asset", asset_id=constructed_brand(conn)
         )
     assert "pooling_shrinkage_k" in str(refusal.value)
 
@@ -581,7 +618,8 @@ def test_the_production_path_pools_using_the_operators_k(clean_b5_tables):
     conn = clean_b5_tables
     constructed_belief(
         conn,
-        scope="channel",
+        scope="asset",
+        asset_id=constructed_brand(conn),
         attribute="hook_type",
         value="question",
         successes=11,
@@ -601,7 +639,7 @@ def test_the_production_path_pools_using_the_operators_k(clean_b5_tables):
         pytest.skip("pooling_shrinkage_k is unset; the refusal test covers it")
 
     result = shrunk_rate(
-        conn, attribute="hook_type", value="question", scope="channel"
+        conn, attribute="hook_type", value="question", scope="asset", asset_id=constructed_brand(conn)
     )
     # `ShrunkRate`, not a bare float -- deliberately, so a pooled number cannot
     # be separated from what produced it. `raw_rate` is the channel's own view
@@ -625,7 +663,8 @@ def test_a_set_k_would_be_read_from_the_invariant(clean_b5_tables, monkeypatch):
     conn = clean_b5_tables
     constructed_belief(
         conn,
-        scope="channel",
+        scope="asset",
+        asset_id=constructed_brand(conn),
         attribute="hook_type",
         value="question",
         successes=11,
@@ -642,13 +681,14 @@ def test_a_set_k_would_be_read_from_the_invariant(clean_b5_tables, monkeypatch):
     _with_value(monkeypatch, "pooling_shrinkage_k", TEST_SHRINKAGE_K)
 
     from_invariant = shrunk_rate(
-        conn, attribute="hook_type", value="question", scope="channel"
+        conn, attribute="hook_type", value="question", scope="asset", asset_id=constructed_brand(conn)
     )
     explicit = shrunk_rate(
         conn,
         attribute="hook_type",
         value="question",
-        scope="channel",
+        scope="asset",
+        asset_id=constructed_brand(conn),
         k=TEST_SHRINKAGE_K,
     )
     assert from_invariant.k == TEST_SHRINKAGE_K
@@ -666,7 +706,7 @@ def test_the_hierarchy_holds_exactly_the_scopes_the_check_allows():
     from learning.posteriors import POSTERIOR_SCOPES, SCOPE_CHAIN
 
     assert set(SCOPE_CHAIN) == set(POSTERIOR_SCOPES)
-    assert SCOPE_CHAIN == ("channel", "platform", "global"), (
+    assert SCOPE_CHAIN == ("asset", "global"), (
         "narrowest first: the walk goes upward from index 0"
     )
 
@@ -679,22 +719,18 @@ def test_the_parent_scope_must_be_above_the_child(clean_b5_tables):
             attribute="hook_type",
             value="question",
             scope="global",
-            parent_scope="channel",
+            parent_scope="asset",
             k=TEST_SHRINKAGE_K,
         )
 
 
-def test_the_walk_skips_an_absent_platform_and_lands_on_global(clean_b5_tables):
-    """
-    channel -> platform -> global, with the middle level simply not there.
-
-    Today's reality: `posteriors` has no platform-scoped writer at all, so the
-    chain must not require the level it has no rows for.
-    """
+def test_a_brand_belief_pools_toward_the_portfolio_row(clean_b5_tables):
+    """brand -> portfolio: the parent read carries no brand key."""
     conn = clean_b5_tables
     constructed_belief(
         conn,
-        scope="channel",
+        scope="asset",
+        asset_id=constructed_brand(conn),
         attribute="length_bucket",
         value="short",
         successes=11,
@@ -712,32 +748,39 @@ def test_the_walk_skips_an_absent_platform_and_lands_on_global(clean_b5_tables):
         conn,
         attribute="length_bucket",
         value="short",
-        scope="channel",
+        scope="asset",
+        asset_id=constructed_brand(conn),
         k=TEST_SHRINKAGE_K,
     )
     assert result.parent_scope == "global"
     assert result.pooled_rate == pytest.approx(parent.mean)
 
 
-def test_a_platform_parent_wins_over_global_when_it_exists(clean_b5_tables):
+def test_another_brands_row_is_never_the_parent(clean_b5_tables):
+    """
+    Two brands hold the same belief; the parent is the portfolio row, not the
+    sibling. Pooling SIDEWAYS is what `_parent_candidates` exists to refuse.
+    """
     conn = clean_b5_tables
     constructed_belief(
         conn,
-        scope="channel",
+        scope="asset",
+        asset_id=constructed_brand(conn),
         attribute="length_bucket",
         value="medium",
         successes=11,
         failures=1,
     )
-    platform = constructed_belief(
+    constructed_belief(
         conn,
-        scope="platform",
+        scope="asset",
+        asset_id=constructed_brand(conn, "constructed-sibling"),
         attribute="length_bucket",
         value="medium",
         successes=40,
         failures=60,
     )
-    constructed_belief(
+    portfolio = constructed_belief(
         conn,
         scope="global",
         attribute="length_bucket",
@@ -749,11 +792,26 @@ def test_a_platform_parent_wins_over_global_when_it_exists(clean_b5_tables):
         conn,
         attribute="length_bucket",
         value="medium",
-        scope="channel",
+        scope="asset",
+        asset_id=constructed_brand(conn),
         k=TEST_SHRINKAGE_K,
     )
-    assert result.parent_scope == "platform"
-    assert result.pooled_rate == pytest.approx(platform.mean)
+    assert result.parent_scope == "global"
+    assert result.pooled_rate == pytest.approx(portfolio.mean)
+    assert result.raw_n_obs == 12
+
+
+def test_a_scope_and_a_brand_key_must_agree(clean_b5_tables):
+    """037's key shape, refused in Python before any query can match nothing."""
+    conn = clean_b5_tables
+    with pytest.raises(ValueError, match="belongs to no brand"):
+        read_posterior(
+            conn, scope="global", attribute="a", value="b", asset_id=1
+        )
+    with pytest.raises(ValueError, match="belongs to no brand"):
+        update_posterior(
+            conn, scope="asset", attribute="a", value="b", successes=1, failures=0
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -781,7 +839,8 @@ def test_a_competitor_seeded_parent_starts_the_pool_and_nothing_else(
 
     constructed_belief(
         conn,
-        scope="channel",
+        scope="asset",
+        asset_id=constructed_brand(conn),
         attribute="hook_type",
         value="question",
         successes=11,
@@ -789,7 +848,8 @@ def test_a_competitor_seeded_parent_starts_the_pool_and_nothing_else(
     )
     constructed_belief(
         conn,
-        scope="channel",
+        scope="asset",
+        asset_id=constructed_brand(conn),
         attribute="hook_type",
         value="stat",
         successes=11,
@@ -830,7 +890,8 @@ def test_a_competitor_seeded_parent_starts_the_pool_and_nothing_else(
         conn,
         attribute="hook_type",
         value="question",
-        scope="channel",
+        scope="asset",
+        asset_id=constructed_brand(conn),
         parent_scope="global",
         k=TEST_SHRINKAGE_K,
     )
@@ -838,7 +899,8 @@ def test_a_competitor_seeded_parent_starts_the_pool_and_nothing_else(
         conn,
         attribute="hook_type",
         value="stat",
-        scope="channel",
+        scope="asset",
+        asset_id=constructed_brand(conn),
         parent_scope="global",
         k=TEST_SHRINKAGE_K,
     )
@@ -896,10 +958,23 @@ def test_no_second_construction_route_for_a_competitor_prior_exists():
     writers = {
         name
         for name in exported
-        if name in {"seed_prior", "update_posterior"}
+        if name in {"seed_prior", "update_posterior", "backfill_asset_level"}
     }
-    assert writers == {"seed_prior", "update_posterior"}
+    # 037 added `backfill_asset_level`, a third WRITER but not a third route for
+    # competitor evidence: it writes brand rows only, and 037's
+    # `posteriors_asset_rows_uninformative` CHECK refuses any brand row that is
+    # not Beta(1,1)-uninformative -- asserted in tests/test_per_asset_pooling.py.
+    assert writers == {"seed_prior", "update_posterior", "backfill_asset_level"}
     assert exported == {
+        "BackfillRefused",
+        "HierarchyBroken",
+        "HierarchyDiscrepancy",
+        "PooledPosterior",
+        "PriorScopeRefused",
+        "PRIOR_SOURCE_PORTFOLIO",
+        "audit_hierarchy",
+        "backfill_asset_level",
+        "read_pooled_posterior",
         "PRIOR_SOURCES",
         "PRIOR_SOURCE_COMPETITOR",
         "PRIOR_SOURCE_UNINFORMATIVE",

@@ -311,6 +311,25 @@ evidence_thresholds:
 # the platform average for months.
 pooling_shrinkage_k: 20         # CHANGED from 10 -- Note B
 
+# --- Cross-genre pooling discount (per-brand learning, 2026-10-25) ----------
+# Since 037 every brand holds its own beliefs, and a brand's prior is borrowed
+# from the OTHER brands' evidence, worth at most `pooling_shrinkage_k`
+# observations. This number is how much of that cap another GENRE may fill:
+# a brand in the same genre (gin rummy <-> Oliver VIP; Blitzmate <-> E4) lends
+# at full weight first, and a different genre (a chess app borrowing from gin
+# rummy) only tops up what its own genre lacks, at this fraction.
+#
+#   0.25 at k = 20: a chess brand with no chess history borrows at most 5
+#   observations' worth from cards and words, so after 5 posts of its own it
+#   trusts itself as much as the whole portfolio, and dominates from then on.
+#
+# [ASSUMED] -- operator decision 3 (2026-10-25) chose "discount across genres"
+# and named the genres; nobody has measured how alike these audiences are, so
+# this is a prior the system tests, never a fact. Must be in [0, 1]: 0 = genres
+# never lend, 1 = no discount (the pre-decision behaviour). null is fail-closed:
+# pooling refuses rather than guessing.
+pooling_cross_genre_factor: 0.25
+
 # --- Platform step-change freeze window (Phase 6, REQ-024) ------------------
 # How many MONTHLY cycles a channel's strategy stays frozen after a detected
 # step-change, before normal promotion/demotion resumes.

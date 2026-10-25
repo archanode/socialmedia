@@ -1897,6 +1897,16 @@ PHASE_6_REFUSALS: tuple[Refusal, ...] = (
         blocks=("learning.posteriors", "shrunk_rate"),
     ),
     Refusal(
+        key="pooling_cross_genre_factor",
+        raises="CrossGenreFactorNotSet",
+        consequence=(
+            "Per-brand pooling (037) refuses. Unset is not 1 (genres are alike) "
+            "and not 0 (genres never lend): either would be a claim about how "
+            "alike gin rummy, word and chess audiences are that nobody made."
+        ),
+        blocks=("learning.posteriors", "read_pooled_posterior"),
+    ),
+    Refusal(
         key="competitor_prior_weight",
         raises="CompetitorPriorWeightNotSet",
         consequence=(

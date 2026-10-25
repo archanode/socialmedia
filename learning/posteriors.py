@@ -53,6 +53,17 @@ number in this file.
 
 06-02 owns sufficiency; 06-04 owns promotion.
 
+Per BRAND since migration 037 (2026-10-25)
+-------------------------------------------
+Two stored levels: `global` (the portfolio, `asset_id` NULL) and `asset` (one
+brand, own evidence only, always on Beta(1,1)). A brand's belief is POOLED at
+read time (`read_pooled_posterior`) from its own row plus the OTHER brands'
+rows -- leave-one-out, capped at `pooling_shrinkage_k`, other genres discounted
+by `pooling_cross_genre_factor`. The pooled prior is never stored: a stored one
+would go stale the moment another brand folded, and it would be a second door
+for evidence that is not ours (037's `posteriors_asset_rows_uninformative`).
+`.planning/PLAN-per-brand-learning.md` section 3 has the arithmetic and its reasons.
+
 Every proof of this module runs against CONSTRUCTED rows. Production holds zero
 `posteriors` rows and zero `post_scores` rows (verified 2026-09-06). Nothing
 here has ever been exercised against a measured observation.
@@ -68,22 +79,35 @@ from typing import Any
 
 import psycopg
 
-from config.settings import get_competitor_prior_weight, get_pooling_shrinkage_k
+from config.settings import (
+    get_competitor_prior_weight,
+    get_pooling_cross_genre_factor,
+    get_pooling_shrinkage_k,
+)
 
 __all__ = [
+    "BackfillRefused",
+    "HierarchyBroken",
+    "HierarchyDiscrepancy",
+    "PooledPosterior",
     "PosteriorRecord",
     "PoolingUnmeasurable",
     "PriorAlreadySeeded",
+    "PriorScopeRefused",
     "PriorTooStrong",
     "ShrunkRate",
     "PRIOR_SOURCES",
     "PRIOR_SOURCE_COMPETITOR",
+    "PRIOR_SOURCE_PORTFOLIO",
     "PRIOR_SOURCE_UNINFORMATIVE",
     "POSTERIOR_SCOPES",
     "SCOPE_CHAIN",
+    "audit_hierarchy",
+    "backfill_asset_level",
     "confidence_signal",
     "credible_interval",
     "make_confidence_bandit",
+    "read_pooled_posterior",
     "read_posterior",
     "seed_prior",
     "shrinkage_weight",
@@ -102,30 +126,34 @@ __all__ = [
 #: migrations directory and the suite's own database).
 PRIOR_SOURCE_UNINFORMATIVE = "uninformative"
 PRIOR_SOURCE_COMPETITOR = "competitor"
+#: Migration 037. The provenance a POOLED record reports: its prior was built
+#: from other brands' own evidence. Never stored -- 037's CHECK keeps every
+#: asset row uninformative -- and never accepted by `seed_prior`.
+PRIOR_SOURCE_PORTFOLIO = "portfolio"
 PRIOR_SOURCES: tuple[str, ...] = (
     PRIOR_SOURCE_UNINFORMATIVE,
     PRIOR_SOURCE_COMPETITOR,
+    PRIOR_SOURCE_PORTFOLIO,
 )
 
-#: `posteriors.scope`, migration 002's closed vocabulary.
-POSTERIOR_SCOPES: tuple[str, ...] = ("global", "platform", "channel")
+#: `posteriors.scope`, migration 037's closed vocabulary. 'platform' and
+#: 'channel' left with 037: neither ever had a writer, and 'channel' never had
+#: a channel key to say WHICH channel (037's header has the full reason).
+POSTERIOR_SCOPES: tuple[str, ...] = ("global", "asset")
 
-#: The same three scopes as a HIERARCHY, narrowest first.
+#: The same scopes as a HIERARCHY, narrowest first.
 #:
 #: `POSTERIOR_SCOPES` is a vocabulary and says nothing about which contains
 #: which; pooling needs the containment order and it is written down once, here,
 #: rather than re-derived at each site that walks upward. A test asserts the two
 #: hold the same members, so adding a scope to the CHECK without placing it in
 #: the hierarchy is a red test rather than a level nothing pools toward.
-SCOPE_CHAIN: tuple[str, ...] = ("channel", "platform", "global")
+SCOPE_CHAIN: tuple[str, ...] = ("asset", "global")
 
-#: Where `confidence_signal` looks for a combination's attribute beliefs.
-#:
-#: `posteriors` has `scope` but NO channel or platform key (06-01-SUMMARY
-#: records this as a deferred item), so a channel-scoped belief has nowhere to
-#: record WHICH channel it is about and every writer in this system today writes
-#: `scope='global'`. Defaulting the signal to anything else would read a level
-#: that structurally cannot be populated per channel yet.
+#: Where `confidence_signal` looks for a combination's attribute beliefs when
+#: no brand is named. The weekly bandit moves to per-asset reads in the last
+#: step of the per-brand rollout (PLAN section 7); until then this stays the level the
+#: fold has always written.
 CONFIDENCE_SCOPE = "global"
 
 
@@ -146,6 +174,30 @@ class PriorTooStrong(Exception):
     """
     A seed asks for more pseudo-observations than `competitor_prior_weight` allows.
     """
+
+
+class PriorScopeRefused(Exception):
+    """
+    A prior was asked for anywhere but the global level, or from the portfolio.
+
+    One door for third-party evidence (06-RESEARCH A3), and 037 puts it at the
+    portfolio: an asset row is that brand's own posts on Beta(1,1) and nothing
+    else, and its borrowed prior is computed at read time. A seeded asset row
+    would be a second door, and a 'portfolio' seed would be a stored copy of a
+    number that goes stale the next time any other brand folds.
+    """
+
+
+class HierarchyBroken(Exception):
+    """
+    A brand holds a belief the portfolio does not. The fold writes both levels in
+    one transaction, so this is a row written some other way -- refused rather
+    than pooled against a portfolio level that is not there.
+    """
+
+
+class BackfillRefused(Exception):
+    """`backfill_asset_level` was asked to write a level that already exists."""
 
 
 class PoolingUnmeasurable(Exception):
@@ -193,6 +245,8 @@ class PosteriorRecord:
     prior_alpha: float
     prior_beta: float
     updated_at: dt.datetime | None = None
+    #: The brand this belief is about; `None` for the portfolio (`global`).
+    asset_id: int | None = None
 
     @property
     def mean(self) -> float:
@@ -356,11 +410,17 @@ def _row_to_record(row: Any) -> PosteriorRecord:
         prior_alpha=float(row[8]),
         prior_beta=float(row[9]),
         updated_at=row[10],
+        asset_id=None if row[11] is None else int(row[11]),
     )
 
 
 def read_posterior(
-    conn: psycopg.Connection, *, scope: str, attribute: str, value: str
+    conn: psycopg.Connection,
+    *,
+    scope: str,
+    attribute: str,
+    value: str,
+    asset_id: int | None = None,
 ) -> PosteriorRecord | None:
     """
     The typed read. Returns `None` when no belief exists -- never a zeroed row.
@@ -378,13 +438,20 @@ def read_posterior(
     vacuum. The index is the fix; this is the belt, kept because it costs
     nothing and because a query that is deterministic on its own terms does not
     silently become order-dependent again if somebody drops the index.
+
+    `asset_id` names the brand for `scope='asset'` and must be `None` for
+    `global` -- `_require_key` refuses the mismatch, so a brand's question can
+    never be answered from the portfolio row or the other way round.
     """
+    _require_key(scope, asset_id)
     row = conn.execute(
         "SELECT id, scope, attribute, value, alpha, beta, n_obs, "
-        "prior_source, prior_alpha, prior_beta, updated_at FROM posteriors "
-        "WHERE scope = %s AND attribute = %s AND value = %s "
+        "prior_source, prior_alpha, prior_beta, updated_at, asset_id "
+        "FROM posteriors "
+        "WHERE scope = %s AND asset_id IS NOT DISTINCT FROM %s::bigint "
+        "AND attribute = %s AND value = %s "
         "ORDER BY id LIMIT 1",
-        (scope, attribute, value),
+        (scope, asset_id, attribute, value),
     ).fetchone()
     return None if row is None else _row_to_record(row)
 
@@ -393,10 +460,26 @@ def _require_scope(scope: str) -> str:
     if scope not in POSTERIOR_SCOPES:
         raise ValueError(
             f"scope {scope!r} is not one of {list(POSTERIOR_SCOPES)} "
-            f"(migration 002's CHECK). A free-string scope is a belief filed "
+            f"(migration 037's CHECK). A free-string scope is a belief filed "
             f"under a level nothing will ever reconcile against."
         )
     return scope
+
+
+def _require_key(scope: str, asset_id: int | None) -> None:
+    """
+    The Python half of 037's `posteriors_scope_key_shape`: `global` has no
+    brand, `asset` has exactly one. Refused here, by name, before a query can
+    silently match nothing.
+    """
+    _require_scope(scope)
+    if (scope == "global") != (asset_id is None):
+        raise ValueError(
+            f"scope {scope!r} with asset_id={asset_id!r}: a global belief "
+            f"belongs to no brand and an asset belief to exactly one. Reading "
+            f"or writing across that line would file one brand's evidence "
+            f"under the portfolio, or the portfolio's under one brand."
+        )
 
 
 def update_posterior(
@@ -407,6 +490,7 @@ def update_posterior(
     value: str,
     successes: int,
     failures: int,
+    asset_id: int | None = None,
 ) -> PosteriorRecord:
     """
     Beta-Binomial conjugate update from OWN observations. Returns the new record.
@@ -438,8 +522,15 @@ def update_posterior(
     `SELECT ... FOR UPDATE` is KEPT: it still serialises two updates of an
     EXISTING row, which is the case row locks were always right for, and it is
     what lets the returned record carry the pre-update state for the caller.
+
+    `asset_id` (037): the brand's own row for `scope='asset'`, `None` for the
+    portfolio. The two levels have separate partial unique indexes, so the
+    insert is TWO literal statements, each naming its own conflict target by
+    its own predicate -- one statement with a computed target would be SQL the
+    Rule D scan cannot read, and a global write must never be inferable onto an
+    asset row's index.
     """
-    _require_scope(scope)
+    _require_key(scope, asset_id)
     if successes < 0 or failures < 0:
         raise ValueError(
             f"successes and failures are counts of observations; got "
@@ -450,10 +541,47 @@ def update_posterior(
     with conn.transaction():
         existing = conn.execute(
             "SELECT id, scope, attribute, value, alpha, beta, n_obs, "
-            "prior_source, prior_alpha, prior_beta, updated_at FROM posteriors "
-            "WHERE scope = %s AND attribute = %s AND value = %s FOR UPDATE",
-            (scope, attribute, value),
+            "prior_source, prior_alpha, prior_beta, updated_at, asset_id "
+            "FROM posteriors "
+            "WHERE scope = %s AND asset_id IS NOT DISTINCT FROM %s::bigint "
+            "AND attribute = %s AND value = %s FOR UPDATE",
+            (scope, asset_id, attribute, value),
         ).fetchone()
+
+        if existing is None and asset_id is not None:
+            # The asset twin of the global statement below; the same reasoning
+            # applies line for line. Its conflict target is 037's
+            # `uq_posteriors_asset_key`.
+            row = conn.execute(
+                "INSERT INTO posteriors "
+                "(scope, asset_id, attribute, value, alpha, beta, n_obs, "
+                "prior_source, prior_alpha, prior_beta) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                "ON CONFLICT (scope, asset_id, attribute, value) "
+                "WHERE asset_id IS NOT NULL DO UPDATE SET "
+                "alpha = posteriors.alpha + %s, "
+                "beta = posteriors.beta + %s, "
+                "n_obs = posteriors.n_obs + %s, "
+                "updated_at = now() "
+                "RETURNING id, scope, attribute, value, alpha, beta, n_obs, "
+                "prior_source, prior_alpha, prior_beta, updated_at, asset_id",
+                (
+                    scope,
+                    asset_id,
+                    attribute,
+                    value,
+                    1.0 + successes,
+                    1.0 + failures,
+                    successes + failures,
+                    PRIOR_SOURCE_UNINFORMATIVE,
+                    1.0,
+                    1.0,
+                    successes,
+                    failures,
+                    successes + failures,
+                ),
+            ).fetchone()
+            return _row_to_record(row)
 
         if existing is None:
             # ON CONFLICT DO UPDATE, not DO NOTHING and not a bare INSERT. A
@@ -473,13 +601,14 @@ def update_posterior(
                 "(scope, attribute, value, alpha, beta, n_obs, prior_source, "
                 "prior_alpha, prior_beta) "
                 "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) "
-                "ON CONFLICT (scope, attribute, value) DO UPDATE SET "
+                "ON CONFLICT (scope, attribute, value) "
+                "WHERE asset_id IS NULL DO UPDATE SET "
                 "alpha = posteriors.alpha + %s, "
                 "beta = posteriors.beta + %s, "
                 "n_obs = posteriors.n_obs + %s, "
                 "updated_at = now() "
                 "RETURNING id, scope, attribute, value, alpha, beta, n_obs, "
-                "prior_source, prior_alpha, prior_beta, updated_at",
+                "prior_source, prior_alpha, prior_beta, updated_at, asset_id",
                 (
                     scope,
                     attribute,
@@ -502,7 +631,7 @@ def update_posterior(
             "UPDATE posteriors SET alpha = %s, beta = %s, n_obs = %s, "
             "updated_at = now() WHERE id = %s "
             "RETURNING id, scope, attribute, value, alpha, beta, n_obs, "
-            "prior_source, prior_alpha, prior_beta, updated_at",
+            "prior_source, prior_alpha, prior_beta, updated_at, asset_id",
             (
                 record.alpha + successes,
                 record.beta + failures,
@@ -540,12 +669,28 @@ def seed_prior(
     where a scaling factor would leave the caller's intent unrecoverable.
 
     Refuses a second seed (`PriorAlreadySeeded`). One-way door, by design.
+
+    GLOBAL ONLY since 037 (`PriorScopeRefused`): third-party evidence enters at
+    the portfolio and reaches a brand only through `read_pooled_posterior`.
     """
     _require_scope(scope)
+    if scope != "global":
+        raise PriorScopeRefused(
+            f"a prior may only be seeded at scope 'global', not {scope!r}. An "
+            f"asset row holds that brand's own posts and nothing else; what it "
+            f"borrows is computed at read time, so seeding it would be a second "
+            f"door for evidence that is not ours (037)."
+        )
+    if source == PRIOR_SOURCE_PORTFOLIO:
+        raise PriorScopeRefused(
+            "'portfolio' is what a POOLED read reports, never a stored seed: a "
+            "stored copy of the other brands' evidence goes stale the next time "
+            "any of them folds."
+        )
     if source not in PRIOR_SOURCES:
         raise ValueError(
             f"prior source {source!r} is not one of {list(PRIOR_SOURCES)} "
-            f"(migration 014's CHECK)."
+            f"(migration 037's CHECK)."
         )
     if (
         not math.isfinite(alpha0)
@@ -588,9 +733,10 @@ def seed_prior(
             "(scope, attribute, value, alpha, beta, n_obs, prior_source, "
             "prior_alpha, prior_beta) "
             "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) "
-            "ON CONFLICT (scope, attribute, value) DO NOTHING "
+            "ON CONFLICT (scope, attribute, value) WHERE asset_id IS NULL "
+            "DO NOTHING "
             "RETURNING id, scope, attribute, value, alpha, beta, n_obs, "
-            "prior_source, prior_alpha, prior_beta, updated_at",
+            "prior_source, prior_alpha, prior_beta, updated_at, asset_id",
             (
                 scope,
                 attribute,
@@ -613,7 +759,8 @@ def seed_prior(
         # this needs to know whose prior is in force, not whose was refused.
         existing = conn.execute(
             "SELECT id, prior_source, prior_alpha, prior_beta FROM posteriors "
-            "WHERE scope = %s AND attribute = %s AND value = %s "
+            "WHERE scope = %s AND asset_id IS NULL "
+            "AND attribute = %s AND value = %s "
             "ORDER BY id LIMIT 1",
             (scope, attribute, value),
         ).fetchone()
@@ -754,7 +901,8 @@ def shrunk_rate(
     *,
     attribute: str,
     value: str,
-    scope: str = "channel",
+    asset_id: int | None = None,
+    scope: str = "asset",
     parent_scope: str | None = None,
     k: float | None = None,
 ) -> ShrunkRate:
@@ -762,20 +910,24 @@ def shrunk_rate(
     REQ-022's partial pooling: a thin belief borrows strength from its parent.
 
     Walks `SCOPE_CHAIN` upward from `scope` to the first level that actually
-    holds a belief, unless `parent_scope` names one. The walk matters because
-    `posteriors` has no platform-scoped writer today: requiring the middle level
-    would make pooling refuse on the shape production actually has, and
-    hard-coding `global` would silently ignore a platform belief the moment one
-    is written.
+    holds a belief, unless `parent_scope` names one. Since 037 the chain is
+    brand -> portfolio, and the parent level carries no brand key.
+
+    This is REQ-022's mechanism in its original form -- the parent INCLUDES the
+    child's own posts. The production read for a brand is
+    `read_pooled_posterior`, which is leave-one-out and genre-discounted; the
+    two agree on the weight formula `w = n/(n+m)`, not on the pool.
 
     Refuses (`PoolingUnmeasurable`) rather than returning a plausible number --
     see that exception for the three cases and the precedent.
     """
-    _require_scope(scope)
+    _require_key(scope, asset_id)
     candidates = _parent_candidates(scope, parent_scope)
     resolved_k = _resolve_k(k)
 
-    child = read_posterior(conn, scope=scope, attribute=attribute, value=value)
+    child = read_posterior(
+        conn, scope=scope, attribute=attribute, value=value, asset_id=asset_id
+    )
     if child is None:
         raise PoolingUnmeasurable(
             f"no belief exists at scope {scope!r} for {attribute}={value!r}, "
@@ -786,7 +938,11 @@ def shrunk_rate(
     parent: PosteriorRecord | None = None
     for candidate in candidates:
         parent = read_posterior(
-            conn, scope=candidate, attribute=attribute, value=value
+            conn,
+            scope=candidate,
+            attribute=attribute,
+            value=value,
+            asset_id=None if candidate == "global" else asset_id,
         )
         if parent is not None:
             break
@@ -823,6 +979,292 @@ def shrunk_rate(
         k=resolved_k,
         parent_prior_source=parent.prior_source,
     )
+
+
+# ---------------------------------------------------------------------------
+# Per-brand pooling (037; PLAN-per-brand-learning.md section 3)
+# ---------------------------------------------------------------------------
+#
+# For brand a and belief attribute=value, with s/f the OWN successes/failures:
+#
+#   within  = the other brands of a's genre      S_w, F_w, N_w = sum of their s, f, n
+#   cross   = every other brand                  S_c, F_c, N_c
+#   p_w     = (pa + S_w) / (pa + pb + N_w)        pa/pb = the global row's prior
+#   p_c     = (pa + S_c) / (pa + pb + N_c)        (Beta(1,1) unless competitor-seeded)
+#   m_w     = min(k, N_w)
+#   m_c     = rho * min(k - m_w, N_c)             rho = pooling_cross_genre_factor
+#   m       = m_w + m_c,  p = (m_w p_w + m_c p_c) / m
+#   prior   = Beta(1 + m p, 1 + m (1 - p))
+#   pooled  = Beta(prior_alpha + s_a, prior_beta + f_a),  n_obs = n_a
+#
+# Why each piece, briefly (the plan has the long form):
+#   * LEAVE-ONE-OUT -- the brand's own posts are the likelihood; counting them
+#     in the prior too is pooling a brand toward itself.
+#   * CAPPED AT k -- uncapped, ~150 gin-rummy observations would outvote a chess
+#     app until it had posted ~150 times. Capped, after k posts of its own a
+#     brand weighs itself equally with the whole portfolio.
+#   * m <= N -- a prior never claims more evidence than exists; N = 0 -> m = 0.
+#   * GENRE (operator decision 3) -- the brand's own genre fills the cap first;
+#     another genre only tops up what is missing, at rho. [ASSUMED] like k.
+#
+# REQ-006 is untouched: `learning.evidence.own_evidence` subtracts
+# `prior_alpha`/`prior_beta`, so the borrowed mass never counts toward
+# sufficiency and `n_obs` stays the brand's own posts. It stays the ONE
+# subtraction site.
+
+
+@dataclasses.dataclass(frozen=True)
+class PooledPosterior:
+    """
+    A brand's belief with its borrowed prior, and every input that built it.
+
+    `record` is an ordinary `PosteriorRecord` (scope 'asset', the brand's own
+    row id and `n_obs`), so it goes through `own_evidence` and
+    `credible_interval` exactly as a stored row does. The rest rides along so
+    "how much of this is other brands' data" is answerable from the object --
+    `prior_pseudo_obs` is what the playbook stores beside the number.
+
+    No `__bool__`, no `__len__` -- `PosteriorRecord`'s reason.
+    """
+
+    record: PosteriorRecord
+    #: Total borrowed pseudo-observations, `m_within + m_cross`.
+    prior_pseudo_obs: float
+    m_within: float
+    m_cross: float
+    #: Other brands' own observations behind each half, before the cap.
+    n_within: int
+    n_cross: int
+    #: The pooled-toward rate of each half (meaningful only where its m > 0).
+    p_within: float
+    p_cross: float
+    k: float
+    cross_genre_factor: float
+    genre: str | None
+
+    @property
+    def own_n(self) -> int:
+        return self.record.n_obs
+
+    @property
+    def own_mean(self) -> float:
+        """The brand's own-only Beta(1 + s, 1 + f) mean -- decision 1's second bar."""
+        own_alpha = 1.0 + (self.record.alpha - self.record.prior_alpha)
+        own_beta = 1.0 + (self.record.beta - self.record.prior_beta)
+        return own_alpha / (own_alpha + own_beta)
+
+
+def read_pooled_posterior(
+    conn: psycopg.Connection,
+    *,
+    asset_id: int,
+    attribute: str,
+    value: str,
+    genres: Mapping[int, str | None],
+    k: float | None = None,
+    cross_genre_factor: float | None = None,
+) -> PooledPosterior | None:
+    """
+    The brand's belief, pooled with the other brands'. See the block above.
+
+    `None` when the brand holds no row for this belief: missing is not zero,
+    and a pooled record with nothing of the brand's own in it is the portfolio
+    wearing the brand's name. (Operator decision 2 -- what a zero-post brand is
+    SHOWN -- is a reader's job, not this function's.)
+
+    `genres` maps asset id -> genre word and is REQUIRED: a default would decide
+    silently that every brand is alike. An asset missing from it, or mapped to
+    `None`, has no genre -- everything it borrows is discounted as cross-genre,
+    the direction that borrows less.
+
+    Raises `HierarchyBroken` when the brand has a row and the portfolio does not.
+    """
+    resolved_k = _resolve_k(k)
+    rho = (
+        get_pooling_cross_genre_factor()
+        if cross_genre_factor is None
+        else float(cross_genre_factor)
+    )
+    if not math.isfinite(rho) or not (0.0 <= rho <= 1.0):
+        raise ValueError(f"cross_genre_factor must be in [0, 1]; got {rho!r}.")
+
+    own = read_posterior(
+        conn, scope="asset", asset_id=asset_id, attribute=attribute, value=value
+    )
+    if own is None:
+        return None
+    portfolio = read_posterior(
+        conn, scope="global", attribute=attribute, value=value
+    )
+    if portfolio is None:
+        raise HierarchyBroken(
+            f"asset {asset_id} holds a belief about {attribute}={value!r} and "
+            f"the portfolio holds none. The fold writes both levels in one "
+            f"transaction, so this row came from somewhere else."
+        )
+
+    genre = genres.get(asset_id)
+    others = conn.execute(
+        "SELECT asset_id, alpha - prior_alpha, beta - prior_beta, n_obs "
+        "FROM posteriors "
+        "WHERE scope = 'asset' AND attribute = %s AND value = %s "
+        "AND asset_id <> %s",
+        (attribute, value, asset_id),
+    ).fetchall()
+
+    s_w = f_w = s_c = f_c = 0.0
+    n_w = n_c = 0
+    for other_id, s, f, n in others:
+        if genre is not None and genres.get(int(other_id)) == genre:
+            s_w, f_w, n_w = s_w + float(s), f_w + float(f), n_w + int(n)
+        else:
+            s_c, f_c, n_c = s_c + float(s), f_c + float(f), n_c + int(n)
+
+    pa, pb = portfolio.prior_alpha, portfolio.prior_beta
+    p_within = (pa + s_w) / (pa + pb + n_w)
+    p_cross = (pa + s_c) / (pa + pb + n_c)
+    m_within = min(resolved_k, float(n_w))
+    m_cross = rho * min(resolved_k - m_within, float(n_c))
+    m = m_within + m_cross
+    p = (m_within * p_within + m_cross * p_cross) / m if m > 0 else 0.0
+
+    prior_alpha = 1.0 + m * p
+    prior_beta = 1.0 + m * (1.0 - p)
+    own_s = own.alpha - own.prior_alpha
+    own_f = own.beta - own.prior_beta
+    record = dataclasses.replace(
+        own,
+        alpha=prior_alpha + own_s,
+        beta=prior_beta + own_f,
+        prior_alpha=prior_alpha,
+        prior_beta=prior_beta,
+        prior_source=PRIOR_SOURCE_PORTFOLIO if m > 0 else PRIOR_SOURCE_UNINFORMATIVE,
+    )
+    return PooledPosterior(
+        record=record,
+        prior_pseudo_obs=m,
+        m_within=m_within,
+        m_cross=m_cross,
+        n_within=n_w,
+        n_cross=n_c,
+        p_within=p_within,
+        p_cross=p_cross,
+        k=resolved_k,
+        cross_genre_factor=rho,
+        genre=genre,
+    )
+
+
+@dataclasses.dataclass(frozen=True)
+class HierarchyDiscrepancy:
+    """One belief whose brands' own evidence does not add up to the portfolio's."""
+
+    attribute: str
+    value: str
+    global_successes: float
+    global_failures: float
+    asset_successes: float
+    asset_failures: float
+
+
+def audit_hierarchy(conn: psycopg.Connection) -> tuple[HierarchyDiscrepancy, ...]:
+    """
+    Every belief where sum(brand own evidence) != the portfolio's own evidence.
+
+    The invariant the fold and the backfill both promise: each scored post is
+    counted once at its brand and once at the portfolio. Empty means it holds.
+    Before the backfill has run this lists every global belief, which is the
+    truth about that moment, not a fault.
+    """
+    rows = conn.execute(
+        "SELECT COALESCE(g.attribute, a.attribute), COALESCE(g.value, a.value), "
+        "COALESCE(g.alpha - g.prior_alpha, 0), COALESCE(g.beta - g.prior_beta, 0), "
+        "COALESCE(a.s, 0), COALESCE(a.f, 0) "
+        "FROM (SELECT attribute, value, alpha, beta, prior_alpha, prior_beta "
+        "      FROM posteriors WHERE scope = 'global') g "
+        "FULL OUTER JOIN ("
+        "  SELECT attribute, value, SUM(alpha - prior_alpha) AS s, "
+        "         SUM(beta - prior_beta) AS f "
+        "    FROM posteriors WHERE scope = 'asset' "
+        "   GROUP BY attribute, value"
+        ") a ON a.attribute = g.attribute AND a.value = g.value "
+        "ORDER BY 1, 2"
+    ).fetchall()
+    return tuple(
+        HierarchyDiscrepancy(
+            attribute=str(attribute),
+            value=str(value),
+            global_successes=float(gs),
+            global_failures=float(gf),
+            asset_successes=float(as_),
+            asset_failures=float(af),
+        )
+        for attribute, value, gs, gf, as_, af in rows
+        if not (math.isclose(float(gs), float(as_)) and math.isclose(float(gf), float(af)))
+    )
+
+
+def backfill_asset_level(
+    conn: psycopg.Connection,
+    tallies: Mapping[tuple[int, str, str], tuple[int, int]],
+) -> int:
+    """
+    Write the brand rows for history the portfolio already holds. ONCE.
+
+    `tallies` maps (asset_id, attribute, value) -> (successes, failures),
+    re-counted by `ops/backfill_asset_posteriors.py` from the folded
+    publications. Only the asset level is written: the global rows already
+    contain this evidence, and adding it there again is the double count the
+    fold ledger exists to prevent.
+
+    A ONE-WAY DOOR like `seed_prior`: refuses (`BackfillRefused`) if ANY asset
+    row already exists, because a second backfill -- or a backfill after the
+    per-brand fold has started writing -- adds the same posts to a brand twice
+    and nothing on the row records it. Plain INSERTs, no ON CONFLICT, so a
+    concurrent writer turns into an integrity error rather than a merge. One
+    transaction: all brands or none. Zero tallies write no row (missing is not
+    zero). Returns the number of rows written.
+    """
+    for (asset_id, attribute, value), (successes, failures) in tallies.items():
+        if successes < 0 or failures < 0:
+            raise ValueError(
+                f"tally for asset {asset_id} {attribute}={value!r} is "
+                f"({successes}, {failures}); counts cannot be negative."
+            )
+    with conn.transaction():
+        existing = conn.execute(
+            "SELECT count(*) FROM posteriors WHERE scope = 'asset'"
+        ).fetchone()[0]
+        if existing:
+            raise BackfillRefused(
+                f"{existing} asset-level posterior rows already exist. The "
+                f"backfill writes a brand's history exactly once, before the "
+                f"per-brand fold has written anything; running it now would "
+                f"count those posts twice."
+            )
+        written = 0
+        for (asset_id, attribute, value), (successes, failures) in sorted(
+            tallies.items()
+        ):
+            if successes + failures == 0:
+                continue
+            conn.execute(
+                "INSERT INTO posteriors "
+                "(scope, asset_id, attribute, value, alpha, beta, n_obs, "
+                "prior_source, prior_alpha, prior_beta) "
+                "VALUES ('asset', %s, %s, %s, %s, %s, %s, %s, 1, 1)",
+                (
+                    asset_id,
+                    attribute,
+                    value,
+                    1.0 + successes,
+                    1.0 + failures,
+                    successes + failures,
+                    PRIOR_SOURCE_UNINFORMATIVE,
+                ),
+            )
+            written += 1
+        return written
 
 
 # ---------------------------------------------------------------------------
@@ -877,10 +1319,20 @@ class ConfidenceBandit:
     rows that might move between the third combination and the ninth.
     """
 
-    def __init__(self, conn: psycopg.Connection, *, scope: str = CONFIDENCE_SCOPE):
-        _require_scope(scope)
+    def __init__(
+        self,
+        conn: psycopg.Connection,
+        *,
+        scope: str = CONFIDENCE_SCOPE,
+        asset_id: int | None = None,
+    ):
+        # A brand's bandit (`scope='asset'`) reads that brand's OWN row n_obs,
+        # never the pooled mass -- T-06-11 at the asset level: another brand's
+        # posts must not make this brand's combination look evidenced.
+        _require_key(scope, asset_id)
         self._conn = conn
         self._scope = scope
+        self._asset_id = asset_id
         self._cache: dict[tuple[str, str], int | None] = {}
         self._scores: set[float] = set()
         #: Combinations scored since the last `start_week`.
@@ -892,7 +1344,11 @@ class ConfidenceBandit:
         key = (attribute, value)
         if key not in self._cache:
             record = read_posterior(
-                self._conn, scope=self._scope, attribute=attribute, value=value
+                self._conn,
+                scope=self._scope,
+                attribute=attribute,
+                value=value,
+                asset_id=self._asset_id,
             )
             self._cache[key] = None if record is None else record.n_obs
         found = self._cache[key]
@@ -956,6 +1412,7 @@ class ConfidenceBandit:
             "posteriors_found": self.posteriors_found,
             "distinct_scores": len(self._scores),
             "scope": self._scope,
+            "asset_id": self._asset_id,
         }
 
 
@@ -964,6 +1421,7 @@ def confidence_signal(
     combination: Mapping[str, str],
     *,
     scope: str = CONFIDENCE_SCOPE,
+    asset_id: int | None = None,
 ) -> float:
     """
     The MINIMUM own-`n_obs` across a combination's attribute beliefs.
@@ -978,13 +1436,16 @@ def confidence_signal(
     that mass a confident third-party prior would make a combination read as
     evidenced. That is threat T-06-11 on the confidence path.
     """
-    return ConfidenceBandit(conn, scope=scope)(combination)
+    return ConfidenceBandit(conn, scope=scope, asset_id=asset_id)(combination)
 
 
 def make_confidence_bandit(
-    conn: psycopg.Connection, *, scope: str = CONFIDENCE_SCOPE
+    conn: psycopg.Connection,
+    *,
+    scope: str = CONFIDENCE_SCOPE,
+    asset_id: int | None = None,
 ) -> ConfidenceBandit:
     """
     Build the callable for one run. See `ConfidenceBandit` for the contract.
     """
-    return ConfidenceBandit(conn, scope=scope)
+    return ConfidenceBandit(conn, scope=scope, asset_id=asset_id)
