@@ -124,6 +124,10 @@ class CutPlan:
     # built without them (a test, an older caller) describes what it always did.
     game: str = "Gin Rummy Super"
     end_title: str = "Gin Rummy Super - Play Now!"
+    # A portrait capture's (y, h) source rows and its own zoom, from the body or
+    # the block. None renders the landscape band exactly as before.
+    crop: tuple[int, int] | None = None
+    zoom: float | None = None
 
     def describe(self) -> str:
         """What the post shows, stated as fact, for the copywriter's brief."""
@@ -331,8 +335,10 @@ def plan_for(
     )
     hook_dur = min(hook.trim_dur, STORY_HOOK_MAX_S) if story else hook.trim_dur
     game, end_title = _game_and_title(asset_slug, cfg)
-    _require_clean_on_screen(asset_slug, [end_title])
+    _require_clean_on_screen(asset_slug, [end_title, str(cfg.get("end_bio") or "")])
     key = f"{body_id}{'s' if story else ''}:{hook.hook_id}:{headline_index % len(headlines)}"
+    crop = body.get("crop") or cfg.get("crop")
+    zoom = body.get("zoom", cfg.get("zoom"))
     return CutPlan(
         key=key,
         body_id=body_id,
@@ -348,6 +354,8 @@ def plan_for(
         angle=str(body.get("angle") or ""),
         game=game,
         end_title=end_title,
+        crop=(int(crop[0]), int(crop[1])) if crop else None,
+        zoom=float(zoom) if zoom is not None else None,
     )
 
 
@@ -405,10 +413,15 @@ def render(
     # Set only when the record asks, so an asset that omits them renders with
     # the renderer's own defaults exactly as before (zoom 1.2, the preset's
     # title). Word Match's 848x384 captures need zoom <= 1.1 to stay sharp.
-    if cfg.get("zoom") is not None:
-        job["zoom"] = float(cfg["zoom"])
+    zoom = plan.zoom if plan.zoom is not None else cfg.get("zoom")
+    if zoom is not None:
+        job["zoom"] = float(zoom)
+    if plan.crop is not None:
+        job["crop"] = list(plan.crop)
     if cfg.get("end_title"):
         job["end_title"] = plan.end_title
+    if cfg.get("end_bio"):
+        job["end_bio"] = str(cfg["end_bio"])
     result = builder.build(job, argparse.Namespace(keep_temp=False))
     hook_s = float(result.get("hook_s") or plan.hook_dur)
     body_s = float(result.get("body_s") or plan.body_dur)

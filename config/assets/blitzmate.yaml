@@ -54,6 +54,8 @@ qa_vision_notes: >-
   garbled. Square coordinates (a-h, 1-8) may be printed small along the edges.
   The board uses the game's flat light and dark squares; a softly tinted
   square marks the last move. Judge the headline and panels for text quality.
+  VIDEOS show the game's real screen in a sharp band over a blurred copy of
+  itself, with player names and clocks above and below the board: correct.
 
 # ---------------------------------------------------------------- voice
 voice:
@@ -304,9 +306,83 @@ channels:
       answered 400), so Reels get the baked soundtrack but no trending audio
       until the operator reconnects it with Facebook Login.
 
+# ------------------------------------------------------------- gameplay
+# REVIEWED 2026-10-25 frame by frame (4 fps, cropped to the band below). The only
+# Blitzmate footage is the three App Store PREVIEW videos (the operator re-sent
+# them by WhatsApp on 2026-10-25; same cuts, lower bitrate, so the originals are
+# used). They carry burned-in marketing captions below the board ("Stake coins.
+# Winner takes all.", "Win the pot") and a "BULLET - 1 MIN / POT 1000" header
+# above it, both of which `casino_word_policy.rule` keeps off screen. The cut
+# lane therefore shows ONLY rows 220-1410 of the 886x1920 capture (`crop`):
+# the opponent's row, the board, the player's row. Header and captions sit
+# outside it.
+gameplay:
+  screenshots_dir: "creatives/blitzmate"
+  orientation: portrait
+  video:
+    - file: "MONETISATION_preview_bullet_match_matchmaking_to_checkmate_win_iphone_886x1920.mp4"
+      # 0-5.0 splash and "Finding an opponent... stake 500" (refused); 5.0-5.7
+      # "Opponent found" fading out. 5.8 clean board, 1-minute bullet: 6.75 e4,
+      # 8.25 Bc4, 10.25 Qh5, 12.75 Qxf7, 13.0 the king turns red: checkmate.
+      # From 17.0 the "You Win +500" coin result screen fades in (refused).
+      usable_from: 5.8
+      usable_to: 16.9
+      shows: "a 1-minute bullet game: e4, Bc4, Qh5 and Qxf7 checkmate in four moves, both clocks running"
+    - file: "MONETISATION_preview_feature_tour_lobby_match_win_leaderboard_iphone_886x1920.mp4"
+      # Same four-move game at 3 minutes; mate lands at 14.0 and the coin result
+      # screen fades from 14.75, so the payoff holds under a second. Reviewed
+      # but not a cut body. 0-8.0 is the stake picker and matchmaking (refused),
+      # 15+ the coin leaderboard (refused: rankings and coin balances).
+      usable_from: 8.0
+      usable_to: 14.7
+      shows: "a 3-minute blitz game ending in a four-move checkmate"
+    - file: "MONETISATION_preview_design_showcase_board_themes_leaderboard_iphone_886x1920.mp4"
+      rejected: "a static position, then the stake picker and the coin leaderboard"
+
+# ------------------------------------------------------------- video cut
+# Operator 2026-10-24: the Gin Rummy Super cut (hook -> vertical gameplay ->
+# QR end card, our music only) for Blitzmate too, mixed with the image posts.
+# See generation/grs_cut.py. Hooks reuse the vetted GRS stock clips with no
+# cards, children or coin-like confetti in frame (reviewed 2026-10-25).
+video_cut:
+  renderer: grs_video_builder.py
+  brand: blitzmate
+  end_title: "Blitzmate - Play Now!"
+  hooks_dir: "creatives/Gin Rummy Super/video/hooks"
+  hooks_manifest: "creatives/blitzmate/video/hooks/hooks_manifest.csv"
+  recordings_dir: "creatives/blitzmate/recordings"
+  logo: "config/assets/brand/blitzmate/logo.png"
+  transition: fadewhite
+  # Portrait capture: (y, h) source rows. Full width, so zoom 1.0.
+  crop: [220, 1190]
+  zoom: 1.0
+  bodies:
+    B1:
+      file: "MONETISATION_preview_bullet_match_matchmaking_to_checkmate_win_iphone_886x1920.mp4"
+      start: 5.8
+      dur: 11.0
+      angle: "four_move_mate"
+      shows: "a 1-minute bullet game: e4, Bc4, the queen out to h5, then Qxf7 checkmate in four moves with 49 seconds left on the clock"
+      headlines: ["Can you mate in under a minute?", "Spot the mate before the clock does?", "Four moves. One minute. Your move."]
+      beats: [{t: 0.2, d: 1.8, text: "1 MINUTE. GO."}, {t: 4.3, d: 2.6, text: "Queen out!"}, {t: 6.9, d: 2.6, text: "CHECKMATE!"}, {t: 9.5, d: 1.5, text: "4 moves."}]
+      story: {start: 9.3, dur: 7.5, beats: [{t: 0.8, d: 2.9, text: "Queen out!"}, {t: 3.7, d: 2.4, text: "CHECKMATE!"}, {t: 6.1, d: 1.4, text: "4 moves."}]}
+  # One body until real gameplay captures arrive: both previews play the same game.
+  default_bodies: [B1]
+  copy_rules: |
+    Line 1 (about 8 words) repeats or extends the hook text on the video.
+    Line 2 is a real chess question to answer in your own words, e.g. "What would you have played after Qh5?"
+    Never ask the reader to do anything on the post itself: Meta demotes engagement bait
+    (Content Distribution Guidelines, checked 2026-10-06). The only ask is the line-3 link.
+    Line 3 is the call to action: "Blitzmate: speed chess against real people -- free to play, link in bio."
+    Use 3 to 5 hashtags: #chess #speedchess #bulletchess #blitzchess plus at most one more.
+    Direct, confident, short and competitive. Chess-first: the board, the clock, the move.
+    Keep every line on the board, the clock and the move. Nothing of value is ever mentioned.
+    Never name the opponent shown on screen: say "your opponent".
+    Never present the person or animal in the hook clip as a real player or quote them.
+
 lane_mix:
-  image: 1.0      # the chess image templates first; a video lane follows (real captures or animated boards)
-  video: 0.0
+  image: 0.7
+  video: 0.3     # 2026-10-25: cut videos from the reviewed recordings (video_cut)
 
 # ---------------------------------------------------------------- image templates
 # Drawn by generation/grs_templates.py through generation/grs_image_lane.py.

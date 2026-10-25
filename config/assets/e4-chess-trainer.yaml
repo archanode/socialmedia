@@ -55,7 +55,10 @@ qa_vision_notes: >-
   to the words "Chess Trainer". Beside it, a small round badge shows a dark
   chess knight wearing gold sunglasses on teal: the brand's own mascot and
   profile picture, intended, not an artefact. Judge the headline and panels for
-  text quality.
+  text quality. VIDEOS show the app's real screen recording instead, where the
+  board uses the classic brown-and-cream theme with a yellow-green last-move
+  tint, and the screen sits in a sharp band over a blurred copy of itself:
+  both correct, not artefacts.
 
 # ---------------------------------------------------------------- voice
 voice:
@@ -262,9 +265,88 @@ channels:
     link_in_caption: false
     link_in_first_comment: true
 
+# ------------------------------------------------------------- gameplay
+# REVIEWED 2026-10-25 frame by frame (2 fps). One recording from the operator,
+# a 1200x1600 tablet capture of the web app, 30 s, no captions. The status bar
+# (time, battery) is cropped out of every cut so the post never reads as a
+# native app (`must_never_imply`: the apps are coming soon). The board is the
+# app's classic brown-and-cream theme, not the teal one.
+gameplay:
+  screenshots_dir: "creatives/E4 Chess Trainer"
+  orientation: portrait
+  video:
+    - file: "WhatsApp Video 2026-10-25 at 09.57.35.mp4"
+      # 0-1.5 home; 1.5-12.5 a quiet game against the trainer on Beginner
+      # ("Take your time -- there's no clock"; 1.5-3.9 is the colour picker
+      # layout, a different screen, so the window opens at 4.0); 12.5-17 the same position while
+      # the level is switched to Intermediate, Advanced, Expert; 17.5-20.3 home
+      # ("Start today's training"); 20.5-23.3 "Your plan" (tactics, endgames,
+      # openings); 23.5-24.6 the opening repertoire; 25.0-26.7 a "Pins" puzzle,
+      # "Find the best move"; 27-30 the plan and the endgame list.
+      segments:
+        - usable_from: 4.0
+          usable_to: 12.5
+          shows: "a calm game against the trainer on Beginner, no clock"
+        - usable_from: 17.8
+          usable_to: 26.7
+          shows: "the daily plan: home, today's tactics, endgames and openings, the opening repertoire, then a pins puzzle"
+
+# ------------------------------------------------------------- video cut
+# Operator 2026-10-24: the Gin Rummy Super cut (hook -> vertical gameplay ->
+# QR end card, our music only) for E4 too, mixed with the image posts. Hooks
+# reuse the vetted GRS stock clips: adults only, no cards (2026-10-25).
+video_cut:
+  renderer: grs_video_builder.py
+  brand: e4
+  end_title: "E4 Chess Trainer - Free to start"
+  end_bio: "Link in bio"
+  hooks_dir: "creatives/Gin Rummy Super/video/hooks"
+  hooks_manifest: "creatives/E4 Chess Trainer/video/hooks/hooks_manifest.csv"
+  recordings_dir: "creatives/E4 Chess Trainer"
+  logo: "config/assets/brand/e4-chess-trainer/logo.png"
+  transition: fadewhite
+  bodies:
+    B1:
+      file: "WhatsApp Video 2026-10-25 at 09.57.35.mp4"
+      # The board only (rows 250-982, the middle 857 columns).
+      crop: [250, 732]
+      zoom: 1.4
+      start: 4.0
+      dur: 8.5
+      angle: "calm_game"
+      shows: "a quiet game against the trainer on Beginner: the opening moves, no clock"
+      headlines: ["A calm game against the trainer", "Chess with no clock and no pressure", "What would you play here?"]
+      beats: [{t: 0.3, d: 2.5, text: "No clock."}, {t: 4.0, d: 2.5, text: "Your pace."}, {t: 6.5, d: 2.0, text: "No pressure."}]
+      story: {start: 5.0, dur: 7.5, beats: [{t: 0.2, d: 2.4, text: "No clock."}, {t: 3.8, d: 3.5, text: "No pressure."}]}
+    B2:
+      file: "WhatsApp Video 2026-10-25 at 09.57.35.mp4"
+      # The whole screen below the status bar.
+      crop: [60, 1480]
+      zoom: 1.0
+      start: 17.8
+      dur: 8.9
+      angle: "daily_plan"
+      shows: "the daily plan: the home screen's Start today's training, today's tactics, endgames and openings, the opening repertoire, then a pins puzzle asking for the best move"
+      headlines: ["One clear plan for today", "Tactics, endgames, openings: one plan", "Ten minutes a day, one plan"]
+      beats: [{t: 0.3, d: 2.6, text: "One plan a day"}, {t: 7.2, d: 1.7, text: "Best move?"}]
+      story: {start: 19.2, dur: 7.5, beats: [{t: 1.3, d: 2.8, text: "One plan a day"}, {t: 5.8, d: 1.7, text: "Best move?"}]}
+  default_bodies: [B1, B2]
+  copy_rules: |
+    Line 1 (about 8 words) repeats or extends the hook text on the video.
+    Line 2 is a real question for a parent or adult learner, e.g. "What does your chess practice look like this week?"
+    Never ask the reader to do anything on the post itself: Meta demotes engagement bait
+    (Content Distribution Guidelines, checked 2026-10-06). The only ask is the line-3 link.
+    Line 3 is the call to action: "E4 Chess Trainer: free to start in your browser, link in bio."
+    Use 3 to 5 hashtags: #chess #learnchess #chesstraining #chesspuzzles plus at most one more.
+    Calm, warm and plain-spoken. Never shame a player or a move.
+    Never say the coach is a person or "AI"; never say there is an iPhone or Android app.
+    Never promise a rating, a result or a timeline; never claim chess raises intelligence or grades.
+    Speak to adults and parents, never to children.
+    Never present the person or animal in the hook clip as a real player or quote them.
+
 lane_mix:
-  image: 1.0      # image templates first; no video lane yet
-  video: 0.0
+  image: 0.7
+  video: 0.3     # 2026-10-25: cut videos from the reviewed recordings (video_cut)
 
 # ---------------------------------------------------------------- image templates
 # Drawn by generation/grs_templates.py through generation/grs_image_lane.py in

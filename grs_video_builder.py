@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Zarzilla Video Builder  -  vertical short-form video pipeline (GRS + Word Match; --brand grs|wordmatch)
+Zarzilla Video Builder  -  vertical short-form video pipeline (--brand grs|wordmatch|blitzmate|e4)
 =========================================================================
 Builds 1080x1920 (9:16) videos for Reels / Stories / Shorts / TikTok from:
 
@@ -89,12 +89,29 @@ BRANDS = {
                       title="Word Match 1v1 - Play Now!", prefix="WM",
                       title_stroke=(101, 14, 4), beat_stroke=(101, 14, 4),
                       end_ground=((22, 214, 192), (8, 112, 100))),
+    # From config/assets/brand/blitzmate/brand.yaml: bg_app #0E0E11, surface_raised
+    # #1E1E23, accent #FF5A4D (logo "MATE", your clock). The logo is a wide
+    # wordmark lockup, so it is fitted whole rather than centre-cropped.
+    "blitzmate": dict(navy=(14, 14, 17), red=(255, 90, 77), gold=(255, 90, 77),
+                      title="Blitzmate - Play Now!", prefix="BM",
+                      title_stroke=(14, 14, 17), beat_stroke=(14, 14, 17),
+                      end_ground=((30, 30, 35), (14, 14, 17)), logo_lockup=True),
+    # From config/assets/brand/e4-chess-trainer/brand.yaml: ink #022B2D, teal_deep
+    # #004E52, gold #D4AF5A. Wide "E4 Chess Trainer" lockup, fitted whole.
+    "e4": dict(navy=(2, 43, 45), red=(0, 78, 82), gold=(212, 175, 90),
+               title="E4 Chess Trainer - Free to start", prefix="E4",
+               title_stroke=(2, 43, 45), beat_stroke=(2, 43, 45),
+               end_ground=((0, 78, 82), (2, 43, 45)), logo_lockup=True,
+               # A web app: the iOS/Android apps are "coming soon".
+               end_scan="Scan to start"),
 }
+LOGO_LOCKUP = False              # True = a wide logo is a wordmark, fit it whole
+END_SCAN = "Scan to download"    # the end-card QR label
 
 
 def apply_brand(name: str) -> None:
     global BRAND_NAVY, BRAND_RED, BRAND_GOLD, END_TITLE, PREFIX
-    global TITLE_STROKE, BEAT_STROKE, END_GROUND
+    global TITLE_STROKE, BEAT_STROKE, END_GROUND, LOGO_LOCKUP, END_SCAN
     b = BRANDS.get((name or "grs").lower())
     if b is None:
         sys.exit(f"Unknown --brand {name}; choose from {', '.join(BRANDS)}")
@@ -103,6 +120,8 @@ def apply_brand(name: str) -> None:
     TITLE_STROKE = b.get("title_stroke", (40, 10, 60))
     BEAT_STROKE = b.get("beat_stroke", (45, 10, 70))
     END_GROUND = b.get("end_ground")
+    LOGO_LOCKUP = bool(b.get("logo_lockup"))
+    END_SCAN = b.get("end_scan", "Scan to download")
 
 
 def slug(text: str) -> str:
@@ -276,7 +295,7 @@ def endcard_png(out_png, link, font_path, logo=None, bg=None, title=END_TITLE, b
     y = SAFE_TOP + 20
     if logo and Path(logo).exists():
         lg = Image.open(logo).convert("RGBA")
-        if lg.width / lg.height > 1.3:   # wide splash screenshot -> centre-crop the logo area
+        if lg.width / lg.height > 1.3 and not LOGO_LOCKUP:   # wide splash screenshot -> centre-crop the logo area
             lg = cover_crop(lg, int(lg.height * 1.15), lg.height)
             mask = Image.new("L", lg.size, 0)
             ImageDraw.Draw(mask).rounded_rectangle([0, 0, lg.width, lg.height], radius=60, fill=255)
@@ -309,7 +328,7 @@ def endcard_png(out_png, link, font_path, logo=None, bg=None, title=END_TITLE, b
                         radius=36, fill=(255, 255, 255, 250), outline=BRAND_GOLD + (255,), width=8)
     base.alpha_composite(q, ((W - qr_px) // 2, y + panel))
     sf = font(font_path, 40)
-    s = "Scan to download"
+    s = END_SCAN
     d.text(((W - d.textlength(s, font=sf)) / 2, y + panel + qr_px + 8), s, font=sf, fill=BRAND_NAVY)
     y += qr_px + 2 * panel + 60 + 30
     os.remove(qtmp)
@@ -356,25 +375,42 @@ def seg_hook(work, hook, start, dur, hook_text, font_path, hook_volume):
 
 
 def seg_body(work, gameplay, start, dur, zoom, beats, headline, link, font_path,
-             qr_from_frac, game_volume):
+             qr_from_frac, game_volume, crop=None):
     info = probe(gameplay)
     dur = min(dur, info["dur"] - start) if dur else info["dur"] - start
     # sharp gameplay band geometry
     GOLD_HEX = "%02X%02X%02X" % BRAND_GOLD
     crop_w = int(info["w"] / zoom) // 2 * 2
-    band_h = int(info["h"] * W / crop_w) // 2 * 2
-    band_y = max(SAFE_TOP + 300, (H - band_h) // 2 - 60)
+    band_w, band_x = W, 0
+    if crop:
+        # PORTRAIT captures: a (y, h) window of the source rows, e.g. the board
+        # and both clocks without the status bar or anything above or below.
+        # A band taller than the room between the headline and the QR badge is
+        # scaled down whole and centred over the blurred fill, never squashed.
+        crop_y, crop_h = int(crop[0]) // 2 * 2, int(crop[1]) // 2 * 2
+        band_h = int(crop_h * W / crop_w) // 2 * 2
+        band_y = SAFE_TOP + 230
+        room = H - SAFE_BOTTOM - 250 - 50 - band_y   # the QR badge is 240 tall
+        if band_h > room:
+            band_w = int(W * room / band_h) // 2 * 2
+            band_h = room // 2 * 2
+            band_x = (W - band_w) // 2
+        crop_expr = f"crop={crop_w}:{crop_h}:(iw-{crop_w})/2:{crop_y}"
+    else:
+        band_h = int(info["h"] * W / crop_w) // 2 * 2
+        band_y = max(SAFE_TOP + 300, (H - band_h) // 2 - 60)
+        crop_expr = f"crop={crop_w}:ih:(iw-{crop_w})/2:0"
     inputs = ["-ss", f"{start}", "-t", f"{dur}", "-i", gameplay]
     fc = (
         f"[0:v]fps={FPS},setsar=1,split[a][b];"
         # full-bleed background: same footage, cover-scaled, blurred, darkened, saturated
         f"[a]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},"
         f"gblur=sigma=38,eq=brightness=-0.10:saturation=1.35[bg];"
-        f"[b]crop={crop_w}:ih:(iw-{crop_w})/2:0,scale={W}:{band_h}:flags=lanczos,"
+        f"[b]{crop_expr},scale={band_w}:{band_h}:flags=lanczos,"
         f"unsharp=5:5:0.6[fg];"
-        f"[bg][fg]overlay=0:{band_y},"
-        f"drawbox=x=0:y={band_y - 6}:w={W}:h=6:color=0x{GOLD_HEX}@0.95:t=fill,"
-        f"drawbox=x=0:y={band_y + band_h}:w={W}:h=6:color=0x{GOLD_HEX}@0.95:t=fill,"
+        f"[bg][fg]overlay={band_x}:{band_y},"
+        f"drawbox=x={band_x}:y={band_y - 6}:w={band_w}:h=6:color=0x{GOLD_HEX}@0.95:t=fill,"
+        f"drawbox=x={band_x}:y={band_y + band_h}:w={band_w}:h=6:color=0x{GOLD_HEX}@0.95:t=fill,"
         f"format=yuv420p[v0]"
     )
     last, idx = "v0", 1
@@ -474,7 +510,8 @@ def build(job: dict, defaults: argparse.Namespace) -> dict:
                           job.get("hook_text", ""), fp, float(g("hook_volume", 1.0)))
         s2, d2 = seg_body(work, job["gameplay"], float(g("body_start", 0)), g("body_dur"),
                           float(g("zoom", 1.2)), beats, job.get("headline", ""), job.get("link"),
-                          fp, float(g("qr_from", 0.55)), float(g("game_volume", 0.9)))
+                          fp, float(g("qr_from", 0.55)), float(g("game_volume", 0.9)),
+                          crop=job.get("crop"))
         s3, d3 = seg_end(work, job.get("link", ""), fp, g("logo"), g("endcard_bg"),
                          float(g("end_dur", 3.0)), g("end_title") or END_TITLE, g("end_bio") or END_BIO)
         total = join(work, s1, d1, s2, d2, s3, d3, job["out"], g("music"),
