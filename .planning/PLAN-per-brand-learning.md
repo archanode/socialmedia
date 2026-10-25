@@ -251,3 +251,18 @@ fall back to "no brand learnings yet".
 5. Reuse `pooling_shrinkage_k` (20) as the prior cap, or a separately pinned key?
 6. Winsorization unit becomes per-brand per run — confirm that is the intended reading of REQ-019.
 7. Check the Supabase server version for `NULLS NOT DISTINCT` (optional; partial indexes work).
+
+### Decisions (operator 2026-10-25: "accept all")
+
+1. **Both.** An asset rule is `validated` only when the pooled posterior AND the asset's own-only
+   posterior each clear `playbook_rule_threshold`.
+2. **Neutral attributes only.** A zero-post brand sees portfolio beliefs for `format`,
+   `length_bucket`, `time_block` and `cta_type`, labelled as other brands' data; never
+   `hook_type` or `topic_cluster`.
+3. **Discount across genres.** A relatedness factor on `m`: full weight within a genre (card:
+   ginrummysuper, oliver-vip-gin; word: word-match; chess: blitzmate, e4-chess-trainer),
+   reduced across genres. The factor itself is a prior to test, not a fact.
+4. **Channel level later**, when per-channel n supports it; the schema leaves room for it.
+5. Settled in the build: reuse `pooling_shrinkage_k` (20) as the prior cap.
+6. Settled in the build: winsorize per brand per run (the REQ-019 reading).
+7. Settled: the server is Postgres 17.6, so `NULLS NOT DISTINCT` is available.
