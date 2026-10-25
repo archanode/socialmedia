@@ -24,6 +24,7 @@
 # "E4 Chess Trainer"; never the gold "E4 Chess Academy" crest.
 
 slug: e4-chess-trainer
+learning_genre: chess   # operator decision 3, 2026-10-25: full-weight pooling within a genre (learning/genres.py)
 name: "E4 Chess Trainer"              # operator 2026-10-16: the website's name, not "E4 Chess Training"
 vertical: "Education -- chess coaching web app for kids and adults"
 one_liner: "Calm, plain-language chess coaching for kids and adults: a daily plan, puzzles and game reviews in a coach's voice. Free to start."   # [V] site meta description

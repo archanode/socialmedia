@@ -27,6 +27,7 @@
 # speed, skill, puzzles, real opponents, the clock -- and never the stake.
 
 slug: blitzmate
+learning_genre: chess   # operator decision 3, 2026-10-25: full-weight pooling within a genre (learning/genres.py)
 name: "Blitzmate"                     # operator 2026-10-13: the credit name
 vertical: "Mobile and web gaming -- real-time 1v1 speed chess"   # [V] store categories Board/Strategy
 one_liner: "Speed chess -- bullet, blitz and rapid -- against real people, in the browser or on iOS and Android."

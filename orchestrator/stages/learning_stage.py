@@ -86,13 +86,11 @@ is how the easy one stays undone and the dangerous one gets done by mistake.
     matches its pipeline. WHAT IT NEEDS: a period definition, plus a
     `learning_scorecards` registration landed the way 05-04 landed its widening.
 
-    `learning.posteriors.shrunk_rate` (REQ-022, hierarchical pooling). Blocked
-    three deep. `pooling_shrinkage_k` is null and refuses; `posteriors` has a
-    `scope` column but NO channel or platform key, so a channel-scoped belief
-    has nowhere to say which channel it is about; and every writer in this
-    system therefore writes `scope='global'`, which is the parent. There is
-    nothing to shrink toward because there is nothing below it. WHAT IT NEEDS: a
-    schema change giving `posteriors` a scope key, then a governance number.
+    `learning.posteriors.shrunk_rate` (REQ-022, hierarchical pooling). No
+    longer blocked on the schema: 037 gave `posteriors` a brand key and
+    `run_posteriors` now pools each brand toward the portfolio through
+    `read_pooled_posterior`, which is the same arithmetic. `shrunk_rate` itself
+    still has no production caller; the pooled reader replaced the need.
 
     `learning.scoring.retier_channel` (REQ-020, "accounts are re-tiered as they
     grow"). Blocked on DATA, not on design: no follower count exists anywhere in
@@ -135,25 +133,32 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
+import math
 from typing import Any
 
 from config import settings
 from config.settings import InvariantNotSet
 from db.client import log_event
 from learning.evidence import EvidencePrecisionNotSet, evidence_verdict, own_evidence
+from learning.genres import genres_by_asset_id
 from learning.playbook import (
     EVIDENCE_SOURCE_OWN,
+    EVIDENCE_SOURCE_OWN_POOLED,
     PlaybookJudgementRefused,
     judge_playbook_entry,
+    read_playbook_entries,
     write_playbook_entry,
 )
 from learning.posteriors import (
     PRIOR_SOURCE_UNINFORMATIVE,
+    asset_belief_keys,
     credible_interval,
+    read_pooled_posterior,
 )
 from learning.scoring import (
     CENTRAL_METRIC_BY_PLATFORM,
     WINSORIZE_FRACTION,
+    AssetBackfillPending,
     HoldoutNotAMinority,
     HoldoutUnaccounted,
     fold_scored_publications,
@@ -397,8 +402,12 @@ def run_scoring(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
     reading not taken before that edge permanent -- and "the scoring stage
     completed" reads identically whether it scored everything or nothing.
     """
-    outcome = score_newly_matured(conn, now=_now())
+    # PER BRAND (037): this run's brand, plus paused brands' leftovers. Before,
+    # the first brand's run scored the whole portfolio and the rest scored 0.
+    asset_id = _run_asset_id(conn, run_id)
+    outcome = score_newly_matured(conn, now=_now(), asset_id=asset_id)
     output = outcome.as_output()
+    output["asset_id"] = asset_id
     output["constructed_data"] = (
         "production holds zero metrics_timeseries and zero post_scores rows "
         "(verified 2026-09-06); any figure above came from rows a caller built"
@@ -421,12 +430,21 @@ def run_posteriors(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
     implicit, because it is a definitional choice flagged for operator review
     and not a measured threshold.
 
-    Scope is `global` for every row this body writes, and that is a SCHEMA
-    LIMIT rather than a modelling opinion: `posteriors` has `scope` but no
-    channel or platform key (migration 002), so a channel-scoped belief has
-    nowhere to record WHICH channel it is about. 06-03's hierarchical pooling is
-    where that gains a key; writing `scope='channel'` today would produce rows
-    that claim a specificity the table cannot express.
+    TWO LEVELS SINCE 037: the portfolio (`scope='global'`) and each brand
+    (`scope='asset'`). The fold moves both in one transaction. Portfolio
+    playbook entries are written and judged exactly as before; then every
+    belief of each brand this fold touched -- and of this run's own brand -- is
+    re-read POOLED toward the other brands (`read_pooled_posterior`: leave-one-
+    out, capped at `pooling_shrinkage_k`, discounted across genres) and written
+    as a brand entry carrying its borrowed weight (`prior_pseudo_obs`,
+    `evidence_source='own_pooled'`). A brand entry is judged on its OWN evidence
+    for sufficiency (the prior subtracted, REQ-006) and must clear the bar
+    pooled AND own-only (operator decision 1). See `refresh_brand_playbook`.
+
+    Until the one-time backfill has run, the fold refuses
+    (`AssetBackfillPending`) and this body completes with the refusal recorded:
+    nothing is folded, nothing is lost, and the next run's ledger sweep picks
+    the scored posts up.
 
     RE-ENTRY IS SAFE, AND IT IS THE FOLD THAT MAKES IT SO (06-REVIEW CR-01).
     This body used to be the one learning stage with no idempotency guard: a
@@ -459,14 +477,23 @@ def run_posteriors(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
     this_runs_ids = [
         int(pid) for pid in scoring_output.get("scored_publication_ids", [])
     ]
+    run_asset_id = _run_asset_id(conn, run_id)
+    # The sweep is per brand too, matching `run_scoring`: this run's brand and
+    # paused brands' leftovers. Another active brand's scored posts wait for
+    # that brand's own run, which is the run its forensic `run_id` should name.
     unfolded = [
         int(row[0])
         for row in conn.execute(
             "SELECT s.publication_id "
             "  FROM post_scores s "
             "  LEFT JOIN posterior_folds f ON f.publication_id = s.publication_id "
+            "  JOIN publications p ON p.id = s.publication_id "
+            "  JOIN channels c ON c.id = p.channel_id "
+            "  JOIN assets a ON a.id = c.asset_id "
             " WHERE f.publication_id IS NULL "
+            "   AND (%s::bigint IS NULL OR c.asset_id = %s OR a.status <> 'active') "
             " ORDER BY s.publication_id",
+            (run_asset_id, run_asset_id),
         ).fetchall()
     ]
     swept = sorted(set(unfolded) - set(this_runs_ids))
@@ -482,9 +509,21 @@ def run_posteriors(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
     # winsorize-before-update -- are enforced at the boundary itself rather than
     # by whichever stage body happens to call it. A guardrail implemented in an
     # orchestration body is a guardrail the next caller does not get.
-    result = fold_scored_publications(
-        conn, publication_ids, winsorize_fraction=WINSORIZE_FRACTION, run_id=run_id
-    )
+    try:
+        result = fold_scored_publications(
+            conn, publication_ids, winsorize_fraction=WINSORIZE_FRACTION, run_id=run_id
+        )
+    except AssetBackfillPending as refusal:
+        logger.warning("learning posteriors: %s", refusal)
+        return {
+            "publications_folded": 0,
+            "publications_offered": len(publication_ids),
+            "fold_refused": {
+                "exception": type(refusal).__name__,
+                "pending_backfill": refusal.pending,
+                "message": str(refusal),
+            },
+        }
 
     written_entries = 0
     judgements: dict[str, str] = {}
@@ -503,10 +542,7 @@ def run_posteriors(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
         low, high = credible_interval(
             record.alpha, record.beta, level=TRACER_CREDIBLE_LEVEL
         )
-        hypothesis_text = (
-            f"{belief.attribute}={belief.value} outperforms its channel's "
-            f"median"
-        )
+        hypothesis_text = _belief_hypothesis(belief.attribute, belief.value)
         write_playbook_entry(
             conn,
             scope="global",
@@ -557,6 +593,16 @@ def run_posteriors(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
                 "message": str(refusal),
             }
 
+    brand_ids = {belief.asset_id for belief in result.asset_updates}
+    if run_asset_id is not None:
+        brand_ids.add(run_asset_id)
+    brand_playbook = refresh_brand_playbook(
+        conn,
+        asset_ids=sorted(a for a in brand_ids if a is not None),
+        precision=playbook_precision,
+        support=playbook_support,
+    )
+
     return {
         "publications_folded": len(publication_ids) - len(result.already_folded),
         "publications_offered": len(publication_ids),
@@ -597,6 +643,27 @@ def run_posteriors(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
             }
             for belief in result.updates
         ],
+        # PER BRAND (037). Each brand's pool is winsorized within the brand
+        # (decision 6); its belief moves are the brand rows the portfolio sums.
+        "by_asset": {
+            str(asset_id): {
+                "publications_in_reward_pool": len(pool.observations),
+                "vetoed_publications": list(pool.vetoed),
+                "posteriors_updated": sum(
+                    1 for b in result.asset_updates if b.asset_id == asset_id
+                ),
+            }
+            for asset_id, pool in result.pools_by_asset
+        },
+        "orphans_folded": sorted(
+            {
+                o.publication_id
+                for asset_id, pool in result.pools_by_asset
+                if run_asset_id is not None and asset_id != run_asset_id
+                for o in pool.observations
+            }
+        ),
+        "brand_playbook": brand_playbook,
         "success_definition": (
             "WINSORIZED composite_score >= 0.5 (above the channel's own "
             "trailing median, after the brief's top-band trim) -- Claude's "
@@ -611,6 +678,157 @@ def run_posteriors(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
             "every posterior above was folded from constructed post_scores rows"
         ),
     }
+
+
+def _belief_hypothesis(attribute: str, value: str) -> str:
+    """The playbook's sentence for a belief -- one wording for both levels."""
+    return f"{attribute}={value} outperforms its channel's median"
+
+
+def _unchanged(entry: Any, *, posterior_prob: float, ci_low: float, ci_high: float,
+               n_obs: int, prior_pseudo_obs: float) -> bool:
+    """A live entry already saying exactly this needs no new history row."""
+    return (
+        entry.n_obs == n_obs
+        and math.isclose(entry.posterior_prob, posterior_prob, abs_tol=1e-12)
+        and math.isclose(entry.ci_low, ci_low, abs_tol=1e-12)
+        and math.isclose(entry.ci_high, ci_high, abs_tol=1e-12)
+        and math.isclose(entry.prior_pseudo_obs, prior_pseudo_obs, abs_tol=1e-12)
+        and entry.evidence_source == EVIDENCE_SOURCE_OWN_POOLED
+    )
+
+
+def refresh_brand_playbook(
+    conn: Any,
+    *,
+    asset_ids: list[int],
+    precision: Any,
+    support: Any,
+) -> dict[str, Any]:
+    """
+    Write and judge every belief of these brands, pooled toward the others.
+
+    EVERY belief the brand holds, not only the ones this fold moved: a brand's
+    pooled number also moves when ANOTHER brand's evidence does (its prior is
+    the others' data), so refreshing only touched rows would leave the rest
+    describing last month's portfolio. An entry whose numbers did not change is
+    not rewritten -- the writer appends a history row per call, and a weekly
+    no-op row per belief per brand is noise in the ledger. The JUDGEMENT runs
+    for every belief regardless: it is an in-place status check, and a bar an
+    operator moves must apply to unchanged numbers too.
+
+    The record judged is the POOLED one; `own_evidence` subtracts its prior, so
+    sufficiency (REQ-005) and `n_obs` (REQ-006) are the brand's own posts only.
+    The bar is cleared pooled AND own-only (decision 1).
+
+    Refusals are recorded by name, never raised, for the stage's usual reason:
+    an unset governance number is the not-in-force state. `HierarchyBroken` is
+    NOT caught -- a brand row with no portfolio row is a broken invariant, and
+    the stage failing loudly is the right answer to it.
+
+    Public because `ops/backfill_asset_posteriors.py` writes the first brand
+    entries with it, through the same path every later run uses.
+    """
+    out: dict[str, Any] = {}
+    if not asset_ids:
+        return out
+    genres = genres_by_asset_id(conn)
+    for asset_id in asset_ids:
+        live = {
+            entry.hypothesis: entry
+            for entry in read_playbook_entries(conn, scope="asset", asset_id=asset_id)
+        }
+        written = unchanged = 0
+        judgements: dict[str, str] = {}
+        refusals: dict[str, dict[str, str]] = {}
+        borrowed: dict[str, float] = {}
+        try:
+            for attribute, value in asset_belief_keys(conn, asset_id):
+                pooled = read_pooled_posterior(
+                    conn,
+                    asset_id=asset_id,
+                    attribute=attribute,
+                    value=value,
+                    genres=genres,
+                )
+                if pooled is None:
+                    continue
+                record = pooled.record
+                low, high = credible_interval(
+                    record.alpha, record.beta, level=TRACER_CREDIBLE_LEVEL
+                )
+                text = _belief_hypothesis(attribute, value)
+                borrowed[text] = pooled.prior_pseudo_obs
+                previous = live.get(text)
+                if previous is not None and _unchanged(
+                    previous,
+                    posterior_prob=record.mean,
+                    ci_low=low,
+                    ci_high=high,
+                    n_obs=pooled.own_n,
+                    prior_pseudo_obs=pooled.prior_pseudo_obs,
+                ):
+                    unchanged += 1
+                else:
+                    write_playbook_entry(
+                        conn,
+                        scope="asset",
+                        asset_id=asset_id,
+                        hypothesis=text,
+                        posterior_prob=record.mean,
+                        ci_low=low,
+                        ci_high=high,
+                        n_obs=pooled.own_n,
+                        evidence_source=EVIDENCE_SOURCE_OWN_POOLED,
+                        prior_pseudo_obs=pooled.prior_pseudo_obs,
+                        # Always `hypothesis` from here; only the judge below
+                        # moves a status (the writer keeps a validated rule).
+                        status="hypothesis",
+                    )
+                    written += 1
+                try:
+                    verdict = evidence_verdict(
+                        own_evidence(record),
+                        kpi="composite_score",
+                        precision=precision,
+                    )
+                    judgements[text] = judge_playbook_entry(
+                        conn,
+                        scope="asset",
+                        asset_id=asset_id,
+                        hypothesis=text,
+                        verdict=verdict,
+                        support_threshold=support,
+                        own_posterior_prob=pooled.own_mean,
+                    )
+                except (
+                    EvidencePrecisionNotSet,
+                    InvariantNotSet,
+                    PlaybookJudgementRefused,
+                ) as refusal:
+                    refusals[text] = {
+                        "exception": type(refusal).__name__,
+                        "reason": getattr(refusal, "reason", "invariant_not_set"),
+                        "message": str(refusal),
+                    }
+        except InvariantNotSet as refusal:
+            # `pooling_shrinkage_k` or `pooling_cross_genre_factor` unset: no
+            # pooled number exists, so no brand entry is written at all.
+            out[str(asset_id)] = {
+                "refused": {
+                    "exception": type(refusal).__name__,
+                    "message": str(refusal),
+                }
+            }
+            continue
+        out[str(asset_id)] = {
+            "entries_written": written,
+            "entries_unchanged": unchanged,
+            "judgements": judgements,
+            "judgement_refusals": refusals,
+            "prior_pseudo_obs": borrowed,
+        }
+    return out
 
 
 def _eligible_channels(

@@ -102,6 +102,7 @@ __all__ = [
     "PRIOR_SOURCE_UNINFORMATIVE",
     "POSTERIOR_SCOPES",
     "SCOPE_CHAIN",
+    "asset_belief_keys",
     "audit_hierarchy",
     "backfill_asset_level",
     "confidence_signal",
@@ -1202,6 +1203,24 @@ def audit_hierarchy(conn: psycopg.Connection) -> tuple[HierarchyDiscrepancy, ...
         for attribute, value, gs, gf, as_, af in rows
         if not (math.isclose(float(gs), float(as_)) and math.isclose(float(gf), float(af)))
     )
+
+
+def asset_belief_keys(
+    conn: psycopg.Connection, asset_id: int
+) -> tuple[tuple[str, str], ...]:
+    """
+    Which beliefs a brand holds a row for, as (attribute, value) -- keys only.
+
+    No statistical column is read here: the learning stage walks these keys and
+    reads each belief through `read_pooled_posterior`, so the numbers still come
+    from the one typed reader.
+    """
+    rows = conn.execute(
+        "SELECT attribute, value FROM posteriors "
+        "WHERE scope = 'asset' AND asset_id = %s ORDER BY attribute, value",
+        (asset_id,),
+    ).fetchall()
+    return tuple((str(attribute), str(value)) for attribute, value in rows)
 
 
 def backfill_asset_level(

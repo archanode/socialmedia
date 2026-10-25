@@ -972,6 +972,7 @@ def test_no_second_construction_route_for_a_competitor_prior_exists():
         "PooledPosterior",
         "PriorScopeRefused",
         "PRIOR_SOURCE_PORTFOLIO",
+        "asset_belief_keys",
         "audit_hierarchy",
         "backfill_asset_level",
         "read_pooled_posterior",
