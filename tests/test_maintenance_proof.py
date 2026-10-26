@@ -1,4 +1,4 @@
-﻿r"""
+r"""
 A patch that cannot make its own test fail first never reaches the operator.
 
 Why this gate exists

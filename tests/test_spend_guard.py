@@ -1,4 +1,4 @@
-﻿"""
+"""
 REQ-009's ledger half: the spend circuit breaker, at the only place stages launch.
 
 ROADMAP Phase 1 success criterion 5 is one sentence -- "a seeded over-cap

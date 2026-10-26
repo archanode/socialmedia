@@ -39,6 +39,7 @@ __all__ = [
     "PromotionResult",
     "create_test_item",
     "list_test_items",
+    "promotable_channels",
     "promote",
 ]
 
@@ -188,6 +189,23 @@ def list_test_items(conn: Any, *, asset_id: int | None = None) -> list[dict]:
             "ready": bool(r[9]),
         }
         for r in rows
+    ]
+
+
+def promotable_channels(conn: Any, asset_id: int) -> list[dict]:
+    """
+    The active channels a brand's test post could be pushed to, by id.
+
+    Here rather than in the dashboard route that renders them: the dashboard
+    opens no SQL of its own (`test_the_dashboard_opens_no_sql_of_its_own`).
+    """
+    return [
+        {"id": r[0], "platform": r[1], "handle": r[2]}
+        for r in conn.execute(
+            "SELECT id, platform, handle FROM channels "
+            "WHERE asset_id = %s AND status = 'active' ORDER BY id",
+            (asset_id,),
+        ).fetchall()
     ]
 
 
