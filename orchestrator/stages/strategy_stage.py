@@ -1429,7 +1429,11 @@ def run_calendar(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
     `strategy_id` and `strategy_status` so an operator can see which document
     sized each week.
 
-    The bandit is Phase 6's confidence signal (`learning.posteriors`), built
+    The bandit is Phase 6's confidence signal (`learning.posteriors`), on
+    THIS BRAND's beliefs (`scope='asset'`, its own posts' n_obs -- never the
+    portfolio's, which is how gin rummy's evidence used to rank a chess
+    calendar). A brand with no posts yet scores every combination 0, so its
+    weeks read `declined`: design order, said out loud. Built
     ONCE per run for the same reason the floor is resolved once: two channels
     planned seconds apart must be ranked against the same read of `posteriors`,
     not against whatever the table said between them. It is built AFTER the
@@ -1447,7 +1451,7 @@ def run_calendar(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
     channels = active_channels(conn, asset_id)
     floor = resolve_exploration_floor()
     week_start = _next_week_start()
-    bandit = make_confidence_bandit(conn)
+    bandit = make_confidence_bandit(conn, scope="asset", asset_id=asset_id)
 
     per_channel: dict[str, dict[str, Any]] = {}
     written = 0
@@ -1586,7 +1590,6 @@ def run_weekly_calendar_tick(
     """
     floor = resolve_exploration_floor()
     week_start = _next_week_start(now)
-    bandit = make_confidence_bandit(conn)
 
     output: dict[str, Any] = {
         "week_start": week_start.isoformat(),
@@ -1609,6 +1612,9 @@ def run_weekly_calendar_tick(
             # skip worth an event -- it is the ordinary state of a
             # part-configured asset.
             continue
+        # ONE bandit per brand per tick: each brand's weeks rank on its own
+        # beliefs, and every channel of that brand against the same read.
+        bandit = make_confidence_bandit(conn, scope="asset", asset_id=asset_id)
         for channel in channels:
             channel_strategy = _active_strategy(
                 conn, asset_id=asset_id, level="channel", channel_id=channel.id

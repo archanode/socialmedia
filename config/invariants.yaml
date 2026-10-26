@@ -323,9 +323,11 @@ pooling_shrinkage_k: 20         # CHANGED from 10 -- Note B
 #   observations' worth from cards and words, so after 5 posts of its own it
 #   trusts itself as much as the whole portfolio, and dominates from then on.
 #
-# [ASSUMED] -- operator decision 3 (2026-10-25) chose "discount across genres"
-# and named the genres; nobody has measured how alike these audiences are, so
-# this is a prior the system tests, never a fact. Must be in [0, 1]: 0 = genres
+# OPERATOR-CONFIRMED 2026-10-26 ("it can learn from other genres"): brands do
+# borrow across genres, at 0.25. Operator decision 3 (2026-10-25) chose
+# "discount across genres" and named the genres. Confirmed is not measured --
+# nobody has measured how alike these audiences are, so this stays a prior the
+# system tests, never a fact. Must be in [0, 1]: 0 = genres
 # never lend, 1 = no discount (the pre-decision behaviour). null is fail-closed:
 # pooling refuses rather than guessing.
 pooling_cross_genre_factor: 0.25

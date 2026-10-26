@@ -152,9 +152,10 @@ POSTERIOR_SCOPES: tuple[str, ...] = ("global", "asset")
 SCOPE_CHAIN: tuple[str, ...] = ("asset", "global")
 
 #: Where `confidence_signal` looks for a combination's attribute beliefs when
-#: no brand is named. The weekly bandit moves to per-asset reads in the last
-#: step of the per-brand rollout (PLAN section 7); until then this stays the level the
-#: fold has always written.
+#: no brand is named. The calendar no longer uses it: since the per-brand
+#: rollout's last step both strategy call sites build their bandit with
+#: `scope='asset'` and the run's brand. This default stays the portfolio level
+#: for callers that genuinely ask about the portfolio.
 CONFIDENCE_SCOPE = "global"
 
 

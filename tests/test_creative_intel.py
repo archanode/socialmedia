@@ -41,7 +41,7 @@ def test_report_lists_moves_and_new_beliefs(tmp_path, monkeypatch):
     monkeypatch.setattr(ci, "OUT_ROOT", tmp_path)
     snaps = tmp_path / "x" / "snapshots"
     snaps.mkdir(parents=True)
-    base = {"asset": "x", "families": [], "published": 10}
+    base = {"asset": "x", "families": [], "published": 10, "borrowed_entries": []}
     e1 = {"hypothesis": "hook_type=question outperforms", "status": "hypothesis",
           "posterior": 0.6, "ci": [0.4, 0.8], "n": 10, "source": "own"}
     (snaps / "1.json").write_text(json.dumps({**base, "generated_at": "2026-10-01T00:00", "scored": 5,

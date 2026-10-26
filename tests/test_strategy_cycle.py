@@ -1235,8 +1235,13 @@ def test_live_degraded_cycle_runs_on_the_research_phase_4_can_produce_today(
         f"the formula does not know about"
     )
     if unmeasured == 0:
+        # $1.00, operator 2026-10-26. It was $0.60, set when every roster agent
+        # ran on Sonnet; since 2026-09-14 the CMO runs on Opus with a $3.00
+        # ceiling, and a real priced CMO call measured $0.7775 on 2026-10-26.
+        # The bound still catches a $3.00 ceiling left as a reservation. It no
+        # longer catches one for a role whose ceiling is itself below $1.00.
         for role, amount, _ref in ledger:
-            assert amount < Decimal("0.60"), (
+            assert amount < Decimal("1.00"), (
                 f"{role} is still at a reservation-shaped amount ({amount}); a "
                 f"priced call reconciles below its ceiling"
             )
