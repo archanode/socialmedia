@@ -545,7 +545,7 @@ persona_calibration_improvement_threshold: 0.05
 # Enabling starts SCORING. It does NOT license strategy changes -- those stay
 # gated by REQ-005's evidence threshold and the 0.80 posterior bar, which is
 # why it is safe to switch on before there are 20 scored posts to look at.
-learning_trigger_enabled: false
+learning_trigger_enabled: true
 
 # --- Exploration floor -------------------------------------------------------
 # Minimum share of output reserved for exploration, so the loop cannot collapse
