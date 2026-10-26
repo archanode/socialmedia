@@ -1431,7 +1431,7 @@ class ConfidenceBandit:
             "posteriors_found": self.posteriors_found,
             "distinct_scores": len(self._scores),
             "scope": self._scope,
-            "asset_id": self._asset_id,
+            "belief_asset_id": self._asset_id,
         }
 
 

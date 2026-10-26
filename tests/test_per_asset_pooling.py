@@ -379,7 +379,7 @@ def test_the_brand_bandit_reads_its_own_count_never_the_pool(portfolio):
     fold(conn, gin, "format", "reel", 2, 1)
     bandit = make_confidence_bandit(conn, scope="asset", asset_id=gin)
     assert bandit({"format": "reel"}) == 3.0
-    assert bandit.as_output()["asset_id"] == gin
+    assert bandit.as_output()["belief_asset_id"] == gin
     assert make_confidence_bandit(conn)({"format": "reel"}) == 103.0
 
 
