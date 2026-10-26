@@ -47,27 +47,39 @@ UNDER_TESTED_N = 10
 TOP_HOOKS = 10
 
 
-def _entries(conn: Any, asset_id: int) -> list[dict[str, Any]]:
-    from learning.playbook import read_playbook_entries
+def _entries(conn: Any, asset_id: int) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """
+    (the brand's own beliefs, the portfolio's it may borrow), never mixed.
 
-    out = []
-    for e in read_playbook_entries(conn):
-        if e.asset_id is not None and e.asset_id != asset_id:
-            continue
-        out.append({
+    Through `learning.playbook.brand_beliefs`, the one place that decides what
+    a brand believes, so this page and the generation prompts agree. Before
+    the per-brand rollout this listed the brand's entries AND the portfolio's
+    as one list, so every brand's page carried the other brands' hooks.
+    """
+    from learning.playbook import brand_beliefs
+
+    def row(e: Any) -> dict[str, Any]:
+        return {
             "hypothesis": e.hypothesis, "status": e.status,
             "posterior": round(float(e.posterior_prob), 3),
             "ci": [round(float(e.ci_low), 3), round(float(e.ci_high), 3)],
             "n": int(e.n_obs), "source": e.evidence_source,
-        })
-    return out
+            "borrowed_obs": round(float(e.prior_pseudo_obs), 1),
+        }
+
+    view = brand_beliefs(conn, asset_id=asset_id)
+    return [row(e) for e in view.own], [row(e) for e in view.borrowed]
 
 
 def _fmt(e: dict[str, Any]) -> str:
     label = "VALIDATED" if e["status"] == "validated" else (
         "HYPOTHESIS UNDER TEST" if e["status"] == "hypothesis" else e["status"].upper())
+    # n is this brand's own posts; what it borrowed from the other brands is
+    # said beside it, or a thin brand's number would look like its own.
+    borrowed = (f"; plus a prior worth {e['borrowed_obs']:.0f} posts from other brands"
+                if e.get("borrowed_obs") else "")
     return (f"- [{label}] {e['hypothesis']} -- posterior {e['posterior']:.2f}, "
-            f"credible interval [{e['ci'][0]:.2f}, {e['ci'][1]:.2f}], n={e['n']}")
+            f"credible interval [{e['ci'][0]:.2f}, {e['ci'][1]:.2f}], n={e['n']}{borrowed}")
 
 
 def _scored_posts(conn: Any, asset_id: int) -> list[dict[str, Any]]:
@@ -123,7 +135,7 @@ def build(conn: Any, asset_slug: str) -> tuple[str, dict[str, Any]]:
     threshold = settings.get_playbook_rule_threshold()
     floor = settings.get_exploration_floor()
     k = settings.get_pooling_shrinkage_k()
-    entries = _entries(conn, asset_id)
+    entries, borrowed = _entries(conn, asset_id)
     posts = _scored_posts(conn, asset_id)
     # PUBLICATIONS on both sides: one item posts to Instagram AND Facebook, and
     # each publication matures and is scored on its own.
@@ -181,6 +193,12 @@ def build(conn: Any, asset_slug: str) -> tuple[str, dict[str, Any]]:
            "- Not measured yet: decay over time needs repeated use of the same pattern across "
            "several maturation windows. The loop's step-change check watches for account-level "
            "shifts and freezes strategy changes when one is detected."]
+    if borrowed:
+        md += ["", "## Other brands' data (this brand has no scored posts yet)",
+               "- The portfolio's beliefs about delivery only (format, length, time of day, "
+               "call to action). They describe OTHER brands' audiences: hints to test, never "
+               "this brand's results. Hooks and topics are never borrowed."]
+        md += [_fmt(e) for e in borrowed]
     md += ["", f"## Under-tested (n < {UNDER_TESTED_N}): candidates for exploration slots"]
     md += [f"- {e['hypothesis'].split(' ', 1)[0]} (n={e['n']})" for e in thin[:12]] or ["- None."]
     md += ["", "## Template families (descriptive, shrunk toward the account mean; never a verdict)"]
@@ -196,6 +214,7 @@ def build(conn: Any, asset_slug: str) -> tuple[str, dict[str, Any]]:
            f"Last 28 days: {recent[1]} of {recent[0]} items were exploration ({explore_share:.0%}).",
            "- Never state a hypothesis as fact in a post, and never quote these numbers in copy."]
     snapshot = {"generated_at": now.isoformat(), "asset": asset_slug, "entries": entries,
+                "borrowed_entries": borrowed,
                 "families": families, "published": published, "scored": len(posts)}
     return "\n".join(md) + "\n", snapshot
 
@@ -237,7 +256,12 @@ def report(asset_slug: str) -> str:
     if len(snaps) < 2:
         return "Need two refreshes to compare; run `refresh` again after the next learning run."
     old, new = (json.loads(p.read_text(encoding="utf-8")) for p in snaps[-2:])
-    before = {e["hypothesis"]: e for e in old["entries"]}
+    if "borrowed_entries" not in old:
+        # Written before the per-brand rollout: its entries were the brand's
+        # AND the portfolio's mixed together, so every n would read as a drop.
+        return ("The previous snapshot predates per-brand beliefs (it mixed in other brands'); "
+                "nothing to compare yet. Run `refresh` again after the next learning run.")
+    before ={e["hypothesis"]: e for e in old["entries"]}
     lines = [f"Changes since {old['generated_at'][:16]} (now {new['generated_at'][:16]}):",
              f"- scored posts {old['scored']} -> {new['scored']}"]
     for e in new["entries"]:

@@ -4,20 +4,26 @@ Status: PROPOSAL, 2026-10-22, planning only. Operator approved the direction (pe
 portfolio as fallback). Every pooling number below is [ASSUMED] standard empirical-Bayes, not
 measured — a prior the system tests, never a fact.
 
-**Build status, 2026-10-25 (branch `feat/per-brand-learning-stage1`, NOT merged, NOT applied):**
+**Build status, 2026-10-26:**
+- Stages 1-3 SHIPPED. Merged to main (6c3b7be) and applied in the operator window on 2026-10-26:
+  037 migrated, backfill applied (238 historic posts: Word Match 95, GRS 99, ClickBid 39, Oliver 5;
+  122 brand beliefs; audit clean), learning trigger back on (a4d2395). All 122 brand judgements
+  refused `insufficient_evidence` -- REQ-005 working, not a fault.
 - Stage 1 (66f2d31): migration 037, posteriors/playbook writers and readers, pooling with the
-  genre discount (`pooling_cross_genre_factor: 0.25`, [ASSUMED], operator to confirm).
-- Stage 2: per-brand scoring sweep, two-level fold (brand row + portfolio row, one transaction,
-  per-brand winsorization), `AssetBackfillPending` refusal until the backfill has run, pooled
-  brand playbook entries in `run_posteriors` (`refresh_brand_playbook`), genre map
-  (`learning_genre:` in five brand yamls, `learning/genres.py`), and
+  genre discount (`pooling_cross_genre_factor: 0.25`, OPERATOR-CONFIRMED 2026-10-26).
+- Stage 2 (2a1bc49, fix 93d9f18): per-brand scoring sweep, two-level fold (brand row + portfolio
+  row, one transaction, per-brand winsorization), `AssetBackfillPending` refusal until the backfill
+  has run, pooled brand playbook entries (`refresh_brand_playbook`), genre map (`learning_genre:`),
   `ops/backfill_asset_posteriors.py`. **Deviation from section 5 step 3:** the backfill groups
   history by `run_id` and pools each group WHOLE before splitting by brand, because that is how
   the portfolio rows were counted; a per-(run, brand) recount would disagree with them wherever
-  the shared 5% cap changed a success flag. Per-brand winsorization starts with the first
-  post-backfill fold.
-- Stage 3 is the paused window (section 5); it must ship together with the merge, because 037 and
-  the pre-037 writer are incompatible. Stage 4 (prompt, creative-intel, bandit readers) is unbuilt.
+  the shared 5% cap changed a success flag.
+- Stage 4 (branch `feat/per-brand-learning-stage4`): readers switched. `learning.playbook.
+  brand_beliefs` is the one decision -- a brand reads its own entries only; a brand with none
+  borrows portfolio entries for `BRAND_NEUTRAL_ATTRIBUTES` only, under `BORROWED_HEADER`
+  (decision 2); `asset_id=None` is the portfolio only. `playbook_prompt_region`,
+  `attribute_beliefs_region` and `creative_intel` go through it. Both strategy bandit sites build
+  `scope='asset'` for the run's brand (one per brand in the weekly tick).
 
 ## 0. Verified current state (code-read 2026-10-22)
 

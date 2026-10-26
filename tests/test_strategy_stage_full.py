@@ -357,7 +357,7 @@ def test_the_calendar_stage_records_whether_the_bandit_ranked_or_declined(
         )
         assert record["posteriors_found"] == 0
         assert record["distinct_scores"] == 1
-        assert record["scope"] == "global"
+        assert record["scope"] == "asset"
         assert record["calls"] == per_channel["slots"], (
             "the bandit must score every combination in the week; a smaller "
             "count means it stopped early, which for a missing belief is an "
@@ -376,14 +376,15 @@ def test_the_calendar_stage_records_whether_the_bandit_ranked_or_declined(
     assert all(row[0]["outcome"] == "declined" for row in declines)
 
 
-def test_a_bandit_that_can_rank_is_recorded_as_ranked(clean_b5_tables, monkeypatch):
+def test_the_portfolios_beliefs_never_rank_a_brands_calendar(
+    clean_b5_tables, monkeypatch
+):
     """
-    The other half, so `declined` is a finding rather than a constant.
+    The per-brand rollout's last step, on the calendar: a rich PORTFOLIO and
+    a brand with no beliefs of its own ranks nothing.
 
-    Without this, the test above would pass just as happily against a stage
-    that hard-coded `"declined"`. Every `posteriors` row here is CONSTRUCTED --
-    production has none, which is exactly why the ranked branch needs its own
-    proof rather than waiting for data that does not exist.
+    Before it, the bandit read `scope='global'`, so gin rummy's evidence ranked
+    a chess calendar. Every row here is CONSTRUCTED.
     """
     conn = clean_b5_tables
     seed, channel_ids = seed_two_channel_asset(conn, channels=1)
@@ -406,11 +407,54 @@ def test_a_bandit_that_can_rank_is_recorded_as_ranked(clean_b5_tables, monkeypat
     run_id = open_run(conn, seed.asset_id)
     assert resume_run(conn, run_id) == "completed"
 
+    record = stage_output(conn, run_id, STAGE_CALENDAR)["by_channel"][
+        str(channel_ids[0])
+    ]["bandit"]
+    assert record["outcome"] == "declined"
+    assert record["posteriors_found"] == 0
+    assert record["belief_asset_id"] == seed.asset_id
+
+
+def test_a_bandit_that_can_rank_is_recorded_as_ranked(clean_b5_tables, monkeypatch):
+    """
+    The other half, so `declined` is a finding rather than a constant.
+
+    Without this, the test above would pass just as happily against a stage
+    that hard-coded `"declined"`. Every `posteriors` row here is CONSTRUCTED --
+    production has none, which is exactly why the ranked branch needs its own
+    proof rather than waiting for data that does not exist.
+    """
+    conn = clean_b5_tables
+    seed, channel_ids = seed_two_channel_asset(conn, channels=1)
+    step = 0
+    for attribute, values in ChannelVocabulary.model_validate(
+        VOCABULARY
+    ).columns().items():
+        for value in values:
+            step += 1
+            # THIS BRAND's beliefs: since the per-brand rollout's last step the
+            # calendar ranks on the run's brand, never on the portfolio.
+            update_posterior(
+                conn,
+                scope="asset",
+                asset_id=seed.asset_id,
+                attribute=attribute,
+                value=str(value),
+                successes=100 + step * 5,
+                failures=step,
+            )
+
+    wire(monkeypatch, full_run_stream(1))
+    run_id = open_run(conn, seed.asset_id)
+    assert resume_run(conn, run_id) == "completed"
+
     output = stage_output(conn, run_id, STAGE_CALENDAR)
     record = output["by_channel"][str(channel_ids[0])]["bandit"]
     assert record["outcome"] == "ranked"
     assert record["distinct_scores"] > 1
     assert record["posteriors_found"] > 0
+    assert record["scope"] == "asset"
+    assert record["belief_asset_id"] == seed.asset_id
 
     assert conn.execute(
         "SELECT count(*) FROM events WHERE category = %s",

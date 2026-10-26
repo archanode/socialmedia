@@ -59,6 +59,9 @@ from config.settings import get_playbook_rule_threshold
 from learning.evidence import EvidenceVerdict
 
 __all__ = [
+    "BORROWED_HEADER",
+    "BRAND_NEUTRAL_ATTRIBUTES",
+    "BrandBeliefs",
     "EVIDENCE_SOURCES",
     "EVIDENCE_SOURCE_BLENDED",
     "EVIDENCE_SOURCE_COMPETITOR_PRIOR",
@@ -67,6 +70,7 @@ __all__ = [
     "PLAYBOOK_STATUSES",
     "PlaybookEntry",
     "PlaybookJudgementRefused",
+    "brand_beliefs",
     "judge_playbook_entry",
     "playbook_prompt_region",
     "read_playbook_entries",
@@ -457,7 +461,84 @@ def read_playbook_entries(
     return tuple(_row_to_entry(row) for row in rows)
 
 
-def render_for_agent_context(entries: tuple[PlaybookEntry, ...] | list[Any]) -> str:
+#: Operator decision 2, 2026-10-25 (PLAN-per-brand-learning section 8): the
+#: attributes a brand with NO beliefs of its own may see portfolio beliefs for.
+#: Delivery facts -- how a post is shaped and when it goes out -- plausibly carry
+#: across audiences. `hook_type` and `topic_cluster` are each brand's own
+#: vocabulary (gin rummy's "opponent_move" means nothing to a chess app), so
+#: they never cross.
+BRAND_NEUTRAL_ATTRIBUTES: tuple[str, ...] = (
+    "format",
+    "length_bucket",
+    "time_block",
+    "cta_type",
+)
+
+
+@dataclasses.dataclass(frozen=True)
+class BrandBeliefs:
+    """
+    What ONE brand believes, and what it may borrow -- kept apart.
+
+    `own` is the brand's entries (`scope='asset'`, pooled since 037); for the
+    portfolio view (`asset_id=None`) it is the portfolio's own entries.
+    `borrowed` is non-empty only for a brand with no entries at all: the
+    portfolio's beliefs about `BRAND_NEUTRAL_ATTRIBUTES`, which every reader
+    must label as other brands' data. Two fields rather than one list with a
+    flag, so a reader cannot render the two together by forgetting to look.
+    """
+
+    own: tuple[PlaybookEntry, ...]
+    borrowed: tuple[PlaybookEntry, ...] = ()
+
+
+def _attribute_of(entry: PlaybookEntry) -> str:
+    return entry.hypothesis.split(" ", 1)[0].split("=", 1)[0]
+
+
+def brand_beliefs(conn: psycopg.Connection, *, asset_id: int | None) -> BrandBeliefs:
+    """
+    The beliefs a brand's prompts and reports may show. The ONE place that
+    decides it, so the strategy prompt, the per-post generation context and
+    creative intel cannot disagree about what a brand believes.
+
+    A brand reads ITS OWN entries only. Before 037 every brand read the
+    portfolio's, which is how Word Match was handed Gin Rummy Super's hook
+    names; since 037 a brand's entry already carries what it borrows from the
+    others, as a pooled prior with its weight on the line
+    (`prior_pseudo_obs`), so adding the portfolio's entries beside it would
+    count the other brands twice and hide which number is whose.
+
+    `asset_id=None` is the portfolio's view: portfolio entries only, never
+    every brand's.
+    """
+    if asset_id is None:
+        return BrandBeliefs(own=read_playbook_entries(conn, scope="global"))
+    own = read_playbook_entries(conn, scope="asset", asset_id=asset_id)
+    if own:
+        return BrandBeliefs(own=own)
+    return BrandBeliefs(
+        own=(),
+        borrowed=tuple(
+            entry
+            for entry in read_playbook_entries(conn, scope="global")
+            if _attribute_of(entry) in BRAND_NEUTRAL_ATTRIBUTES
+        ),
+    )
+
+
+#: Heads a borrowed block in every prompt that shows one.
+BORROWED_HEADER = (
+    "THIS BRAND HAS NO SCORED POSTS YET. The lines below are OTHER BRANDS' "
+    "beliefs (the portfolio), shown only for delivery attributes (format, "
+    "length, time of day, call to action). They describe other audiences: "
+    "weak hints to test, never this brand's results."
+)
+
+
+def render_for_agent_context(
+    entries: tuple[PlaybookEntry, ...] | list[Any], *, borrowed: bool = False
+) -> str:
     """
     Render beliefs for an agent prompt, with the label attached to the number.
 
@@ -474,6 +555,11 @@ def render_for_agent_context(entries: tuple[PlaybookEntry, ...] | list[Any]) -> 
     A competitor-seeded entry says so on its own line. `n_obs=0` next to a
     confident posterior is the visible contradiction that makes the provenance
     legible without the reader having to know the rule.
+
+    `borrowed=True` is `BrandBeliefs.borrowed`: portfolio entries shown to a
+    brand that has none, and every line says they are other brands' evidence.
+    The portfolio row's own `evidence_source` reads "own evidence", which is
+    true of the portfolio and false of the brand reading it.
     """
     if not entries:
         return "(no playbook entries)"
@@ -485,7 +571,9 @@ def render_for_agent_context(entries: tuple[PlaybookEntry, ...] | list[Any]) -> 
             if entry.status == "hypothesis"
             else entry.status.upper()
         )
-        if entry.evidence_source == EVIDENCE_SOURCE_OWN:
+        if borrowed:
+            provenance = "OTHER BRANDS' evidence (portfolio), not this brand's"
+        elif entry.evidence_source == EVIDENCE_SOURCE_OWN:
             provenance = "own evidence"
         elif entry.evidence_source == EVIDENCE_SOURCE_OWN_POOLED:
             # A pooled belief's n is this brand's own posts; the borrowed weight
@@ -526,20 +614,23 @@ def playbook_prompt_region(
     reader of the statistical columns outside this module -- the single-
     accessor rule REQ-006's scan enforces.
 
-    Entries for the asset AND portfolio-wide ones (`asset_id IS NULL`) are
-    both included -- a global belief governs every asset, the same widening
-    `load_findings` applies to research.
+    THE BRAND'S OWN BELIEFS ONLY, since the per-brand rollout's last step
+    (`brand_beliefs`). Until then the asset's entries AND every portfolio entry
+    were included, which handed one brand's hook vocabulary to another. A brand
+    with no entries yet sees the portfolio's delivery beliefs under
+    `BORROWED_HEADER`, never its hooks or topics.
 
     An empty playbook renders an EXPLICIT no-learnings sentence, never an
     empty region: `build_cmo_prompt`'s no-findings rule, applied to beliefs --
     a model handed a blank section still answers, and nothing downstream can
     tell an answer derived from learnings from one derived from a blank.
     """
-    entries = tuple(
-        entry
-        for entry in read_playbook_entries(conn)
-        if entry.asset_id is None or asset_id is None or entry.asset_id == asset_id
-    )
+    view = brand_beliefs(conn, asset_id=asset_id)
+    if view.borrowed:
+        return BORROWED_HEADER + "\n" + render_for_agent_context(
+            view.borrowed, borrowed=True
+        )
+    entries = view.own
     if not entries:
         return (
             "NO VALIDATED LEARNINGS YET, AND NO HYPOTHESES UNDER TEST. The "
@@ -569,17 +660,25 @@ def attribute_beliefs_region(
     `render_for_agent_context` labels everything (REQ-006: posterior, CI, n and
     the status word together, never a bare number).
 
+    The brand's own beliefs only, or -- for a brand with none -- the
+    portfolio's delivery beliefs labelled as other brands' (`brand_beliefs`).
+
     None when nothing matches -- the caller says so in its own words.
     """
     wanted = {f"{k}={v}" for k, v in attributes.items() if v}
     if not wanted:
         return None
-    entries = tuple(
-        entry
-        for entry in read_playbook_entries(conn)
-        if (entry.asset_id is None or asset_id is None or entry.asset_id == asset_id)
-        and entry.hypothesis.split(" ", 1)[0] in wanted
-    )
+    view = brand_beliefs(conn, asset_id=asset_id)
+    if view.borrowed:
+        borrowed = tuple(
+            e for e in view.borrowed if e.hypothesis.split(" ", 1)[0] in wanted
+        )
+        if not borrowed:
+            return None
+        return BORROWED_HEADER + "\n" + render_for_agent_context(
+            borrowed, borrowed=True
+        )
+    entries = tuple(e for e in view.own if e.hypothesis.split(" ", 1)[0] in wanted)
     return render_for_agent_context(entries) if entries else None
 
 
