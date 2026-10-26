@@ -299,6 +299,21 @@ ADDED_AFTER_THE_BRIEF: dict[str, dict[str, str]] = {
             "This column is what points a retired row at the one that replaced "
             "it."
         ),
+        "prior_pseudo_obs": (
+            "037_per_asset_posteriors.sql. A brand's belief is pooled with the "
+            "other brands', and its n_obs counts only its own posts. This is how "
+            "many observations' worth of OTHER brands' evidence the posterior "
+            "borrowed, so REQ-006's 'number travels with its n' does not hide "
+            "that somebody else's audience is holding the number up."
+        ),
+    },
+    "posteriors": {
+        "asset_id": (
+            "037_per_asset_posteriors.sql. Beliefs per BRAND: until 037 every "
+            "posterior was one global pool across gin rummy, a word game and two "
+            "chess apps, and every brand's prompt rendered the same beliefs. "
+            "NULL is the portfolio level; 037's CHECK ties it to scope."
+        ),
     },
     "post_scores": {
         "engagement_rate": (

@@ -42,7 +42,13 @@ from fastapi.responses import HTMLResponse
 from dashboard.asset_scope import scope_by_asset
 from dashboard.auth import csrf_token, require_csrf
 from db.client import get_conn
-from ops.test_campaign import NoSlotToTake, NotATestItem, list_test_items, promote
+from ops.test_campaign import (
+    NoSlotToTake,
+    NotATestItem,
+    list_test_items,
+    promotable_channels,
+    promote,
+)
 
 router = APIRouter()
 
@@ -77,14 +83,7 @@ def campaign_context(conn, *, asset_id: int | None = None) -> dict:
         aid = row["asset_id"]
         if aid in channels:
             continue
-        channels[aid] = [
-            {"id": r[0], "platform": r[1], "handle": r[2]}
-            for r in conn.execute(
-                "SELECT id, platform, handle FROM channels "
-                "WHERE asset_id = %s AND status = 'active' ORDER BY id",
-                (aid,),
-            ).fetchall()
-        ]
+        channels[aid] = promotable_channels(conn, aid)
     return {"test_rows": rows, "test_channels": channels}
 
 

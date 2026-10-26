@@ -68,6 +68,9 @@ RATIFIED: dict[str, object] = {
     "exploration_floor": 0.15,
     "pairwise_correlation_ceiling": 0.15,
     "pooling_shrinkage_k": 20,
+    # Added 2026-10-25 with per-brand pooling (operator decision 3, "discount
+    # across genres"). [ASSUMED] -- the operator chose the discount, not 0.25.
+    "pooling_cross_genre_factor": 0.25,
     "step_change_sensitivity": 4.0,
     "step_change_freeze_cycles": 4,
     "competitor_prior_weight": 3,

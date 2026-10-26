@@ -15,6 +15,7 @@
 # produced a filter that blocks harmless words and misses the real risks.
 
 slug: word-match              # [V] production DB, assets.id=1
+learning_genre: word   # operator decision 3, 2026-10-25: full-weight pooling within a genre (learning/genres.py)
 
 # CHANNEL CADENCE, operator 2026-10-06: "2 posts per channel per day". Binds
 # every channel's weekly strategy (strategy/directives.py growth_directives_for);

@@ -95,6 +95,8 @@ from strategy.correlation import CATEGORICAL_COLUMNS
 
 __all__ = [
     "AS_OF_MARGIN_DAYS",
+    "AssetBackfillPending",
+    "AssetBackfillPlan",
     "BREAKOUT_PERCENTILE",
     "Benchmark",
     "BeliefUpdate",
@@ -128,6 +130,9 @@ __all__ = [
     "WINSORIZE_FRACTION",
     "WINSORIZE_FRACTION_RANGE",
     "already_folded",
+    "asset_backfill_pending",
+    "mark_asset_folded",
+    "plan_asset_backfill",
     "build_reward_pool",
     "channel_scoreboard",
     "engagement_rate",
@@ -1419,9 +1424,18 @@ def score_publication(
     )
 
 
-def _unscored_candidates(conn: psycopg.Connection) -> list[int]:
+def _unscored_candidates(
+    conn: psycopg.Connection, asset_id: int | None = None
+) -> list[int]:
     """
     Every published publication with no `post_scores` row yet, oldest first.
+
+    PER BRAND since 037 (`asset_id`): a brand's learning run scores its own
+    posts, plus every post of a brand that is no longer `active` -- a paused
+    brand gets no learning run of its own, and its matured posts would
+    otherwise wait forever. `None` is every brand, the pre-037 behaviour. The
+    measured fault this ends: the first brand's weekly run scored the whole
+    portfolio and every later brand's run scored nothing (runs 6245-6248).
 
     A LEFT JOIN against `post_scores` rather than a `metrics_state` filter. The
     candidate set is deliberately wide: narrowing it here would make an
@@ -1448,13 +1462,16 @@ def _unscored_candidates(conn: psycopg.Connection) -> list[int]:
         "  FROM publications p "
         "  LEFT JOIN post_scores s ON s.publication_id = p.id "
         "  LEFT JOIN content_attributes ca ON ca.content_item_id = p.content_item_id "
+        "  JOIN channels c ON c.id = p.channel_id "
+        "  JOIN assets a ON a.id = c.asset_id "
         " WHERE p.status = 'published' "
         "   AND p.published_at IS NOT NULL "
         "   AND s.publication_id IS NULL "
         "   AND p.boosted_at IS NULL "
         "   AND COALESCE(ca.template_id, '') NOT LIKE %s "
+        "   AND (%s::bigint IS NULL OR c.asset_id = %s OR a.status <> 'active') "
         " ORDER BY p.id",
-        (CROSS_PROMO_TEMPLATE_LIKE,),
+        (CROSS_PROMO_TEMPLATE_LIKE, asset_id, asset_id),
     ).fetchall()
     return [int(row[0]) for row in rows]
 
@@ -1464,6 +1481,7 @@ def score_newly_matured(
     *,
     now: dt.datetime,
     winsorize_fraction: float = WINSORIZE_FRACTION,
+    asset_id: int | None = None,
 ) -> ScoringPass:
     """
     Score everything that can be scored; defer or exclude everything else.
@@ -1478,12 +1496,15 @@ def score_newly_matured(
     readings, so that row is real and it is scoreable. Drop the third and every
     thin post becomes permanent, which is REQ-005's evidence pool bleeding out
     one silent row at a time.
+
+    `asset_id` narrows the candidates to one brand and the paused brands'
+    leftovers (`_unscored_candidates`); `None` scores every brand.
     """
     scored: list[PublicationScore] = []
     deferred: list[tuple[int, str]] = []
     excluded: list[tuple[int, str]] = []
 
-    for publication_id in _unscored_candidates(conn):
+    for publication_id in _unscored_candidates(conn, asset_id):
         try:
             scored.append(
                 score_publication(
@@ -2078,6 +2099,8 @@ class BeliefUpdate:
     successes: int
     failures: int
     record: PosteriorRecord
+    #: The brand this belief is about; `None` for the portfolio row.
+    asset_id: int | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -2096,6 +2119,34 @@ class FoldResult:
     #: matured -- both produce zero belief updates and they mean opposite
     #: things.
     already_folded: tuple[int, ...] = ()
+    #: The brand rows moved by this fold (037), one per (brand, belief).
+    #: `updates` stays the PORTFOLIO rows, as it always was.
+    asset_updates: tuple[BeliefUpdate, ...] = ()
+    #: Each brand's own pool -- winsorized within the brand (decision 6).
+    #: `pool` is their union.
+    pools_by_asset: tuple[tuple[int, RewardPool], ...] = ()
+
+
+class AssetBackfillPending(Exception):
+    """
+    The fold refused: folded history has not been counted at the brand level.
+
+    `posterior_folds` rows with `asset_folded_at IS NULL` are posts the
+    portfolio rows hold and no brand row does. Folding new posts on top would
+    write brand rows, after which `backfill_asset_level` refuses for good and
+    those posts never reach their brand. So nothing folds until
+    `ops/backfill_asset_posteriors.py --apply` has run; the scored posts stay in
+    `post_scores`, and the ledger sweep picks them up on the next run.
+    """
+
+    def __init__(self, pending: int) -> None:
+        self.pending = pending
+        super().__init__(
+            f"{pending} folded publications have not been counted at the brand "
+            f"level yet (posterior_folds.asset_folded_at IS NULL). Run "
+            f"`python -m ops.backfill_asset_posteriors --apply` first; folding "
+            f"now would lock their history out of the brand rows."
+        )
 
 
 def build_reward_pool(
@@ -2503,12 +2554,25 @@ def fold_scored_publications(
     not disturb `update_posterior`'s own transaction, and N is the number of
     categorical attributes (six), not the number of publications.
 
+    TWO LEVELS SINCE 037, ONE COUNT. Each post moves its brand's row
+    (`scope='asset'`) and the portfolio row (`scope='global'`) by the same
+    outcome, inside that one transaction, so the portfolio is always the sum of
+    its brands (`learning.posteriors.audit_hierarchy`). The pool is built PER
+    BRAND -- veto, then winsorization within the brand (operator decision 6) --
+    and the portfolio counts whatever the brands counted. Until the one-time
+    backfill has counted pre-037 history at the brand level, the fold refuses
+    (`AssetBackfillPending`) rather than lock that history out.
+
     `run_id` is FORENSIC and optional: it records which run folded a publication.
     The guarantee does not depend on it, which is deliberate -- a protection a
     caller has to remember to opt into is a protection the next caller does not
     get.
     """
     update_fn = update_posterior if update is None else update
+
+    pending_backfill = asset_backfill_pending(conn)
+    if pending_backfill:
+        raise AssetBackfillPending(pending_backfill)
 
     requested = [int(value) for value in publication_ids]
     seen = already_folded(conn, requested)
@@ -2520,44 +2584,83 @@ def fold_scored_publications(
         if publication_id not in seen and publication_id not in pending:
             pending.append(publication_id)
 
-    pool = build_reward_pool(
-        conn,
-        pending,
-        winsorize_fraction=winsorize_fraction,
-        winsorize=winsorize,
-    )
-
-    tally: dict[tuple[str, str], list[int]] = {}
-    missing: list[int] = []
-    for observation in pool.observations:
-        row = conn.execute(
-            "SELECT a.hook_type, a.format, a.topic_cluster, a.cta_type, "
-            "       a.length_bucket, a.time_block "
-            "  FROM publications p "
-            "  JOIN content_attributes a ON a.content_item_id = p.content_item_id "
-            " WHERE p.id = %s",
-            (observation.publication_id,),
-        ).fetchone()
-        if row is None:
-            missing.append(observation.publication_id)
-            log_event(
+    # PER BRAND, decision 6 (REQ-019's reading since 037): each brand's posts
+    # are pooled -- vetoed, then winsorized -- among themselves. One brand's
+    # viral week is not the cap on another brand's top tail.
+    brand_of = _assets_of(conn, pending)
+    by_asset: dict[int, list[int]] = {}
+    for publication_id in pending:
+        by_asset.setdefault(brand_of[publication_id], []).append(publication_id)
+    pools = tuple(
+        (
+            asset_id,
+            build_reward_pool(
                 conn,
-                "learning.attributes_missing",
-                publication_id=observation.publication_id,
-                detail="scored publication has no content_attributes row",
-            )
-            continue
-        for column, value in zip(CATEGORICAL_COLUMNS, row):
-            counts = tally.setdefault((column, str(value)), [0, 0])
-            counts[0 if observation.is_success else 1] += 1
+                ids,
+                winsorize_fraction=winsorize_fraction,
+                winsorize=winsorize,
+            ),
+        )
+        for asset_id, ids in sorted(by_asset.items())
+    )
+    pool = _union_of(pools, winsorize_fraction=winsorize_fraction)
+
+    asset_tally: dict[tuple[int, str, str], list[int]] = {}
+    missing: list[int] = []
+    for asset_id, asset_pool in pools:
+        for observation in asset_pool.observations:
+            values = _attributes_of(conn, observation.publication_id)
+            if values is None:
+                missing.append(observation.publication_id)
+                log_event(
+                    conn,
+                    "learning.attributes_missing",
+                    publication_id=observation.publication_id,
+                    detail="scored publication has no content_attributes row",
+                )
+                continue
+            for column, value in zip(CATEGORICAL_COLUMNS, values):
+                counts = asset_tally.setdefault((asset_id, column, str(value)), [0, 0])
+                counts[0 if observation.is_success else 1] += 1
+
+    # The portfolio row is the SUM of its brands' rows -- the invariant
+    # `learning.posteriors.audit_hierarchy` checks.
+    tally: dict[tuple[str, str], list[int]] = {}
+    for (_, attribute, value), (successes, failures) in asset_tally.items():
+        counts = tally.setdefault((attribute, value), [0, 0])
+        counts[0] += successes
+        counts[1] += failures
 
     updates: list[BeliefUpdate] = []
-    # ONE TRANSACTION over every belief moved AND the ledger rows that say they
-    # were moved. If this commits, the beliefs and the record of them agree; if
-    # it does not, neither happened and the re-entry folds cleanly. A ledger
-    # written after a separate commit would leave exactly the window CR-01 is
-    # about, one statement narrower.
+    asset_updates: list[BeliefUpdate] = []
+    # ONE TRANSACTION over every belief moved -- brand rows AND portfolio rows
+    # -- AND the ledger rows that say they were moved. If this commits, the
+    # beliefs and the record of them agree; if it does not, neither happened
+    # and the re-entry folds cleanly. A ledger written after a separate commit
+    # would leave exactly the window CR-01 is about, one statement narrower.
     with conn.transaction():
+        for (asset_id, attribute, value), (successes, failures) in sorted(
+            asset_tally.items()
+        ):
+            record = update_fn(
+                conn,
+                scope="asset",
+                asset_id=asset_id,
+                attribute=attribute,
+                value=value,
+                successes=successes,
+                failures=failures,
+            )
+            asset_updates.append(
+                BeliefUpdate(
+                    attribute=attribute,
+                    value=value,
+                    successes=successes,
+                    failures=failures,
+                    record=record,
+                    asset_id=asset_id,
+                )
+            )
         for (attribute, value), (successes, failures) in sorted(tally.items()):
             record = update_fn(
                 conn,
@@ -2582,11 +2685,13 @@ def fold_scored_publications(
         # nothing, and both were PROCESSED -- leaving them out of the ledger
         # would make every later run re-read them forever and would make
         # "already folded" mean "already changed something", which is a
-        # different and much weaker claim.
+        # different and much weaker claim. `asset_folded_at` says the brand
+        # level was counted in the same breath as the portfolio level.
         for publication_id in pending:
             conn.execute(
-                "INSERT INTO posterior_folds (publication_id, run_id) "
-                "VALUES (%s, %s) ON CONFLICT (publication_id) DO NOTHING",
+                "INSERT INTO posterior_folds "
+                "(publication_id, run_id, asset_folded_at) "
+                "VALUES (%s, %s, now()) ON CONFLICT (publication_id) DO NOTHING",
                 (publication_id, run_id),
             )
 
@@ -2595,4 +2700,164 @@ def fold_scored_publications(
         updates=tuple(updates),
         missing_attributes=tuple(missing),
         already_folded=tuple(sorted(seen)),
+        asset_updates=tuple(asset_updates),
+        pools_by_asset=pools,
     )
+
+
+def _assets_of(conn: psycopg.Connection, publication_ids: list[int]) -> dict[int, int]:
+    """Each publication's brand. `channels.asset_id` is NOT NULL, so every id has one."""
+    if not publication_ids:
+        return {}
+    rows = conn.execute(
+        "SELECT p.id, c.asset_id "
+        "  FROM publications p "
+        "  JOIN channels c ON c.id = p.channel_id "
+        " WHERE p.id = ANY(%s)",
+        (list(publication_ids),),
+    ).fetchall()
+    found = {int(row[0]): int(row[1]) for row in rows}
+    absent = [pid for pid in publication_ids if pid not in found]
+    if absent:
+        raise ValueError(
+            f"publications {absent} do not exist; a scored post with no "
+            f"publication row has no brand to be counted at."
+        )
+    return found
+
+
+def _attributes_of(
+    conn: psycopg.Connection, publication_id: int
+) -> tuple[Any, ...] | None:
+    """The six categorical values of a publication's item, or None if it has none."""
+    row = conn.execute(
+        "SELECT a.hook_type, a.format, a.topic_cluster, a.cta_type, "
+        "       a.length_bucket, a.time_block "
+        "  FROM publications p "
+        "  JOIN content_attributes a ON a.content_item_id = p.content_item_id "
+        " WHERE p.id = %s",
+        (publication_id,),
+    ).fetchone()
+    return None if row is None else tuple(row)
+
+
+def _union_of(
+    pools: tuple[tuple[int, RewardPool], ...], *, winsorize_fraction: float
+) -> RewardPool:
+    """Several brands' pools as one, for the readers that count across brands."""
+    return RewardPool(
+        observations=tuple(
+            sorted(
+                (o for _, pool in pools for o in pool.observations),
+                key=lambda o: o.publication_id,
+            )
+        ),
+        vetoed=tuple(sorted(v for _, pool in pools for v in pool.vetoed)),
+        winsorize_fraction=winsorize_fraction,
+        unmeasurable=sum(pool.unmeasurable for _, pool in pools),
+    )
+
+
+# ---------------------------------------------------------------------------
+# 037's one-time backfill: the brand level for history the portfolio holds
+# ---------------------------------------------------------------------------
+
+
+def asset_backfill_pending(conn: psycopg.Connection) -> int:
+    """How many folded publications have not been counted at the brand level."""
+    return int(
+        conn.execute(
+            "SELECT count(*) FROM posterior_folds WHERE asset_folded_at IS NULL"
+        ).fetchone()[0]
+    )
+
+
+@dataclasses.dataclass(frozen=True)
+class AssetBackfillPlan:
+    """What `ops/backfill_asset_posteriors.py` would write, before it writes it."""
+
+    #: (asset_id, attribute, value) -> (successes, failures).
+    tallies: dict[tuple[int, str, str], tuple[int, int]]
+    #: Every ledger row the plan covers -- `mark_asset_folded`'s argument.
+    publication_ids: tuple[int, ...]
+    #: Historic fold calls re-run, one per `posterior_folds.run_id`.
+    folds_replayed: int
+    observations: int
+    vetoed: tuple[int, ...]
+    missing_attributes: tuple[int, ...]
+
+
+def plan_asset_backfill(
+    conn: psycopg.Connection,
+    *,
+    winsorize_fraction: float = WINSORIZE_FRACTION,
+) -> AssetBackfillPlan:
+    """
+    Re-count folded history per brand, EXACTLY as the portfolio counted it.
+
+    Each pre-037 fold pooled one run's posts across every brand, and that pool's
+    winsorization decided which posts were successes. For the brand rows to add
+    up to the portfolio rows (`audit_hierarchy`), the backfill must reproduce
+    those success flags, not recompute them per brand: so the ledger is grouped
+    by `run_id` -- one group is one historic fold call's pending set -- each
+    group is pooled whole, with the same veto and the same winsorization, and
+    only THEN are its outcomes split by brand. Per-brand winsorization
+    (decision 6) starts with the first fold after the backfill; history is
+    recorded as it was counted.
+
+    Whether that reproduction is exact is MEASURED, not assumed: the script
+    writes the plan inside a transaction, runs `audit_hierarchy`, and rolls back
+    on any discrepancy. Ledger rows with no `run_id` (folds called outside a
+    run) form one group of their own.
+    """
+    rows = conn.execute(
+        "SELECT publication_id, run_id FROM posterior_folds "
+        " WHERE asset_folded_at IS NULL "
+        " ORDER BY publication_id"
+    ).fetchall()
+    groups: dict[int | None, list[int]] = {}
+    for publication_id, run_id in rows:
+        key = None if run_id is None else int(run_id)
+        groups.setdefault(key, []).append(int(publication_id))
+
+    tallies: dict[tuple[int, str, str], list[int]] = {}
+    observations = 0
+    vetoed: list[int] = []
+    missing: list[int] = []
+    for key in sorted(groups, key=lambda run: (run is None, run or 0)):
+        pool = build_reward_pool(conn, groups[key], winsorize_fraction=winsorize_fraction)
+        vetoed.extend(pool.vetoed)
+        brand_of = _assets_of(conn, [o.publication_id for o in pool.observations])
+        for observation in pool.observations:
+            values = _attributes_of(conn, observation.publication_id)
+            if values is None:
+                missing.append(observation.publication_id)
+                continue
+            observations += 1
+            asset_id = brand_of[observation.publication_id]
+            for column, value in zip(CATEGORICAL_COLUMNS, values):
+                counts = tallies.setdefault((asset_id, column, str(value)), [0, 0])
+                counts[0 if observation.is_success else 1] += 1
+
+    return AssetBackfillPlan(
+        tallies={key: (s, f) for key, (s, f) in tallies.items()},
+        publication_ids=tuple(int(row[0]) for row in rows),
+        folds_replayed=len(groups),
+        observations=observations,
+        vetoed=tuple(sorted(vetoed)),
+        missing_attributes=tuple(sorted(missing)),
+    )
+
+
+def mark_asset_folded(
+    conn: psycopg.Connection, publication_ids: tuple[int, ...]
+) -> int:
+    """Record that these ledger rows are now counted at the brand level too."""
+    if not publication_ids:
+        return 0
+    cursor = conn.execute(
+        "UPDATE posterior_folds SET asset_folded_at = now() "
+        " WHERE publication_id = ANY(%s) AND asset_folded_at IS NULL",
+        (list(publication_ids),),
+    )
+    return int(cursor.rowcount)

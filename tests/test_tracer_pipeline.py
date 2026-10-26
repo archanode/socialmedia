@@ -1,4 +1,4 @@
-﻿"""
+"""
 The tracer proof: one pipeline, one path, end to end (ROADMAP criterion 1).
 
 This is deliberately NOT a set of per-layer unit tests. Its whole value is that

@@ -2,7 +2,22 @@
 
 Status: PROPOSAL, 2026-10-22, planning only. Operator approved the direction (per-brand beliefs,
 portfolio as fallback). Every pooling number below is [ASSUMED] standard empirical-Bayes, not
-measured — a prior the system tests, never a fact. Nothing here is built yet.
+measured — a prior the system tests, never a fact.
+
+**Build status, 2026-10-25 (branch `feat/per-brand-learning-stage1`, NOT merged, NOT applied):**
+- Stage 1 (66f2d31): migration 037, posteriors/playbook writers and readers, pooling with the
+  genre discount (`pooling_cross_genre_factor: 0.25`, [ASSUMED], operator to confirm).
+- Stage 2: per-brand scoring sweep, two-level fold (brand row + portfolio row, one transaction,
+  per-brand winsorization), `AssetBackfillPending` refusal until the backfill has run, pooled
+  brand playbook entries in `run_posteriors` (`refresh_brand_playbook`), genre map
+  (`learning_genre:` in five brand yamls, `learning/genres.py`), and
+  `ops/backfill_asset_posteriors.py`. **Deviation from section 5 step 3:** the backfill groups
+  history by `run_id` and pools each group WHOLE before splitting by brand, because that is how
+  the portfolio rows were counted; a per-(run, brand) recount would disagree with them wherever
+  the shared 5% cap changed a success flag. Per-brand winsorization starts with the first
+  post-backfill fold.
+- Stage 3 is the paused window (section 5); it must ship together with the merge, because 037 and
+  the pre-037 writer are incompatible. Stage 4 (prompt, creative-intel, bandit readers) is unbuilt.
 
 ## 0. Verified current state (code-read 2026-10-22)
 

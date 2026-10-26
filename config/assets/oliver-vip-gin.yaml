@@ -23,6 +23,7 @@
 # screenshot refusals must be made in both places.
 
 slug: oliver-vip-gin          # [V] production DB, assets.id=10
+learning_genre: card   # operator decision 3, 2026-10-25: full-weight pooling within a genre (learning/genres.py)
 
 # CHANNEL CADENCE, operator 2026-10-06: "2 posts per channel per day". Binds
 # every channel's weekly strategy (strategy/directives.py growth_directives_for);

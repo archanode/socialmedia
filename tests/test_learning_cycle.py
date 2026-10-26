@@ -606,24 +606,33 @@ def test_two_assets_breaking_together_are_classified_platform_wide_by_the_stage(
     assert len(stepcheck["freezes_recorded"]) == 2
 
 
-def belief_snapshot(conn) -> dict[tuple[str, str], tuple[float, float, int]]:
+def belief_snapshot(
+    conn,
+) -> dict[tuple[str, int | None, str, str], tuple[float, float, int]]:
     """
     Every belief this run moved, read through the single accessor.
 
     `read_posterior` rather than a raw SELECT: REQ-006's rule is that the
     statistical columns leave `learning.posteriors` only inside a
     `PosteriorRecord`, and a test that reached around it would be modelling the
-    exact read the rule forbids.
+    exact read the rule forbids. Both levels since 037 -- the brand rows and
+    the portfolio rows -- keyed by scope and brand, so a re-entry that doubled
+    either one shows.
     """
     keys = conn.execute(
-        "SELECT scope, attribute, value FROM posteriors ORDER BY id"
+        "SELECT scope, asset_id, attribute, value FROM posteriors ORDER BY id"
     ).fetchall()
     out = {}
-    for scope, attribute, value in keys:
+    for scope, asset_id, attribute, value in keys:
+        brand = None if asset_id is None else int(asset_id)
         record = read_posterior(
-            conn, scope=str(scope), attribute=str(attribute), value=str(value)
+            conn,
+            scope=str(scope),
+            asset_id=brand,
+            attribute=str(attribute),
+            value=str(value),
         )
-        out[(str(attribute), str(value))] = (
+        out[(str(scope), brand, str(attribute), str(value))] = (
             record.alpha,
             record.beta,
             record.n_obs,
@@ -1895,6 +1904,16 @@ PHASE_6_REFUSALS: tuple[Refusal, ...] = (
             "other -- a strong statistical position arriving by default."
         ),
         blocks=("learning.posteriors", "shrunk_rate"),
+    ),
+    Refusal(
+        key="pooling_cross_genre_factor",
+        raises="CrossGenreFactorNotSet",
+        consequence=(
+            "Per-brand pooling (037) refuses. Unset is not 1 (genres are alike) "
+            "and not 0 (genres never lend): either would be a claim about how "
+            "alike gin rummy, word and chess audiences are that nobody made."
+        ),
+        blocks=("learning.posteriors", "read_pooled_posterior"),
     ),
     Refusal(
         key="competitor_prior_weight",

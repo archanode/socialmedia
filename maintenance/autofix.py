@@ -1,4 +1,4 @@
-﻿"""
+"""
 The maintainer acting on alerts by itself -- including code (operator, 2026-10-02).
 
     "i want when ever a messege is delivered to telegram you analyze it and act

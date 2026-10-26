@@ -131,7 +131,7 @@ def test_the_database_refuses_a_second_live_row_for_one_belief(db_conn):
                 "VALUES ('global', 'dup', 0.6, 0.5, 0.7, 4, 'own', "
                 "'hypothesis')"
             )
-        assert "uq_playbook_live_scope_hypothesis" in str(caught.value)
+        assert "uq_playbook_live_global" in str(caught.value)
 
 
 def test_distinct_hypotheses_stay_distinct_live_rows(clean_b5_tables):

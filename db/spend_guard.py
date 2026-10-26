@@ -367,9 +367,17 @@ def _log_credit_refusal(
     )
 
 
-def _window_predicate(window_days: int) -> tuple[str, tuple]:
+def _window_params(window_days: int) -> tuple:
     """
-    The `recorded_at` condition for the configured spend period, with params.
+    The parameters of the `recorded_at` window condition, in order.
+
+    The condition is written out, identically, as a literal in both window
+    queries below, with BOTH periods in it and the period as a bound boolean.
+    It used to be a SQL fragment this helper returned for the caller to splice
+    in with an f-string, which is composed SQL, and
+    `test_no_dynamically_composed_sql_in_the_db_modules` refuses that in `db/`
+    for the reason it gives. A shared constant spliced in would be the same
+    thing under another name. Edit the two copies together.
 
     `calendar_month` (operator, 2026-10-01: budgets reset on the 1st and run
     for the calendar month) counts from 00:00 on the 1st in Europe/Malta;
@@ -379,13 +387,9 @@ def _window_predicate(window_days: int) -> tuple[str, tuple]:
     """
     from config import settings
 
-    if settings.get_spend_cap_period(refresh=True) == "calendar_month":
-        return (
-            "recorded_at >= (date_trunc('month', now() AT TIME ZONE %s) "
-            "AT TIME ZONE %s)",
-            (settings.SPEND_CAP_TIMEZONE, settings.SPEND_CAP_TIMEZONE),
-        )
-    return "recorded_at > now() - make_interval(days => %s)", (window_days,)
+    calendar = settings.get_spend_cap_period(refresh=True) == "calendar_month"
+    tz = settings.SPEND_CAP_TIMEZONE
+    return (calendar, tz, tz, calendar, window_days)
 
 
 def rolling_spend(
@@ -406,12 +410,13 @@ def rolling_spend(
     NULL compared against the cap is neither greater nor less, so the guard
     would fall through and permit the launch for entirely the wrong reason.
     """
-    window_sql, window_params = _window_predicate(window_days)
     row = conn.execute(
         "SELECT COALESCE(SUM(amount_usd), 0) FROM cost_ledger "
         " WHERE (%s::bigint IS NULL OR asset_id = %s::bigint) "
-        f"  AND {window_sql}",
-        (asset_id, asset_id, *window_params),
+        "  AND ((%s AND recorded_at >= (date_trunc('month', now() AT TIME ZONE %s) "
+        "AT TIME ZONE %s)) "
+        " OR (NOT %s AND recorded_at > now() - make_interval(days => %s)))",
+        (asset_id, asset_id, *_window_params(window_days)),
     ).fetchone()
     return row[0]
 
@@ -440,11 +445,12 @@ def _funded_asset_count(conn: psycopg.Connection, window_days: int) -> int:
     #
     # COUNT never returns NULL, so no COALESCE is needed around it; the floor is
     # for the empty ledger, where the count is legitimately 0.
-    window_sql, window_params = _window_predicate(window_days)
     row = conn.execute(
-        f"SELECT GREATEST(1, COUNT(DISTINCT asset_id)) FROM cost_ledger "
-        f" WHERE {window_sql}",
-        window_params,
+        "SELECT GREATEST(1, COUNT(DISTINCT asset_id)) FROM cost_ledger "
+        " WHERE ((%s AND recorded_at >= (date_trunc('month', now() AT TIME ZONE %s) "
+        "AT TIME ZONE %s)) "
+        " OR (NOT %s AND recorded_at > now() - make_interval(days => %s)))",
+        _window_params(window_days),
     ).fetchone()
     return int(row[0])
 

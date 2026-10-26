@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import math
 from typing import Any
 
 import psycopg
@@ -62,6 +63,7 @@ __all__ = [
     "EVIDENCE_SOURCE_BLENDED",
     "EVIDENCE_SOURCE_COMPETITOR_PRIOR",
     "EVIDENCE_SOURCE_OWN",
+    "EVIDENCE_SOURCE_OWN_POOLED",
     "PLAYBOOK_STATUSES",
     "PlaybookEntry",
     "PlaybookJudgementRefused",
@@ -82,10 +84,15 @@ __all__ = [
 EVIDENCE_SOURCE_OWN = "own"
 EVIDENCE_SOURCE_COMPETITOR_PRIOR = "competitor_prior"
 EVIDENCE_SOURCE_BLENDED = "blended"
+#: Migration 037. A brand's belief: its own posts, on a prior borrowed from the
+#: other brands (`learning.posteriors.read_pooled_posterior`). `n_obs` is the
+#: brand's own count; `prior_pseudo_obs` says how much was borrowed.
+EVIDENCE_SOURCE_OWN_POOLED = "own_pooled"
 EVIDENCE_SOURCES: tuple[str, ...] = (
     EVIDENCE_SOURCE_OWN,
     EVIDENCE_SOURCE_COMPETITOR_PRIOR,
     EVIDENCE_SOURCE_BLENDED,
+    EVIDENCE_SOURCE_OWN_POOLED,
 )
 
 #: `playbook.status`, migration 002's closed vocabulary.
@@ -124,6 +131,9 @@ class PlaybookEntry:
     #: belief for its (scope, hypothesis); a value names the row that replaced
     #: it. History rows are read only on request (`include_superseded=True`).
     superseded_by: int | None = None
+    #: Migration 037. Observations' worth of OTHER brands' evidence inside
+    #: `posterior_prob`. 0 for portfolio and own-only beliefs.
+    prior_pseudo_obs: float = 0.0
 
     @property
     def is_a_rule_in_force(self) -> bool:
@@ -171,6 +181,7 @@ def _row_to_entry(row: Any) -> PlaybookEntry:
         first_validated_at=row[10],
         last_reaffirmed_at=row[11],
         superseded_by=None if row[12] is None else int(row[12]),
+        prior_pseudo_obs=float(row[13]),
     )
 
 
@@ -190,6 +201,7 @@ def write_playbook_entry(
     asset_id: int | None = None,
     first_validated_at: dt.datetime | None = None,
     last_reaffirmed_at: dt.datetime | None = None,
+    prior_pseudo_obs: float = 0.0,
 ) -> PlaybookEntry:
     """
     Write one belief. The only path by which a `playbook` row comes into being.
@@ -221,7 +233,24 @@ def write_playbook_entry(
     accepts an explicit `status="validated"` for a FRESH belief -- test
     fixtures construct those -- but the production fold never passes it; the
     carry-forward rule above is what keeps the fold from demoting.)
+
+    ONE LIVE ROW PER BELIEF PER BRAND since 037: the live row is found by
+    (scope, asset_id, hypothesis), and `scope='asset'` exactly when `asset_id`
+    is set. A supersession never changes `asset_id` -- the previous version's
+    UPDATE set it from the caller, which would have re-homed a portfolio belief
+    onto whichever brand wrote it next.
     """
+    if (scope == "asset") != (asset_id is not None):
+        raise ValueError(
+            f"scope {scope!r} with asset_id={asset_id!r}: a brand's belief is "
+            f"scope 'asset' with its asset_id, and every other scope has none "
+            f"(037's playbook_scope_key_shape)."
+        )
+    if not math.isfinite(prior_pseudo_obs) or prior_pseudo_obs < 0.0:
+        raise ValueError(
+            f"prior_pseudo_obs is {prior_pseudo_obs!r}; it counts borrowed "
+            f"observations and must be finite and non-negative."
+        )
     if evidence_source not in EVIDENCE_SOURCES:
         raise ValueError(
             f"evidence_source {evidence_source!r} is not one of "
@@ -265,12 +294,13 @@ def write_playbook_entry(
         live = conn.execute(
             "SELECT id, status, first_validated_at, last_reaffirmed_at, "
             "       posterior_prob, ci_low, ci_high, n_obs, evidence_source, "
-            "       asset_id "
+            "       asset_id, prior_pseudo_obs "
             "  FROM playbook "
-            " WHERE scope = %s AND hypothesis = %s AND superseded_by IS NULL "
+            " WHERE scope = %s AND asset_id IS NOT DISTINCT FROM %s::bigint "
+            "   AND hypothesis = %s AND superseded_by IS NULL "
             " ORDER BY id LIMIT 1 "
             "   FOR UPDATE",
-            (scope, hypothesis),
+            (scope, asset_id, hypothesis),
         ).fetchone()
 
         if live is None:
@@ -278,11 +308,12 @@ def write_playbook_entry(
                 "INSERT INTO playbook "
                 "(asset_id, scope, hypothesis, posterior_prob, ci_low, "
                 "ci_high, n_obs, evidence_source, status, first_validated_at, "
-                "last_reaffirmed_at) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                "last_reaffirmed_at, prior_pseudo_obs) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
                 "RETURNING id, asset_id, scope, hypothesis, posterior_prob, "
                 "ci_low, ci_high, n_obs, evidence_source, status, "
-                "first_validated_at, last_reaffirmed_at, superseded_by",
+                "first_validated_at, last_reaffirmed_at, superseded_by, "
+                "prior_pseudo_obs",
                 (
                     asset_id,
                     scope,
@@ -295,6 +326,7 @@ def write_playbook_entry(
                     status,
                     first_validated_at,
                     last_reaffirmed_at,
+                    float(prior_pseudo_obs),
                 ),
             ).fetchone()
             return _row_to_entry(row)
@@ -319,14 +351,15 @@ def write_playbook_entry(
             live_n_obs,
             live_source,
             live_asset_id,
+            live_prior_pseudo_obs,
         ) = live
 
         conn.execute(
             "INSERT INTO playbook "
             "(asset_id, scope, hypothesis, posterior_prob, ci_low, ci_high, "
             "n_obs, evidence_source, status, first_validated_at, "
-            "last_reaffirmed_at, superseded_by) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            "last_reaffirmed_at, superseded_by, prior_pseudo_obs) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
             (
                 live_asset_id,
                 scope,
@@ -340,6 +373,7 @@ def write_playbook_entry(
                 live_first_validated,
                 live_last_reaffirmed,
                 live_id,
+                live_prior_pseudo_obs,
             ),
         )
 
@@ -352,22 +386,24 @@ def write_playbook_entry(
 
         row = conn.execute(
             "UPDATE playbook SET "
-            "asset_id = %s, posterior_prob = %s, ci_low = %s, ci_high = %s, "
+            "posterior_prob = %s, ci_low = %s, ci_high = %s, "
             "n_obs = %s, evidence_source = %s, status = %s, "
+            "prior_pseudo_obs = %s, "
             "first_validated_at = COALESCE(first_validated_at, %s), "
             "last_reaffirmed_at = COALESCE(%s, last_reaffirmed_at) "
             "WHERE id = %s "
             "RETURNING id, asset_id, scope, hypothesis, posterior_prob, "
             "ci_low, ci_high, n_obs, evidence_source, status, "
-            "first_validated_at, last_reaffirmed_at, superseded_by",
+            "first_validated_at, last_reaffirmed_at, superseded_by, "
+            "prior_pseudo_obs",
             (
-                asset_id,
                 float(posterior_prob),
                 float(ci_low),
                 float(ci_high),
                 int(n_obs),
                 evidence_source,
                 effective_status,
+                float(prior_pseudo_obs),
                 first_validated_at,
                 last_reaffirmed_at,
                 live_id,
@@ -409,7 +445,7 @@ def read_playbook_entries(
     rows = conn.execute(
         "SELECT id, asset_id, scope, hypothesis, posterior_prob, ci_low, "
         "ci_high, n_obs, evidence_source, status, first_validated_at, "
-        "last_reaffirmed_at, superseded_by "
+        "last_reaffirmed_at, superseded_by, prior_pseudo_obs "
         "FROM playbook "
         " WHERE (%s::text IS NULL OR scope = %s) "
         "   AND (%s::bigint IS NULL OR asset_id = %s) "
@@ -449,11 +485,18 @@ def render_for_agent_context(entries: tuple[PlaybookEntry, ...] | list[Any]) -> 
             if entry.status == "hypothesis"
             else entry.status.upper()
         )
-        provenance = (
-            "own evidence"
-            if entry.evidence_source == EVIDENCE_SOURCE_OWN
-            else f"evidence source: {entry.evidence_source}"
-        )
+        if entry.evidence_source == EVIDENCE_SOURCE_OWN:
+            provenance = "own evidence"
+        elif entry.evidence_source == EVIDENCE_SOURCE_OWN_POOLED:
+            # A pooled belief's n is this brand's own posts; the borrowed weight
+            # is said beside it, or "posterior 0.81, n=4" would hide that other
+            # brands' audiences are holding the number up (037).
+            provenance = (
+                f"own evidence; prior worth {entry.prior_pseudo_obs:.0f} obs "
+                f"from other brands (portfolio)"
+            )
+        else:
+            provenance = f"evidence source: {entry.evidence_source}"
         lines.append(
             f"[{label}] {entry.hypothesis} "
             f"(posterior {entry.posterior_prob:.2f}, "
@@ -561,6 +604,8 @@ def judge_playbook_entry(
     hypothesis: str,
     verdict: EvidenceVerdict,
     support_threshold: float | None = None,
+    asset_id: int | None = None,
+    own_posterior_prob: float | None = None,
 ) -> str:
     """
     Move ONE live belief across the hypothesis/validated line, on evidence.
@@ -589,7 +634,22 @@ def judge_playbook_entry(
     Raises `PlaybookJudgementRefused` when nothing may change: no live entry,
     or insufficient evidence (REQ-005: a status change in EITHER direction
     below the threshold is a strategy change on thin evidence).
+
+    A BRAND's belief (`asset_id` set) must clear the bar TWICE -- operator
+    decision 1, 2026-10-25: the pooled posterior (`verdict.posterior_prob`) AND
+    the brand's own-only posterior (`own_posterior_prob`,
+    `PooledPosterior.own_mean`). Without the second, a pooled mean near 0.80
+    could validate a brand's rule partly on other brands' outcomes -- the
+    laundering the plan's section 7 names. `own_posterior_prob` is therefore required
+    for a brand and refused for the portfolio.
     """
+    if (asset_id is None) != (own_posterior_prob is None):
+        raise ValueError(
+            f"asset_id={asset_id!r} with own_posterior_prob="
+            f"{own_posterior_prob!r}: a brand's belief is judged on its pooled "
+            f"AND its own-only posterior (decision 1), and the portfolio's on "
+            f"its single posterior. Supply both or neither."
+        )
     if not verdict.threshold_met:
         raise PlaybookJudgementRefused(
             f"the evidence about {hypothesis!r} is insufficient: its "
@@ -604,15 +664,18 @@ def judge_playbook_entry(
     if support_threshold is None:
         support_threshold = get_playbook_rule_threshold()
     support_threshold = float(support_threshold)
-    supported = verdict.posterior_prob >= support_threshold
+    supported = verdict.posterior_prob >= support_threshold and (
+        own_posterior_prob is None or own_posterior_prob >= support_threshold
+    )
 
     with conn.transaction():
         live = conn.execute(
             "SELECT id, status FROM playbook "
-            " WHERE scope = %s AND hypothesis = %s AND superseded_by IS NULL "
+            " WHERE scope = %s AND asset_id IS NOT DISTINCT FROM %s::bigint "
+            "   AND hypothesis = %s AND superseded_by IS NULL "
             " ORDER BY id LIMIT 1 "
             "   FOR UPDATE",
-            (scope, hypothesis),
+            (scope, asset_id, hypothesis),
         ).fetchone()
         if live is None:
             raise PlaybookJudgementRefused(

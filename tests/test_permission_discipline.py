@@ -93,6 +93,13 @@ PRODUCTION_PACKAGES = (
     # stop covering the module a second write path would most plausibly be
     # tucked into -- next to the first one, where it looks like it belongs.
     "learning",
+    # The self-repair maintainer (agent, sweep, autofix). Added 2026-10-26 as a
+    # REPAIR, the dashboard's shape again: the package shipped listed nowhere,
+    # and the drift check below caught it. It has as strong a claim as any
+    # package here -- it runs unattended every 15 minutes and APPLIES code
+    # fixes, so it is exactly the runtime agent the REQ-010 permission-mode
+    # scan was written about.
+    "maintenance",
     # Plan 02-05's metrics warehouse. Listed in the same commit that creates the
     # package, which is what the drift check below exists to force: the previous
     # two packages (`publish`, then this one) both proved that "add it to the
@@ -175,7 +182,11 @@ def production_files() -> list[pathlib.Path]:
 
 
 def parse(path: pathlib.Path) -> ast.Module:
-    return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    # utf-8-sig: Python runs a file that starts with a byte-order mark, so the
+    # scans must read one too. `maintenance/autofix.py` arrived with a BOM
+    # (a PowerShell write) and every scan in this file raised SyntaxError on
+    # it -- a scan that cannot parse a production file covers none of it.
+    return ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
 
 
 def _docstring_ids(tree: ast.AST) -> set[int]:
@@ -1652,6 +1663,14 @@ CASCADE_EXTRA_MODULES = (
     # no calls (it passes both narrow claims vacuously) and starts covering them
     # the moment they exist.
     "orchestrator/stages/research_stage.py",
+    # The self-repair maintainer's model call (2026-10-26, when `maintenance`
+    # joined PRODUCTION_PACKAGES). It reads its tier off `agents.roster` and
+    # reserves and settles spend through `strategy`'s REQ-009 helpers, so it IS
+    # a roster-tier model call site -- listed for `generation/copy.py`'s reason,
+    # not exempted. `schema.py` beside it is that call's output schema, built
+    # on `agents.schemas.StageOutput`.
+    "maintenance/agent.py",
+    "maintenance/schema.py",
 )
 
 #: Cascade participants deliberately OUT of the narrow scan, each with a reason.

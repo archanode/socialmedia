@@ -722,7 +722,13 @@ def test_every_retrieval_returns_typed_records_not_floats_or_dicts():
                 f"{module.__name__}.{name} returns {rendered}; a belief must "
                 f"leave these modules inside a typed record"
             )
-            assert "PlaybookEntry" in rendered or "PosteriorRecord" in rendered, (
+            # `PooledPosterior` (037) is admitted by name: it is a frozen
+            # wrapper whose `record` IS a PosteriorRecord, plus the pooling
+            # inputs -- a typed record, not a bare number.
+            assert any(
+                typed in rendered
+                for typed in ("PlaybookEntry", "PosteriorRecord", "PooledPosterior")
+            ), (
                 f"{module.__name__}.{name} returns {rendered}, which is neither "
                 f"PlaybookEntry nor PosteriorRecord"
             )
