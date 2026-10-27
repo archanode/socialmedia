@@ -347,6 +347,23 @@ ADDED_AFTER_THE_BRIEF: dict[str, dict[str, str]] = {
         "boost_spend": ("031_publications_boost.sql, with `boosted_at`."),
         "boost_ended_at": ("031_publications_boost.sql, with `boosted_at`."),
     },
+    "content_items": {
+        "is_test": (
+            "035_test_campaign.sql. A test campaign item: generated on demand "
+            "for the operator to look at, never published until promoted. An "
+            "explicit flag rather than a NULL `planned_for`, because the publish "
+            "tick reads a NULL slot as 'due now' -- the one shape that would put "
+            "a test post on a live brand account."
+        ),
+    },
+    "content_variants": {
+        "media_paths": (
+            "036_variant_media_paths.sql. The ordered slides of an Instagram "
+            "carousel, media_paths[0] = asset_path. NULL for single media, so "
+            "every reader written before carousels behaves exactly as before; "
+            "every slide is C2PA-signed and re-verified before upload (REQ-002)."
+        ),
+    },
 }
 
 

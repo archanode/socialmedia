@@ -55,8 +55,8 @@ def _autofix_wanted(autofix: bool | None, production: bool) -> bool:
 
     Explicit True/False wins. Otherwise only on the PRODUCTION path (checks run
     here, not injected), only with `maintainer_autofix_enabled`, and never
-    under pytest: an autofix pass can call a live model, commit, and restart the
-    service, none of which a test that forgot to opt out should ever do.
+    under pytest: an autofix pass can call a live model and commit to the live
+    checkout, neither of which a test that forgot to opt out should ever do.
     """
     import os
 
@@ -124,7 +124,7 @@ def run_maintainer_sweep(
         reported.append(getattr(finding, "key", kind))
 
     # THE AUTOMATIC HALF (operator, 2026-10-02: "Fix everything automatically").
-    # Routine dead letters closed, a stale build restarted, and one new finding
+    # Routine dead letters closed and one new finding
     # diagnosed and -- if its patch proves out -- applied. See
     # `maintenance/autofix.py` for what stays out of reach whatever the patch.
     if _autofix_wanted(autofix, production):
@@ -141,7 +141,7 @@ def run_maintainer_sweep(
                 "maintainer.autofix",
                 resolved=len(fixed.resolved),
                 patterns=fixed.patterns,
-                restart=fixed.restart,
+                restart_needed=fixed.restart_needed,
                 applied=fixed.applied,
                 declined=fixed.declined,
             )

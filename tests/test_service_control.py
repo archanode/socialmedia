@@ -212,18 +212,25 @@ def test_the_maintainer_cannot_reach_the_restart():
     brand accounts".
 
     Checked as a property of the source, so adding the import is a visible act
-    rather than something that happens.
+    rather than something that happens. IMPORTS, not mentions: `guard.py` names
+    `ops/service_control.py` in order to forbid patching it, and a substring
+    check failed on the very file enforcing the boundary (2026-10-27).
     """
+    import ast
     import pathlib
 
     import maintenance
 
+    def _imports_it(path: pathlib.Path) -> bool:
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.ImportFrom) and "service_control" in (node.module or ""):
+                return True
+            if isinstance(node, ast.Import) and any("service_control" in a.name for a in node.names):
+                return True
+        return False
+
     root = pathlib.Path(maintenance.__file__).parent
-    offenders = [
-        path.name
-        for path in root.glob("*.py")
-        if "service_control" in path.read_text(encoding="utf-8")
-    ]
+    offenders = [path.name for path in root.glob("*.py") if _imports_it(path)]
     assert not offenders, (
         f"maintenance modules now reach for the restart helper: {offenders}. "
         f"If that is deliberate, the charter needs changing first -- see "

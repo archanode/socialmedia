@@ -117,13 +117,10 @@ def test_repeated_transient_outages_are_still_closed(clean_b5_tables):
 # ------------------------------------------------------------ restart
 
 
-def test_a_stale_build_requests_a_restart_and_nothing_else_does(clean_b5_tables):
-    calls: list[str] = []
-    req = lambda conn, reason: calls.append(reason) or "requested"  # noqa: E731
-    autofix.restart_if_stale(clean_b5_tables, [F("publish.stuck")], requester=req)
-    assert calls == []
-    result = autofix.restart_if_stale(clean_b5_tables, [F("orchestrator.stale_build")], requester=req)
-    assert result.restart == "requested" and len(calls) == 1
+def test_a_stale_build_is_left_to_the_operator(clean_b5_tables):
+    """Operator, 2026-10-27: the maintainer never restarts. A stale build pages."""
+    assert not hasattr(autofix, "restart_if_stale")
+    assert "orchestrator.stale_build" in autofix.NEVER_DIAGNOSE
 
 
 # ------------------------------------------------------------ diagnose + apply
@@ -143,16 +140,16 @@ def finding_with_asset(clean_b5_tables):
     return F("metrics.gap", subject="fx", body="see metrics/collector.py", detail={"asset": "fx"})
 
 
-def test_a_proven_patch_is_applied_and_restarts(clean_b5_tables, finding_with_asset):
-    applied, restarts = [], []
+def test_a_proven_patch_is_applied_and_reports_a_restart_needed(clean_b5_tables, finding_with_asset):
+    applied = []
     result = autofix.diagnose_findings(
         clean_b5_tables, [finding_with_asset],
         call_fn=lambda *a, **k: _patch(),
         prove=lambda patch: type("P", (), {"files_changed": ("metrics/x.py",)})(),
         apply=lambda patch, proof: applied.append(patch) or (True, "abc1234"),
-        requester=lambda conn, reason: restarts.append(reason) or "requested",
     )
-    assert applied and restarts and result.applied[0].startswith("metrics.gap:fx -> abc1234")
+    assert applied and result.applied[0].startswith("metrics.gap:fx -> abc1234")
+    assert "abc1234" in result.restart_needed
 
 
 def test_an_unproven_patch_is_never_applied(clean_b5_tables, finding_with_asset):
@@ -165,7 +162,6 @@ def test_an_unproven_patch_is_never_applied(clean_b5_tables, finding_with_asset)
     result = autofix.diagnose_findings(
         clean_b5_tables, [finding_with_asset], call_fn=lambda *a, **k: _patch(),
         prove=fail, apply=lambda p, q: applied.append(p) or (True, "x"),
-        requester=lambda conn, reason: "requested",
     )
     assert not applied and result.declined
 
@@ -176,7 +172,6 @@ def test_no_action_applies_nothing(clean_b5_tables, finding_with_asset):
         clean_b5_tables, [finding_with_asset],
         call_fn=lambda *a, **k: NoActionNeeded(finding_key="k", reason="transient"),
         prove=lambda p: None, apply=lambda p, q: applied.append(p) or (True, "x"),
-        requester=lambda conn, reason: "requested",
     )
     assert not applied
 
@@ -186,8 +181,7 @@ def test_a_finding_is_diagnosed_once_a_day_not_on_every_page(clean_b5_tables, fi
     stub = lambda *a, **k: calls.append(1) or NoActionNeeded(finding_key="k", reason="r")  # noqa: E731
     for _ in range(3):
         autofix.diagnose_findings(clean_b5_tables, [finding_with_asset], call_fn=stub,
-                                  prove=lambda p: None, apply=lambda p, q: (True, "x"),
-                                  requester=lambda conn, reason: "requested")
+                                  prove=lambda p: None, apply=lambda p, q: (True, "x"))
     assert len(calls) == 1
 
 
@@ -197,7 +191,7 @@ def test_a_spend_refusal_is_never_diagnosed(clean_b5_tables):
     autofix.diagnose_findings(
         clean_b5_tables, [F("spend.refused", detail={"asset": "sp"}, body="db/spend_guard.py")],
         call_fn=lambda *a, **k: calls.append(1), prove=lambda p: None,
-        apply=lambda p, q: (True, "x"), requester=lambda conn, reason: "r",
+        apply=lambda p, q: (True, "x"),
     )
     assert calls == []
 

@@ -124,8 +124,9 @@ def report_autofix(notifier: Any, result: Any) -> None:
         lines += ["CODE FIXED AND COMMITTED (no review, per your instruction):"]
         lines += [f"• {a}" for a in result.applied]
         lines += ["Undo any one: git revert <sha>, then restart the service.", ""]
-    if result.restart:
-        lines += [f"Service restart: {result.restart}", ""]
+    if result.restart_needed:
+        lines += [f"RESTART NEEDED -- the fix is committed but not running ({result.restart_needed}). "
+                  "The maintainer may not restart the service; restart it yourself.", ""]
     if result.resolved:
         lines += [f"Closed {len(result.resolved)} routine failure(s) (transient outages / single-item refusals):"]
         lines += [f"• {r}" for r in result.resolved[:10]]

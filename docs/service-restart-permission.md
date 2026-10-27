@@ -85,10 +85,14 @@ three of them at first pass. An unattended agent that can both patch and restart
 can put its own wrong diagnosis into production between two alerts, and the step
 after "restart the service" here is "publish to real brand accounts".
 
-Nothing enforces that in code today because nothing needs to: `maintenance/`
-does not import `ops/service_control.py`, and `AUTO_REMEDIABLE` holds content
-decisions only. If a maintainer path ever reaches for it, that is when the
-paragraph needs to become a lock.
+**It became a lock on 2026-10-27.** The full-auto change of 2026-10-02 (9569f45)
+let the maintainer commit its own patches, which the operator chose, and also
+restart the service after a patch and on a stale build, which nobody had argued
+for. The operator kept the ban: the restart calls were removed from
+`maintenance/autofix.py`, and a committed patch is now reported as RESTART NEEDED
+until a human or a supervised session restarts. The lock is
+`tests/test_service_control.py::test_the_maintainer_cannot_reach_the_restart`,
+which fails if any module in `maintenance/` imports `ops.service_control`.
 
 ## Undoing it
 

@@ -552,4 +552,7 @@ def test_an_assets_vision_note_reaches_the_vision_prompt(monkeypatch):
     qa_gates._gate_vision_and_aesthetic("x.png")
     assert "Asset-specific lettering note" not in seen["prompt"]
     assert qa_gates._vision_notes_for(None, None, "word-match")
-    assert qa_gates._vision_notes_for(None, None, "ginrummysuper") is None
+    # Gin Rummy Super gained a note for its game art on 2026-10-08 (7c4439e), so
+    # the no-note case is an asset with no record at all.
+    assert qa_gates._vision_notes_for(None, None, "ginrummysuper")
+    assert qa_gates._vision_notes_for(None, None, "no-such-asset") is None

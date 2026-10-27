@@ -23,11 +23,18 @@ THREE ACTS, cheapest and most certain first:
      2026-10-01, that paused both games. A REPEATED signature on one asset is
      the opposite: a pattern, left open for diagnosis (2026-10-01's duplicate
      refusals were exactly that, and clearing them would have hidden it).
-  2. A STALE BUILD is restarted (`ops.service_control.request_self_restart`),
-     never mid-work.
+  2. A STALE BUILD is left to the operator. It pages as critical on its own.
   3. EVERY OTHER PAGED FINDING is diagnosed at most once a day each, capped per
      day; a proven patch is applied to the live checkout, its test re-run
-     there, committed, and the service restarted. A failed re-run is reverted.
+     there, and committed. A failed re-run is reverted.
+
+NEVER A RESTART (operator, 2026-10-27). Full auto briefly let this module call
+`ops.service_control.request_self_restart` after a patch and on a stale build,
+which crossed the charter line in `docs/service-restart-permission.md`: an
+unattended agent that can patch AND restart puts its own diagnosis into the
+process that publishes to real brand accounts, between two alerts. A committed
+patch now sits in the checkout until a human, or a supervised session, restarts
+-- and `orchestrator.stale_build` is what pages for that restart.
 """
 
 from __future__ import annotations
@@ -47,7 +54,6 @@ __all__ = [
     "classify_dead_letter",
     "diagnose_findings",
     "resolve_routine_dead_letters",
-    "restart_if_stale",
     "run_autofix",
 ]
 
@@ -116,7 +122,9 @@ class AutofixResult:
 
     resolved: list[str] = dataclasses.field(default_factory=list)
     patterns: list[str] = dataclasses.field(default_factory=list)
-    restart: str | None = None
+    #: A patch was committed and the running service does not have it yet.
+    #: Reported, never acted on -- see NEVER A RESTART above.
+    restart_needed: str | None = None
     applied: list[str] = dataclasses.field(default_factory=list)
     declined: list[str] = dataclasses.field(default_factory=list)
     #: Per-asset findings synthesised for detected patterns, so they can be
@@ -125,7 +133,7 @@ class AutofixResult:
     pattern_findings: list[Any] = dataclasses.field(default_factory=list)
 
     def any(self) -> bool:
-        return bool(self.resolved or self.patterns or self.restart or self.applied or self.declined)
+        return bool(self.resolved or self.patterns or self.restart_needed or self.applied or self.declined)
 
 
 # ---------------------------------------------------------------- 1. dead letters
@@ -248,20 +256,6 @@ def resolve_routine_dead_letters(conn: Any, result: AutofixResult | None = None)
     return result
 
 
-# ---------------------------------------------------------------- 2. stale build
-
-
-def restart_if_stale(conn: Any, findings: Sequence[Any], result: AutofixResult | None = None,
-                     *, requester: Callable[..., str] | None = None) -> AutofixResult:
-    result = result or AutofixResult()
-    if not any(getattr(f, "kind", "") == "orchestrator.stale_build" for f in findings):
-        return result
-    if requester is None:
-        from ops.service_control import request_self_restart as requester
-    result.restart = requester(conn, reason="orchestrator.stale_build: running older code than the checkout")
-    return result
-
-
 # ---------------------------------------------------------------- 3. diagnose + apply
 
 
@@ -356,7 +350,6 @@ def diagnose_findings(
     call_fn: Callable[..., Any] | None = None,
     prove: Callable[..., Any] | None = None,
     apply: Callable[..., tuple[bool, str]] | None = None,
-    requester: Callable[..., str] | None = None,
     max_per_pass: int = 1,
 ) -> AutofixResult:
     """Diagnose up to `max_per_pass` new findings; apply what proves out."""
@@ -409,16 +402,13 @@ def diagnose_findings(
         log_event(conn, "maintainer.patch_applied", finding=key, commit=info,
                   diagnosis=verdict.diagnosis[:800], confidence=verdict.confidence,
                   files=list(getattr(proof, "files_changed", ())))
-        if requester is None:
-            from ops.service_control import request_self_restart as requester
-        result.restart = requester(conn, reason=f"maintainer applied {info} for {key}")
+        result.restart_needed = f"maintainer applied {info} for {key}"
     return result
 
 
 def run_autofix(conn: Any, findings: Sequence[Any]) -> AutofixResult:
-    """One pass: routine dead letters, stale build, then diagnosis."""
+    """One pass: routine dead letters, then diagnosis."""
     result = resolve_routine_dead_letters(conn)
-    restart_if_stale(conn, findings, result)
     # Patterns first: a repeated failure on one asset is the most concrete
     # thing on the list, and it is what the backoff is holding the asset for.
     diagnose_findings(conn, [*result.pattern_findings, *findings], result)

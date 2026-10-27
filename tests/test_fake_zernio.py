@@ -653,11 +653,15 @@ def test_the_live_client_exposes_exactly_three_request_surfaces():
     # `get_analytics_for_day` (D-72) is a second analytics READ -- the working
     # per-day account endpoint the broken per-post one drove us to -- so it is
     # the same INTEGRATE class as `get_analytics`, never an outbound surface.
+    # `instagram_audio` (482a408) is a GET of the IG audio CATALOGUE for Reels
+    # soundtracks -- a read of Instagram's library that touches no other user,
+    # so it sits in the same read class.
     assert public == {
         "creator_info",
         "publish",
         "get_analytics",
         "get_analytics_for_day",
+        "instagram_audio",
     }
 
 
