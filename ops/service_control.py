@@ -70,6 +70,10 @@ import pathlib
 import shutil
 from typing import Any
 
+#: Absolute, because `os_utility_env()`'s PATH does not include PowerShell's directory.
+_POWERSHELL = (pathlib.Path(os.environ.get("SystemRoot", r"C:\Windows"))
+               / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe")
+
 __all__ = [
     "NSSM_PATH_ENV",
     "ORCHESTRATOR_SERVICE",
@@ -259,11 +263,17 @@ def restart_orchestrator(
     argv = (
         [str(nssm), "restart", ORCHESTRATOR_SERVICE]
         if nssm is not None
-        else ["powershell", "-NoProfile", "-Command",
+        else [str(_POWERSHELL), "-NoProfile", "-Command",
               f"Restart-Service {ORCHESTRATOR_SERVICE} -Force"]
     )
 
-    completed = subprocess.run(argv, capture_output=True, text=True, timeout=120)
+    # Constructed env (WR-06): this runs in a process holding the Agent SDK's
+    # credentials, and nssm / Restart-Service need none of them. Its PATH is
+    # System32 only, hence the absolute PowerShell above.
+    from ops.child_env import os_utility_env
+
+    completed = subprocess.run(argv, capture_output=True, text=True, timeout=120,
+                               env=os_utility_env())
     if completed.returncode != 0:
         output = f"{completed.stdout}\n{completed.stderr}".strip()
         # The one failure with a known cure, named rather than left to a
@@ -389,12 +399,17 @@ def request_self_restart(conn: Any, *, reason: str, runner: Any = None) -> str:
     if nssm is None:
         return "refused: nssm.exe not found"
 
+    # Constructed env for both schtasks children (WR-06). Passed through `run`
+    # rather than `subprocess.run`, so the tripwire's AST scan cannot see these
+    # two calls -- which is why they went without one until 2026-10-27.
+    from ops.child_env import os_utility_env
+
     run = runner or subprocess.run
     create = run(
         ["schtasks", "/Create", "/F", "/TN", SELF_RESTART_TASK,
          "/TR", f'"{nssm}" restart {ORCHESTRATOR_SERVICE}',
          "/SC", "ONCE", "/ST", "00:00", "/RU", "SYSTEM"],
-        capture_output=True, text=True, timeout=60,
+        capture_output=True, text=True, timeout=60, env=os_utility_env(),
     )
     if create.returncode != 0:
         return f"refused: could not create the restart task: {(create.stderr or create.stdout)[:300]}"
@@ -405,7 +420,7 @@ def request_self_restart(conn: Any, *, reason: str, runner: Any = None) -> str:
     except Exception:  # noqa: BLE001 -- best effort; the event is the record
         pass
     trigger = run(["schtasks", "/Run", "/TN", SELF_RESTART_TASK],
-                  capture_output=True, text=True, timeout=60)
+                  capture_output=True, text=True, timeout=60, env=os_utility_env())
     if trigger.returncode != 0:
         return f"refused: could not run the restart task: {(trigger.stderr or trigger.stdout)[:300]}"
     return "requested"

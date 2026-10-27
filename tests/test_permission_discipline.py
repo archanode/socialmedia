@@ -1348,6 +1348,19 @@ NON_PRODUCTION_DIRS: dict[str, str] = {
         "being material and becomes a package -- move it into one and delete "
         "this entry rather than widening the reason."
     ),
+    "creatives": (
+        "OPERATOR'S MEDIA DROP BOX, not in git (1.7 GB): recordings, music and "
+        "SFX that `config/assets/music.yaml` and `sfx.yaml` point the pipeline "
+        "at as FILES. Its one .py is "
+        "`Gin Rummy Super/video_system/grs_video_builder.py`, the operator's "
+        "reference copy of the renderer as delivered -- and it is NOT what "
+        "runs: `generation/grs_cut._builder` loads the tracked "
+        "`grs_video_builder.py` at the repo root, whose children "
+        "`tests/test_grs_cut.py` pins to a constructed environment. Verified "
+        "2026-10-27: nothing imports anything under `creatives/`.\n\n"
+        "If the pipeline ever loads code from here, it stops being material -- "
+        "move the file into the tree and delete this entry."
+    ),
 }
 
 

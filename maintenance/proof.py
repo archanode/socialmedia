@@ -37,6 +37,7 @@ import pathlib
 from typing import Sequence
 
 from maintenance.guard import REPO_ROOT, check_edit_path
+from ops.child_env import git_env
 from maintenance.schema import MaintenancePatch, ProposedEdit
 
 __all__ = [
@@ -177,11 +178,32 @@ def _run_pytest(root: pathlib.Path, test_path: str, test_name: str) -> tuple[int
     return completed.returncode, (completed.stdout + completed.stderr)[-6000:]
 
 
-def _child_env(root: pathlib.Path) -> dict[str, str]:
-    import os
+#: What the proof's pytest child may see. It runs a test the MODEL wrote, so it
+#: gets nothing of the parent's beyond what Python and the suite need: the
+#: system set, temp dirs, the profile (Python and pytest resolve `~`), and
+#: PROGRAMDATA, where the machine-scoped secret store holds the TEST database's
+#: URI. `MEDIA_DB_SECRET_ENTRY` is deliberately absent, so conftest falls back
+#: to the test entry. Until 2026-10-27 this was `dict(os.environ)`, which handed
+#: the Agent SDK's tokens to model-written code.
+_PYTEST_ALLOWED_ENV: tuple[str, ...] = (
+    "SystemRoot", "SystemDrive", "windir", "COMSPEC", "PATHEXT",
+    "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "TEMP", "TMP",
+    "HOME", "HOMEDRIVE", "HOMEPATH", "USERPROFILE", "USERNAME",
+    "APPDATA", "LOCALAPPDATA", "PROGRAMDATA",
+)
 
-    env = dict(os.environ)
+
+def _child_env(root: pathlib.Path) -> dict[str, str]:
+    from ops.child_env import constructed_env
+
+    env = constructed_env(
+        _PYTEST_ALLOWED_ENV,
+        child="the maintainer's proof test run",
+        why="it executes a model-written test, which must not hold the service's credentials.",
+    )
     env["PYTHONPATH"] = str(root)
+    # A model-written test must never page the operator's phone.
+    env["MEDIA_LIVE_PAGING"] = "0"
     # See `tests/conftest.py::_migrated_database`: the outer session already
     # migrated and holds the suite's advisory lock, so the inner run must not
     # queue behind it.
@@ -322,6 +344,14 @@ def _slug(text: str) -> str:
     return "".join(keep).strip("-")[:60] or "finding"
 
 
+def git_executable() -> str:
+    """git as an absolute path: `git_env()`'s PATH holds System32 and nothing
+    else. The bare name is the last resort, and fails loudly rather than late."""
+    from ops.health import _resolve_git
+
+    return _resolve_git() or "git"
+
+
 def _git(*args: str, check: bool = True) -> str:
     # The service runs as LocalSystem and the repo is owned by the operator, so
     # bare git refuses with "detected dubious ownership" -- every proof failed
@@ -334,11 +364,12 @@ def _git(*args: str, check: bool = True) -> str:
         safe.append(args[1])
     exemptions = [flag for path in safe for flag in ("-c", f"safe.directory={path}")]
     completed = subprocess.run(
-        ["git", *exemptions, *args],
+        [git_executable(), *exemptions, *args],
         cwd=str(REPO_ROOT),
         capture_output=True,
         text=True,
         timeout=120,
+        env=git_env(),
     )
     if check and completed.returncode != 0:
         raise ProofFailed(

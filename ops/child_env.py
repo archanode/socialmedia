@@ -41,8 +41,10 @@ import os
 __all__ = [
     "FFMPEG_ALLOWED_ENV",
     "OS_UTILITY_ALLOWED_ENV",
+    "GIT_ALLOWED_ENV",
     "constructed_env",
     "ffmpeg_env",
+    "git_env",
     "os_utility_env",
 ]
 
@@ -80,6 +82,22 @@ OS_UTILITY_ALLOWED_ENV: tuple[str, ...] = (
     "SystemDrive",
     "windir",
     "PATHEXT",
+)
+
+#: git, as the maintainer runs it to stage, commit and build proof worktrees.
+#:
+#: The OS-utility set plus TEMP/TMP (a commit writes temp files) and the profile
+#: variables, which are how git finds the global config that names the
+#: committer. Without them a commit dies with "Please tell me who you are".
+#: None of them is a credential; the Agent SDK's tokens stay in the parent.
+GIT_ALLOWED_ENV: tuple[str, ...] = (
+    *OS_UTILITY_ALLOWED_ENV,
+    "TEMP",
+    "TMP",
+    "HOME",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "USERPROFILE",
 )
 
 
@@ -138,6 +156,16 @@ def ffmpeg_env() -> dict[str, str]:
         FFMPEG_ALLOWED_ENV,
         child="the ffmpeg subprocess",
         why="ffmpeg reads and writes files and needs no credential at all.",
+    )
+
+
+def git_env() -> dict[str, str]:
+    """The environment for a git child. Pair it with an ABSOLUTE git path:
+    the constructed PATH holds System32 and nothing else."""
+    return constructed_env(
+        GIT_ALLOWED_ENV,
+        child="the git subprocess",
+        why="git reads the repository and its own config, and needs no credential.",
     )
 
 

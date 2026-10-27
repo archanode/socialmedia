@@ -54,3 +54,6 @@ tests/fixtures/generation/qa/hazard_minor.jpg
 # config/assets/guides/ is what the system reads and IS tracked; the source
 # PDFs are large binaries and follow the same rule as the brand-kit PSDs.
 guides/**/*.pdf
+
+# Operator media drop box (recordings, music, SFX) -- read as files, never committed.
+creatives/

@@ -70,6 +70,7 @@ from typing import Any
 import psycopg
 
 from db.client import log_event
+from ops.child_env import ffmpeg_env
 from orchestrator.reaper import DEFAULT_STALE_AFTER_MINUTES
 
 logger = logging.getLogger(__name__)
@@ -2185,6 +2186,7 @@ def _media_problem(path: str, kind: str) -> str | None:
                     "-show_streams", "-show_format", str(target),
                 ],
                 capture_output=True, text=True, timeout=120,
+                env=ffmpeg_env(),
             )
         except Exception as exc:  # noqa: BLE001 - a probe that cannot run is not a verdict
             logger.warning("ffprobe unavailable for %s: %s", target.name, type(exc).__name__)

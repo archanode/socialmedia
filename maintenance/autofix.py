@@ -294,8 +294,17 @@ def gather_sources(finding: Any) -> dict[str, str]:
 
 
 def _git(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", *args], cwd=str(REPO_ROOT), capture_output=True,
-                          text=True, timeout=120)
+    # Same three properties as `proof._git`: an absolute git, a constructed
+    # environment (the parent holds the Agent SDK's credentials), and the
+    # per-command safe.directory without which git refuses an operator-owned
+    # repo under LocalSystem -- this function lacked it until 2026-10-27.
+    from maintenance.proof import git_executable
+    from ops.child_env import git_env
+
+    return subprocess.run(
+        [git_executable(), "-c", f"safe.directory={REPO_ROOT}", *args],
+        cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=120, env=git_env(),
+    )
 
 
 def apply_and_commit(patch: Any, proof: Any) -> tuple[bool, str]:

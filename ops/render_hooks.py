@@ -32,6 +32,7 @@ import time
 import urllib.request
 
 from generation import treatment
+from generation.briefs import build_generation_brief
 
 #: What the hook is rendered as. `duration=5` and then trimmed to 3.0s by the
 #: stitch: the vendor's shortest setting overshoots the operator's "only 2-3
@@ -101,13 +102,13 @@ def render_missing(asset_slug: str, *, dry_run: bool = False) -> int:
 
 
 def _render_one(cli, hook, path: pathlib.Path) -> pathlib.Path:
+    # Through the builder, never a dict literal (REQ-025): it is the one place
+    # the text-render deny-list is checked, and a hook prompt is a free-form
+    # scene like any other. Same dict shape as before, so the cache is unaffected.
     response = cli.submit(
-        {
-            "job_type": JOB_TYPE,
-            "prompt": hook.prompt,
-            "aspect_ratio": ASPECT,
-            "duration": DURATION,
-        }
+        build_generation_brief(
+            JOB_TYPE, hook.prompt, aspect_ratio=ASPECT, duration=DURATION
+        )
     )
     job_id = response["job_ids"][0]
     for _ in range(POLL_ATTEMPTS):

@@ -48,6 +48,7 @@ import subprocess
 from typing import Any, Callable
 
 from generation import compliance
+from ops.child_env import ffmpeg_env
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 PREFIX = "tpl"
@@ -271,6 +272,7 @@ def _frame(asset_slug: str, file: str, t: float, out: pathlib.Path) -> pathlib.P
         [str(FFMPEG), "-v", "error", "-y", "-ss", f"{t}", "-i", str(gp.directory / "video" / file),
          "-frames:v", "1", str(out)],
         check=True, capture_output=True, timeout=120,
+        env=ffmpeg_env(),
     )
     return out
 

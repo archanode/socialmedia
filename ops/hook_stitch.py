@@ -50,6 +50,7 @@ import pathlib
 import subprocess
 
 from ops.install_ffmpeg import FFMPEG, FFPROBE
+from ops.child_env import ffmpeg_env
 
 __all__ = [
     "HOOK_MAX_SECONDS",
@@ -108,6 +109,7 @@ def probe(path: pathlib.Path | str) -> dict:
             "-show_streams", "-show_format", str(path),
         ],
         capture_output=True, text=True, timeout=120,
+        env=ffmpeg_env(),
     )
     if result.returncode != 0:
         raise StitchFailed(f"ffprobe refused {pathlib.Path(path).name}: {result.stderr[:200]}")
@@ -263,6 +265,7 @@ def stitch_hook_before(
             str(out_path),
         ],
         capture_output=True, text=True, timeout=600,
+        env=ffmpeg_env(),
     )
     if result.returncode != 0:
         raise StitchFailed(f"ffmpeg failed: {result.stderr[-600:]}")

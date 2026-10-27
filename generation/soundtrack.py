@@ -36,6 +36,8 @@ from typing import Any
 
 import yaml
 
+from ops.child_env import ffmpeg_env
+
 log = logging.getLogger(__name__)
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
@@ -137,13 +139,13 @@ def _probe(path: pathlib.Path) -> tuple[float, bool, float]:
     ffmpeg, ffprobe = _ffmpeg()
     info = json.loads(subprocess.run(
         [ffprobe, "-v", "error", "-show_entries", "stream=codec_type:format=duration", "-of", "json", str(path)],
-        capture_output=True, text=True, check=True, timeout=60).stdout)
+        capture_output=True, text=True, check=True, timeout=60, env=ffmpeg_env()).stdout)
     duration = float(info.get("format", {}).get("duration") or 0)
     has_audio = any(s.get("codec_type") == "audio" for s in info.get("streams", []))
     mean = -91.0
     if has_audio:
         err = subprocess.run([ffmpeg, "-hide_banner", "-i", str(path), "-vn", "-af", "volumedetect", "-f", "null", "-"],
-                             capture_output=True, text=True, timeout=120).stderr
+                             capture_output=True, text=True, timeout=120, env=ffmpeg_env()).stderr
         for line in err.splitlines():
             if "mean_volume:" in line:
                 try:
@@ -182,7 +184,7 @@ def add(video: pathlib.Path, out: pathlib.Path, *, asset_slug: str, seed: str) -
         subprocess.run([ffmpeg, "-v", "error", "-y", "-i", str(video), "-ss", f"{start:.2f}", "-i", str(track.path),
                         "-filter_complex", graph, "-map", "0:v", "-map", "[a]", "-c:v", "copy",
                         "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-shortest", "-movflags", "+faststart",
-                        str(out)], check=True, capture_output=True, timeout=300)
+                        str(out)], check=True, capture_output=True, timeout=300, env=ffmpeg_env())
         return {"track": track.id, "mood": track.mood, "start_s": round(start, 2),
                 "mode": "bed" if bed else "solo", "gain_db": gain,
                 "source_audio": "dropped" if replaced and has_audio else "kept" if bed else "none"}

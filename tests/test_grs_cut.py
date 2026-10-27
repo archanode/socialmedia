@@ -229,3 +229,30 @@ def test_blocked_words_on_screen_refuse_the_plan():
     with pytest.raises(grs_cut.CutUnavailable, match="one more hand"):
         grs_cut._require_clean_on_screen(SLUG, ["POV: just ONE more hand"])
     grs_cut._require_clean_on_screen(SLUG, ["Can you beat Rosanna?"])
+
+
+def test_the_renderer_never_hands_ffmpeg_the_orchestrators_environment():
+    """
+    WR-06 for a file the tripwire cannot see. `grs_video_builder.py` sits at the
+    repo root, outside every package `test_no_text_render_bypass` scans, and
+    `_builder` runs it INSIDE the orchestrator, so its ffmpeg children inherited
+    the Agent SDK's tokens on every cut until 2026-10-27.
+    """
+    import ast
+
+    from ops.child_env import FFMPEG_ALLOWED_ENV
+
+    builder = grs_cut._builder("ginrummysuper")
+    assert builder.CHILD_ENV is not None
+    assert set(builder.CHILD_ENV) <= set(FFMPEG_ALLOWED_ENV) | {"PATH"}
+
+    source = pathlib.Path(builder.__file__).read_text(encoding="utf-8")
+    runs = [
+        node for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+        and node.func.attr in {"run", "Popen", "check_output", "call"}
+        and getattr(node.func.value, "id", None) == "subprocess"
+    ]
+    assert runs, "the scan found no subprocess call in the renderer -- the scan is broken"
+    missing = [n.lineno for n in runs if not any(k.arg == "env" for k in n.keywords)]
+    assert not missing, f"grs_video_builder.py launches without env= at lines {missing}"

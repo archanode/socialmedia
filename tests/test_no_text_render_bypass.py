@@ -48,7 +48,13 @@ REPO_ROOT = settings.REPO_ROOT
 #: constructed-environment scan below was reporting green on a package that
 #: launched two unallowlisted children per video, and the list said so in a
 #: comment nobody re-read. That is the failure mode an inclusion list has.
-SCANNED_PACKAGES = ("generation", "ops", "orchestrator")
+#:
+#: `strategy` joined on 2026-10-27. It was excluded on the checkable ground that
+#: nothing under it imported `generation`; `strategy/cross_promo.py` (b89437e,
+#: 2026-10-21) now builds its promo images through `generation.grs_image_lane`,
+#: and `test_a_phase_five_package_cannot_reach_a_renderer` turned red as it was
+#: written to.
+SCANNED_PACKAGES = ("generation", "ops", "orchestrator", "strategy")
 
 #: The single sanctioned prompt constructor.
 BUILDER = "build_generation_brief"
@@ -315,7 +321,14 @@ def _subprocess_launches(tree: ast.AST) -> list[ast.Call]:
 #: the tailscale binary to report its bind IP -- a fixed argv that reads no
 #: credential, and it builds its environment from `os_utility_env` (2026-09-12),
 #: so the child inherits none of the SDK's tokens.
-ENV_SCANNED_PACKAGES = ("dashboard", "generation", "ops", "orchestrator", "research")
+#: `maintenance` joined on 2026-10-27: the maintainer runs `git` to stage and
+#: commit its own patches and `pytest` to prove them, and the pytest child runs
+#: MODEL-WRITTEN test code -- the child in this tree with the strongest reason
+#: never to hold the Agent SDK's tokens. Both build their environment by
+#: allowlist (`ops.child_env.git_env`, `maintenance.proof._PYTEST_ALLOWED_ENV`).
+ENV_SCANNED_PACKAGES = (
+    "dashboard", "generation", "maintenance", "ops", "orchestrator", "research",
+)
 
 
 def _first_party_packages() -> set[str]:
@@ -344,7 +357,10 @@ def packages_with_a_subprocess_launcher() -> dict[str, list[str]]:
     ACL.
     """
     found: dict[str, list[str]] = {}
-    for package in sorted(_first_party_packages() - {"tests"}):
+    # `creatives/` is the operator's media drop box, not in git: its one .py is
+    # a reference copy of the renderer, and the copy the pipeline runs is the
+    # tracked root `grs_video_builder.py`, pinned by `tests/test_grs_cut.py`.
+    for package in sorted(_first_party_packages() - {"tests", "creatives"}):
         for path in sorted((REPO_ROOT / package).rglob("*.py")):
             for call in _subprocess_launches(parse(path)):
                 found.setdefault(package, []).append(
@@ -692,22 +708,6 @@ def test_the_scanned_package_list_has_not_drifted():
         # not here.
         "research",
         "site",
-        # Phase 5's strategy cascade. Irrelevant on a CHECKABLE ground, proved
-        # by `test_the_strategy_package_cannot_reach_a_renderer` below rather
-        # than asserted here: no module under `strategy/` imports `generation`
-        # at all, so it cannot compose a generation prompt or hand text to an
-        # image or video model even by accident. What it produces is JSON --
-        # constraints, hypotheses, tactics -- and `content_attributes` rows.
-        #
-        # Revisit the moment a `content_attributes` value or a tactic's
-        # `mechanism` reaches `build_generation_brief`. That is a plausible
-        # future: the calendar's attribute values are MODEL-CHOSEN vocabulary
-        # strings, and a later phase wiring "this slot is a question hook about
-        # X" into a per-post brief is the obvious next step. On that day
-        # `strategy` moves into SCANNED_PACKAGES; it is out today because the
-        # import graph says the path does not exist, not because nobody thought
-        # it might.
-        "strategy",
         "tests",
         "tools",
         # Phase 4's scraper worker. Irrelevant on a checkable ground: it holds
@@ -730,6 +730,18 @@ def test_the_scanned_package_list_has_not_drifted():
         # Revisit if anything under it is ever imported by the pipeline; at
         # that point it is a package and belongs in a scan, not in this list.
         "clickbid",
+        # The maintainer (2026-09-23). Irrelevant on the same CHECKABLE ground
+        # as `learning` and `community`, proved by the parametrized test below:
+        # nothing under `maintenance/` imports `generation`. It diagnoses
+        # health findings and writes CODE patches through `guard.py`, whose
+        # denylist already covers `generation/compliance.py` and `qa_gates.py`;
+        # it never composes a generation request.
+        "maintenance",
+        # The operator's media drop box (not in git). Its one .py is a reference
+        # copy of the renderer; the one the pipeline runs is the tracked
+        # `grs_video_builder.py` at the repo root. Nothing imports `creatives/`.
+        # Same revisit rule as `clickbid` above.
+        "creatives",
     }
     unaccounted = on_disk - set(SCANNED_PACKAGES) - irrelevant
     assert not unaccounted, (
@@ -739,11 +751,11 @@ def test_the_scanned_package_list_has_not_drifted():
     )
 
 
-@pytest.mark.parametrize("package", ["strategy", "learning", "community"])
+@pytest.mark.parametrize("package", ["learning", "community", "maintenance"])
 def test_a_phase_five_package_cannot_reach_a_renderer(package: str):
     """
-    The checkable ground for excluding the three Phase 5 packages from this
-    tripwire.
+    The checkable ground for excluding the Phase 5 packages from this
+    tripwire. (`strategy` was the third until it began importing `generation`.)
 
     The exclusion notes above claim neither package can hand text to an image or
     video model. This is that claim as a test rather than as a comment, because

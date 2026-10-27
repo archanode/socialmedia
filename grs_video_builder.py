@@ -136,6 +136,10 @@ HERE = Path(__file__).resolve().parent
 # ffmpeg on it. Overridable with the environment variables below.
 FFMPEG_BIN = os.environ.get("GRS_FFMPEG", "ffmpeg")
 FFPROBE_BIN = os.environ.get("GRS_FFPROBE", "ffprobe")
+# The environment ffmpeg/ffprobe run with. None (inherit) for a standalone run;
+# the pipeline's `generation/grs_cut.py` sets a constructed one, because there
+# this file runs inside the orchestrator, which holds the Agent SDK's tokens.
+CHILD_ENV: dict[str, str] | None = None
 FONT_CANDIDATES = [
     HERE / "assets" / "fonts" / "Poppins-Bold.ttf",
     Path("C:/Windows/Fonts/arialbd.ttf"),
@@ -157,7 +161,7 @@ def find_font(user_font: str | None) -> str:
 
 
 def run(cmd: list[str], cwd: str | None = None) -> None:
-    proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=CHILD_ENV)
     if proc.returncode != 0:
         sys.stderr.write("\n".join(proc.stderr.splitlines()[-25:]) + "\n")
         raise RuntimeError(f"ffmpeg failed: {' '.join(cmd[:6])} ...")
@@ -167,7 +171,7 @@ def probe(path: str) -> dict:
     out = subprocess.run(
         [FFPROBE_BIN, "-v", "error", "-show_entries",
          "stream=codec_type,width,height:format=duration", "-of", "json", path],
-        capture_output=True, text=True, check=True).stdout
+        capture_output=True, text=True, check=True, env=CHILD_ENV).stdout
     j = json.loads(out)
     v = next((s for s in j["streams"] if s["codec_type"] == "video"), None)
     if v is None:

@@ -56,6 +56,7 @@ import subprocess
 from typing import Any, Sequence
 
 from generation import compliance
+from ops.child_env import ffmpeg_env
 
 __all__ = [
     "CUT_JOB_TYPE",
@@ -373,6 +374,10 @@ def _builder(asset_slug: str) -> Any:
     spec.loader.exec_module(module)
     module.FFMPEG_BIN = str(FFMPEG)
     module.FFPROBE_BIN = str(FFPROBE)
+    # It runs in THIS process, so its ffmpeg children would otherwise inherit
+    # the orchestrator's environment (WR-06). The tripwire scans packages and
+    # cannot see a root-level file, so `tests/test_grs_cut.py` pins this.
+    module.CHILD_ENV = ffmpeg_env()
     return module
 
 
@@ -447,6 +452,7 @@ def verify_qr(video: pathlib.Path, link: str, *, at_s: Sequence[float]) -> None:
                 [str(FFMPEG), "-v", "error", "-y", "-ss", f"{max(0.0, t):.2f}",
                  "-i", str(video), "-frames:v", "1", str(frame)],
                 check=True, capture_output=True, timeout=120,
+                env=ffmpeg_env(),
             )
             found = [r.text for r in zxingcpp.read_barcodes(Image.open(frame))]
             if link not in found:
