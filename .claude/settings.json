@@ -1,10 +1,8 @@
 {
-  "enabledPlugins": {
-    "superpowers@superpowers-dev": false,
-    "gsd-core@gsd-core": true,
-    "caveman@caveman": false
-  },
   "permissions": {
     "deny": []
+  },
+  "enabledPlugins": {
+    "caveman@caveman": false
   }
 }
