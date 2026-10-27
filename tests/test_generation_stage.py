@@ -1933,6 +1933,50 @@ def test_the_copy_attributes_reach_the_copywriter(
     assert seen[0]["length_bucket"] == "short"
 
 
+def test_the_ugc_copy_note_survives_a_screen_creative(
+    seeded, db_conn, background, tmp_path, monkeypatch
+):
+    """
+    A UGC post shows the real screen, so it nearly always takes the creative
+    branch -- which used to rebuild the brief from `brief.occasion_brief` and
+    drop the note that forbids testimony in a generated person's mouth.
+    """
+    from generation import gameplay, ugc
+
+    db_conn.execute(
+        "INSERT INTO content_attributes (content_item_id, hook_type, format, "
+        "topic_cluster, cta_type, length_bucket, time_block, template_id) "
+        "VALUES (%s, 'question', 'feed_image', 'rules_strategy', 'comment', "
+        "'short', 'evening', 'ugc')",
+        (seeded["item_id"],),
+    )
+    monkeypatch.setattr(
+        gameplay,
+        "creative_for",
+        lambda item_id, slug: gameplay.Creative(
+            path=tmp_path / "screen.png", shows="menu", description="the game's main menu"
+        ),
+    )
+    briefed = dataclasses.replace(BRIEF, shows_gameplay=True)
+    seen: list[dict] = []
+
+    def recording_copywriter(conn, **kwargs):
+        seen.append(kwargs)
+        return FakeCopy()
+
+    tick(
+        db_conn,
+        seeded,
+        StagePort(background),
+        tmp_path,
+        brief_for=lambda conn, item: briefed,
+        copywriter=recording_copywriter,
+    )
+    assert seen, "the copywriter was never called"
+    assert ugc.COPY_NOTE in seen[0]["occasion_brief"]
+    assert "ON THE SCREEN IN THIS POST: the game's main menu" in seen[0]["occasion_brief"]
+
+
 def test_art_directed_brief_threads_attributes_and_caption_lines(monkeypatch):
     """
     `PostBrief` -> `ItemBrief`, field for field: the shot list, the burned

@@ -579,3 +579,18 @@ open_questions:
   - "A higher-resolution E4 mark (the app's is 196x136) for a sharper logo lockup."
   - "TikTok / YouTube handles, if E4 wants them."
   - "Russian-language posts? The site is EN + RU; posts are English only for now."
+
+# UGC FORMAT FAMILY -- operator 2026-10-26 (generation/ugc.py,
+# config/assets/guides/_shared/ugc-video.md). An item is UGC when its
+# content_attributes.template_id is exactly `ugc`; this block makes the
+# generation stage SELECT a deterministic share of this asset's eligible
+# video items for it. A UGC item skips the cut / motion / treated lanes and is
+# built by the art-directed lane with the UGC charter (faces allowed, adults
+# 30+ stated explicitly, scenes never testimony). `enabled: false` stops
+# selection; hand-marked items (ops/mark_ugc.py) are UGC either way.
+# Each UGC video is 3-6 generated clips (~40-60 Higgsfield credits).
+ugc_video:
+  enabled: true
+  share: 0.20
+  # Calm-coach brand: dramatised parent / adult-learner scenes only (playbook 11.4).
+  formats: [reel, story_video, video, native_video]

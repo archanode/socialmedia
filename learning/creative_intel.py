@@ -102,6 +102,10 @@ def _scored_posts(conn: Any, asset_id: int) -> list[dict[str, Any]]:
 
 def _family(template_id: str | None) -> str:
     t = str(template_id or "")
+    # The UGC format family (generation/ugc.py): one family of its own, so its
+    # posts are compared as a group rather than lost among the untemplated.
+    if t.strip().lower() == "ugc":
+        return "video:ugc"
     if t.startswith("tpl:"):
         return "image:" + t.split(":")[1]
     if t[:1] == "B" and ":" in t:

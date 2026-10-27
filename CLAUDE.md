@@ -284,6 +284,21 @@ the learning loop via `/creative-intel` (`learning/creative_intel.py`), never to
 Organic only until a UA pipeline exists; the Meta ads token is stored for that and is read-only by
 policy.
 
+**UGC format family, gated on `content_attributes.template_id = 'ugc'` (operator 2026-10-26).**
+People on camera, playing and reacting in social scenes. `generation/ugc.py` is the gate; read its
+docstring before touching any of this. For a `ugc` item ONLY: it skips the drawn/cut/template/
+motion/treated lanes and is built by the art-directed lane; the Art Director gets
+`art_direction._UGC_DIRECTION_CHARTER` (derived from the standing charter at import with the
+"NO FACES IN VIDEO" sections replaced -- it raises at import if the spans drift), plus the family
+playbook `config/assets/guides/_shared/ugc-video.md` and a scope note on `topics_off_limits`; the
+minor-word scan accepts in-laws and explicitly adult relatives; the copywriter gets `ugc.COPY_NOTE`;
+and `generation/sfx.py` mixes beat effects (hook/transition/payoff/CTA, `config/assets/sfx.yaml`,
+Mixkit) AFTER the soundtrack. Selection: each asset's `ugc_video` block (share of eligible video
+items); forcing: `python -m ops.mark_ugc`. **Not lifted, deliberately:** the vision safety gate,
+compliance filters, REQ-002 disclosure, the real-capture screen rule, REQ-026 audio rights, the spend
+cap. A generated person plays a scene and never testifies. Evidence: `research/ugc-virality-brief-
+2026-10.md`; wiring: `docs/UGC_INTEGRATION.md`; tests: `tests/test_ugc_family.py`, `tests/test_sfx.py`.
+
 ## Build order is not negotiable
 
 Phases 1–7 in `.planning/ROADMAP.md`, verbatim from `GSD_KICKOFF.md` §4.

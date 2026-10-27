@@ -80,6 +80,7 @@ from generation import (
     grs_image_lane,
     pipeline,
     treatment,
+    ugc,
 )
 from generation import text_overlays
 from generation.qa_gates import (
@@ -758,7 +759,21 @@ def run_generation_stage(
         # stale pending brief from before this asset was treated would
         # otherwise hold the item forever waiting on a script that no longer
         # describes what the lane builds.
-        treated = treatment.treats(asset_slug, item["kind"])
+        # -- THE UGC GATE (operator, 2026-10-26; generation/ugc.py) ----------
+        #
+        # Decided FIRST, before every lane below, because every one of those
+        # lanes would otherwise claim the item: the cut lane takes every video
+        # of an asset with a `video_cut` block, the motion and treated lanes take
+        # ClickBid's -- and none of them can put a person on screen. A UGC item
+        # is built only by the art-directed lane, so it skips straight to it.
+        #
+        # `claim` returns True for an item already marked `ugc` (by hand, or by
+        # an earlier tick) and for one the asset's `ugc_video` share selects
+        # now, writing the mark before anything else runs so a crash resumes
+        # the same choice. Every other item: False, nothing written, and the
+        # routing below is exactly what it was.
+        ugc_item = ugc.claim(conn, item, asset_slug)
+        treated = not ugc_item and treatment.treats(asset_slug, item["kind"])
         stored = brief_record(conn, item["id"])
         if (
             not treated
@@ -782,7 +797,7 @@ def run_generation_stage(
         # is not one of them, so a `reel` whose format somehow appeared in the
         # list falls through to the vendor lane rather than being silently
         # turned into a still.
-        if item["kind"] == "image" and str(
+        if not ugc_item and item["kind"] == "image" and str(
             item.get("format") or ""
         ).strip().lower() in puzzle_formats:
             _draw_puzzle_item(
@@ -807,7 +822,7 @@ def run_generation_stage(
         # built by the operator's renderer. Nothing is generated, so there is
         # nothing for the Art Director to describe -- the treated lane's
         # argument -- and the copywriter is still called, inside the helper.
-        if grs_cut.cuts(asset_slug, item["kind"]):
+        if not ugc_item and grs_cut.cuts(asset_slug, item["kind"]):
             _build_cut_item(
                 conn,
                 stage_id,
@@ -831,7 +846,7 @@ def run_generation_stage(
         # instead of one concept forever. The rotation picks; drawn templates
         # are built here. A vendor template (the capped phone-in-hand) returns
         # False and falls through to the art-directed lane below, unchanged.
-        if grs_image_lane.handles(asset_slug, item["kind"]) and _build_template_item(
+        if not ugc_item and grs_image_lane.handles(asset_slug, item["kind"]) and _build_template_item(
             conn,
             stage_id,
             item,
@@ -855,7 +870,7 @@ def run_generation_stage(
         # `video_motion` block, so removing it (or `enabled: false`) returns
         # ClickBid video to the treated lane below with no code change. Images
         # never reach here (`handles` is video-only) and keep the treated lane.
-        if clickbid_motion.handles(asset_slug, item["kind"]):
+        if not ugc_item and clickbid_motion.handles(asset_slug, item["kind"]):
             _build_motion_item(
                 conn,
                 stage_id,
@@ -1014,9 +1029,16 @@ def run_generation_stage(
             else None
         )
         occasion_brief = brief.occasion_brief
+        # The UGC family's caption rules, appended for a `ugc` post only. Kept
+        # free of every asset's blocked terms (tests/test_ugc_family.py),
+        # because this string is scanned by `refuse_blocked_brief` too.
+        if ugc.is_ugc(item.get("template_id")):
+            occasion_brief = f"{occasion_brief}\n\n{ugc.COPY_NOTE}"
         if creative is not None and creative.description:
+            # From `occasion_brief`, not `brief.occasion_brief`: the UGC note
+            # above is already on it, and a UGC post shows the real screen.
             occasion_brief = (
-                f"{brief.occasion_brief}\n\n"
+                f"{occasion_brief}\n\n"
                 f"ON THE SCREEN IN THIS POST: {creative.description}"
             )
             if creative.must_include:
@@ -2889,7 +2911,7 @@ def _claimable_items(
     """
     rows = conn.execute(
         """
-        SELECT i.id, i.uuid::text, i.kind, i.status, a.format
+        SELECT i.id, i.uuid::text, i.kind, i.status, a.format, a.template_id, i.tactic_id
           FROM content_items i
           -- LEFT, not INNER. An item with no attributes row is refused later
           -- by name (`art_direction`'s `DirectionInputMissing`), and an inner
@@ -2929,6 +2951,13 @@ def _claimable_items(
             # Carried so the stage can route on it without a second query per
             # item, which is what the docstring above is about.
             "format": r[4],
+            # For the UGC gate (`ugc.claim`), on the same row for the same
+            # reason: routing must not cost a second query per item.
+            "template_id": r[5] if len(r) > 5 else None,
+            # Also for the UGC gate: an item with no tactic cannot be art
+            # directed (`load_direction` joins through it), so selection skips
+            # it rather than routing it to a lane that will refuse it.
+            "tactic_id": r[6] if len(r) > 6 else None,
         }
         for r in rows
     ]

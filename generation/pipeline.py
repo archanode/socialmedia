@@ -1101,6 +1101,9 @@ def generate_variant(
             render_path=downloaded[0] if downloaded else None,
         )
 
+    # The cut's shot lengths, in the order they play, for `_with_sfx`: the
+    # beat effects fire on the cut's own boundaries. Empty for a still.
+    shot_durations: list[float] = []
     if kind == "video":
         plan = assembly.AssemblyPlan(
             clips=tuple(downloaded),
@@ -1127,6 +1130,7 @@ def generate_variant(
                 # drift from, so the fallback is not a compromise here.
                 windows = assembly.even_caption_windows(caption_lines, total)
             plan = dataclasses.replace(plan, captions=windows)
+        shot_durations = [assembly.duration_of(clip) for clip in plan.ordered_clips()]
         assembled = assembly.assemble(
             plan, work / f"cut-{job_id}.mp4", work_dir=work / "assembly"
         )
@@ -1163,6 +1167,16 @@ def generate_variant(
     # into a generation outage for work that never needed the record.
     if kind == "video":
         rendered = _with_soundtrack(conn, rendered, asset_id=asset_id, seed=str(variant_id))
+        # AFTER the soundtrack, never before: `music_only` brands drop a
+        # video's own audio, so effects mixed first would be thrown away.
+        rendered = _with_sfx(
+            conn,
+            rendered,
+            asset_id=asset_id,
+            content_item_id=content_item_id,
+            seed=str(variant_id),
+            shot_durations=shot_durations,
+        )
 
     verdicts = qa_gates.run_gates(
         rendered,
@@ -2447,6 +2461,45 @@ def _with_soundtrack(conn: Any, rendered: pathlib.Path, *, asset_id: int, seed: 
     if info is None:
         return rendered
     _log_event(conn, "generation.soundtrack", asset_id=asset_id, variant_seed=seed, **info)
+    return out
+
+
+def _with_sfx(
+    conn: Any,
+    rendered: pathlib.Path,
+    *,
+    asset_id: int,
+    content_item_id: int,
+    seed: str,
+    shot_durations: Sequence[float],
+) -> pathlib.Path:
+    """
+    The video with its beat sound effects (`generation.sfx`), or unchanged.
+
+    Operator 2026-10-26: hook, transition, payoff and CTA samples on UGC posts.
+    Only for a template family `config/assets/sfx.yaml` lists -- today `ugc`
+    alone -- so every other video is byte-for-byte what it was. One query for
+    the family and the slug together. Recorded as an event; never a reason to
+    lose the post.
+    """
+    if not shot_durations:
+        return rendered
+    from generation import sfx
+
+    row = conn.execute(
+        "SELECT a.slug, ca.template_id FROM content_items i "
+        "JOIN assets a ON a.id = i.asset_id "
+        "LEFT JOIN content_attributes ca ON ca.content_item_id = i.id "
+        "WHERE i.id = %s",
+        (content_item_id,),
+    ).fetchone()
+    if row is None or not sfx.applies_to(row[1]):
+        return rendered
+    out = rendered.with_name(f"{rendered.stem}-sfx{rendered.suffix}")
+    info = sfx.add(rendered, out, asset_slug=str(row[0]), seed=seed, shot_durations=shot_durations)
+    if info is None:
+        return rendered
+    _log_event(conn, "generation.sfx", asset_id=asset_id, variant_seed=seed, **info)
     return out
 
 

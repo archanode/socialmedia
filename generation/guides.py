@@ -48,11 +48,15 @@ __all__ = [
     "LANES",
     "PLAYBOOK_CLOSE",
     "PLAYBOOK_OPEN",
+    "UGC_CLOSE",
+    "UGC_OPEN",
     "craft_block",
     "craft_for",
     "guide_block",
     "guide_for",
     "has_guide",
+    "ugc_block",
+    "ugc_for",
 ]
 
 #: Delimiters around the operator's document, and they are load-bearing
@@ -214,5 +218,69 @@ def craft_block(asset_slug: str) -> str:
             CRAFT_OPEN,
             refuse_delimiter_forgery(text, where=f"{asset_slug} craft notes"),
             CRAFT_CLOSE,
+        ]
+    )
+
+
+# ---------------------------------------------------------------------------
+# The UGC format family (operator 2026-10-26, generation/ugc.py)
+# ---------------------------------------------------------------------------
+#
+# ONE shared document for every asset, injected only for a post whose
+# `content_attributes.template_id` is `ugc`. It sits BELOW the asset's own
+# video playbook and ABOVE the craft notes -- the authority order the document
+# states about itself -- and it carries no performance numbers
+# (`tests/test_ugc_family.py` holds that, with `test_craft_guide`'s shapes).
+#
+# Shared rather than per asset because the per-asset differences live INSIDE
+# it (its Part 11 overlays), read against each asset's own compliance record,
+# which still outranks it.
+
+UGC_OPEN = "<<<UGC-FAMILY>>>"
+UGC_CLOSE = "<<<END-UGC-FAMILY>>>"
+UGC_PATH = SHARED_DIR / "ugc-video.md"
+
+
+def ugc_for() -> str:
+    """The UGC family playbook, or "" when the file is missing or unreadable."""
+    try:
+        if not UGC_PATH.is_file():
+            return ""
+        return UGC_PATH.read_text(encoding="utf-8").strip()
+    except Exception:  # noqa: BLE001 - a missing playbook is not a failed post
+        return ""
+
+
+def ugc_block(asset_slug: str) -> str:
+    """
+    The UGC family framed for the Art Director's prompt, or "".
+
+    The framing names the asset so the model goes to ITS overlay, restates the
+    authority order, and says the one thing a model is most likely to get
+    wrong: the people in these videos are acting scenes, never testifying.
+    """
+    text = ugc_for()
+    if not text:
+        return ""
+    return "\n".join(
+        [
+            f"## The UGC video format family -- this post is in it ({asset_slug})",
+            "",
+            "This post's template is `ugc`: people on camera, playing, reacting, "
+            "competing, in an everyday social situation. The document below is the "
+            "operator's playbook for that family. It sits BELOW this asset's own "
+            "video playbook above and ABOVE the craft notes; it never overrides the "
+            "compliance record or the safety rules.",
+            "",
+            f"Go to its per-asset overlay for `{asset_slug}` (Part 11) before you "
+            "choose a scenario, and choose one from its library (Part 4) rather "
+            "than inventing a shape. Every person you generate plays a SCENE "
+            "(source C in its Part 1): never a review, an endorsement or a "
+            "first-person claim of real experience. Part 13b maps its script "
+            "template onto the brief you return.",
+            "",
+            UGC_OPEN,
+            refuse_delimiter_forgery(text, where=f"{asset_slug} ugc family playbook"),
+            UGC_CLOSE,
         ]
     )

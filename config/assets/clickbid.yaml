@@ -1937,3 +1937,20 @@ video_motion:
         - {scene: 0, dur: 2.0}
         - {scene: 1, dur: 4.0}
         - {scene: 3, dur: 4.5}
+
+# UGC FORMAT FAMILY -- operator 2026-10-26 (generation/ugc.py,
+# config/assets/guides/_shared/ugc-video.md). An item is UGC when its
+# content_attributes.template_id is exactly `ugc`; this block makes the
+# generation stage SELECT a deterministic share of this asset's eligible
+# video items for it. A UGC item skips the cut / motion / treated lanes and is
+# built by the art-directed lane with the UGC charter (faces allowed, adults
+# 30+ stated explicitly, scenes never testimony). `enabled: false` stops
+# selection; hand-marked items (ops/mark_ugc.py) are UGC either way.
+# Each UGC video is 3-6 generated clips (~40-60 Higgsfield credits).
+ugc_video:
+  enabled: true
+  share: 0.15
+  # Lower on purpose: in this category the viewer starts by assuming a scam, and a
+  # dramatised scene may show the MECHANIC only -- never a payout or a reaction to
+  # money (playbook 11.5). Raise it only on measured evidence.
+  formats: [reel, story_video, video, native_video]

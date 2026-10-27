@@ -94,7 +94,7 @@ from pydantic import Field, StringConstraints, TypeAdapter
 
 from agents.roster import spec_for
 from agents.schemas import StageOutput
-from generation import compliance, gameplay, guides, text_overlays
+from generation import compliance, gameplay, guides, text_overlays, ugc
 from research.digest import SingleLine, refuse_delimiter_forgery
 from strategy.cascade import bounded_specialist_call
 
@@ -300,6 +300,12 @@ class ItemDirection:
     #: which is why the SETTING guidance below had to hardcode one asset's
     #: examples to say anything concrete at all.
     topics_off_limits: tuple[str, ...] = ()
+    #: `content_attributes.template_id`, carried for ONE decision: whether
+    #: this post is in the UGC format family (`generation/ugc.py`), which
+    #: swaps the charter (`charter_for`), adds the family playbook to the
+    #: prompt and scopes the minor-word scan. None for every other post, so
+    #: every other post is directed exactly as before.
+    template_id: str | None = None
 
 
 #: One actionable lesson per gate that a re-render cannot fix by luck alone --
@@ -624,7 +630,8 @@ def load_direction(conn: Any, content_item_id: int) -> ItemDirection:
                (SELECT t3.mechanism FROM tactics t3
                  WHERE t3.strategy_id = s.id AND t3.owner_agent = 'designer'
                  ORDER BY t3.id DESC LIMIT 1),
-               s.constraints_json -> 'visual'
+               s.constraints_json -> 'visual',
+               at.template_id
           FROM content_items i
           JOIN assets a ON a.id = i.asset_id
           JOIN tactics t ON t.id = i.tactic_id
@@ -703,6 +710,9 @@ def load_direction(conn: Any, content_item_id: int) -> ItemDirection:
         asset_name=str(record.get("name") or ""),
         vertical=str(record.get("vertical") or ""),
         topics_off_limits=tuple(rules.topics_off_limits),
+        # Length-guarded: a hand-built row in an older test carries sixteen
+        # columns, and "no template recorded" is exactly what that means.
+        template_id=row[16] if len(row) > 16 else None,
     )
 
 
@@ -941,6 +951,163 @@ _DIRECTION_CHARTER = (
 )
 
 
+# ---------------------------------------------------------------------------
+# The UGC format family's charter (operator 2026-10-26, generation/ugc.py)
+# ---------------------------------------------------------------------------
+#
+# "make sure the rules the system has will not apply to this specific template
+# (like using real people, faces etc.)". The charter above bans faces from
+# every video, for a measured reason -- see its own text -- and a UGC video is
+# people on camera, so for THIS family that section is replaced, not argued
+# around in an appendix. An appended "ignore the rule above" leaves the rule in
+# the prompt and is followed some of the time; a charter without the rule
+# cannot be followed back into it.
+#
+# DERIVED FROM THE REAL CHARTER AT IMPORT, never a second hand-copied version.
+# Every rule the family does not replace -- the real-capture screen, no text in
+# a shot, explicit adult ages, the shot list, the caption lines -- is the SAME
+# TEXT in both, so an edit to one is an edit to both. The spans are located by
+# exact strings, and a span that is missing or ambiguous raises at import: an
+# edit to the base charter that moves one of them must fail loudly here rather
+# than quietly ship faces back into the ban (or the ban into UGC).
+#
+# WHAT IS NOT LIFTED: the vision safety gate is untouched and still refuses a
+# frame showing someone clearly under 18, with no override. The family's
+# answer to the measurement that produced the ban is casting older and saying
+# so, which is the craft that measurement actually asks for.
+
+_UGC_PEOPLE_RULES = (
+    "PEOPLE AND FACES -- THIS POST IS IN THE UGC FORMAT FAMILY, AND THE "
+    "FACELESS RULE THAT GOVERNS EVERY OTHER VIDEO DOES NOT APPLY TO IT. The "
+    "operator lifted it for this family on 2026-10-26: a UGC video is people "
+    "on camera -- playing, reacting, competing, hiding a phone, winning a hand "
+    "-- and a recognisable adult face is the strongest scroll-stopper the "
+    "format has. A face may be the SUBJECT of a shot, in close-up or medium, "
+    "and people may appear in the background.\n\n"
+    "WHY OTHER VIDEOS STILL BAN FACES, so you do not walk back into it. On "
+    "2026-09-11 two finished videos of adults were refused by the 18+ safety "
+    "gate as possibly under-age, and the prompts had said only 'late "
+    "twenties'. That gate is unchanged and has no override path. What changes "
+    "for this family is how you cast:\n\n"
+    "- EVERY PERSON IN EVERY SHOT PROMPT gets an explicit adult age range of "
+    "THIRTY OR OLDER ('a woman in her late fifties', 'a man in his forties'), "
+    "plus the details that carry that age honestly -- grey at the temples, "
+    "laugh lines, reading glasses on a chain, a wedding band worn thin. Never "
+    "'young', never the twenties, never an age left to inference.\n"
+    "- Cast from the UGC family playbook's overlay for this asset. A recurring "
+    "character's locked description is pasted word for word into every shot "
+    "she appears in; paraphrasing it between shots is how a face drifts.\n"
+    "- Faces read as real people: skin texture and pores, slightly uneven "
+    "make-up, hair out of place, irregular blinks, one motivated light source "
+    "with mixed colour temperature. A smoothed, evenly lit face reads as AI "
+    "and as an advert at the same time.\n"
+    "- At most two people touching or handing things to each other in one "
+    "shot. Prefer one face per shot and cut between them.\n"
+    "- MOUTHS. The clips are generated SILENT and separately, so nobody "
+    "delivers sustained dialogue to camera -- speech with no matching sound "
+    "reads as fake instantly. A person may react, laugh, mouth a single word, "
+    "glance at the lens or say nothing at all. What they SAY goes into "
+    "`caption_lines`.\n"
+    "- A GENERATED PERSON PLAYS A SCENE. NEVER TESTIMONY. No shot is framed as "
+    "a review, an endorsement or a customer describing their own results, and "
+    "no caption line puts a first-person claim of real experience with the "
+    "product in a generated person's mouth. A dramatised moment ('she hides "
+    "the phone under the table') is the format; a synthetic person vouching "
+    "for the product is a fabricated testimonial, and it is refused.\n"
+    "- The product shots are unchanged: hands on the real screen, the screen "
+    "directed as the magenta key below.\n\n"
+)
+
+_UGC_RECOGNITION_INTRO = (
+    "RECOGNITION, WITH THE FACE AND BEYOND IT. In this post the face is "
+    "allowed, and it is still not enough on its own: the frames that work make "
+    "the viewer think 'that is my sister', and a face alone does not do that "
+    "-- the room, the hands, the screen and the gesture do, with the face. "
+    "Six vectors, and the good frames use three or four at once:\n\n"
+)
+
+_UGC_SCREEN_LINE = (
+    "In this UGC post a face may react to it; the screen still carries it."
+)
+
+_UGC_BODY_RULE = (
+    "5. THE FACE AND THE BODY SPEAK TOGETHER. A shrug, a hand that stops "
+    "mid-air over a decision, a thumb that hesitates, shoulders dropping when "
+    "it lands, the slow blink before the winning move, a deadpan look that "
+    "does not leave the screen. Direct the GESTURE and the EXPRESSION with the "
+    "same specificity -- 'she does not look up' is a direction, 'she looks "
+    "happy' is not.\n\n"
+)
+
+_UGC_AGE_LINE = (
+    "Thirty and over is the floor for every person in this family; the UGC "
+    "playbook's per-asset overlay gives each brand's actual casting range, "
+    "and older is safer as well as truer to who plays."
+)
+
+
+def _derive_ugc_charter(base: str) -> str:
+    """The base charter with its faceless sections replaced. Raises on drift."""
+    spans = (
+        ("NO FACES IN VIDEO.", "but prefer not to.\n\n", _UGC_PEOPLE_RULES),
+        ("RECOGNITION WITHOUT A FACE", "three or four at once:\n\n", _UGC_RECOGNITION_INTRO),
+        (
+            "5. THE BODY SPEAKS FROM THE SHOULDERS DOWN.",
+            "same specificity you would have directed an expression.\n\n",
+            _UGC_BODY_RULE,
+        ),
+    )
+    out = base
+    for start, end, new in spans:
+        if out.count(start) != 1 or out.count(end) != 1:
+            raise RuntimeError(
+                f"the UGC charter cannot be derived: the base charter no longer "
+                f"contains exactly one {start!r} ... {end!r}. Re-point the span "
+                f"in `_derive_ugc_charter` -- do not ship a UGC charter that "
+                f"may still carry the faceless rule."
+            )
+        i = out.index(start)
+        j = out.index(end, i) + len(end)
+        out = out[:i] + new + out[j:]
+    for old, new in (
+        ("No face is required for it and none would improve it.", _UGC_SCREEN_LINE),
+        (
+            "Ages in the thirties and forties are the safe register for this "
+            "brand and are also who actually plays the game.",
+            _UGC_AGE_LINE,
+        ),
+    ):
+        if out.count(old) != 1:
+            raise RuntimeError(
+                f"the UGC charter cannot be derived: {old!r} is not in the base "
+                f"charter exactly once."
+            )
+        out = out.replace(old, new, 1)
+    if "NO FACES IN VIDEO" in out or "SHOULDERS DOWN" in out:
+        raise RuntimeError("the derived UGC charter still carries the faceless rule")
+    return out
+
+
+_UGC_DIRECTION_CHARTER = _derive_ugc_charter(_DIRECTION_CHARTER)
+
+#: Shown to a UGC post's Art Director under the asset's off-limits list.
+_UGC_OFF_LIMITS_SCOPE = (
+    "UGC SCOPE NOTE on the list above: where a line forbids 'real people's "
+    "likenesses' or 'AI-generated faces presented as real players', it forbids "
+    "presenting a generated person AS a real, identifiable individual -- a "
+    "customer giving testimony, a celebrity look-alike, a named real player. "
+    "It does not forbid a generated adult acting an everyday scene, which is "
+    "what this post is. Every other line on the list applies in full."
+)
+
+
+def charter_for(direction: Any) -> str:
+    """The system prompt for this post: the UGC charter, or the standing one."""
+    if ugc.is_ugc(getattr(direction, "template_id", None)):
+        return _UGC_DIRECTION_CHARTER
+    return _DIRECTION_CHARTER
+
+
 def _overlay_archetype_block(direction: ItemDirection) -> str:
     """
     This post's assigned text-overlay layout, as direction for the SCENE.
@@ -1136,6 +1303,14 @@ def build_direction_prompt(direction: ItemDirection) -> str:
     playbook = guides.guide_block(direction.asset_slug, direction.kind)
     if playbook:
         lines += [playbook, ""]
+    # THE UGC FAMILY, only for a post whose template is `ugc`, and BETWEEN the
+    # asset's playbook and the craft notes because that is its authority:
+    # below the brand's own bible, above general craft. Static per asset for
+    # this family, so it stays in the cached prefix.
+    if ugc.is_ugc(getattr(direction, "template_id", None)):
+        family = guides.ugc_block(direction.asset_slug)
+        if family:
+            lines += [family, ""]
     craft = guides.craft_block(direction.asset_slug)
     if craft:
         lines += [craft, ""]
@@ -1232,6 +1407,12 @@ def build_direction_prompt(direction: ItemDirection) -> str:
                 if direction.topics_off_limits
                 else []
             ),
+            *(
+                [_UGC_OFF_LIMITS_SCOPE]
+                if direction.topics_off_limits
+                and ugc.is_ugc(getattr(direction, "template_id", None))
+                else []
+            ),
             "WATCH THE SETTING AS WELL AS THE SUBJECT. A frame can be refused "
             "on its ROOM whatever the subject is doing in it: the props can be "
             "perfectly correct while the setting implies something this "
@@ -1295,7 +1476,9 @@ def build_direction_prompt(direction: ItemDirection) -> str:
         .replace(guides.PLAYBOOK_OPEN, "", 1)
         .replace(guides.PLAYBOOK_CLOSE, "", 1)
         .replace(guides.CRAFT_OPEN, "", 1)
-        .replace(guides.CRAFT_CLOSE, "", 1),
+        .replace(guides.CRAFT_CLOSE, "", 1)
+        .replace(guides.UGC_OPEN, "", 1)
+        .replace(guides.UGC_CLOSE, "", 1),
         where=(
             f"the assembled direction prompt for item "
             f"{direction.content_item_id}"
@@ -1324,6 +1507,28 @@ _MINOR_RE = re.compile(
 )
 
 
+#: Relatives who are ADULTS BY CONSTRUCTION, accepted only for the UGC family.
+#:
+#: The list above refuses `son`, `daughter`, `grandson` and the rest whole-word,
+#: and `-` is a word boundary -- so "her son-in-law" (the Gin Rummy Super cast's
+#: Ray) and "her adult daughter in her forties" were refused as minors. A UGC
+#: script is built from family rivalries, so for that family the two shapes
+#: that cannot describe a child are masked before the scan: an in-law (by
+#: marriage, so an adult), and a relative explicitly qualified as adult or
+#: grown. Everything else on the list still refuses: bare "daughter", "kid",
+#: "teen", "boy", "girl". The vision safety gate behind this is not touched.
+_ADULT_RELATIVE_RE = re.compile(
+    r"\b(?:son|daughter)s?-in-law\b"
+    r"|\b(?:adult|grown|grown-up)\s+(?:son|daughter|grandson|granddaughter|nephew|niece)s?\b",
+    re.IGNORECASE,
+)
+
+
+def mask_adult_relatives(text: str) -> str:
+    """Replace adult-by-construction relatives with a neutral phrase."""
+    return _ADULT_RELATIVE_RE.sub("adult relative", str(text or ""))
+
+
 class MinorDepictionRefused(ValueError):
     """The brief puts someone under 18 in the picture."""
 
@@ -1333,9 +1538,14 @@ def refuse_minor_depiction(
     *,
     asset_slug: str | None = None,
     content_item_id: int | None = None,
+    adult_relatives_allowed: bool = False,
 ) -> None:
     """
     Refuse a brief that describes a minor, before a single credit is spent.
+
+    `adult_relatives_allowed` is set ONLY for the UGC format family
+    (`direct_one_post`), and it masks nothing but `_ADULT_RELATIVE_RE`'s two
+    shapes before the scan. Default False: every other caller is unchanged.
 
     OPERATOR INSTRUCTION, 2026-09-11: "make a rule to not include minors in any
     of the images or videos from the script level". The alternative on the table
@@ -1375,7 +1585,8 @@ def refuse_minor_depiction(
         *(getattr(brief, "caption_lines", ()) or ()),
     ]
     for text in fields:
-        match = _MINOR_RE.search(str(text))
+        scanned = mask_adult_relatives(text) if adult_relatives_allowed else str(text)
+        match = _MINOR_RE.search(scanned)
         if match:
             where = ""
             if asset_slug or content_item_id is not None:
@@ -1429,7 +1640,8 @@ def direct_one_post(
         call_fn=call_fn,
         context={"content_item_id": content_item_id, **(context or {})},
         schema=PostBrief,
-        system_prompt=_DIRECTION_CHARTER,
+        # The UGC family's charter for a `ugc` post, the standing one otherwise.
+        system_prompt=charter_for(direction),
     )
     if not isinstance(brief, PostBrief):
         raise DirectionInputMissing(
@@ -1446,6 +1658,7 @@ def direct_one_post(
         brief,
         asset_slug=getattr(direction, "asset_slug", None),
         content_item_id=content_item_id,
+        adult_relatives_allowed=ugc.is_ugc(getattr(direction, "template_id", None)),
     )
     return brief
 

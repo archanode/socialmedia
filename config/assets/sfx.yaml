@@ -1,0 +1,98 @@
+# =============================================================================
+#  Beat sound effects for UGC video posts -- operator, 2026-10-26: "you can use
+#  specific samples for different elements in the clips (like when the CTA
+#  shows, the hook, transitions), those samples are royalty free".
+# =============================================================================
+#
+# Read by `generation/sfx.py`. Mixed ON TOP of the soundtrack (`music.yaml`),
+# AFTER it, because four brands are `music_only` there and that mode drops a
+# video's own audio -- effects mixed first would be thrown away.
+#
+# SCOPE: only template families listed under `families` get effects. Today that
+# is `ugc` alone; every other video lane is untouched.
+#
+# EVERY FILE IS MIXKIT, the vendor and licence family the music and the stock
+# hook clips already use: Mixkit Sound Effects Free License -- commercial use,
+# no attribution; what it forbids is redistributing the sounds as sounds (a
+# library, a pack, a resale). Baked into a published video is the use it is
+# for. Files live in `creatives/sfx/<cue>/` (the operator's drop box, like
+# `creatives/music/`); the source of each file is recorded below so the licence
+# travels with it. Downloaded 2026-10-26 from the vendor's own asset host.
+#
+# WHAT IS DELIBERATELY NOT HERE: anything casino-coded -- slot machine, coin,
+# payout, "casino bling", arcade coin. Mixkit files several of those under
+# "win" and "game". A sound can break gambling positioning as surely as a word
+# (every asset's record forbids coin showers / jackpot imagery), so they were
+# excluded at selection rather than left for a filter that cannot hear.
+#
+# WHEN EACH CUE FIRES, from the cut's own shot boundaries (one generated clip
+# per shot, in order):
+#   hook        the first frame              -- the pattern interrupt
+#   transition  each cut BEFORE the payoff shot, led in by `transition_lead_s`
+#   payoff      the start of the second-to-last shot, plus `payoff_offset_s`
+#   cta         the start of the last shot, plus `cta_offset_s`
+# Fewer than three shots: hook and CTA only.
+
+sfx_dir: creatives/sfx
+families: [ugc]
+
+# Relative to the soundtrack, which sits at its own gain in music.yaml. The
+# final mix goes through a limiter so a hit on a loud bar cannot clip.
+gain_db: {hook: -4, transition: -11, payoff: -5, cta: -6}
+# The soundtrack under the effects is lowered by this much on UGC posts: the
+# Mixkit beds are mastered near 0 dBFS and would bury a -5 dB chime.
+base_gain_db: -4
+transition_lead_s: 0.15
+payoff_offset_s: 0.25
+cta_offset_s: 0.10
+limiter: 0.95
+
+# Per brand, which sounds each cue draws from (ids below, per cue). An empty
+# list means that cue is silent for the brand. A brand not listed gets none.
+# Each palette follows that brand's own video playbook:
+#   ginrummysuper  "avoid sound effects on every cut, jump-scare stings": no
+#                  transitions; a card shuffle or a light pop on the hook; a
+#                  soft chime, not a fanfare, on the payoff.
+#   e4             a calm coach: no hook hit beyond a light pop, no transitions.
+#   clickbid       notification-shaped sounds (the lock screen updating); no
+#                  win-coded sound -- "win" is a blocked word there and the
+#                  sound would say it anyway.
+#   blitzmate      energetic, fast: whoosh hits and quick swooshes.
+brands:
+  ginrummysuper:    {hook: [mixkit-3175, mixkit-3005], transition: [], payoff: [mixkit-2015, mixkit-600], cta: [mixkit-2358, mixkit-2356]}
+  oliver-vip-gin:   {hook: [mixkit-3175, mixkit-3005], transition: [], payoff: [mixkit-2015, mixkit-600], cta: [mixkit-2358, mixkit-2356]}
+  word-match:       {hook: [mixkit-2364, mixkit-3005], transition: [mixkit-166, mixkit-175], payoff: [mixkit-960, mixkit-2870, mixkit-952], cta: [mixkit-2357, mixkit-2356]}
+  blitzmate:        {hook: [mixkit-1492, mixkit-1485, mixkit-2364], transition: [mixkit-3115, mixkit-1464, mixkit-166], payoff: [mixkit-2059, mixkit-952], cta: [mixkit-2357, mixkit-951]}
+  e4-chess-trainer: {hook: [mixkit-3005], transition: [], payoff: [mixkit-3109], cta: [mixkit-2867]}
+  clickbid:         {hook: [mixkit-2354], transition: [mixkit-175], payoff: [mixkit-2867, mixkit-951], cta: [mixkit-2356]}
+
+sounds:
+  # -- hook: pattern interrupts on the first frame --------------------------
+  - {cue: hook, id: mixkit-1492, file: hook/mixkit-1492.mp3, title: "Cinematic whoosh fast transition", seconds: 1.38, source_url: "https://assets.mixkit.co/active_storage/sfx/1492/1492-preview.mp3", license: "Mixkit Sound Effects Free License", license_url: "https://mixkit.co/license/#sfxFree"}
+  - {cue: hook, id: mixkit-3005, file: hook/mixkit-3005.mp3, title: "Explainer video pops whoosh light pop", seconds: 0.21, source_url: "https://assets.mixkit.co/active_storage/sfx/3005/3005-preview.mp3", license: "Mixkit Sound Effects Free License", license_url: "https://mixkit.co/license/#sfxFree"}
+  - {cue: hook, id: mixkit-2364, file: hook/mixkit-2364.mp3, title: "Hard pop click", seconds: 1.20, source_url: "https://assets.mixkit.co/active_storage/sfx/2364/2364-preview.mp3", license: "Mixkit Sound Effects Free License", license_url: "https://mixkit.co/license/#sfxFree"}
+  - {cue: hook, id: mixkit-3175, file: hook/mixkit-3175.mp3, title: "Thin metal card deck shuffle", seconds: 2.04, source_url: "https://assets.mixkit.co/active_storage/sfx/3175/3175-preview.mp3", license: "Mixkit Sound Effects Free License", license_url: "https://mixkit.co/license/#sfxFree"}
+  - {cue: hook, id: mixkit-1485, file: hook/mixkit-1485.mp3, title: "Metal hit woosh", seconds: 0.52, source_url: "https://assets.mixkit.co/active_storage/sfx/1485/1485-preview.mp3", license: "Mixkit Sound Effects Free License", license_url: "https://mixkit.co/license/#sfxFree"}
+  - {cue: hook, id: mixkit-2354, file: hook/mixkit-2354.mp3, title: "Message pop alert", seconds: 1.10, source_url: "https://assets.mixkit.co/active_storage/sfx/2354/2354-preview.mp3", license: "Mixkit Sound Effects Free License", license_url: "https://mixkit.co/license/#sfxFree"}
+  # -- transition: under a cut ----------------------------------------------
+  - {cue: transition, id: mixkit-166, file: transition/mixkit-166.mp3, title: "Fast small sweep transition", seconds: 0.81, source_url: "https://assets.mixkit.co/active_storage/sfx/166/166-preview.mp3", license: "Mixkit Sound Effects Free License", license_url: "https://mixkit.co/license/#sfxFree"}
+  - {cue: transition, id: mixkit-175, file: transition/mixkit-175.mp3, title: "Short transition sweep", seconds: 0.65, source_url: "https://assets.mixkit.co/active_storage/sfx/175/175-preview.mp3", license: "Mixkit Sound Effects Free License", license_url: "https://mixkit.co/license/#sfxFree"}
+  - {cue: transition, id: mixkit-3115, file: transition/mixkit-3115.mp3, title: "Fast transitions swoosh", seconds: 0.60, source_url: "https://assets.mixkit.co/active_storage/sfx/3115/3115-preview.mp3", license: "Mixkit Sound Effects Free License", license_url: "https://mixkit.co/license/#sfxFree"}
+  - {cue: transition, id: mixkit-1464, file: transition/mixkit-1464.mp3, title: "Quick swoosh accent", seconds: 1.15, source_url: "https://assets.mixkit.co/active_storage/sfx/1464/1464-preview.mp3", license: "Mixkit Sound Effects Free License", license_url: "https://mixkit.co/license/#sfxFree"}
+  - {cue: transition, id: mixkit-1461, file: transition/mixkit-1461.mp3, title: "Short wind swoosh", seconds: 1.44, source_url: "https://assets.mixkit.co/active_storage/sfx/1461/1461-preview.mp3", license: "Mixkit Sound Effects Free License", license_url: "https://mixkit.co/license/#sfxFree"}
+  # -- payoff: the turn lands -----------------------------------------------
+  - {cue: payoff, id: mixkit-2870, file: payoff/mixkit-2870.mp3, title: "Correct answer tone", seconds: 2.01, source_url: "https://assets.mixkit.co/active_storage/sfx/2870/2870-preview.mp3", license: "Mixkit Sound Effects Free License", license_url: "https://mixkit.co/license/#sfxFree"}
+  - {cue: payoff, id: mixkit-952, file: payoff/mixkit-952.mp3, title: "Correct answer reward", seconds: 2.51, source_url: "https://assets.mixkit.co/active_storage/sfx/952/952-preview.mp3", license: "Mixkit Sound Effects Free License", license_url: "https://mixkit.co/license/#sfxFree"}
+  - {cue: payoff, id: mixkit-2015, file: payoff/mixkit-2015.mp3, title: "Winning chimes", seconds: 2.69, source_url: "https://assets.mixkit.co/active_storage/sfx/2015/2015-preview.mp3", license: "Mixkit Sound Effects Free License", license_url: "https://mixkit.co/license/#sfxFree"}
+  - {cue: payoff, id: mixkit-600, file: payoff/mixkit-600.mp3, title: "Achievement bell", seconds: 2.43, source_url: "https://assets.mixkit.co/active_storage/sfx/600/600-preview.mp3", license: "Mixkit Sound Effects Free License", license_url: "https://mixkit.co/license/#sfxFree"}
+  - {cue: payoff, id: mixkit-2059, file: payoff/mixkit-2059.mp3, title: "Game level completed", seconds: 3.58, source_url: "https://assets.mixkit.co/active_storage/sfx/2059/2059-preview.mp3", license: "Mixkit Sound Effects Free License", license_url: "https://mixkit.co/license/#sfxFree"}
+  - {cue: payoff, id: mixkit-960, file: payoff/mixkit-960.mp3, title: "Tile game reveal", seconds: 2.22, source_url: "https://assets.mixkit.co/active_storage/sfx/960/960-preview.mp3", license: "Mixkit Sound Effects Free License", license_url: "https://mixkit.co/license/#sfxFree"}
+  - {cue: payoff, id: mixkit-3109, file: payoff/mixkit-3109.mp3, title: "Relaxing bell chime", seconds: 1.72, source_url: "https://assets.mixkit.co/active_storage/sfx/3109/3109-preview.mp3", license: "Mixkit Sound Effects Free License", license_url: "https://mixkit.co/license/#sfxFree"}
+  - {cue: payoff, id: mixkit-2867, file: payoff/mixkit-2867.mp3, title: "Confirmation tone", seconds: 1.33, source_url: "https://assets.mixkit.co/active_storage/sfx/2867/2867-preview.mp3", license: "Mixkit Sound Effects Free License", license_url: "https://mixkit.co/license/#sfxFree"}
+  - {cue: payoff, id: mixkit-951, file: payoff/mixkit-951.mp3, title: "Positive notification", seconds: 2.85, source_url: "https://assets.mixkit.co/active_storage/sfx/951/951-preview.mp3", license: "Mixkit Sound Effects Free License", license_url: "https://mixkit.co/license/#sfxFree"}
+  # -- cta: the ask appears -------------------------------------------------
+  - {cue: cta, id: mixkit-2357, file: cta/mixkit-2357.mp3, title: "Bubble pop up alert notification", seconds: 0.42, source_url: "https://assets.mixkit.co/active_storage/sfx/2357/2357-preview.mp3", license: "Mixkit Sound Effects Free License", license_url: "https://mixkit.co/license/#sfxFree"}
+  - {cue: cta, id: mixkit-2356, file: cta/mixkit-2356.mp3, title: "Dry pop up notification alert", seconds: 0.34, source_url: "https://assets.mixkit.co/active_storage/sfx/2356/2356-preview.mp3", license: "Mixkit Sound Effects Free License", license_url: "https://mixkit.co/license/#sfxFree"}
+  - {cue: cta, id: mixkit-951, file: cta/mixkit-951.mp3, title: "Positive notification", seconds: 2.85, source_url: "https://assets.mixkit.co/active_storage/sfx/951/951-preview.mp3", license: "Mixkit Sound Effects Free License", license_url: "https://mixkit.co/license/#sfxFree"}
+  - {cue: cta, id: mixkit-2867, file: cta/mixkit-2867.mp3, title: "Confirmation tone", seconds: 1.33, source_url: "https://assets.mixkit.co/active_storage/sfx/2867/2867-preview.mp3", license: "Mixkit Sound Effects Free License", license_url: "https://mixkit.co/license/#sfxFree"}
+  - {cue: cta, id: mixkit-2358, file: cta/mixkit-2358.mp3, title: "Long pop", seconds: 0.52, source_url: "https://assets.mixkit.co/active_storage/sfx/2358/2358-preview.mp3", license: "Mixkit Sound Effects Free License", license_url: "https://mixkit.co/license/#sfxFree"}

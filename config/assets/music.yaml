@@ -20,6 +20,23 @@
 # clips) gets the music as its only audio at `solo_gain_db`. The track and the
 # start point are seeded by the variant, so a rebuild picks the same music.
 
+# META SOUND COLLECTION -- operator 2026-10-26: "royalty free with the tracks that
+# instagram lets you use through their system". Instagram's in-app catalogue
+# cannot be attached through the publishing API (see above), but Meta's own
+# Sound Collection -- the library Facebook and Instagram clear for brands --
+# CAN be downloaded and baked in. Its licence covers Meta's products ONLY.
+# To add a track (needs the operator's login; nothing here can do it):
+#   1. Meta Business Suite -> All tools -> Sound Collection
+#      (business.facebook.com/sound/collection), accept the Sound Collection
+#      Terms, and SAVE A DATED PDF OF THOSE TERMS beside the files -- that is
+#      the licence evidence if a post is ever claimed.
+#   2. Download the track into creatives/music/<mood>/.
+#   3. Add a row below with `platforms: [instagram, facebook]` and
+#      `license: "Meta Sound Collection Terms"`. `soundtrack.platform_allowed`
+#      then gives it ONLY to brands whose every channel is Facebook or
+#      Instagram -- never to one with a TikTok channel (Gin Rummy Super today).
+# A row with no `platforms` is unrestricted, which is what every Mixkit track is.
+
 music_dir: creatives/music
 bed_gain_db: -10
 solo_gain_db: 0

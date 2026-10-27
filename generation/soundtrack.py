@@ -60,6 +60,39 @@ def _config() -> dict[str, Any]:
         return {}
 
 
+def _asset_platforms(asset_slug: str) -> frozenset[str] | None:
+    """Every platform this brand has a channel on, or None when unreadable."""
+    try:
+        from generation import compliance
+
+        channels = (compliance.load_asset_record(asset_slug) or {}).get("channels") or ()
+        return frozenset(
+            str(c.get("platform") or "").strip().lower() for c in channels if isinstance(c, dict)
+        )
+    except Exception:  # noqa: BLE001 - unknown channels: platform-scoped tracks are refused
+        return None
+
+
+def platform_allowed(track: dict[str, Any], asset_slug: str) -> bool:
+    """
+    May this brand use a track whose licence names the platforms it covers?
+
+    Operator 2026-10-26: Meta's Sound Collection is the library Instagram and
+    Facebook clear for brands, and its licence covers Meta's products ONLY --
+    a render carrying it must never reach TikTok or YouTube. One video is
+    cross-posted to every channel its format allows, so the rule is about the
+    BRAND, conservatively: a track with a `platforms` list is eligible only
+    when every channel the brand has is on that list. A track with no list is
+    unrestricted (Mixkit). An unreadable record refuses a restricted track.
+    """
+    t_platforms = track.get("platforms")
+    if not t_platforms:
+        return True
+    allowed = {str(x).strip().lower() for x in t_platforms}
+    platforms = _asset_platforms(asset_slug)
+    return bool(platforms) and platforms <= allowed
+
+
 def tracks_for(asset_slug: str) -> list[Track]:
     """The tracks this brand may use, present on disk, in manifest order."""
     cfg = _config()
@@ -67,7 +100,7 @@ def tracks_for(asset_slug: str) -> list[Track]:
     root = REPO / str(cfg.get("music_dir") or "creatives/music")
     out = []
     for t in cfg.get("tracks") or ():
-        if t.get("mood") in moods and t.get("license_url"):
+        if t.get("mood") in moods and t.get("license_url") and platform_allowed(t, asset_slug):
             path = root / str(t["file"])
             if path.is_file():
                 out.append(Track(str(t["id"]), path, str(t["mood"]), float(t.get("seconds") or 0)))
