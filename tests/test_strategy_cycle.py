@@ -743,7 +743,7 @@ def test_the_cycles_own_quarter_passes_a_supplied_ceiling_and_refuses_without_on
     )
     assert audit.channel_id == seed.channel_id
     assert audit.items == slots * DESIGN_CYCLE_WEEKS
-    assert len(audit.pairs) == 15 == len(attribute_pairs())
+    assert len(audit.pairs) == 21 == len(attribute_pairs())
     assert audit.unmeasurable == ()
     assert audit.offenders == (), audit.describe()
     assert audit.passed

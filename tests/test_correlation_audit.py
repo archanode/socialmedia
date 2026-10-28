@@ -58,6 +58,7 @@ from strategy.correlation import (
     cramers_v,
     declared_levels,
 )
+from config.story_types import STORY_TYPES
 from tests.seeded_strategy import (
     VOCABULARY,
     channel_payload,
@@ -68,6 +69,19 @@ from tests.seeded_strategy import (
 #: 05-RESEARCH's Assumption A1. A TEST argument, never a default. See the
 #: module docstring and the comment on the invariants key.
 ASSUMED_CEILING = 0.3
+
+#: The 15 pairs of the six DESIGN columns, and the six pairs `story_type` (038)
+#: added. The design's measured guarantees are claims about the first set;
+#: story_type is nested in the video lane, balanced in its own pass, and its
+#: pairs are measured on video rows only (`strategy.correlation.NESTED_COLUMNS`).
+DESIGN_PAIRS = tuple(pair for pair in attribute_pairs() if "story_type" not in pair)
+STORY_PAIRS = tuple(pair for pair in attribute_pairs() if "story_type" in pair)
+
+
+def _design_worst(audit):
+    return max(
+        (p for p in audit.measured if p.pair in DESIGN_PAIRS), key=lambda p: p.value
+    )
 
 #: REQ-012's band midpoint, supplied explicitly wherever a calendar is built.
 TEST_EXPLORATION_FLOOR = 0.20
@@ -576,18 +590,24 @@ def test_a_quarter_from_the_allocator_passes_under_an_explicit_ceiling(
     )
 
     assert audit.items == 10 * DESIGN_CYCLE_WEEKS
-    assert len(audit.pairs) == 15 == len(attribute_pairs())
+    assert len(audit.pairs) == 21 == len(attribute_pairs())
+    assert len(DESIGN_PAIRS) == 15 and len(STORY_PAIRS) == 6
     assert audit.unmeasurable == ()
     assert audit.offenders == (), audit.describe()
     assert audit.passed
 
-    # Evidence, not a bare bool: every pair carries a number and an n.
+    videos = conn.execute(
+        "SELECT count(*) FROM content_items WHERE asset_id = %s AND kind = 'video'",
+        (seed.asset_id,),
+    ).fetchone()[0]
+    # Evidence, not a bare bool: every pair carries a number and an n -- the
+    # whole window for a design pair, the video rows for a story_type pair.
     for pair in audit.pairs:
         assert pair.value is not None
         assert 0.0 <= pair.value <= 1.0
-        assert pair.n == audit.items
-    assert audit.worst is not None
-    assert audit.worst.value < 0.10, audit.describe()
+        assert pair.n == (audit.items if pair.pair in DESIGN_PAIRS else videos)
+    assert 0 < videos < audit.items
+    assert _design_worst(audit).value < 0.10, audit.describe()
 
 
 def test_a_collapsed_calendar_fails_the_same_audit_and_names_the_pair(
@@ -655,9 +675,13 @@ def test_a_quarter_that_straddles_a_design_cycle_measures_worse(clean_b5_tables)
         end=straddling_start + dt.timedelta(weeks=DESIGN_CYCLE_WEEKS),
         ceiling=ASSUMED_CEILING,
     )
-    assert audit.passed, audit.describe()
-    assert audit.worst is not None
-    assert 0.15 < audit.worst.value < 0.30, (
+    # The DESIGN pairs: story_type's pairs at four posts a week sit over this
+    # ceiling on cell arithmetic alone (see the allocator's docstring), which
+    # is a different finding from the one this test pins.
+    assert all(
+        p.value < ASSUMED_CEILING for p in audit.measured if p.pair in DESIGN_PAIRS
+    ), audit.describe()
+    assert 0.15 < _design_worst(audit).value < 0.30, (
         f"the straddled figure moved: {audit.describe()}. Measured 0.244 on "
         f"2026-09-06; a large move in either direction means the design "
         f"changed and the docstring's numbers are now wrong."
@@ -725,7 +749,7 @@ def test_an_empty_window_reports_every_pair_unmeasurable_and_does_not_pass(
         ceiling=ASSUMED_CEILING,
     )
     assert audit.items == 0
-    assert len(audit.unmeasurable) == 15
+    assert len(audit.unmeasurable) == 21
     assert audit.measured == ()
     assert not audit.passed
     assert all(p.unmeasurable == "empty_table" for p in audit.pairs)
@@ -759,8 +783,9 @@ def test_an_inverted_or_empty_window_is_refused(clean_b5_tables):
 def test_a_single_level_attribute_is_reported_unmeasurable_not_zero(clean_b5_tables):
     """
     The audit's version of the degenerate-table refusal. A channel whose
-    vocabulary offers one cta_type produces five pairs nobody can measure, and
-    the audit must say so rather than report five confident zeroes.
+    vocabulary offers one cta_type produces six pairs nobody can measure (five
+    design pairs and cta_type x story_type), and the audit must say so rather
+    than report six confident zeroes.
     """
     conn = clean_b5_tables
     seed = seed_strategy_inputs(conn)
@@ -782,14 +807,17 @@ def test_a_single_level_attribute_is_reported_unmeasurable_not_zero(clean_b5_tab
         ceiling=ASSUMED_CEILING,
     )
     unmeasurable = {p.pair for p in audit.unmeasurable}
-    assert len(unmeasurable) == 5
+    assert len(unmeasurable) == 6
     assert all("cta_type" in pair for pair in unmeasurable)
     assert all(p.unmeasurable == "degenerate_table" for p in audit.unmeasurable)
     assert not audit.passed, (
         "a pair nobody could measure is a pair nobody checked, so the audit's "
-        "claim about all 15 pairs is not established"
+        "claim about all 21 pairs is not established"
     )
-    assert audit.offenders == (), (
+    # Design pairs only: two weeks hold 13 videos over eight story types, so
+    # story_type's pairs are genuinely over the ceiling here, which is a
+    # different (and correct) finding from the one this test is about.
+    assert [p for p in audit.offenders if p.pair in DESIGN_PAIRS] == [], (
         "unmeasurable is not the same failure as confounded, and the two must "
         "stay distinguishable"
     )
@@ -965,9 +993,7 @@ def test_pooling_two_channels_manufactures_the_confound_the_audit_hunts(
             "the window pooled channels or dropped rows"
         )
         assert audit.passed, audit.describe()
-        assert audit.worst is not None and audit.worst.value < 0.05, (
-            audit.describe()
-        )
+        assert _design_worst(audit).value < 0.05, audit.describe()
 
     # The same rows, read the way the audit read them before this fix.
     pooled = _pooled_observations(conn, seed)
@@ -976,7 +1002,7 @@ def test_pooling_two_channels_manufactures_the_confound_the_audit_hunts(
         cramers_v(
             contingency_table(pooled, row_attribute=row, column_attribute=column)
         )
-        for row, column in attribute_pairs()
+        for row, column in DESIGN_PAIRS
     ]
     assert len(pooled_values) == 15
     assert min(pooled_values) > ASSUMED_CEILING, (
@@ -992,7 +1018,7 @@ def test_pooling_two_channels_manufactures_the_confound_the_audit_hunts(
 
     # The gap, stated as the comparison the fix is about: every pooled pair is
     # worse than the worst per-channel pair, by more than a factor of ten.
-    worst_per_channel = max(first.worst.value, second.worst.value)
+    worst_per_channel = max(_design_worst(first).value, _design_worst(second).value)
     assert worst_per_channel < 0.05
     assert min(pooled_values) > 10 * worst_per_channel
 
@@ -1020,10 +1046,12 @@ def test_an_item_no_tactic_claims_is_not_evidence_about_a_channel(clean_b5_table
         ).fetchone()[0]
     )
     columns = ", ".join(CATEGORICAL_COLUMNS)
+    first_levels = {**VOCABULARY, "story_type": ["listicle"]}
+    placeholders = ", ".join(["%s"] * (1 + len(CATEGORICAL_COLUMNS)))
     conn.execute(
         f"INSERT INTO content_attributes (content_item_id, {columns}) "
-        f"VALUES (%s, %s, %s, %s, %s, %s, %s)",
-        (orphan, *[VOCABULARY[column][0] for column in CATEGORICAL_COLUMNS]),
+        f"VALUES ({placeholders})",
+        (orphan, *[first_levels[column][0] for column in CATEGORICAL_COLUMNS]),
     )
 
     audit = audit_calendar_correlation(
@@ -1138,8 +1166,9 @@ def test_declaring_the_levels_does_not_move_an_honest_calendars_number(slots, wo
     and if `min(r, c)` counted them, V's denominator would grow and every
     quarter would silently start measuring lower -- a compliance improvement
     made of arithmetic. `cramers_v` counts rows and columns ACTUALLY USED, so it
-    does not, and this measures that rather than trusting it: all 15 pairs, both
-    ways, at five slot counts.
+    does not, and this measures that rather than trusting it: all 21 pairs, both
+    ways, at five slot counts -- story_type's on the video rows they are
+    measured on.
 
     The worst-pair figures are the ones REQ-021's traceability entry quotes
     (0.027-0.072 over an aligned quarter), so they are pinned here too -- a
@@ -1160,14 +1189,16 @@ def test_declaring_the_levels_does_not_move_an_honest_calendars_number(slots, wo
 
     derived_worst = 0.0
     for row, column in attribute_pairs():
+        rows = [
+            o for o in observations
+            if (row, column) in DESIGN_PAIRS or o["story_type"] in STORY_TYPES
+        ]
         derived = cramers_v(
-            contingency_table(
-                observations, row_attribute=row, column_attribute=column
-            )
+            contingency_table(rows, row_attribute=row, column_attribute=column)
         )
         declared = cramers_v(
             contingency_table(
-                observations,
+                rows,
                 row_attribute=row,
                 column_attribute=column,
                 row_levels=levels[row],
@@ -1178,7 +1209,8 @@ def test_declaring_the_levels_does_not_move_an_honest_calendars_number(slots, wo
             f"{row} x {column} moved when the levels were declared: "
             f"{derived} -> {declared}"
         )
-        derived_worst = max(derived_worst, derived)
+        if (row, column) in DESIGN_PAIRS:
+            derived_worst = max(derived_worst, derived)
 
     assert derived_worst == pytest.approx(worst, abs=5e-4), (
         f"the aligned quarter's worst pair at {slots} slots/week moved: "
@@ -1444,8 +1476,8 @@ def _write_collapsed_quarter(conn, seed, *, slots, weeks):
                 conn.execute(
                     "INSERT INTO content_attributes "
                     "(content_item_id, hook_type, format, topic_cluster, "
-                    " cta_type, length_bucket, time_block) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                    " cta_type, length_bucket, time_block, story_type) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
                     (
                         content_item_id,
                         *[attributes[column] for column in CATEGORICAL_COLUMNS],

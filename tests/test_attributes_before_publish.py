@@ -79,6 +79,7 @@ ATTRIBUTES = {
     "cta_type": "comment_prompt",
     "length_bucket": "short",
     "time_block": "evening",
+    "story_type": "none",
 }
 
 _SLUG_SEQ = iter(range(1, 10_000))
@@ -975,9 +976,19 @@ def test_the_schema_tier_covers_exactly_the_columns_the_audit_reads():
     """
     assert set(ATTRIBUTES) == set(CATEGORICAL_COLUMNS)
     migration = MIGRATION_011.read_text(encoding="utf-8")
+    # 038 added the seventh: NOT NULL with a default (production had rows),
+    # and the not-blank check re-created over all seven.
+    story = (MIGRATION_011.parent / "038_content_attributes_story_type.sql").read_text(
+        encoding="utf-8"
+    )
+    assert "story_type TEXT NOT NULL DEFAULT 'unspecified'" in story
     for column in CATEGORICAL_COLUMNS:
+        if column == "story_type":
+            assert f"btrim({column})" in story, column
+            continue
         assert f"ALTER COLUMN {column}" in migration, column
         assert f"btrim({column})" in migration, column
+        assert f"btrim({column})" in story, column
     # `uses_trend_audio` is already NOT NULL and `template_id` is an identifier,
     # not a category -- neither belongs to the six, and neither is touched.
     assert "template_id" not in migration.split("ALTER TABLE content_attributes", 1)[1]

@@ -143,6 +143,27 @@ Known limits, written down rather than discovered later:
   history the next week does not share, so the weeks stop composing into a
   design at all.
 
+story_type: a nested column, balanced in its own pass
+-------------------------------------------------------
+`story_type` (migration 038) exists only for video. Run through the design
+above it would be handed to stills, so `_design_positions` draws the six columns
+unchanged and `_assign_story_types` then walks the cycle's VIDEO positions with
+the same (pair load, marginal, rotation) greedy rule, balancing each story type
+against the six levels already chosen there. Every still gets `none`. Both
+passes are pure functions of the cycle, so a week is still reconstructed by
+replay, and both run before the bandit ranks, so the bandit sees the complete
+combination. The audit measures story_type pairs on video rows only
+(`strategy.correlation.NESTED_COLUMNS`) -- the population it is balanced over.
+
+Its pairs measure WORSE than the six columns' at low volume, and that is cell
+arithmetic, not the design: eight levels over a quarter's video slots leaves one
+or two observations per cell. Measured 2026-10-28, one video format among three,
+aligned quarter, worst story_type pair: 0.70 at 4 slots/week (17 videos), 0.33 at
+7, 0.20 at 10, 0.13 at 14, 0.11 at 21; with two video formats, 0.31 / 0.19 /
+0.13 / 0.09 / 0.06. Scoring marginal-first instead was measured too and is no
+better at any volume. A channel that wants these pairs under the ceiling at a
+low cadence narrows `vocabulary.story_type`.
+
 Where the bandit may act, and where it may not
 ------------------------------------------------
 Phase 6 owns the real bandit. The seam is here already, as an optional callable
@@ -175,6 +196,7 @@ from typing import Any, Callable, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
 from agents.hypotheses import ChannelVocabulary
+from config.story_types import NOT_A_VIDEO
 from db.client import log_event
 
 __all__ = [
@@ -585,6 +607,48 @@ def _design_positions(
     return design
 
 
+def _assign_story_types(
+    design: list[dict[str, str]],
+    *,
+    story_types: Sequence[str],
+    is_video: Callable[[str], bool],
+    first_absolute: int,
+) -> None:
+    """
+    Give each VIDEO position a story type, balanced against its six columns.
+
+    The same scoring rule as `_design_positions` -- pair load, then marginal,
+    then a rotation keyed to the position's absolute index -- over the video
+    positions only, because those are the population the story type varies
+    over. Stills get `none`. Mutates `design` in place; deterministic, so a
+    replayed cycle reassigns the same types.
+    """
+    marginal = dict.fromkeys(story_types, 0)
+    joint: dict[tuple[str, str, str], int] = {}
+    for offset, chosen in enumerate(design):
+        if not is_video(chosen["format"]):
+            chosen["story_type"] = NOT_A_VIDEO
+            continue
+        absolute = first_absolute + offset
+        best_score: tuple[int, int] | None = None
+        best_level = story_types[0]
+        for step in range(len(story_types)):
+            candidate = story_types[(step + absolute) % len(story_types)]
+            pair_load = sum(
+                joint.get((column, level, candidate), 0)
+                for column, level in chosen.items()
+            )
+            score = (pair_load, marginal[candidate])
+            if best_score is None or score < best_score:
+                best_score = score
+                best_level = candidate
+        for column, level in chosen.items():
+            key = (column, level, best_level)
+            joint[key] = joint.get(key, 0) + 1
+        marginal[best_level] += 1
+        chosen["story_type"] = best_level
+
+
 def _rank_by_confidence(
     design: Sequence[Mapping[str, str]], bandit: Callable[[Mapping[str, str]], Any]
 ) -> list[int] | None:
@@ -685,13 +749,19 @@ def assign_attribute_combinations(
     if week_index < 0:
         raise ValueError(f"week_index must be non-negative, got {week_index!r}")
 
-    columns = vocabulary.columns()
+    columns = vocabulary.design_columns()
     cycle_week = week_index % DESIGN_CYCLE_WEEKS
     cycle_start_week = week_index - cycle_week
     cycle = _design_positions(
         columns,
         first_absolute=cycle_start_week * slots,
         count=(cycle_week + 1) * slots,
+    )
+    _assign_story_types(
+        cycle,
+        story_types=vocabulary.story_type,
+        is_video=lambda value: vocabulary.lane_for(value) == "video",
+        first_absolute=cycle_start_week * slots,
     )
     design = cycle[cycle_week * slots :]
     exploit_positions = [i for i in range(slots) if i not in exploration_indices]
@@ -743,8 +813,8 @@ def _insert_content_attributes(
     conn.execute(
         "INSERT INTO content_attributes "
         "(content_item_id, hook_type, format, topic_cluster, cta_type, "
-        " length_bucket, time_block) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+        " length_bucket, time_block, story_type) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
         (
             content_item_id,
             attributes["hook_type"],
@@ -753,6 +823,7 @@ def _insert_content_attributes(
             attributes["cta_type"],
             attributes["length_bucket"],
             attributes["time_block"],
+            attributes["story_type"],
         ),
     )
 

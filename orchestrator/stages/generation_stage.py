@@ -67,6 +67,7 @@ from decimal import Decimal
 from typing import Any, Callable, Sequence
 
 from config import settings
+from config.story_types import NON_LEVELS, UNSPECIFIED
 from db.client import log_event
 from db.spend_guard import CreditBalanceExhausted, check_credit_floor
 from generation import (
@@ -344,6 +345,9 @@ class ItemBrief:
     hook_type: str | None = None
     cta_type: str | None = None
     length_bucket: str | None = None
+    #: `content_attributes.story_type` for an art-directed reel; the Art
+    #: Director built the video in that shape and the caption is told it too.
+    story_type: str | None = None
     params: dict[str, Any] = dataclasses.field(default_factory=dict)
 
 
@@ -823,6 +827,7 @@ def run_generation_stage(
         # nothing for the Art Director to describe -- the treated lane's
         # argument -- and the copywriter is still called, inside the helper.
         if not ugc_item and grs_cut.cuts(asset_slug, item["kind"]):
+            _story_type_not_built(conn, item, lane="cut")
             _build_cut_item(
                 conn,
                 stage_id,
@@ -871,6 +876,7 @@ def run_generation_stage(
         # ClickBid video to the treated lane below with no code change. Images
         # never reach here (`handles` is video-only) and keep the treated lane.
         if not ugc_item and clickbid_motion.handles(asset_slug, item["kind"]):
+            _story_type_not_built(conn, item, lane="motion")
             _build_motion_item(
                 conn,
                 stage_id,
@@ -901,6 +907,7 @@ def run_generation_stage(
         # formats keeps drawing its cards, and after the REJECTED check below
         # would be too late, so that check is repeated inside.
         if treated:
+            _story_type_not_built(conn, item, lane="treated")
             _build_treated_item(
                 conn,
                 stage_id,
@@ -1095,6 +1102,7 @@ def run_generation_stage(
                 hook_type=brief.hook_type,
                 cta_type=brief.cta_type,
                 length_bucket=brief.length_bucket,
+                story_type=brief.story_type,
                 # AND THE LAYOUT IT WILL BE DRAWN INTO, for the same reason the
                 # three above are threaded. `archetype_for` is deterministic on
                 # the item id, so this item's layout is already decided here --
@@ -1522,6 +1530,37 @@ def _draw_puzzle_item(
     # produces the same letters and the same picture, so a second attempt would
     # spend the gate calls again to be refused for the identical reason.
     _record_variant_outcome(conn, stage_id, result, outcome)
+
+
+def _story_type_not_built(conn: Any, item: dict[str, Any], *, lane: str) -> None:
+    """
+    Record that this lane does not build the calendar's story type.
+
+    `story_type` (038) is honoured by the art-directed lane only: the Art
+    Director is told the shape and has the craft for it (reels.md G). The cut,
+    motion and treated lanes assemble fixed footage and never see it, so a type
+    the calendar assigned would be scored as a shape nobody built -- an
+    observation about nothing. Reset to `unspecified` (never scored) and log it,
+    so the calendar's intent and what was built stay distinguishable.
+    """
+    # The self-join reads the row as it was before the UPDATE, so the event
+    # can say which type the calendar had asked for.
+    reset = conn.execute(
+        "UPDATE content_attributes ca SET story_type = %s "
+        "  FROM content_attributes was "
+        " WHERE was.content_item_id = ca.content_item_id "
+        "   AND ca.content_item_id = %s AND ca.story_type <> ALL(%s) "
+        "RETURNING was.story_type",
+        (UNSPECIFIED, item["id"], sorted(NON_LEVELS)),
+    ).fetchone()
+    if reset is not None:
+        log_event(
+            conn,
+            "generation.story_type_not_built",
+            content_item_id=item["id"],
+            lane=lane,
+            planned_story_type=str(reset[0]),
+        )
 
 
 def _build_treated_item(
@@ -3290,6 +3329,7 @@ def art_directed_brief(conn: Any, item: dict[str, Any]) -> ItemBrief:
         hook_type=direction.hook_type,
         cta_type=direction.cta_type,
         length_bucket=direction.length_bucket,
+        story_type=direction.story_type,
         # D-68 REVERTED 2026-09-13, operator directed, on production evidence.
         # D-68 had the image model draw the headline/CTA into the frame (one A/B
         # sample preferred its look). In production that failed `text_fidelity`

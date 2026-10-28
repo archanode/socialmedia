@@ -41,6 +41,7 @@ import json
 from decimal import Decimal
 from typing import Any, Callable
 
+from config.story_types import STORY_TYPES
 from agents.hypotheses import (
     CONTENT_ATTRIBUTE_COLUMNS,
     NARRATIVE_MAX_CHARS,
@@ -964,7 +965,11 @@ def cascade_channel_level(
         "attribute values this channel's posts may use for the period. "
         "Choose them now, before any outcome is known: an attribute "
         "vocabulary chosen after the fact cannot support "
-        "attribute-level analysis.",
+        "attribute-level analysis. It MAY also carry an eighth key, "
+        "`story_type`: a non-empty list drawn ONLY from "
+        f"{', '.join(STORY_TYPES)} -- the reel story types the calendar "
+        "rotates through on VIDEO slots. Omit it to test all of them; "
+        "narrow it only to drop a type that does not fit this channel.",
         "`time_block_hour`: an object mapping EVERY value in `time_block` "
         "to the hour of the AUDIENCE'S day it means, as an integer 0-23 -- "
         "every block covered, nothing extra. You name these blocks yourself, "
@@ -985,9 +990,9 @@ def cascade_channel_level(
         "declare it for the formats you choose rather than leaving it "
         "to be guessed from the name. A `reel` is \"video\"; a single "
         "still is \"image\".",
-        "`content_attributes`: an object naming ONE or TWO of the six "
+        "`content_attributes`: an object naming ONE or TWO of the "
         "attribute columns (hook_type, format, topic_cluster, "
-        "cta_type, length_bucket, time_block), each with ONE specific "
+        "cta_type, length_bucket, time_block, story_type), each with ONE specific "
         "value drawn from your own `vocabulary`. This is the "
         "EXPERIMENT this strategy proposes -- the attribute "
         "combination your leading hypothesis is a claim about -- and "
@@ -1578,6 +1583,10 @@ def _vocabulary_continuity_problems(
         if column == "format_lanes" or not isinstance(old_values, (list, tuple)):
             continue
         new_values = returned.get(column)
+        if column == "story_type" and new_values is None:
+            # Omitted means the default, every type -- a superset of anything
+            # the incumbent narrowed to, so nothing was dropped.
+            new_values = STORY_TYPES
         new_set = (
             {str(v) for v in new_values}
             if isinstance(new_values, (list, tuple))

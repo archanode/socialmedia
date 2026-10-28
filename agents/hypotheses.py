@@ -89,11 +89,12 @@ No DB access, no imports from `strategy/`. This is a leaf.
 from __future__ import annotations
 
 import math
-from typing import Annotated, Any, Literal, Mapping, get_args
+from typing import Annotated, Any, ClassVar, Literal, Mapping, get_args
 
 from pydantic import Field, StringConstraints, model_validator
 
 from agents.schemas import StageOutput
+from config.story_types import STORY_TYPES
 
 __all__ = [
     "AGENT_ROLE_VOCABULARY",
@@ -636,6 +637,24 @@ class ChannelVocabulary(StageOutput):
     cta_type: tuple[NonBlank, ...] = Field(min_length=1)
     length_bucket: tuple[NonBlank, ...] = Field(min_length=1)
     time_block: tuple[NonBlank, ...] = Field(min_length=1)
+    story_type: tuple[NonBlank, ...] = Field(default=STORY_TYPES, min_length=1)
+    """
+    Which reel STORY TYPES this channel may plan (`config/story_types.py`).
+
+    The seventh categorical column, and the only one the SMM does not invent:
+    the values are a closed list because each one names a shape the Art
+    Director has written craft for (reels.md G), and a type with no craft is a
+    label the generator cannot act on. The SMM may NARROW it; it may not add.
+
+    OPTIONAL with every type as the default, for `time_block_hour`'s reason:
+    `strategy.cascade.plan_from_constraints` re-validates stored constraints on
+    every calendar build, so a required field would fail every channel strategy
+    written before 2026-10-28.
+
+    Nested in the video lane. The allocator assigns these to video slots only
+    and writes `none` on stills, so this is not one more column of the
+    six-column balanced design (see `design_columns`).
+    """
 
     format_lanes: Mapping[NonBlank, Lane] = Field(min_length=1)
     """
@@ -713,6 +732,20 @@ class ChannelVocabulary(StageOutput):
     """
 
     @model_validator(mode="after")
+    def _story_types_are_known(self) -> "ChannelVocabulary":
+        unknown = sorted(set(self.story_type) - set(STORY_TYPES))
+        if unknown:
+            raise ValueError(
+                f"story_type may only narrow the known story types "
+                f"{list(STORY_TYPES)}; unknown: {unknown}. Each type is a shape "
+                f"the Art Director has craft for, so a new one is a guide change "
+                f"first and a vocabulary value second."
+            )
+        if len(set(self.story_type)) != len(self.story_type):
+            raise ValueError(f"story_type repeats a value: {list(self.story_type)}")
+        return self
+
+    @model_validator(mode="after")
     def _block_hours_cover_blocks_exactly(self) -> "ChannelVocabulary":
         if not self.time_block_hour:
             return self
@@ -770,12 +803,25 @@ class ChannelVocabulary(StageOutput):
     #: this set exists to prevent, demonstrated.
     _NON_COLUMN_FIELDS = frozenset({"format_lanes", "time_block_hour"})
 
+    #: Columns assigned OUTSIDE the six-column balanced design. `story_type`
+    #: is nested in the video lane, so balancing it across every slot would
+    #: hand story types to stills; the allocator assigns it in its own pass.
+    NESTED_COLUMNS: ClassVar[tuple[str, ...]] = ("story_type",)
+
     def columns(self) -> dict[str, tuple[str, ...]]:
         """The vocabulary keyed by `content_attributes` column name."""
         return {
             name: getattr(self, name)
             for name in type(self).model_fields
             if name not in self._NON_COLUMN_FIELDS
+        }
+
+    def design_columns(self) -> dict[str, tuple[str, ...]]:
+        """The columns the six-column balanced design draws, in schema order."""
+        return {
+            name: levels
+            for name, levels in self.columns().items()
+            if name not in self.NESTED_COLUMNS
         }
 
     def lane_for(self, format_value: str) -> str:
@@ -801,10 +847,10 @@ class ChannelVocabulary(StageOutput):
 # Phase 6.1: the content-attribute predicate, validated where it is PRODUCED
 # ---------------------------------------------------------------------------
 
-#: The six categorical `content_attributes` columns, DERIVED from
+#: The seven categorical `content_attributes` columns, DERIVED from
 #: `ChannelVocabulary` rather than restated.
 #:
-#: `strategy/correlation.py::CATEGORICAL_COLUMNS` spells the same six names,
+#: `strategy/correlation.py::CATEGORICAL_COLUMNS` spells the same seven names,
 #: and this module cannot import it -- this is the leaf both `agents/` and
 #: `strategy/` import, and an import back up would be a cycle. Deriving the
 #: tuple from `ChannelVocabulary.model_fields` (minus the metadata fields)
@@ -835,7 +881,7 @@ def validate_content_attributes(constraints: Mapping[str, Any]) -> dict[str, str
     `schema.model_validate`, which `run_structured_call` cannot skip.
 
     The contract, verbatim from the consumer: a non-empty JSON object whose
-    keys are any subset (size >= 1) of the six categorical
+    keys are any subset (size >= 1) of the seven categorical
     `content_attributes` columns and whose values are non-blank strings. A
     partial-key conjunction -- `{"hook_type": "question"}` alone satisfies it.
 
@@ -855,7 +901,7 @@ def validate_content_attributes(constraints: Mapping[str, Any]) -> dict[str, str
     if raw is None:
         raise ValueError(
             "constraints name no 'content_attributes' predicate. A channel "
-            "strategy must say, in the six content_attributes columns, which "
+            "strategy must say, in the content_attributes columns, which "
             "attribute combination it is a claim about -- without one, its "
             "held-out evidence would be every scored post on the channel, "
             "which is evidence about the channel presented as evidence about "

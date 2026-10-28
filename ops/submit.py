@@ -127,7 +127,16 @@ from publish.orchestrator import (  # noqa: E402
 )
 from publish.upload import public_url_for, slide_key, upload_asset  # noqa: E402
 from agents.hypotheses import PLATFORM_FORMATS, formats_for
-from strategy.correlation import CATEGORICAL_COLUMNS  # noqa: E402
+from strategy.correlation import CATEGORICAL_COLUMNS, NESTED_COLUMNS  # noqa: E402
+from config.story_types import NON_LEVELS, STORY_TYPES, default_for_kind  # noqa: E402
+
+#: The columns a hand-written post must name. `story_type` (038) is optional:
+#: it applies to video only, and an omitted one is recorded as `none` on a
+#: still and `unspecified` on a video -- "not recorded", which is never scored
+#: -- rather than chosen for the operator.
+_REQUIRED_ATTRIBUTE_COLUMNS: tuple[str, ...] = tuple(
+    column for column in CATEGORICAL_COLUMNS if column not in NESTED_COLUMNS
+)
 
 logger = logging.getLogger(__name__)
 
@@ -906,7 +915,10 @@ class AttributesIncomplete(ValueError):
 
 def _require_attributes(attributes: Any) -> dict[str, Any]:
     """
-    The six categorical columns, all present, all non-empty strings.
+    The six required categorical columns, all present, all non-empty strings.
+
+    Plus the optional `story_type`, which must be a known type (or a non-level)
+    when given. See `_REQUIRED_ATTRIBUTE_COLUMNS`.
 
     The column list is IMPORTED from `strategy.correlation`, which owns it,
     rather than restated: REQ-021's decorrelation audit reads exactly these six
@@ -922,13 +934,13 @@ def _require_attributes(attributes: Any) -> dict[str, Any]:
     """
     if not isinstance(attributes, Mapping):
         raise AttributesIncomplete(
-            f"attributes must be a mapping of the six categorical "
-            f"content_attributes columns {list(CATEGORICAL_COLUMNS)}; got "
+            f"attributes must be a mapping of the categorical "
+            f"content_attributes columns {list(_REQUIRED_ATTRIBUTE_COLUMNS)}; got "
             f"{type(attributes).__name__}"
         )
     missing = [
         column
-        for column in CATEGORICAL_COLUMNS
+        for column in _REQUIRED_ATTRIBUTE_COLUMNS
         if not isinstance(attributes.get(column), str)
         or not attributes[column].strip()
     ]
@@ -940,7 +952,7 @@ def _require_attributes(attributes: Any) -> dict[str, Any]:
             f"attribute this code chose is not an attribute anybody decided -- "
             f"and in the table it is indistinguishable from one that was. "
             f"Supply them with --attr NAME=VALUE, one per column: "
-            f"{list(CATEGORICAL_COLUMNS)}."
+            f"{list(_REQUIRED_ATTRIBUTE_COLUMNS)}."
         )
     unknown = sorted(set(attributes) - set(CATEGORICAL_COLUMNS) - {"template_id"})
     if unknown:
@@ -950,13 +962,25 @@ def _require_attributes(attributes: Any) -> dict[str, Any]:
             f"tagged with less than the operator thought. Known: "
             f"{list(CATEGORICAL_COLUMNS)} plus optional 'template_id'."
         )
-    return {
-        column: attributes[column].strip() for column in CATEGORICAL_COLUMNS
-    } | ({"template_id": attributes["template_id"]} if "template_id" in attributes else {})
+    resolved = {
+        column: attributes[column].strip() for column in _REQUIRED_ATTRIBUTE_COLUMNS
+    }
+    if "story_type" in attributes:
+        story = attributes["story_type"]
+        story = story.strip() if isinstance(story, str) else story
+        if story not in STORY_TYPES and story not in NON_LEVELS:
+            raise AttributesIncomplete(
+                f"story_type {story!r} is not a known story type; known: "
+                f"{list(STORY_TYPES)} (or 'none' for a still)."
+            )
+        resolved["story_type"] = story
+    if "template_id" in attributes:
+        resolved["template_id"] = attributes["template_id"]
+    return resolved
 
 
 def _insert_hand_written_attributes(
-    conn: Any, content_item_id: int, attributes: Mapping[str, Any]
+    conn: Any, content_item_id: int, attributes: Mapping[str, Any], *, kind: str
 ) -> None:
     """
     The operator's own attribute row, written in the item's transaction.
@@ -979,8 +1003,8 @@ def _insert_hand_written_attributes(
     conn.execute(
         "INSERT INTO content_attributes "
         "(content_item_id, hook_type, format, topic_cluster, cta_type, "
-        " length_bucket, time_block, template_id) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+        " length_bucket, time_block, story_type, template_id) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
         (
             content_item_id,
             attributes["hook_type"],
@@ -989,6 +1013,7 @@ def _insert_hand_written_attributes(
             attributes["cta_type"],
             attributes["length_bucket"],
             attributes["time_block"],
+            attributes.get("story_type") or default_for_kind(kind),
             attributes.get("template_id"),
         ),
     )
@@ -1117,7 +1142,9 @@ def run_submit(
             (asset_id, kind, "draft"),
         ).fetchone()
 
-        _insert_hand_written_attributes(conn, content_item_id, resolved_attributes)
+        _insert_hand_written_attributes(
+            conn, content_item_id, resolved_attributes, kind=kind
+        )
 
         # The hand-written post's bytes and copy land where a generated one
         # will: `content_variants` is the schema's home for asset_path +
@@ -2848,8 +2875,9 @@ def main(argv: list[str] | None = None) -> int:
             help=(
                 "one content_attributes value, repeatable. REQ-021 requires all "
                 "six of "
-                + ", ".join(CATEGORICAL_COLUMNS)
-                + " before publish; 'template_id' is optional. There is no "
+                + ", ".join(_REQUIRED_ATTRIBUTE_COLUMNS)
+                + " before publish; 'story_type' (video only) and "
+                "'template_id' are optional. There is no "
                 "default for any of them, because an attribute this tool chose "
                 "is indistinguishable, in the table, from one the operator did."
             ),

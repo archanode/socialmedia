@@ -132,8 +132,9 @@ def plan_week(
                     ).fetchone()[0]
                     conn.execute(
                         "INSERT INTO content_attributes (content_item_id, hook_type, format, "
-                        "topic_cluster, cta_type, length_bucket, time_block, uses_trend_audio, "
-                        "template_id) VALUES (%s, %s, %s, %s, %s, %s, %s, false, %s)",
+                        "topic_cluster, cta_type, length_bucket, time_block, story_type, "
+                        "uses_trend_audio, template_id) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s, 'none', false, %s)",
                         (item_id, ATTRIBUTES["hook_type"], ATTRIBUTES["format"],
                          ATTRIBUTES["topic_cluster"], ATTRIBUTES["cta_type"],
                          ATTRIBUTES["length_bucket"], row["time_block"], row["template_id"]),

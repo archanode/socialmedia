@@ -1994,6 +1994,7 @@ def test_art_directed_brief_threads_attributes_and_caption_lines(monkeypatch):
         hook_type="question",
         cta_type="comment",
         length_bucket="short",
+        story_type="listicle",
         layout_tactic="",
     )
     brief = PostBrief(
@@ -2022,6 +2023,7 @@ def test_art_directed_brief_threads_attributes_and_caption_lines(monkeypatch):
     assert item_brief.hook_type == "question"
     assert item_brief.cta_type == "comment"
     assert item_brief.length_bucket == "short"
+    assert item_brief.story_type == "listicle"
 
 
 def test_a_video_brief_with_no_caption_lines_is_refused(monkeypatch):
@@ -2040,6 +2042,7 @@ def test_a_video_brief_with_no_caption_lines_is_refused(monkeypatch):
         hook_type=None,
         cta_type=None,
         length_bucket=None,
+        story_type=None,
         layout_tactic="",
     )
     brief = PostBrief(

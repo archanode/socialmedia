@@ -114,8 +114,10 @@ def pre_037_fold(conn, publication_ids, *, run_id=None):
     tally = {}
     for observation in pool.observations:
         values = scoring._attributes_of(conn, observation.publication_id)
-        for column, value in zip(scoring.CATEGORICAL_COLUMNS, values):
-            counts = tally.setdefault((column, str(value)), [0, 0])
+        # Non-levels (a pre-038 row's story_type) are not beliefs, at either
+        # level -- the same rule the real fold applies.
+        for column, value in scoring._belief_attributes(values):
+            counts = tally.setdefault((column, value), [0, 0])
             counts[0 if observation.is_success else 1] += 1
     for (attribute, value), (successes, failures) in sorted(tally.items()):
         update_posterior(

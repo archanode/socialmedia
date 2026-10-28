@@ -1427,6 +1427,10 @@ def test_the_attribute_assignment_is_deterministic_and_uses_only_the_vocabulary(
         for attributes in week:
             assert set(attributes) == set(columns)
             for name, value in attributes.items():
+                if name == "story_type" and value == "none":
+                    # A still: nested in the video lane (038).
+                    assert vocab.lane_for(attributes["format"]) == "image"
+                    continue
                 assert value in columns[name]
 
 

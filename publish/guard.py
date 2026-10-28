@@ -705,7 +705,7 @@ def enforce_attributes_present(
     refuses a row with a hole in it, so the guard is at least as strict as
     `ops.submit`, which has always refused to CREATE one.
 
-    The six column names are imported from `strategy.correlation`, the module
+    The column names are imported from `strategy.correlation`, the module
     that later READS them, so "tagged" means the same set of columns at both
     ends of the requirement.
 
@@ -740,8 +740,8 @@ def enforce_attributes_present(
             f"picked honestly. Supply them at creation: "
             f"`strategy.allocator.build_week_calendar` writes all "
             f"{len(CATEGORICAL_COLUMNS)} from the channel's declared "
-            f"vocabulary, and `ops.submit` requires all "
-            f"{len(CATEGORICAL_COLUMNS)} as `--attr NAME=VALUE`."
+            f"vocabulary, and `ops.submit` takes them as `--attr NAME=VALUE` "
+            f"(story_type optional; it records `none`/`unspecified`)."
         )
         _refuse(
             conn,

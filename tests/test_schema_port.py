@@ -288,6 +288,14 @@ def test_b5_table_exists(db_conn, table):
 #: meant either deleting the equality or living with a permanent failure. Both
 #: are worse than an inventory that has to be maintained deliberately.
 ADDED_AFTER_THE_BRIEF: dict[str, dict[str, str]] = {
+    "content_attributes": {
+        "story_type": (
+            "038_content_attributes_story_type.sql. Meta's Reels story types as "
+            "a seventh categorical attribute, so the narrative shape of a reel "
+            "is an experiment the loop scores. Video only: 'none' on stills, "
+            "'unspecified' where no story type was recorded."
+        ),
+    },
     "playbook": {
         "superseded_by": (
             "029_playbook_lifecycle.sql. The playbook became a LEDGER with one "

@@ -51,6 +51,7 @@ from strategy.allocator import (
     slot_planned_for,
 )
 from strategy.allocator import AUDIENCE_TZ, TIME_BLOCK_LOCAL_HOUR
+from config.story_types import NOT_A_VIDEO, STORY_TYPES
 from strategy.cascade import MAX_POSTS_PER_WEEK
 from tests.seeded_strategy import (
     VOCABULARY,
@@ -791,7 +792,7 @@ def test_a_quarter_of_this_design_is_measurably_decorrelated(slots):
     printed into the assertion message so a regression says how far it moved.
     """
     vocab = vocabulary()
-    columns = vocab.columns()
+    columns = vocab.design_columns()
     rows = _quarter(vocab, slots)
     worst = max(
         (
@@ -812,7 +813,7 @@ def test_one_week_is_NOT_decorrelated_and_the_module_says_so():
     silently invalidating the docstring.
     """
     vocab = vocabulary()
-    columns = vocab.columns()
+    columns = vocab.design_columns()
     week = list(assign_attribute_combinations(vocab, 10, 0))
     worst = max(
         _cramers_v_local(week, a, b, columns[a], columns[b])
@@ -836,7 +837,7 @@ def test_every_level_of_every_attribute_appears_over_a_quarter(slots):
     was never scheduled, and nothing in the pipeline would report its absence.
     """
     vocab = vocabulary()
-    columns = vocab.columns()
+    columns = vocab.design_columns()
     rows = _quarter(vocab, slots)
     for a, b in itertools.combinations(columns, 2):
         seen_a = {row[a] for row in rows}
@@ -883,13 +884,88 @@ def test_the_design_repeats_no_earlier_than_its_cycle_and_differs_across_cycles(
     assert cycle_one != cycle_two
     # ...but both are still balanced. A "different" design that lost the
     # property would be worse than a repeated one.
-    columns = vocab.columns()
+    columns = vocab.design_columns()
     for rows in (cycle_one, cycle_two):
         worst = max(
             _cramers_v_local(rows, a, b, columns[a], columns[b])
             for a, b in itertools.combinations(columns, 2)
         )
         assert worst < 0.10
+
+
+# ---------------------------------------------------------------------------
+# 3b. story_type: nested in the video lane, balanced in its own pass (038)
+# ---------------------------------------------------------------------------
+
+
+def _video_rows(vocab, rows):
+    return [row for row in rows if vocab.lane_for(row["format"]) == "video"]
+
+
+@pytest.mark.parametrize("slots", [4, 7, 10, 14, 21])
+def test_story_types_land_on_video_slots_only(slots):
+    vocab = vocabulary()
+    for row in _quarter(vocab, slots):
+        if vocab.lane_for(row["format"]) == "video":
+            assert row["story_type"] in STORY_TYPES, row
+        else:
+            assert row["story_type"] == NOT_A_VIDEO, row
+
+
+@pytest.mark.parametrize("slots", [4, 7, 10, 14, 21])
+def test_every_story_type_appears_over_a_quarter(slots):
+    vocab = vocabulary()
+    videos = _video_rows(vocab, _quarter(vocab, slots))
+    assert {row["story_type"] for row in videos} == set(STORY_TYPES)
+
+
+def test_a_narrowed_story_type_vocabulary_is_all_the_calendar_draws():
+    vocab = ChannelVocabulary.model_validate(
+        {**VOCABULARY, "story_type": ["listicle", "app_demo"]}
+    )
+    videos = _video_rows(vocab, _quarter(vocab, 10))
+    assert {row["story_type"] for row in videos} == {"listicle", "app_demo"}
+
+
+#: Measured 2026-10-28 on this file's vocabulary (two video formats of three):
+#: the worst story_type pair over an aligned quarter, on VIDEO rows only. Worse
+#: than the six design columns' figures at low volume, and that is cell
+#: arithmetic -- eight levels over a quarter's video slots -- not the design.
+#: Pinned with headroom so a regression in the balancing pass shows, and so a
+#: change that improves it announces itself here rather than in the docstring.
+STORY_PAIR_CEILINGS = {4: 0.35, 7: 0.22, 10: 0.15, 14: 0.10, 21: 0.07}
+
+
+@pytest.mark.parametrize("slots", sorted(STORY_PAIR_CEILINGS))
+def test_story_type_pairs_over_a_quarter_measure_what_the_docstring_says(slots):
+    vocab = vocabulary()
+    design = vocab.design_columns()
+    videos = _video_rows(vocab, _quarter(vocab, slots))
+    used = {
+        column: tuple(level for level in levels if any(r[column] == level for r in videos))
+        for column, levels in design.items()
+    }
+    worst = max(
+        (_cramers_v_local(videos, column, "story_type", used[column], STORY_TYPES), column)
+        for column in design
+        if len(used[column]) > 1
+    )
+    assert worst[0] < STORY_PAIR_CEILINGS[slots], (
+        f"worst story_type pair {worst[1]} = {worst[0]:.4f}"
+    )
+
+
+def test_the_design_columns_are_untouched_by_the_story_type_pass():
+    """The six columns' design is exactly what it was before 038."""
+    vocab = vocabulary()
+    for week in range(3):
+        rows = assign_attribute_combinations(vocab, 10, week)
+        replay = allocator_module._design_positions(
+            vocab.design_columns(), first_absolute=0, count=(week + 1) * 10
+        )[week * 10 :]
+        assert [
+            {k: v for k, v in row.items() if k != "story_type"} for row in rows
+        ] == replay
 
 
 # ---------------------------------------------------------------------------
@@ -1384,11 +1460,15 @@ def test_the_vocabulary_refuses_a_lane_map_that_does_not_cover_its_formats():
 def test_format_lanes_is_not_handed_to_the_pairwise_design_as_an_attribute():
     """
     `columns()` iterates `model_fields`, so a new field silently becomes a
-    seventh category to decorrelate -- and a Mapping is not a vocabulary of
-    levels. The exclusion is deliberate and this pins it.
+    category to decorrelate -- and a Mapping is not a vocabulary of levels.
+    The exclusion is deliberate and this pins it. `story_type` IS a column
+    (038) but not a DESIGN column: it is nested in the video lane.
     """
     assert "format_lanes" not in vocabulary().columns()
-    assert set(vocabulary().columns()) == {
+    assert set(vocabulary().columns()) == set(vocabulary().design_columns()) | {
+        "story_type"
+    }
+    assert set(vocabulary().design_columns()) == {
         "hook_type",
         "format",
         "topic_cluster",

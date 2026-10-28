@@ -159,7 +159,7 @@ def test_with_a_ceiling_set_the_audit_runs_and_is_recorded_not_gating(
     assert entry["passed"] is False, (
         "an empty window is unmeasurable pairs, and unmeasurable is not a pass"
     )
-    assert len(entry["unmeasurable"]) == 15
+    assert len(entry["unmeasurable"]) == 21
     events = conn.execute(
         "SELECT count(*) FROM events "
         " WHERE category = 'learning.correlation_audit_recorded'"

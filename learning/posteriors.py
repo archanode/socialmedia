@@ -79,6 +79,7 @@ from typing import Any
 
 import psycopg
 
+from config.story_types import NON_LEVELS
 from config.settings import (
     get_competitor_prior_weight,
     get_pooling_cross_genre_factor,
@@ -1383,6 +1384,11 @@ class ConfidenceBandit:
         self.calls += 1
         counts: list[int] = []
         for attribute, value in combination.items():
+            # A still's `story_type` is `none`: not a level, never a belief
+            # (`learning.scoring._belief_attributes`). Scored on the rest, so
+            # images rank exactly as they did before the column existed.
+            if attribute == "story_type" and str(value) in NON_LEVELS:
+                continue
             found = self._own_n_obs(str(attribute), str(value))
             if found is None:
                 counts = [0]

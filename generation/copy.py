@@ -63,6 +63,7 @@ from typing import Any, Callable, Sequence
 from pydantic import BaseModel, Field, ValidationError
 
 from config import settings
+from config.story_types import is_level as is_story_level
 from db.spend_guard import check_spend_cap
 from agents.roster import spec_for
 from generation import compliance, guides
@@ -301,6 +302,30 @@ LENGTH_BUCKET_GUIDANCE: dict[str, str] = {
 }
 
 
+#: What the caption does for a reel built in each story type (reels.md G). The
+#: video carries the shape; the caption only has to agree with it. Keys are
+#: `config.story_types.STORY_TYPES`; a test holds them in step.
+STORY_TYPE_GUIDANCE: dict[str, str] = {
+    "listicle": "the reel is a list, so the caption names what the list is",
+    "before_after": (
+        "the reel turns from without to with, so the caption sets up the "
+        "'before' and lets the video deliver the 'after'"
+    ),
+    "photo_dump": "the reel is a fast run of moments, so keep the caption light and short",
+    "qa": "the reel answers a player's question, so the caption asks it",
+    "day_in_the_life": "the reel follows one day, so the caption frames whose day it is",
+    "app_demo": (
+        "the reel shows the app working, so the caption says what that "
+        "feature means for the viewer, not what they can already see"
+    ),
+    "mockumentary": (
+        "the reel is played straight as a documentary or broadcast, so the "
+        "caption keeps the deadpan and does not explain the joke"
+    ),
+    "product_showcase": "the reel walks through features, so the caption names the one to watch for",
+}
+
+
 def _voice_items(value: Any) -> list[str]:
     """
     One voice field as a list of lines, whether the record wrote one or many.
@@ -343,6 +368,7 @@ def build_copy_prompt(
     length_bucket: str | None = None,
     hook_ceiling: tuple[int, int] | None = None,
     learnings: str | None = None,
+    story_type: str | None = None,
 ) -> str:
     """
     Assemble the copywriter prompt, static content first, variable content last.
@@ -488,6 +514,11 @@ def build_copy_prompt(
                 if gloss
                 else "The call to action must be recognisably that kind of ask."
             )
+        )
+    if story_type and str(story_type).strip().lower() in STORY_TYPE_GUIDANCE:
+        lines.append(
+            f"Assigned story type: {story_type}. For the caption, "
+            f"{STORY_TYPE_GUIDANCE[str(story_type).strip().lower()]}."
         )
     if length_bucket:
         gloss = LENGTH_BUCKET_GUIDANCE.get(str(length_bucket).strip().lower())
@@ -800,6 +831,7 @@ def generate_copy(
     cta_type: str | None = None,
     length_bucket: str | None = None,
     hook_ceiling: tuple[int, int] | None = None,
+    story_type: str | None = None,
     model_call: Callable[..., Any] | None = None,
     max_budget_usd: float | None = None,
     llm_cost_usd: Decimal | str = COPY_LLM_COST_USD,
@@ -815,6 +847,8 @@ def generate_copy(
     `hook_type` / `cta_type` / `length_bucket` are the calendar's copy
     attributes for this item, threaded into the prompt as constraints (see
     `build_copy_prompt`'s tail). `None` means unassigned and adds nothing.
+    `story_type` likewise, for a reel the art-directed lane builds in that
+    shape; a non-level (`none`, `unspecified`) adds nothing either.
 
     `hook_ceiling` is `(max_chars, max_words)` when this item's LAYOUT has the
     image model draw the hook, from `text_overlays.hook_ceiling_for`. `None`
@@ -854,9 +888,11 @@ def generate_copy(
         cta_type=cta_type,
         length_bucket=length_bucket,
         hook_ceiling=hook_ceiling,
+        story_type=story_type,
         learnings=_attribute_learnings(
             conn, asset_slug,
-            {"hook_type": hook_type, "cta_type": cta_type, "length_bucket": length_bucket},
+            {"hook_type": hook_type, "cta_type": cta_type, "length_bucket": length_bucket}
+            | ({"story_type": story_type} if is_story_level(story_type) else {}),
         ),
     )
 

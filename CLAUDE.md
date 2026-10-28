@@ -299,6 +299,16 @@ compliance filters, REQ-002 disclosure, the real-capture screen rule, REQ-026 au
 cap. A generated person plays a scene and never testifies. Evidence: `research/ugc-virality-brief-
 2026-10.md`; wiring: `docs/UGC_INTEGRATION.md`; tests: `tests/test_ugc_family.py`, `tests/test_sfx.py`.
 
+**`story_type`, the seventh categorical attribute (migration 038, 2026-10-28).** Reel story types
+from Meta's Reels playbook (`config/story_types.py`; craft in `reels.md` G), scored per brand like
+`hook_type`. It is NESTED in the video lane, which drives three non-obvious rules: the allocator
+draws the six-column design unchanged (`ChannelVocabulary.design_columns`) and assigns story types
+to video slots in its own balanced pass, `none` on stills; the correlation audit measures its pairs
+on video rows only (`strategy.correlation.NESTED_COLUMNS`); and `none`/`unspecified` are
+NON-LEVELS, so the fold and the bandit skip them. **Only the art-directed lane builds it.** The
+cut, motion and treated lanes reset it to `unspecified` (`generation.story_type_not_built` event),
+so today most brands' reels record no story type, and that is accurate.
+
 ## Build order is not negotiable
 
 Phases 1–7 in `.planning/ROADMAP.md`, verbatim from `GSD_KICKOFF.md` §4.

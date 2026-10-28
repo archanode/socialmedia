@@ -48,6 +48,7 @@ import argparse
 import pathlib
 import sys
 
+from config.story_types import default_for_kind
 from db.client import get_conn, log_event
 from generation import brand_kit as brand_kit_module
 from generation import treatment
@@ -289,8 +290,9 @@ def main(argv: list[str] | None = None) -> int:
             # here becomes a measurement later.
             conn.execute(
                 "INSERT INTO content_attributes (content_item_id, format, "
-                " topic_cluster, hook_type, cta_type, length_bucket, time_block) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s) "
+                " topic_cluster, hook_type, cta_type, length_bucket, time_block, "
+                " story_type) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
                 "ON CONFLICT (content_item_id) DO NOTHING",
                 (
                     item_id,
@@ -309,6 +311,8 @@ def main(argv: list[str] | None = None) -> int:
                     # the slot rather than picking one keeps the attribute
                     # describing the post that actually goes out.
                     "weekday_evening",
+                    # The treatment names no story type, so it is not recorded.
+                    default_for_kind(kind),
                 ),
             )
             conn.commit()

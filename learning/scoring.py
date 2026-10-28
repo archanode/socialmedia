@@ -87,11 +87,11 @@ from metrics.collector import (
     RETENTION_DAYS,
 )
 
-#: The six categorical columns of `content_attributes` -- what a belief in this
+#: The seven categorical columns of `content_attributes` -- what a belief in this
 #: system is ABOUT. IMPORTED, never restated: `strategy.correlation` owns this
-#: list and the calendar designs against it, so a second copy is how a seventh
+#: list and the calendar designs against it, so a second copy is how a new
 #: attribute becomes invisible to the learning loop.
-from strategy.correlation import CATEGORICAL_COLUMNS
+from strategy.correlation import CATEGORICAL_COLUMNS, NESTED_COLUMNS
 
 __all__ = [
     "AS_OF_MARGIN_DAYS",
@@ -2619,8 +2619,8 @@ def fold_scored_publications(
                     detail="scored publication has no content_attributes row",
                 )
                 continue
-            for column, value in zip(CATEGORICAL_COLUMNS, values):
-                counts = asset_tally.setdefault((asset_id, column, str(value)), [0, 0])
+            for column, value in _belief_attributes(values):
+                counts = asset_tally.setdefault((asset_id, column, value), [0, 0])
                 counts[0 if observation.is_success else 1] += 1
 
     # The portfolio row is the SUM of its brands' rows -- the invariant
@@ -2729,16 +2729,40 @@ def _assets_of(conn: psycopg.Connection, publication_ids: list[int]) -> dict[int
 def _attributes_of(
     conn: psycopg.Connection, publication_id: int
 ) -> tuple[Any, ...] | None:
-    """The six categorical values of a publication's item, or None if it has none."""
+    """
+    The categorical values of a publication's item, or None if it has none.
+
+    In `CATEGORICAL_COLUMNS` order. The SELECT must stay a literal (the
+    writer-guard tests refuse composed SQL in this module), so it restates the
+    columns, and `tests/test_story_type.py` holds it to the constant: a column
+    added to the constant alone used to be dropped silently by `zip` and never
+    scored.
+    """
     row = conn.execute(
         "SELECT a.hook_type, a.format, a.topic_cluster, a.cta_type, "
-        "       a.length_bucket, a.time_block "
+        "       a.length_bucket, a.time_block, a.story_type "
         "  FROM publications p "
         "  JOIN content_attributes a ON a.content_item_id = p.content_item_id "
         " WHERE p.id = %s",
         (publication_id,),
     ).fetchone()
     return None if row is None else tuple(row)
+
+
+def _belief_attributes(values: tuple[Any, ...]) -> list[tuple[str, str]]:
+    """
+    The (column, value) pairs a scored publication moves beliefs for.
+
+    Every categorical column, minus a nested column's NON-LEVELS: a still's
+    `story_type` is `none` and a pre-038 row's is `unspecified`, and a posterior
+    on either would be a finding about the image lane or about history,
+    labelled as a story type.
+    """
+    return [
+        (column, str(value))
+        for column, value in zip(CATEGORICAL_COLUMNS, values, strict=True)
+        if str(value) not in NESTED_COLUMNS.get(column, ())
+    ]
 
 
 def _union_of(
@@ -2835,8 +2859,8 @@ def plan_asset_backfill(
                 continue
             observations += 1
             asset_id = brand_of[observation.publication_id]
-            for column, value in zip(CATEGORICAL_COLUMNS, values):
-                counts = tallies.setdefault((asset_id, column, str(value)), [0, 0])
+            for column, value in _belief_attributes(values):
+                counts = tallies.setdefault((asset_id, column, value), [0, 0])
                 counts[0 if observation.is_success else 1] += 1
 
     return AssetBackfillPlan(

@@ -66,3 +66,29 @@ column default. NOT offered: testimonial, street interview (a generated person n
 
 Full suite green with `-m "not slow"`; migration applied; one calendar build writes story types on video
 slots and `none` on others; a published reel's fold writes an `asset`-scope `story_type` posterior.
+
+## Design settled at build time (2026-10-28, second session)
+
+The pre-plan left three things open; the code forced an answer to each.
+
+1. **One source for the values.** `config/story_types.py`, a dependency-free leaf, holds `STORY_TYPES`
+   plus the two NON-LEVELS `none` (not a video) and `unspecified` (written before 038, or by a writer
+   that does not know). `agents/hypotheses.py` and `strategy/correlation.py` both import it; neither can
+   import the other.
+2. **story_type is NESTED in the video lane, so it is not one more design column.** Putting it in the
+   six-column greedy design would hand story types to stills. The allocator runs the six-column design
+   unchanged, then assigns story types over the cycle's VIDEO positions with their own pairwise-balanced
+   greedy pass (balanced against all six), and `none` everywhere else. Deterministic per cycle like the
+   rest, and done before the bandit ranks, so the bandit sees the full combination.
+3. **The correlation audit measures story_type pairs on video rows only.** Measured over every row,
+   `format x story_type` is a functional relationship by construction (every still is `none`) and would
+   breach any ceiling. Pairs that involve story_type drop rows whose story_type is a non-level; each
+   pair already carries its own `n`.
+4. **Non-levels are not beliefs.** The fold does not tally `story_type in {none, unspecified}`, and the
+   bandit skips them when scoring a combination, so images score exactly as before and no
+   `story_type=none` posterior pretends to be a finding about stills.
+5. **Hand-written writers** (submit, regenerate, cross-promo, test campaign, GRS schedule, treated
+   rebuild) carry the source row's story_type where they copy one, accept it where they take
+   attributes, and otherwise write `none` for an image item and `unspecified` for a video.
+6. **The SMM may narrow it.** `ChannelVocabulary.story_type` is optional and defaults to all eight;
+   when given it must be a subset of `STORY_TYPES`. Old stored strategies validate unchanged.

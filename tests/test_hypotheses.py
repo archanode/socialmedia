@@ -33,6 +33,7 @@ from __future__ import annotations
 import json
 import math
 import pathlib
+import re
 import typing
 
 import pytest
@@ -49,6 +50,7 @@ from agents.hypotheses import (
     TargetKPI,
 )
 from config import settings
+from config.story_types import STORY_TYPES
 
 MIGRATION = (
     settings.REPO_ROOT / "db" / "migrations" / "002_full_schema.sql"
@@ -451,7 +453,11 @@ ATTRIBUTE_COLUMNS = (
     "cta_type",
     "length_bucket",
     "time_block",
+    "story_type",
 )
+
+#: Migration 038 added `story_type`; the other six are in the CREATE TABLE.
+STORY_TYPE_MIGRATION = MIGRATION.parent / "038_content_attributes_story_type.sql"
 
 
 @pytest.mark.parametrize("column", ATTRIBUTE_COLUMNS)
@@ -461,8 +467,13 @@ def test_an_empty_value_list_for_any_attribute_is_rejected(column):
     assert (column,) in error_locations(caught.value)
 
 
-@pytest.mark.parametrize("column", ATTRIBUTE_COLUMNS)
+@pytest.mark.parametrize(
+    "column", [c for c in ATTRIBUTE_COLUMNS if c != "story_type"]
+)
 def test_every_attribute_column_is_required(column):
+    # story_type is the one optional column (it defaults to every type, so
+    # strategies stored before 038 still validate); pinned in
+    # test_the_vocabulary_exposes_its_columns_as_a_mapping.
     payload = valid_vocabulary()
     del payload[column]
     with pytest.raises(ValidationError) as caught:
@@ -503,6 +514,11 @@ def test_the_vocabulary_columns_are_exactly_the_categorical_attribute_columns():
     start = sql.index("CREATE TABLE IF NOT EXISTS content_attributes")
     body = sql[start : sql.index(");", start)]
     for column in ATTRIBUTE_COLUMNS:
+        if column == "story_type":
+            assert "ADD COLUMN IF NOT EXISTS story_type" in STORY_TYPE_MIGRATION.read_text(
+                encoding="utf-8"
+            )
+            continue
         assert column in body, f"{column} is not a content_attributes column"
 
 
@@ -511,6 +527,32 @@ def test_the_vocabulary_exposes_its_columns_as_a_mapping():
     columns = vocabulary.columns()
     assert set(columns) == set(ATTRIBUTE_COLUMNS)
     assert columns["hook_type"] == ("question", "statement", "stat")
+    # Omitted by the payload, so every story type: the default old stored
+    # strategies validate to.
+    assert columns["story_type"] == STORY_TYPES
+    assert "story_type" not in vocabulary.design_columns()
+
+
+def test_story_type_may_narrow_the_known_types_but_never_add_one():
+    narrowed = ChannelVocabulary.model_validate(
+        {**valid_vocabulary(), "story_type": ["listicle", "qa"]}
+    )
+    assert narrowed.story_type == ("listicle", "qa")
+    for bad in (["unboxing"], ["testimonial"], ["listicle", "listicle"], ["none"]):
+        with pytest.raises(ValidationError):
+            ChannelVocabulary.model_validate({**valid_vocabulary(), "story_type": bad})
+
+
+def test_the_story_types_match_the_reels_guide_section_g():
+    """`config/story_types.py` and reels.md G are one list in two places."""
+    guide = (
+        pathlib.Path(__file__).resolve().parent.parent
+        / "config" / "assets" / "guides" / "_shared" / "reels.md"
+    ).read_text(encoding="utf-8")
+    section = guide[guide.index("## G. Story types") : guide.index("## H.")]
+    offered = section[: section.index("deliberately NOT offered")]
+    named = re.findall(r"^- \*\*([a-z_]+)\.\*\*", offered, flags=re.M)
+    assert tuple(named) == STORY_TYPES
 
 
 # ---------------------------------------------------------------------------

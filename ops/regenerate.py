@@ -214,7 +214,7 @@ def regenerate_item(
     # second item in item 532's slot.
     attrs = conn.execute(
         "SELECT hook_type, format, topic_cluster, cta_type, length_bucket, "
-        "time_block FROM content_attributes WHERE content_item_id = %s",
+        "time_block, story_type FROM content_attributes WHERE content_item_id = %s",
         (parent_item_id,),
     ).fetchone()
     if attrs is None:
@@ -234,7 +234,8 @@ def regenerate_item(
     conn.execute(
         "INSERT INTO content_attributes "
         "(content_item_id, hook_type, format, topic_cluster, cta_type, "
-        " length_bucket, time_block) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+        " length_bucket, time_block, story_type) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
         (
             child_id,
             attrs[0],
@@ -243,6 +244,9 @@ def regenerate_item(
             attrs[3],
             attrs[4],
             attrs[5],
+            # The child keeps the parent's kind, so the parent's story type
+            # still applies: a regeneration is the same experiment, re-made.
+            attrs[6],
         ),
     )
 

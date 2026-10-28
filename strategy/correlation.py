@@ -152,6 +152,7 @@ import itertools
 import math
 from typing import Any, Iterable, Mapping, Sequence
 
+from config.story_types import NON_LEVELS, STORY_TYPES
 from config.settings import (
     CorrelationCeilingNotConfigured,
     get_pairwise_correlation_ceiling,
@@ -159,6 +160,8 @@ from config.settings import (
 
 __all__ = [
     "CATEGORICAL_COLUMNS",
+    "NESTED_COLUMNS",
+    "NOT_APPLICABLE",
     "AttributeValueMissing",
     "AssociationUnmeasurable",
     "ContingencyTable",
@@ -174,11 +177,13 @@ __all__ = [
     "declared_levels",
 ]
 
-#: The six CATEGORICAL `content_attributes` columns, in schema order.
+#: The seven CATEGORICAL `content_attributes` columns, in schema order.
 #:
 #: `uses_trend_audio` and `template_id` are excluded on the same grounds
 #: `ChannelVocabulary` excludes them: the first is a boolean with no vocabulary
-#: and the second is an identifier, not a category. Six choose two is 15 pairs.
+#: and the second is an identifier, not a category. Seven choose two is 21
+#: pairs. `story_type` joined on 2026-10-28 (migration 038); see
+#: `NESTED_COLUMNS` for why its pairs are measured on video rows only.
 CATEGORICAL_COLUMNS: tuple[str, ...] = (
     "hook_type",
     "format",
@@ -186,7 +191,30 @@ CATEGORICAL_COLUMNS: tuple[str, ...] = (
     "cta_type",
     "length_bucket",
     "time_block",
+    "story_type",
 )
+
+#: Columns defined only on part of the calendar, each mapped to the values that
+#: mean "not applicable here". `story_type` exists only for video: every still
+#: is `none`, so over ALL rows `format x story_type` is a functional
+#: relationship by construction and would breach any ceiling while saying
+#: nothing about the design. A pair that involves a nested column is therefore
+#: measured on the rows where that column holds a real level, and carries its
+#: own `n` to say so.
+NESTED_COLUMNS: dict[str, frozenset[str]] = {"story_type": NON_LEVELS}
+
+#: Declared levels for a nested column a vocabulary does not name.
+#: `ChannelVocabulary` always carries `story_type` (it defaults), so this
+#: serves plain-mapping vocabularies written before 038, which would otherwise
+#: fail as undeclared.
+_NESTED_DEFAULT_LEVELS: dict[str, tuple[str, ...]] = {"story_type": STORY_TYPES}
+
+#: The `unmeasurable` reason for a nested pair in a window that has rows but
+#: none where the nested column applies -- an image-only channel, or one whose
+#: every reel was built by a lane that records no story type. Not a pair nobody
+#: CHECKED but a pair that does not exist for this calendar, so it does not
+#: fail `passed`. A window with no rows at all is still `empty_table`.
+NOT_APPLICABLE = "not_applicable"
 
 
 class AssociationUnmeasurable(Exception):
@@ -321,14 +349,18 @@ class CorrelationAudit:
     @property
     def passed(self) -> bool:
         """
-        A pass is a positive claim that all 15 pairs were checked and cleared.
+        A pass is a positive claim that every pair was checked and cleared.
 
         So an unmeasurable pair fails it. That is not the same failure as a
         confound -- `offenders` and `unmeasurable` say which -- but it is not a
         pass either, because a pair nobody could measure is a pair nobody
-        checked, and REQ-021's claim is about all of them.
+        checked, and REQ-021's claim is about all of them. The one exception is
+        `NOT_APPLICABLE`: a nested pair with nothing to apply to is absent from
+        this calendar's design, not unchecked within it.
         """
-        return not self.offenders and not self.unmeasurable
+        return not self.offenders and all(
+            p.unmeasurable == NOT_APPLICABLE for p in self.unmeasurable
+        )
 
     def describe(self) -> str:
         """One line per offending or unmeasurable pair, for an event payload."""
@@ -348,7 +380,7 @@ class CorrelationAudit:
 def attribute_pairs(
     columns: Sequence[str] = CATEGORICAL_COLUMNS,
 ) -> tuple[tuple[str, str], ...]:
-    """The 15 unordered column pairs, in a stable order."""
+    """The 21 unordered column pairs, in a stable order."""
     return tuple(itertools.combinations(columns, 2))
 
 
@@ -512,11 +544,12 @@ def declared_levels(vocabulary: Any) -> dict[str, tuple[str, ...]]:
     raw = vocabulary.columns() if hasattr(vocabulary, "columns") else vocabulary
     if not isinstance(raw, Mapping):
         raise VocabularyNotDeclared(
-            f"the declared vocabulary must be a mapping of the six categorical "
+            f"the declared vocabulary must be a mapping of the categorical "
             f"columns {list(CATEGORICAL_COLUMNS)} to their levels, or an object "
             f"with a .columns() accessor; got {type(vocabulary).__name__}"
         )
 
+    raw = {**_NESTED_DEFAULT_LEVELS, **raw}
     missing = [column for column in CATEGORICAL_COLUMNS if column not in raw]
     extra = sorted(set(raw) - set(CATEGORICAL_COLUMNS))
     if missing or extra:
@@ -587,6 +620,24 @@ def _load_window(
     return [dict(zip(CATEGORICAL_COLUMNS, row)) for row in rows]
 
 
+def _rows_for_pair(
+    observations: Sequence[Mapping[str, Any]], row_attribute: str, column_attribute: str
+) -> list[Mapping[str, Any]]:
+    """The observations a pair is measured on: all, minus non-level nested rows."""
+    excluded = [
+        (column, NESTED_COLUMNS[column])
+        for column in (row_attribute, column_attribute)
+        if column in NESTED_COLUMNS
+    ]
+    if not excluded:
+        return list(observations)
+    return [
+        row
+        for row in observations
+        if not any(row.get(column) in values for column, values in excluded)
+    ]
+
+
 def audit_calendar_correlation(
     conn: Any,
     *,
@@ -598,7 +649,10 @@ def audit_calendar_correlation(
     ceiling: float | None = None,
 ) -> CorrelationAudit:
     """
-    Measure all 15 categorical pairs over ONE channel's [start, end) and judge each.
+    Measure all 21 categorical pairs over ONE channel's [start, end) and judge each.
+
+    A pair involving a NESTED column (`story_type`) is measured on the rows
+    where that column holds a real level only; see `NESTED_COLUMNS`.
 
     `ceiling` omitted resolves the operator's invariant, which RAISES while it
     is null. There is no default, here or anywhere else: see the module
@@ -645,18 +699,19 @@ def audit_calendar_correlation(
 
     results: list[PairCorrelation] = []
     for row_attribute, column_attribute in attribute_pairs():
-        if not observations:
+        pair_rows = _rows_for_pair(observations, row_attribute, column_attribute)
+        if not pair_rows:
             results.append(
                 PairCorrelation(
                     row_attribute=row_attribute,
                     column_attribute=column_attribute,
                     n=0,
-                    unmeasurable="empty_table",
+                    unmeasurable=NOT_APPLICABLE if observations else "empty_table",
                 )
             )
             continue
         table = contingency_table(
-            observations,
+            pair_rows,
             row_attribute=row_attribute,
             column_attribute=column_attribute,
             # DECLARED, not derived. This is the half of WR-06 that makes the

@@ -30,6 +30,7 @@ from __future__ import annotations
 import dataclasses
 from typing import Any
 
+from config.story_types import default_for_kind
 from db.client import log_event
 
 __all__ = [
@@ -119,8 +120,9 @@ def create_test_item(
     if attributes:
         conn.execute(
             "INSERT INTO content_attributes (content_item_id, format, "
-            " topic_cluster, hook_type, cta_type, length_bucket, time_block) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s) "
+            " topic_cluster, hook_type, cta_type, length_bucket, time_block, "
+            " story_type) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
             "ON CONFLICT (content_item_id) DO NOTHING",
             (
                 item_id,
@@ -130,6 +132,7 @@ def create_test_item(
                 attributes.get("cta_type"),
                 attributes.get("length_bucket"),
                 attributes.get("time_block", "weekday_evening"),
+                attributes.get("story_type") or default_for_kind(kind),
             ),
         )
     log_event(

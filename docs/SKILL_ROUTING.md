@@ -57,6 +57,10 @@ requested tags map to existing columns where they can:
 - length -> `length_bucket`
 - format -> `format`
 - visual_style -> `template_id` (template family)
+- story type (Meta's Reels playbook) -> `story_type` (migration 038, video only;
+  values in `config/story_types.py`, craft in reels.md G). Scored only where the
+  art-directed lane built it: the cut, motion and treated lanes reset it to
+  `unspecified`, because they never see it.
 
 `mode`, `awareness_stage` and `persona` need a migration and widen the
 learning loop's experiment design. They are deferred to the UA phase, where

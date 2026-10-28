@@ -629,7 +629,9 @@ content_items(id, asset_id, tactic_id, uuid UNIQUE, kind, planned_for,
               is_exploration BOOL, status, created_at)
 content_attributes(content_item_id, hook_type, format, topic_cluster,
                    cta_type, length_bucket, time_block, uses_trend_audio,
-                   template_id)              -- written BEFORE publish
+                   template_id, story_type)  -- written BEFORE publish
+                   -- story_type added 2026-10-28 (migration 038): reel story
+                   -- type, video only; nested, so audited on video rows only
 content_variants(id, content_item_id, label, asset_path, caption_text,
                  generation_job_id, qa_json, is_selected)
 generation_jobs(id, variant_id, provider, model, request_json, cost_usd,

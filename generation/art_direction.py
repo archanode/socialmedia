@@ -54,8 +54,8 @@ model the same thing in the same words.
 What this module does NOT decide
 ----------------------------------
 * The ATTRIBUTES. `strategy/allocator.py` already assigned this item its
-  `format`, `topic_cluster`, `hook_type`, `cta_type`, `length_bucket` and
-  `time_block`, under REQ-012's exploration quota, and they are already rows in
+  `format`, `topic_cluster`, `hook_type`, `cta_type`, `length_bucket`,
+  `time_block` and (video only) `story_type`, under REQ-012's exploration quota, and they are already rows in
   `content_attributes`. They are INPUT here. A brief source that re-picked them
   would be a second allocator with no floor, quietly outvoting the first.
 * `is_exploration`, for the same reason: it is passed so the direction can be
@@ -94,6 +94,7 @@ from pydantic import Field, StringConstraints, TypeAdapter
 
 from agents.roster import spec_for
 from agents.schemas import StageOutput
+from config.story_types import is_level as is_story_level
 from generation import compliance, gameplay, guides, text_overlays, ugc
 from research.digest import SingleLine, refuse_delimiter_forgery
 from strategy.cascade import bounded_specialist_call
@@ -312,6 +313,10 @@ class ItemDirection:
     #: prompt and scopes the minor-word scan. None for every other post, so
     #: every other post is directed exactly as before.
     template_id: str | None = None
+    #: `content_attributes.story_type` (038): the reel story type the calendar
+    #: assigned, one of `config.story_types.STORY_TYPES`, or a non-level
+    #: (`none`, `unspecified`) that the prompt does not show.
+    story_type: str | None = None
 
 
 #: One actionable lesson per gate that a re-render cannot fix by luck alone --
@@ -637,7 +642,8 @@ def load_direction(conn: Any, content_item_id: int) -> ItemDirection:
                  WHERE t3.strategy_id = s.id AND t3.owner_agent = 'designer'
                  ORDER BY t3.id DESC LIMIT 1),
                s.constraints_json -> 'visual',
-               at.template_id
+               at.template_id,
+               at.story_type
           FROM content_items i
           JOIN assets a ON a.id = i.asset_id
           JOIN tactics t ON t.id = i.tactic_id
@@ -719,6 +725,7 @@ def load_direction(conn: Any, content_item_id: int) -> ItemDirection:
         # Length-guarded: a hand-built row in an older test carries sixteen
         # columns, and "no template recorded" is exactly what that means.
         template_id=row[16] if len(row) > 16 else None,
+        story_type=row[17] if len(row) > 17 else None,
     )
 
 
@@ -1353,6 +1360,12 @@ def build_direction_prompt(direction: ItemDirection) -> str:
         f"- caption length: {shown(direction.length_bucket)}",
         "",
     ]
+    if is_story_level(direction.story_type):
+        lines[-1:-1] = [
+            f"- story type: {direction.story_type} -- build this reel in that "
+            f"shape (the Reels guide, section G). It is the experiment this "
+            f"post tests, so the shape must be recognisable.",
+        ]
     if direction.is_exploration:
         lines.extend(
             [
