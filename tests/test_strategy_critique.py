@@ -87,6 +87,27 @@ assert set(SENTINELS) == set(CONSTRAINT_DOMAINS), (
 )
 
 
+@pytest.fixture()
+def critique_asset(db_conn) -> int:
+    """
+    An asset row of this file's own, its id READ BACK.
+
+    `cost_ledger.asset_id` is a foreign key, and these tests used to pass
+    `asset_id=1` on the assumption that some earlier test had left asset 1
+    behind. In a batched run the preceding file truncates `assets`, and all
+    of them failed on the foreign key (2026-10-28). Same pattern as
+    tests/test_art_direction.py's `asset_id` fixture.
+    """
+    row = db_conn.execute(
+        "INSERT INTO assets (slug, name, vertical, status) "
+        "VALUES (%s, %s, %s, 'active') "
+        "ON CONFLICT (slug) DO UPDATE SET status = 'active' RETURNING id",
+        ("strategy-critique-test", "Strategy Critique Test", "hobby"),
+    ).fetchone()
+    db_conn.commit()
+    return int(row[0])
+
+
 def all_domain_constraints(extra: dict | None = None) -> dict:
     """Every domain key populated, plus the mechanical keys the cascade reads."""
     payload = {domain: {"note": token} for domain, token in SENTINELS.items()}
@@ -292,7 +313,7 @@ def test_the_critic_roster_is_derived_from_the_roster_and_not_restated(monkeypat
     assert len(roster_module.critic_roles()) == 5
 
 
-def test_a_round_with_no_critics_refuses_instead_of_approving(db_conn, monkeypatch):
+def test_a_round_with_no_critics_refuses_instead_of_approving(critique_asset, db_conn, monkeypatch):
     """
     UF-3: approval-by-vacancy. An empty critic set must not read as unanimity.
 
@@ -325,7 +346,7 @@ def test_a_round_with_no_critics_refuses_instead_of_approving(db_conn, monkeypat
 
     critic = RecordingCritic()
     with pytest.raises(CascadeFailed) as excinfo:
-        critique_draft(db_conn, strategy=draft_row(), asset_id=1, call_fn=critic)
+        critique_draft(db_conn, strategy=draft_row(), asset_id=critique_asset, call_fn=critic)
 
     assert excinfo.value.level == "critique"
     assert critic.calls == []
@@ -373,7 +394,7 @@ def test_growth_is_the_only_critic_that_owns_two_domain_spellings():
 # ---------------------------------------------------------------------------
 
 
-def test_a_sentinel_planted_in_the_copy_slice_never_reaches_the_art_director(
+def test_a_sentinel_planted_in_the_copy_slice_never_reaches_the_art_director(critique_asset, 
     db_conn,
 ):
     """
@@ -384,7 +405,7 @@ def test_a_sentinel_planted_in_the_copy_slice_never_reaches_the_art_director(
     critique_draft(
         db_conn,
         strategy=draft_row(),
-        asset_id=1,
+        asset_id=critique_asset,
         call_fn=critic,
         context={"run_id": 0, "stage_id": 0},
     )
@@ -398,7 +419,7 @@ def test_a_sentinel_planted_in_the_copy_slice_never_reaches_the_art_director(
             assert token not in art
 
 
-def test_the_untrusted_slice_lives_inside_the_delimited_region(db_conn):
+def test_the_untrusted_slice_lives_inside_the_delimited_region(critique_asset, db_conn):
     """
     Positional, following `generation/copy.py`'s discipline.
 
@@ -407,7 +428,7 @@ def test_the_untrusted_slice_lives_inside_the_delimited_region(db_conn):
     apart, and only a delimited region has a position.
     """
     critic = RecordingCritic()
-    critique_draft(db_conn, strategy=draft_row(), asset_id=1, call_fn=critic)
+    critique_draft(db_conn, strategy=draft_row(), asset_id=critique_asset, call_fn=critic)
     for call in critic.calls:
         region = delimited_region(call["prompt"], SLICE_OPEN, SLICE_CLOSE)
         owned = domains_owned_by(call["role"])
@@ -419,7 +440,7 @@ def test_the_untrusted_slice_lives_inside_the_delimited_region(db_conn):
                 )
 
 
-def test_the_region_bound_holds_when_the_draft_forges_the_close_marker(db_conn):
+def test_the_region_bound_holds_when_the_draft_forges_the_close_marker(critique_asset, db_conn):
     """
     The bound above is only a bound while the marker cannot be written INTO it.
 
@@ -447,7 +468,7 @@ def test_the_region_bound_holds_when_the_draft_forges_the_close_marker(db_conn):
         critique_draft(
             db_conn,
             strategy=draft_row(constraints=constraints),
-            asset_id=1,
+            asset_id=critique_asset,
             call_fn=critic,
         )
 
@@ -455,7 +476,7 @@ def test_the_region_bound_holds_when_the_draft_forges_the_close_marker(db_conn):
     assert critic.calls == [], "a critic was paid to read a forged prompt"
 
 
-def test_a_hypothesis_forging_the_hypotheses_marker_is_refused_too(db_conn):
+def test_a_hypothesis_forging_the_hypotheses_marker_is_refused_too(critique_asset, db_conn):
     """
     The second region in this prompt, and it reaches exactly one critic.
 
@@ -471,7 +492,7 @@ def test_a_hypothesis_forging_the_hypotheses_marker_is_refused_too(db_conn):
         critique_draft(
             db_conn,
             strategy=draft_row(hypotheses=[hypothesis(baseline=forged)]),
-            asset_id=1,
+            asset_id=critique_asset,
             call_fn=critic,
         )
 
@@ -484,7 +505,7 @@ def test_a_hypothesis_forging_the_hypotheses_marker_is_refused_too(db_conn):
     assert GROWTH_AGENT_ROLE not in critic.roles_called
 
 
-def test_only_the_growth_critic_is_shown_the_draft_hypotheses(db_conn):
+def test_only_the_growth_critic_is_shown_the_draft_hypotheses(critique_asset, db_conn):
     """
     The hypotheses ARE the measurement domain -- a target_kpi, a threshold and
     a window. Growth needs them and nobody else may see them, or the slice is
@@ -493,7 +514,7 @@ def test_only_the_growth_critic_is_shown_the_draft_hypotheses(db_conn):
     critic = RecordingCritic()
     marker = "HYPOTHESIS-SENTINEL-77c1"
     row = draft_row(hypotheses=[hypothesis(baseline=marker)])
-    critique_draft(db_conn, strategy=row, asset_id=1, call_fn=critic)
+    critique_draft(db_conn, strategy=row, asset_id=critique_asset, call_fn=critic)
 
     growth = critic.prompt_for(GROWTH_AGENT_ROLE)
     assert HYPOTHESES_OPEN in growth
@@ -507,7 +528,7 @@ def test_only_the_growth_critic_is_shown_the_draft_hypotheses(db_conn):
         assert marker not in other
 
 
-def test_no_prompt_carries_another_critics_verdict(db_conn):
+def test_no_prompt_carries_another_critics_verdict(critique_asset, db_conn):
     """
     The architectural claim, stated as a test.
 
@@ -523,13 +544,13 @@ def test_no_prompt_carries_another_critics_verdict(db_conn):
             first: {"agent_role": first, "approves": False, "conflicts": [dissent]}
         }
     )
-    critique_draft(db_conn, strategy=draft_row(), asset_id=1, call_fn=critic)
+    critique_draft(db_conn, strategy=draft_row(), asset_id=critique_asset, call_fn=critic)
     for call in critic.calls[1:]:
         assert dissent not in call["prompt"]
         assert dissent not in (call.get("system_prompt") or "")
 
     solo = RecordingCritic()
-    critique_draft(db_conn, strategy=draft_row(), asset_id=1, call_fn=solo)
+    critique_draft(db_conn, strategy=draft_row(), asset_id=critique_asset, call_fn=solo)
     assert [c["prompt"] for c in solo.calls] == [c["prompt"] for c in critic.calls], (
         "a critic's prompt changed depending on what an earlier critic said, "
         "which is the shared-conversation this design does not have"
@@ -559,10 +580,10 @@ def test_the_charter_tells_a_critic_that_an_empty_slice_is_an_approval():
     assert "EMPTY slice is not a conflict" in critique_system_prompt("copywriter")
 
 
-def test_an_empty_domain_slice_still_produces_a_prompt_and_a_call(db_conn):
+def test_an_empty_domain_slice_still_produces_a_prompt_and_a_call(critique_asset, db_conn):
     critic = RecordingCritic()
     row = draft_row(constraints={"copy": {"note": "only copy"}, "posts_per_week": 3})
-    outcome = critique_draft(db_conn, strategy=row, asset_id=1, call_fn=critic)
+    outcome = critique_draft(db_conn, strategy=row, asset_id=critique_asset, call_fn=critic)
     assert len(critic.calls) == len(critic_roles())
     assert outcome.approved
     art = delimited_region(critic.prompt_for("art_director"), SLICE_OPEN, SLICE_CLOSE)
@@ -574,14 +595,14 @@ def test_an_empty_domain_slice_still_produces_a_prompt_and_a_call(db_conn):
 # ---------------------------------------------------------------------------
 
 
-def test_exactly_one_bounded_call_per_critic_in_roster_order(db_conn):
+def test_exactly_one_bounded_call_per_critic_in_roster_order(critique_asset, db_conn):
     critic = RecordingCritic()
-    critique_draft(db_conn, strategy=draft_row(), asset_id=1, call_fn=critic)
+    critique_draft(db_conn, strategy=draft_row(), asset_id=critique_asset, call_fn=critic)
     assert critic.roles_called == list(critic_roles())
     assert len(critic.calls) == len(critic_roles())
 
 
-def test_every_call_is_caged_by_the_verdict_schema_and_the_derived_ceiling(db_conn):
+def test_every_call_is_caged_by_the_verdict_schema_and_the_derived_ceiling(critique_asset, db_conn):
     """
     `max_budget_usd` is DERIVED, not chosen here: it is the same refusal
     threshold `strategy/cascade.py` documents against two measured live runs
@@ -589,7 +610,7 @@ def test_every_call_is_caged_by_the_verdict_schema_and_the_derived_ceiling(db_co
     apart). Imported rather than restated, so there is one number to revise.
     """
     critic = RecordingCritic()
-    critique_draft(db_conn, strategy=draft_row(), asset_id=1, call_fn=critic)
+    critique_draft(db_conn, strategy=draft_row(), asset_id=critique_asset, call_fn=critic)
     for call in critic.calls:
         assert call["schema"] is CritiqueVerdict
         assert call["max_budget_usd"] == CRITIQUE_MAX_BUDGET_USD
@@ -601,7 +622,7 @@ def test_every_call_is_caged_by_the_verdict_schema_and_the_derived_ceiling(db_co
     )
 
 
-def test_a_blocking_verdict_does_not_short_circuit_the_other_four(db_conn):
+def test_a_blocking_verdict_does_not_short_circuit_the_other_four(critique_asset, db_conn):
     """
     The four remaining verdicts are the evidence an operator needs to tell one
     fixable objection from a draft that is wrong throughout.
@@ -615,7 +636,7 @@ def test_a_blocking_verdict_does_not_short_circuit_the_other_four(db_conn):
             }
         }
     )
-    outcome = critique_draft(db_conn, strategy=draft_row(), asset_id=1, call_fn=critic)
+    outcome = critique_draft(db_conn, strategy=draft_row(), asset_id=critique_asset, call_fn=critic)
 
     assert len(critic.calls) == len(critic_roles()), "a block stopped the round"
     assert len(outcome.verdicts) == len(critic_roles())
@@ -627,21 +648,21 @@ def test_a_blocking_verdict_does_not_short_circuit_the_other_four(db_conn):
     assert "copywriter did not approve" in outcome.blocked.reasons()[0]
 
 
-def test_a_unanimous_round_approves_and_records_every_verdict(db_conn):
+def test_a_unanimous_round_approves_and_records_every_verdict(critique_asset, db_conn):
     outcome = critique_draft(
-        db_conn, strategy=draft_row(), asset_id=1, call_fn=RecordingCritic()
+        db_conn, strategy=draft_row(), asset_id=critique_asset, call_fn=RecordingCritic()
     )
     assert outcome.approved
     assert outcome.blocked is None
     assert [v.agent_role for v in outcome.verdicts] == list(critic_roles())
 
 
-def test_the_output_json_carries_every_verdict_not_just_the_blocking_one(db_conn):
+def test_the_output_json_carries_every_verdict_not_just_the_blocking_one(critique_asset, db_conn):
     critic = RecordingCritic(
         verdicts={"video_producer": {"agent_role": "video_producer", "approves": False,
                                      "conflicts": ["no motion budget"]}}
     )
-    outcome = critique_draft(db_conn, strategy=draft_row(), asset_id=1, call_fn=critic)
+    outcome = critique_draft(db_conn, strategy=draft_row(), asset_id=critique_asset, call_fn=critic)
     output = outcome.as_output()
     assert output["approved"] is False
     assert len(output["verdicts"]) == len(critic_roles())
@@ -650,7 +671,7 @@ def test_the_output_json_carries_every_verdict_not_just_the_blocking_one(db_conn
     assert json.loads(json.dumps(output))["approved"] is False
 
 
-def test_a_disapproval_with_no_named_conflict_still_blocks(db_conn):
+def test_a_disapproval_with_no_named_conflict_still_blocks(critique_asset, db_conn):
     """
     Fail-closed. `approves=false` with an empty list is a specialist saying no
     badly, and treating it as a yes would make the gate depend on the model
@@ -660,7 +681,7 @@ def test_a_disapproval_with_no_named_conflict_still_blocks(db_conn):
         verdicts={"copywriter": {"agent_role": "copywriter", "approves": False,
                                  "conflicts": []}}
     )
-    outcome = critique_draft(db_conn, strategy=draft_row(), asset_id=1, call_fn=critic)
+    outcome = critique_draft(db_conn, strategy=draft_row(), asset_id=critique_asset, call_fn=critic)
     assert not outcome.approved
     assert outcome.blocked.conflicts_by_role == {"copywriter": ()}
     assert "no reason given" in outcome.blocked.reasons()[0]
@@ -671,7 +692,7 @@ def test_a_disapproval_with_no_named_conflict_still_blocks(db_conn):
 # ---------------------------------------------------------------------------
 
 
-def test_a_critic_call_that_raises_is_a_block_not_a_silent_approve(db_conn):
+def test_a_critic_call_that_raises_is_a_block_not_a_silent_approve(critique_asset, db_conn):
     """
     The worst failure available in this neighbourhood, and the one that looks
     healthiest: a gate that passes because nothing answered.
@@ -679,7 +700,7 @@ def test_a_critic_call_that_raises_is_a_block_not_a_silent_approve(db_conn):
     critic = RecordingCritic(
         verdicts={"art_director": StructuredCallFailed("the model never answered")}
     )
-    outcome = critique_draft(db_conn, strategy=draft_row(), asset_id=1, call_fn=critic)
+    outcome = critique_draft(db_conn, strategy=draft_row(), asset_id=critique_asset, call_fn=critic)
 
     assert not outcome.approved
     assert "art_director" in outcome.blocked.failures_by_role
@@ -692,14 +713,14 @@ def test_a_critic_call_that_raises_is_a_block_not_a_silent_approve(db_conn):
     ], "a failed call stopped the round instead of being recorded and passed"
 
 
-def test_a_verdict_signed_by_the_wrong_role_is_a_failure_not_a_verdict(db_conn):
+def test_a_verdict_signed_by_the_wrong_role_is_a_failure_not_a_verdict(critique_asset, db_conn):
     critic = RecordingCritic(
         verdicts={
             "copywriter": {"agent_role": "growth_analytics", "approves": True,
                            "conflicts": []}
         }
     )
-    outcome = critique_draft(db_conn, strategy=draft_row(), asset_id=1, call_fn=critic)
+    outcome = critique_draft(db_conn, strategy=draft_row(), asset_id=critique_asset, call_fn=critic)
     assert not outcome.approved
     assert "does not get to sign another" in outcome.blocked.failures_by_role[
         "copywriter"
@@ -707,11 +728,11 @@ def test_a_verdict_signed_by_the_wrong_role_is_a_failure_not_a_verdict(db_conn):
     assert all(v.agent_role != "copywriter" for v in outcome.verdicts)
 
 
-def test_every_critic_failing_is_a_block_with_no_verdicts_at_all(db_conn):
+def test_every_critic_failing_is_a_block_with_no_verdicts_at_all(critique_asset, db_conn):
     critic = RecordingCritic(
         verdicts={role: StructuredCallFailed("down") for role in critic_roles()}
     )
-    outcome = critique_draft(db_conn, strategy=draft_row(), asset_id=1, call_fn=critic)
+    outcome = critique_draft(db_conn, strategy=draft_row(), asset_id=critique_asset, call_fn=critic)
     assert outcome.verdicts == ()
     assert not outcome.approved
     assert len(outcome.blocked.failures_by_role) == len(critic_roles())
