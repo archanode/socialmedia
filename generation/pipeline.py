@@ -2330,6 +2330,12 @@ def generate_explainer_variant(
         phash_still = None
 
     rendered = _with_soundtrack(conn, rendered, asset_id=asset_id, seed=str(variant_id))
+    # One continuous scene, or a stitched hook then body: effects mark the
+    # opening and the closing stretch where the CTA sits.
+    rendered = _with_sfx(
+        conn, rendered, asset_id=asset_id, content_item_id=content_item_id,
+        seed=str(variant_id), shot_durations=_open_and_close(duration_s),
+    )
 
     verdicts = qa_gates.run_gates(
         rendered,
@@ -2464,6 +2470,25 @@ def _with_soundtrack(conn: Any, rendered: pathlib.Path, *, asset_id: int, seed: 
     return out
 
 
+def _open_and_close(duration_s: float, tail_s: float = 2.5) -> list[float]:
+    """Two segments for a one-scene video: the body, then the closing CTA stretch."""
+    total = max(0.0, float(duration_s))
+    tail = min(tail_s, total / 2)
+    return [total - tail, tail] if total > 0 else []
+
+
+def _cut_segments(result: dict[str, Any], plan: Any) -> list[float]:
+    """
+    The cut lane's segments for `sfx.cues`: hook, gameplay, late gameplay, end
+    card. The body is split three-quarters in so the payoff cue lands late in
+    the play rather than on the first gameplay frame.
+    """
+    hook_s = float(result.get("hook_s") or plan.hook_dur)
+    body_s = float(result.get("body_s") or plan.body_dur)
+    end_s = float(result.get("end_s") or 3.0)
+    return [hook_s, body_s * 0.75, body_s * 0.25, end_s]
+
+
 def _with_sfx(
     conn: Any,
     rendered: pathlib.Path,
@@ -2476,11 +2501,11 @@ def _with_sfx(
     """
     The video with its beat sound effects (`generation.sfx`), or unchanged.
 
-    Operator 2026-10-26: hook, transition, payoff and CTA samples on UGC posts.
-    Only for a template family `config/assets/sfx.yaml` lists -- today `ugc`
-    alone -- so every other video is byte-for-byte what it was. One query for
-    the family and the slug together. Recorded as an event; never a reason to
-    lose the post.
+    Operator 2026-10-26: hook, transition, payoff and CTA samples on UGC posts;
+    2026-10-28: on every video lane (`families: ["*"]` in
+    `config/assets/sfx.yaml`). Each lane passes its own segment lengths. One
+    query for the family and the slug together. Recorded as an event; never a
+    reason to lose the post.
     """
     if not shot_durations:
         return rendered
@@ -2598,6 +2623,13 @@ def generate_cut_variant(
     )
 
     rendered = _with_soundtrack(conn, rendered, asset_id=asset_id, seed=str(variant_id))
+    # Hook, gameplay, late gameplay, end card: the payoff effect lands late in
+    # the play, where the QR badge and the last beat caption sit, and the CTA
+    # effect on the end card.
+    rendered = _with_sfx(
+        conn, rendered, asset_id=asset_id, content_item_id=content_item_id,
+        seed=str(variant_id), shot_durations=_cut_segments(result, plan),
+    )
 
     verdicts = qa_gates.run_gates(
         rendered,
@@ -2786,6 +2818,12 @@ def generate_motion_variant(
     phash_still = qa_gates.video_strip(rendered, at_s=strip_at)
 
     rendered = _with_soundtrack(conn, rendered, asset_id=asset_id, seed=str(variant_id))
+    # The motion cut's own scenes, in the order they play.
+    rendered = _with_sfx(
+        conn, rendered, asset_id=asset_id, content_item_id=content_item_id,
+        seed=str(variant_id),
+        shot_durations=[s.dur for s in motion.timeline(variation, cfg, story=story)],
+    )
 
     verdicts = qa_gates.run_gates(
         rendered,

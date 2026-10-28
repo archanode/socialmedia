@@ -24,6 +24,7 @@ a read-only survey of every repo (pins and audit: `vendor/LOCKFILE.md`):
 | Voice checklist | brand-voice plugin's guideline METHOD, run once over the operator's own sources | `config/assets/guides/ginrummysuper/voice.md`, via `guides.craft_block` |
 | Hooks, captions, CTAs, short-form scripting | vyral content-skills + marketingskills `social`, distilled | `config/assets/guides/_shared/craft.md` via `guides.craft_block` (copywriter + art director) |
 | Human-sounding prose (all copy) | blader/humanizer, distilled to a checklist | section E of `craft.md` |
+| Reels craft: hooks, editing, audio, on-screen text, story types (video posts) | Meta's "Reels ads Creative Playbook", distilled 2026-10-28 with every statistic and paid-only mechanic removed | `config/assets/guides/_shared/reels.md` via `guides.reels_block` (Art Director, video only); 8-word cap on `PostBrief.caption_lines`; beat SFX on every video lane (`sfx.yaml` `families: ["*"]`) |
 | Carousels and story sets | Drawn template lane (`generation/grs_image_lane.py`, `grs_templates.py`) | Rotation and carousels (Instagram) |
 | Templated reels | `grs_video_builder.py` (ffmpeg), through `generation/grs_cut.py` | The video cut lane |
 | Generated imagery / video | Higgsfield (existing vendor lane) | Art-directed lane |

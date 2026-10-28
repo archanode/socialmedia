@@ -1,5 +1,8 @@
 """
-Beat sound effects on a UGC video: hook, transitions, payoff, CTA.
+Beat sound effects on a video: hook, transitions, payoff, CTA.
+
+Every video lane since 2026-10-28 (`families: ["*"]` in the manifest); UGC
+only before that.
 
 OPERATOR, 2026-10-26: "you can use specific samples for different elements in
 the clips (like when the CTA shows, the hook, transitions), those samples are
@@ -74,10 +77,14 @@ def _config() -> dict[str, Any]:
 
 
 def applies_to(template_family: str | None, cfg: dict[str, Any] | None = None) -> bool:
-    """Does this template family get effects? Only the ones the manifest lists."""
+    """
+    Does this template family get effects? The ones the manifest lists, or
+    every video when it lists `"*"`. Only video lanes call this, so the
+    wildcard cannot reach a still.
+    """
     cfg = _config() if cfg is None else cfg
     families = {str(f).strip().lower() for f in (cfg.get("families") or ())}
-    return str(template_family or "").strip().lower() in families
+    return "*" in families or str(template_family or "").strip().lower() in families
 
 
 def palette(asset_slug: str, cfg: dict[str, Any] | None = None) -> dict[str, list[Sound]]:

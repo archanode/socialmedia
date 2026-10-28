@@ -8,8 +8,12 @@
 # AFTER it, because four brands are `music_only` there and that mode drops a
 # video's own audio -- effects mixed first would be thrown away.
 #
-# SCOPE: only template families listed under `families` get effects. Today that
-# is `ugc` alone; every other video lane is untouched.
+# SCOPE: only template families listed under `families` get effects; `"*"` means
+# every video. UGC alone from 2026-10-26; every video lane on every brand from
+# 2026-10-28 (operator, after Meta's Reels playbook: sync effects to the
+# picture and mix audio types). Each lane hands `sfx.cues` its own segments:
+# the art-directed lane its shots, the cut lane hook / gameplay / late gameplay
+# / end card, the motion lane its scenes, the explainer its body and CTA tail.
 #
 # EVERY FILE IS MIXKIT, the vendor and licence family the music and the stock
 # hook clips already use: Mixkit Sound Effects Free License -- commercial use,
@@ -34,7 +38,7 @@
 # Fewer than three shots: hook and CTA only.
 
 sfx_dir: creatives/sfx
-families: [ugc]
+families: ["*"]
 
 # Relative to the soundtrack, which sits at its own gain in music.yaml. The
 # final mix goes through a limiter so a hit on a loud bar cannot clip.

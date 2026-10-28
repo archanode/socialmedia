@@ -229,14 +229,20 @@ class PostBrief(StageOutput):
             "its own frame while the sequence still reads as one idea."
         ),
     )
-    caption_lines: tuple[Annotated[str, StringConstraints(min_length=1, max_length=60)], ...] = Field(
+    # At most EIGHT words a line: Meta's Reels guidance is roughly four to
+    # eight words per on-screen caption (config/assets/guides/_shared/reels.md
+    # section F). A pattern rather than a validator, so the limit is in the
+    # JSON schema the model is handed, not only in the check that follows it.
+    caption_lines: tuple[Annotated[str, StringConstraints(
+        min_length=1, max_length=60, pattern=r"^\s*\S+(?:\s+\S+){0,7}\s*$"
+    )], ...] = Field(
         default=(),
         max_length=6,
         description=(
             "VIDEO LANE ONLY: one SHORT on-screen caption line per shot, in "
             "shot order, burned into the frame for sound-off viewers -- the "
             "cut is silent, so these lines are the only words a viewer gets. "
-            "Each is a fragment in the brand voice, a few words, no hashtags, "
+            "Each is a fragment in the brand voice, at most eight words, no hashtags, "
             "no URLs, no emoji. Together they carry the post's one idea across "
             "the shots. Empty for a still. Never ask a shot PROMPT for text; "
             "these lines are rendered programmatically after generation."
@@ -937,7 +943,7 @@ _DIRECTION_CHARTER = (
     "per shot in `caption_lines`, in the same order as the shots. These are "
     "burned onto the frames programmatically and are the only words a viewer "
     "gets: together they must carry the post's one idea, in the brand voice, "
-    "each line a fragment of a few words. No hashtags, no links, no emoji, "
+    "each line a fragment of at most eight words. No hashtags, no links, no emoji, "
     "and none of the blocked words listed for you above -- these lines are "
     "published text. Do NOT also ask any shot prompt for text; the shots stay "
     "textless and the lines are rendered afterwards. Leave `caption_lines` "
@@ -1311,6 +1317,13 @@ def build_direction_prompt(direction: ItemDirection) -> str:
         family = guides.ugc_block(direction.asset_slug)
         if family:
             lines += [family, ""]
+    # REELS CRAFT, every video post: below the asset's video playbook and the
+    # UGC family, above general copy craft. Static per lane, so it stays in the
+    # cached prefix.
+    if direction.kind == "video":
+        reels = guides.reels_block(direction.asset_slug)
+        if reels:
+            lines += [reels, ""]
     craft = guides.craft_block(direction.asset_slug)
     if craft:
         lines += [craft, ""]
@@ -1478,7 +1491,9 @@ def build_direction_prompt(direction: ItemDirection) -> str:
         .replace(guides.CRAFT_OPEN, "", 1)
         .replace(guides.CRAFT_CLOSE, "", 1)
         .replace(guides.UGC_OPEN, "", 1)
-        .replace(guides.UGC_CLOSE, "", 1),
+        .replace(guides.UGC_CLOSE, "", 1)
+        .replace(guides.REELS_OPEN, "", 1)
+        .replace(guides.REELS_CLOSE, "", 1),
         where=(
             f"the assembled direction prompt for item "
             f"{direction.content_item_id}"

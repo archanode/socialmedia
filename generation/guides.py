@@ -48,6 +48,8 @@ __all__ = [
     "LANES",
     "PLAYBOOK_CLOSE",
     "PLAYBOOK_OPEN",
+    "REELS_CLOSE",
+    "REELS_OPEN",
     "UGC_CLOSE",
     "UGC_OPEN",
     "craft_block",
@@ -55,6 +57,8 @@ __all__ = [
     "guide_block",
     "guide_for",
     "has_guide",
+    "reels_block",
+    "reels_for",
     "ugc_block",
     "ugc_for",
 ]
@@ -235,6 +239,53 @@ def craft_block(asset_slug: str) -> str:
 # Shared rather than per asset because the per-asset differences live INSIDE
 # it (its Part 11 overlays), read against each asset's own compliance record,
 # which still outranks it.
+
+# ---------------------------------------------------------------------------
+# Reels craft (operator 2026-10-28, Meta's Reels ads Creative Playbook)
+# ---------------------------------------------------------------------------
+#
+# ONE shared document, injected into the Art Director's prompt for every VIDEO
+# post on every asset. Kept out of `craft.md` on purpose: that file goes to the
+# copywriter too, who writes no shots or sound, and it sits near its word cap.
+# Same contract as `craft.md`: structural only, no performance figures
+# (`tests/test_reels_guide.py`).
+
+REELS_OPEN = "<<<REELS>>>"
+REELS_CLOSE = "<<<END-REELS>>>"
+REELS_PATH = SHARED_DIR / "reels.md"
+
+
+def reels_for() -> str:
+    """The Reels craft guide, or "" when the file is missing or unreadable."""
+    try:
+        if not REELS_PATH.is_file():
+            return ""
+        return REELS_PATH.read_text(encoding="utf-8").strip()
+    except Exception:  # noqa: BLE001 - a missing guide is not a failed post
+        return ""
+
+
+def reels_block(asset_slug: str) -> str:
+    """The Reels craft guide framed for the Art Director's prompt, or ""."""
+    text = reels_for()
+    if not text:
+        return ""
+    return "\n".join(
+        [
+            "## Reels craft",
+            "",
+            "Platform craft for vertical video: hooks, editing, audio, on-screen "
+            "text and story types, distilled from Meta's own Reels guidance. It is "
+            "LOWER in authority than this asset's video playbook and the UGC family "
+            "playbook above it; neither it nor they override compliance. It "
+            "contains no performance figures, and you must not add any.",
+            "",
+            REELS_OPEN,
+            refuse_delimiter_forgery(text, where=f"{asset_slug} reels craft"),
+            REELS_CLOSE,
+        ]
+    )
+
 
 UGC_OPEN = "<<<UGC-FAMILY>>>"
 UGC_CLOSE = "<<<END-UGC-FAMILY>>>"

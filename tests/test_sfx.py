@@ -53,9 +53,34 @@ def test_card_game_brands_get_no_transition_effects():
 
 
 def test_effects_are_scoped_to_the_listed_families():
-    assert sfx.applies_to("ugc", CFG)
+    listed = {**CFG, "families": ["ugc"]}
+    assert sfx.applies_to("ugc", listed)
     for other in (None, "", "B1:H05", "tpl:cross_promo:x", "mv:3:a"):
-        assert not sfx.applies_to(other, CFG)
+        assert not sfx.applies_to(other, listed)
+
+
+def test_every_video_lane_gets_effects_since_2026_10_28():
+    """Operator, after Meta's Reels playbook: effects on every brand's reels."""
+    assert CFG["families"] == ["*"]
+    for family in ("ugc", None, "", "B1:H05", "mv:3:a"):
+        assert sfx.applies_to(family, CFG)
+    for brand in ("ginrummysuper", "oliver-vip-gin", "word-match", "blitzmate",
+                  "e4-chess-trainer", "clickbid"):
+        assert brand in CFG["brands"], brand
+
+
+def test_each_lane_hands_its_own_segments_to_the_cues():
+    from types import SimpleNamespace
+
+    from generation import pipeline
+
+    plan = SimpleNamespace(hook_dur=2.8, body_dur=12.0)
+    segs = pipeline._cut_segments({"hook_s": 2.8, "body_s": 12.0, "end_s": 3.0}, plan)
+    assert segs == [2.8, 9.0, 3.0, 3.0]
+    names = [c for c, _ in sfx.cues(segs, cfg=CFG)]
+    assert names == ["hook", "transition", "payoff", "cta"]
+    assert pipeline._open_and_close(14.0) == [11.5, 2.5]
+    assert pipeline._open_and_close(0) == []
 
 
 @pytest.mark.parametrize(
