@@ -42,7 +42,10 @@ families: ["*"]
 
 # Relative to the soundtrack, which sits at its own gain in music.yaml. The
 # final mix goes through a limiter so a hit on a loud bar cannot clip.
-gain_db: {hook: -4, transition: -11, payoff: -5, cta: -6}
+# hook and cta raised 3.5 dB on 2026-10-28: measured on a real GRS reel, the
+# light pops sat only ~0.4 LU over the (already lowered) soundtrack -- buried.
+# The payoff chime, at +2.2 LU, was the only cue anyone would hear.
+gain_db: {hook: -0.5, transition: -11, payoff: -5, cta: -2.5}
 # The soundtrack under the effects is lowered by this much on UGC posts: the
 # Mixkit beds are mastered near 0 dBFS and would bury a -5 dB chime.
 base_gain_db: -4
@@ -63,8 +66,10 @@ limiter: 0.95
 #                  sound would say it anyway.
 #   blitzmate      energetic, fast: whoosh hits and quick swooshes.
 brands:
-  ginrummysuper:    {hook: [mixkit-3175, mixkit-3005], transition: [], payoff: [mixkit-2015, mixkit-600], cta: [mixkit-2358, mixkit-2356]}
-  oliver-vip-gin:   {hook: [mixkit-3175, mixkit-3005], transition: [], payoff: [mixkit-2015, mixkit-600], cta: [mixkit-2358, mixkit-2356]}
+  # mixkit-2015 ("Winning chimes") dropped from both gin palettes 2026-10-28:
+  # a sound named for winning is the win-coded cue this file excludes above.
+  ginrummysuper:    {hook: [mixkit-3175, mixkit-3005], transition: [], payoff: [mixkit-600], cta: [mixkit-2358, mixkit-2356]}
+  oliver-vip-gin:   {hook: [mixkit-3175, mixkit-3005], transition: [], payoff: [mixkit-600], cta: [mixkit-2358, mixkit-2356]}
   word-match:       {hook: [mixkit-2364, mixkit-3005], transition: [mixkit-166, mixkit-175], payoff: [mixkit-960, mixkit-2870, mixkit-952], cta: [mixkit-2357, mixkit-2356]}
   blitzmate:        {hook: [mixkit-1492, mixkit-1485, mixkit-2364], transition: [mixkit-3115, mixkit-1464, mixkit-166], payoff: [mixkit-2059, mixkit-952], cta: [mixkit-2357, mixkit-951]}
   e4-chess-trainer: {hook: [mixkit-3005], transition: [], payoff: [mixkit-3109], cta: [mixkit-2867]}

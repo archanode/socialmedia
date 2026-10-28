@@ -52,6 +52,16 @@ def test_card_game_brands_get_no_transition_effects():
         assert CFG["brands"][brand]["transition"] == []
 
 
+def test_no_brand_draws_a_win_coded_sound():
+    # A sound titled for winning says "win" whatever the caption avoids; GRS's
+    # payoff used "Winning chimes" until 2026-10-28.
+    titles = {s["id"]: s["title"].lower() for s in CFG["sounds"]}
+    for brand, palette in CFG["brands"].items():
+        for cue, ids in palette.items():
+            for i in ids:
+                assert "win" not in titles[i], (brand, cue, i, titles[i])
+
+
 def test_effects_are_scoped_to_the_listed_families():
     listed = {**CFG, "families": ["ugc"]}
     assert sfx.applies_to("ugc", listed)
