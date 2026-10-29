@@ -73,4 +73,37 @@
         "nothing was changed."
     );
   });
+
+  /*
+   * The share queue's "Copy intro" button (routes/shares.py). The Clipboard API
+   * needs a secure context and this dashboard is served over plain HTTP on the
+   * tailnet, so the old select-and-copy path is the fallback that actually runs
+   * there. `textContent` in, never markup.
+   */
+  document.body.addEventListener("click", function (event) {
+    var button = event.target.closest ? event.target.closest("[data-copy-target]") : null;
+    if (!button) return;
+    var source = document.getElementById(button.getAttribute("data-copy-target"));
+    if (!source) return;
+    var text = source.textContent.trim();
+    function done() {
+      button.textContent = "Copied";
+    }
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(text).then(done);
+      return;
+    }
+    var scratch = document.createElement("textarea");
+    scratch.value = text;
+    scratch.setAttribute("readonly", "");
+    scratch.style.position = "fixed";
+    scratch.style.opacity = "0";
+    document.body.appendChild(scratch);
+    scratch.select();
+    try {
+      if (document.execCommand("copy")) done();
+    } finally {
+      document.body.removeChild(scratch);
+    }
+  });
 })();

@@ -1,0 +1,74 @@
+{#
+  Facebook group shares waiting for the operator, then the roster.
+
+  Nothing on this page posts to Facebook. "Open post" opens the Page's post in
+  the operator's own browser; they share it by hand (Meta removed the Groups
+  API in v19, and a bot would break REQ-003 and Meta's Terms). Every other
+  step -- which group, which words, which link -- is done before they arrive.
+#}
+<section class="panel" aria-labelledby="shares-heading">
+  <h2 id="shares-heading">Shares to do</h2>
+  <p class="panel-lede">
+    Copy the intro, open the post, tap Share → Group, pick the group (as the
+    Page), paste, post. Then mark it. Tasks expire after 48 hours.
+  </p>
+
+  {% if tasks %}
+  <ul class="frequency-list">
+    {% for task in tasks %}
+    <li class="frequency-row" id="share-task-{{ task.id }}">
+      <div class="frequency-head">
+        <span class="frequency-channel">{{ task.group_name }}</span>
+        <span class="post-badge">{{ task.brand }}</span>
+      </div>
+      {% if task.intro_text %}
+      <p class="frequency-reason" id="share-intro-{{ task.id }}">{{ task.intro_text }}</p>
+      <button type="button" class="primary" data-copy-target="share-intro-{{ task.id }}">Copy intro</button>
+      {% else %}
+      <p class="notice-line">No intro this time — share without text.</p>
+      {% endif %}
+      <a href="{{ task.post_url }}" target="_blank" rel="noopener noreferrer">Open post</a>
+      ·
+      <a href="{{ task.group_url }}" target="_blank" rel="noopener noreferrer">Open group</a>
+      <p>
+        {% for verb, label in [("share_done", "Shared"), ("share_skip", "Skip"), ("share_declined", "Group declined it")] %}
+        <button
+          type="button"
+          hx-post="/shares/tasks/{{ task.id }}/{{ verb }}"
+          hx-target="#share-task-{{ task.id }}"
+          hx-swap="outerHTML"
+        >{{ label }}</button>
+        {% endfor %}
+      </p>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="notice-line">
+    Nothing to share right now. Tasks appear when a Facebook post goes live and
+    a joined group is out of its cooldown.
+  </p>
+  {% endif %}
+</section>
+
+<section class="panel" aria-labelledby="groups-heading">
+  <h2 id="groups-heading">Groups</h2>
+  <p class="panel-lede">
+    Only <strong>joined</strong> groups get shares. To add one: open it, request
+    to join <em>as the Page</em>, read its rules, set the rule below, and mark it
+    joined once the Page is accepted. A group that declines a share is paused
+    automatically.
+  </p>
+  {% if groups %}
+  <ul class="frequency-list">
+    {% for group in groups %}
+    {% include "share_group_row.html" %}
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="notice-line">
+    No groups yet. Seed the researched candidates with
+    <code>python -m ops.seed_share_groups</code>.
+  </p>
+  {% endif %}
+</section>

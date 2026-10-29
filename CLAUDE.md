@@ -309,6 +309,14 @@ NON-LEVELS, so the fold and the bandit skip them. **Only the art-directed lane b
 cut, motion and treated lanes reset it to `unspecified` (`generation.story_type_not_built` event),
 so today most brands' reels record no story type, and that is accurate.
 
+**Facebook group share queue (migration 039, 2026-10-29).** The system picks groups, fetches the post
+URL from Zernio and writes an intro; a HUMAN shares from a Telegram card or the dashboard's `/shares`.
+**Never automate the share itself** (browser bot, extension, Playwright): Meta removed the Groups API in
+v19, and automated access breaks Meta's Terms as well as REQ-003/REQ-013/D-29. The operator asked twice;
+the answer stands. Share taps are new callback verbs (`share_done:`/`share_skip:`/`share_declined:`)
+handled inside `publish/orchestrator`'s two getUpdates consumers, never a second poller. Caps, rotation and
+the "mark and keep" scoring decision: `publish/share_queue.py` and `.planning/PLAN-facebook-group-share-queue.md`.
+
 ## Build order is not negotiable
 
 Phases 1–7 in `.planning/ROADMAP.md`, verbatim from `GSD_KICKOFF.md` §4.

@@ -430,6 +430,21 @@ def run_publish_tick(
         )
         _publish_decided_item(item_id, is_retry=True)
 
+    # -- 3b. the Facebook group share queue ----------------------------------
+    # Cards for fresh Facebook posts (publish/share_queue.py). BEFORE the ask,
+    # because an ask blocks on a human for the whole poll window and a share is
+    # time-sensitive. Swallowed with a log line for the drain's reason: a
+    # share-queue fault must never stop this asset's publishing. Needs a
+    # notifier that can send buttons; one that cannot simply gets no cards.
+    try:
+        from publish.share_queue import run_share_queue
+
+        shares = run_share_queue(conn, asset_id, notifier=notifier)
+        if shares["created"] or shares["carded"] or shares["expired"]:
+            log_event(conn, "share.tick", asset_id=asset_id, **shares)
+    except Exception:  # noqa: BLE001
+        logger.exception("share queue failed for asset %s; tick continues", asset_id)
+
     # -- 4. ask about anything newly ready -----------------------------------
     for item_id in due_for_publication(conn, asset_id, limit=limit):
         targets = _targets_for(conn, item_id, channels)

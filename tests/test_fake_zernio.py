@@ -656,12 +656,15 @@ def test_the_live_client_exposes_exactly_three_request_surfaces():
     # `instagram_audio` (482a408) is a GET of the IG audio CATALOGUE for Reels
     # soundtracks -- a read of Instagram's library that touches no other user,
     # so it sits in the same read class.
+    # `platform_post_url` (2026-10-29) is a GET of OUR OWN published post, for
+    # the share queue's link -- a read, and the human does the share.
     assert public == {
         "creator_info",
         "publish",
         "get_analytics",
         "get_analytics_for_day",
         "instagram_audio",
+        "platform_post_url",
     }
 
 

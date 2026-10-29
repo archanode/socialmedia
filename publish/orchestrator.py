@@ -377,6 +377,8 @@ def _await_operator_decision(
             callback = update.get("callback_query")
             if not isinstance(callback, dict):
                 continue
+            if _apply_share_tap(conn, notifier, update, callback):
+                continue
             parsed = _parse_decision_callback(callback.get("data"))
             if parsed is None:
                 continue
@@ -415,6 +417,40 @@ def _parse_decision_callback(data: Any) -> tuple[str, int] | None:
     if not sep or verb not in ("approve", "reject") or not item_text.isdigit():
         return None
     return verb, int(item_text)
+
+
+def _apply_share_tap(
+    conn: psycopg.Connection, notifier: Any, update: dict, callback: dict
+) -> bool:
+    """
+    Apply a share-queue button (`share_done:12` ...). True if it was one.
+
+    Lives beside the approval parser because THIS module owns the only
+    getUpdates consumers (the single-consumer rule): a second poller for the
+    share card would swallow approval taps, and the approval loops would
+    otherwise acknowledge -- and so destroy -- a share tap that arrived while
+    they were waiting. Both loops call this first. Same `from_operator` gate as
+    an approval (T-01-23): a stranger's tap is logged and ignored.
+    """
+    from publish.share_queue import parse_share_callback, record_share_outcome
+
+    parsed = parse_share_callback(callback.get("data"))
+    if parsed is None:
+        return False
+    outcome, task_id = parsed
+    if not notifier.from_operator(update):
+        log_event(
+            conn,
+            "share.tap_ignored",
+            reason="not_from_operator",
+            share_task_id=task_id,
+            update_id=update.get("update_id"),
+        )
+        return True
+    answer = record_share_outcome(conn, task_id, outcome, via="telegram")
+    if callback.get("id") is not None:
+        notifier.answer_callback_query(callback.get("id"), answer)
+    return True
 
 
 def _record_rejection(
@@ -614,6 +650,8 @@ def drain_operator_decisions(
                 offset = update_id + 1
             callback = update.get("callback_query")
             if not isinstance(callback, dict):
+                continue
+            if _apply_share_tap(conn, notifier, update, callback):
                 continue
             parsed = _parse_decision_callback(callback.get("data"))
             if parsed is None:

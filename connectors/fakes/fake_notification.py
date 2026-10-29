@@ -144,6 +144,12 @@ class FakeNotificationPort(FakeAdapterBase):
             "request": request,
         }
 
+    def send_buttons(self, text: str, reply_markup: dict[str, Any]) -> dict:
+        """The share queue's card, recorded so a test can assert its buttons."""
+        self._record("send_buttons", text=text, reply_markup=reply_markup)
+        self._fail_if_configured()
+        return {"ok": True, "result": {"message_id": next(self._ids)}}
+
     # -- The approval conversation (WR-03) ---------------------------------
     #
     # These three exist because `publish/orchestrator._await_operator_decision`

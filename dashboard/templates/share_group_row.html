@@ -1,0 +1,43 @@
+{#
+  One roster row. Also the POST's response fragment, swapped in place.
+#}
+<li class="frequency-row" id="share-group-{{ group.id if group else 'unknown' }}">
+  {% if group %}
+  <div class="frequency-head">
+    <span class="frequency-channel">{{ group.name }}</span>
+    <span class="post-badge">{{ group.status }}</span>
+  </div>
+  <p class="post-meta">
+    {{ group.brand }}
+    · rule: {{ group.promo_rule or "not checked" }}
+    {% if group.member_count %}· ~{{ group.member_count }} members{% endif %}
+    · shared {{ group.shared }} · declined {{ group.declined }}
+    · <a href="{{ group.url }}" target="_blank" rel="noopener noreferrer">Open group</a>
+  </p>
+  {% if error %}
+  <p class="warning-line">{{ error }}</p>
+  {% endif %}
+  <form
+    class="frequency-form"
+    hx-post="/shares/groups/{{ group.id }}"
+    hx-target="#share-group-{{ group.id }}"
+    hx-swap="outerHTML"
+  >
+    <label for="rule-{{ group.id }}">rule</label>
+    <select id="rule-{{ group.id }}" name="promo_rule">
+      <option value="">(unchanged)</option>
+      {% for rule in promo_rules %}
+      <option value="{{ rule }}" {% if rule == group.promo_rule %}selected{% endif %}>{{ rule }}</option>
+      {% endfor %}
+    </select>
+    {% for status, label in [("joined", "Page joined"), ("approved", "Want it"), ("paused", "Pause"), ("retired", "Not suitable")] %}
+    {% if status != group.status %}
+    <button type="submit" name="status" value="{{ status }}">{{ label }}</button>
+    {% endif %}
+    {% endfor %}
+    <button type="submit" name="status" value="">Save rule</button>
+  </form>
+  {% else %}
+  <p class="notice-line">That group no longer exists — reload.</p>
+  {% endif %}
+</li>

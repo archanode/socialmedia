@@ -200,6 +200,11 @@ B5_TABLES = (
     # (fake) reply on it.
     "own_post_comments",
     "own_post_comment_polls",
+    # Migration 039, the Facebook group share queue. share_tasks references
+    # publications and share_groups references assets, so CASCADE reaches
+    # both; named for the same "nobody truncates this" reason as above.
+    "share_tasks",
+    "share_groups",
     "publications",
     "approvals",
     "generation_jobs",

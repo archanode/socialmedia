@@ -1,0 +1,13 @@
+{#
+  The Share queue on its own page. A thin wrapper around `shares_section.html`.
+#}
+{% extends "base.html" %}
+{% block title %}Share queue — Media System{% endblock %}
+
+{% block content %}
+<h1>
+  Share queue —
+  {{ selected_asset.name if selected_asset else "Whole portfolio" }}
+</h1>
+{% include "shares_section.html" %}
+{% endblock %}

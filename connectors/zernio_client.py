@@ -995,6 +995,30 @@ class ZernioPublisher:
         # here, a loud `PublishResponseUnrecognised` rather than a silent None.
         return extract_post_id(payload)
 
+    # -- the post's public link (read-only) ----------------------------------
+
+    def platform_post_url(self, post_id: str) -> str | None:
+        """
+        The platform's own URL for a published post, or None if Zernio has none.
+
+        `[VERIFIED live 2026-10-29]` `GET /v1/posts/{zernio_id}` returns
+        `post.platforms[].platformPostUrl` once that platform entry is
+        `published`. Measured on one Facebook video
+        (`https://www.facebook.com/watch/?v=<id>`) and one image post
+        (`https://www.facebook.com/<pageid>_<postid>`). The two shapes differ,
+        which is why the share queue stores what this returns and never builds
+        a URL itself. Read-only; the share queue's only reason to call it.
+        """
+        payload, _status, _rl = self._request("GET", f"/v1/posts/{post_id}")
+        post = payload.get("post") if isinstance(payload.get("post"), dict) else payload
+        for entry in post.get("platforms") or ():
+            if not isinstance(entry, dict) or entry.get("platform") != self.platform:
+                continue
+            url = entry.get("platformPostUrl")
+            if isinstance(url, str) and url.startswith("https://"):
+                return url
+        return None
+
     # -- request surface 3 of 3: the metrics read ----------------------------
 
     def get_analytics(self, post_id: str) -> AnalyticsResult:

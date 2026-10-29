@@ -521,6 +521,27 @@ class TelegramNotifier:
                 files=files,
             )
 
+    def send_buttons(self, text: str, reply_markup: dict[str, Any]) -> dict:
+        """
+        One HTML message with an inline keyboard. The share queue's card.
+
+        The caller owns the markup (`publish/share_queue.build_share_card`) and
+        escapes its own text; this method only delivers it. Link previews are
+        off for `page`'s reason: the card links a post and a group, and two
+        unfurled previews would bury the buttons.
+        """
+        chat_id = self._secret(CHAT_ID_ENTRY)
+        return self._call(
+            "sendMessage",
+            json_body={
+                "chat_id": chat_id,
+                "text": _fit(text),
+                "parse_mode": "HTML",
+                "disable_web_page_preview": True,
+                "reply_markup": reply_markup,
+            },
+        )
+
     # -- Phase 7 scaffolding -------------------------------------------------
 
     def poll_updates(self, offset: int | None = None) -> list[dict[str, Any]]:

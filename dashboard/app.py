@@ -41,6 +41,7 @@ from dashboard.routes import (
     home,
     performance,
     posts,
+    shares,
     strategy,
     team,
 )
@@ -84,3 +85,4 @@ app.include_router(strategy.router)
 app.include_router(frequency.router)
 app.include_router(team.router)
 app.include_router(campaigns.router)
+app.include_router(shares.router)
