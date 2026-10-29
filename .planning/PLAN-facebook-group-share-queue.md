@@ -164,7 +164,14 @@ No URL here was constructed. Every row needs the live check in spike 2.
 - Overlap with Blitzmate: one group must never receive both brands' shares close together. The rotation
   enforces the cooldown per group across brands, not only per brand.
 
-**Gin Rummy Super:** none found by web search (the index returns publisher Pages, several of them
+**Gin Rummy Super** (searched again 2026-10-29):
+- Rummy Club (RummyWorks community): facebook.com/groups/rummyclub (linked from rummy-club.org and
+  meetup.com/rummyclub; organiser RummyWorks LLC, live rummy events; no real-money play mentioned). Seeded.
+- Excluded: cardgames.io community (facebook.com/groups/cardgames.io.community), the official group of a
+  free browser card-games site that offers gin rummy, i.e. a competitor. Same rule as Word Match's.
+- Web search does not index most groups; Facebook's own group search is still needed.
+
+Earlier note, 2026-10-28: none found by web search (the index returns publisher Pages, several of them
 competitors; Gin Rummy Mania's Page advertises bets, so it is casino-adjacent). Manual search needed.
 
 **ClickBid:** none suitable (see scope).

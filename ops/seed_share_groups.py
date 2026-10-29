@@ -42,6 +42,12 @@ CANDIDATES: tuple[tuple[str, str, str, int | None, str], ...] = (
      "welcomes beginners; shared with Blitzmate, cooldown is per group across brands"),
     ("e4-chess-trainer", "Universal Chess", "thechessfamily", 161000,
      "shared with Blitzmate, cooldown is per group across brands"),
+    # Researched 2026-10-29. Linked from rummy-club.org and its Meetup page.
+    # Run by RummyWorks LLC (live rummy events, Gin Rummy / Canasta /
+    # Rummikub / Phase 10); no real-money play mentioned. A commercial
+    # organiser, so read its promotion rules before joining.
+    ("ginrummysuper", "Rummy Club (RummyWorks community)", "rummyclub", None,
+     "researched 2026-10-29; organiser is RummyWorks LLC; check promo rules"),
 )
 
 
