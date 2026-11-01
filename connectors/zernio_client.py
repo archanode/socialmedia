@@ -115,6 +115,8 @@ test fails and the filter becomes mandatory.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import datetime as dt
 from typing import Any
@@ -248,6 +250,13 @@ RATE_LIMIT_HEADERS = (
 )
 
 TIMEOUT_SECONDS = 30.0
+
+#: The publish POST alone waits longer. Measured 2026-10-30: eleven publishes
+#: between 10-09 and 10-29 died on "The read operation timed out" at 30s --
+#: Zernio fetches the media from Storage before it answers, and a reel takes
+#: longer than a still. Each one became a failed publication and a stale
+#: write-ahead intent waiting on a human.
+PUBLISH_TIMEOUT_SECONDS = 120.0
 
 #: [ASSUMED] Where a post id might live in a publish response. Zernio's publish
 #: envelope was not found in the docs fetched 2026-08-27 (Open Question 7).
@@ -648,6 +657,8 @@ class ZernioPublisher:
         *,
         json_body: dict[str, Any] | None = None,
         params: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+        timeout: float = TIMEOUT_SECONDS,
     ) -> tuple[dict[str, Any], int, RateLimit]:
         """
         Returns (payload, status, rate_limit) or raises a typed PlatformError.
@@ -670,8 +681,8 @@ class ZernioPublisher:
                     url,
                     json=json_body,
                     params=params,
-                    headers=self._headers(api_key),
-                    timeout=TIMEOUT_SECONDS,
+                    headers={**self._headers(api_key), **(headers or {})},
+                    timeout=timeout,
                 )
         except Exception as exc:  # noqa: BLE001 -- deliberately broad
             # Broad on purpose, for `notify/telegram.py:271-282`'s reason: the
@@ -969,7 +980,24 @@ class ZernioPublisher:
             asset_path=asset_path,
             post_info=post_info,
         )
-        payload, _status, _rate = self._request("POST", PUBLISH_PATH, json_body=body)
+        # `[CITED]` docs.zernio.com/posts/create-post: an `Idempotency-Key`
+        # makes a retry after a timeout replay the original post (24h window)
+        # instead of creating a second one. Derived from REQ-001's identity
+        # (item, channel) plus the body, so a re-POST of the SAME payload
+        # replays while the fallback that drops `firstComment` -- a different
+        # body, which Zernio would answer 422 under a reused key -- gets its own.
+        digest = hashlib.sha256(
+            json.dumps(body, sort_keys=True, default=str).encode("utf-8")
+        ).hexdigest()[:24]
+        payload, _status, _rate = self._request(
+            "POST",
+            PUBLISH_PATH,
+            json_body=body,
+            headers={
+                "Idempotency-Key": f"media-{content_item_id}-{channel_id}-{digest}"
+            },
+            timeout=PUBLISH_TIMEOUT_SECONDS,
+        )
 
         post_id = self._extract_post_id(payload)
         if post_id is None:

@@ -140,6 +140,11 @@ class AttributionConfig:
     #: carrying the SAME per-post id as the main link so a click on any of them
     #: is attributable to the post: ({label, base_url, per_post_param}, ...).
     extra_links: tuple[dict[str, str], ...] = ()
+    #: A line the CAPTION carries whenever the link goes in the first comment
+    #: and the caption itself has no link, so a reader knows where to look
+    #: (operator 2026-10-30, ClickBid: "include in the post text telling the
+    #: users to check first comment for the link"). None = no pointer.
+    comment_pointer: str | None = None
 
 
 def load_attribution_config(asset_slug: str) -> AttributionConfig:
@@ -211,6 +216,7 @@ def load_attribution_config(asset_slug: str) -> AttributionConfig:
             for x in (block.get("extra_links") or ())
             if isinstance(x, dict) and x.get("label") and x.get("base_url")
         ),
+        comment_pointer=(str(block["comment_pointer"]).strip() if block.get("comment_pointer") else None),
     )
 
 
@@ -384,6 +390,26 @@ def first_comment_for_post(
                         else build_attribution_url(base, post_id, param=extra["per_post_param"]))
                 lines.append(f"{extra['label']} {link}")
     return "\n".join(lines)
+
+
+def caption_with_comment_pointer(asset_slug: str, caption: str, first_comment: str) -> str:
+    """
+    The caption with the asset's `comment_pointer` line added, or unchanged.
+
+    Unchanged when the asset declares no pointer, when the caption already
+    says it, or when the caption still carries the comment's link -- on
+    Facebook `ops.submit` swaps that link line for its own pointer, and two
+    pointers would be one too many. The line goes before the hashtags, where
+    Blitzmate's `caption_pointer` goes.
+    """
+    pointer = load_attribution_config(asset_slug).comment_pointer
+    text = str(caption or "")
+    if not pointer or pointer.casefold() in text.casefold():
+        return text
+    url = next((w for w in str(first_comment).split() if w.startswith("http")), None)
+    if url and url in text:
+        return text
+    return _insert_before_hashtags(text, pointer)
 
 
 # --------------------------------------------------------------------------- campaign links

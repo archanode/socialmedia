@@ -784,3 +784,16 @@ brand_voice: {}
 # AI disclosure, platform ToS constraints, and anything else that is not
 # negotiable by an agent optimizing a metric.
 legal: {}
+
+# --- Own-post comment replies (Stage 1.5) -------------------------------------
+# Hot-reloaded every poll tick (config/settings.py::get_comment_replies_enabled).
+# Enabled in DRY RUN 2026-10-30, when the live Zernio comment transport was wired
+# (community/zernio_comments.py): drafts are written to own_post_comments with
+# reply_status='dry_run' and a community.reply_dry_run event, and NOTHING is
+# sent. Flip `mode: live` only after reading the drafts (OPERATOR-ACTIONS-v2
+# 1.5 / 7.5). `enabled: false` is the kill switch. REQ-003: replies are to
+# comments on OUR posts only; the adapter drops our own comments.
+comment_replies:
+  enabled: true
+  mode: dry_run
+  hourly_cap: 10

@@ -174,13 +174,11 @@ def _seed_engagement_scenario(db, platform="instagram"):
     return subject
 
 
-def test_with_the_shipped_weights_the_composite_is_the_central_blend_exactly(db):
+def test_with_the_shipped_weights_engagement_count_moves_the_composite(db):
     """
-    The seam existing changes nothing: weight 1.0 on the central rank, and the
-    new signals -- computed, present in the result -- enter at 0.0. The
-    expected value is the [V] `COMPOSITE_WEIGHTS` blend recomputed from the
-    returned ranks, not a copied literal, so this holds whatever the fixture's
-    numbers are.
+    Operator 2026-10-30: reach and the engagement COUNT, half each. The
+    subject is first on reach and last on likes, so the composite is the
+    central blend halved -- reach alone no longer wins the reward.
     """
     subject = _seed_engagement_scenario(db)
     score = score_publication(db, subject, now=NOW, winsorize_fraction=WINSORIZE)
@@ -188,16 +186,38 @@ def test_with_the_shipped_weights_the_composite_is_the_central_blend_exactly(db)
     # Ranks: subject reach 1000 over comparators (100, 200) at their own age.
     assert score.percentile_rank == 1.0
     # Small n -> winsorize is a no-op -> trend rank equals the central rank.
-    expected = (
+    central = (
         scoring.COMPOSITE_WEIGHTS["central"] * 1.0
         + scoring.COMPOSITE_WEIGHTS["trend"] * 1.0
     )
-    assert score.composite_score == expected
+    # 10 likes against 50 and 90 ranks last: engagement count percentile 0.0.
+    assert score.composite_score == 0.5 * central + 0.5 * 0.0
 
-    # The report-only signals were measured, not skipped: engagement 10/1000
-    # against comparators at 0.5 and 0.45 ranks LAST.
+    # Engagement 10/1000 against comparators at 0.5 and 0.45 ranks LAST.
     assert score.engagement is not None and score.engagement.value == 0.01
     assert score.engagement_rate_percentile == 0.0
+
+
+def test_our_own_first_comment_is_not_engagement_but_a_persons_comment_is(db):
+    """
+    2026-10-30: the provider's `comments` metric counts the system's own
+    install-link comment, so it is not read. Audience comments come from
+    own_post_comments, which never holds our own.
+    """
+    subject = _seed_engagement_scenario(db)
+    # The provider says 3 comments; none of them is a person's.
+    _named_reading(db, subject, "instagram.comments", 3.0, NOW)
+    score = score_publication(db, subject, now=NOW, winsorize_fraction=WINSORIZE)
+    assert score.engagement.numerator == 10.0
+
+    subject_b = _seed_engagement_scenario(db)
+    db.execute(
+        "INSERT INTO own_post_comments (publication_id, platform_comment_id, body, "
+        "commented_at, fetched_at) VALUES (%s, 'c1', 'Definitely coffee!', %s, %s)",
+        (subject_b, NOW - dt.timedelta(hours=1), NOW),
+    )
+    score_b = score_publication(db, subject_b, now=NOW, winsorize_fraction=WINSORIZE)
+    assert score_b.engagement.numerator == 11.0
 
 
 def test_an_unset_weight_key_means_zero_and_report_only(db):
@@ -243,15 +263,20 @@ def test_a_nonzero_weight_is_a_data_change_that_moves_the_composite(db):
     assert 0.0 <= score.composite_score <= 1.0
 
 
-def test_the_shipped_weights_are_reach_only_and_the_zeros_are_absent_keys(db):
+def test_the_shipped_weights_are_reach_and_engagement_count(db):
     """
-    The governance surface itself: only the central rank carries weight, and
-    the new signals are not merely zero -- they are UNSET, which is what makes
-    "an unset key means 0.0" the load-bearing rule rather than a redundancy.
-    A future hand adding a nonzero number here is making a governance decision
-    and this test makes them say so.
+    The governance surface itself. Operator 2026-10-30 ("more likes and
+    comments for each post"): reach and the engagement COUNT, half each. The
+    rate and clicks stay UNSET, which is what makes "an unset key means 0.0"
+    the load-bearing rule rather than a redundancy. A future hand changing a
+    number here is making a governance decision and this test makes them say so.
     """
-    assert COMPOSITE_SIGNAL_WEIGHTS == {SIGNAL_CENTRAL_METRIC_RANK: 1.0}
+    from learning.scoring import SIGNAL_ENGAGEMENT_COUNT_PERCENTILE
+
+    assert COMPOSITE_SIGNAL_WEIGHTS == {
+        SIGNAL_CENTRAL_METRIC_RANK: 0.5,
+        SIGNAL_ENGAGEMENT_COUNT_PERCENTILE: 0.5,
+    }
     assert SIGNAL_ENGAGEMENT_RATE_PERCENTILE not in COMPOSITE_SIGNAL_WEIGHTS
     assert SIGNAL_CLICKS_PER_REACH_PERCENTILE not in COMPOSITE_SIGNAL_WEIGHTS
 

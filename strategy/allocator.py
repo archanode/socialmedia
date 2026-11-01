@@ -192,6 +192,7 @@ import dataclasses
 import datetime as dt
 import itertools
 import math
+import re
 from typing import Any, Callable, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
@@ -306,6 +307,47 @@ TIME_BLOCK_LOCAL_HOUR = {
 #: silence is exactly how `weekday_evening` came to mean one in the afternoon.
 DEFAULT_BLOCK_LOCAL_HOUR = 13
 
+#: Words inside a compound label that name a part of the day. The five block
+#: words map through `TIME_BLOCK_LOCAL_HOUR`; these are the synonyms the SMM
+#: actually writes. Same status as that map: where a label points on the clock,
+#: never a claim about which hour performs.
+_LABEL_WORD_HOUR = {
+    **TIME_BLOCK_LOCAL_HOUR,
+    "noon": 12,
+    "lunch": 12,
+    "lunchtime": 12,
+    "late": 21,
+}
+
+#: The two day-type words a compound label can carry (`weekend_morning`).
+WEEKEND_WORD = "weekend"
+WEEKDAY_WORD = "weekday"
+
+_LABEL_HOUR_DIGITS = re.compile(r"(?<!\d)(\d{1,2})(?!\d)")
+_LABEL_WORDS = re.compile(r"[a-z]+")
+
+
+def _parsed_label_hour(time_block: str) -> int | None:
+    """
+    The hour a compound label names in its own text, or None.
+
+    Measured 2026-10-30: the live strategies write `weekday_evening`,
+    `weekend_morning`, `weekend_midday` and Oliver's `et_21_22`, and none of
+    them declared `time_block_hour`, so every one fell to the 13:00 default --
+    both of a channel's daily posts went out a minute apart at one in the
+    afternoon. An explicit hour in the label (`et_21_22` -> 21) wins over a
+    part-of-day word (`weekday_evening` -> 19).
+    """
+    label = str(time_block).lower()
+    for match in _LABEL_HOUR_DIGITS.finditer(label):
+        hour = int(match.group(1))
+        if 0 <= hour <= 23:
+            return hour
+    for word in _LABEL_WORDS.findall(label):
+        if word in _LABEL_WORD_HOUR:
+            return _LABEL_WORD_HOUR[word]
+    return None
+
 
 def block_local_hour(
     time_block: str, time_block_hour: Mapping[str, int] | None = None
@@ -313,11 +355,12 @@ def block_local_hour(
     """
     The audience-local hour for one block, and WHERE that hour came from.
 
-    Three sources, most specific first: the strategy's own
+    Four sources, most specific first: the strategy's own
     `vocabulary.time_block_hour` (the agent anchored its own label), the
-    five-word module map (a named block from before that field existed), and
-    the midday default. The source is returned rather than inferred by the
-    caller so the fall-through can be logged as what it is.
+    five-word module map (a named block from before that field existed), the
+    hour the label's own text names (`weekday_evening`, `et_21_22`), and the
+    midday default. The source is returned rather than inferred by the caller
+    so the fall-through can be logged as what it is.
     """
     if time_block_hour:
         declared = time_block_hour.get(time_block)
@@ -326,7 +369,105 @@ def block_local_hour(
                 return declared, "strategy"
     if time_block in TIME_BLOCK_LOCAL_HOUR:
         return TIME_BLOCK_LOCAL_HOUR[time_block], "named_block"
+    parsed = _parsed_label_hour(time_block)
+    if parsed is not None:
+        return parsed, "parsed_label"
     return DEFAULT_BLOCK_LOCAL_HOUR, "default"
+
+
+def block_day_type(time_block: str) -> str | None:
+    """`weekend`, `weekday`, or None when the label names no day type."""
+    words = set(_LABEL_WORDS.findall(str(time_block).lower()))
+    if WEEKEND_WORD in words:
+        return WEEKEND_WORD
+    if WEEKDAY_WORD in words:
+        return WEEKDAY_WORD
+    return None
+
+
+#: Two posts on one channel on one day go out at least this far apart. Two
+#: posts a minute apart compete for the same audience session, and the second
+#: one's reading tells the loop nothing about its time block.
+MIN_SAME_DAY_GAP_HOURS = 2
+
+
+def arrange_time_blocks(
+    combinations: Sequence[Mapping[str, str]],
+    slots: int,
+    week_start: dt.datetime,
+    exploring: frozenset[int],
+    time_block_hour: Mapping[str, int] | None = None,
+) -> list[dict[str, str]]:
+    """
+    Re-seat the week's `time_block` values so each lands on a day it fits.
+
+    Only the `time_block` VALUES move, by swapping between two slots of the
+    same exploration class, so the week's multiset of every attribute -- the
+    balanced design and REQ-012's quota -- is unchanged. Two rules, greedy:
+
+      1. a `weekend_*` block sits on a Saturday or Sunday and a `weekday_*`
+         block on Monday-Friday, when a swap partner exists;
+      2. two slots on one day resolve to hours at least
+         `MIN_SAME_DAY_GAP_HOURS` apart, when a swap partner exists.
+
+    A week no swap can satisfy is left as it is: an awkward hour beats a
+    missing post.
+    """
+    out = [dict(c) for c in combinations]
+    if slots <= 1:
+        return out
+
+    def day_of(index: int) -> int:
+        offset = index * 7 // slots
+        return (week_start + dt.timedelta(days=offset)).weekday()
+
+    def fits_day(block: str, index: int) -> bool:
+        kind = block_day_type(block)
+        if kind is None:
+            return True
+        weekend = day_of(index) >= 5
+        return weekend if kind == WEEKEND_WORD else not weekend
+
+    def hour(block: str) -> int:
+        return block_local_hour(block, time_block_hour)[0]
+
+    def day_mates(index: int) -> list[int]:
+        offset = index * 7 // slots
+        return [j for j in range(slots) if j != index and j * 7 // slots == offset]
+
+    def clashes(block: str, index: int, ignore: int | None = None) -> bool:
+        return any(
+            abs(hour(out[j]["time_block"]) - hour(block)) < MIN_SAME_DAY_GAP_HOURS
+            for j in day_mates(index)
+            if j != ignore
+        )
+
+    def ok(block: str, index: int, ignore: int | None = None) -> bool:
+        return fits_day(block, index) and not clashes(block, index, ignore)
+
+    def same_class(i: int, j: int) -> bool:
+        return (i in exploring) == (j in exploring)
+
+    def reseat(good: Callable[[str, int], bool]) -> None:
+        for i in range(slots):
+            if good(out[i]["time_block"], i):
+                continue
+            for j in range(slots):
+                if j == i or not same_class(i, j):
+                    continue
+                a, b = out[i]["time_block"], out[j]["time_block"]
+                if a == b:
+                    continue
+                out[i]["time_block"], out[j]["time_block"] = b, a
+                if good(b, i) and good(a, j):
+                    break
+                out[i]["time_block"], out[j]["time_block"] = a, b
+
+    # Day fit first, then spacing among swaps that keep the day fit.
+    reseat(fits_day)
+    reseat(ok)
+    reseat(ok)
+    return out
 
 
 def slot_planned_for(
@@ -882,6 +1023,10 @@ def build_week_calendar(
         # fixed and the exploration placement decided. See the assignment
         # function's docstring for the REQ-012/REQ-021 bound.
         exploit_format_priors=exploit_format_priors,
+    )
+    # Day fit and same-day spacing, by swapping time_block values only.
+    combinations = arrange_time_blocks(
+        combinations, slots, week_start, exploring, vocabulary.time_block_hour
     )
 
     item_ids: list[int] = []

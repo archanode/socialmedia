@@ -2221,6 +2221,99 @@ def _media_problem(path: str, kind: str) -> str | None:
     return None
 
 
+
+#: How far ahead an active brand should have something on its calendar.
+DARK_ASSET_LOOKAHEAD_DAYS = 7
+#: ...and how recently it should have published, before it counts as dark.
+DARK_ASSET_QUIET_HOURS = 72
+
+
+def _dark_assets(conn: psycopg.Connection) -> list[Finding]:
+    """
+    An ACTIVE brand with nothing planned and nothing published lately.
+
+    Found 2026-10-30: Blitzmate had not posted since 10-18 and E4 since 10-23,
+    and nothing paged. Neither had ever completed a strategy run, so the weekly
+    calendar tick skipped their channels (`channels_skipped: 4` in its event)
+    once their hand-seeded launch content ran out. Every other check was green
+    because nothing FAILED -- the calendar simply had no tactic to plan from.
+    """
+    rows = conn.execute(
+        """
+        SELECT a.slug
+          FROM assets a
+         WHERE a.status = 'active'
+           AND EXISTS (SELECT 1 FROM channels ch WHERE ch.asset_id = a.id)
+           AND NOT EXISTS (
+               SELECT 1 FROM content_items ci
+                WHERE ci.asset_id = a.id
+                  AND ci.planned_for BETWEEN now()
+                      AND now() + make_interval(days => %s))
+           AND NOT EXISTS (
+               SELECT 1 FROM publications p
+                 JOIN channels ch ON ch.id = p.channel_id
+                WHERE ch.asset_id = a.id AND p.status = 'published'
+                  AND p.published_at > now() - make_interval(hours => %s))
+         ORDER BY a.slug
+        """,
+        (DARK_ASSET_LOOKAHEAD_DAYS, DARK_ASSET_QUIET_HOURS),
+    ).fetchall()
+    return [
+        Finding(
+            kind="asset.dark",
+            subject=slug,
+            title=f"{slug} has nothing planned and has not posted in {DARK_ASSET_QUIET_HOURS}h",
+            body=(
+                f"Active brand {slug} has no content planned for the next "
+                f"{DARK_ASSET_LOOKAHEAD_DAYS} days and no publication in the last "
+                f"{DARK_ASSET_QUIET_HOURS}h. The usual cause is no completed "
+                f"strategy run, so the weekly calendar skips its channels. Check "
+                f"its latest pipeline_runs of type 'strategy'."
+            ),
+            detail={"asset": slug},
+        )
+        for (slug,) in rows
+    ]
+
+
+def _missing_first_comments(conn: psycopg.Connection) -> list[Finding]:
+    """
+    Posts whose link comment did not stay up even after it was posted again.
+
+    `community.first_comment_check` re-posts a missing first comment once; a
+    post that is still without it on the next look had its comment REMOVED by
+    the platform (spam filtering is the usual reason), which no retry fixes.
+    """
+    rows = conn.execute(
+        """
+        SELECT ch.platform, a.slug, count(*)
+          FROM events e
+          JOIN publications p ON p.id = (e.detail->>'publication_id')::bigint
+          JOIN channels ch ON ch.id = p.channel_id
+          JOIN assets a ON a.id = ch.asset_id
+         WHERE e.category = 'community.first_comment_checked'
+           AND e.detail->>'outcome' = 'still_missing'
+           AND e.ts > now() - interval '72 hours'
+         GROUP BY 1, 2 ORDER BY 2, 1
+        """
+    ).fetchall()
+    return [
+        Finding(
+            kind="first_comment.missing",
+            subject=f"{slug}/{platform}",
+            title=f"{slug} {platform}: {n} post(s) lost their link comment",
+            body=(
+                f"{n} {slug} {platform} post(s) in the last 72h have no link "
+                f"comment, even after the system posted it again. The platform "
+                f"is likely removing it: open one post and check the comments "
+                f"and the page's moderation / spam settings."
+            ),
+            detail={"asset": slug, "platform": platform, "posts": n},
+        )
+        for platform, slug, n in rows
+    ]
+
+
 CHECKS = (
     _stalled_runs,
     _spend_refusals,
@@ -2242,6 +2335,8 @@ CHECKS = (
     _asset_generation_blocked,
     _unfilled_key_in_artifact,
     _unplayable_artifact,
+    _dark_assets,
+    _missing_first_comments,
 )
 
 

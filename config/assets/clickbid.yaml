@@ -668,6 +668,11 @@ attribution:
   # source document flagged, answered.
   per_post_param: utm_content
 
+  # Operator 2026-10-30: every post's link goes in the first comment, and the
+  # post text tells readers to look there. Added by `ops.submit` on every
+  # channel that sends a first comment (`link_in_first_comment` above).
+  comment_pointer: "👇 Get started at clickbid.io. The link is in the first comment."
+
   # UPGRADE PATH, not required today. ginrummysuper routes through the
   # first-party redirector at media-agency-ops.vercel.app, which logs every
   # click into `link_clicks` -- the first checkpoint in the attribution chain

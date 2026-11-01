@@ -1616,8 +1616,10 @@ def test_the_strategys_own_hour_beats_the_module_word_list():
         19,
         "strategy",
     )
-    # The same label, unanchored, is how it used to behave -- the control.
-    assert block_local_hour("weekday_evening", None) == (13, "default")
+    # The same label, unanchored, now reads its own text (2026-10-30); a label
+    # naming no part of the day is the control that still falls to midday.
+    assert block_local_hour("weekday_evening", None) == (19, "parsed_label")
+    assert block_local_hour("whenever", None) == (13, "default")
 
 
 def test_a_named_block_still_works_for_strategies_written_before_the_field():
@@ -1662,3 +1664,56 @@ def test_two_blocks_the_word_list_cannot_tell_apart_now_differ():
     assert evening.astimezone(AUDIENCE_TZ).hour == 20
     assert midday.astimezone(AUDIENCE_TZ).hour == 12
     assert evening != midday
+
+
+# ---------------------------------------------------------------------------
+# Labels read their own text; weekend blocks land on weekends; same-day spacing
+# (2026-10-30: every live strategy's compound labels fell to 13:00, so both of
+# a channel's daily posts went out a minute apart)
+# ---------------------------------------------------------------------------
+
+
+def test_compound_labels_name_their_own_hour():
+    from strategy.allocator import block_local_hour as blh
+
+    assert blh("weekend_morning", None) == (9, "parsed_label")
+    assert blh("weekday_lunch", None) == (12, "parsed_label")
+    assert blh("et_21_22", None) == (21, "parsed_label")
+    # A declared hour still wins over the text.
+    assert blh("et_21_22", {"et_21_22": 20}) == (20, "strategy")
+
+
+def test_weekend_blocks_move_to_weekend_days_and_same_day_posts_spread():
+    from strategy.allocator import (
+        MIN_SAME_DAY_GAP_HOURS,
+        arrange_time_blocks,
+        block_day_type,
+    )
+
+    # Deliberately mis-seated: weekend blocks on Monday/Tuesday, and same-hour
+    # pairs on the remaining weekdays.
+    blocks = (
+        ["weekend_morning", "weekend_midday", "weekend_morning", "weekend_midday"]
+        + ["weekday_morning"] * 5
+        + ["weekday_evening"] * 5
+    )
+    combos = [{"time_block": b, "format": f"f{i}"} for i, b in enumerate(blocks)]
+    exploring = frozenset({0, 5, 10})
+    out = arrange_time_blocks(combos, 14, MONDAY_UTC, exploring)
+
+    # Only time_block moved, the other attributes stay on their slot, and the
+    # week's multiset of blocks is unchanged.
+    assert [c["format"] for c in out] == [c["format"] for c in combos]
+    assert sorted(c["time_block"] for c in out) == sorted(blocks)
+    # Exploration slots kept exploration slots' blocks.
+    assert sorted(out[i]["time_block"] for i in exploring) == sorted(
+        combos[i]["time_block"] for i in exploring
+    )
+    for index, combo in enumerate(out):
+        day = (MONDAY_UTC + dt.timedelta(days=index * 7 // 14)).weekday()
+        if block_day_type(combo["time_block"]) == "weekend":
+            assert day >= 5, (index, combo)
+    for day in range(7):
+        pair = [out[i]["time_block"] for i in range(14) if i * 7 // 14 == day]
+        hours = [block_local_hour(b, None)[0] for b in pair]
+        assert abs(hours[0] - hours[1]) >= MIN_SAME_DAY_GAP_HOURS, (day, pair)

@@ -697,10 +697,10 @@ def trigger_community_ingest(notifier=None):
     Poll our own recent publications for new comments and reply where fit.
 
     The wiring the research/community work (2026-09-11) named as a TODO in
-    `community/ingest.py`. Constructs the ports fail-closed: no live comment
-    transport exists yet, so `NoLiveCommentsSource` makes every tick record
-    `community.comments_source_unavailable` (loud-and-empty) rather than a
-    quiet zero -- the moment a live source is wired, this one line changes.
+    `community/ingest.py`. Until 2026-10-30 the ports were the fail-closed
+    placeholders, so every tick recorded `community.comments_source_unavailable`
+    (829 times in the week before it was wired); now both halves go through
+    `community.zernio_comments.ZernioOwnPostComments`.
     The reply cadence itself lives in `poll_own_post_comments` (a property of
     the behaviour, per its docstring), not in the trigger interval.
 
@@ -709,15 +709,19 @@ def trigger_community_ingest(notifier=None):
     and never retried.
     """
     from community.ingest import poll_own_post_comments
-    from community.ports import NoLiveCommentsSource, NoLiveReplyTransport
+    from community.zernio_comments import ZernioOwnPostComments
 
     notifier = notifier if notifier is not None else build_notifier()
     with get_conn() as conn:
         try:
+            # Live since 2026-10-30: Zernio's inbox comments endpoints, one
+            # adapter for both halves. Sending is still gated by
+            # `comment_replies` in config/invariants.yaml (kill switch + mode).
+            transport = ZernioOwnPostComments(conn)
             result = poll_own_post_comments(
                 conn,
-                comments_port=NoLiveCommentsSource(),
-                reply_port=NoLiveReplyTransport(),
+                comments_port=transport,
+                reply_port=transport,
             )
         except Exception as exc:
             logger.exception("community ingest tick failed")
@@ -725,6 +729,14 @@ def trigger_community_ingest(notifier=None):
                 notifier, "all-assets", "community_ingest", None, exc
             )
             return {"error": "tick_failed"}
+        # The link's first comment, checked once per post and posted again
+        # if it never landed (`community.first_comment_check`, 2026-10-30).
+        try:
+            from community.first_comment_check import ensure_first_comments
+
+            result = {"replies": result, "first_comments": ensure_first_comments(conn, transport)}
+        except Exception:
+            logger.exception("first comment check failed")
     logger.info("community ingest tick: %s", result)
     return result
 

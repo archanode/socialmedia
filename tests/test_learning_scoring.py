@@ -1766,7 +1766,10 @@ def test_engagement_rate_is_reach_based_when_reach_is_present(clean_b5_tables):
         "impressions was present and larger; reach must still win, or the rate "
         "silently becomes a different statistic"
     )
-    assert rate.value == pytest.approx(50.0 / 1_000.0)
+    # The provider's 10 `comments` are NOT counted (2026-10-30: that metric
+    # includes our own first comment); people's comments come from
+    # own_post_comments, and this post has none.
+    assert rate.value == pytest.approx(40.0 / 1_000.0)
 
 
 def test_engagement_rate_falls_back_to_impressions_with_the_basis_labelled(
@@ -1809,6 +1812,10 @@ def test_the_numerator_fields_are_the_providers_own_spellings():
     from connectors.fakes import fake_zernio
 
     for field in scoring.ENGAGEMENT_NUMERATOR_FIELDS:
+        if field == scoring.AUDIENCE_COMMENTS_FIELD:
+            # Ours, not the provider's: resolved from own_post_comments
+            # because the provider's `comments` counts our own first comment.
+            continue
         assert field in fake_zernio.ANALYTICS_FIELDS
     assert scoring.ENGAGEMENT_BASIS_REACH in fake_zernio.ANALYTICS_FIELDS
     assert scoring.ENGAGEMENT_BASIS_IMPRESSIONS in fake_zernio.ANALYTICS_FIELDS

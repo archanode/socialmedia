@@ -122,6 +122,7 @@ __all__ = [
     "RewardPool",
     "SIGNAL_CENTRAL_METRIC_RANK",
     "SIGNAL_CLICKS_PER_REACH_PERCENTILE",
+    "SIGNAL_ENGAGEMENT_COUNT_PERCENTILE",
     "SIGNAL_ENGAGEMENT_RATE_PERCENTILE",
     "SUCCESS_PERCENTILE",
     "SafetyExcluded",
@@ -236,9 +237,15 @@ MIN_TIER_MATES = 2
 #: `f"{platform}.{field}"` -- the same construction `CENTRAL_METRIC_BY_PLATFORM`
 #: spells out, and `[UNVERIFIED]` against live payloads for the same reason:
 #: production holds zero `metrics_timeseries` rows.
+#:
+#: `audience_comments` REPLACED the provider's `comments` 2026-10-30: that
+#: metric counts our own first comment. It is not a provider field; both
+#: lookups resolve it from `own_post_comments` (`_audience_comments_as_of`).
+AUDIENCE_COMMENTS_FIELD = "audience_comments"
+
 ENGAGEMENT_NUMERATOR_FIELDS: tuple[str, ...] = (
     "likes",
-    "comments",
+    AUDIENCE_COMMENTS_FIELD,
     "shares",
     "saves",
 )
@@ -365,8 +372,19 @@ AS_OF_MARGIN_DAYS = DAILY_MARGIN_DAYS
 #: dict weighs 0.0 (`_composite_from_signals` uses `.get(name, 0.0)`), so a
 #: new signal is report-only until somebody decides otherwise, and no code
 #: path can invent a weight by misspelling a key.
+#:
+#: SET 2026-10-30 by the operator: "i want to achieve more likes and comments
+#: for each post". Reach alone was the reward, so the bandit could only ever
+#: learn which posts got SEEN, never which got answered. Half the reward is
+#: now the post's engagement COUNT (likes + audience comments + shares +
+#: saves) ranked against the same comparators -- a count, not a rate, because
+#: the goal is per post and because a rate over a reach of 3 is noise. Reach
+#: keeps the other half: on pages this small most counts are 0, the ties split
+#: at mid-rank, and reach is what separates them. 0.5/0.5 is a governance
+#: choice, not a measurement; nothing ranks these signals.
 COMPOSITE_SIGNAL_WEIGHTS: dict[str, float] = {
-    "central_metric_rank": 1.0,
+    "central_metric_rank": 0.5,
+    "engagement_count_percentile": 0.5,
 }
 
 #: The three signal-family names, spelled once. Keys into
@@ -375,6 +393,7 @@ COMPOSITE_SIGNAL_WEIGHTS: dict[str, float] = {
 SIGNAL_CENTRAL_METRIC_RANK = "central_metric_rank"
 SIGNAL_ENGAGEMENT_RATE_PERCENTILE = "engagement_rate_percentile"
 SIGNAL_CLICKS_PER_REACH_PERCENTILE = "clicks_per_reach_percentile"
+SIGNAL_ENGAGEMENT_COUNT_PERCENTILE = "engagement_count_percentile"
 
 if COMPOSITE_SIGNAL_WEIGHTS.get(SIGNAL_CENTRAL_METRIC_RANK, 0.0) <= 0.0:
     raise AssertionError(
@@ -1090,6 +1109,39 @@ def _clicks_as_of(
     return {int(row[0]): int(row[1]) for row in rows}
 
 
+
+def _audience_comments_as_of(
+    conn: psycopg.Connection, targets: list[tuple[int, dt.datetime]]
+) -> dict[int, int]:
+    """
+    Comments by PEOPLE on each publication, up to its as-of cutoff. ONE trip.
+
+    Why not the provider's `comments` metric (2026-10-30): it counts the
+    system's OWN first comment -- the install link every post carries (D-71)
+    -- and live reads showed it at 2-4 on posts whose only visible comment was
+    ours. Across ~240 posts in three weeks there were two comments by people.
+    Scored on the metric, a post seen by three people "earned" 333 engagements
+    per thousand from our own link. `own_post_comments` holds only audience
+    comments (`community.zernio_comments` drops `from.isOwner`), so it is the
+    count. An absent row is zero people, as with clicks.
+    """
+    if not targets:
+        return {}
+    pids = [int(pid) for pid, _ in targets]
+    cutoffs = [cutoff for _, cutoff in targets]
+    rows = conn.execute(
+        "SELECT oc.publication_id, count(*)"
+        "  FROM own_post_comments oc"
+        "  JOIN (SELECT unnest(%s::bigint[]) AS pid,"
+        "               unnest(%s::timestamptz[]) AS cutoff) c"
+        "    ON c.pid = oc.publication_id"
+        " WHERE COALESCE(oc.commented_at, oc.fetched_at) <= c.cutoff"
+        " GROUP BY oc.publication_id",
+        (pids, cutoffs),
+    ).fetchall()
+    return {int(row[0]): int(row[1]) for row in rows}
+
+
 def _failed_safety_gates(
     conn: psycopg.Connection, publication_id: int
 ) -> tuple[str, ...]:
@@ -1384,6 +1436,7 @@ def score_publication(
             SIGNAL_CENTRAL_METRIC_RANK: central_blend,
             SIGNAL_ENGAGEMENT_RATE_PERCENTILE: signals.engagement_rate_percentile,
             SIGNAL_CLICKS_PER_REACH_PERCENTILE: signals.clicks_per_reach_percentile,
+            SIGNAL_ENGAGEMENT_COUNT_PERCENTILE: signals.engagement_count_percentile,
         },
         weights=COMPOSITE_SIGNAL_WEIGHTS if signal_weights is None else signal_weights,
     )
@@ -1785,6 +1838,12 @@ def engagement_rate(
     """
 
     def latest(field: str) -> float | None:
+        if field == AUDIENCE_COMMENTS_FIELD:
+            row = conn.execute(
+                "SELECT count(*) FROM own_post_comments WHERE publication_id = %s",
+                (publication_id,),
+            ).fetchone()
+            return float(row[0] if row else 0)
         return _latest_reading(conn, publication_id, f"{platform}.{field}")
 
     return _engagement_rate_from(latest, publication_id, platform)
@@ -1796,6 +1855,7 @@ class _ReportSignals:
 
     engagement: EngagementRate | None
     engagement_rate_percentile: float | None
+    engagement_count_percentile: float | None
     clicks: int
     clicks_per_reach: float | None
     clicks_per_reach_percentile: float | None
@@ -1856,9 +1916,12 @@ def _report_only_signals(
     ]
     readings = _readings_as_of(conn, targets, metric_names)
     clicks_by_pid = _clicks_as_of(conn, targets)
+    audience_by_pid = _audience_comments_as_of(conn, targets)
 
     def rate_or_none(publication_id: int) -> EngagementRate | None:
         def lookup(field: str) -> float | None:
+            if field == AUDIENCE_COMMENTS_FIELD:
+                return float(audience_by_pid.get(publication_id, 0))
             return readings.get((publication_id, f"{platform}.{field}"))
 
         try:
@@ -1887,6 +1950,16 @@ def _report_only_signals(
     engagement_rate_percentile = (
         _percentile_rank(engagement.value, comparator_rates)
         if engagement is not None and len(comparator_rates) >= MIN_COMPARATORS
+        else None
+    )
+    comparator_counts = [
+        rate.numerator
+        for pid, _published_at, _platform in comparator_rows
+        if (rate := rate_or_none(pid)) is not None
+    ]
+    engagement_count_percentile = (
+        _percentile_rank(engagement.numerator, comparator_counts)
+        if engagement is not None and len(comparator_counts) >= MIN_COMPARATORS
         else None
     )
 
@@ -1930,6 +2003,7 @@ def _report_only_signals(
     return _ReportSignals(
         engagement=engagement,
         engagement_rate_percentile=engagement_rate_percentile,
+        engagement_count_percentile=engagement_count_percentile,
         clicks=clicks,
         clicks_per_reach=clicks_per_reach,
         clicks_per_reach_percentile=clicks_per_reach_percentile,

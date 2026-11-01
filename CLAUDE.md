@@ -317,6 +317,18 @@ the answer stands. Share taps are new callback verbs (`share_done:`/`share_skip:
 handled inside `publish/orchestrator`'s two getUpdates consumers, never a second poller. Caps, rotation and
 the "mark and keep" scoring decision: `publish/share_queue.py` and `.planning/PLAN-facebook-group-share-queue.md`.
 
+**Engagement audit (2026-10-30).** The provider's `comments` metric counts our OWN first comment (the
+install link), so it is never engagement: scoring reads audience comments from `own_post_comments`
+(`learning.scoring.AUDIENCE_COMMENTS_FIELD`), filled by the live Zernio comment transport
+(`community/zernio_comments.py`, own comments dropped). The reward is 0.5 reach + 0.5 engagement COUNT
+(`COMPOSITE_SIGNAL_WEIGHTS`, operator's call for "more likes and comments"). Replies run in `dry_run`
+until the operator flips `comment_replies.mode` in invariants. Follower counts are read daily from Zernio
+`GET /v1/accounts`. Compound `time_block` labels are parsed to hours (`strategy.allocator`); they had all
+posted at 13:00. `community/first_comment_check.py` verifies every FB/IG post's link comment landed and
+re-posts it once; ClickBid's went missing for 4 days behind a Facebook identity checkpoint (error 368),
+which only the operator can clear in the app. `attribution.comment_pointer` adds the "link is in the first
+comment" caption line (ClickBid).
+
 ## Build order is not negotiable
 
 Phases 1–7 in `.planning/ROADMAP.md`, verbatim from `GSD_KICKOFF.md` §4.

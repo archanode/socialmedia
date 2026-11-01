@@ -744,6 +744,21 @@ def _first_comment_for(
         return None
 
 
+def _caption_with_comment_pointer(
+    conn: Any, asset_id: int, caption: str, first_comment: str
+) -> str:
+    """The caption plus the asset's "link is in the first comment" line. Never raises."""
+    try:
+        row = conn.execute("SELECT slug FROM assets WHERE id = %s", (asset_id,)).fetchone()
+        if row is None:
+            return caption
+        from generation.attribution import caption_with_comment_pointer
+
+        return caption_with_comment_pointer(str(row[0]), caption, first_comment)
+    except Exception:  # noqa: BLE001 -- a pointer line is never worth the post
+        return caption
+
+
 def _audio_name_for(conn: Any, asset_id: Any) -> str | None:
     """The asset's configured Reel sound name, or None. Never raises."""
     try:
@@ -1452,6 +1467,10 @@ def _variant_channel_plan(
                 attribution_url=item.get("attribution_url"),
                 platform=platform,
             )
+            if first_comment:
+                caption = _caption_with_comment_pointer(
+                    conn, int(item["asset_id"]), caption, first_comment
+                )
         try:
             post_info = post_info_for(
                 conn,

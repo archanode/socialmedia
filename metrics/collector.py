@@ -1801,21 +1801,16 @@ def _hours_phrase(hours: float | None) -> str:
 # and a follower count is a fact about a CHANNEL; migration 025's
 # `follower_counts` is the channel-grained sibling.
 #
-# TODO(bridge-follower-fetch): there is no automated collection step because
-# the bridge exposes NO account/profile read to build one on. Checked against
-# `connectors/ports.py` (the whole `PublisherPort` surface is `creator_info` /
-# `publish` / `get_analytics`; `creator_info` returns TikTok POSTING
-# capabilities -- privacyLevels, postingLimits, commercialContentTypes -- not
-# audience size) and against `connectors/fakes/fake_zernio.py`'s transcribed
-# field lists (per-post analytics only; `instagram.follows` is per-post follow
-# ATTRIBUTION, not an account total). If Zernio ever documents a profile read,
-# the step belongs in `collect_metrics`' cycle, writing `source='bridge'`
-# rows here -- the vocabulary already reserves the value so that day is a code
-# change, not a schema change. Until then the sensor is the operator:
-# `record_follower_count`, reachable from this module's CLI.
+# AUTOMATED 2026-10-30. The TODO that stood here said the bridge had no
+# account/profile read. It has one: `GET /v1/accounts` carries `followersCount`
+# and `followersLastUpdated` per connected account when the analytics add-on is
+# active `[VERIFIED live 2026-10-30]` (34,845 on Gin Rummy Super's Facebook Page,
+# refreshed daily by Zernio). `collect_follower_counts` reads it once per
+# collector cycle and writes `source='bridge'` rows, at most one per channel
+# per `FOLLOWER_REFRESH`. The manual CLI below stays for corrections.
 
 #: `follower_counts.source` vocabulary (migration 025). Two values, closed by
-#: CHECK; only `manual` has a writer today -- see the TODO above.
+#: CHECK.
 FOLLOWER_SOURCE_MANUAL = "manual"
 FOLLOWER_SOURCE_BRIDGE = "bridge"
 
@@ -1992,6 +1987,67 @@ def metrics_job(
         return []
 
 
+#: Zernio refreshes follower counts once a day, so a second read inside a day
+#: records the same number twice.
+FOLLOWER_REFRESH = dt.timedelta(hours=20)
+
+
+def _bridge_accounts() -> list[dict[str, Any]]:
+    """`GET /v1/accounts` through the Zernio client (read-only)."""
+    from connectors.zernio_client import ZernioPublisher
+
+    # The endpoint lists every account under the key; the client needs SOME
+    # account id to construct, and the path ignores it.
+    payload, _status, _rl = ZernioPublisher(
+        account_id="accounts-list", platform="facebook"
+    )._request("GET", "/v1/accounts")
+    return [a for a in (payload.get("accounts") or []) if isinstance(a, dict)]
+
+
+def collect_follower_counts(
+    conn: psycopg.Connection,
+    fetch_accounts: Callable[[], list[dict[str, Any]]] = _bridge_accounts,
+    now: dt.datetime | None = None,
+) -> int:
+    """
+    Record each channel's follower count from the bridge. Returns rows written.
+
+    Channels are matched by `accounts.credential_ref` (the Zernio account id).
+    An account with no `followersCount` (no analytics add-on, or a platform
+    that does not report one) writes nothing: an absent count is not zero.
+    """
+    moment = _now(now)
+    channels = conn.execute(
+        "SELECT acc.credential_ref, ch.id, "
+        "       (SELECT max(fc.collected_at) FROM follower_counts fc "
+        "         WHERE fc.channel_id = ch.id AND fc.source = %s) "
+        "  FROM accounts acc JOIN channels ch ON ch.id = acc.channel_id",
+        (FOLLOWER_SOURCE_BRIDGE,),
+    ).fetchall()
+    due = {
+        str(ref).strip(): channel_id
+        for ref, channel_id, last in channels
+        if ref and (last is None or moment - last >= FOLLOWER_REFRESH)
+    }
+    if not due:
+        return 0
+    written = 0
+    for account in fetch_accounts():
+        channel_id = due.pop(str(account.get("_id") or account.get("id") or ""), None)
+        count = account.get("followersCount")
+        if channel_id is None or isinstance(count, bool):
+            continue
+        if isinstance(count, float) and count.is_integer():
+            count = int(count)
+        if not isinstance(count, int) or count < 0:
+            continue
+        record_follower_count(
+            conn, channel_id, count, source=FOLLOWER_SOURCE_BRIDGE, now=moment
+        )
+        written += 1
+    return written
+
+
 def _run_cycle(
     conn: psycopg.Connection,
     client_factory: ClientFactory,
@@ -2006,6 +2062,13 @@ def _run_cycle(
         # most. Letting the exception escape here would skip it -- the failure
         # would be loud in the log and invisible in the alert channel.
         logger.exception("metrics collection cycle failed; checking gaps anyway")
+    # Only on the production path: a cycle driven with a fake client factory
+    # (every test) must not reach the live bridge through a second door.
+    if client_factory is production_client_factory:
+        try:
+            collect_follower_counts(conn, now=now)
+        except Exception:  # noqa: BLE001 -- a follower read never blocks metrics
+            logger.exception("follower count collection failed")
     # Collection's findings come FIRST so that if a publication somehow produced
     # both (it should not -- the gap detector skips stopped publications), the
     # one naming the actual cause is the one that gets paged and the duplicate

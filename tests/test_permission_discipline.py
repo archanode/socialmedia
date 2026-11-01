@@ -262,7 +262,7 @@ NON_PERMISSION_LITERALS: dict[str, dict[str, str]] = {
     "strategy/allocator.py": {
         "default": (
             "`block_local_hour` returns (hour, source) where source is one of "
-            "'strategy' | 'named_block' | 'default' -- WHERE the audience-local "
+            "'strategy' | 'named_block' | 'parsed_label' | 'default' -- WHERE the audience-local "
             "hour for a time block came from, most specific first. The third "
             "value names the midday fall-through, and `plan_week` reads it back "
             "(`if hour_source == 'default'`) only to count blocks the strategy "
@@ -1694,6 +1694,11 @@ CASCADE_SCAN_EXEMPT = {
         "imports one constant (agents.hypotheses.PLATFORM_FORMATS) to know "
         "whether a carousel is routable before choosing one; it makes no model "
         "call and is otherwise a deterministic template rotation"
+    ),
+    "ops/retime_planned.py": (
+        "imports the allocator's pure time helpers (arrange_time_blocks, "
+        "slot_planned_for, AUDIENCE_TZ) to re-time already-planned weeks; it "
+        "makes no model call and only rewrites planned_for/time_block"
     ),
     "ops/submit.py": (
         "imports one constant (strategy.correlation.CATEGORICAL_COLUMNS) and "
