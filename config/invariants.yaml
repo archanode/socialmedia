@@ -790,10 +790,12 @@ legal: {}
 # Enabled in DRY RUN 2026-10-30, when the live Zernio comment transport was wired
 # (community/zernio_comments.py): drafts are written to own_post_comments with
 # reply_status='dry_run' and a community.reply_dry_run event, and NOTHING is
-# sent. Flip `mode: live` only after reading the drafts (OPERATOR-ACTIONS-v2
-# 1.5 / 7.5). `enabled: false` is the kill switch. REQ-003: replies are to
+# sent. LIVE since 2026-11-02, operator's call: 0 audience comments on 38 posts
+# in the dry-run window, so there were no drafts to read and waiting would
+# never end. Escalated drafts still go to a human, and the cap still holds.
+# `enabled: false` is the kill switch; `mode: dry_run` puts it back. REQ-003: replies are to
 # comments on OUR posts only; the adapter drops our own comments.
 comment_replies:
   enabled: true
-  mode: dry_run
+  mode: live
   hourly_cap: 10

@@ -10,12 +10,17 @@ planned a minute apart at one in the afternoon, and `weekend_*` slots sat on
 Mondays. The weekly calendar tick plans a week ahead, so the week it already
 wrote keeps the old times unless it is re-timed.
 
-Only WHOLE weeks still entirely in the future are touched: a week whose first
-slot has passed, or which has any item approved or published, is left alone,
-because its slot indices no longer map onto days. Per (tactic, week) the items
+Every week that has not ENDED is touched, and inside it only items that can
+still move: status in RETIMEABLE and not due within `FREEZE`. The whole week is
+read -- published items too -- because an item's slot index is its position
+in the week, and that is what maps it to a day. Per (tactic, week) the items
 are re-seated with `strategy.allocator.arrange_time_blocks` -- which only swaps
 `time_block` values between slots of the same exploration class -- and
-re-timed with `slot_planned_for`. Nothing else about an item changes.
+re-timed with `slot_planned_for`. If that re-seating would move a block off a
+FROZEN item, the week keeps its blocks and each movable item is re-timed from
+its own (operator 2026-11-02: the week of Nov 2 had already begun). Only weeks
+that show the bug are touched -- an item at the default hour under a label
+that names another. Nothing else about an item changes.
 """
 
 from __future__ import annotations
@@ -26,6 +31,8 @@ from collections import defaultdict
 
 #: Statuses a not-yet-published item can have and still be re-timed.
 RETIMEABLE = ("planned", "generated", "gate_failed", "needs_reconciliation", "declined")
+#: An item due sooner than this is left where it is: it may be mid-publish.
+FREEZE = dt.timedelta(minutes=30)
 
 
 def _week_start(moment: dt.datetime) -> dt.datetime:
@@ -45,9 +52,16 @@ def main(argv: list[str] | None = None) -> int:
     from db.client import get_conn, log_event
     from strategy.allocator import (
         AUDIENCE_TZ,
+        DEFAULT_BLOCK_LOCAL_HOUR,
         arrange_time_blocks,
+        block_local_hour,
         slot_planned_for,
     )
+
+    def misplanned(item: tuple) -> bool:
+        """The bug's signature: at the default hour under a label naming another."""
+        local_hour = item[2].astimezone(AUDIENCE_TZ).hour
+        return local_hour == DEFAULT_BLOCK_LOCAL_HOUR and block_local_hour(item[5])[0] != local_hour
 
     now = dt.datetime.now(dt.timezone.utc)
     with get_conn() as conn:
@@ -57,7 +71,7 @@ def main(argv: list[str] | None = None) -> int:
             "  FROM content_items ci "
             "  JOIN content_attributes ca ON ca.content_item_id = ci.id "
             "  JOIN assets a ON a.id = ci.asset_id "
-            " WHERE ci.tactic_id IS NOT NULL AND ci.planned_for > %s "
+            " WHERE ci.tactic_id IS NOT NULL AND ci.planned_for > %s - interval '8 days' "
             "   AND COALESCE(ci.is_test, false) = false "
             " ORDER BY ci.tactic_id, ci.planned_for, ci.id",
             (now,),
@@ -68,16 +82,29 @@ def main(argv: list[str] | None = None) -> int:
 
         changed = 0
         for (tactic_id, week_start), items in sorted(weeks.items(), key=lambda kv: (kv[0][1], kv[0][0])):
-            if week_start <= now or any(item[4] not in RETIMEABLE for item in items):
+            if week_start + dt.timedelta(days=8) <= now:
+                continue
+            movable = [item[4] in RETIMEABLE and item[2] > now + FREEZE for item in items]
+            # A week planned after the fix is left alone: re-seating it would be
+            # churn, and it would override a strategy's own `time_block_hour`
+            # (E4's Nov 1 strategy anchors its labels at 07:00 and 20:00).
+            if not any(movable) or not any(misplanned(item) for item in items):
                 continue
             slug = items[0][6]
             slots = len(items)
             exploring = frozenset(i for i, item in enumerate(items) if item[3])
             combos = [{"time_block": item[5]} for item in items]
             arranged = arrange_time_blocks(combos, slots, week_start, exploring)
+            if any(not movable[i] and arranged[i]["time_block"] != item[5]
+                   for i, item in enumerate(items)):
+                arranged = combos
             for index, item in enumerate(items):
+                if not movable[index]:
+                    continue
                 block = arranged[index]["time_block"]
                 new_time = slot_planned_for(week_start, index, slots, block)
+                if new_time <= now + FREEZE:
+                    continue
                 if new_time == item[2] and block == item[5]:
                     continue
                 old_local = item[2].astimezone(AUDIENCE_TZ).strftime("%a %H:%M")
