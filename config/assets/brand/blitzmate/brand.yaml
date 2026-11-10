@@ -68,6 +68,12 @@ provenance:
   sampled_on: "2026-10-13"
   logo: "brand/logo/lockup_icon_wordmark_on_dark_transparent.png -- APPROVED by the operator 2026-10-13 (\"i approve the logo you have\")"
   operator_signed_off: true    # 2026-10-13
+  logo_updated: >-
+    2026-11-02, operator: new icon -- the black knight in gold sunglasses on
+    the coral gradient (creatives/Blitzmate/brand/logo/newlogo.jpeg, also the
+    Facebook profile picture). logo.png is the same 1400x260 lockup with the
+    new icon tile in place of the old one; the wordmark is unchanged. The
+    previous lockup is kept at previous/logo_2026-10-13.png.
   fonts:
     headline: "Space Grotesk 700 (SIL OFL 1.1) -- the game's logo/number/title face"
     body: "Hanken Grotesk 500 (SIL OFL 1.1) -- the game's body face"

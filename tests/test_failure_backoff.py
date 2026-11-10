@@ -18,6 +18,7 @@ from connectors.fakes.fake_notification import FakeNotificationPort
 from orchestrator import main as orchestrator_main
 from orchestrator.state_machine import (
     claim_stage,
+    complete_stage,
     create_run,
     fail_stage,
     find_active_run,
@@ -154,3 +155,78 @@ def test_an_active_run_is_resumed_even_while_the_gate_holds(clean_pages):
 
     assert run_id == interrupted
     assert notifier.pages == []
+
+
+def _one_completed_run_with_item_dead_letters(conn, *, count: int = 1) -> int:
+    """
+    A run that SUCCEEDED while dead-lettering per-ITEM outcomes.
+
+    The generation stage's real shape, not an invention: a gate refusal with no
+    stochastic attempt left (`generation.gates_refused_the_variant`) and a
+    parked unresumable variant both insert a `dead_letter` row against the
+    stage they are standing in and then `continue`, so the stage completes and
+    `sync_run_status` derives 'completed'. Compare `_one_failed_run`, where
+    `fail_stage` writes the row AND sets the stage 'failed'.
+    """
+    run_id = create_run(conn, None, PIPELINE, ["collect"])
+    stage_id = int(load_stages(conn, run_id)[0]["id"])
+    assert claim_stage(conn, stage_id)
+    for _ in range(count):
+        conn.execute(
+            "INSERT INTO dead_letter (stage_id, error_payload) VALUES "
+            "(%s, '{\"error\": \"generation.gates_refused_the_variant\"}')",
+            (stage_id,),
+        )
+    complete_stage(conn, stage_id, {"gate_failed": [1]})
+    sync_run_status(conn, run_id)
+    return run_id
+
+
+@pytest.mark.slow
+def test_item_dead_letters_from_completed_stages_do_not_hold_the_gate(clean_pages):
+    """
+    A refused render is a handled outcome, not a failing pipeline.
+
+    Three stochastic gate refusals in six hours is a normal afternoon for an
+    image model, and each one leaves an unresolved dead letter on a stage that
+    COMPLETED. Counting those benched ginrummysuper's generation for six hours
+    with 22 items queued -- every tick 'skipped: failure_backoff', `cadence.gap`
+    quiet because a skip is not a gap, and a page saying the pipeline was
+    failing repeatedly when nothing had failed.
+    """
+    conn = clean_pages
+    for _ in range(orchestrator_main.FAILURE_BACKOFF_THRESHOLD):
+        _one_completed_run_with_item_dead_letters(conn)
+    notifier = FakeNotificationPort()
+
+    run_id = orchestrator_main._create_or_resume_with_backoff(
+        conn, notifier, None, "tracer", PIPELINE
+    )
+
+    assert run_id is not None, (
+        "dead letters recorded by stages that COMPLETED are handled per-item "
+        "outcomes; they must not stop a fresh run from opening"
+    )
+    assert notifier.pages == []
+
+
+@pytest.mark.slow
+def test_a_failed_stage_still_holds_the_gate_alongside_item_dead_letters(clean_pages):
+    """
+    The narrowing must not weaken the case the gate was built for: the
+    2026-09-23 `ScreenNotFound` ESCAPED the stage, so it went through
+    `fail_stage` and is still counted, however many handled per-item rows sit
+    beside it.
+    """
+    conn = clean_pages
+    _one_completed_run_with_item_dead_letters(conn, count=5)
+    for _ in range(orchestrator_main.FAILURE_BACKOFF_THRESHOLD):
+        _one_failed_run(conn)
+    notifier = FakeNotificationPort()
+
+    assert (
+        orchestrator_main._create_or_resume_with_backoff(
+            conn, notifier, None, "tracer", PIPELINE
+        )
+        is None
+    )

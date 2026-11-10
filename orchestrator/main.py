@@ -78,8 +78,12 @@ TRACER_PIPELINE_TYPE = "tracer"
 # by nothing. This gate is the reader.
 #
 # THE RULE: while at least FAILURE_BACKOFF_THRESHOLD unresolved dead letters
-# exist for the same (asset, pipeline) inside FAILURE_BACKOFF_WINDOW_HOURS, no
-# FRESH run is created for it. Resuming an active (interrupted) run is still
+# FROM STAGES THAT FAILED exist for the same (asset, pipeline) inside
+# FAILURE_BACKOFF_WINDOW_HOURS, no FRESH run is created for it. A dead letter
+# a stage recorded about ONE handled item before completing is not evidence of
+# a doomed stage and does not count -- see `_recent_unresolved_failures`, which
+# is where that cost six hours of an asset's output.
+# Resuming an active (interrupted) run is still
 # allowed -- that is owed work, not a retry. The gate reopens two ways, both
 # deliberate: the operator resolves the dead letters (sets resolved_at), or
 # the window rolls past the failures with no new ones.
@@ -98,7 +102,32 @@ FAILURE_BACKOFF_WINDOW_HOURS = 6
 def _recent_unresolved_failures(
     conn, asset_id: int | None, pipeline_type: str
 ) -> tuple[int, str | None]:
-    """(count, newest surfaced_at) of unresolved dead letters in the window."""
+    """
+    (count, newest surfaced_at) of unresolved dead letters in the window.
+
+    ONLY DEAD LETTERS FROM A STAGE THAT ACTUALLY FAILED, and the predicate is
+    the whole correctness of this gate. `dead_letter` is not a failed-stage
+    log: the generation stage writes one per HANDLED PER-ITEM outcome too --
+    `generation.gates_refused_the_variant` when a gate refusal has no
+    stochastic attempt left, and `_park_unresumable_variant` for a variant a
+    human must reconcile -- against the stage it is standing in, which then
+    `continue`s and COMPLETES. Three refused renders in six hours is a normal
+    afternoon for a stochastic image model, and counting them here benched an
+    asset's entire generation pipeline for six hours with items queued, every
+    tick skipping, while the page claimed the pipeline was failing repeatedly.
+    Nothing had failed.
+
+    `fail_stage` is what makes the distinction a fact in the database rather
+    than a guess: it sets `pipeline_stages.status = 'failed'` in the SAME
+    transaction as the dead-letter insert, so a real crash is still counted.
+
+    The gate's own argument above is what narrows it -- it exists because a
+    FAILED run is not resumable, so the next tick built a fresh one and re-ran
+    the same doomed stage with fresh spend. A per-item dead letter is not that
+    shape: those paths exclude their item STRUCTURALLY (a terminal
+    `content_items.status`, job rows moved out of `pending_variants`' reach),
+    so the next tick advances to the next item instead of re-running this one.
+    """
     row = conn.execute(
         """
         SELECT count(*), max(dl.surfaced_at)
@@ -106,6 +135,7 @@ def _recent_unresolved_failures(
           JOIN pipeline_stages ps ON ps.id = dl.stage_id
           JOIN pipeline_runs pr ON pr.id = ps.run_id
          WHERE dl.resolved_at IS NULL
+           AND ps.status = 'failed'
            AND pr.asset_id IS NOT DISTINCT FROM %s
            AND pr.pipeline_type = %s
            AND dl.surfaced_at > now() - make_interval(hours => %s)
