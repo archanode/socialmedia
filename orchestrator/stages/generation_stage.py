@@ -3174,6 +3174,22 @@ def art_directed_brief(conn: Any, item: dict[str, Any]) -> ItemBrief:
     # creative direction for a request that is about to be refused.
     job_type = job_type_for(item["kind"])
     direction = art_direction.load_direction(conn, item["id"])
+    # Same ordering argument for the gameplay recording (2026-11-21): a game
+    # asset's video with no approved phone-fill recording is refused inside
+    # `generate_variant` -- AFTER this brief was paid for -- and the item stayed
+    # `planned`, so every tick paid again (Blitzmate 872: 91 briefs, $60.78).
+    # Refused here instead, before the call, as `DirectionInputMissing`, which
+    # parks the item `undirected` rather than failing the whole stage.
+    if item["kind"] == "video":
+        from generation import gameplay_video
+
+        if not gameplay_video.can_fill_screens(getattr(direction, "asset_slug", None)):
+            raise DirectionInputMissing(
+                f"item {item['id']} is an art-directed video for an asset that "
+                f"declares gameplay but has no approved phone-fill recording "
+                f"under its video/ folder; it could never be built. Refused "
+                f"before the Art Director call, so no brief is paid for."
+            )
     brief = art_direction.direct_one_post(conn, item["id"], direction=direction)
     if item["kind"] == "video" and not brief.clip_prompts:
         raise DirectionInputMissing(

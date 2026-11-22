@@ -168,6 +168,34 @@ def recording_for(content_item_id: int, asset_slug: str) -> pathlib.Path | None:
     return folder / segment.file if segment is not None else None
 
 
+def can_fill_screens(asset_slug: str | None) -> bool:
+    """
+    Could an art-directed VIDEO for this asset be built at all?
+
+    False only for an asset that declares `gameplay` (so every phone in its
+    videos must show the real game) and has no approved recording under its
+    `video/` folder -- the exact condition `pipeline._refuse_video_without_
+    recording` refuses on. Asking it BEFORE the Art Director call is the point
+    (2026-11-21): that refusal sat after a paid Opus brief, the item stayed
+    `planned`, and every 30-minute tick re-briefed it. Blitzmate item 872 was
+    briefed 91 times ($60.78) and four others cost $77 more, for videos that
+    could never be built -- Blitzmate's and E4's only footage lives in the cut
+    lane's `recordings_dir`, cropped there to keep stake captions off screen,
+    and is deliberately NOT a phone-fill source.
+
+    True for an asset without a gameplay block, and on any config error: this
+    is a routing question, and an unreadable record is the refusal's to report.
+    """
+    if not asset_slug:
+        return True
+    try:
+        if gameplay.gameplay_config(asset_slug) is None:
+            return True
+        return segment_for(0, asset_slug) is not None
+    except Exception:  # noqa: BLE001 - routing never raises; the refusal reports
+        return True
+
+
 def segment_for(content_item_id: int, asset_slug: str):
     """
     Which approved SEGMENT this post uses. None when the asset has none.

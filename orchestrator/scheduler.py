@@ -141,6 +141,10 @@ JOB_DEFAULTS = {
 # below.
 CRON_MISFIRE_GRACE_SECONDS = 26 * 3600
 
+#: How often the missed-slot catch-up re-runs after startup (2026-11-21): the
+#: desktop sleeps, and a frozen process wakes past the grace with no restart.
+CATCHUP_INTERVAL_MINUTES = 60
+
 
 def build_scheduler(
     *,
@@ -592,6 +596,25 @@ def build_scheduler(
             misfire_grace_time=CRON_MISFIRE_GRACE_SECONDS,
         )
 
+        # ...and the same sweep HOURLY (2026-11-21), because a restart is not
+        # the only way a slot disappears. This desktop SLEEPS: the process
+        # stays alive, frozen, and wakes with a fire time more than the 26h
+        # grace in the past -- APScheduler drops it, and no startup ever
+        # happens to catch it. Measured: asleep 2026-11-11 17:55 -> 11-13
+        # 15:45, the Thursday weekly-calendar tick was dropped, and every
+        # channel went dark for the week of 11-16. Bounded: a pipeline is
+        # caught up at most ONCE per missed slot (`_last_trigger_evidence`
+        # counts prior `scheduler.catchup_fired` events), so a failing
+        # trigger is never re-fired hourly.
+        scheduler.add_job(
+            startup_catchup_job,
+            trigger="interval",
+            minutes=CATCHUP_INTERVAL_MINUTES,
+            id="job:catchup_periodic",
+            replace_existing=True,
+            kwargs={"notifier": notifier},
+        )
+
         # Own-post comment ingestion (2026-09-11 wiring). An operational poll
         # like metrics, so it lives in the ops group and rides no governance
         # flag: it writes no strategy and, per REQ-003, only ever reads and
@@ -704,12 +727,24 @@ def _last_trigger_evidence(conn, pipeline_type: str) -> dt.datetime | None:
     Counting only runs would make the catch-up re-fire a trigger that is
     correctly skipping -- harmless, since it would skip again, but a lie in
     the `scheduler.catchup_fired` forensics.
+
+    Two more, since the catch-up became PERIODIC (2026-11-21):
+      * a previous `scheduler.catchup_fired` for this pipeline. The catch-up
+        now runs every hour, and a trigger that fails before leaving a run
+        row would otherwise be re-fired every hour until the next slot --
+        a strategy cascade is seventeen paid calls. One catch-up per missed
+        slot, success or not; the trigger's own page covers the failure.
+      * `strategy.weekly_calendar_tick_complete`, the only trace the weekly
+        calendar tick leaves (it opens no run row).
     """
     row = conn.execute(
         """
         SELECT GREATEST(
             (SELECT max(started_at) FROM pipeline_runs WHERE pipeline_type = %s),
-            (SELECT max(ts) FROM events WHERE category = ANY(%s))
+            (SELECT max(ts) FROM events WHERE category = ANY(%s)),
+            (SELECT max(ts) FROM events
+              WHERE category = 'scheduler.catchup_fired'
+                AND detail->>'pipeline_type' = %s)
         )
         """,
         (
@@ -717,7 +752,9 @@ def _last_trigger_evidence(conn, pipeline_type: str) -> dt.datetime | None:
             [
                 f"{pipeline_type}.tick_skipped_preflight",
                 f"{pipeline_type}.tick_skipped_backoff",
+                f"strategy.{pipeline_type}_tick_complete",
             ],
+            pipeline_type,
         ),
     ).fetchone()
     return row[0] if row else None
@@ -757,6 +794,7 @@ def startup_catchup_job(notifier=None) -> dict[str, str]:
             trigger_learning_pipeline,
             trigger_research_pipeline,
             trigger_strategy_pipeline,
+            trigger_weekly_calendar_tick,
         )
         from orchestrator.stages.learning_stage import (
             LEARNING_DAY_OF_WEEK,
@@ -772,6 +810,9 @@ def startup_catchup_job(notifier=None) -> dict[str, str]:
             STRATEGY_DAY_OF_MONTH,
             STRATEGY_HOUR,
             STRATEGY_MINUTE,
+            WEEKLY_CALENDAR_DAY_OF_WEEK,
+            WEEKLY_CALENDAR_HOUR,
+            WEEKLY_CALENDAR_MINUTE,
         )
 
         # Local, tz-aware "now": the cron registrations run in local time, so
@@ -807,6 +848,23 @@ def startup_catchup_job(notifier=None) -> dict[str, str]:
                 # boot, for every pipeline in the roster.
                 _previous_weekly_fire(
                     now, LEARNING_DAY_OF_WEEK, LEARNING_HOUR, LEARNING_MINUTE
+                ),
+            ),
+            (
+                # The weekly CALENDAR tick (2026-11-21). Not a pipeline -- it
+                # opens no run row -- but the one cron whose miss costs a whole
+                # week of posts: the machine slept from Wed 17:55 to Fri 15:45
+                # over 2026-11-12, past the 26h grace, the tick never fired and
+                # every channel published NOTHING from 2026-11-17 to 11-22. It
+                # rides the strategy flag, exactly as its registration does.
+                "weekly_calendar",
+                settings.strategy_trigger_enabled,
+                trigger_weekly_calendar_tick,
+                _previous_weekly_fire(
+                    now,
+                    WEEKLY_CALENDAR_DAY_OF_WEEK,
+                    WEEKLY_CALENDAR_HOUR,
+                    WEEKLY_CALENDAR_MINUTE,
                 ),
             ),
         )

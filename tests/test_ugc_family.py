@@ -162,6 +162,46 @@ def test_claim_is_false_when_nothing_was_written():
     assert item["template_id"] is None
 
 
+def test_claim_never_selects_ugc_for_an_asset_that_cannot_fill_screens(monkeypatch):
+    """2026-11-21: Blitzmate/E4 UGC picks were re-briefed every tick, unbuildable."""
+    from generation import gameplay_video
+
+    monkeypatch.setattr(gameplay_video, "can_fill_screens", lambda slug: False)
+    conn = _Conn()
+    item = {"id": _selected_id(), "kind": "video", "format": "reel", "template_id": None, "tactic_id": 3}
+    assert ugc.claim(conn, item, "ginrummysuper") is False
+    assert not any(c[0].startswith("UPDATE") for c in conn.calls)
+
+
+def test_claim_releases_an_earlier_unbuildable_pick_to_its_own_lane(monkeypatch):
+    from generation import gameplay_video
+
+    monkeypatch.setattr(gameplay_video, "can_fill_screens", lambda slug: False)
+    conn = _Conn()
+    item = {"id": _unselected_id(), "kind": "video", "format": "reel", "template_id": "ugc", "tactic_id": 3}
+    assert ugc.claim(conn, item, "blitzmate") is False
+    assert item["template_id"] is None
+    update = [c for c in conn.calls if c[0].startswith("UPDATE content_attributes")]
+    assert len(update) == 1 and "SET template_id = NULL" in update[0][0]
+
+
+def test_the_brief_is_refused_before_the_paid_call_when_screens_cannot_be_filled(monkeypatch):
+    from generation import art_direction, gameplay_video
+    from orchestrator.stages import generation_stage
+
+    monkeypatch.setattr(gameplay_video, "can_fill_screens", lambda slug: False)
+    monkeypatch.setattr(
+        art_direction, "load_direction",
+        lambda conn, item_id: type("D", (), {"asset_slug": "blitzmate"})(),
+    )
+    monkeypatch.setattr(
+        art_direction, "direct_one_post",
+        lambda *a, **k: pytest.fail("the Art Director must not be paid for an unbuildable video"),
+    )
+    with pytest.raises(generation_stage.DirectionInputMissing):
+        generation_stage.art_directed_brief(object(), {"id": 872, "kind": "video"})
+
+
 def test_the_mark_tool_marks_from_the_statuses_the_stage_starts():
     from ops.mark_ugc import MARKABLE_STATUSES
     from orchestrator.stages.generation_stage import GENERATION_INPUT_STATUSES

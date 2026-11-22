@@ -442,3 +442,69 @@ def test_the_db_unreachable_page_survives_a_missing_notifier(monkeypatch):
     monkeypatch.setattr(health, "_last_db_unreachable_page_monotonic", None)
 
     assert health.health_job() == []
+
+
+# ---------------------------------------------------------------------------
+# metrics.channel_dark (2026-11-21: Zernio's Facebook sync stopped for 5 weeks)
+# ---------------------------------------------------------------------------
+
+
+def _seed_channel_posts(conn, n: int, *, days_ago: float) -> tuple[int, list[int]]:
+    import uuid
+
+    slug = f"darktest-{uuid.uuid4().hex[:8]}"
+    asset_id = conn.execute(
+        "INSERT INTO assets (slug, name, status) "
+        "VALUES (%s, 'Dark Test', 'active') RETURNING id",
+        (slug,),
+    ).fetchone()[0]
+    channel_id = conn.execute(
+        "INSERT INTO channels (asset_id, platform, handle, status) "
+        "VALUES (%s, 'facebook', 'darktest', 'active') RETURNING id",
+        (asset_id,),
+    ).fetchone()[0]
+    pubs = []
+    for _ in range(n):
+        item_id = conn.execute(
+            "INSERT INTO content_items (asset_id, kind, status) "
+            "VALUES (%s, 'image', 'published') RETURNING id",
+            (asset_id,),
+        ).fetchone()[0]
+        pubs.append(conn.execute(
+            "INSERT INTO publications (content_item_id, channel_id, idempotency_key, "
+            "status, published_at) VALUES (%s, %s, %s, 'published', "
+            "now() - make_interval(days => %s)) RETURNING id",
+            (item_id, channel_id, f"{item_id}:{channel_id}", days_ago),
+        ).fetchone()[0])
+    return channel_id, pubs
+
+
+@pytest.mark.slow
+def test_a_channel_whose_mature_posts_have_no_metrics_is_dark(clean_ops_tables):
+    conn = clean_ops_tables
+    channel_id, _ = _seed_channel_posts(conn, health.DARK_METRICS_MIN_POSTS, days_ago=6)
+    slug = conn.execute(
+        "SELECT a.slug FROM channels ch JOIN assets a ON a.id = ch.asset_id WHERE ch.id = %s",
+        (channel_id,),
+    ).fetchone()[0]
+    findings = [f for f in health._metrics_dark_channels(conn) if f.subject.startswith("darktest")]
+    assert [f.key for f in findings] == [f"metrics.channel_dark:{slug}/facebook"]
+
+
+@pytest.mark.slow
+def test_one_reading_on_the_channel_means_it_is_not_dark(clean_ops_tables):
+    conn = clean_ops_tables
+    _, pubs = _seed_channel_posts(conn, health.DARK_METRICS_MIN_POSTS, days_ago=6)
+    conn.execute(
+        "INSERT INTO metrics_timeseries (publication_id, metric_name, value) "
+        "VALUES (%s, 'facebook.reach', 10)",
+        (pubs[0],),
+    )
+    assert [f for f in health._metrics_dark_channels(conn) if f.subject.startswith("darktest")] == []
+
+
+@pytest.mark.slow
+def test_posts_still_inside_maturation_are_not_dark(clean_ops_tables):
+    conn = clean_ops_tables
+    _seed_channel_posts(conn, health.DARK_METRICS_MIN_POSTS, days_ago=1)
+    assert [f for f in health._metrics_dark_channels(conn) if f.subject.startswith("darktest")] == []

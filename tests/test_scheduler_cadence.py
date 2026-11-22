@@ -250,4 +250,111 @@ def test_disabled_pipelines_are_not_consulted(monkeypatch):
         "research": "disabled",
         "strategy": "disabled",
         "learning": "disabled",
+        "weekly_calendar": "disabled",
     }
+
+
+# ---------------------------------------------------------------------------
+# 2026-11-21: the catch-up is periodic and covers the weekly calendar
+# ---------------------------------------------------------------------------
+
+
+def test_the_catchup_also_runs_periodically():
+    """
+    The desktop sleeps with the process alive; a frozen process wakes past
+    the grace with no restart, so a startup-only catch-up never runs.
+    """
+    from orchestrator.scheduler import CATCHUP_INTERVAL_MINUTES
+
+    scheduler = build_scheduler(
+        register_generation=False,
+        register_publish=False,
+        register_research=False,
+        register_strategy=False,
+        register_learning=False,
+    )
+    try:
+        jobs = {job.id: job for job in scheduler.get_jobs()}
+    finally:
+        scheduler.remove_all_jobs()
+    periodic = jobs["job:catchup_periodic"]
+    assert periodic.func is startup_catchup_job
+    assert periodic.trigger.interval == dt.timedelta(minutes=CATCHUP_INTERVAL_MINUTES)
+    assert "job:catchup" in jobs  # the startup one-shot is kept
+
+
+@pytest.fixture()
+def _only_strategy_enabled(monkeypatch):
+    from config import settings
+
+    monkeypatch.setattr(settings, "research_trigger_enabled", lambda: False)
+    monkeypatch.setattr(settings, "strategy_trigger_enabled", lambda: True)
+    monkeypatch.setattr(settings, "learning_trigger_enabled", lambda: False)
+
+
+@pytest.mark.slow
+def test_a_missed_weekly_calendar_tick_is_caught_up_once(
+    clean_ops_tables, monkeypatch, _only_strategy_enabled
+):
+    """
+    The 2026-11-12 miss: the last tick completed weeks ago, so the most
+    recent Thursday slot has no evidence. Fired once; the next hourly sweep
+    finds the catch-up's own marker and leaves it alone.
+    """
+    conn = clean_ops_tables
+    conn.execute(
+        "INSERT INTO events (ts, category, detail) VALUES "
+        "(now() - make_interval(days => 30), "
+        "'strategy.weekly_calendar_tick_complete', '{}'::jsonb)"
+    )
+    fired = []
+    import orchestrator.main as orchestrator_main
+
+    monkeypatch.setattr(
+        orchestrator_main,
+        "trigger_weekly_calendar_tick",
+        lambda notifier=None: fired.append("tick") or {},
+    )
+    monkeypatch.setattr(
+        orchestrator_main,
+        "trigger_strategy_pipeline",
+        lambda notifier=None: pytest.fail("strategy has no history here"),
+    )
+
+    first = startup_catchup_job()
+    second = startup_catchup_job()
+
+    assert first["weekly_calendar"] == "fired"
+    assert first["strategy"] == "no_history"
+    assert second["weekly_calendar"] == "current"
+    assert fired == ["tick"]
+
+
+@pytest.mark.slow
+def test_a_failing_catchup_is_not_refired_every_hour(
+    clean_ops_tables, monkeypatch, _research_enabled
+):
+    """
+    A trigger that raises before leaving a run row must not be re-fired by
+    every periodic sweep until its next slot -- one catch-up per missed slot.
+    """
+    conn = clean_ops_tables
+    conn.execute(
+        "INSERT INTO pipeline_runs (asset_id, pipeline_type, status, started_at) "
+        "VALUES (NULL, 'research', 'completed', now() - make_interval(days => 30))"
+    )
+    calls = []
+    import orchestrator.main as orchestrator_main
+
+    def _boom(notifier=None):
+        calls.append(1)
+        raise RuntimeError("trigger died before opening a run")
+
+    monkeypatch.setattr(orchestrator_main, "trigger_research_pipeline", _boom)
+
+    first = startup_catchup_job()
+    second = startup_catchup_job()
+
+    assert first["research"] == "fired_and_failed"
+    assert second["research"] == "current"
+    assert calls == [1]

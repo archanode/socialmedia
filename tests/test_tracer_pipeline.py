@@ -217,6 +217,9 @@ def test_scheduler_registers_the_tracer_trigger_and_the_reaper():
         "job:restore_verify",
         "job:retention",
         "job:catchup",
+        # The same sweep hourly (2026-11-21): a sleeping desktop's frozen
+        # process wakes past the grace with no restart to trigger the one-shot.
+        "job:catchup_periodic",
         "job:community_ingest",
     }, job_ids
 

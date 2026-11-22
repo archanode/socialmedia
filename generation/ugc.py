@@ -195,6 +195,35 @@ def claim(conn: Any, item: dict[str, Any], asset_slug: str | None) -> bool:
     if str(item.get("kind") or "").strip().lower() != "video":
         return False
     current = item.get("template_id")
+    # A UGC cut is art-directed, and for a game asset the art-directed video
+    # lane needs an approved phone-fill recording. Without one the item can
+    # never be built (2026-11-21: Blitzmate and E4 have none, and their UGC
+    # picks were re-briefed every tick at ~$0.65 a call). Not selected, and an
+    # earlier pick -- or a hand mark -- is RELEASED back to the asset's own
+    # lane with an event, because the alternative is a slot that never posts.
+    from generation import gameplay_video
+
+    if not gameplay_video.can_fill_screens(asset_slug):
+        if is_ugc(current):
+            conn.execute(
+                "UPDATE content_attributes SET template_id = NULL "
+                "WHERE content_item_id = %s AND template_id = %s",
+                (item["id"], TEMPLATE_ID),
+            )
+            item["template_id"] = None
+            try:
+                from db.client import log_event
+
+                log_event(
+                    conn,
+                    "generation.ugc_released_unbuildable",
+                    content_item_id=item["id"],
+                    asset_slug=asset_slug,
+                    reason="asset declares gameplay and has no approved phone-fill recording",
+                )
+            except Exception:  # noqa: BLE001 - a log failure never changes the routing
+                logger.warning("ugc: could not log release of item %s", item.get("id"))
+        return False
     if is_ugc(current):
         return True
     if current not in (None, ""):

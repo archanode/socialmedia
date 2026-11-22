@@ -2314,6 +2314,73 @@ def _missing_first_comments(conn: psycopg.Connection) -> list[Finding]:
     ]
 
 
+#: A channel whose recent, already-mature posts have NO metrics at all. Posts
+#: must be older than this before their silence counts (FB/IG maturation is
+#: 3 days, REQ-004; one day of provider lag on top)...
+DARK_METRICS_MIN_AGE_DAYS = 4
+#: ...published inside this window...
+DARK_METRICS_WINDOW_DAYS = 14
+#: ...and at least this many of them, so one slow post is not a channel outage.
+DARK_METRICS_MIN_POSTS = 3
+
+
+def _metrics_dark_channels(conn: psycopg.Connection) -> list[Finding]:
+    """
+    A whole CHANNEL whose mature posts produce zero readings.
+
+    Found 2026-11-21: Zernio stopped syncing Facebook analytics on 2026-10-13
+    for every page at once, and the new Blitzmate/E4 Instagram accounts never
+    produced a reading. 315 posts went unmeasured for five weeks; the learning
+    loop silently fell back to Instagram-only for three brands and learned
+    nothing at all for three others. Each post was marked `sync_stalled` on its
+    own and nothing said "a platform stopped" -- that sentence is this check.
+    """
+    rows = conn.execute(
+        """
+        SELECT a.slug, ch.platform, count(*) AS posts, min(p.published_at)
+          FROM publications p
+          JOIN channels ch ON ch.id = p.channel_id
+          JOIN assets a ON a.id = ch.asset_id
+         WHERE p.status = 'published'
+           AND p.published_at < now() - make_interval(days => %s)
+           AND p.published_at > now() - make_interval(days => %s)
+         GROUP BY a.slug, ch.platform, ch.id
+        HAVING count(*) >= %s
+           AND NOT EXISTS (
+               SELECT 1 FROM metrics_timeseries m
+                 JOIN publications p2 ON p2.id = m.publication_id
+                WHERE p2.channel_id = ch.id
+                  AND p2.published_at < now() - make_interval(days => %s)
+                  AND p2.published_at > now() - make_interval(days => %s))
+         ORDER BY a.slug, ch.platform
+        """,
+        (
+            DARK_METRICS_MIN_AGE_DAYS,
+            DARK_METRICS_WINDOW_DAYS,
+            DARK_METRICS_MIN_POSTS,
+            DARK_METRICS_MIN_AGE_DAYS,
+            DARK_METRICS_WINDOW_DAYS,
+        ),
+    ).fetchall()
+    return [
+        Finding(
+            kind="metrics.channel_dark",
+            subject=f"{slug}/{platform}",
+            title=f"{slug} {platform}: {n} mature post(s), zero metrics",
+            body=(
+                f"None of {slug}'s last {n} {platform} post(s) older than "
+                f"{DARK_METRICS_MIN_AGE_DAYS} days has a single metrics reading. "
+                f"This is a channel-level outage, not slow posts: the learning "
+                f"loop is blind on this channel. Check the provider's analytics "
+                f"for the account (Zernio daily-metrics / the account's "
+                f"isActive flag) and reconnect it if needed."
+            ),
+            detail={"asset": slug, "platform": platform, "posts": n},
+        )
+        for slug, platform, n, _oldest in rows
+    ]
+
+
 CHECKS = (
     _stalled_runs,
     _spend_refusals,
@@ -2337,6 +2404,7 @@ CHECKS = (
     _unplayable_artifact,
     _dark_assets,
     _missing_first_comments,
+    _metrics_dark_channels,
 )
 
 
