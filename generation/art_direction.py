@@ -468,6 +468,10 @@ _REPORTABLE_GATES = (
 _BRIEF_REFUSALS: tuple[str, ...] = (
     "GenerationBriefRefused",
     "MinorDepictionRefused",
+    # 2026-11-22: the occasion brief is the Art Director's own text too, and it
+    # was refused 6 times for Oliver ('the house', 'slot') with the author never
+    # told. Same reasoning as the two above: it names the token, pre-spend.
+    "OccasionBriefRefused",
 )
 
 

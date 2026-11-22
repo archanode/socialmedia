@@ -274,8 +274,9 @@ def write_agent_scorecards_for_period(
             f"nothing to roll up. Refusing rather than writing a scorecard of "
             f"zeros for every agent: a row saying an agent scored 0 posts at a "
             f"median composite of 0.0 reads as a MEASUREMENT afterwards, and "
-            f"nothing was measured. Production holds zero post_scores rows, so "
-            f"this is the state every real call makes today."
+            f"nothing was measured. (post_scores has held real rows since "
+            f"2026-09-16; an empty window here means none matured in THIS range "
+            f"for this asset.)"
         )
 
     buckets: dict[str, list[tuple[float, float, bool, bool, bool]]] = {}

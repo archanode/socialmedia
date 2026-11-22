@@ -609,3 +609,21 @@ def test_the_tick_drains_decisions_before_asking(asset, db_conn):
         {"content_item_id": item_id, "decision": "approved"}
     ]
     assert published == [item_id]
+
+
+def test_a_post_long_past_its_slot_is_never_auto_retried(asset, db_conn):
+    """
+    2026-11-22: resolving 19 E4 posts `not-published` cleared their markers and made
+    three-week-old posts retryable -- a reconnect would have published them in a burst.
+    """
+    from ops.publish_tick import MAX_RETRY_LATENESS_HOURS, retryable_failed_items
+
+    stale, _ = _failed_approved_item(db_conn, asset)
+    fresh, _ = _failed_approved_item(db_conn, asset)
+    db_conn.execute(
+        "UPDATE content_items SET planned_for = now() - make_interval(hours => %s) WHERE id = %s",
+        (MAX_RETRY_LATENESS_HOURS + 1, stale),
+    )
+    db_conn.execute("UPDATE content_items SET planned_for = now() - interval '2 hours' WHERE id = %s", (fresh,))
+    db_conn.commit()
+    assert retryable_failed_items(db_conn, asset, limit=10) == [fresh]

@@ -344,3 +344,24 @@ def test_a_desaturated_clip_gets_the_recording_placed_into_it(tmp_path):
     assert gameplay.unfilled_screen_fraction(Image.open(frame)) == 0.0, (
         "the recording was placed and the cut still shows a hole"
     )
+
+
+@pytest.mark.parametrize(
+    "colour",
+    [(132, 62, 176), (140, 104, 178), (80, 26, 138)],
+    ids=["panel-top", "panel-highlight", "panel-shadow"],
+)
+def test_gin_rummy_super_option_panels_are_not_unfilled_screens(colour):
+    """
+    2026-11-22: GRS's game-look template panels (hue 269-277) passed the relaxed
+    colour test, and 23 correctly rendered posts were declined as unfilled screens.
+    Measured off variant 995 (`tpl:this_or_that:deck`), a clean image.
+    """
+    assert gameplay.unfilled_screen_fraction(_frame(colour)) == 0.0
+
+
+def test_a_one_pixel_key_hued_line_is_not_a_screen():
+    """2026-11-22: a GRS panel's 1-px top highlight, dilated, crossed the size floor (keyfill 0.14)."""
+    px = np.full((1350, 1080, 3), 40, dtype=np.uint8)
+    px[692, 95:984] = (141, 95, 144)
+    assert gameplay.unfilled_screen_fraction(Image.fromarray(px)) == 0.0

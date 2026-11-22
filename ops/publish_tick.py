@@ -72,6 +72,16 @@ MAX_ITEM_FAILURES = 3
 #: MAX_ITEM_FAILURES, same reasoning.
 MAX_AUTO_RETRIES = 3
 
+#: An auto-retry publishes only while the post is still close to its slot.
+#:
+#: 2026-11-22: 19 E4 Instagram posts (slots 2026-11-02..15) failed on a
+#: disconnected account. Resolving them `not-published` clears their markers,
+#: which made every one of them retryable here -- so reconnecting the account
+#: would have published three-week-old posts (occasions, dated copy) in a burst.
+#: A late retry is a scheduling decision, not a transient-failure retry, and
+#: belongs to a human (`ops/regenerate` or a re-plan). Logged once per item.
+MAX_RETRY_LATENESS_HOURS = 48
+
 
 def due_for_publication(conn: Any, asset_id: int, *, limit: int) -> list[int]:
     """
@@ -206,10 +216,12 @@ def retryable_failed_items(
                   WHERE w.kind = 'publish'
                     AND w.intent_key = p.idempotency_key
                )
+           AND COALESCE(i.planned_for, i.created_at)
+               > now() - make_interval(hours => %s)
          ORDER BY due, i.id
          LIMIT %s
         """,
-        (asset_id, limit),
+        (asset_id, MAX_RETRY_LATENESS_HOURS, limit),
     ).fetchall()
 
     retryable: list[int] = []

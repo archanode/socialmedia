@@ -985,6 +985,18 @@ def aspect_safe(shot: Image.Image, corners: list[tuple[float, float]]) -> Image.
 #: faintest real defect, which measured 41.
 _UNFILLED_SPREAD = 35
 
+#: The hue floor, as the integer ratio `60*(R-G) >= num*(B-G)` (hue >= 240 + num).
+#:
+#: 2026-11-22: the relaxed colour test (spread + |R-B| <= 70) also accepts BLUE-
+#: leaning purples, and Gin Rummy Super's game-look templates are built on them:
+#: the option panels of `this_or_that`, `room_ladder`, `two_option` and
+#: `rule_card` measure hue 269-277 deg. 23 correctly rendered GRS posts were
+#: declined as 'unfilled screens' in three weeks (variant 995 was a clean image).
+#: The key is 300 deg; the defects that actually shipped measure 293 (Word Match,
+#: published) and 311 (the faintest in the corpus). 286 sits between, and pinks
+#: with R >= B (hue 300-360) are untouched by construction.
+_UNFILLED_HUE_FLOOR_NUM = 46
+
 #: How uniform a region must be to count as an UNFILLED screen, as the standard
 #: deviation of its grey level.
 #:
@@ -1027,6 +1039,15 @@ _UNFILLED_MAX_STDDEV = 30.0
 _UNFILLED_TEXTURED_STDDEV = 15.0
 _UNFILLED_MIN_KEYFILL = 0.85
 
+#: The key fill below which NO region is a hole, flat or not (2026-11-22).
+#:
+#: A 1-pixel highlight line on a Gin Rummy Super panel border, dilated by
+#: `_RIM_DILATION`, filled a region just over `MIN_SCREEN_FRACTION` (0.0043) at
+#: deviation 0.2 -- 'flat', so the rule above never looked at its fill, which was
+#: 0.14. Real unfilled screens measure 0.75-0.97 (item 103). A screen is an area
+#: of key colour; a line the dilation inflated is not.
+_UNFILLED_MIN_ANY_KEYFILL = 0.5
+
 
 def unfilled_screen_fraction(image: "Image.Image | np.ndarray") -> float:
     """
@@ -1058,6 +1079,7 @@ def unfilled_screen_fraction(image: "Image.Image | np.ndarray") -> float:
             (np.minimum(red, blue) - green >= _UNFILLED_SPREAD)
             & (np.abs(red - blue) <= _MAX_KEY_IMBALANCE)
             & (np.minimum(red, blue) >= _MIN_KEY_LEVEL)
+            & (60 * (red - green) >= _UNFILLED_HUE_FLOOR_NUM * (blue - green))
         )
         if not candidate.any():
             return 0.0
@@ -1073,6 +1095,8 @@ def unfilled_screen_fraction(image: "Image.Image | np.ndarray") -> float:
         screen = region & candidate
         if not screen.any():
             return 0.0
+        if float(screen.sum()) / float(region.sum()) < _UNFILLED_MIN_ANY_KEYFILL:
+            return 0.0  # an inflated line or edge, not an area -- see the constant
         grey = pixels.mean(axis=2)
         deviation = float(grey[screen].std())
         if deviation > _UNFILLED_MAX_STDDEV:

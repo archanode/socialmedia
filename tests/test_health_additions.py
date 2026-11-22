@@ -508,3 +508,77 @@ def test_posts_still_inside_maturation_are_not_dark(clean_ops_tables):
     conn = clean_ops_tables
     _seed_channel_posts(conn, health.DARK_METRICS_MIN_POSTS, days_ago=1)
     assert [f for f in health._metrics_dark_channels(conn) if f.subject.startswith("darktest")] == []
+
+
+# -- 2026-11-22: bridge account health + unplanned weeks (no DB: stub connection) --
+
+class _StubConn:
+    def __init__(self, rows):
+        self.rows, self.params = rows, []
+
+    def execute(self, sql, params=None):
+        self.params.append(params)
+        rows = self.rows
+
+        class _Cur:
+            def fetchall(self_inner):
+                return rows
+        return _Cur()
+
+
+_REF = "6ad13d01d3c385531d95869c"
+
+
+def test_a_disconnected_bridge_account_is_critical_and_names_the_channel():
+    conn = _StubConn([(_REF, "e4-chess-trainer", "instagram")])
+    acc = [{"_id": _REF, "username": "e4", "isActive": False, "needsReconnection": True}]
+    (f,) = health._bridge_account_health(conn, fetch=lambda: acc)
+    assert f.key == "bridge.account_disconnected:e4-chess-trainer/instagram"
+    assert health.severity_for(f.kind) == "critical"
+
+
+def test_a_token_inside_the_warn_window_warns_and_a_far_one_is_quiet():
+    import datetime as dt
+
+    soon = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=1)).isoformat()
+    far = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=30)).isoformat()
+    conn = _StubConn([(_REF, "b", "facebook")])
+    live = {"_id": _REF, "isActive": True, "needsReconnection": False}
+    assert [f.kind for f in health._bridge_account_health(conn, fetch=lambda: [{**live, "tokenExpiresAt": soon}])] == [
+        "bridge.token_expiring"]
+    assert health._bridge_account_health(conn, fetch=lambda: [{**live, "tokenExpiresAt": far}]) == []
+
+
+def test_an_unreachable_bridge_or_a_foreign_account_is_not_a_finding():
+    conn = _StubConn([(_REF, "b", "facebook")])
+
+    def boom():
+        raise RuntimeError("down")
+    assert health._bridge_account_health(conn, fetch=boom) == []
+    other = [{"_id": "0" * 24, "isActive": False}]
+    assert health._bridge_account_health(conn, fetch=lambda: other) == []
+
+
+def test_fixture_refs_never_reach_the_live_bridge():
+    # A non-Zernio credential_ref (test fixtures) means no fetch at all.
+    def must_not_run():
+        raise AssertionError("fetched")
+    assert health._bridge_account_health(_StubConn([("acct-1", "b", "facebook")]), fetch=must_not_run) == []
+
+
+def test_unplanned_weeks_check_the_right_windows():
+    import datetime as dt
+
+    conn = _StubConn([("grs", "instagram")])
+    sunday = dt.datetime(2026, 11, 22, 16, tzinfo=dt.timezone.utc)
+    (s,) = health._plan_missing(conn, sunday)  # Sunday: only the coming week matters
+    assert "next week" in s.title and s.subject == "2026-11-23"
+    monday = dt.datetime(2026, 11, 23, 16, tzinfo=dt.timezone.utc)
+    quiet = _StubConn([("grs", "instagram")])
+    assert health._plan_missing(quiet, monday) == [] and quiet.params == []
+    wednesday = dt.datetime(2026, 11, 18, 16, tzinfo=dt.timezone.utc)
+    (f,) = health._plan_missing(conn, wednesday)
+    assert "this week" in f.title and f.subject == "2026-11-16"
+    friday = dt.datetime(2026, 11, 27, 16, tzinfo=dt.timezone.utc)
+    (g,) = health._plan_missing(_StubConn([("grs", "instagram")]), friday)
+    assert "next week" in g.title and g.subject == "2026-11-30"

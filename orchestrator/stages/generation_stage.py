@@ -1113,7 +1113,14 @@ def run_generation_stage(
                 # `None` for the composited archetypes, which adds nothing.
                 hook_ceiling=text_overlays.hook_ceiling_for(item["id"]),
             )
-        except (CopyGenerationFailed, CopyRefused) as exc:
+        except (CopyGenerationFailed, CopyRefused, OccasionBriefRefused) as exc:
+            # OccasionBriefRefused added 2026-11-22: the brief is re-scanned in
+            # `generate_copy` AFTER the screen description and UGC note are
+            # appended, and a hit there escaped this except, failed the whole
+            # stage and dead-lettered it -- 6 Oliver ticks ('the house', 'slot')
+            # through 2026-11-19, each taking every other item in the tick with
+            # it. A refused brief is one item's wording, like the two below.
+            #
             # Both are already dead-lettered by `generate_copy` (REQ-030 for the
             # first, the compliance record for the second) and NEITHER is
             # retried. A retry loop against a compliance filter terminates at
@@ -1455,7 +1462,7 @@ def _draw_puzzle_item(
             cta_type=direction.cta_type,
             length_bucket=direction.length_bucket,
         )
-    except (CopyGenerationFailed, CopyRefused) as exc:
+    except (CopyGenerationFailed, CopyRefused, OccasionBriefRefused) as exc:  # per item (2026-11-22)
         conn.execute(
             "UPDATE content_items SET status = %s WHERE id = %s",
             (STATUS_GATE_FAILED, item["id"]),
@@ -1654,7 +1661,7 @@ def _build_treated_item(
             cta_type=direction.cta_type,
             length_bucket=direction.length_bucket,
         )
-    except (CopyGenerationFailed, CopyRefused) as exc:
+    except (CopyGenerationFailed, CopyRefused, OccasionBriefRefused) as exc:  # per item (2026-11-22)
         conn.execute(
             "UPDATE content_items SET status = %s WHERE id = %s",
             (STATUS_GATE_FAILED, item["id"]),

@@ -26,6 +26,8 @@ No credits are spent. The port is a fake returning a locally generated PNG.
 
 from __future__ import annotations
 
+import re
+
 import dataclasses
 import inspect
 import json
@@ -2544,3 +2546,17 @@ def test_a_clickbid_image_still_goes_to_the_treated_lane(
     monkeypatch.setattr(pipeline, "generate_motion_variant", no_render)
     tick(db_conn, clickbid_seeded, StagePort(background), tmp_path, brief_for=no_brief)
     assert treated == [item_id]
+
+
+def test_every_copy_catch_site_treats_a_refused_brief_as_one_items_problem():
+    """
+    2026-11-22: three of six `write_copy` sites caught only CopyGenerationFailed/CopyRefused,
+    so an OccasionBriefRefused there failed and dead-lettered the WHOLE generate stage
+    (6 Oliver ticks through 2026-11-19). A tripwire, because a seventh site is the likely regression.
+    """
+    import inspect
+
+    src = inspect.getsource(generation_stage)
+    sites = re.findall(r"except \((CopyGenerationFailed, CopyRefused[^)]*)\)", src)
+    assert len(sites) >= 6
+    assert all("OccasionBriefRefused" in s for s in sites), sites

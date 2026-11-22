@@ -1340,3 +1340,12 @@ def test_the_layout_block_is_variable_content_and_sits_last():
     prompt = _prompt_for_item(601)
     if PLAYBOOK_CLOSE in prompt:
         assert prompt.index(PLAYBOOK_CLOSE) < prompt.index("## The layout this post")
+
+
+def test_an_occasion_brief_refusal_is_a_lesson_for_the_art_director():
+    """2026-11-22: Oliver's briefs were refused for 'the house' / 'slot' and the author was never told."""
+    from generation.art_direction import recent_brief_refusals
+
+    refused = {"error": "OccasionBriefRefused: the occasion brief names the blocked term 'the house'"}
+    (lesson,) = recent_brief_refusals(_RefusalConn([refused]), asset_id=8)
+    assert "'the house'" in lesson

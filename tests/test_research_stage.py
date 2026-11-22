@@ -418,6 +418,9 @@ def full_run_kwargs(*, notifier, recorder=None, tagger=None):
             # vacuous the day somebody sets the invariant.
             "min_n": 3,
             "classifier": tagger if tagger is not None else FakeTagger(),
+            # Pinned to the fixtures' own clock: their YouTube posts (Aug 2026) left
+            # the real 90-day window on 2026-11-18 and the scores went NULL.
+            "now": NOW,
         },
         STAGE_DIGEST: {"notifier": notifier, "now": NOW},
     }

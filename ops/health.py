@@ -1709,6 +1709,12 @@ SEVERITY_BY_KIND: dict[str, str] = {
     "link_clicks.quiet": "info",
     "link_clicks.unreadable": "warning",
     "pipeline.cadence_gap": "critical",
+    # 2026-11-22. A disconnected account rejects every post: critical. A token
+    # inside the warn window has not failed yet: warning. A next week with no plan
+    # by Friday is a whole dark week ahead (2026-11-16..22 was one): critical.
+    "bridge.account_disconnected": "critical",
+    "bridge.token_expiring": "warning",
+    "calendar.next_week_unplanned": "critical",
 }
 
 
@@ -2381,6 +2387,174 @@ def _metrics_dark_channels(conn: psycopg.Connection) -> list[Finding]:
     ]
 
 
+#: A token Zernio has not refreshed this close to expiry is a real risk. Zernio
+#: refreshes on its own (`lastTokenRefreshAt`), so a wider window would page about
+#: tokens it was about to renew anyway.
+BRIDGE_TOKEN_WARN_DAYS = 3
+
+#: The bridge's account list is read at most this often. The health sweep runs every
+#: ten minutes; a disconnection is a days-scale problem (E4 IG sat rejected 4 weeks).
+BRIDGE_ACCOUNTS_TTL_SECONDS = 3600
+
+_BRIDGE_CACHE: dict[str, Any] = {"at": 0.0, "accounts": None}
+
+_ZERNIO_ID = __import__("re").compile(r"^[0-9a-f]{24}$")
+
+
+def _fetch_bridge_accounts() -> list[dict[str, Any]]:
+    import time
+
+    if _BRIDGE_CACHE["accounts"] is None or time.monotonic() - _BRIDGE_CACHE["at"] > BRIDGE_ACCOUNTS_TTL_SECONDS:
+        from metrics.collector import _bridge_accounts
+
+        _BRIDGE_CACHE["accounts"] = _bridge_accounts()
+        _BRIDGE_CACHE["at"] = time.monotonic()
+    return _BRIDGE_CACHE["accounts"]
+
+
+def _bridge_account_health(
+    conn: psycopg.Connection, fetch: Any = None
+) -> list[Finding]:
+    """
+    A publishing account the bridge has disconnected, or whose token is about to lapse.
+
+    Found 2026-11-21: E4's Instagram went `isActive: false` / `needsReconnection:
+    true` in Zernio on 2026-10-23 and every post to it was rejected (403) for four
+    weeks without a single page -- each failure was recorded per post and nothing
+    said "the account is gone". Only channels this system publishes to are checked
+    (matched by `accounts.credential_ref`); an unreadable bridge is not a finding
+    here (`metrics.stream_silent` and the publish path own that).
+    """
+    refs = {
+        str(ref).strip(): (slug, platform)
+        for ref, slug, platform in conn.execute(
+            "SELECT acc.credential_ref, a.slug, ch.platform FROM accounts acc "
+            "JOIN channels ch ON ch.id = acc.channel_id JOIN assets a ON a.id = ch.asset_id "
+            "WHERE acc.status = 'active' AND acc.credential_ref IS NOT NULL"
+        ).fetchall()
+        if ref and _ZERNIO_ID.match(str(ref).strip())
+    }
+    if not refs:
+        return []
+    try:
+        accounts = (fetch or _fetch_bridge_accounts)()
+    except Exception:  # noqa: BLE001 -- see docstring: not this check's failure
+        return []
+    import datetime as _dt
+
+    now = _dt.datetime.now(_dt.timezone.utc)
+    findings: list[Finding] = []
+    for account in accounts:
+        ref = str(account.get("_id") or "")
+        if ref not in refs:
+            continue
+        slug, platform = refs[ref]
+        subject = f"{slug}/{platform}"
+        if account.get("isActive") is False or account.get("needsReconnection") is True:
+            findings.append(Finding(
+                kind="bridge.account_disconnected",
+                subject=subject,
+                title=f"{slug} {platform} is disconnected in Zernio",
+                body=(
+                    f"Zernio reports {slug}'s {platform} account "
+                    f"(@{account.get('username')}) as isActive={account.get('isActive')}, "
+                    f"needsReconnection={account.get('needsReconnection')}. Every publish to it "
+                    f"will be rejected until it is reconnected in the Zernio dashboard "
+                    f"(Accounts -> Reconnect). Stale publish intents for this channel need a "
+                    f"verdict (python -m ops.publish_recover) BEFORE reconnecting, so weeks-old "
+                    f"posts do not go out."
+                ),
+                detail={"asset": slug, "platform": platform, "account": ref},
+            ))
+            continue
+        expires = account.get("tokenExpiresAt")
+        if isinstance(expires, str):
+            try:
+                at = _dt.datetime.fromisoformat(expires.replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            days = (at - now).total_seconds() / 86400
+            if days < BRIDGE_TOKEN_WARN_DAYS:
+                findings.append(Finding(
+                    kind="bridge.token_expiring",
+                    subject=subject,
+                    title=f"{slug} {platform} token {'expired' if days < 0 else 'expires'} {at:%Y-%m-%d %H:%M} UTC",
+                    body=(
+                        f"Zernio has not refreshed {slug}'s {platform} token and it "
+                        f"{'lapsed' if days < 0 else f'lapses in {days:.1f} days'}. If it lapses, "
+                        f"publishing to this channel stops. Reconnect the account in the Zernio "
+                        f"dashboard to issue a fresh token."
+                    ),
+                    detail={"asset": slug, "platform": platform, "account": ref, "expires": expires},
+                ))
+    return findings
+
+
+#: From this local weekday on (0=Mon), next week must already be planned. The weekly
+#: calendar tick fires Thursday 04:45 UTC; Friday leaves a day for the hourly
+#: catch-up before this pages.
+PLAN_DEADLINE_WEEKDAY = 4
+
+
+def _plan_missing(conn: psycopg.Connection, now: Any = None) -> list[Finding]:
+    """
+    A live channel with no planned items for the current week, or for next week by Friday.
+
+    Found 2026-11-21: the PC slept through Thursday's calendar tick, the catch-up
+    only ran at startup, and 2026-11-16..22 went out with nothing planned on nine of
+    eleven channels. Nothing paged, because nothing FAILED -- a week that was never
+    planned produces no error. The hourly catch-up (666f221) is the fix; this is the
+    alarm behind it. "Live" = the channel's publishing account is active.
+    """
+    import datetime as _dt
+
+    from strategy.allocator import AUDIENCE_TZ
+
+    local = (now or _dt.datetime.now(_dt.timezone.utc)).astimezone(AUDIENCE_TZ)
+    monday = _dt.datetime.combine(
+        local.date() - _dt.timedelta(days=local.weekday()), _dt.time(), AUDIENCE_TZ
+    )
+    # Tue..Thu for the current week: by the weekend a dark week is history, and the
+    # next-week check is the one that can still change something.
+    weeks = [("this week", monday)] if 1 <= local.weekday() < PLAN_DEADLINE_WEEKDAY else []
+    if local.weekday() >= PLAN_DEADLINE_WEEKDAY:
+        weeks.append(("next week", monday + _dt.timedelta(days=7)))
+    findings: list[Finding] = []
+    for label, start in weeks:
+        rows = conn.execute(
+            """
+            SELECT a.slug, ch.platform
+              FROM channels ch
+              JOIN assets a ON a.id = ch.asset_id
+              JOIN accounts acc ON acc.channel_id = ch.id AND acc.status = 'active'
+             WHERE NOT EXISTS (
+                   SELECT 1 FROM content_items ci
+                     JOIN tactics t ON t.id = ci.tactic_id
+                     JOIN strategies s ON s.id = t.strategy_id
+                    WHERE s.channel_id = ch.id
+                      AND ci.planned_for >= %s AND ci.planned_for < %s)
+             ORDER BY a.slug, ch.platform
+            """,
+            (start, start + _dt.timedelta(days=7)),
+        ).fetchall()
+        if rows:
+            names = ", ".join(f"{s}/{p}" for s, p in rows)
+            findings.append(Finding(
+                kind="calendar.next_week_unplanned",
+                subject=f"{start.date()}",
+                title=f"{len(rows)} channel(s) have nothing planned {label} ({start.date()})",
+                body=(
+                    f"No content items are planned for the week of {start.date()} on: {names}. "
+                    f"Those channels will publish nothing that week. Run the weekly calendar "
+                    f"tick (orchestrator.main.trigger_weekly_calendar_tick) or check why the "
+                    f"Thursday tick and its hourly catch-up did not fire (machine asleep, "
+                    f"strategy_trigger_enabled off, no strategy in force)."
+                ),
+                detail={"week_start": str(start.date()), "channels": [f"{s}/{p}" for s, p in rows]},
+            ))
+    return findings
+
+
 CHECKS = (
     _stalled_runs,
     _spend_refusals,
@@ -2405,6 +2579,8 @@ CHECKS = (
     _dark_assets,
     _missing_first_comments,
     _metrics_dark_channels,
+    _bridge_account_health,
+    _plan_missing,
 )
 
 

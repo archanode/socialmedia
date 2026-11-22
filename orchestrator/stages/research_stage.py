@@ -1054,6 +1054,7 @@ def run_score(
     asset_id: int | None = None,
     classifier: Callable[..., Any] | None = None,
     min_n: Any = None,
+    now: Any = None,
 ) -> dict[str, Any]:
     """
     Outlier scores, then five-layer tags. Both bounded, both already ledgered.
@@ -1105,6 +1106,10 @@ def run_score(
     scoring_kwargs: dict[str, Any] = {}
     if min_n is not None:
         scoring_kwargs["min_n"] = min_n
+    # The 90-day window's clock, as `run_digest` already takes one. A test seam:
+    # fixed-date fixtures age out of the window otherwise (2026-11-18).
+    if now is not None:
+        scoring_kwargs["now"] = now
     scored = compute_outlier_scores(conn, asset_id, **scoring_kwargs)
 
     tagging_kwargs: dict[str, Any] = {}

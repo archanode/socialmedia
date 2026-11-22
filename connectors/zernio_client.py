@@ -1088,6 +1088,44 @@ class ZernioPublisher:
             rate_limit=rate_limit,
         )
 
+    def _per_post_metrics(self, post_id: str) -> AnalyticsResult | None:
+        """
+        This post's own numbers, or None when the per-post read cannot give them.
+
+        Prefers the `platformAnalytics[]` entry for THIS client's platform (a
+        multi-platform Zernio post would otherwise hand back a cross-platform
+        aggregate), then the top-level `analytics`. A block is used only when
+        `syncStatus` is `synced` and at least one value is numeric: an all-null
+        block is "not yet", never zeros.
+        """
+        try:
+            result = self.get_analytics(post_id)
+        except RateLimited:
+            raise
+        except PlatformError:
+            # PostUnreadable / AnalyticsEndpointGone included: the per-day read
+            # behaves exactly as it did before this method existed.
+            return None
+        if result.pending or not isinstance(result.payload, dict):
+            return None
+        payload = result.payload
+        block: Any = None
+        for entry in payload.get("platformAnalytics") or ():
+            if isinstance(entry, dict) and entry.get("platform") == self.platform:
+                if entry.get("syncStatus", "synced") != "synced":
+                    return None
+                block = entry.get("analytics")
+                break
+        if block is None:
+            if payload.get("syncStatus", "synced") != "synced":
+                return None
+            block = payload.get("analytics")
+        if not isinstance(block, dict) or not any(
+            isinstance(v, (int, float)) and not isinstance(v, bool) for v in block.values()
+        ):
+            return None
+        return AnalyticsResult(payload=block, pending=False, rate_limit=result.rate_limit)
+
     def get_analytics_for_day(
         self, day: dt.date, platform_post_id: str | None = None
     ) -> AnalyticsResult:
@@ -1114,7 +1152,24 @@ class ZernioPublisher:
         `day` is the publication's OWN publish date. Re-querying on later cycles
         returns the same row with its numbers grown, which is exactly the
         maturation-window series the collector records.
+
+        **2026-11-22: per-post FIRST, this per-day read only as the fallback.**
+        `platform_post_id` is no longer ignored. The per-post endpoint that
+        answered 202 forever in 2026-09 now answers 200 `syncStatus: synced` with
+        real per-post numbers `[V OBSERVED live 2026-11-22]`, for FB and IG alike.
+        D-72's recorded trade ("on a day with more than one post the row is the
+        SUM") had stopped being a trade: at 2+ posts/channel/day every post of a
+        day was credited the whole day's total -- GRS IG 2026-11-14 recorded reach
+        57 for three posts whose own reach was 15, 26 and 19 -- so the learning
+        loop could not tell same-day posts apart. Anything the per-post read
+        cannot answer (202, no numbers, 404, a 4xx/5xx) falls through to the
+        per-day read, so this can only add resolution, never lose a reading.
+        `RateLimited` is NOT swallowed: D-45 stops the cycle on it.
         """
+        if platform_post_id:
+            per_post = self._per_post_metrics(platform_post_id)
+            if per_post is not None:
+                return per_post
         iso = day.isoformat()
         payload, _status, rate_limit = self._request(
             "GET",
