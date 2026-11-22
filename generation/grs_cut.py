@@ -52,8 +52,9 @@ import csv
 import dataclasses
 import importlib.util
 import pathlib
+import re
 import subprocess
-from typing import Any, Sequence
+from typing import Any, Iterable, Sequence
 
 from generation import compliance
 from ops.child_env import ffmpeg_env
@@ -461,19 +462,33 @@ def verify_qr(video: pathlib.Path, link: str, *, at_s: Sequence[float]) -> None:
                 )
 
 
-def fresh_template(asset_slug: str, item_id: int, content_format: str | None,
-                   used: set[str]) -> str | None:
-    """
-    A cut for an item the calendar left unplanned, avoiding pairs already used.
+def _cut_key_parts(key: str) -> tuple[str, str, str] | None:
+    parts = str(key).split(":")
+    if len(parts) < 2 or not re.match(r"^B[0-9]+s?$", parts[0]):
+        return None
+    return parts[0], parts[1], parts[2] if len(parts) > 2 else "0"
 
-    Measured 2026-10-08: picking the body as `item_id % len(bodies)` and the
-    hook as `(item_id * 7) % len(hooks)` repeats every 18 items on Word Match
-    (6 default bodies, 18 hooks), so item 372 was the same cut as item 354 and
-    the duplicate gate refused it -- four of the week's new videos at once.
-    Instead every (body, hook) pair is ordered by a hash of the item id and the
-    first pair this asset has not used yet wins; when every pair is used, the
-    first unused (body, hook, headline) triple. Deterministic: the same item
-    and history give the same cut. Returns None when nothing is left.
+
+def fresh_template(asset_slug: str, item_id: int, content_format: str | None,
+                   used: Iterable[str]) -> str | None:
+    """
+    A cut for an item the calendar left unplanned.
+
+    `used` is the asset's cut history: plan keys like `B1:H05:2`, with Stories
+    keyed `B1s:...` (a Story cuts a different window, so it is its own pair
+    space). Pass it MOST RECENT FIRST (a list) to get recency rules; a set is
+    accepted and simply has no order.
+
+    Hooks rotate round-robin (the one shown longest ago wins, across Reels and
+    Stories), then a pair this format never used, then the stalest pair; the
+    headline is one that pair has not carried yet where one is left. Same item
+    and history, same cut. Never a headline-only repeat of a recent cut: measured 2026-11-22, Blitzmate
+    ran out of its 14 pairs and got `B1:B12:1` after `B1:B12:0`; the headline is
+    hidden under the beat captions, so the pHash gate saw the same picture and
+    refused it (rightly -- it was the same post).
+
+    History, 2026-10-08: item-id arithmetic repeated every 18 items on Word
+    Match (item 372 was item 354's cut). Returns None when nothing is left.
     """
     import hashlib
 
@@ -491,14 +506,49 @@ def fresh_template(asset_slug: str, item_id: int, content_format: str | None,
     def rank(*parts: Any) -> str:
         return hashlib.sha256(":".join(str(p) for p in (asset_slug, item_id, *parts)).encode()).hexdigest()
 
-    used_pairs = {tuple(u.split(":")[:2]) for u in used if u.count(":") == 2}
+    history = [k for k in (_cut_key_parts(u) for u in used) if k is not None]
+    mark = "s" if story else ""
+    ordered = isinstance(used, (list, tuple))
+    last_seen: dict[tuple[str, str], int] = {}
+    headlines_used: dict[tuple[str, str], set[str]] = {}
+    for age, (body, hook, idx) in enumerate(history):
+        if body != body.rstrip("s") + mark:
+            continue                       # the other format's pair space
+        pair = (body.rstrip("s"), hook)
+        last_seen.setdefault(pair, age)
+        headlines_used.setdefault(pair, set()).add(idx)
+
     pairs = sorted(((b, h) for b in names for h in hooks), key=lambda p: rank(*p))
-    for b, h in pairs:
-        if (b, h) not in used_pairs:
-            n = len(bodies[b].get("headlines") or [""])
-            return f"{b}:{h}:{item_id % n}"
-    for b, h in pairs:
-        for i in range(len(bodies[b].get("headlines") or [""])):
-            if f"{b}:{h}:{i}" not in used:
-                return f"{b}:{h}:{i}"
-    return None
+
+    def headline_for(pair: tuple[str, str]) -> int:
+        n = len(bodies[pair[0]].get("headlines") or [""])
+        taken = headlines_used.get(pair, set())
+        for k in range(n):
+            i = (item_id + k) % n
+            if str(i) not in taken:
+                return i
+        return item_id % n
+
+    # HOOK FIRST. Measured on real renders 2026-11-22 (Blitzmate): a headline-
+    # only change reads pHash distance 0, the same hook over the other body 4
+    # (the gate refuses <= 5), a different hook 18-30. The hook is what makes a
+    # cut a different post, so hooks go round-robin -- always the one shown
+    # longest ago (never-shown first) -- and pair novelty only breaks ties.
+    hook_age: dict[str, int] = {}
+    if ordered:
+        for age, (_, hook, _) in enumerate(history):
+            hook_age.setdefault(hook, age)
+    never = len(history) + 1
+
+    def preference(p: tuple[str, str]) -> tuple[int, int, int, str]:
+        return (
+            -hook_age.get(p[1], never),      # stalest hook first
+            0 if p not in last_seen else 1,  # then a pair this format never used
+            -last_seen.get(p, never),        # then the stalest pair
+            rank(*p),
+        )
+
+    if not pairs:
+        return None
+    p = min(pairs, key=preference)
+    return f"{p[0]}:{p[1]}:{headline_for(p)}"

@@ -62,7 +62,7 @@ from agents.roster import tactic_roles
 from config import settings
 from db.client import log_event
 from learning.playbook import playbook_prompt_region
-from learning.posteriors import make_confidence_bandit
+from learning.posteriors import exploit_tilt_shares, make_confidence_bandit
 from orchestrator.state_machine import PIPELINES, STAGE_REGISTRY
 from strategy import StrategyRow
 from strategy.allocator import AUDIENCE_TZ, build_week_calendar
@@ -1227,6 +1227,62 @@ def _blueprint_format_priors(
     return [formats[i % len(formats)] for i in range(slots)]
 
 
+CALENDAR_TILT_EVENT = "strategy.calendar_tilt"
+
+
+def _exploit_tilt_for(
+    conn: Any, *, asset_id: int, vocabulary: Any
+) -> tuple[dict[str, dict[str, float]] | None, dict[str, Any]]:
+    """
+    Target exploit-slot shares for one channel's week, and the record of why.
+
+    Operator 2026-11-22: tilt the weekly mix toward what's working. Off, or a
+    malformed block, or a read failure -> None and the balanced week; the
+    reason is recorded either way, so a tilt that never fires is visible.
+    """
+    try:
+        policy = settings.get_exploit_tilt()
+    except settings.ExploitTiltInvalid as exc:
+        return None, {"outcome": "invalid", "reason": str(exc)}
+    if policy is None:
+        return None, {"outcome": "disabled"}
+    try:
+        from learning.genres import genres_by_asset_id
+
+        levels = {c: tuple(getattr(vocabulary, c)) for c in policy.columns}
+        shares = exploit_tilt_shares(
+            conn,
+            asset_id=asset_id,
+            levels_by_column=levels,
+            genres=genres_by_asset_id(conn),
+            strength=policy.strength,
+            max_level_share=policy.max_level_share,
+            min_share_of_even=policy.min_share_of_even,
+        )
+    except Exception as exc:  # noqa: BLE001 -- a week is worth more than a tilt
+        return None, {"outcome": "read_failed", "reason": f"{type(exc).__name__}: {exc}"}
+    targets = {
+        column: {lv.level: lv.share for lv in rows}
+        for column, rows in shares.items()
+        if any(lv.p_best is not None for lv in rows)
+    }
+    record = {
+        "outcome": "tilted" if targets else "no_level_cleared_evidence",
+        "columns": {
+            column: [
+                {"level": lv.level, "n_obs": lv.n_obs, "mean": lv.mean,
+                 "ci": [lv.ci_low, lv.ci_high], "threshold_met": lv.threshold_met,
+                 "p_best": lv.p_best, "share": lv.share}
+                for lv in rows
+            ]
+            for column, rows in shares.items()
+        },
+        "policy": {"strength": policy.strength, "max_level_share": policy.max_level_share,
+                   "min_share_of_even": policy.min_share_of_even},
+    }
+    return (targets or None), record
+
+
 def _plan_channel_week(
     conn: Any,
     *,
@@ -1354,6 +1410,9 @@ def _plan_channel_week(
         slots=effective_posts_per_week,
     )
 
+    tilt, tilt_record = _exploit_tilt_for(
+        conn, asset_id=asset_id, vocabulary=plan.vocabulary
+    )
     bandit.start_week()
     calendar = build_week_calendar(
         conn,
@@ -1366,6 +1425,17 @@ def _plan_channel_week(
         floor=floor,
         bandit=bandit,
         exploit_format_priors=priors,
+        exploit_tilt=tilt,
+    )
+    log_event(
+        conn,
+        CALENDAR_TILT_EVENT,
+        run_id=run_id,
+        stage_id=stage_id,
+        asset_id=asset_id,
+        channel_id=channel.id,
+        week_start=week_start.isoformat(),
+        **tilt_record,
     )
     # What the bandit ACTUALLY did, per channel. The allocator degrades to
     # design order in silence when a bandit declines (IN-05, Phase 5's
@@ -1389,6 +1459,7 @@ def _plan_channel_week(
         "strategy_id": channel_strategy.id,
         "strategy_status": channel_strategy.status,
         "blueprint_priors_applied": priors is not None,
+        "exploit_tilt": tilt_record.get("outcome"),
     }
     if bandit_record["outcome"] != "ranked":
         # Its own event: this week's exploration placement is design order,

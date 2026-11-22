@@ -1154,3 +1154,54 @@ def get_comment_reply_hourly_cap(*, refresh: bool = False) -> int:
     except (TypeError, ValueError):
         return DEFAULT_COMMENT_REPLY_HOURLY_CAP
     return cap if cap > 0 else DEFAULT_COMMENT_REPLY_HOURLY_CAP
+
+
+@dataclasses.dataclass(frozen=True)
+class ExploitTilt:
+    """`exploit_tilt` from invariants.yaml (operator 2026-11-22). See there."""
+
+    columns: tuple[str, ...]
+    strength: float
+    max_level_share: float
+    min_share_of_even: float
+
+
+class ExploitTiltInvalid(InvariantNotSet):
+    """The exploit_tilt block is malformed; the week stays untilted."""
+
+
+#: Columns a tilt may move. `format` is excluded on purpose (lane split = spend),
+#: and `story_type` is nested in the video lane (its own balanced pass).
+EXPLOIT_TILT_COLUMNS = ("hook_type", "topic_cluster", "cta_type", "length_bucket", "time_block")
+
+
+def get_exploit_tilt(*, refresh: bool = False) -> ExploitTilt | None:
+    """
+    The tilt policy, or None when it is off or absent (the untilted week).
+
+    Fail-closed on a malformed block: raises `ExploitTiltInvalid` rather than
+    guessing a number, and the strategy stage records the refusal and plans
+    the balanced week.
+    """
+    block = load_invariants(refresh=refresh).get("exploit_tilt")
+    if not isinstance(block, dict) or not block.get("enabled"):
+        return None
+    try:
+        columns = tuple(str(c) for c in block.get("columns") or ())
+        strength = float(block["strength"])
+        max_share = float(block["max_level_share"])
+        min_even = float(block["min_share_of_even"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ExploitTiltInvalid(f"exploit_tilt is malformed: {exc!r}") from exc
+    bad = [c for c in columns if c not in EXPLOIT_TILT_COLUMNS]
+    if not columns or bad:
+        raise ExploitTiltInvalid(
+            f"exploit_tilt.columns {list(columns)} must be a non-empty subset of "
+            f"{list(EXPLOIT_TILT_COLUMNS)} (format moves spend; story_type is nested)."
+        )
+    if not (0.0 <= strength <= 1.0 and 0.0 < max_share <= 1.0 and 0.0 <= min_even <= 1.0):
+        raise ExploitTiltInvalid(
+            f"exploit_tilt numbers out of range: strength {strength}, "
+            f"max_level_share {max_share}, min_share_of_even {min_even}"
+        )
+    return ExploitTilt(columns, strength, max_share, min_even)

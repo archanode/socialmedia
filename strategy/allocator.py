@@ -861,6 +861,87 @@ def _permute_exploits_toward_format_priors(
         placed[position] = pool[chosen]
 
 
+def tilt_counts(shares: Mapping[str, float], total: int) -> dict[str, int]:
+    """
+    Integer slot counts from target shares, by largest remainder.
+
+    Ties go to the earlier level in `shares`' order, so the same shares give
+    the same week.
+    """
+    levels = list(shares)
+    mass = sum(max(0.0, float(shares[v])) for v in levels)
+    if total <= 0 or mass <= 0:
+        return {v: 0 for v in levels}
+    exact = {v: max(0.0, float(shares[v])) / mass * total for v in levels}
+    counts = {v: int(math.floor(exact[v])) for v in levels}
+    left = total - sum(counts.values())
+    order = sorted(levels, key=lambda v: (-(exact[v] - counts[v]), levels.index(v)))
+    for v in order[:left]:
+        counts[v] += 1
+    return counts
+
+
+def _tilt_exploit_columns(
+    placed: list[dict[str, str]],
+    exploit_positions: list[int],
+    targets: Mapping[str, Mapping[str, float]],
+) -> None:
+    """
+    Re-draw tilted columns over the EXPLOIT slots to hit target shares.
+
+    Operator 2026-11-22: "tilt the weekly mix toward what's working". This is
+    the one step in this module that is NOT a permutation of the week's own
+    multiset, so its bounds are the whole of its safety:
+
+      * exploration slots are never touched -- `exploit_positions` excludes
+        them, and their count and indices were fixed before this runs (REQ-012);
+      * only the columns in `targets` move, and the targets come from
+        `learning.posteriors.exploit_tilt_shares`, where a level short of
+        REQ-005's evidence bar keeps exactly its even share;
+      * a slot that changes takes the deficit level it co-occurs with LEAST
+        among the other exploit slots, so the tilt does not pile one level
+        onto one value of another column (REQ-021's decorrelation, kept as
+        far as unequal margins allow; the quarter audit measures it).
+
+    Deterministic: same week, same targets, same result.
+    """
+    if not exploit_positions:
+        return
+    for column, shares in targets.items():
+        levels = [str(v) for v in shares]
+        current = [placed[p].get(column) for p in exploit_positions]
+        if not levels or any(v not in levels for v in current):
+            continue                    # a vocabulary the targets do not describe
+        want = tilt_counts(shares, len(exploit_positions))
+        have = {v: current.count(v) for v in levels}
+        deficit = {v: want[v] - have[v] for v in levels if want[v] > have[v]}
+        if not deficit:
+            continue
+        surplus = {v: have[v] - want[v] for v in levels if have[v] > want[v]}
+        # Change the LAST surplus slots of each level, so earlier days keep
+        # the design's own values where they can.
+        to_change: list[int] = []
+        for v in levels:
+            n = surplus.get(v, 0)
+            if n:
+                holders = [p for p in exploit_positions if placed[p].get(column) == v]
+                to_change.extend(holders[-n:])
+        for position in sorted(to_change):
+            others = {c: x for c, x in placed[position].items() if c != column}
+
+            def load(level: str) -> tuple[int, int]:
+                together = sum(
+                    1 for q in exploit_positions
+                    if q != position and placed[q].get(column) == level
+                    for c, x in others.items() if placed[q].get(c) == x
+                )
+                return together, levels.index(level)
+
+            choice = min((v for v in deficit if deficit[v] > 0), key=load)
+            deficit[choice] -= 1
+            placed[position] = {**placed[position], column: choice}
+
+
 def assign_attribute_combinations(
     vocabulary: ChannelVocabulary,
     slots: int,
@@ -869,6 +950,7 @@ def assign_attribute_combinations(
     exploration_indices: frozenset[int] | set[int] = frozenset(),
     bandit: Callable[[Mapping[str, str]], Any] | None = None,
     exploit_format_priors: Sequence[str] | None = None,
+    exploit_tilt: Mapping[str, Mapping[str, float]] | None = None,
 ) -> tuple[dict[str, str], ...]:
     """
     One attribute combination per slot, from the pairwise-balanced design.
@@ -922,6 +1004,10 @@ def assign_attribute_combinations(
             assert all(item is not None for item in reordered)
             placed = [item for item in reordered if item is not None]
 
+    if exploit_tilt:
+        # After the exploration placement, before the format permutation: the
+        # tilt changes WHAT the exploit slots hold, the priors only WHERE.
+        _tilt_exploit_columns(placed, exploit_positions, exploit_tilt)
     if exploit_format_priors:
         _permute_exploits_toward_format_priors(
             placed, exploit_positions, exploit_format_priors
@@ -983,6 +1069,7 @@ def build_week_calendar(
     week_index: int | None = None,
     bandit: Callable[[Mapping[str, str]], Any] | None = None,
     exploit_format_priors: Sequence[str] | None = None,
+    exploit_tilt: Mapping[str, Mapping[str, float]] | None = None,
 ) -> WeekCalendar:
     """
     Write one week of planned content items, each with its attributes row.
@@ -1023,6 +1110,9 @@ def build_week_calendar(
         # fixed and the exploration placement decided. See the assignment
         # function's docstring for the REQ-012/REQ-021 bound.
         exploit_format_priors=exploit_format_priors,
+        # Target shares for the exploit slots only (operator 2026-11-22); None
+        # is the untilted balanced week, byte for byte.
+        exploit_tilt=exploit_tilt,
     )
     # Day fit and same-day spacing, by swapping time_block values only.
     combinations = arrange_time_blocks(

@@ -580,6 +580,26 @@ learning_trigger_enabled: true
 # accepting them and mis-allocating silently.
 exploration_floor: 0.15
 
+# --- Exploit tilt (operator 2026-11-22: "tilt the weekly mix towards what's working")
+# Re-draws ONLY the exploit slots of a week (never the exploration slots, whose
+# count and positions REQ-012 fixes first). Per column, levels whose OWN evidence
+# clears REQ-005's bar (learning.evidence.evidence_verdict threshold_met) share
+# their combined even share in proportion to (1-strength)*even + strength*P(best)
+# among themselves; every level short of the bar keeps EXACTLY its even share, so
+# nothing unmeasured is starved. Caps, as fractions:
+#   max_level_share     -- no level takes more than this of a column's exploit slots
+#   min_share_of_even   -- every level keeps at least this fraction of its even share
+# `format` is deliberately NOT tiltable here: it moves the image/video lane split
+# and therefore spend (test_lane_mix.py's ruling). Pinned in
+# tests/test_governance_baseline.py RATIFIED. enabled: false restores the
+# untilted balanced week byte for byte.
+exploit_tilt:
+  enabled: true
+  columns: [hook_type, topic_cluster, cta_type, length_bucket, time_block]
+  strength: 0.5
+  max_level_share: 0.5
+  min_share_of_even: 0.5
+
 # --- Maintainer cadence (2026-09-23) ----------------------------------------
 # Whether the scheduler registers a recurring `maintainer` trigger.
 #

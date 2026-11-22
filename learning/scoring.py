@@ -2947,6 +2947,22 @@ def plan_asset_backfill(
     )
 
 
+def clear_fold_ledger_for_rescore(conn: psycopg.Connection) -> dict[int, int | None]:
+    """
+    Empty `posterior_folds`, returning {publication_id: run_id} as it was.
+
+    Only for the 2026-11-22 re-score, and only in the same transaction as
+    `learning.posteriors.reset_posteriors_for_rescore`: a ledger cleared while
+    the counts stay would refold every post on top of itself. The returned map
+    lets the caller refold in the ORIGINAL run groups, so each pool is
+    winsorized the way it first was.
+    """
+    rows = conn.execute(
+        "DELETE FROM posterior_folds RETURNING publication_id, run_id"
+    ).fetchall()
+    return {int(r[0]): (int(r[1]) if r[1] is not None else None) for r in rows}
+
+
 def mark_asset_folded(
     conn: psycopg.Connection, publication_ids: tuple[int, ...]
 ) -> int:

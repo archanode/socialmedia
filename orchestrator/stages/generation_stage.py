@@ -1865,19 +1865,25 @@ def _build_cut_item(
         if not template_id:
             # The calendar left the cut unplanned: pick one this asset has not
             # used, and record it so a retry builds the same cut.
-            used = {
-                str(r[0]) for r in conn.execute(
-                    "SELECT a.template_id FROM content_attributes a "
-                    "JOIN content_items i ON i.id = a.content_item_id "
-                    "WHERE i.asset_id = %s AND a.template_id IS NOT NULL "
-                    "AND a.template_id NOT LIKE 'tpl:%%' AND a.template_id NOT LIKE 'mv:%%' "
-                    "UNION SELECT v.label FROM content_variants v "
-                    "JOIN content_items i ON i.id = v.content_item_id "
-                    "WHERE i.asset_id = %s AND v.label ~ '^B[0-9]+s?:'",
-                    (asset_id, asset_id),
-                ).fetchall()
-            }
-            used = {u.replace("s:", ":", 1) if u[:4].rstrip(":").endswith("s") else u for u in used}
+            # The asset's cut history, MOST RECENT FIRST, so the planner can keep
+            # recent hooks off screen (2026-11-22). A Story's stored template_id
+            # has no `s`; it is added here so Stories and Reels -- different
+            # windows of the footage -- are separate pair spaces (they used to be
+            # merged, which spent the Reel pairs on Stories).
+            rows = conn.execute(
+                "SELECT key, ord FROM ("
+                " SELECT CASE WHEN a.format = 'story_video' "
+                "   THEN regexp_replace(a.template_id, '^(B[0-9]+):', '\\1s:') "
+                "   ELSE a.template_id END AS key, i.id AS ord "
+                "   FROM content_attributes a JOIN content_items i ON i.id = a.content_item_id "
+                "  WHERE i.asset_id = %s AND a.template_id ~ '^B[0-9]+s?:' AND i.id <> %s "
+                " UNION ALL SELECT v.label, i.id FROM content_variants v "
+                "   JOIN content_items i ON i.id = v.content_item_id "
+                "  WHERE i.asset_id = %s AND v.label ~ '^B[0-9]+s?:' AND i.id <> %s"
+                ") h ORDER BY ord DESC",
+                (asset_id, item["id"], asset_id, item["id"]),
+            ).fetchall()
+            used = list(dict.fromkeys(str(r[0]) for r in rows))
             template_id = grs_cut.fresh_template(asset_slug, item["id"], content_format, used)
             if template_id:
                 conn.execute(

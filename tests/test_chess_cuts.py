@@ -189,3 +189,47 @@ def test_a_portrait_band_fits_between_the_headline_and_the_qr(tmp_path):
     assert abs((edges[0] + edges[-1]) / 2 - 540) < 6
     rows = [y for y in range(1920) if green(img.getpixel((edges[0] + 2, y)))]
     assert rows[0] >= 210 + 200 and rows[-1] <= 1920 - 320 - 250 - 50 + 5, (rows[0], rows[-1])
+
+
+@pytest.mark.parametrize("slug", SLUGS)
+def test_a_long_run_of_unplanned_cuts_never_shows_a_recent_hook(slug):
+    """
+    2026-11-22: Blitzmate exhausted B1 x 14 hooks and the planner fell back to
+    `B1:B12:1` right after `B1:B12:0` -- a headline the beat captions hide, so
+    the pHash gate saw the same picture and refused it. Over a long run (more
+    items than there are pairs) no cut may reuse a hook from the last
+    RECENT_HOOK_CUTS cuts, and no pair repeats until every pair has been used.
+    """
+    history: list[str] = []                    # most recent first
+    cfg = _cfg(slug)
+    n_pairs = len(cfg["default_bodies"]) * len(_hooks(slug))
+    seen_pairs: list[tuple[str, str]] = []
+    for item_id in range(1000, 1000 + n_pairs + 15):
+        key = grs_cut.fresh_template(slug, item_id, "reel", history)
+        assert key is not None
+        body, hook, _ = key.split(":")
+        # Round-robin: a hook returns only after every other hook has shown.
+        recent = {k.split(":")[1] for k in history[: len(_hooks(slug)) - 1]}
+        assert hook not in recent, (item_id, key, history[:5])
+        seen_pairs.append((body, hook))
+        grs_cut.plan_for(item_id, slug, "reel", key)
+        history.insert(0, key)
+    # Pairs are spent almost completely before any repeats: the only early
+    # repeats allowed are the ones that keep a just-shown hook off screen.
+    first_cycle = seen_pairs[:n_pairs]
+    assert len(set(first_cycle)) == n_pairs
+
+
+def test_stories_are_their_own_pair_space():
+    """A Story cuts a different window, so Reel history does not use up Story pairs."""
+    slug = "blitzmate"
+    reels = [f"B1:{h.hook_id}:0" for h in _hooks(slug)] + [f"B2:{h.hook_id}:0" for h in _hooks(slug)]
+    key = grs_cut.fresh_template(slug, 5, "story_video", reels)
+    body, hook, _ = key.split(":")
+    # Not a stale-pair reuse: with only Reel history every Story pair is fresh.
+    assert f"{body}s:{hook}:0" not in reels
+
+
+def test_blitzmate_has_two_bodies_and_nineteen_hooks():
+    assert _cfg("blitzmate")["default_bodies"] == ["B1", "B2"]
+    assert len(_hooks("blitzmate")) >= 19

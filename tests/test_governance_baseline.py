@@ -131,3 +131,19 @@ def test_the_runtime_agents_are_still_denied():
 
     assert INVARIANTS_PATH.name == "invariants.yaml"
     assert any("invariants" in marker for marker in options._INVARIANTS_MARKERS)
+
+
+def test_the_exploit_tilt_is_ratified():
+    """
+    Operator 2026-11-22: tilt the weekly mix toward what's working. Its caps are
+    breaker values like the floor's -- changing one is a deliberate, committed
+    act, so they are pinned here.
+    """
+    live = settings.load_invariants(refresh=True)["exploit_tilt"]
+    assert live == {
+        "enabled": True,
+        "columns": ["hook_type", "topic_cluster", "cta_type", "length_bucket", "time_block"],
+        "strength": 0.5,
+        "max_level_share": 0.5,
+        "min_share_of_even": 0.5,
+    }

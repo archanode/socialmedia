@@ -74,7 +74,7 @@ from __future__ import annotations
 import dataclasses
 import datetime as dt
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import psycopg
@@ -1225,6 +1225,15 @@ def asset_belief_keys(
     return tuple((str(attribute), str(value)) for attribute, value in rows)
 
 
+def global_belief_keys(conn: psycopg.Connection) -> tuple[tuple[str, str], ...]:
+    """The portfolio-level twin of `asset_belief_keys`: keys only, no statistics."""
+    rows = conn.execute(
+        "SELECT attribute, value FROM posteriors "
+        "WHERE scope = 'global' ORDER BY attribute, value"
+    ).fetchall()
+    return tuple((str(attribute), str(value)) for attribute, value in rows)
+
+
 def backfill_asset_level(
     conn: psycopg.Connection,
     tallies: Mapping[tuple[int, str, str], tuple[int, int]],
@@ -1315,6 +1324,158 @@ def backfill_asset_level(
 # review. The argument for the minimum: a combination is only as evidenced as
 # its least-evidenced attribute, and REQ-005 frames evidence per attribute. A
 # mean would let one heavily-evidenced attribute carry two nobody has data on.
+
+
+def probability_of_best(params: Sequence[tuple[float, float]], *, grid: int = 1000) -> list[float]:
+    """
+    P(level i has the highest success rate), for independent Beta(a, b) beliefs.
+
+    P_i = integral of f_i(x) * prod_{j != i} F_j(x) dx, on a fixed midpoint grid.
+    DETERMINISTIC on purpose: Thompson sampling was rejected for this module
+    because a draw cannot be audited (see ConfidenceBandit), and the same
+    numbers in must give the same week out. Normalized to sum to 1.
+    """
+    if not params:
+        return []
+    xs = [(k + 0.5) / grid for k in range(grid)]
+    logs = [math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) for a, b in params]
+    pdf = [[math.exp(c + (a - 1) * math.log(x) + (b - 1) * math.log1p(-x)) for x in xs]
+           for (a, b), c in zip(params, logs)]
+    cdf = [[_regularized_incomplete_beta(a, b, x) for x in xs] for a, b in params]
+    out = []
+    for i in range(len(params)):
+        total = 0.0
+        for k in range(grid):
+            prod = pdf[i][k]
+            for j in range(len(params)):
+                if j != i:
+                    prod *= cdf[j][k]
+            total += prod
+        out.append(total / grid)
+    norm = sum(out)
+    return [v / norm for v in out] if norm > 0 else [1.0 / len(params)] * len(params)
+
+
+@dataclasses.dataclass(frozen=True)
+class TiltLevel:
+    """One level's standing in the tilt. Never collapsed to a bool (REQ-006)."""
+
+    level: str
+    n_obs: int
+    mean: float | None
+    ci_low: float | None
+    ci_high: float | None
+    threshold_met: bool
+    p_best: float | None
+    share: float
+
+
+def exploit_tilt_shares(
+    conn: psycopg.Connection,
+    *,
+    asset_id: int,
+    levels_by_column: Mapping[str, Sequence[str]],
+    genres: Mapping[int, str | None],
+    strength: float,
+    max_level_share: float,
+    min_share_of_even: float,
+    precision: tuple[float, float] | None = None,
+) -> dict[str, tuple[TiltLevel, ...]]:
+    """
+    Target exploit-slot shares per column for one brand (operator 2026-11-22).
+
+    REQ-005 decides who may move: only levels whose OWN evidence clears the bar
+    (`evidence_verdict(...).threshold_met`, prior subtracted) are eligible.
+    Every other level keeps EXACTLY its even share 1/L -- nothing unmeasured is
+    starved. The eligible levels share their combined even mass, each getting
+    (1-strength)*even + strength*P(best among the eligible)*mass, then clamped
+    to [min_share_of_even*even, max_level_share] and renormalized. A column
+    with fewer than two eligible levels is returned all-even: a lone proven
+    level has nothing measured to win against.
+
+    Read through `read_pooled_posterior`, the brand's one typed reader, so the
+    numbers here are the same ones the playbook shows.
+    """
+    from learning.evidence import evidence_verdict, own_evidence
+
+    shares: dict[str, tuple[TiltLevel, ...]] = {}
+    for column, levels in levels_by_column.items():
+        levels = [str(v) for v in levels]
+        if not levels:
+            continue
+        even = 1.0 / len(levels)
+        info: dict[str, dict[str, Any]] = {}
+        for value in levels:
+            pooled = read_pooled_posterior(
+                conn, asset_id=asset_id, attribute=column, value=value, genres=genres
+            )
+            if pooled is None:
+                info[value] = {"n": 0, "rec": None, "met": False, "ci": (None, None)}
+                continue
+            rec = pooled.record
+            try:
+                verdict = evidence_verdict(
+                    own_evidence(rec), kpi="composite_score", precision=precision
+                )
+                met = verdict.threshold_met is True
+            except Exception:  # noqa: BLE001 -- unset precision: nobody is eligible
+                met = False
+            low, high = credible_interval(rec.alpha, rec.beta, level=0.9)
+            info[value] = {"n": int(rec.n_obs), "rec": rec, "met": met, "ci": (low, high)}
+
+        eligible = [v for v in levels if info[v]["met"]]
+        share = {v: even for v in levels}
+        p_best: dict[str, float] = {}
+        if len(eligible) >= 2:
+            pb = probability_of_best(
+                [(info[v]["rec"].alpha, info[v]["rec"].beta) for v in eligible]
+            )
+            p_best = dict(zip(eligible, pb))
+            mass = even * len(eligible)
+            raw = {v: (1 - strength) * even + strength * p_best[v] * mass for v in eligible}
+            low_cap, high_cap = min_share_of_even * even, max(max_level_share, even)
+            for _ in range(20):                         # clamp, renormalize, repeat
+                clamped = {v: min(high_cap, max(low_cap, raw[v])) for v in eligible}
+                total = sum(clamped.values())
+                raw = {v: clamped[v] * mass / total for v in eligible}
+                if all(low_cap - 1e-9 <= raw[v] <= high_cap + 1e-9 for v in eligible):
+                    break
+            share.update(raw)
+        shares[column] = tuple(
+            TiltLevel(
+                level=v,
+                n_obs=info[v]["n"],
+                mean=(info[v]["rec"].mean if info[v]["rec"] is not None else None),
+                ci_low=info[v]["ci"][0],
+                ci_high=info[v]["ci"][1],
+                threshold_met=bool(info[v]["met"]),
+                p_best=p_best.get(v),
+                share=share[v],
+            )
+            for v in levels
+        )
+    return shares
+
+
+def reset_posteriors_for_rescore(conn: psycopg.Connection) -> int:
+    """
+    Return every belief to its prior, keeping the row. Returns rows reset.
+
+    The re-score's other half (operator, 2026-11-22). `update_posterior` only
+    ever ADDS, so beliefs folded from contaminated scores cannot be corrected by
+    folding clean ones on top -- the old counts stay inside. Resetting to the
+    STORED prior (`prior_alpha`, `prior_beta`, n_obs 0) rather than deleting
+    keeps any seeded prior (REQ-006: n_obs is own observations only, never the
+    prior) and keeps the row ids the playbook history points at.
+
+    The caller MUST clear the fold ledger in the same transaction and refold,
+    or the ledger and the counts disagree -- `ops/rescore_history.py` does both
+    and audits the hierarchy before committing.
+    """
+    return conn.execute(
+        "UPDATE posteriors SET alpha = COALESCE(prior_alpha, 1.0), "
+        "beta = COALESCE(prior_beta, 1.0), n_obs = 0, updated_at = now()"
+    ).rowcount
 
 
 class ConfidenceBandit:

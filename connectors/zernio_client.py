@@ -1187,6 +1187,17 @@ class ZernioPublisher:
                         if isinstance(candidate, dict):
                             block = candidate
                     break
+        # A day row summed over several posts is NOT this post's reading, and
+        # writing it would re-open the contamination the per-post read closed
+        # (2026-11-22 rescore). Pending instead: the per-post read is retried next
+        # cycle. A single-post day (postCount 1) IS that post's numbers.
+        if block and platform_post_id:
+            try:
+                shared = float(block.get("postCount") or 0) > 1
+            except (TypeError, ValueError):
+                shared = False
+            if shared:
+                return AnalyticsResult(payload={}, pending=True, rate_limit=rate_limit)
         # An empty/absent block is pending, never an all-zero reading.
         return AnalyticsResult(
             payload=block or {},

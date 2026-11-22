@@ -367,8 +367,23 @@ video_cut:
       headlines: ["Can you mate in under a minute?", "Spot the mate before the clock does?", "Four moves. One minute. Your move."]
       beats: [{t: 0.2, d: 1.8, text: "1 MINUTE. GO."}, {t: 4.3, d: 2.6, text: "Queen out!"}, {t: 6.9, d: 2.6, text: "CHECKMATE!"}, {t: 9.5, d: 1.5, text: "4 moves."}]
       story: {start: 9.3, dur: 7.5, beats: [{t: 0.8, d: 2.9, text: "Queen out!"}, {t: 3.7, d: 2.4, text: "CHECKMATE!"}, {t: 6.1, d: 1.4, text: "4 moves."}]}
-  # One body until real gameplay captures arrive: both previews play the same game.
-  default_bodies: [B1]
+    # 2026-11-22: a second cut of the SAME reviewed take (footage is final, no new
+    # captures). The reel joins after e4 and opens on Bc4; the story starts on the
+    # clean board and ends right on the mate. Beat times come from the move log in
+    # gameplay.video above (Bc4 8.25, Qh5 10.25, Qxf7 12.75, mate 13.0). Added
+    # because B1 x 14 hooks was exhausted and the planner fell back to headline-
+    # only repeats the pHash gate (rightly) refused.
+    B2:
+      file: "MONETISATION_preview_bullet_match_matchmaking_to_checkmate_win_iphone_886x1920.mp4"
+      start: 8.0
+      dur: 8.9
+      angle: "bishop_queen_mate"
+      shows: "a 1-minute bullet game picked up at Bc4: the queen comes out to h5, then Qxf7 checkmate with the clock still running"
+      headlines: ["Bishop, queen, mate. Saw it coming?", "Could you stop Qh5 in time?", "The fastest mate in chess?"]
+      beats: [{t: 0.3, d: 1.9, text: "Bishop out."}, {t: 2.2, d: 2.5, text: "Queen out!"}, {t: 4.7, d: 2.6, text: "CHECKMATE!"}, {t: 7.3, d: 1.5, text: "4 moves."}]
+      story: {start: 5.9, dur: 7.6, beats: [{t: 0.2, d: 2.0, text: "1 MINUTE. GO."}, {t: 4.3, d: 2.5, text: "Queen out!"}, {t: 6.8, d: 0.8, text: "CHECKMATE!"}]}
+  # Both bodies cut the same reviewed take; variety beyond this comes from hooks.
+  default_bodies: [B1, B2]
   copy_rules: |
     Line 1 (about 8 words) repeats or extends the hook text on the video.
     Line 2 is a real chess question to answer in your own words, e.g. "What would you have played after Qh5?"

@@ -1690,6 +1690,16 @@ CASCADE_EXTRA_MODULES = (
 #: `test_the_cascade_scan_scope_covers_every_module_that_joins_the_cascade`
 #: proves each is still real, so an exemption cannot outlive its reason.
 CASCADE_SCAN_EXEMPT = {
+    "ops/health.py": (
+        "imports one constant (strategy.allocator.AUDIENCE_TZ) so the "
+        "calendar.next_week_unplanned check reads weeks in the audience's time "
+        "zone; it makes no model call and only reads content_items"
+    ),
+    "ops/rescore_history.py": (
+        "imports one constant (agents.roster.GROWTH_AGENT_ROLE) to clear "
+        "post_scores as Growth & Analytics (REQ-007); it makes no model call and "
+        "scores only through learning.scoring"
+    ),
     "generation/grs_image_lane.py": (
         "imports one constant (agents.hypotheses.PLATFORM_FORMATS) to know "
         "whether a carousel is routable before choosing one; it makes no model "

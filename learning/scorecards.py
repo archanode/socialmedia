@@ -387,6 +387,75 @@ def write_post_score(
 # ---------------------------------------------------------------------------
 
 
+class RescoreReasonRequired(ScorecardRefused):
+    """A re-score must say why the old scores stopped being true."""
+
+    reason = "rescore_reason_required"
+
+
+def clear_post_scores_for_rescore(
+    conn: psycopg.Connection,
+    *,
+    scored_by: str,
+    publication_ids: list[int],
+    reason: str,
+) -> int:
+    """
+    Remove `post_scores` rows so they can be scored again. Returns rows removed.
+
+    THE RE-SCORE POLICY `write_post_score` left open, decided by the operator on
+    2026-11-22: a matured post MAY be re-scored, but only as a deliberate,
+    named act -- never by a second write that happens to collide. The trigger
+    was measured: until 407e837 the collector credited every post of a
+    multi-post day with the account's whole-day total, so 338 of the 412 scores
+    rested on numbers that were not the post's own.
+
+    Growth & Analytics only (REQ-007), a reason is required, and the old rows
+    are recorded verbatim in a `learning.post_scores_cleared` event before they
+    go, so the prior scores stay auditable. Re-scoring still goes through
+    `write_post_score`, and therefore through REQ-004's maturation rule in
+    `score_publication`; nothing here sets a score.
+    """
+    _require_growth_is_grading(scored_by)
+    if not str(reason or "").strip():
+        raise RescoreReasonRequired(
+            "Clearing scores needs a reason: a score that vanished without one "
+            "is indistinguishable from a lost one."
+        )
+    ids = sorted({int(p) for p in publication_ids})
+    if not ids:
+        return 0
+    old = conn.execute(
+        "DELETE FROM post_scores WHERE publication_id = ANY(%s) "
+        "RETURNING publication_id, matured_at, percentile_rank, composite_score, "
+        "breakout, negative_signal_flag, engagement_rate, comparators",
+        (ids,),
+    ).fetchall()
+    from db.client import log_event
+
+    log_event(
+        conn,
+        "learning.post_scores_cleared",
+        scored_by=scored_by,
+        reason=reason.strip(),
+        count=len(old),
+        previous=[
+            {
+                "publication_id": int(r[0]),
+                "matured_at": str(r[1]),
+                "percentile_rank": r[2],
+                "composite_score": r[3],
+                "breakout": r[4],
+                "negative_signal_flag": r[5],
+                "engagement_rate": r[6],
+                "comparators": r[7],
+            }
+            for r in old
+        ],
+    )
+    return len(old)
+
+
 class PublicationAssetAmbiguous(Exception):
     """
     A publication whose content item and whose channel belong to DIFFERENT

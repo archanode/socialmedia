@@ -117,6 +117,9 @@ B5_TABLES = (
     # belief that did not move rather than as an error.
     "posterior_folds",
     "post_scores",
+    # Migration 040 (2026-11-22 rescore): shared-day readings moved out of
+    # metrics_timeseries. FK-attached to publications; named for the same reason.
+    "metrics_timeseries_quarantine",
     # Phase 8's synthetic verdicts (migration 018). Listed in the same commit
     # that creates the table, for the reason `strategy_freezes` and
     # `posterior_folds` above give: it is FK-attached to `content_variants` so
