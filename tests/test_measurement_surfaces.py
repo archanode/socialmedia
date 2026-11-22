@@ -188,10 +188,19 @@ def test_the_posts_report_derives_the_decomposition_from_raw_rows(db):
     _reading(db, pub, "instagram.follows", 3.0)
     _reading(db, pub, "instagram.ig_reels_avg_watch_time", 7.5)
     _click(db, uuid, family="android")
+    # The provider's `comments` (10) counts our own link comment, so it is
+    # never engagement; AUDIENCE comments come from `own_post_comments`, the
+    # scorer's rule (engagement audit 2026-10-30).
+    for n in range(10):
+        db.execute(
+            "INSERT INTO own_post_comments (publication_id, platform_comment_id, body) "
+            "VALUES (%s, %s, 'nice')",
+            (pub, f"c{n}"),
+        )
 
     row = next(r for r in published_post_rows(db, asset_id=asset) if r["id"] == pub)
     assert row["reach"] == 1000.0
-    assert row["engagement_rate"] == 0.05  # (30+10+5+5)/1000
+    assert row["engagement_rate"] == 0.05  # (30 likes + 10 audience + 5 + 5)/1000
     assert row["engagement_basis"] == "reach"
     assert row["shares_rate"] == 0.005
     assert row["saves_rate"] == 0.005

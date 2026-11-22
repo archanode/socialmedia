@@ -1717,3 +1717,34 @@ def test_weekend_blocks_move_to_weekend_days_and_same_day_posts_spread():
         pair = [out[i]["time_block"] for i in range(14) if i * 7 // 14 == day]
         hours = [block_local_hour(b, None)[0] for b in pair]
         assert abs(hours[0] - hours[1]) >= MIN_SAME_DAY_GAP_HOURS, (day, pair)
+
+
+def test_reseating_time_blocks_keeps_every_pairing_when_formats_match():
+    """
+    2026-11-22: swapping only the time_block VALUE re-paired it with the other
+    slot's attributes and pushed cta_type x time_block to 0.105 over a quarter.
+    Between slots of the same format the whole combination moves, so every
+    pair of attributes co-occurs exactly as the design placed it, and each
+    slot keeps its format.
+    """
+    from collections import Counter
+
+    from strategy.allocator import arrange_time_blocks, block_day_type
+
+    blocks = ["weekend_morning", "weekend_midday"] * 2 + ["weekday_morning"] * 5 + ["weekday_evening"] * 5
+    combos = [
+        {"time_block": b, "format": "video" if i % 2 else "image",
+         "cta_type": f"c{i % 3}", "hook_type": f"h{i % 4}"}
+        for i, b in enumerate(blocks)
+    ]
+    exploring = frozenset({0, 5, 10})
+    out = arrange_time_blocks(combos, 14, MONDAY_UTC, exploring)
+
+    assert Counter(tuple(sorted(c.items())) for c in out) == Counter(
+        tuple(sorted(c.items())) for c in combos
+    )
+    assert [c["format"] for c in out] == [c["format"] for c in combos]
+    for index, combo in enumerate(out):
+        day = (MONDAY_UTC + dt.timedelta(days=index * 7 // 14)).weekday()
+        if block_day_type(combo["time_block"]) == "weekend":
+            assert day >= 5, (index, combo)

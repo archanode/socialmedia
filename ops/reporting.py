@@ -60,6 +60,7 @@ import psycopg
 
 from learning.scorecards import read_matured_post_scores
 from learning.scoring import (
+    AUDIENCE_COMMENTS_FIELD,
     CENTRAL_METRIC_BY_PLATFORM,
     ENGAGEMENT_BASIS_IMPRESSIONS,
     ENGAGEMENT_BASIS_REACH,
@@ -419,7 +420,7 @@ def _public_media_url(content_uuid: str | None) -> str | None:
 
 
 def _engagement_summary(
-    platform: Any, metrics: Any, clicks: Any
+    platform: Any, metrics: Any, clicks: Any, audience_comments: Any = None
 ) -> dict[str, Any]:
     """
     Read-time derivations over one publication's latest readings.
@@ -436,7 +437,14 @@ def _engagement_summary(
     human clicked). Shares are tracked as one signal among several; the
     "sends/shares is the #1 IG signal" claim is [M], so no rank is encoded.
     """
-    readings = metrics if isinstance(metrics, dict) else {}
+    readings = dict(metrics) if isinstance(metrics, dict) else {}
+    # AUDIENCE comments come from `own_post_comments`, never from the
+    # provider's `comments` metric, which counts our own link comment
+    # (engagement audit 2026-10-30) -- the scorer's rule. Before 2026-11-22
+    # this report looked the field up among provider readings, where it never
+    # exists, so the Posts page's engagement rate left comments out entirely.
+    if audience_comments is not None:
+        readings[f"{platform}.{AUDIENCE_COMMENTS_FIELD}"] = float(audience_comments)
 
     def latest(field: str) -> float | None:
         value = readings.get(f"{platform}.{field}")
@@ -554,7 +562,8 @@ def published_post_rows(
                at.hook_type,
                i.is_exploration,
                mt.metrics,
-               lk.clicks
+               lk.clicks,
+               oc.audience_comments
           FROM publications p
           JOIN channels c ON c.id = p.channel_id
           JOIN content_items i ON i.id = p.content_item_id
@@ -578,6 +587,11 @@ def published_post_rows(
                WHERE lc.post_uuid = i.uuid::text
                  AND lc.user_agent_family IS DISTINCT FROM 'bot'
           ) lk ON true
+          LEFT JOIN LATERAL (
+              SELECT count(*) AS audience_comments
+                FROM own_post_comments opc
+               WHERE opc.publication_id = p.id
+          ) oc ON true
          WHERE (%s::bigint IS NULL OR i.asset_id = %s::bigint)
          ORDER BY p.published_at DESC NULLS LAST, p.id DESC
          LIMIT %s
@@ -628,7 +642,7 @@ def published_post_rows(
             # What was measured, latest-read, derived in one documented
             # place. REPORTING ONLY (REQ-004's permitted early read) -- the
             # scorer computes its own as-of values behind the maturation gate.
-            **_engagement_summary(r[8], r[19], r[20]),
+            **_engagement_summary(r[8], r[19], r[20], r[21]),
         }
         for r in rows
     ]
@@ -684,7 +698,8 @@ def boost_candidate_rows(
                a.slug,
                i.kind,
                v.caption_text,
-               mt.metrics
+               mt.metrics,
+               oc.audience_comments
           FROM publications p
           JOIN channels c ON c.id = p.channel_id
           JOIN content_items i ON i.id = p.content_item_id
@@ -701,6 +716,11 @@ def boost_candidate_rows(
                      ORDER BY m.metric_name, m.collected_at DESC, m.id DESC
                 ) latest
           ) mt ON true
+          LEFT JOIN LATERAL (
+              SELECT count(*) AS audience_comments
+                FROM own_post_comments opc
+               WHERE opc.publication_id = p.id
+          ) oc ON true
          WHERE p.status = 'published'
            AND c.platform IN ('facebook', 'instagram')
            AND p.published_at IS NOT NULL
@@ -719,7 +739,7 @@ def boost_candidate_rows(
 
     out: list[dict] = []
     for r in rows:
-        summary = _engagement_summary(r[2], r[7], None)
+        summary = _engagement_summary(r[2], r[7], None, r[8])
         rate = summary["engagement_rate"]
         # A post with no denominator yet CANNOT clear the bar -- it is left
         # off the list rather than shown with an invented rate. The threshold

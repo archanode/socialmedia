@@ -354,6 +354,13 @@ ADDED_AFTER_THE_BRIEF: dict[str, dict[str, str]] = {
         ),
         "boost_spend": ("031_publications_boost.sql, with `boosted_at`."),
         "boost_ended_at": ("031_publications_boost.sql, with `boosted_at`."),
+        "shared_to_groups_at": (
+            "039, the Facebook group share queue. The first time an operator "
+            "confirmed sharing the post into a group. Unlike `boosted_at` the "
+            "post STAYS in scoring (excluding shared posts would starve the "
+            "cold-start loop); the column lets the loop compare shared and "
+            "unshared posts as a confound to model."
+        ),
     },
     "content_items": {
         "is_test": (

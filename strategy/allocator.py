@@ -401,9 +401,11 @@ def arrange_time_blocks(
     """
     Re-seat the week's `time_block` values so each lands on a day it fits.
 
-    Only the `time_block` VALUES move, by swapping between two slots of the
-    same exploration class, so the week's multiset of every attribute -- the
-    balanced design and REQ-012's quota -- is unchanged. Two rules, greedy:
+    Swaps happen between two slots of the same exploration class: whole
+    combinations between slots of the same format first (every pairwise table
+    unchanged), and only the `time_block` VALUES as a fallback. Either way the
+    week's multiset of every attribute -- the balanced design and REQ-012's
+    quota -- is unchanged. Two rules, greedy:
 
       1. a `weekend_*` block sits on a Saturday or Sunday and a `weekday_*`
          block on Monday-Friday, when a swap partner exists;
@@ -448,20 +450,40 @@ def arrange_time_blocks(
     def same_class(i: int, j: int) -> bool:
         return (i in exploring) == (j in exploring)
 
+    def swap_rows(i: int, j: int) -> None:
+        out[i], out[j] = out[j], out[i]
+
+    def swap_blocks(i: int, j: int) -> None:
+        out[i]["time_block"], out[j]["time_block"] = (
+            out[j]["time_block"], out[i]["time_block"])
+
     def reseat(good: Callable[[str, int], bool]) -> None:
-        for i in range(slots):
-            if good(out[i]["time_block"], i):
-                continue
-            for j in range(slots):
-                if j == i or not same_class(i, j):
+        # WHOLE-ROW SWAPS FIRST (2026-11-22). Swapping only the time_block
+        # VALUE re-pairs it with the other slot's cta_type, hook_type, ... and
+        # every such swap moves the week off its balanced design: a quarter
+        # measured cta_type x time_block 0.105 where the design gives ~0.03
+        # (tests/test_correlation_audit.py). Swapping the whole combination
+        # keeps every pairwise table EXACTLY as designed. The partner must
+        # carry the same `format` so each slot keeps its format -- the
+        # operator's per-slot format priors are positional. Only when no
+        # such partner fixes the slot does the value-only swap run.
+        for swap, partner_ok in (
+            (swap_rows, lambda i, j: out[i].get("format") == out[j].get("format")),
+            (swap_blocks, lambda i, j: True),
+        ):
+            for i in range(slots):
+                if good(out[i]["time_block"], i):
                     continue
-                a, b = out[i]["time_block"], out[j]["time_block"]
-                if a == b:
-                    continue
-                out[i]["time_block"], out[j]["time_block"] = b, a
-                if good(b, i) and good(a, j):
-                    break
-                out[i]["time_block"], out[j]["time_block"] = a, b
+                for j in range(slots):
+                    if j == i or not same_class(i, j) or not partner_ok(i, j):
+                        continue
+                    a, b = out[i]["time_block"], out[j]["time_block"]
+                    if a == b:
+                        continue
+                    swap(i, j)
+                    if good(b, i) and good(a, j):
+                        break
+                    swap(i, j)
 
     # Day fit first, then spacing among swaps that keep the day fit.
     reseat(fits_day)
@@ -1114,7 +1136,8 @@ def build_week_calendar(
         # is the untilted balanced week, byte for byte.
         exploit_tilt=exploit_tilt,
     )
-    # Day fit and same-day spacing, by swapping time_block values only.
+    # Day fit and same-day spacing, by swapping whole same-format rows (or,
+    # failing that, time_block values) within an exploration class.
     combinations = arrange_time_blocks(
         combinations, slots, week_start, exploring, vocabulary.time_block_hour
     )

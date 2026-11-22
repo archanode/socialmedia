@@ -2085,6 +2085,11 @@ def test_the_inventory_covers_every_phase_6_getter_the_settings_module_has():
     phase_6_exceptions.discard("AutonomyGraduationThresholdsNotSet")
     phase_6_exceptions.discard("PersonaTuningNotPermitted")
     phase_6_exceptions.discard("CalibrationImprovementThresholdNotSet")
+    # The exploit tilt (2026-11-22) is read by the STRATEGY stage when it plans
+    # a week, not by this learning cycle; its fail-closed read is owned by
+    # `tests/test_exploit_tilt.py` and its values are pinned by the governance
+    # baseline.
+    phase_6_exceptions.discard("ExploitTiltInvalid")
 
     named = {r.raises for r in PHASE_6_REFUSALS}
     assert phase_6_exceptions <= named, (

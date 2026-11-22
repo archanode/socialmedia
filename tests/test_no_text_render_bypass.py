@@ -179,6 +179,18 @@ def test_the_prompt_flag_appears_in_exactly_one_module():
     for path in scanned_files():
         tree = parse(path)
         skip = _docstring_ids(tree)
+        # A module DECLARING its own `--prompt` option (argparse's
+        # `add_argument`) builds no hf.exe command line: that is a flag it
+        # receives, not one it sends. `ops/audio_library.py`'s Soundza
+        # `generate` subcommand (2026-11-22) is the case. Building a command
+        # list with the flag in it is still caught.
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "add_argument"
+            ):
+                skip |= {id(a) for a in node.args}
         for node in ast.walk(tree):
             if (
                 isinstance(node, ast.Constant)
