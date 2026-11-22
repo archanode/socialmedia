@@ -28,6 +28,8 @@ fetched from `raw.githubusercontent.com` at the same SHA.
 | charlesdove977/carousel-builder | 0dce953acf19bae8633bfe66a17df8ffbbce92dd | MIT | rejected (deferred) |
 | notpeter/Vector-Playing-Cards (cards-svg, 52 faces) | 72cb5b288ed61251ef344e369446687cd51281a4 | Public domain / WTFPL | used (art, rasterised into generation/assets/cards/) |
 | Wikimedia Commons File:Card_back_red.svg | n/a (Commons file) | CC0 | used (art, generation/assets/cards/back.png) |
+| soundza/soundza-mcp (skills/soundza) | 721909be249c864d7456063b686ff3533697d4f2 | MIT (c) 2026 Orange Lake, LLC | used (2026-11-21): adapted into `.claude/skills/soundza/`, build-harness only; runtime calls the REST API via `connectors/audio_sources.py`, no package installed. Sounds: Soundza Standard License |
+| WordPress/openverse | n/a (public API only, nothing vendored) | MIT (code); audio per-track, only CC0/PDM admitted | used (2026-11-21): `connectors/audio_sources.py`, `.claude/skills/openverse/` |
 
 The stripped-content counts below are approximate. They count regex-matched lines carrying a percentage, multiplier,
 "N seconds" threshold, character-count or clock-time claim in the files used, so read them as an order of magnitude.

@@ -1,0 +1,306 @@
+# MACHINE-WRITTEN by ops/audio_library.py -- edit with that tool, not by hand.
+# Overlay on sfx.yaml: every row records the licence the file was downloaded
+# under. A brand listed under `brands` plays these from the next render on,
+# falling back to sfx.yaml when none of its overlay files are on disk.
+sounds:
+- id: ov-b7ae7822-8ec
+  file: transition/ov-b7ae7822-8ec.mp3
+  cue: transition
+  seconds: 0.45
+  title: Swipe Whoosh
+  source: openverse
+  source_url: https://freesound.org/people/qubodup/sounds/60007
+  license: CC CC0
+  license_url: https://creativecommons.org/publicdomain/zero/1.0/
+  fetched: '2026-11-21'
+  creator: qubodup
+- id: sz-cmujgvl6fqov
+  file: hook/sz-cmujgvl6fqov.mp3
+  cue: hook
+  seconds: 0.4
+  title: Soft UI Tap
+  source: soundza
+  source_url: https://soundza.com/sound/soft-ui-tap
+  license: Soundza Standard License
+  license_url: https://soundza.com/license
+  fetched: '2026-11-22'
+- id: sz-cmv5p0bmi00k
+  file: hook/sz-cmv5p0bmi00k.mp3
+  cue: hook
+  seconds: 0.55
+  title: Card Riffle Shuffle
+  source: soundza
+  source_url: https://soundza.com/sound/card-riffle-shuffle
+  license: Soundza Standard License
+  license_url: https://soundza.com/license
+  fetched: '2026-11-22'
+- id: sz-cmv5t3dbz000
+  file: hook/sz-cmv5t3dbz000.mp3
+  cue: hook
+  seconds: 0.77
+  title: Card Dealing 13
+  source: soundza
+  source_url: https://soundza.com/sound/card-dealing-13
+  license: Soundza Standard License
+  license_url: https://soundza.com/license
+  fetched: '2026-11-22'
+- id: sz-f71c7x16jy17
+  file: payoff/sz-f71c7x16jy17.mp3
+  cue: payoff
+  seconds: 1.5
+  title: Soft Bell Notification 1
+  source: soundza
+  source_url: https://soundza.com/sound/soft-bell-notification-1
+  license: Soundza Standard License
+  license_url: https://soundza.com/license
+  fetched: '2026-11-22'
+  ai_generated: true
+- id: sz-cmw7qdwsyh8w
+  file: cta/sz-cmw7qdwsyh8w.mp3
+  cue: cta
+  seconds: 0.17
+  title: Low Bubble Pop
+  source: soundza
+  source_url: https://soundza.com/sound/low-bubble-pop
+  license: Soundza Standard License
+  license_url: https://soundza.com/license
+  fetched: '2026-11-22'
+- id: sz-cmvcmbf6rxr8
+  file: hook/sz-cmvcmbf6rxr8.mp3
+  cue: hook
+  seconds: 0.24
+  title: Bubble Pop UI Tap
+  source: soundza
+  source_url: https://soundza.com/sound/bubble-pop-ui-tap
+  license: Soundza Standard License
+  license_url: https://soundza.com/license
+  fetched: '2026-11-22'
+- id: sz-cmujfdhxnvrk
+  file: transition/sz-cmujfdhxnvrk.mp3
+  cue: transition
+  seconds: 0.38
+  title: Bright Whip Swoosh
+  source: soundza
+  source_url: https://soundza.com/sound/bright-whip-swoosh
+  license: Soundza Standard License
+  license_url: https://soundza.com/license
+  fetched: '2026-11-22'
+- id: sz-cmw7okvxto08
+  file: transition/sz-cmw7okvxto08.mp3
+  cue: transition
+  seconds: 0.8
+  title: Swoosh Transition
+  source: soundza
+  source_url: https://soundza.com/sound/swoosh-transition
+  license: Soundza Standard License
+  license_url: https://soundza.com/license
+  fetched: '2026-11-22'
+- id: sz-p9nmqfgfo7kd
+  file: payoff/sz-p9nmqfgfo7kd.mp3
+  cue: payoff
+  seconds: 1.06
+  title: Soft Marimba Notification 2
+  source: soundza
+  source_url: https://soundza.com/sound/soft-marimba-notification-2
+  license: Soundza Standard License
+  license_url: https://soundza.com/license
+  fetched: '2026-11-22'
+  ai_generated: true
+- id: sz-cmwe795urila
+  file: cta/sz-cmwe795urila.mp3
+  cue: cta
+  seconds: 0.12
+  title: Hollow Pop Click
+  source: soundza
+  source_url: https://soundza.com/sound/hollow-pop-click
+  license: Soundza Standard License
+  license_url: https://soundza.com/license
+  fetched: '2026-11-22'
+- id: sz-cmukcrhge2sp
+  file: hook/sz-cmukcrhge2sp.mp3
+  cue: hook
+  seconds: 0.45
+  title: Fast Ascend Riser
+  source: soundza
+  source_url: https://soundza.com/sound/fast-ascend-riser
+  license: Soundza Standard License
+  license_url: https://soundza.com/license
+  fetched: '2026-11-22'
+- id: sz-cmvcm8smh7sq
+  file: hook/sz-cmvcm8smh7sq.mp3
+  cue: hook
+  seconds: 0.49
+  title: Classic Double Whoosh
+  source: soundza
+  source_url: https://soundza.com/sound/classic-double-whoosh
+  license: Soundza Standard License
+  license_url: https://soundza.com/license
+  fetched: '2026-11-22'
+- id: sz-cmujfcieycpr
+  file: transition/sz-cmujfcieycpr.mp3
+  cue: transition
+  seconds: 0.5
+  title: Fast Whoosh Chop
+  source: soundza
+  source_url: https://soundza.com/sound/fast-whoosh-chop
+  license: Soundza Standard License
+  license_url: https://soundza.com/license
+  fetched: '2026-11-22'
+- id: sz-cmujff96ndr1
+  file: transition/sz-cmujff96ndr1.mp3
+  cue: transition
+  seconds: 0.3
+  title: Fast Metal Whoosh
+  source: soundza
+  source_url: https://soundza.com/sound/fast-metal-whoosh
+  license: Soundza Standard License
+  license_url: https://soundza.com/license
+  fetched: '2026-11-22'
+- id: sz-cmsf4xapk000
+  file: payoff/sz-cmsf4xapk000.mp3
+  cue: payoff
+  seconds: 1.14
+  title: Boomy Punch
+  source: soundza
+  source_url: https://soundza.com/sound/boomy-punch
+  license: Soundza Standard License
+  license_url: https://soundza.com/license
+  fetched: '2026-11-22'
+- id: sz-cmukcwidhpq8
+  file: cta/sz-cmukcwidhpq8.mp3
+  cue: cta
+  seconds: 0.3
+  title: Mouse Click Warm
+  source: soundza
+  source_url: https://soundza.com/sound/mouse-click-warm
+  license: Soundza Standard License
+  license_url: https://soundza.com/license
+  fetched: '2026-11-22'
+- id: sz-gvbi8ruir6aa
+  file: payoff/sz-gvbi8ruir6aa.mp3
+  cue: payoff
+  seconds: 1.81
+  title: Gentle Harp Notification 3
+  source: soundza
+  source_url: https://soundza.com/sound/gentle-harp-notification-3
+  license: Soundza Standard License
+  license_url: https://soundza.com/license
+  fetched: '2026-11-22'
+  ai_generated: true
+- id: sz-jshef05u5thc
+  file: cta/sz-jshef05u5thc.mp3
+  cue: cta
+  seconds: 1.5
+  title: Soft Bell Notification 2
+  source: soundza
+  source_url: https://soundza.com/sound/soft-bell-notification-2
+  license: Soundza Standard License
+  license_url: https://soundza.com/license
+  fetched: '2026-11-22'
+  ai_generated: true
+- id: sz-cmujguw3zo2j
+  file: hook/sz-cmujguw3zo2j.mp3
+  cue: hook
+  seconds: 0.06
+  title: Pop Notification Sound
+  source: soundza
+  source_url: https://soundza.com/sound/pop-notification-sound
+  license: Soundza Standard License
+  license_url: https://soundza.com/license
+  fetched: '2026-11-22'
+- id: sz-cmujfe6e0jir
+  file: transition/sz-cmujfe6e0jir.mp3
+  cue: transition
+  seconds: 0.51
+  title: Plastic Swipe Whoosh
+  source: soundza
+  source_url: https://soundza.com/sound/plastic-swipe-whoosh
+  license: Soundza Standard License
+  license_url: https://soundza.com/license
+  fetched: '2026-11-22'
+- id: sz-cmujglk6hz4s
+  file: payoff/sz-cmujglk6hz4s.mp3
+  cue: payoff
+  seconds: 0.21
+  title: Two-Tone Hint Chime
+  source: soundza
+  source_url: https://soundza.com/sound/two-tone-hint-chime
+  license: Soundza Standard License
+  license_url: https://soundza.com/license
+  fetched: '2026-11-22'
+- id: sz-cmvcmbf6rxr8
+  file: cta/sz-cmvcmbf6rxr8.mp3
+  cue: cta
+  seconds: 0.24
+  title: Bubble Pop UI Tap
+  source: soundza
+  source_url: https://soundza.com/sound/bubble-pop-ui-tap
+  license: Soundza Standard License
+  license_url: https://soundza.com/license
+  fetched: '2026-11-22'
+- id: sz-cmujgvl6fqov
+  file: cta/sz-cmujgvl6fqov.mp3
+  cue: cta
+  seconds: 0.4
+  title: Soft UI Tap
+  source: soundza
+  source_url: https://soundza.com/sound/soft-ui-tap
+  license: Soundza Standard License
+  license_url: https://soundza.com/license
+  fetched: '2026-11-22'
+brands:
+  ginrummysuper:
+    hook:
+    - sz-cmv5p0bmi00k
+    - sz-cmv5t3dbz000
+    payoff:
+    - sz-f71c7x16jy17
+    cta:
+    - sz-cmujgvl6fqov
+    - sz-cmw7qdwsyh8w
+  oliver-vip-gin:
+    hook:
+    - sz-cmv5p0bmi00k
+    - sz-cmv5t3dbz000
+    payoff:
+    - sz-f71c7x16jy17
+    cta:
+    - sz-cmujgvl6fqov
+    - sz-cmw7qdwsyh8w
+  word-match:
+    hook:
+    - sz-cmvcmbf6rxr8
+    transition:
+    - sz-cmujfdhxnvrk
+    - sz-cmw7okvxto08
+    payoff:
+    - sz-p9nmqfgfo7kd
+    cta:
+    - sz-cmwe795urila
+  blitzmate:
+    hook:
+    - sz-cmukcrhge2sp
+    - sz-cmvcm8smh7sq
+    transition:
+    - sz-cmujfcieycpr
+    - sz-cmujff96ndr1
+    payoff:
+    - sz-cmsf4xapk000
+    cta:
+    - sz-cmukcwidhpq8
+  e4-chess-trainer:
+    hook:
+    - sz-cmujgvl6fqov
+    payoff:
+    - sz-gvbi8ruir6aa
+    cta:
+    - sz-jshef05u5thc
+  clickbid:
+    hook:
+    - sz-cmujguw3zo2j
+    transition:
+    - sz-cmujfe6e0jir
+    payoff:
+    - sz-cmujglk6hz4s
+    cta:
+    - sz-cmvcmbf6rxr8

@@ -1,0 +1,118 @@
+# MACHINE-WRITTEN by ops/audio_library.py -- edit with that tool, not by hand.
+# Overlay on music.yaml: every row records the licence the file was downloaded
+# under. A brand listed under `brands` plays these from the next render on,
+# falling back to music.yaml when none of its overlay files are on disk.
+tracks:
+- id: sz-nu32w501yevl
+  file: sz-warm/sz-nu32w501yevl.mp3
+  mood: sz-warm
+  seconds: 120.11
+  title: Calm Acoustic Guitar Bed 2
+  source: soundza
+  source_url: https://soundza.com/sound/calm-acoustic-guitar-bed-2
+  license: Soundza Standard License
+  license_url: https://soundza.com/license
+  fetched: '2026-11-22'
+  ai_generated: true
+- id: sz-ogejlcszwjj5
+  file: sz-warm/sz-ogejlcszwjj5.mp3
+  mood: sz-warm
+  seconds: 121.6
+  title: Jazzy Acoustic Trio 3
+  source: soundza
+  source_url: https://soundza.com/sound/jazzy-acoustic-trio-3
+  license: Soundza Standard License
+  license_url: https://soundza.com/license
+  fetched: '2026-11-22'
+  ai_generated: true
+- id: sz-lnwmbxizrx0x
+  file: sz-playful/sz-lnwmbxizrx0x.mp3
+  mood: sz-playful
+  seconds: 79.93
+  title: Happy App Ad Ukulele
+  source: soundza
+  source_url: https://soundza.com/sound/happy-app-ad-ukulele
+  license: Soundza Standard License
+  license_url: https://soundza.com/license
+  fetched: '2026-11-22'
+  ai_generated: true
+- id: sz-mz8p35pr8h6c
+  file: sz-playful/sz-mz8p35pr8h6c.mp3
+  mood: sz-playful
+  seconds: 75.23
+  title: Playful Romantic Comedy 2
+  source: soundza
+  source_url: https://soundza.com/sound/playful-romantic-comedy-2
+  license: Soundza Standard License
+  license_url: https://soundza.com/license
+  fetched: '2026-11-22'
+  ai_generated: true
+- id: sz-c9gn46ttiu16
+  file: sz-calm/sz-c9gn46ttiu16.mp3
+  mood: sz-calm
+  seconds: 171.23
+  title: Calm Felt Piano Bed 7
+  source: soundza
+  source_url: https://soundza.com/sound/calm-felt-piano-bed-7
+  license: Soundza Standard License
+  license_url: https://soundza.com/license
+  fetched: '2026-11-22'
+  ai_generated: true
+- id: sz-hlw5aiv5t1ko
+  file: sz-calm/sz-hlw5aiv5t1ko.mp3
+  mood: sz-calm
+  seconds: 117.19
+  title: Soft Pads and Electric Piano 2
+  source: soundza
+  source_url: https://soundza.com/sound/soft-pads-and-electric-piano-2
+  license: Soundza Standard License
+  license_url: https://soundza.com/license
+  fetched: '2026-11-22'
+  ai_generated: true
+- id: sz-hf82izfzwmca
+  file: sz-modern/sz-hf82izfzwmca.mp3
+  mood: sz-modern
+  seconds: 117.13
+  title: Upbeat Tech Startup Background 1
+  source: soundza
+  source_url: https://soundza.com/sound/upbeat-tech-startup-background-1
+  license: Soundza Standard License
+  license_url: https://soundza.com/license
+  fetched: '2026-11-22'
+  ai_generated: true
+- id: sz-genc29twtuos
+  file: sz-energetic/sz-genc29twtuos.mp3
+  mood: sz-energetic
+  seconds: 157.07
+  title: fast energetic electronic instrumental, driving beat (Lyria)
+  source: soundza
+  source_url: https://soundza.com/g/cmwrkxwuz00ic08jpalglds6l
+  license: Soundza Standard License
+  license_url: https://soundza.com/license
+  fetched: '2026-11-22'
+  ai_generated: true
+- id: sz-gene2869qote
+  file: sz-energetic/sz-gene2869qote.mp3
+  mood: sz-energetic
+  seconds: 152.24
+  title: high-energy electronic instrumental, punchy drums and bright arpeggiated
+    synths,
+  source: soundza
+  source_url: https://soundza.com/g/cmwrl06tz00lf08jpvcjsu33h
+  license: Soundza Standard License
+  license_url: https://soundza.com/license
+  fetched: '2026-11-22'
+  ai_generated: true
+brands:
+  ginrummysuper:
+  - sz-warm
+  oliver-vip-gin:
+  - sz-warm
+  word-match:
+  - sz-playful
+  e4-chess-trainer:
+  - sz-calm
+  clickbid:
+  - sz-modern
+  blitzmate:
+  - sz-energetic

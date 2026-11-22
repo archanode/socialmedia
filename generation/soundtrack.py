@@ -95,18 +95,48 @@ def platform_allowed(track: dict[str, Any], asset_slug: str) -> bool:
     return bool(platforms) and platforms <= allowed
 
 
-def tracks_for(asset_slug: str) -> list[Track]:
-    """The tracks this brand may use, present on disk, in manifest order."""
-    cfg = _config()
-    moods = set((cfg.get("brands") or {}).get(asset_slug) or ())
-    root = REPO / str(cfg.get("music_dir") or "creatives/music")
+#: The machine-written overlay `ops/audio_library.py` fills from Soundza and
+#: Openverse (2026-11-21). Its tracks join the library; a brand it lists plays
+#: ITS moods instead of the curated ones, as long as one of them is on disk.
+OVERLAY = REPO / "config" / "assets" / "music_sourced.yaml"
+
+
+def _overlay() -> dict[str, Any]:
+    try:
+        return yaml.safe_load(OVERLAY.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        return {}
+
+
+def _tracks_in(rows: Any, moods: set[str], root: pathlib.Path, asset_slug: str) -> list[Track]:
     out = []
-    for t in cfg.get("tracks") or ():
+    for t in rows or ():
         if t.get("mood") in moods and t.get("license_url") and platform_allowed(t, asset_slug):
             path = root / str(t["file"])
             if path.is_file():
                 out.append(Track(str(t["id"]), path, str(t["mood"]), float(t.get("seconds") or 0)))
     return out
+
+
+def tracks_for(asset_slug: str) -> list[Track]:
+    """
+    The tracks this brand may use, present on disk, in manifest order.
+
+    The overlay wins when it names moods for this brand AND at least one of its
+    tracks is on disk; otherwise the curated `music.yaml` set plays, so a
+    half-filled overlay can never leave a brand silent.
+    """
+    cfg = _config()
+    overlay = _overlay()
+    root = REPO / str(cfg.get("music_dir") or "creatives/music")
+    rows = [*(cfg.get("tracks") or ()), *(overlay.get("tracks") or ())]
+    sourced = set((overlay.get("brands") or {}).get(asset_slug) or ())
+    if sourced:
+        chosen = _tracks_in(rows, sourced, root, asset_slug)
+        if chosen:
+            return chosen
+    moods = set((cfg.get("brands") or {}).get(asset_slug) or ())
+    return _tracks_in(rows, moods, root, asset_slug)
 
 
 def pick(asset_slug: str, seed: str, duration_s: float) -> tuple[Track, float] | None:

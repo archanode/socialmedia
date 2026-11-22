@@ -71,7 +71,20 @@ class Cue:
 
 def _config() -> dict[str, Any]:
     try:
-        return yaml.safe_load(CONFIG.read_text(encoding="utf-8")) or {}
+        cfg = yaml.safe_load(CONFIG.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        return {}
+    cfg["_sourced"] = _overlay()
+    return cfg
+
+
+#: Machine-written by `ops/audio_library.py` (Soundza / Openverse, 2026-11-21).
+OVERLAY = REPO / "config" / "assets" / "sfx_sourced.yaml"
+
+
+def _overlay() -> dict[str, Any]:
+    try:
+        return yaml.safe_load(OVERLAY.read_text(encoding="utf-8")) or {}
     except (OSError, yaml.YAMLError):
         return {}
 
@@ -95,10 +108,15 @@ def palette(asset_slug: str, cfg: dict[str, Any] | None = None) -> dict[str, lis
     a brand list says -- the same rule `soundtrack.tracks_for` applies.
     """
     cfg = _config() if cfg is None else cfg
+    # The Soundza / Openverse overlay (2026-11-21, `ops/audio_library.py`),
+    # attached by `_config()` under `_sourced`. A hand-built cfg (the tests)
+    # carries none and gets exactly the manifest it passed.
+    overlay = cfg.get("_sourced") or {}
     wanted = (cfg.get("brands") or {}).get(asset_slug) or {}
+    sourced = (overlay.get("brands") or {}).get(asset_slug) or {}
     root = REPO / str(cfg.get("sfx_dir") or "creatives/sfx")
     by_key: dict[tuple[str, str], Sound] = {}
-    for s in cfg.get("sounds") or ():
+    for s in [*(cfg.get("sounds") or ()), *(overlay.get("sounds") or ())]:
         if not s.get("license_url") or s.get("cue") not in CUES:
             continue
         path = root / str(s.get("file") or "")
@@ -107,7 +125,12 @@ def palette(asset_slug: str, cfg: dict[str, Any] | None = None) -> dict[str, lis
             by_key[key] = Sound(key[0], key[1], path, float(s.get("seconds") or 0))
     out: dict[str, list[Sound]] = {}
     for cue in CUES:
-        out[cue] = [by_key[(cue, str(i))] for i in (wanted.get(cue) or ()) if (cue, str(i)) in by_key]
+        # Per cue: the overlay's sounds when any are on disk, else the curated
+        # ones -- a half-filled overlay never silences a cue the brand had.
+        mine = [by_key[(cue, str(i))] for i in (sourced.get(cue) or ()) if (cue, str(i)) in by_key]
+        out[cue] = mine or [
+            by_key[(cue, str(i))] for i in (wanted.get(cue) or ()) if (cue, str(i)) in by_key
+        ]
     return out
 
 

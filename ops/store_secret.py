@@ -91,6 +91,12 @@ KNOWN = {
         "the per-account Zernio accountId is NOT a secret and lives in "
         "accounts.credential_ref. Fetch at call time, never in a constructor."
     ),
+    "soundza_api_key": (
+        "Soundza REST API key (2026-11-21), free at soundza.com/developers/keys. "
+        "Read only by ops/audio_library.py when filling the music/SFX library "
+        "(downloads and generation); searching works without it. Never used "
+        "at render time."
+    ),
     "tiktok_client_key": (
         "TikTok developer app client key (REQ-015/REQ-032 direct-OAuth track, "
         "plans 02-02/02-06). Separate from the Zernio bridge -- publishing does "
