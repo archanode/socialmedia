@@ -2299,6 +2299,89 @@ def test_a_failed_cut_leaves_no_job_for_the_next_tick_to_reenter(
     assert pipeline.pending_variants(db_conn, seeded["asset_id"]) == []
 
 
+def test_a_text_render_brief_refusal_fails_one_item_and_the_tick_goes_on(
+    seeded, db_conn, background, tmp_path
+):
+    """
+    2026-11-22: a Blitzmate scene prompt said "written text"; REQ-025's guard
+    refused it (correctly) inside generate_variant, and the exception killed the
+    whole generate stage. One item's wording -> one item's terminal status, plus
+    a dead letter the Art Director reads back as a lesson.
+    """
+    from generation.briefs import GenerationBriefRefused
+
+    other_id = db_conn.execute(
+        "INSERT INTO content_items (asset_id, kind, status) "
+        "VALUES (%s, 'image', 'planned') RETURNING id",
+        (seeded["asset_id"],),
+    ).fetchone()[0]
+    db_conn.commit()
+
+    def generator(conn, **kwargs):
+        if kwargs.get("content_item_id") == seeded["item_id"]:
+            raise GenerationBriefRefused("text-render instruction", marker="written text")
+        return pipeline.generate_variant(conn, **kwargs)
+
+    outcome = tick(
+        db_conn, seeded, StagePort(background), tmp_path,
+        generator=generator, max_items=2,
+    )
+
+    assert [e["content_item_id"] for e in outcome["gate_failed"]] == [seeded["item_id"]]
+    assert db_conn.execute(
+        "SELECT status FROM content_items WHERE id = %s", (other_id,)
+    ).fetchone()[0] != "planned", "the second item must still be built"
+    payload = db_conn.execute(
+        "SELECT error_payload FROM dead_letter WHERE stage_id = %s ORDER BY id DESC LIMIT 1",
+        (seeded["stage_id"],),
+    ).fetchone()[0]
+    payload = json.loads(payload) if isinstance(payload, str) else payload
+    assert payload["error"].startswith("GenerationBriefRefused")
+
+
+@pytest.mark.parametrize(
+    "provider,expected_status,expected_reason",
+    [
+        ("local", "generation_failed", "local_render_interrupted"),
+        ("higgsfield", "needs_reconciliation", "no_variant_context"),
+    ],
+)
+def test_an_interrupted_local_render_ends_regenerable_not_stranded(
+    seeded, db_conn, background, tmp_path, provider, expected_status, expected_reason
+):
+    """
+    2026-11-22: a restart killed a grs_video_builder render mid-way; the next
+    tick found its 'running' local job with no variant_context and parked the
+    item as needs_reconciliation -- non-terminal, so ops.regenerate refused it,
+    though a local render has no vendor to reconcile and cost nothing. A paid
+    provider's orphan still needs reconciling and keeps that status.
+    """
+    item_id = db_conn.execute(
+        "INSERT INTO content_items (asset_id, kind, status) "
+        "VALUES (%s, 'video', 'planned') RETURNING id",
+        (seeded["asset_id"],),
+    ).fetchone()[0]
+    vid = db_conn.execute(
+        "INSERT INTO content_variants (content_item_id, label, qa_json, is_selected) "
+        "VALUES (%s, 'B1:H01:0', '{}', false) RETURNING id",
+        (item_id,),
+    ).fetchone()[0]
+    db_conn.execute(
+        "INSERT INTO generation_jobs (variant_id, provider, model, request_json, status, started_at) "
+        "VALUES (%s, %s, 'grs_video_builder', '{}', 'running', now())",
+        (vid, provider),
+    )
+    db_conn.commit()
+
+    outcome = tick(db_conn, seeded, StagePort(background), tmp_path, max_items=0)
+
+    parked = [u for u in outcome["unresumable"] if u["variant_id"] == vid]
+    assert [u["reason"] for u in parked] == [expected_reason]
+    assert db_conn.execute(
+        "SELECT status FROM content_items WHERE id = %s", (item_id,)
+    ).fetchone()[0] == expected_status
+
+
 # ---------------------------------------------------------------------------
 # The template lane (operator 2026-10-06): Gin Rummy Super images alternate
 # between drawn templates; the old concept is one capped template among them.

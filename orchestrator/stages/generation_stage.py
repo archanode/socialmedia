@@ -98,6 +98,7 @@ from ops.brief_gate import (
     store_pending_brief,
 )
 from generation.copy import OccasionBriefRefused
+from generation.briefs import GenerationBriefRefused
 from generation.art_direction import DirectionInputMissing
 from generation.copy import CopyGenerationFailed, CopyRefused, generate_copy
 from generation.higgsfield_cli import CredentialsTorn, credit_balance
@@ -609,14 +610,31 @@ def run_generation_stage(
             # A variant with no replay record. Recorded, never regenerated:
             # inventing a replacement brief would publish words nobody wrote and
             # spend credits doing it.
+            #
+            # EXCEPT a LOCAL render (provider 'local': grs_video_builder,
+            # clickbid_motion, grs_template ...). Those run synchronously in this
+            # process with no vendor and no spend, so the only way one is left
+            # 'running' is that the process died mid-render -- a service restart
+            # or reboot. There is nothing to reconcile against, so
+            # 'needs_reconciliation' (non-terminal) stranded it: ops.regenerate
+            # refuses non-terminal items. 'generation_failed' says what happened
+            # and lets the operator clone it. Five of these by 2026-11-22, one
+            # from that day's restart.
+            local_only = _variant_is_local_only(conn, variant_id)
             _park_unresumable_variant(
                 conn,
                 stage_id,
                 variant_id,
                 exc,
                 outcome,
-                reason="no_variant_context",
-                item_status=STATUS_NEEDS_RECONCILIATION,
+                reason=(
+                    "local_render_interrupted" if local_only else "no_variant_context"
+                ),
+                item_status=(
+                    STATUS_GENERATION_FAILED
+                    if local_only
+                    else STATUS_NEEDS_RECONCILIATION
+                ),
             )
             continue
 
@@ -1249,6 +1267,33 @@ def run_generation_stage(
             )
         except GenerationPending as exc:
             outcome["pending"].append(_pending_record(exc))
+            continue
+        except GenerationBriefRefused as exc:
+            # REQ-025's text-render guard, raised inside `generate_variant`
+            # BEFORE any row or credit. The refusal stands -- this item is
+            # terminal -- but the scene prompt is THIS item's wording, so it is
+            # one item's problem, exactly like OccasionBriefRefused. Measured
+            # 2026-11-22: Blitzmate's brief said "written text" and the whole
+            # generate stage died, taking every other queued item with it.
+            # The dead letter keeps the "GenerationBriefRefused:" prefix because
+            # `art_direction.recent_brief_refusals` reads it back as a lesson.
+            conn.execute(
+                "UPDATE content_items SET status = %s WHERE id = %s",
+                (STATUS_GATE_FAILED, item["id"]),
+            )
+            outcome["gate_failed"].append(
+                {"content_item_id": item["id"], "why": f"{type(exc).__name__}: {exc}"}
+            )
+            _dead_letter(
+                conn,
+                stage_id,
+                {
+                    "error": f"GenerationBriefRefused: {exc}",
+                    "reason": "brief_refused_per_item",
+                    "marker": getattr(exc, "marker", None),
+                    "content_item_id": item["id"],
+                },
+            )
             continue
         except GenerationFailed as exc:
             # WR-13, and the same argument as the resume branch. A clip that
@@ -2784,6 +2829,17 @@ def _maybe_retry_stochastic(
 
     outcome.setdefault("retried", []).append(retry["variant_id"])
     _record_variant_outcome(conn, stage_id, retry, outcome)
+
+
+def _variant_is_local_only(conn: Any, variant_id: int) -> bool:
+    """True when every generation job on the variant ran on the local provider."""
+    row = conn.execute(
+        "SELECT count(*), count(*) FILTER (WHERE provider = 'local') "
+        "FROM generation_jobs WHERE variant_id = %s",
+        (variant_id,),
+    ).fetchone()
+    total, local = (int(row[0]), int(row[1])) if row is not None else (0, 0)
+    return total > 0 and total == local
 
 
 def _park_unresumable_variant(

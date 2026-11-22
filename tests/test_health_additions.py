@@ -249,6 +249,30 @@ def test_an_approved_item_resolved_not_published_stops_re_alerting(clean_b5_tabl
 
 
 @pytest.mark.slow
+def test_an_approved_item_later_declined_is_quiet(clean_b5_tables):
+    """
+    A decline after the approval is the later human verdict. E4's go-live
+    seeds were auto-approved, refused (attributes_not_set), then declined and
+    replanned -- and paged approved_unpublished for a month afterwards.
+    """
+    conn = clean_b5_tables
+    publication_id, _ = _seed_publication(conn, published_hours_ago=1)
+    conn.execute(
+        "UPDATE publications SET status = 'pending', published_at = NULL "
+        "WHERE id = %s",
+        (publication_id,),
+    )
+    item_id = conn.execute("SELECT id FROM content_items LIMIT 1").fetchone()[0]
+    conn.execute("UPDATE content_items SET status = 'declined' WHERE id = %s", (item_id,))
+    conn.execute(
+        "INSERT INTO approvals (content_item_id, decision, decided_at, decided_via) "
+        "VALUES (%s, 'approved', now() - make_interval(hours => %s), 'auto')",
+        (item_id, health.PUBLISH_STUCK_HOURS + 1),
+    )
+    assert health._publish_stuck(conn) == []
+
+
+@pytest.mark.slow
 def test_an_approved_and_published_item_is_quiet(clean_b5_tables):
     conn = clean_b5_tables
     _seed_publication(conn, published_hours_ago=1)

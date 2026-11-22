@@ -1332,6 +1332,16 @@ def _publish_stuck(conn: psycopg.Connection) -> list[Finding]:
                 WHERE p.content_item_id = a.content_item_id
                   AND p.error LIKE %s
            )
+           -- An item DECLINED after its approval (ops.regenerate.decline_item /
+           -- operator.declined) has a later human verdict that supersedes the
+           -- yes. E4's five go-live seeds (522-525, 533) were auto-approved,
+           -- refused by the guard (attributes_not_set), declined + replanned on
+           -- 2026-10-19 -- and still paged approved_unpublished a month later.
+           AND NOT EXISTS (
+               SELECT 1 FROM content_items ci
+                WHERE ci.id = a.content_item_id
+                  AND ci.status = 'declined'
+           )
         """,
         (PUBLISH_STUCK_HOURS, "resolved by operator%"),
     ).fetchone()
@@ -2430,7 +2440,10 @@ def _bridge_account_health(
         for ref, slug, platform in conn.execute(
             "SELECT acc.credential_ref, a.slug, ch.platform FROM accounts acc "
             "JOIN channels ch ON ch.id = acc.channel_id JOIN assets a ON a.id = ch.asset_id "
-            "WHERE acc.status = 'active' AND acc.credential_ref IS NOT NULL"
+            # Paused channels excluded: E4 IG was paused 2026-11-22 while its
+            # Meta appeal is pending -- a known, deliberate state, not a page.
+            "WHERE acc.status = 'active' AND acc.credential_ref IS NOT NULL "
+            "AND ch.status = 'active'"
         ).fetchall()
         if ref and _ZERNIO_ID.match(str(ref).strip())
     }
