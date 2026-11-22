@@ -233,3 +233,11 @@ def test_stories_are_their_own_pair_space():
 def test_blitzmate_has_two_bodies_and_nineteen_hooks():
     assert _cfg("blitzmate")["default_bodies"] == ["B1", "B2"]
     assert len(_hooks("blitzmate")) >= 19
+
+
+def test_e4_has_two_bodies_and_twenty_hooks():
+    """2026-11-22: E4 got the Blitzmate treatment -- 7 more reviewed GRS clips (E14-E20)."""
+    assert _cfg("e4-chess-trainer")["default_bodies"] == ["B1", "B2"]
+    hooks = _hooks("e4-chess-trainer")
+    assert len(hooks) >= 20
+    assert len({h.hook_id for h in hooks}) == len(hooks)

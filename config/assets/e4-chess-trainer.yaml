@@ -296,6 +296,10 @@ gameplay:
 # Operator 2026-10-24: the Gin Rummy Super cut (hook -> vertical gameplay ->
 # QR end card, our music only) for E4 too, mixed with the image posts. Hooks
 # reuse the vetted GRS stock clips: adults only, no cards (2026-10-25).
+# 2026-11-22: hooks E14-E20 added (7 more GRS clips, reviewed again for E4), 20
+# in all; the planner rotates hooks round-robin (grs_cut.fresh_template).
+# Measured on real renders: every pair, even one hook on the other body, sits
+# at pHash 14-34, well clear of the duplicate line (<= 5).
 video_cut:
   renderer: grs_video_builder.py
   brand: e4
