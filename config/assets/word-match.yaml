@@ -733,7 +733,7 @@ channels:
     # Instagram captions do not linkify — a raw URL there is dead text that
     # spends characters. Same finding as ginrummysuper.
     link_in_caption: false
-    link_in_first_comment: true
+    link_in_first_comment: false   # operator 2026-11-23: no IG link comment (not clickable); the bio link is enough
 
 # ------------------------------------------------------------------ voice
 voice:

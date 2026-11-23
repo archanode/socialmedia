@@ -2556,9 +2556,8 @@ def generate_cut_variant(
     cover, C2PA as the last write, durable before recorded. Zero cost: the hook
     is licensed stock and the body is the operator's recording.
 
-    The QR is DECODED inside `grs_cut.render` and must equal `attribution_url`;
-    a mismatch raises, because a post whose code scans to the wrong link (or to
-    nothing) is wrong in a way no picture gate can see.
+    No QR since 2026-11-23 (operator): `grs_cut.render` draws none, so there is
+    no scan-test and no `qr_scan` verdict.
     """
     from generation import grs_cut
 
@@ -2646,7 +2645,6 @@ def generate_cut_variant(
         still_at_s=gate_still_at,
         phash_still=phash_still,
     )
-    verdicts["qr_scan"] = {"passed": True, "link": attribution_url}
     selected = qa_gates.all_passed(verdicts)
 
     sandbox_run = run_sandbox(

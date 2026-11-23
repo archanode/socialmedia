@@ -141,7 +141,9 @@ def test_instagram_does_not_put_the_link_in_the_caption(record):
     by_platform = {c["platform"]: c for c in record["channels"]}
     assert by_platform["facebook"]["link_in_caption"] is True
     assert by_platform["instagram"]["link_in_caption"] is False
-    assert all(c["link_in_first_comment"] for c in record["channels"])
+    # Operator 2026-11-23: no link comment on Instagram; Facebook keeps it.
+    assert by_platform["facebook"]["link_in_first_comment"] is True
+    assert by_platform["instagram"]["link_in_first_comment"] is False
 
 
 def test_all_three_offer_networks_are_recorded_with_their_consequence(record):

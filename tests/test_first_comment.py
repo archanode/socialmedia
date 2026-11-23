@@ -147,13 +147,25 @@ def _record(channels):
     }
 
 
-def test_first_comment_defaults_on_for_a_silent_record(monkeypatch):
+def test_first_comment_defaults_on_for_facebook_in_a_silent_record(monkeypatch):
     monkeypatch.setattr(
         "generation.compliance.load_asset_record",
         lambda _slug: _record([{"platform": "facebook"}, {"platform": "instagram"}]),
     )
     assert first_comment_for_post("x", TRACKED_URL, platform="facebook") == COMMENT
-    assert first_comment_for_post("x", TRACKED_URL, platform="instagram") == COMMENT
+    # Operator 2026-11-23: Instagram never gets a link comment (not clickable;
+    # the bio link is enough).
+    assert first_comment_for_post("x", TRACKED_URL, platform="instagram") is None
+
+
+def test_a_record_cannot_switch_the_instagram_comment_back_on(monkeypatch):
+    monkeypatch.setattr(
+        "generation.compliance.load_asset_record",
+        lambda _slug: _record(
+            [{"platform": "instagram", "link_in_first_comment": True}]
+        ),
+    )
+    assert first_comment_for_post("x", TRACKED_URL, platform="instagram") is None
 
 
 def test_an_explicit_false_switches_a_platform_off(monkeypatch):
@@ -167,7 +179,7 @@ def test_an_explicit_false_switches_a_platform_off(monkeypatch):
         ),
     )
     assert first_comment_for_post("x", TRACKED_URL, platform="facebook") is None
-    assert first_comment_for_post("x", TRACKED_URL, platform="instagram") == COMMENT
+    assert first_comment_for_post("x", TRACKED_URL, platform="instagram") is None
 
 
 def test_an_empty_url_is_refused_loudly(monkeypatch):
@@ -223,9 +235,9 @@ def test_the_submit_path_places_the_stored_link_in_the_comment(board):
     assert result.ok
 
     ig_call = adapters[channels["instagram"]].calls[-1]
-    assert ig_call["post_info"]["firstComment"] == COMMENT
-    # Instagram's caption keeps whatever it had -- including, here, the link
-    # line, because Instagram was never the platform the guide addressed.
+    # Operator 2026-11-23: no link comment on Instagram; its caption keeps
+    # whatever it had.
+    assert "firstComment" not in ig_call["post_info"]
     assert ig_call["post_info"]["caption"] == CAPTION_WITH_LINK
 
     fb_call = adapters[channels["facebook"]].calls[-1]
@@ -242,12 +254,12 @@ def test_a_bridge_that_rejects_the_field_costs_the_comment_not_the_post(board):
     field is REQ-001-safe -- and the gap is recorded for a human.
     """
     conn, channels, item_id = board
-    rejecting = FakeZernioPublisher(platform="instagram", reject_first_comment=True)
-    adapters = {channels["instagram"]: rejecting}
+    rejecting = FakeZernioPublisher(platform="facebook", reject_first_comment=True)
+    adapters = {channels["facebook"]: rejecting}
     result = submit_variant(
         conn,
         content_item_id=item_id,
-        channel_handles=["instagram:@fc_ig"],
+        channel_handles=["facebook:@fc_fb"],
         notifier=ApprovalNotifier(decision="approve"),
         adapter_for=adapter_factory(adapters),
         upload=RecordingUpload(),
@@ -309,7 +321,7 @@ def test_a_store_link_is_tagged_with_the_channel_it_is_posted_on(monkeypatch):
         },
     )
     url = "https://play.example.co/?utm_source=social&utm_content=abc"
-    for platform in ("facebook", "instagram"):
-        comment = first_comment_for_post("x", url, platform=platform)
-        assert f"utm_source%3D{platform}%26" in comment
-        assert "{channel}" not in comment
+    comment = first_comment_for_post("x", url, platform="facebook")
+    assert "utm_source%3Dfacebook%26" in comment
+    assert "{channel}" not in comment
+    assert first_comment_for_post("x", url, platform="instagram") is None

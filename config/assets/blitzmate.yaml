@@ -301,7 +301,7 @@ channels:
     status: active
     disclosure_via: caption
     link_in_caption: false
-    link_in_first_comment: true
+    link_in_first_comment: false   # operator 2026-11-23: no IG link comment (not clickable); the bio link is enough
     note: >-
       Connected through Instagram Login (2026-10-13: the audio catalogue
       answered 400), so Reels get the baked soundtrack but no trending audio
@@ -577,7 +577,7 @@ attribution:
     # instagram_comment link. The bio link is set ONCE by hand (operator
     # 2026-10-21: "Set it once, no rotation"): python -m ops.campaign_links bio --asset blitzmate
     in_caption: [facebook]
-    in_first_comment: [instagram]
+    in_first_comment: []   # operator 2026-11-23: no IG link comment; "Link in bio." is enough
     caption_pointer:
       instagram: "Link in bio."
     lead_in: "Play Blitzmate:"

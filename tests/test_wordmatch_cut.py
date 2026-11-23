@@ -297,8 +297,10 @@ def test_the_gin_rummy_job_is_unchanged(monkeypatch):
     assert set(job) == {
         "hook", "hook_start", "hook_dur", "hook_text", "gameplay", "body_start",
         "body_dur", "headline", "beats", "link", "out", "logo", "transition",
-        "brand",
+        "brand", "qr",
     }
+    # Operator 2026-11-23: no QR on any Facebook/Instagram post.
+    assert job["qr"] is False
 
 
 def test_gin_rummy_plans_still_describe_gin_rummy():

@@ -520,7 +520,7 @@ channels:
     # channel and only the caption decision is per-channel. Same split
     # word-match uses.
     link_in_caption: false
-    link_in_first_comment: true
+    link_in_first_comment: false   # operator 2026-11-23: no IG link comment (not clickable); the bio link is enough
     zernio_account_id: "6aabd3448d284ffb210e2af4"
     db_channel_id: 9
 

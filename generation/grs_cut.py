@@ -1,5 +1,5 @@
 """
-The cut lane: hook clip -> real gameplay made vertical -> QR end card.
+The cut lane: hook clip -> real gameplay made vertical -> end card (no QR since 2026-11-23).
 
 ANY ASSET WHOSE RECORD HAS A `video_cut` BLOCK is built here (the stage asks
 `cuts(slug, "video")`). It began as Gin Rummy Super's standing video strategy
@@ -141,7 +141,7 @@ class CutPlan:
             f'with the on-screen text "{self.hook.text}". It then cuts to real '
             f"gameplay: {self.shows}. Headline on screen: \"{self.headline}\"; "
             f"big captions during play: {beats}. It ends on a card reading "
-            f'"{self.end_title}" and "Game link in Bio" with a QR code. '
+            f'"{self.end_title}" and "Game link in Bio". '
             f"The person or animal in the opening clip is stock footage, not a "
             f"player: never describe them as one or quote them."
         )
@@ -389,9 +389,15 @@ def render(
     link: str,
     out: pathlib.Path,
 ) -> dict[str, Any]:
-    """Render one cut to `out` and prove its QR scans to `link`."""
-    if not link:
-        raise CutUnavailable("a cut needs the post's link for its QR code")
+    """
+    Render one cut to `out`, with NO QR code.
+
+    OPERATOR, 2026-11-23, every asset: "in both facebook and instagram posts
+    ... no need to put qr at the end". The renderer's `qr: False` drops both
+    the badge late in the body and the end-card QR, so there is nothing left
+    to scan-test; `verify_qr` stays for the renderer's CLI, which still draws
+    one by default. `link` is kept in the signature so callers do not change.
+    """
     cfg = _config(asset_slug) or {}
     builder = _builder(asset_slug)
     out = pathlib.Path(out).resolve()
@@ -410,6 +416,7 @@ def render(
         "headline": plan.headline,
         "beats": list(plan.beats),
         "link": link,
+        "qr": False,
         "out": str(out),
         "logo": str(logo) if logo.is_file() else None,
         "transition": str(cfg.get("transition") or "fadewhite"),
@@ -428,13 +435,7 @@ def render(
         job["end_title"] = plan.end_title
     if cfg.get("end_bio"):
         job["end_bio"] = str(cfg["end_bio"])
-    result = builder.build(job, argparse.Namespace(keep_temp=False))
-    hook_s = float(result.get("hook_s") or plan.hook_dur)
-    body_s = float(result.get("body_s") or plan.body_dur)
-    seconds = float(result["seconds"])
-    # The end card's middle, and late in the body where the QR badge shows.
-    verify_qr(out, link, at_s=(seconds - 1.2, hook_s + body_s * 0.85))
-    return result
+    return builder.build(job, argparse.Namespace(keep_temp=False))
 
 
 def verify_qr(video: pathlib.Path, link: str, *, at_s: Sequence[float]) -> None:

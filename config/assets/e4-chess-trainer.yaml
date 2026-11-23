@@ -264,7 +264,7 @@ channels:
     status: active
     disclosure_via: caption
     link_in_caption: false
-    link_in_first_comment: true
+    link_in_first_comment: false   # operator 2026-11-23: no IG link comment (not clickable); the bio link is enough
 
 # ------------------------------------------------------------- gameplay
 # REVIEWED 2026-10-25 frame by frame (2 fps). One recording from the operator,
@@ -406,8 +406,9 @@ image_templates:
     coach AI. At most two emoji, only from: ♟️ 🧠 ✨ 🌱, at the end of a line.
     End with one real question the reader would answer in their own words --
     never a request for a one-word reply, a reaction, a mention of another
-    person or a share. The link is posted in the first comment: if a caption
-    points to it, it says "Link in the first comment", never the profile or bio.
+    person or a share. On Facebook the link is posted in the first comment: if
+    a caption points to it, it says "Link in the first comment". On Instagram
+    there is no link comment (operator 2026-11-23): point to "Link in bio".
 
   rule_cards:
     - key: opening_principles

@@ -111,7 +111,14 @@ class AttributionNotConfigured(RuntimeError):
 #: `[M]` -- operator-directed, under test, never encoded as a fact -- which is
 #: why this is a default a channel entry can switch off (`link_in_first_comment:
 #: false`) rather than a rule.
-DEFAULT_FIRST_COMMENT_PLATFORMS = frozenset({"facebook", "instagram"})
+DEFAULT_FIRST_COMMENT_PLATFORMS = frozenset({"facebook"})
+
+#: Platforms that NEVER get a link comment, whatever an asset record says.
+#: OPERATOR, 2026-11-23, every asset: "on all instagram channels ... no need to
+#: put the link in the comment, anyway its not clickable, the link in the bio
+#: (same link always) is enough." Enforced here, after the record is read, so
+#: a channel entry or `campaign_links.in_first_comment` cannot bring it back.
+NO_FIRST_COMMENT_PLATFORMS = frozenset({"instagram"})
 
 
 @dataclasses.dataclass(frozen=True)
@@ -200,7 +207,7 @@ def load_attribution_config(asset_slug: str) -> AttributionConfig:
         )
         if channels
         else DEFAULT_FIRST_COMMENT_PLATFORMS
-    )
+    ) - NO_FIRST_COMMENT_PLATFORMS
 
     return AttributionConfig(
         asset_slug=asset_slug,
@@ -477,7 +484,8 @@ def load_campaign_links(asset_slug: str) -> CampaignLinks | None:
         asset_slug=asset_slug,
         base_urls=bases,
         caption_platforms=frozenset(str(p).lower() for p in block.get("in_caption") or ()),
-        comment_platforms=frozenset(str(p).lower() for p in block.get("in_first_comment") or ()),
+        comment_platforms=frozenset(str(p).lower() for p in block.get("in_first_comment") or ())
+        - NO_FIRST_COMMENT_PLATFORMS,
         caption_pointers={str(k).lower(): str(v) for k, v in (block.get("caption_pointer") or {}).items()},
         lead_in=str(block.get("lead_in") or "Play now:").strip(),
     )

@@ -5,8 +5,8 @@ Pinned against the instructions' own checklist (section 7): the right base
 link per platform, pcn/pscn/pcrn present with pscn from the allowed list, a
 pcrn unique per post, every plain value ^[a-z0-9_]+$, utm_* mirroring
 pcn/pcrn, no other parameters, under 2,000 characters. Plus the placements the
-operator chose: Facebook in the post text, Instagram "Link in bio." with the
-link in the first comment, and one bio link set by hand (no rotation).
+operator chose: Facebook in the post text, Instagram "Link in bio." with NO
+link comment (operator 2026-11-23), and one bio link set by hand (no rotation).
 """
 
 from __future__ import annotations
@@ -61,11 +61,18 @@ def test_facebook_carries_its_own_link_in_the_post_text_and_no_comment():
     assert "Made with AI." in caption                          # REQ-002 untouched
 
 
-def test_instagram_says_link_in_bio_and_puts_its_link_in_the_first_comment():
+def test_instagram_says_link_in_bio_and_posts_no_link_comment():
     caption, comment = _post("instagram")
     assert _links(caption) == [] and "Link in bio." in caption
-    (url,) = _links(comment)
-    _check(url, base=IG, pscn="instagram_comment")
+    assert comment is None
+
+
+def test_in_first_comment_cannot_bring_the_instagram_comment_back(monkeypatch):
+    record = A.compliance.load_asset_record("blitzmate")
+    patched = {**record, "attribution": {**record["attribution"], "campaign_links": {
+        **record["attribution"]["campaign_links"], "in_first_comment": ["instagram"]}}}
+    monkeypatch.setattr(A.compliance, "load_asset_record", lambda _slug: patched)
+    assert _post("instagram")[1] is None
 
 
 def test_the_old_first_comment_pointer_is_removed_from_existing_captions():
@@ -136,5 +143,5 @@ def test_publish_builds_each_channels_text_from_the_post_itself():
     fb_caption, fb_comment = submit._campaign_text_for(Conn("blitzmate"), item, "facebook")
     ig_caption, ig_comment = submit._campaign_text_for(Conn("blitzmate"), item, "instagram")
     assert FB in fb_caption and fb_comment is None
-    assert "Link in bio." in ig_caption and IG in ig_comment
+    assert "Link in bio." in ig_caption and ig_comment is None
     assert submit._campaign_text_for(Conn("ginrummysuper"), item, "facebook") is None

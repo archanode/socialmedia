@@ -322,20 +322,24 @@ def endcard_png(out_png, link, font_path, logo=None, bg=None, title=END_TITLE, b
         y += 96
     y += 25
 
-    # QR panel
-    qr_px = 340
-    qtmp = out_png + ".qr.png"
-    make_qr(link, qtmp, qr_px)
-    q = Image.open(qtmp)
-    panel = 40
-    d.rounded_rectangle([(W - qr_px) / 2 - panel, y, (W + qr_px) / 2 + panel, y + qr_px + 2 * panel + 60],
-                        radius=36, fill=(255, 255, 255, 250), outline=BRAND_GOLD + (255,), width=8)
-    base.alpha_composite(q, ((W - qr_px) // 2, y + panel))
-    sf = font(font_path, 40)
-    s = END_SCAN
-    d.text(((W - d.textlength(s, font=sf)) / 2, y + panel + qr_px + 8), s, font=sf, fill=BRAND_NAVY)
-    y += qr_px + 2 * panel + 60 + 30
-    os.remove(qtmp)
+    # QR panel -- only when a link is given. The pipeline passes none since
+    # 2026-11-23 (operator: no QR at the end of Facebook/Instagram posts).
+    if link:
+        qr_px = 340
+        qtmp = out_png + ".qr.png"
+        make_qr(link, qtmp, qr_px)
+        q = Image.open(qtmp)
+        panel = 40
+        d.rounded_rectangle([(W - qr_px) / 2 - panel, y, (W + qr_px) / 2 + panel, y + qr_px + 2 * panel + 60],
+                            radius=36, fill=(255, 255, 255, 250), outline=BRAND_GOLD + (255,), width=8)
+        base.alpha_composite(q, ((W - qr_px) // 2, y + panel))
+        sf = font(font_path, 40)
+        s = END_SCAN
+        d.text(((W - d.textlength(s, font=sf)) / 2, y + panel + qr_px + 8), s, font=sf, fill=BRAND_NAVY)
+        y += qr_px + 2 * panel + 60 + 30
+        os.remove(qtmp)
+    else:
+        y += 40
 
     # "Game link in Bio" pill (kept above the bottom dead zone)
     bf = font(font_path, 60)
@@ -512,11 +516,14 @@ def build(job: dict, defaults: argparse.Namespace) -> dict:
             beats = json.loads(beats) if beats.strip() else []
         s1, d1 = seg_hook(work, job["hook"], float(g("hook_start", 0)), float(g("hook_dur", 2.8)),
                           job.get("hook_text", ""), fp, float(g("hook_volume", 1.0)))
+        # `qr: false` drops the QR badge and the end-card QR (the pipeline's
+        # setting since 2026-11-23); the CLI default keeps them.
+        link = job.get("link") if job.get("qr", True) else None
         s2, d2 = seg_body(work, job["gameplay"], float(g("body_start", 0)), g("body_dur"),
-                          float(g("zoom", 1.2)), beats, job.get("headline", ""), job.get("link"),
+                          float(g("zoom", 1.2)), beats, job.get("headline", ""), link,
                           fp, float(g("qr_from", 0.55)), float(g("game_volume", 0.9)),
                           crop=job.get("crop"))
-        s3, d3 = seg_end(work, job.get("link", ""), fp, g("logo"), g("endcard_bg"),
+        s3, d3 = seg_end(work, link or "", fp, g("logo"), g("endcard_bg"),
                          float(g("end_dur", 3.0)), g("end_title") or END_TITLE, g("end_bio") or END_BIO)
         total = join(work, s1, d1, s2, d2, s3, d3, job["out"], g("music"),
                      float(g("music_volume", 0.22)), g("transition", "fadewhite"),
