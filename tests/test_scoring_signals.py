@@ -176,9 +176,10 @@ def _seed_engagement_scenario(db, platform="instagram"):
 
 def test_with_the_shipped_weights_engagement_count_moves_the_composite(db):
     """
-    Operator 2026-10-30: reach and the engagement COUNT, half each. The
-    subject is first on reach and last on likes, so the composite is the
-    central blend halved -- reach alone no longer wins the reward.
+    Operator 2026-10-30: reach and the engagement COUNT, half each; re-set
+    2026-11-24 to 0.1 reach / 0.9 engagement. The subject is first on reach
+    and last on likes, so the composite is the central blend at reach's weight
+    only -- reach alone no longer wins the reward.
     """
     subject = _seed_engagement_scenario(db)
     score = score_publication(db, subject, now=NOW, winsorize_fraction=WINSORIZE)
@@ -191,7 +192,12 @@ def test_with_the_shipped_weights_engagement_count_moves_the_composite(db):
         + scoring.COMPOSITE_WEIGHTS["trend"] * 1.0
     )
     # 10 likes against 50 and 90 ranks last: engagement count percentile 0.0.
-    assert score.composite_score == 0.5 * central + 0.5 * 0.0
+    w = COMPOSITE_SIGNAL_WEIGHTS
+    assert score.composite_score == pytest.approx(
+        w[SIGNAL_CENTRAL_METRIC_RANK] * central
+        + w[scoring.SIGNAL_ENGAGEMENT_COUNT_PERCENTILE] * 0.0
+    )
+    assert score.composite_score < 0.5 * central
 
     # Engagement 10/1000 against comparators at 0.5 and 0.45 ranks LAST.
     assert score.engagement is not None and score.engagement.value == 0.01
@@ -266,7 +272,9 @@ def test_a_nonzero_weight_is_a_data_change_that_moves_the_composite(db):
 def test_the_shipped_weights_are_reach_and_engagement_count(db):
     """
     The governance surface itself. Operator 2026-10-30 ("more likes and
-    comments for each post"): reach and the engagement COUNT, half each. The
+    comments for each post"): reach and the engagement COUNT, half each;
+    re-set 2026-11-24 to 0.1 reach / 0.9 engagement ("any likes shares or
+    comments"). The
     rate and clicks stay UNSET, which is what makes "an unset key means 0.0"
     the load-bearing rule rather than a redundancy. A future hand changing a
     number here is making a governance decision and this test makes them say so.
@@ -274,8 +282,8 @@ def test_the_shipped_weights_are_reach_and_engagement_count(db):
     from learning.scoring import SIGNAL_ENGAGEMENT_COUNT_PERCENTILE
 
     assert COMPOSITE_SIGNAL_WEIGHTS == {
-        SIGNAL_CENTRAL_METRIC_RANK: 0.5,
-        SIGNAL_ENGAGEMENT_COUNT_PERCENTILE: 0.5,
+        SIGNAL_CENTRAL_METRIC_RANK: 0.1,
+        SIGNAL_ENGAGEMENT_COUNT_PERCENTILE: 0.9,
     }
     assert SIGNAL_ENGAGEMENT_RATE_PERCENTILE not in COMPOSITE_SIGNAL_WEIGHTS
     assert SIGNAL_CLICKS_PER_REACH_PERCENTILE not in COMPOSITE_SIGNAL_WEIGHTS

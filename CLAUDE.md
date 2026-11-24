@@ -320,8 +320,9 @@ the "mark and keep" scoring decision: `publish/share_queue.py` and `.planning/PL
 **Engagement audit (2026-10-30).** The provider's `comments` metric counts our OWN first comment (the
 install link), so it is never engagement: scoring reads audience comments from `own_post_comments`
 (`learning.scoring.AUDIENCE_COMMENTS_FIELD`), filled by the live Zernio comment transport
-(`community/zernio_comments.py`, own comments dropped). The reward is 0.5 reach + 0.5 engagement COUNT
-(`COMPOSITE_SIGNAL_WEIGHTS`, operator's call for "more likes and comments"). Replies run in `dry_run`
+(`community/zernio_comments.py`, own comments dropped). The reward is 0.9 engagement COUNT + 0.1 reach
+(`COMPOSITE_SIGNAL_WEIGHTS`; operator 2026-11-24, "any likes shares or comments" -- reach stays
+only as the tie-breaker and cannot go to zero). Replies run in `dry_run`
 until the operator flips `comment_replies.mode` in invariants. Follower counts are read daily from Zernio
 `GET /v1/accounts`. Compound `time_block` labels are parsed to hours (`strategy.allocator`); they had all
 posted at 13:00. `community/first_comment_check.py` verifies every FB/IG post's link comment landed and
@@ -359,9 +360,11 @@ deviate.**
 
 ## Open items
 
-- **Desktop-only vs a $6–12/month VPS control plane** — operator's call, not yet made. Affects
-  Phase 1 directly. If desktop-only, state-machine resume is mandatory rather than nice-to-have,
-  because Windows Update will reboot the machine without asking.
+- ~~**Desktop-only vs a $6–12/month VPS control plane**~~ **DECIDED 2026-11-24: desktop-only**
+  (operator). State-machine resume is therefore mandatory, not nice-to-have: Windows Update will
+  reboot the machine without asking. Do not propose a VPS again unless the operator raises it.
+- **Oliver's video lane: DECIDED 2026-11-24, not built** (operator). `oliver-vip-gin` stays
+  without a video lane; do not build one unless the operator asks.
 - ~~**Per-asset budget allocation** — blocked on the asset roster existing.~~ **RESOLVED for the
   first asset 2026-09-01:** `monthly_budget_cap: 500 EUR` in `config/assets/ginrummysuper.yaml`.
   Still open for every asset added later.

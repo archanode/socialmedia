@@ -63,6 +63,7 @@ import logging
 import os
 import pathlib
 import shutil
+import tempfile
 from decimal import Decimal
 from typing import Any, Callable, Sequence
 
@@ -2282,7 +2283,15 @@ def _build_template_item(
         built = grs_image_lane.build(
             kit, asset_slug=asset_slug, template=template, key=key,
             content_format=content_format,
-            work=pathlib.Path(work_dir or ".") / f"tpl-{item['id']}",
+            # Scratch only: the finished slides are copied to ProgramData by
+            # `generate_template_variant`, refusals by `_preserve_refused_variant`.
+            # Was `work_dir or "."`, which put 395 `tpl-<id>/` folders (266 MB,
+            # 2026-10-06..11-22) in the service's working directory -- the repo.
+            work=(
+                pathlib.Path(work_dir) / f"tpl-{item['id']}"
+                if work_dir
+                else pathlib.Path(tempfile.mkdtemp(prefix=f"tpl-{item['id']}-"))
+            ),
         )
     except Exception as exc:  # noqa: BLE001 -- one item's problem, not the tick's
         conn.execute(

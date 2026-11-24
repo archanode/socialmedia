@@ -382,9 +382,16 @@ AS_OF_MARGIN_DAYS = DAILY_MARGIN_DAYS
 #: keeps the other half: on pages this small most counts are 0, the ties split
 #: at mid-rank, and reach is what separates them. 0.5/0.5 is a governance
 #: choice, not a measurement; nothing ranks these signals.
+#:
+#: RE-SET 2026-11-24 by the operator, 0.5/0.5 -> 0.1/0.9: success while
+#: audiences are tiny is "any likes shares or comments". Engagement COUNT now
+#: carries the reward. Reach keeps 0.1 only as the tie-breaker: it cannot go to
+#: zero (the assert below -- it is the one signal every scored post has), and
+#: with most counts at 0 it is what still separates the tied posts. Still a
+#: governance choice, not a measurement.
 COMPOSITE_SIGNAL_WEIGHTS: dict[str, float] = {
-    "central_metric_rank": 0.5,
-    "engagement_count_percentile": 0.5,
+    "central_metric_rank": 0.1,
+    "engagement_count_percentile": 0.9,
 }
 
 #: The three signal-family names, spelled once. Keys into
