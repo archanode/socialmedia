@@ -577,3 +577,29 @@ def test_a_platform_down_for_every_verb_spends_and_records_nothing(
     assert (
         conn.execute("SELECT count(*) FROM generation_jobs").fetchone()[0] == 0
     ), "nothing was attempted, so nothing should be recorded"
+
+
+def test_an_nsfw_refusal_is_terminal_not_still_running():
+    """
+    `nsfw` was OBSERVED live (2026-11-24, generation_job 1289): the provider's
+    content filter refused the render and returned `status: nsfw` with no
+    result. Read as still running, the row stayed `running` for five days and
+    blocked every safe restart. It has to end the poll, and as a non-success.
+    """
+    from generation import pipeline
+    from generation.higgsfield_cli import SUCCESS_STATUS, TERMINAL_STATUSES
+
+    assert "nsfw" in TERMINAL_STATUSES
+    assert SUCCESS_STATUS != "nsfw"
+
+    class _Refused:
+        calls = 0
+
+        def poll(self, job_id):
+            self.calls += 1
+            return {"id": job_id, "status": "nsfw", "result_url": None}
+
+    port = _Refused()
+    record = pipeline._poll_until_done(port, "job-x", timeout_s=5, interval_s=0, sleep=lambda s: None)
+    assert record["status"] == "nsfw"
+    assert port.calls == 1

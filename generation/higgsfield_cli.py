@@ -105,7 +105,13 @@ _REDACTION = "[redacted]"
 #: TERMINAL_STATUSES" as still-running and is bounded by a timeout rather than
 #: by faith in a status list -- an unrecognised status must not be mistaken for
 #: a failure the API never reported. Add to these only from a real observation.
-TERMINAL_STATUSES = frozenset({"completed", "failed", "canceled", "cancelled"})
+#:
+#: `nsfw` IS OBSERVED (2026-11-24, live): job ed3cd4ab-... (generation_job 1289,
+#: Nano Banana Pro) was refused by the provider's content filter on 2026-11-19
+#: with `status: nsfw` and `result_url: null`. Not being in this set left the row
+#: `running` for five days and blocked every safe restart. It is a definite
+#: non-success, so it raises `GenerationFailed` like `failed` does.
+TERMINAL_STATUSES = frozenset({"completed", "failed", "canceled", "cancelled", "nsfw"})
 SUCCESS_STATUS = "completed"
 
 _DEFAULT_TIMEOUT_S = 180
