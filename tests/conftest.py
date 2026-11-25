@@ -120,6 +120,10 @@ B5_TABLES = (
     # Migration 040 (2026-11-22 rescore): shared-day readings moved out of
     # metrics_timeseries. FK-attached to publications; named for the same reason.
     "metrics_timeseries_quarantine",
+    # Migration 041 (2026-11-25 family pooling): label->family assignments.
+    # A leftover row would give the next test's pooled read family mass it
+    # never seeded.
+    "attribute_families",
     # Phase 8's synthetic verdicts (migration 018). Listed in the same commit
     # that creates the table, for the reason `strategy_freezes` and
     # `posterior_folds` above give: it is FK-attached to `content_variants` so

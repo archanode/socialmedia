@@ -303,6 +303,43 @@ def next_version(
     return int(row[0])
 
 
+def _record_label_families(
+    conn: Any, *, asset_id: int, constraints: Any, strategy_id: int
+) -> None:
+    """
+    Store the SMM's declared hook/topic families (operator 2026-11-25).
+
+    `constraints` has already been validated, so a family map here covers its
+    labels exactly and names only closed-list families. A strategy without the
+    maps (older prompt, or a non-channel level) writes nothing. An operator
+    assignment is never overwritten; a disagreement is logged so it is seen.
+    """
+    vocabulary = constraints.get("vocabulary") if isinstance(constraints, dict) else None
+    if not isinstance(vocabulary, dict):
+        return
+    from learning.families import SOURCE_SMM, write_family_assignments
+
+    for key, column in (("hook_family", "hook_type"), ("topic_family", "topic_cluster")):
+        declared = vocabulary.get(key)
+        if not isinstance(declared, dict) or not declared:
+            continue
+        outcome = write_family_assignments(
+            conn, asset_id=asset_id, attribute=column,
+            assignments={str(k): str(v) for k, v in declared.items()},
+            source=SOURCE_SMM,
+        )
+        if outcome["written"] or outcome["kept_operator"]:
+            log_event(
+                conn,
+                "strategy.label_families_written",
+                strategy_id=strategy_id,
+                asset_id=asset_id,
+                attribute=column,
+                written=outcome["written"],
+                kept_operator_assignment=outcome["kept_operator"],
+            )
+
+
 def insert_strategy(
     conn: Any,
     *,
@@ -362,6 +399,9 @@ def insert_strategy(
             run_id,
         ),
     ).fetchone()[0]
+
+    _record_label_families(conn, asset_id=asset_id, constraints=constraints,
+                           strategy_id=int(strategy_id))
 
     log_event(
         conn,

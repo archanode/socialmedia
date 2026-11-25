@@ -330,6 +330,19 @@ re-posts it once; ClickBid's went missing for 4 days behind a Facebook identity 
 which only the operator can clear in the app. `attribution.comment_pointer` adds the "link is in the first
 comment" caption line (ClickBid).
 
+**Cross-brand family pooling of hooks and topics (migration 041, operator 2026-11-25).** Exact-label
+pooling did almost nothing for `hook_type`/`topic_cluster` (39 hook labels across 6 brands, 6 shared; 46
+topics, 1 shared), so each label now belongs to a FAMILY from the closed list in
+`config/learning_families.yaml`, stored in `attribute_families`. The SMM declares families for labels it
+invents (`ChannelVocabulary.hook_family`/`topic_family`, written by `strategy.insert_strategy`); the
+operator's backfill is never overwritten by it. `read_pooled_posterior` borrows from family siblings at
+`pooling_family_factor` (0.5, pinned; x the genre factor across genres), only into the part of the
+`pooling_shrinkage_k` cap exact labels left, and never into `n_obs`, so REQ-005/006 see no borrowed data.
+Factor 0 == the old reader, byte for byte. The family claim is `[M]`: the learning stage reports
+`family_coherence` / `learning.family_incoherent` **report-only until ~2026-12-25**, then the operator
+decides. Plan: `.planning/PLAN-cross-brand-family-pooling.md`; tests: `tests/test_family_pooling.py`;
+preview: `python -m ops.family_pooling_preview`; seed: `python -m ops.seed_attribute_families --apply`.
+
 ## Build order is not negotiable
 
 Phases 1–7 in `.planning/ROADMAP.md`, verbatim from `GSD_KICKOFF.md` §4.

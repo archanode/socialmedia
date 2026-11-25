@@ -473,6 +473,33 @@ def _incumbent_vocabulary_block(vocabulary: dict[str, Any] | None) -> list[str]:
     ]
 
 
+def _family_lines() -> list[str]:
+    """
+    The `hook_family` / `topic_family` instruction, with the closed family list.
+
+    Operator 2026-11-25 (.planning/PLAN-cross-brand-family-pooling.md): the
+    SMM declares a family for each hook and topic label it names, so brands can
+    pool what they learn about similar labels. Static per config file, so it
+    sits in the cacheable part of the prompt.
+    """
+    from learning.families import family_definitions
+
+    lines: list[str] = []
+    for key, column in (("hook_family", "hook_type"), ("topic_family", "topic_cluster")):
+        defs = family_definitions(column)
+        listed = "; ".join(f"`{name}` ({text})" for name, text in defs.items())
+        lines.append(
+            f"`{key}`: an object mapping EVERY value in `{column}` to ONE "
+            f"family from this closed list -- every value covered, nothing "
+            f"extra, no other family names: {listed}. Pick the family that "
+            f"says what the label IS; your other brands' labels in the same "
+            f"family are what this channel will learn from while its own "
+            f"evidence is thin, so a wrong family borrows the wrong lesson. "
+            f"Keep a carried-forward value's family unless it was wrong."
+        )
+    return lines
+
+
 def _narrative_budget_line() -> str:
     """
     The `narrative` character budget, stated where the model can still act.
@@ -983,6 +1010,7 @@ def cascade_channel_level(
         "fed back to you in the playbook. What you are fixing now is only "
         "what your own labels MEAN, so that a post recorded as evening "
         "actually goes out in the evening.",
+        *_family_lines(),
         "`format_lanes`: an object mapping EVERY value in `format` to "
         "either \"image\" or \"video\" -- exactly those two strings, "
         "every format covered, nothing extra. This is which generator "

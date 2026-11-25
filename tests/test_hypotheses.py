@@ -502,10 +502,17 @@ def test_the_vocabulary_columns_are_exactly_the_categorical_attribute_columns():
     # pairwise design raised `KeyError: 0` trying to index a Mapping's levels.
     # Widening this set is the RATIFICATION of that decision, not a way past
     # the alarm.
+    #
+    # `hook_family` / `topic_family` joined 2026-11-25 (family pooling): the
+    # family each hook/topic label belongs to -- metadata about two vocabularies,
+    # read by learning/families.py, never categories the design balances. Both
+    # are in `_NON_COLUMN_FIELDS`; this widening ratifies that.
     assert tuple(vocabulary.columns()) == ATTRIBUTE_COLUMNS
     assert set(vocabulary.model_dump()) - set(ATTRIBUTE_COLUMNS) == {
         "format_lanes",
         "time_block_hour",
+        "hook_family",
+        "topic_family",
     }, (
         "a NEW field reached ChannelVocabulary without a decision about "
         "whether it is an attribute column; see columns() and _NON_COLUMN_FIELDS"

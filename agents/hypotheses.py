@@ -731,6 +731,58 @@ class ChannelVocabulary(StageOutput):
     validator below holds it to the same exactness as `format_lanes`.
     """
 
+    hook_family: Mapping[NonBlank, NonBlank] = Field(default_factory=dict)
+    """
+    Which FAMILY each `hook_type` value belongs to, from the closed list in
+    `config/learning_families.yaml` (operator 2026-11-25).
+
+    THE AGENT THAT INVENTS A HOOK LABEL DECLARES ITS FAMILY -- `format_lanes`'
+    argument once more. Cross-brand pooling matched exact labels only, and the
+    SMM writes `question`, `question_first` and `challenge_question` for what is
+    plausibly one idea, so they never pooled. Only the inventor knows what its
+    label means; `strategy.insert_strategy` stores the answer in
+    `attribute_families`, and `read_pooled_posterior` borrows from family
+    siblings at `pooling_family_factor`. A PRIOR, not a finding: the family
+    never counts as evidence. OPTIONAL for `time_block_hour`'s reason (stored
+    strategies re-validate on every calendar build); when given it must cover
+    `hook_type` exactly.
+    """
+
+    topic_family: Mapping[NonBlank, NonBlank] = Field(default_factory=dict)
+    """The same as `hook_family`, for `topic_cluster`."""
+
+    @model_validator(mode="after")
+    def _families_cover_labels_exactly(self) -> "ChannelVocabulary":
+        from learning.families import family_definitions
+
+        for field, column in (("hook_family", "hook_type"), ("topic_family", "topic_cluster")):
+            declared_map = getattr(self, field)
+            if not declared_map:
+                continue
+            declared = set(declared_map)
+            labels = set(getattr(self, column))
+            missing = sorted(labels - declared)
+            extra = sorted(declared - labels)
+            if missing or extra:
+                raise ValueError(
+                    f"{field}, when given, must name a family for every "
+                    f"{column} and nothing else. "
+                    + (f"No family declared for: {missing}. " if missing else "")
+                    + (f"Family declared for absent label(s): {extra}. " if extra else "")
+                )
+            closed = family_definitions(column)
+            unknown = sorted(
+                f"{label}={family}" for label, family in declared_map.items()
+                if family not in closed
+            )
+            if unknown:
+                raise ValueError(
+                    f"{field} may only use the families {sorted(closed)}; "
+                    f"unknown: {unknown}. A new family is an operator edit to "
+                    f"config/learning_families.yaml first."
+                )
+        return self
+
     @model_validator(mode="after")
     def _story_types_are_known(self) -> "ChannelVocabulary":
         unknown = sorted(set(self.story_type) - set(STORY_TYPES))
@@ -801,7 +853,9 @@ class ChannelVocabulary(StageOutput):
     #: design as categories. Adding `time_block_hour` and forgetting this line
     #: raised `KeyError: 0` out of the design loop, which is the failure mode
     #: this set exists to prevent, demonstrated.
-    _NON_COLUMN_FIELDS = frozenset({"format_lanes", "time_block_hour"})
+    _NON_COLUMN_FIELDS = frozenset(
+        {"format_lanes", "time_block_hour", "hook_family", "topic_family"}
+    )
 
     #: Columns assigned OUTSIDE the six-column balanced design. `story_type`
     #: is nested in the video lane, so balancing it across every slot would

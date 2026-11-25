@@ -71,6 +71,8 @@ RATIFIED: dict[str, object] = {
     # Added 2026-10-25 with per-brand pooling (operator decision 3, "discount
     # across genres"). [ASSUMED] -- the operator chose the discount, not 0.25.
     "pooling_cross_genre_factor": 0.25,
+    # Added 2026-11-25 with family pooling; operator confirmed 0.5 ("2 0.5").
+    "pooling_family_factor": 0.5,
     "step_change_sensitivity": 4.0,
     "step_change_freeze_cycles": 4,
     "competitor_prior_weight": 3,

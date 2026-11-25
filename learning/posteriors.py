@@ -110,6 +110,8 @@ __all__ = [
     "credible_interval",
     "make_confidence_bandit",
     "read_pooled_posterior",
+    "asset_belief_keys_for",
+    "family_member_own_counts",
     "read_posterior",
     "seed_prior",
     "shrinkage_weight",
@@ -1044,6 +1046,20 @@ class PooledPosterior:
     k: float
     cross_genre_factor: float
     genre: str | None
+    #: FAMILY borrowing (operator 2026-11-25, `learning/families.py`). Zero /
+    #: None when the label has no family, the factor is 0, or the attribute has
+    #: no families. Included in `prior_pseudo_obs`; never in `n_obs`.
+    family: str | None = None
+    m_family_within: float = 0.0
+    m_family_cross: float = 0.0
+    #: Sibling labels' own observations behind each half, before the cap.
+    n_family_within: int = 0
+    n_family_cross: int = 0
+    family_factor: float = 0.0
+
+    @property
+    def m_family(self) -> float:
+        return self.m_family_within + self.m_family_cross
 
     @property
     def own_n(self) -> int:
@@ -1066,9 +1082,24 @@ def read_pooled_posterior(
     genres: Mapping[int, str | None],
     k: float | None = None,
     cross_genre_factor: float | None = None,
+    families: Mapping[tuple[int, str, str], str | None] | None = None,
+    family_factor: float | None = None,
 ) -> PooledPosterior | None:
     """
     The brand's belief, pooled with the other brands'. See the block above.
+
+    FAMILIES (operator 2026-11-25, `learning/families.py`). For `hook_type` and
+    `topic_cluster`, the label also borrows from its family SIBLINGS -- other
+    labels in the same family, on other brands AND on this brand -- at
+    `pooling_family_factor` (x the genre factor across genres), and only into
+    the part of the `k` cap the exact-label borrowing left unfilled. Counted
+    in cap SLOTS, so exact + family slots <= k and borrowed mass <= k. This
+    brand's own siblings count as within-genre (same audience). Sibling
+    evidence is prior only: `n_obs` stays this label's own count, so
+    `own_evidence` -- REQ-005 eligibility, REQ-006 validation -- sees none of
+    it. `families` is `learning.families.family_map(conn)`; pass it in a loop
+    (read once). Omitted, it is read here. A factor of 0, an unmapped label or
+    a NULL family reproduces the exact-label reader byte for byte.
 
     `None` when the brand holds no row for this belief: missing is not zero,
     and a pooled record with nothing of the brand's own in it is the portfolio
@@ -1127,9 +1158,21 @@ def read_pooled_posterior(
     p_within = (pa + s_w) / (pa + pb + n_w)
     p_cross = (pa + s_c) / (pa + pb + n_c)
     m_within = min(resolved_k, float(n_w))
-    m_cross = rho * min(resolved_k - m_within, float(n_c))
+    cross_slots = min(resolved_k - m_within, float(n_c))
+    m_cross = rho * cross_slots
     m = m_within + m_cross
-    p = (m_within * p_within + m_cross * p_cross) / m if m > 0 else 0.0
+    weighted = m_within * p_within + m_cross * p_cross
+
+    fam = _family_borrowing(
+        conn, asset_id=asset_id, attribute=attribute, value=value,
+        genre=genre, genres=genres, families=families,
+        family_factor=family_factor, rho=rho,
+        budget=resolved_k - m_within - cross_slots, pa=pa, pb=pb,
+    )
+    if fam is not None:
+        m = m + fam["m_w"] + fam["m_c"]
+        weighted = weighted + fam["m_w"] * fam["p_w"] + fam["m_c"] * fam["p_c"]
+    p = weighted / m if m > 0 else 0.0
 
     prior_alpha = 1.0 + m * p
     prior_beta = 1.0 + m * (1.0 - p)
@@ -1155,7 +1198,99 @@ def read_pooled_posterior(
         k=resolved_k,
         cross_genre_factor=rho,
         genre=genre,
+        **({} if fam is None else {
+            "family": fam["family"],
+            "m_family_within": fam["m_w"],
+            "m_family_cross": fam["m_c"],
+            "n_family_within": fam["n_w"],
+            "n_family_cross": fam["n_c"],
+            "family_factor": fam["factor"],
+        }),
     )
+
+
+def _family_borrowing(
+    conn: psycopg.Connection,
+    *,
+    asset_id: int,
+    attribute: str,
+    value: str,
+    genre: str | None,
+    genres: Mapping[int, str | None],
+    families: Mapping[tuple[int, str, str], str | None] | None,
+    family_factor: float | None,
+    rho: float,
+    budget: float,
+    pa: float,
+    pb: float,
+) -> dict[str, Any] | None:
+    """
+    The family half of a pooled prior, or None when there is none to add.
+
+    None (not zeros) whenever the label has no family, the factor is 0 or the
+    cap is already full, so the caller's arithmetic is untouched -- that is
+    what makes "factor 0 == the exact-label reader" byte-identical.
+    """
+    from learning.families import FAMILY_ATTRIBUTES, family_map
+
+    if attribute not in FAMILY_ATTRIBUTES or budget <= 0:
+        return None
+    if family_factor is None:
+        from config.settings import get_pooling_family_factor
+
+        family_factor = get_pooling_family_factor()
+    phi = float(family_factor)
+    if not math.isfinite(phi) or not (0.0 <= phi <= 1.0):
+        raise ValueError(f"family_factor must be in [0, 1]; got {phi!r}.")
+    if phi == 0.0:
+        return None
+    if families is None:
+        families = family_map(conn)
+    family = families.get((int(asset_id), attribute, value))
+    if family is None:
+        return None
+    # Siblings: same attribute and family, a DIFFERENT label (the same label on
+    # another brand is exact-label evidence, already counted above).
+    siblings = {
+        (a, v) for (a, attr, v), f in families.items()
+        if attr == attribute and f == family and v != value
+    }
+    if not siblings:
+        return None
+    rows = conn.execute(
+        "SELECT asset_id, value, alpha - prior_alpha, beta - prior_beta, n_obs "
+        "FROM posteriors WHERE scope = 'asset' AND attribute = %s "
+        "AND value = ANY(%s)",
+        (attribute, sorted({v for _, v in siblings})),
+    ).fetchall()
+    s_w = f_w = s_c = f_c = 0.0
+    n_w = n_c = 0
+    for other_id, label, s, f, n in rows:
+        if (int(other_id), str(label)) not in siblings:
+            continue
+        same_audience = int(other_id) == int(asset_id) or (
+            genre is not None and genres.get(int(other_id)) == genre
+        )
+        if same_audience:
+            s_w, f_w, n_w = s_w + float(s), f_w + float(f), n_w + int(n)
+        else:
+            s_c, f_c, n_c = s_c + float(s), f_c + float(f), n_c + int(n)
+    slots_w = min(budget, float(n_w))
+    slots_c = min(budget - slots_w, float(n_c))
+    m_w = phi * slots_w
+    m_c = phi * rho * slots_c
+    if m_w + m_c <= 0:
+        return None
+    return {
+        "family": family,
+        "factor": phi,
+        "m_w": m_w,
+        "m_c": m_c,
+        "n_w": n_w,
+        "n_c": n_c,
+        "p_w": (pa + s_w) / (pa + pb + n_w),
+        "p_c": (pa + s_c) / (pa + pb + n_c),
+    }
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1232,6 +1367,49 @@ def global_belief_keys(conn: psycopg.Connection) -> tuple[tuple[str, str], ...]:
         "WHERE scope = 'global' ORDER BY attribute, value"
     ).fetchall()
     return tuple((str(attribute), str(value)) for attribute, value in rows)
+
+
+def asset_belief_keys_for(
+    conn: psycopg.Connection, attributes: Sequence[str]
+) -> tuple[tuple[int, str, str], ...]:
+    """
+    Every brand's belief keys for some attributes, as (asset_id, attribute,
+    value) -- keys only, `asset_belief_keys`' contract across all brands.
+    Family pooling (2026-11-25) uses it to find unmapped labels and to walk
+    beliefs for the before/after preview.
+    """
+    rows = conn.execute(
+        "SELECT asset_id, attribute, value FROM posteriors "
+        "WHERE scope = 'asset' AND attribute = ANY(%s) "
+        "ORDER BY asset_id, attribute, value",
+        (list(attributes),),
+    ).fetchall()
+    return tuple((int(a), str(attr), str(v)) for a, attr, v in rows)
+
+
+def family_member_own_counts(
+    conn: psycopg.Connection,
+) -> tuple[tuple[str, str, int, str, float, float, int], ...]:
+    """
+    Each family member's OWN evidence (prior subtracted) for the coherence
+    report (`learning.families.family_coherence`, operator 2026-11-25):
+    (attribute, family, asset_id, value, own_successes, own_failures, n_obs).
+
+    Own counts only -- no blended alpha/beta and no posterior_prob leave this
+    module (REQ-006). Labels with a NULL family are not members.
+    """
+    rows = conn.execute(
+        "SELECT f.attribute, f.family, f.asset_id, f.value, "
+        "       p.alpha - p.prior_alpha, p.beta - p.prior_beta, p.n_obs "
+        "FROM attribute_families f JOIN posteriors p "
+        "  ON p.scope = 'asset' AND p.asset_id = f.asset_id "
+        " AND p.attribute = f.attribute AND p.value = f.value "
+        "WHERE f.family IS NOT NULL ORDER BY 1, 2, 3, 4"
+    ).fetchall()
+    return tuple(
+        (str(attr), str(fam), int(a), str(v), float(s), float(f), int(n))
+        for attr, fam, a, v, s, f, n in rows
+    )
 
 
 def backfill_asset_level(
@@ -1397,7 +1575,9 @@ def exploit_tilt_shares(
     numbers here are the same ones the playbook shows.
     """
     from learning.evidence import evidence_verdict, own_evidence
+    from learning.families import family_map
 
+    families = family_map(conn)  # once per brand, not per level
     shares: dict[str, tuple[TiltLevel, ...]] = {}
     for column, levels in levels_by_column.items():
         levels = [str(v) for v in levels]
@@ -1407,7 +1587,8 @@ def exploit_tilt_shares(
         info: dict[str, dict[str, Any]] = {}
         for value in levels:
             pooled = read_pooled_posterior(
-                conn, asset_id=asset_id, attribute=column, value=value, genres=genres
+                conn, asset_id=asset_id, attribute=column, value=value,
+                genres=genres, families=families,
             )
             if pooled is None:
                 info[value] = {"n": 0, "rec": None, "met": False, "ci": (None, None)}

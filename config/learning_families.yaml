@@ -1,0 +1,160 @@
+# Label families for cross-brand pooling of hook_type and topic_cluster.
+#
+# OPERATOR-APPROVED 2026-11-25 (.planning/PLAN-cross-brand-family-pooling.md §6,
+# "1 yes"). Read by learning/families.py.
+#
+# WHY. Pooling across brands (learning.posteriors.read_pooled_posterior) matched
+# EXACT labels only, and the SMM invents labels per channel: on 2026-11-25 there
+# were 39 hook labels across 6 brands with 6 shared, and 46 topic labels with 1
+# shared. A family lets `challenge_question` borrow from `question` at a discount
+# (`pooling_family_factor` in invariants.yaml).
+#
+# [M], NOT A FACT: "labels in one family perform alike" is a prior the system
+# tests. The learning stage reports per-family coherence every run
+# (`learning.family_incoherent`); report-only until ~2026-12-25, then the
+# operator decides whether incoherent families stop pooling.
+#
+# `families`: the CLOSED list per attribute. The SMM must pick from these when it
+#   declares `hook_family` / `topic_family` for a label it invents; the
+#   definitions are quoted into its prompt. Adding a family is an operator edit.
+# `backfill`: the approved assignment for every label that existed on
+#   2026-11-25, by brand slug. Seeded once into `attribute_families` by
+#   `python -m ops.seed_attribute_families`. `null` = deliberately no family
+#   (borrows exact-label only).
+
+families:
+  hook_type:
+    question: opens by asking the viewer something
+    scenario: sets up a situation or story beat
+    reaction: opens on an emotional reaction
+    teach: gives a tip, rule or principle
+    how_it_works: explains a mechanic or process step
+    statement: a plain declarative opener
+    reassure: names a worry or sets honest expectations
+    game_moment: opens on a live in-game moment
+  topic_cluster:
+    learn: getting better at the game
+    compete: playing against someone
+    progress: collections, albums, completion
+    trust: fairness, transparency, proof
+    belonging: culture, memory, community, "this is for you"
+    whats_new: features, events, offers
+    trivia: facts about the game
+    how_it_works: the product mechanic itself
+
+backfill:
+  ginrummysuper:
+    hook_type:
+      question: question
+      scenario_setup: scenario
+      callback: scenario
+      reaction: reaction
+      shock_reaction: reaction
+      tip: teach
+      tip_statement: teach
+      myth_bust: teach
+      process_step: how_it_works
+      phone_close_up_tap: game_moment
+      # Hook-CLIP names written into the hook_type column (n = 0); not hook
+      # types. The writer is fixed separately (plan §7.5).
+      cozy_coffee_morning: null
+      dog_reaction: null
+      cat_peekaboo: null
+    topic_cluster:
+      rules_strategy: learn
+      play_smarter: learn
+      how_to_play_basics: learn
+      rules_education: learn
+      collections: progress
+      card_culture: belonging
+      table_talk: belonging
+      community_moment: belonging
+      whats_on: whats_new
+      feature_highlight: whats_new
+      game_trivia: trivia
+  oliver-vip-gin:
+    hook_type:
+      question_first: question
+      choice_question: question
+      memory_question: question
+      scenario_setup: scenario
+      statement_first: statement
+      round_outcome_statement: statement
+    topic_cluster:
+      discard_choice: learn
+      knock_vs_gin_debate: compete
+      collections_guide: progress
+      collection_completion: progress
+      card_hunt_moment: progress
+      card_hunt_guide: progress
+      missions_guide: progress
+      kitchen_table_memory: belonging
+      who_taught_you: belonging
+      evergreen_feature_note: whats_new
+      always_on_vip_features: whats_new
+      vip_store_tip: whats_new
+      oliver_weekly_note: whats_new
+      super_gin_moment: whats_new
+      card_trivia: trivia
+  word-match:
+    hook_type:
+      challenge_question: question
+      letter_set_question: question
+      scenario_setup: scenario
+      reaction: reaction
+      word_choice_statement: statement
+      round_outcome_statement: statement
+      letter_set_open: game_moment
+      word_reveal: game_moment
+      opponent_move: game_moment
+    topic_cluster:
+      letter_set_craft: learn
+      duel_round: compete
+      single_round_duel: compete
+      letter_set_word_choice: compete
+      album_and_map: progress
+      sticker_album_or_leaderboard_progress: progress
+      transparency: trust
+  blitzmate:
+    hook_type:
+      question: question
+      position_question: question
+      task_line: scenario
+      clock_beat: game_moment
+      real_opponents_open: game_moment
+    topic_cluster:
+      skill: learn
+      challenge_a_friend: compete
+      speed_chess_moments: compete
+      fair_play_and_server_clock: trust
+  e4-chess-trainer:
+    hook_type:
+      question: question
+      position_prompt: question
+      one_principle: teach
+      plain_statement: statement
+      reassurance: reassure
+      common_worry: reassure
+      parent_note: reassure
+      position_on_board: game_moment
+    topic_cluster:
+      chess_learning: learn
+      learn_one_thing: learn
+      calm_puzzles: learn
+      adults_can_learn: belonging
+      no_shame_learning: belonging
+      for_parents: belonging
+  clickbid:
+    hook_type:
+      question: question
+      process_step: how_it_works
+      process_fact: how_it_works
+      mechanic_step: how_it_works
+      plain_statement: statement
+      expectation_setting: reassure
+      honest_scale_line: reassure
+    topic_cluster:
+      the_mechanic: how_it_works
+      honest_scale: trust
+      transparency: trust
+      proof: trust

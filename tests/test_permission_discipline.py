@@ -1332,22 +1332,9 @@ def test_the_production_scan_covers_the_modules_it_claims_to():
 #: an equality rather than a subset check, so a directory can only leave the
 #: scans by somebody writing down why.
 NON_PRODUCTION_DIRS: dict[str, str] = {
-    "clickbid": (
-        "OPERATOR-SUPPLIED BRAND MATERIAL for the clickbid asset, dropped in "
-        "the tree on 2026-09-17: brand.yaml, the logo PNG, the project brief, "
-        "and a brand kit. It is an INPUT directory, the same kind of thing as "
-        "`guides/`, and it holds exactly one .py -- "
-        "`clickbid-brand-kit/build_logo.py`, a one-shot script that draws the "
-        "logo lockup with fontTools and cairosvg. Checkable grounds, both "
-        "verified rather than asserted: nothing in the repository imports it "
-        "(no `build_logo` reference exists outside that folder), and it imports "
-        "no SDK, no database and no connector -- it reads a font and writes an "
-        "SVG. There is nothing here for the REQ-003 engagement scan, the "
-        "REQ-010 permission-mode scan or the SQL-composition scan to find.\n\n"
-        "If this directory ever grows a module the pipeline imports, it stops "
-        "being material and becomes a package -- move it into one and delete "
-        "this entry rather than widening the reason."
-    ),
+    # `clickbid` (operator brand material, 2026-09-17) was listed here until
+    # 2026-11-25, when the repo cleanup moved it into the gitignored
+    # `creatives/_repo-root-archive-2026-11-24/`, which `creatives` covers.
     "creatives": (
         "OPERATOR'S MEDIA DROP BOX, not in git (1.7 GB): recordings, music and "
         "SFX that `config/assets/music.yaml` and `sfx.yaml` point the pipeline "

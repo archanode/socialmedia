@@ -685,6 +685,29 @@ def get_pooling_cross_genre_factor() -> float:
     return factor
 
 
+def get_pooling_family_factor() -> float:
+    """
+    How much a label's FAMILY siblings may lend to its prior (operator 2026-11-25).
+
+    See `learning.posteriors.read_pooled_posterior` and
+    `config/learning_families.yaml`. Fail-closed like the genre factor: 0 is a
+    legal decision (families off), null and out-of-range values refuse.
+    """
+    value = load_invariants().get("pooling_family_factor")
+    if value is None:
+        raise CrossGenreFactorNotSet(
+            "pooling_family_factor is null in config/invariants.yaml. Family "
+            "pooling is refused until an operator says how much a similar "
+            "label may say about another."
+        )
+    factor = float(value)
+    if not math.isfinite(factor) or not (0.0 <= factor <= 1.0):
+        raise CrossGenreFactorNotSet(
+            f"pooling_family_factor is {value!r}; it must be in [0, 1]."
+        )
+    return factor
+
+
 def get_step_change_freeze_cycles() -> int:
     """
     How many MONTHLY cycles a channel stays frozen after a step-change (REQ-024).

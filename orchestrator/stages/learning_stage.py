@@ -602,8 +602,11 @@ def run_posteriors(run_id: int, stage_id: int, conn: Any) -> dict[str, Any]:
         precision=playbook_precision,
         support=playbook_support,
     )
+    family_report = _family_coherence_report(conn)
 
     return {
+        # Family pooling's [M] claim, measured (operator 2026-11-25): report-only.
+        "family_coherence": family_report,
         "publications_folded": len(publication_ids) - len(result.already_folded),
         "publications_offered": len(publication_ids),
         # Scored-but-never-folded ids from ABANDONED runs, rescued by this one
@@ -698,6 +701,33 @@ def _unchanged(entry: Any, *, posterior_prob: float, ci_low: float, ci_high: flo
     )
 
 
+def _family_coherence_report(conn: Any) -> list[dict[str, Any]]:
+    """
+    Per-family coherence, with one `learning.family_incoherent` event per
+    flagged family. REPORT-ONLY (operator 2026-11-25, until ~2026-12-25):
+    nothing here changes pooling. Never raises -- a report must not fail the
+    stage that folds the evidence.
+    """
+    from learning.families import family_coherence
+
+    try:
+        with conn.transaction():  # savepoint: a failed read must not abort the fold
+            report = family_coherence(conn)
+    except Exception as exc:  # noqa: BLE001 -- report-only
+        logger.warning("family coherence report failed: %s", exc)
+        return [{"error": f"{type(exc).__name__}: {exc}"}]
+    for entry in report:
+        if entry["incoherent"]:
+            log_event(
+                conn,
+                "learning.family_incoherent",
+                attribute=entry["attribute"],
+                family=entry["family"],
+                disjoint_pairs=entry["disjoint_pairs"],
+            )
+    return report
+
+
 def refresh_brand_playbook(
     conn: Any,
     *,
@@ -733,6 +763,10 @@ def refresh_brand_playbook(
     if not asset_ids:
         return out
     genres = genres_by_asset_id(conn)
+    # Read once for every brand and belief (deviation 1: no per-row chatter).
+    from learning.families import family_map
+
+    families = family_map(conn)
     for asset_id in asset_ids:
         live = {
             entry.hypothesis: entry
@@ -750,6 +784,7 @@ def refresh_brand_playbook(
                     attribute=attribute,
                     value=value,
                     genres=genres,
+                    families=families,
                 )
                 if pooled is None:
                     continue

@@ -332,6 +332,23 @@ pooling_shrinkage_k: 20         # CHANGED from 10 -- Note B
 # pooling refuses rather than guessing.
 pooling_cross_genre_factor: 0.25
 
+# --- Family pooling discount (cross-brand hook/topic families, 2026-11-25) --
+# A label also borrows from its FAMILY siblings (config/learning_families.yaml:
+# `challenge_question` from `question`, `question_first` ...), other brands'
+# and its own brand's, at this fraction -- and only for the part of the
+# `pooling_shrinkage_k` cap that exact-label borrowing left unfilled, so a
+# family can never make a belief look more evidenced than k allows.
+# Cross-genre family evidence is discounted twice: this x the genre factor.
+#
+#   0.5: a family neighbour counts half as much as the same label on another
+#   brand of the same genre (which counts 1).
+#
+# OPERATOR-CONFIRMED 2026-11-25 ("2 0.5"). [M]: "labels in one family perform
+# alike" is a prior the system tests (learning stage `family_coherence`), never
+# a fact. Never counts toward n_obs. In [0, 1]: 0 = families off, exactly the
+# pre-2026-11-25 reader. null is fail-closed.
+pooling_family_factor: 0.5
+
 # --- Platform step-change freeze window (Phase 6, REQ-024) ------------------
 # How many MONTHLY cycles a channel's strategy stays frozen after a detected
 # step-change, before normal promotion/demotion resumes.

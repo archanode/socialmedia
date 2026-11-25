@@ -1725,6 +1725,9 @@ SEVERITY_BY_KIND: dict[str, str] = {
     "bridge.account_disconnected": "critical",
     "bridge.token_expiring": "warning",
     "calendar.next_week_unplanned": "critical",
+    # 2026-11-25 family pooling. A hook/topic label with no family pools on its
+    # exact label only -- today's behaviour, nothing failing: info.
+    "learning.unmapped_labels": "info",
 }
 
 
@@ -2509,6 +2512,43 @@ def _bridge_account_health(
 PLAN_DEADLINE_WEEKDAY = 4
 
 
+def _unmapped_family_labels(conn: psycopg.Connection) -> list[Finding]:
+    """
+    Hook/topic labels with no family (`attribute_families`), operator 2026-11-25.
+
+    They still learn -- on their exact label, as before family pooling -- so this
+    is a reading, not a fault. It exists so the family map does not rot
+    silently: a label the SMM coined without declaring a family, or one the
+    seed missed, shows up here. Fix: map it in `config/learning_families.yaml`
+    and re-run `python -m ops.seed_attribute_families`.
+    """
+    from learning.families import unmapped_labels
+
+    try:
+        # A savepoint: before migration 041 the table is absent, and a failed
+        # query must not abort the transaction the later checks run in.
+        with conn.transaction():
+            labels = unmapped_labels(conn)
+    except Exception:  # noqa: BLE001 -- report-only
+        return []
+    if not labels:
+        return []
+    return [
+        Finding(
+            kind="learning.unmapped_labels",
+            subject="attribute_families",
+            title=f"{len(labels)} hook/topic label(s) have no family",
+            body=(
+                "These labels pool on their exact name only, so they learn "
+                "nothing from similar labels on other brands. Map them in "
+                "config/learning_families.yaml, then run "
+                "`python -m ops.seed_attribute_families`."
+            ),
+            detail={"labels": [list(x) for x in labels[:50]], "count": len(labels)},
+        )
+    ]
+
+
 def _plan_missing(conn: psycopg.Connection, now: Any = None) -> list[Finding]:
     """
     A live channel with no planned items for the current week, or for next week by Friday.
@@ -2594,6 +2634,7 @@ CHECKS = (
     _metrics_dark_channels,
     _bridge_account_health,
     _plan_missing,
+    _unmapped_family_labels,
 )
 
 
