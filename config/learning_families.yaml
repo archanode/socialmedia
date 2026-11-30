@@ -82,6 +82,9 @@ backfill:
       round_outcome_statement: statement
     topic_cluster:
       discard_choice: learn
+      # Approved 2026-11-30 ("families ok"): coined before go-live, scored since.
+      knock_or_gin_choice: compete
+      store_price_standing_fact: whats_new
       knock_vs_gin_debate: compete
       collections_guide: progress
       collection_completion: progress
@@ -122,8 +125,14 @@ backfill:
       task_line: scenario
       clock_beat: game_moment
       real_opponents_open: game_moment
+      # Approved 2026-11-30 ("families ok"): coined before go-live, scored since.
+      clock_pressure: game_moment
+      tilt_joke: reaction
+      tilt_line: statement
     topic_cluster:
       skill: learn
+      tactics_in_ten_seconds: learn
+      chess_culture: belonging
       challenge_a_friend: compete
       speed_chess_moments: compete
       fair_play_and_server_clock: trust
