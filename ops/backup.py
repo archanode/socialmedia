@@ -163,6 +163,17 @@ def _copy_to_file(conn: psycopg.Connection, statement, destination: pathlib.Path
                 handle.write(chunk)
 
 
+#: Python's csv module refuses any field over 128 KiB by default ("field larger
+#: than field limit (131072)"). Postgres writes JSONB and text columns of any
+#: size, and from 2026-11-24 one row exceeded it: every nightly backup aborted
+#: in the row count, after exporting, with no manifest written -- a week with no
+#: restorable snapshot (found 2026-11-30). The data was fine; the reader was the
+#: limit. 2**31 - 1 because the limit is a C long, 32-bit on Windows, so
+#: sys.maxsize overflows there.
+CSV_FIELD_SIZE_LIMIT = 2**31 - 1
+csv.field_size_limit(CSV_FIELD_SIZE_LIMIT)
+
+
 def _count_csv_rows(path: pathlib.Path) -> int:
     """
     Count data rows by PARSING the CSV, not by counting newlines.

@@ -280,3 +280,17 @@ def test_the_backups_directory_is_gitignored():
     ignored = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8")
     assert "backups/" in ignored
     assert backup.BACKUP_ROOT.name == "backups"
+
+
+def test_a_field_larger_than_the_csv_default_limit_is_counted_not_refused(tmp_path):
+    """
+    2026-11-24..30: every nightly backup died in the row count with "field
+    larger than field limit (131072)" -- one JSONB value had grown past
+    Python's 128 KiB csv default. A row that big must count as one row.
+    """
+    from ops import backup
+
+    path = tmp_path / "big.csv"
+    big = "x" * 300_000
+    path.write_text(f'id,detail\n1,"{big}"\n2,small\n', encoding="utf-8")
+    assert backup._count_csv_rows(path) == 2
