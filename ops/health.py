@@ -2580,7 +2580,11 @@ def _plan_missing(conn: psycopg.Connection, now: Any = None) -> list[Finding]:
               FROM channels ch
               JOIN assets a ON a.id = ch.asset_id
               JOIN accounts acc ON acc.channel_id = ch.id AND acc.status = 'active'
-             WHERE NOT EXISTS (
+             -- A channel the operator PAUSED plans nothing on purpose (E4
+             -- Instagram, 2026-11-22, Meta appeal). Without this it raised a
+             -- critical finding every sweep -- 655 in the week to 2026-11-30.
+             WHERE ch.status = 'active'
+               AND NOT EXISTS (
                    SELECT 1 FROM content_items ci
                      JOIN tactics t ON t.id = ci.tactic_id
                      JOIN strategies s ON s.id = t.strategy_id

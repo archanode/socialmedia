@@ -606,3 +606,21 @@ def test_unplanned_weeks_check_the_right_windows():
     friday = dt.datetime(2026, 11, 27, 16, tzinfo=dt.timezone.utc)
     (g,) = health._plan_missing(_StubConn([("grs", "instagram")]), friday)
     assert "next week" in g.title and g.subject == "2026-11-30"
+
+
+def test_a_paused_channel_is_not_reported_as_unplanned():
+    """
+    2026-11-30: E4 Instagram, paused by the operator on 2026-11-22 (Meta appeal),
+    raised a CRITICAL `calendar.next_week_unplanned` every sweep -- 655 in a
+    week. A paused channel plans nothing on purpose; only active ones count.
+    """
+    import datetime as dt
+
+    class _SqlStub(_StubConn):
+        def execute(self, sql, params=None):
+            self.sql = sql
+            return super().execute(sql, params)
+
+    conn = _SqlStub([])
+    health._plan_missing(conn, dt.datetime(2026, 11, 29, 16, tzinfo=dt.timezone.utc))
+    assert "ch.status = 'active'" in conn.sql
