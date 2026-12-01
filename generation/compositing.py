@@ -44,6 +44,7 @@ import pathlib
 
 from PIL import Image, ImageDraw, ImageFont
 
+from generation import safe_zone
 from generation.brand_kit import BrandKit
 
 #: Re-exported so `from generation.compositing import BrandKit` keeps working.
@@ -424,23 +425,91 @@ def _draw_text_block(
     )
 
 
-def _paste_logo(
-    canvas: Image.Image, kit: BrandKit, *, margin: int, width_ratio: float
-) -> None:
-    """Bottom-right, inside the same margin as the text. No-op without a logo."""
+def _margins(width: int, height: int, ratio: float) -> tuple[int, int, int, int]:
+    """
+    (left, top, right, bottom) insets: the format's own margin, or the feed
+    safe zone's where that is wider (`generation.safe_zone`, 2026-12-01) -- on
+    a 4:5 feed still Facebook's square crop takes ~10% off the top and bottom,
+    which a 6% margin put the headline and the logo inside.
+    """
+    m = int(min(width, height) * ratio)
+    zone = safe_zone.safe_box(width, height)
+    if zone is None:
+        return m, m, m, m
+    return max(m, zone[0]), max(m, zone[1]), max(m, width - zone[2]), max(m, height - zone[3])
+
+
+def _logo_image(canvas: Image.Image, kit: BrandKit, width_ratio: float) -> Image.Image | None:
     if kit.logo_path is None or not pathlib.Path(kit.logo_path).is_file():
-        return
+        return None
     logo = Image.open(kit.logo_path).convert("RGBA")
     target_w = max(1, int(canvas.width * width_ratio))
     scale = target_w / logo.width
-    logo = logo.resize((target_w, max(1, int(logo.height * scale))))
+    return logo.resize((target_w, max(1, int(logo.height * scale))))
+
+
+def _logo_box(canvas: Image.Image, logo: Image.Image, margins: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+    """Bottom-right, inside the same insets as the text."""
+    _, _, right, bottom = margins
+    x0, y0 = canvas.width - right - logo.width, canvas.height - bottom - logo.height
+    return x0, y0, x0 + logo.width, y0 + logo.height
+
+
+def _paste_logo(
+    canvas: Image.Image, kit: BrandKit, *, margin: int | tuple[int, int, int, int], width_ratio: float
+) -> tuple[int, int, int, int] | None:
+    """Bottom-right, inside the same margin as the text. No-op without a logo. Returns its box."""
+    logo = _logo_image(canvas, kit, width_ratio)
+    if logo is None:
+        return None
+    margins = (margin,) * 4 if isinstance(margin, int) else margin
+    box = _logo_box(canvas, logo, margins)
     # `logo` is its own mask so transparency composites rather than painting a
     # black box.
-    canvas.paste(
-        logo,
-        (canvas.width - margin - logo.width, canvas.height - margin - logo.height),
-        logo,
-    )
+    canvas.paste(logo, box[:2], logo)
+    safe_zone.mark(canvas, "logo", "logo", box)
+    return box
+
+
+#: A corner must be this much busier than the calmest before the logo leaves
+#: bottom-right: the mark stays where the brand expects it unless something --
+#: in practice model-drawn type -- is actually there. ENGINEERING DEFAULTS, not
+#: measured thresholds. Calibrated on ONE image, item 861: its bottom-right
+#: (over the model's headline) had 2.4% strong-edge pixels, the photographic
+#: corners 0.3-1.8%; mean edge energy separated them by only 1.5x.
+LOGO_CORNER_BUSY_RATIO = 2.0
+LOGO_CORNER_BUSY_FLOOR = 0.005
+_STRONG_EDGE = 80
+
+
+def _edge_energy(canvas: Image.Image, box: tuple[int, int, int, int]) -> float:
+    """Share of the box's pixels on a STRONG edge: type is nearly all hard edges, a photo is not."""
+    from PIL import ImageFilter
+
+    region = canvas.crop(box).convert("L").filter(ImageFilter.FIND_EDGES)
+    hist = region.histogram()
+    return sum(hist[_STRONG_EDGE + 1:]) / max(1, region.width * region.height)
+
+
+def _calmest_logo_box(
+    canvas: Image.Image, logo: Image.Image, margins: tuple[int, int, int, int]
+) -> tuple[int, int, int, int]:
+    """Bottom-right, or the calmest corner when bottom-right is clearly busier."""
+    left, top, right, bottom = margins
+    w, h = logo.size
+    W_, H_ = canvas.size
+    corners = [
+        (W_ - right - w, H_ - bottom - h),   # bottom-right: the default
+        (left, H_ - bottom - h),             # bottom-left
+        (W_ - right - w, top),               # top-right
+        (left, top),                         # top-left
+    ]
+    boxes = [(x, y, x + w, y + h) for x, y in corners]
+    energy = [_edge_energy(canvas, b) for b in boxes]
+    best = min(range(len(boxes)), key=lambda i: energy[i])
+    if energy[0] <= max(energy[best] * LOGO_CORNER_BUSY_RATIO, energy[best] + LOGO_CORNER_BUSY_FLOOR):
+        return boxes[0]
+    return boxes[best]
 
 
 def _render(
@@ -464,9 +533,31 @@ def _render(
     schema requires the field, so a post that was supposed to have none got the
     model's note ABOUT having none composited onto it instead.
     """
+    with safe_zone.recording():
+        _render_inner(canvas, brand_kit=brand_kit, headline=headline, cta=cta,
+                      safe_margin_ratio=safe_margin_ratio, logo_width_ratio=logo_width_ratio, avoid=avoid)
+        # Measured, not assumed: every line drawn and the logo, against the
+        # feed safe zone, and the logo never over a line (item 861, Oliver,
+        # 2026-11: the mark sat on the end of "Save up or play tonight?").
+        safe_zone.check(canvas, "composite")
+    return canvas
+
+
+def _render_inner(
+    canvas: Image.Image,
+    *,
+    brand_kit: BrandKit,
+    headline: str,
+    cta: str | None,
+    safe_margin_ratio: float,
+    logo_width_ratio: float,
+    avoid: tuple[float, float, float, float] | None = None,
+) -> None:
     width, height = canvas.size
-    margin = int(min(width, height) * safe_margin_ratio)
-    content_width = width - 2 * margin
+    margins = _margins(width, height, safe_margin_ratio)
+    left_m, top_m, right_m, bottom_m = margins
+    margin = left_m
+    content_width = width - left_m - right_m
 
     # The headline gets the top third; the CTA gets a band under it. Reserving
     # the space UP FRONT rather than letting the headline take what it wants is
@@ -495,16 +586,24 @@ def _render(
     # `avoid` is the screen's box in FRACTIONS, left by placement. The headline
     # moves to whichever side of it has more room; the CTA follows the headline
     # so the two do not end up split across the picture.
-    headline_top = margin
+    headline_top = top_m
+    needed = headline_box_h + (cta_box_h if cta else 0)
     if avoid is not None:
-        above = max(0, int(avoid[1] * height) - margin)
-        below = max(0, height - int(avoid[3] * height) - margin)
-        needed = headline_box_h + (cta_box_h if cta else 0)
+        above = max(0, int(avoid[1] * height) - top_m)
+        below = max(0, height - int(avoid[3] * height) - bottom_m)
         if above < needed and below > above:
             headline_top = min(
                 int(avoid[3] * height) + margin // 2,
-                max(margin, height - margin - needed),
+                max(top_m, height - bottom_m - needed),
             )
+
+    # THE LOGO NEVER SITS ON THE WORDS. It goes bottom-right; when the text's
+    # band reaches its rows (a headline moved below the phone, item 861) the
+    # text column stops short of it instead of running underneath it.
+    logo = _logo_image(canvas, brand_kit, logo_width_ratio)
+    logo_box = _logo_box(canvas, logo, margins) if logo is not None else None
+    if logo_box is not None and headline_top + needed > logo_box[1] - int(height * 0.01):
+        content_width = min(content_width, logo_box[0] - int(width * 0.03) - left_m)
 
     bottom = _draw_text_block(
         canvas,
@@ -555,8 +654,7 @@ def _render(
             min_size=max(10, int(height * MIN_CTA_RATIO)),
         )
 
-    _paste_logo(canvas, brand_kit, margin=margin, width_ratio=logo_width_ratio)
-    return canvas
+    _paste_logo(canvas, brand_kit, margin=margins, width_ratio=logo_width_ratio)
 
 
 def _cover(source: Image.Image, size: tuple[int, int]) -> Image.Image:
@@ -643,8 +741,16 @@ def composite_logo_only(
 
     canvas = Image.open(source).convert("RGB")
     width, height = canvas.size
-    margin = int(min(width, height) * SAFE_MARGIN_RATIO)
-    _paste_logo(canvas, brand_kit, margin=margin, width_ratio=0.18)
+    margins = _margins(width, height, SAFE_MARGIN_RATIO)
+    logo = _logo_image(canvas, brand_kit, 0.18)
+    if logo is not None:
+        # THE MODEL'S WORDS ARE INVISIBLE TO US, so look before pasting. Item
+        # 861 (Oliver, 2026-11): the model drew its headline band across the
+        # bottom and the mark went bottom-right on top of "tonight?". The logo
+        # now takes the calmest corner inside the safe zone -- bottom-right
+        # unless that corner is clearly busier (text is all edges).
+        box = _calmest_logo_box(canvas, logo, margins)
+        canvas.paste(logo, box[:2], logo)
     canvas.save(dest, format="JPEG", quality=JPEG_QUALITY)
     return dest
 
