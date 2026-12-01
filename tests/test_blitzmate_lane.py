@@ -121,3 +121,55 @@ def test_a_carousel_cta_pill_is_never_drawn_over(tmp_path):
     a = Image.open(paged).convert("L").crop(pill)
     b = Image.open(plain).convert("L").crop(pill)
     assert ImageChops.difference(a, b).getbbox() is None
+
+
+# ----- 2026-12-01: tactic riddles (data/chess/tactics.csv) -----
+
+
+def test_the_tactic_bank_has_both_kinds_and_no_mate_rows_leak_into_the_mate_bank():
+    kinds = {r["kind"] for r in L._tactic_bank()}
+    assert kinds == {"winMaterial", "defend"}
+    assert {r["kind"] for r in L._chess_bank()} <= {"mateIn1", "mateIn2"}
+
+
+@pytest.mark.parametrize("row", L._tactic_bank()[::10], ids=lambda r: r["id"])
+def test_every_tactic_line_replays_legally_and_is_not_a_mate(row):
+    """Re-verified here so an edited CSV can never ship an illegal or mislabelled riddle."""
+    b = chess.Board(row["fen"])
+    solver = b.turn
+    assert row["to_move"] == ("white" if solver == chess.WHITE else "black")
+    ucis = row["solution_uci"].split()
+    assert len(ucis) in (1, 3) and len(row["solution_san"].split()) == len(ucis)
+    for i, uci in enumerate(ucis):
+        m = chess.Move.from_uci(uci)
+        assert m in b.legal_moves, row["id"]
+        assert (b.turn == solver) == (i % 2 == 0)
+        b.push(m)
+    assert not b.is_checkmate()
+
+
+@pytest.mark.parametrize("template", ["chess_tactic", "chess_tactic_carousel"])
+def test_a_tactic_riddle_never_shows_its_answer_up_front(tmp_path, template):
+    from generation.brand_kit import load_brand_kit
+
+    b = L.build(load_brand_kit(SLUG), asset_slug=SLUG, template=template, key="4242",
+                content_format="single_image", work=tmp_path / template)
+    p = L._tactic_for("4242")
+    first = p["solution_san"].split()[0]
+    if template == "chess_tactic":
+        assert len(b.slides) == 1 and first not in b.describe
+        assert b.extra["puzzle_answer"] == p["solution_san"]
+    else:
+        assert len(b.slides) == 2 and len(b.phash_stills) == 2
+        assert p["solution_san"] in b.describe  # slide 2 only; the copywriter is told not to repeat it
+    assert "only move" not in b.describe.lower()
+    assert "Talk only about the chess" in b.describe
+
+
+def test_tactic_templates_are_blitzmates_alone_and_in_the_week():
+    targets = L.config(SLUG)["targets_per_week"]
+    for t in ("chess_tactic", "chess_tactic_carousel"):
+        assert L.registered(t, SLUG) and not L.registered(t, "e4-chess-trainer")
+        assert targets[t] > 0 and t in L.SEEDED
+    assert "chess_tactic_carousel" in L.config(SLUG)["carousels"]
+    assert sum(targets.values()) == 14

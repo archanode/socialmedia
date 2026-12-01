@@ -432,16 +432,21 @@ image_templates:
   kickers:
     rule_card: "SPEED CHESS 101"
   targets_per_week:
-    chess_puzzle: 4             # [V] Lichess's puzzle prompts are its steadiest format
-    chess_puzzle_carousel: 2    # mate in 2, the answer on slide 2
-    hot_take: 2
+    chess_puzzle: 3             # [V] Lichess's puzzle prompts are its steadiest format
+    chess_puzzle_carousel: 1    # mate in 2, the answer on slide 2 (2 -> 1 on 2026-12-01 for the riddles)
+    # 2026-12-01 operator: riddles beyond mate (data/chess/tactics.csv). Taken
+    # from chess_puzzle, chess_puzzle_carousel and hot_take (hot takes kept failing the QA gates); the
+    # week stays 14. No performance claim: these are new, the loop will score them.
+    chess_tactic: 2             # win material or find the save, answer never shown
+    chess_tactic_carousel: 1    # the riddle, then the answer with the tactic named
+    hot_take: 1
     red_flags: 1
     finish_line: 1
     two_option: 1
     this_or_that: 1
     player_types: 1
     rule_card: 1
-  carousels: [chess_puzzle_carousel, player_types]
+  carousels: [chess_puzzle_carousel, chess_tactic_carousel, player_types]
   vendor_templates: []
   copy_rules: >-
     Write like a strong club player talking to a friend: direct, confident,
