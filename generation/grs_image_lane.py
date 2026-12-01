@@ -71,7 +71,8 @@ TEXT_REGION = (0, 0, 1080, 1150)
 
 #: Templates whose bank key is the content item id: a new puzzle per item.
 SEEDED = frozenset({"hand_puzzle", "puzzle_carousel", "word_puzzle", "word_puzzle_carousel", "longest_word",
-                    "chess_puzzle", "chess_puzzle_carousel", "e4_puzzle", "e4_puzzle_carousel"})
+                    "chess_puzzle", "chess_puzzle_carousel", "e4_puzzle", "e4_puzzle_carousel",
+                    "chess_tactic", "chess_tactic_carousel"})
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1082,6 +1083,106 @@ def _chess_puzzle_carousel(c: _Ctx, key: str):
         f"A two-slide chess puzzle carousel: {side} to move, mate in {n}. Slide 2 shows the answer "
         f"({line}). Ask her to call her move before swiping and to say whether she found it. Do not put "
         f"the answer in the caption. Talk only about the chess: the board, the move, the clock.")
+
+
+# ----- 2026-12-01: Blitzmate tactic riddles (not mates) ---------------------------
+#
+# Operator 2026-12-01: riddles beyond "find the checkmate". A SEPARATE bank
+# (data/chess/tactics.csv) on purpose: the mate templates above and E4's read
+# all of puzzles.csv and label every row "MATE IN n", so a tactic row there
+# would be mislabelled. Two kinds: `winMaterial` (fork, pin, skewer, hanging
+# piece, discovered attack) and `defend` (the only move that holds).
+#
+# What is verified: every row replays legally under python-chess and is not a
+# mate (ops/build_chess_tactics.py). What is NOT re-verified here: that the
+# answer is the ONLY good move. That rests on Lichess's own Stockfish-checked
+# generator (see data/chess/SOURCE.md), so copy says "the winning move", never
+# "the only move".
+
+
+@functools.lru_cache(maxsize=1)
+def _tactic_bank() -> tuple[dict[str, str], ...]:
+    import csv
+
+    path = REPO / "data" / "chess" / "tactics.csv"
+    with open(path, encoding="utf-8") as f:
+        return tuple(csv.DictReader(f))
+
+
+def _tactic_for(key: str) -> dict[str, str]:
+    import hashlib
+
+    bank = _tactic_bank()
+    h = int(hashlib.sha256(f"blitzmate-tactic:{key}".encode()).hexdigest(), 16)
+    return bank[h % len(bank)]
+
+
+#: The riddle each kind asks. The theme is NOT named on the riddle (it is the
+#: hint); it is named on the answer slide.
+_TACTIC_ASK = {
+    "winMaterial": ("WIN MATERIAL", ("Find the winning move.", "Win material. Find the move.",
+                                     "There's a shot here. Where?")),
+    "defend": ("FIND THE SAVE", ("You're in trouble. Find the save.", "Find the move that holds.",
+                                 "Don't panic. Find the defense.")),
+}
+_TACTIC_CTAS = ("Your move?", "What do you play?", "Got it?")
+_THEME_WORDS = {
+    "fork": "a fork", "pin": "a pin", "skewer": "a skewer", "hangingPiece": "a free piece",
+    "discoveredAttack": "a discovered attack", "doubleAttack": "a double attack",
+    "defensiveMove": "the defense", "equality": "the save",
+}
+
+
+def _tactic_words(p: dict[str, str], key: str) -> tuple[str, str, str]:
+    side = "White" if p["to_move"] == "white" else "Black"
+    label, hooks = _TACTIC_ASK[p["kind"]]
+    return side, f"{side.upper()} TO MOVE · {label}", _seeded_pick(hooks, key)
+
+
+@register("chess_tactic", assets=("blitzmate",))
+def _chess_tactic(c: _Ctx, key: str):
+    """A win-material or must-defend riddle. The answer is never on the image."""
+    p = _tactic_for(key)
+    side, kicker, hook = _tactic_words(p, key)
+    cta = _seeded_pick(_TACTIC_CTAS, key)
+    path, box = _T().render_chess_puzzle(c.look, c.work / "s1.jpg", fen=p["fen"], kicker=kicker, headline=hook,
+                                         cta=cta, last_move=p["last_move"], story=c.story)
+    c.extra["_bands"] = {str(path): box}
+    c.extra["puzzle_answer"] = p["solution_san"]
+    c.stills = (_band(c, path, "s1"),)
+    if c.story:
+        c.story_slide = path
+    task = "win material" if p["kind"] == "winMaterial" else "find the move that holds"
+    return [path], (
+        f"A chess riddle on Blitzmate's board: {side} to move and {task}. Headline: \"{hook}\". "
+        f"The answer is NOT on the image and must NOT appear or be hinted in the caption, and do "
+        f"not name the tactic. Ask what the reader would play, in their own words. Talk only about the "
+        f"chess: the board, the move, the clock.")
+
+
+@register("chess_tactic_carousel", assets=("blitzmate",))
+def _chess_tactic_carousel(c: _Ctx, key: str):
+    """The riddle on slide 1; slide 2 names the tactic and arrows the answer."""
+    p = _tactic_for(key)
+    side, kicker, hook = _tactic_words(p, key)
+    T = _T()
+    first = p["solution_uci"].split()[0]
+    line = p["solution_san"]
+    theme = _THEME_WORDS.get(p["theme"], "the shot")
+    s1, b1 = T.render_chess_puzzle(c.look, c.work / "s1.jpg", fen=p["fen"], kicker=kicker,
+                                   headline=hook.rstrip(".") + ". Answer on the next slide.", cta="Swipe for it",
+                                   last_move=p["last_move"], page=1, pages=2)
+    s2, b2 = T.render_chess_puzzle(c.look, c.work / "s2.jpg", fen=p["fen"], kicker=f"THE ANSWER · {theme.upper()}",
+                                   headline=line.split()[0] + " does it.",
+                                   sub=f"The line: {line}" if " " in line else None,
+                                   cta="Did you see it?", arrows=(first,), page=2, pages=2)
+    c.extra["_bands"] = {str(s1): b1, str(s2): b2}
+    c.stills = (_band(c, s1, "s1"), _band(c, s2, "s2"))
+    return [s1, s2], (
+        f"A two-slide chess riddle carousel: {side} to move. Slide 2 shows the answer ({line}), "
+        f"{theme}. Ask the reader to call their move before swiping and to say whether they found it. Do not "
+        f"put the answer or the tactic's name in the caption. Talk only about the chess: the board, "
+        f"the move, the clock.")
 
 
 # ----- 2026-10-16: E4 Chess Trainer -------------------------------------------------
