@@ -48,8 +48,22 @@ from typing import Any, Mapping, Sequence
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageStat
 
+from generation import safe_zone
+
 W, H = 1080, 1350
 MARGIN = 64
+#: The feed safe zone (`generation.safe_zone`, operator 2026-12-01): every
+#: headline, kicker, logo and CTA sits inside it so neither Facebook's square
+#: crop nor the Instagram grid's 3:4 crop cuts it. x 58..1022, y 159..1191.
+#: `_save` measures every render against it and refuses one that leaves it.
+SAFE = safe_zone.safe_box(W, H)
+#: TOP is where a first line's y goes: 10px inside the zone, so an outlined
+#: ("game" style) glyph's stroke still lands inside it.
+TOP, BOTTOM = SAFE[1] + 10, SAFE[3]
+#: Height reserved under the footer row for a kit's standing footnote line.
+FOOTNOTE_ROOM = 44
+#: Head room a carousel page marker takes above the first line of a slide.
+PAGE_ROOM = 70
 SUIT_FONT_CANDIDATES = (
     pathlib.Path("C:/Windows/Fonts/seguisym.ttf"),
     pathlib.Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
@@ -169,6 +183,11 @@ class _Kit:
         # Game titles are outlined (white or yellow letters with a dark rim), so
         # every light line `_text_block` draws in this render gets the rim.
         _STROKE.set(self.p.get("ground") if self.game else None)
+        # The bottom edge of everything this render draws: the safe zone's,
+        # raised by the footnote line when the kit carries one.
+        self.bottom = BOTTOM - (FOOTNOTE_ROOM if look.footnote else 0)
+        # A render starts here: measure it from a clean slate (`_save` checks).
+        safe_zone.start()
 
     def font(self, which: str, size: int) -> ImageFont.FreeTypeFont:
         return ImageFont.truetype({"head": self.head, "body": self.body, "suit": self.suit}[which], size)
@@ -196,14 +215,18 @@ def _wrap(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFont, wi
 def _fit(draw, text, k: _Kit, which: str, max_size: int, width: int, max_lines: int):
     """Largest size (down to 60% of max) at which `text` fits in `max_lines`."""
     size = max_size
+    # The "game" outline adds its stroke on both sides of every line: a line
+    # fitted to the bare width overran the safe zone by the rim (2026-12-01).
+    rim = (lambda sz: 2 * max(2, int(sz * 0.075))) if _STROKE.get() is not None else (lambda sz: 0)
     while size > max_size * 0.6:
         font = k.font(which, size)
-        lines = _wrap(draw, text, font, width)
-        if len(lines) <= max_lines and all(draw.textlength(l, font=font) <= width for l in lines):
+        w = width - rim(size)
+        lines = _wrap(draw, text, font, w)
+        if len(lines) <= max_lines and all(draw.textlength(l, font=font) <= w for l in lines):
             return font, lines
         size -= 4
     font = k.font(which, size)
-    return font, _wrap(draw, text, font, width)
+    return font, _wrap(draw, text, font, width - rim(size))
 
 
 #: The outline colour for light text in the current render ("game" style only).
@@ -249,6 +272,26 @@ def _ground(k: _Kit) -> Image.Image:
     return img
 
 
+def _footer_logo(k: _Kit) -> Image.Image | None:
+    if not (k.logo and k.logo.exists()):
+        return None
+    logo = Image.open(k.logo).convert("RGBA")
+    logo.thumbnail((260, 150) if not k.logo_plate or k.game else (200, 112))
+    return logo
+
+
+def _footer_rows(k: _Kit, logo: Image.Image | None) -> tuple[int, int]:
+    """(base_y of the 96px footer row, the topmost y anything in the footer reaches)."""
+    half = max(48, (logo.height + 1) // 2 if logo else 0, (AVATAR_D + 1) // 2 if k.avatar else 0)
+    base_y = k.bottom - 48 - half
+    return base_y, base_y + 48 - half
+
+
+def footer_top(k: _Kit) -> int:
+    """The highest y the footer (logo, avatar, CTA) occupies: content ends above it."""
+    return _footer_rows(k, _footer_logo(k))[1]
+
+
 def _footer(img: Image.Image, k: _Kit, *, cta: str | None = None) -> bool:
     """
     Logo bottom-left, optional CTA pill bottom-right (the action colour = action only).
@@ -256,13 +299,18 @@ def _footer(img: Image.Image, k: _Kit, *, cta: str | None = None) -> bool:
     Returns whether a CTA was drawn, so `_page` knows the corner is taken.
     """
     draw = ImageDraw.Draw(img)
-    base_y = H - MARGIN - 110
+    logo = _footer_logo(k)
+    # The footer row is 96px; a tall logo or the avatar overhangs it evenly
+    # above and below. Its BOTTOM sits on `k.bottom`, the safe zone's edge (it
+    # was 14px above the canvas margin, which a square crop cut through).
+    base_y, _ = _footer_rows(k, logo)
     lx = MARGIN
     if k.avatar:
-        lx += _paste_avatar(img, k, x=MARGIN, cy=base_y + 48) + 22
-    if k.logo and k.logo.exists():
-        logo = Image.open(k.logo).convert("RGBA")
-        logo.thumbnail((260, 150) if not k.logo_plate or k.game else (200, 112))
+        aw = _paste_avatar(img, k, x=MARGIN, cy=base_y + 48)
+        safe_zone.mark(img, "logo", "avatar", (MARGIN, base_y + 48 - aw // 2, MARGIN + aw, base_y + 48 + aw // 2))
+        lx += aw + 22
+    logo_right = MARGIN
+    if logo is not None:
         ly = base_y + (96 - logo.height) // 2
         # The plate is required only over red / orange / dark brown; the game
         # ground puts the mark on grass, where it stands on its own.
@@ -273,21 +321,30 @@ def _footer(img: Image.Image, k: _Kit, *, cta: str | None = None) -> bool:
             draw.rounded_rectangle([MARGIN - pad, ly - pad, MARGIN + logo.width + pad, ly + logo.height + pad],
                                    radius=18, fill=(255, 255, 255))
         img.paste(logo, (lx, ly), logo)
+        safe_zone.mark(img, "logo", "logo", (lx, ly, lx + logo.width, ly + logo.height))
+        logo_right = lx + logo.width
     if cta and k.game:
-        _game_button(img, k, cta, right=W - MARGIN, top=base_y + 4)
+        _game_button(img, k, cta, right=W - MARGIN, top=base_y + 4, clear=logo_right)
     elif cta:
-        font = k.font("head", 40)
-        tw = draw.textlength(cta, font=font)
+        # Never over the logo: the label shrinks until the pill clears it.
+        size = 40
+        while True:
+            font = k.font("head", size)
+            tw = draw.textlength(cta, font=font)
+            if W - MARGIN - tw - 72 >= logo_right + 24 or size <= 26:
+                break
+            size -= 2
         x1 = W - MARGIN
         x0 = x1 - tw - 72
         draw.rounded_rectangle([x0, base_y + 8, x1, base_y + 88], radius=40, fill=k.p["cta"])
+        safe_zone.mark(img, "cta", cta, (x0, base_y + 8, x1, base_y + 88))
         bb = draw.textbbox((0, 0), cta, font=font)
-        ty = base_y + 22 if k.look.motif == "cards" else base_y + 48 - (bb[1] + bb[3]) / 2
+        ty = base_y + 22 if k.look.motif == "cards" and size == 40 else base_y + 48 - (bb[1] + bb[3]) / 2
         draw.text((x0 + 36, ty), cta, font=font, fill=k.p["cta_text"])
     if k.look.footnote:
         ff = k.font("body", 24)
         note = k.look.footnote
-        draw.text(((W - draw.textlength(note, font=ff)) / 2, H - MARGIN + 6), note, font=ff, fill=k.p["muted"])
+        draw.text(((W - draw.textlength(note, font=ff)) / 2, k.bottom + 10), note, font=ff, fill=k.p["muted"])
     return bool(cta)
 
 
@@ -352,6 +409,7 @@ def _fit_card(art: Image.Image, w: int) -> Image.Image:
     face = art.resize((max(1, round(art.width * scale)), max(1, round(art.height * scale))), Image.LANCZOS)
     box = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     box.paste(face, ((w - face.width) // 2, (h - face.height) // 2), face)
+    safe_zone.mark(box, "art", "card")
     return box
 
 
@@ -408,6 +466,7 @@ def _tile_row(img: Image.Image, k: _Kit, word: str, *, size: int, y: int, cx: in
         if ch != " ":
             t = _tile(k, ch.upper() if ch != "?" else None, size)
             img.paste(t, (x, y), t)
+            safe_zone.mark(img, "art", f"tile {ch}", (x, y, x + size, y + size))
         x += size + gap
     return y + size
 
@@ -426,6 +485,36 @@ def _felt(img: Image.Image, box: tuple[int, int, int, int], k: _Kit | None = Non
     d.rounded_rectangle(box, radius=48, fill=fill, outline=edge, width=8)
 
 
+def _shrink_layer(layer: Image.Image, top: int, end: int, bottom: int) -> tuple[Image.Image, int]:
+    """
+    Scale the band [top, end] of a transparent layer down, about the centre
+    line, until it ends at `bottom`. Returns the new layer and its new end.
+
+    The last resort that keeps a long bank entry inside the feed safe zone
+    (2026-12-01): the zone is 190px shorter than the canvas the templates were
+    laid out on, and a few entries no longer fit at full size. Their recorded
+    boxes are scaled with them, so the check still measures what is drawn.
+    """
+    if end <= bottom or end <= top:
+        return layer, end
+    f = (bottom - top) / (end - top)
+    band = layer.crop((0, top, W, end))
+    nw, nh = max(1, int(W * f)), max(1, int(band.height * f))
+    small = band.resize((nw, nh), Image.LANCZOS)
+    out = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    x0 = (W - nw) // 2
+    out.paste(small, (x0, top), small)
+    rec = safe_zone.active()
+    if rec is not None:
+        for el in rec.elements(layer):
+            l, t, r, b = el.box
+            if b <= top or t >= end:
+                continue
+            rec.add(out, safe_zone.Element(el.kind, el.name, (x0 + l * f, top + (t - top) * f,
+                                                               x0 + r * f, top + (b - top) * f)))
+    return out, top + nh
+
+
 def _centred(img: Image.Image, k: _Kit, content, top: int, bottom: int) -> int:
     """
     Draw `content(layer, y) -> end_y` and centre it vertically between top and bottom.
@@ -438,6 +527,7 @@ def _centred(img: Image.Image, k: _Kit, content, top: int, bottom: int) -> int:
         return content(img, top)
     layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     end = content(layer, top)
+    layer, end = _shrink_layer(layer, top, end, bottom - (44 if k.game else 0))
     if k.game:
         # The game's dialog behind the text, as the tutorial draws it: small
         # white type over pale sky and grass is not readable on a phone.
@@ -463,6 +553,11 @@ def _on_panel(img: Image.Image, k: _Kit, content, top: int) -> int:
 
 
 def _save(img: Image.Image, out: pathlib.Path) -> pathlib.Path:
+    """Write the render -- after measuring it against the feed safe zone."""
+    try:
+        safe_zone.check(img, out.name)
+    finally:
+        safe_zone.stop()
     out.parent.mkdir(parents=True, exist_ok=True)
     img.save(out, quality=95)
     return out
@@ -477,20 +572,23 @@ def render_hand_puzzle(kit: Any, puzzle: Any, out: pathlib.Path, *, hook: str) -
     img = _ground(k)
     d = ImageDraw.Draw(img)
     font, lines = _fit(d, hook, k, "head", 84, W - 2 * MARGIN, 3)
-    y = _text_block(d, lines, font, y=MARGIN + 10, fill=k.p["text"])
+    y = _text_block(d, lines, font, y=TOP + 10, fill=k.p["text"])
 
-    table = (MARGIN - 20, y + 30, W - MARGIN + 20, H - MARGIN - 180)
+    table = (MARGIN - 20, y + 30, W - MARGIN + 20, k.bottom - 180)
     _felt(img, table, k)
     sub = k.font("body", 34)
     label = "You just drew:"
     d.text((table[0] + 48, table[1] + 34), label, font=sub, fill=(235, 240, 230))
-    drawn = _card(k, puzzle.drawn, 150, highlight=True)
+    # The cards size to the table (150px at most): the drawn card's row plus
+    # two rows of five is 126 + 4.2 x the card width. A fixed 150 ran the
+    # second row into the footer once the feed safe zone shortened the canvas.
+    cw = max(80, min(150, int((table[3] - table[1] - 126) / 4.2)))
+    drawn = _card(k, puzzle.drawn, cw, highlight=True)
     img.paste(drawn, (table[0] + 48 + int(d.textlength(label, font=sub)) + 28, table[1] + 22), drawn)
 
     held = sorted(puzzle.hand, key=lambda c: ("SHDC".index(c.suit), c.rank))
-    cw = 150
     rows = (held[:5], held[5:])
-    top = table[1] + 22 + int(150 * 1.4) + 20 + 40
+    top = table[1] + 22 + int(cw * 1.4) + 20 + 40
     for r, row in enumerate(rows):
         span = len(row) * cw + (len(row) - 1) * 18
         x = (W - span) // 2
@@ -505,7 +603,10 @@ def render_hand_puzzle(kit: Any, puzzle: Any, out: pathlib.Path, *, hook: str) -
 def render_rule_card(kit: Any, rule: dict[str, Any], out: pathlib.Path) -> pathlib.Path:
     """Archetype 2, one-card form: a rule, plainly, with its worked example."""
     k = _Kit(kit)
-    img = _ground(k)
+    canvas = _ground(k)
+    # Drawn on a transparent layer, then shrunk if a long rule overruns the
+    # footer (`_shrink_layer`), then laid on the ground.
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     kt = rule.get("kicker") or k.look.kicker("rule_card", "GIN RUMMY 101")
     example = rule.get("example") or {}
@@ -521,11 +622,11 @@ def render_rule_card(kit: Any, rule: dict[str, Any], out: pathlib.Path) -> pathl
         return _text_block(d, body_lines, body_font, y=y + 26, fill=k.p["text"], gap=1.3)
 
     if k.game and example:
-        y = _on_panel(img, k, content, MARGIN + 6)
+        y = _on_panel(img, k, content, TOP + 6)
     elif example or k.motif == "cards":
-        y = content(img, MARGIN + 6)
+        y = content(img, TOP + 6)
     else:
-        y = _centred(img, k, content, MARGIN + 6, H - MARGIN - 170)
+        y = _centred(img, k, content, TOP + 6, k.bottom - 170)
 
     if example.get("tiles"):
         # Word Match: the example IS the letters -- words drawn as tiles.
@@ -534,7 +635,7 @@ def render_rule_card(kit: Any, rule: dict[str, Any], out: pathlib.Path) -> pathl
         ef, el = _fit(d, example.get("text", ""), k, "body", 40, W - 2 * MARGIN - 80, 3)
         text_h = _block_height(el, ef, 1.25) if example.get("text") else 0
         box_h = 40 + text_h + len(words) * (size + 24) + 30
-        free = (H - MARGIN - 170) - (y + 34)
+        free = (k.bottom - 170) - (y + 34)
         top = y + 34 + max(0, (free - box_h) // 2)
         _panel(img, k, (MARGIN, top, W - MARGIN, top + box_h), "panel_alt", radius=36)
         ey = top + 40
@@ -542,27 +643,31 @@ def render_rule_card(kit: Any, rule: dict[str, Any], out: pathlib.Path) -> pathl
             ey = _text_block(d, el, ef, y=ey, fill=k.p["panel_alt_text"], gap=1.25)
         for w in words:
             ey = _tile_row(img, k, w, size=size, y=ey) + 24
+        y = top + box_h
     elif example:
         inner_w = W - 2 * MARGIN - 80
         ef, el = _fit(d, example["text"], k, "body", 40, inner_w, 4)
         big = k.font("head", 128)
         line_h = int(sum(ef.getmetrics()) * 1.25)
         box_h = 40 + len(el) * line_h + 20 + 150 + 30
-        free = (H - MARGIN - 170) - (y + 34)
+        free = (k.bottom - 170) - (y + 34)
         top = y + 34 + max(0, (free - box_h) // 2)
         _panel(img, k, (MARGIN, top, W - MARGIN, top + box_h), "panel_alt", radius=36)
         ey = _text_block(d, el, ef, y=top + 40, fill=k.p["panel_alt_text"], gap=1.25)
         result = str(example["result"])
         d.text(((W - d.textlength(result, font=big)) / 2, ey + 14), result, font=big, fill=k.p["panel_alt_accent"])
-    _footer(img, k, cta=rule.get("cta"))
-    return _save(img, out)
+        y = top + box_h
+    img, _ = _shrink_layer(img, TOP - 30, y, footer_top(k) - 24)
+    canvas.paste(img, (0, 0), img)
+    _footer(canvas, k, cta=rule.get("cta"))
+    return _save(canvas, out)
 
 
 def _split(img: Image.Image, k: _Kit, top: int, left: str, right: str, tags: Sequence[str]) -> None:
     d = ImageDraw.Draw(img)
     gap = 24
     half = (W - 2 * MARGIN - gap) // 2
-    bottom = min(H - MARGIN - 170, top + 640)
+    bottom = min(k.bottom - 170, top + 640)
     sides = ((left, tags[0], "panel"), (right, tags[1], "panel_alt"))
     for i, (word, tag, role) in enumerate(sides):
         x0 = MARGIN + i * (half + gap)
@@ -596,7 +701,7 @@ def render_two_option(kit: Any, q: dict[str, Any], out: pathlib.Path) -> pathlib
     img = _ground(k)
     d = ImageDraw.Draw(img)
     font, lines = _fit(d, q["question"], k, "head", 88, W - 2 * MARGIN, 3)
-    y = _text_block(d, lines, font, y=MARGIN + 10, fill=k.p["text"])
+    y = _text_block(d, lines, font, y=TOP + 10, fill=k.p["text"])
     _split(img, k, y + 40, q["a"], q["b"], ("", ""))
     _footer(img, k, cta=q.get("cta", "Which, and why?"))
     return _save(img, out)
@@ -610,9 +715,9 @@ def render_this_or_that(kit: Any, q: dict[str, Any], out: pathlib.Path) -> pathl
     kicker = k.font("head", 96)
     title = q.get("title", "This or that?")
     rim = {"stroke_width": 7, "stroke_fill": k.p["ground"]} if k.game else {}
-    d.text(((W - d.textlength(title, font=kicker)) / 2, MARGIN), title, font=kicker, fill=k.p["accent"], **rim)
+    d.text(((W - d.textlength(title, font=kicker)) / 2, TOP), title, font=kicker, fill=k.p["accent"], **rim)
     sub_font, sub_lines = _fit(d, q.get("context", "At the card table:"), k, "body", 42, W - 2 * MARGIN, 2)
-    y = _text_block(d, sub_lines, sub_font, y=MARGIN + 130, fill=k.p["text"])
+    y = _text_block(d, sub_lines, sub_font, y=TOP + 130, fill=k.p["text"])
     _split(img, k, y + 30, q["this"], q["that"], ("", ""))
     _footer(img, k, cta=q.get("cta", "Which is you?"))
     return _save(img, out)
@@ -624,8 +729,8 @@ def render_nemesis(kit: Any, n: dict[str, Any], out: pathlib.Path) -> pathlib.Pa
     img = _ground(k)
     d = ImageDraw.Draw(img)
     font, lines = _fit(d, n["hook"], k, "head", 90, W - 2 * MARGIN, 3)
-    y = _text_block(d, lines, font, y=MARGIN + 10, fill=k.p["text"])
-    table = (MARGIN - 20, y + 30, W - MARGIN + 20, H - MARGIN - 180)
+    y = _text_block(d, lines, font, y=TOP + 10, fill=k.p["text"])
+    table = (MARGIN - 20, y + 30, W - MARGIN + 20, k.bottom - 180)
     _felt(img, table, k)
     cx, top, bottom = W // 2, table[1], table[3]
     vs = k.font("head", 120)
@@ -665,7 +770,7 @@ def _contain(shot: Image.Image, max_w: int, max_h: int) -> Image.Image:
 
 
 def render_moment(kit: Any, frame: pathlib.Path, m: dict[str, Any], out: pathlib.Path,
-                  *, page: int | None = None, pages: int | None = None) -> pathlib.Path:
+                  *, page: int | None = None, pages: int | None = None, top_room: int = 0) -> pathlib.Path:
     """A real frame of the product, lightly framed -- the imperfection is the credibility."""
     k = _Kit(kit)
     shot = Image.open(frame).convert("RGB")
@@ -676,20 +781,21 @@ def render_moment(kit: Any, frame: pathlib.Path, m: dict[str, Any], out: pathlib
     base = Image.blend(bg, Image.new("RGB", (W, H), k.p["ground"]), 0.55)
     d = ImageDraw.Draw(base)
     font, lines = _fit(d, m["headline"], k, "head", 88, W - 2 * MARGIN, 3)
-    y = _text_block(d, lines, font, y=MARGIN + 10 + (40 if page else 0), fill=k.p["text"])
-    framed_w = W - 2 * MARGIN + 40
+    y = _text_block(d, lines, font, y=TOP + 10 + max(top_room, PAGE_ROOM if page else 0), fill=k.p["text"])
+    framed_w = SAFE[2] - SAFE[0]
     sub_room = 0
     if m.get("sub"):
         sf, sl = _fit(d, m["sub"], k, "body", 42, W - 2 * MARGIN, 3)
         sub_room = _block_height(sl, sf, 1.25) + 40
-    max_h = (H - MARGIN - 170) - (y + 40) - sub_room
+    max_h = (k.bottom - 170) - (y + 40) - sub_room
     pic = _contain(shot, framed_w, max_h)
     py = max(y + 40, (H - pic.height) // 2)
-    if py + pic.height + sub_room > H - MARGIN - 170:
+    if py + pic.height + sub_room > k.bottom - 170:
         py = y + 40
     px = (W - pic.width) // 2
     d.rounded_rectangle([px - 8, py - 8, px + pic.width + 8, py + pic.height + 8], radius=24, fill=k.p["accent"])
     base.paste(pic, (px, py))
+    safe_zone.mark(base, "art", "screenshot", (px, py, px + pic.width, py + pic.height))
     if m.get("sub"):
         _text_block(d, sl, sf, y=py + pic.height + 40, fill=k.p["text"], gap=1.25)
     cta_drawn = _footer(base, k, cta=m.get("cta"))
@@ -728,16 +834,16 @@ def _page(img: Image.Image, k: _Kit, page: int | None, pages: int | None, *, cue
     f = k.font("body", 30)
     label = f"{page}/{pages}"
     tw = d.textlength(label, font=f)
-    d.rounded_rectangle([W - MARGIN - tw - 36, 22, W - MARGIN, 72], radius=25, fill=k.p["panel_alt"])
-    d.text((W - MARGIN - tw - 18, 30), label, font=f, fill=k.p["panel_alt_text"])
+    d.rounded_rectangle([W - MARGIN - tw - 36, TOP, W - MARGIN, TOP + 50], radius=25, fill=k.p["panel_alt"])
+    d.text((W - MARGIN - tw - 18, TOP + 8), label, font=f, fill=k.p["panel_alt_text"])
     if page < pages and cue:
         # The arrow is DRAWN: Lilita One has no arrow glyph and renders nothing.
         cue = "Swipe"
         cf = k.font("head", 40)
         cw = d.textlength(cue, font=cf)
         ax = W - MARGIN - 34
-        ay = H - MARGIN - 60
-        d.text((ax - 14 - cw, H - MARGIN - 82), cue, font=cf, fill=k.p["accent"])
+        ay = k.bottom - 60
+        d.text((ax - 14 - cw, k.bottom - 82), cue, font=cf, fill=k.p["accent"])
         d.polygon([(ax, ay - 16), (ax + 30, ay), (ax, ay + 16)], fill=k.p["accent"])
 
 
@@ -748,8 +854,8 @@ def render_room_ladder(kit: Any, ladder: dict[str, Any], out: pathlib.Path,
     img = _ground(k)
     d = ImageDraw.Draw(img)
     font, lines = _fit(d, ladder["hook"], k, "head", 76, W - 2 * MARGIN, 2)
-    y = _text_block(d, lines, font, y=MARGIN + 6, fill=k.p["text"])
-    top, bottom = y + 24, H - MARGIN - 150
+    y = _text_block(d, lines, font, y=TOP + 6, fill=k.p["text"])
+    top, bottom = y + 24, k.bottom - 150
     rungs = tuple(ladder.get("rungs") or ROOMS)
     if k.game and not ladder.get("rungs"):
         # Fifteen rungs are unreadable on a phone (2026-10-07 review): show the
@@ -794,16 +900,16 @@ def render_who_taught(kit: Any, t: dict[str, Any], out: pathlib.Path) -> pathlib
         for i, ch in enumerate(word):
             tile = _tile(k, ch, 150).rotate(18 - i * (36 / max(1, n - 1)), expand=True, resample=Image.BICUBIC)
             x = W // 2 - (n * 150) // 2 + i * 150 - 10
-            img.paste(tile, (x, H - MARGIN - 400 + int(abs(i - (n - 1) / 2)) * 22), tile)
+            img.paste(tile, (x, k.bottom - 400 + int(abs(i - (n - 1) / 2)) * 22), tile)
     else:
         from generation.gin_rules import parse
 
         # A loose fan of real cards low in the frame, behind nothing.
         for i, card in enumerate(parse(t.get("fan", "KH QH JH 10H 9H"))):
             face = _card(k, card, 170).rotate(24 - i * 12, expand=True, resample=Image.BICUBIC)
-            img.paste(face, (W // 2 - 400 + i * 130, H - MARGIN - 430 + abs(i - 2) * 26), face)
+            img.paste(face, (W // 2 - 400 + i * 130, k.bottom - 430 + abs(i - 2) * 26), face)
     font, lines = _fit(d, t["hook"], k, "head", 96, W - 2 * MARGIN, 4)
-    y = _text_block(d, lines, font, y=MARGIN + 20, fill=k.p["text"])
+    y = _text_block(d, lines, font, y=TOP + 20, fill=k.p["text"])
     if t.get("sub"):
         sf, sl = _fit(d, t["sub"], k, "body", 42, W - 2 * MARGIN, 3)
         y = _text_block(d, sl, sf, y=y + 20, fill=k.p["accent"], gap=1.25)
@@ -842,16 +948,18 @@ def render_who_taught(kit: Any, t: dict[str, Any], out: pathlib.Path) -> pathlib
 def render_minigame(kit: Any, frame: pathlib.Path, g: dict[str, Any], out: pathlib.Path,
                     *, page: int | None = None, pages: int | None = None) -> pathlib.Path:
     """A mini-game spotlight: its name, a real frame, one plain line."""
-    render_moment(kit, frame, {"headline": g["headline"], "sub": g.get("sub", "")}, out)
+    render_moment(kit, frame, {"headline": g["headline"], "sub": g.get("sub", "")}, out, top_room=PAGE_ROOM)
     k = _Kit(kit)
     img = Image.open(out).convert("RGB")
     d = ImageDraw.Draw(img)
     kf = k.font("body", 30)
     kicker = f"MINI-GAME · {g['name'].upper()}"
     tw = d.textlength(kicker, font=kf)
-    d.rounded_rectangle([MARGIN, 18, MARGIN + tw + 48, 66], radius=24, fill=k.p["accent"])
-    d.text((MARGIN + 24, 24), kicker, font=kf, fill=k.p["on_accent"])
+    d.rounded_rectangle([MARGIN, TOP, MARGIN + tw + 48, TOP + 48], radius=24, fill=k.p["accent"])
+    d.text((MARGIN + 24, TOP + 6), kicker, font=kf, fill=k.p["on_accent"])
     _page(img, k, page, pages)
+    safe_zone.check(img, out.name)
+    safe_zone.stop()
     img.save(out, quality=95)
     return out
 
@@ -863,13 +971,16 @@ def render_puzzle_answer(kit: Any, puzzle: Any, out: pathlib.Path,
     img = _ground(k)
     d = ImageDraw.Draw(img)
     font, lines = _fit(d, f"Throw the {puzzle.answer.spoken()}.", k, "head", 84, W - 2 * MARGIN, 2)
-    y = _text_block(d, lines, font, y=MARGIN + 40, fill=k.p["accent"])
+    y = _text_block(d, lines, font, y=TOP + 40, fill=k.p["accent"])
     eleven = [*puzzle.hand, puzzle.drawn]
     kept = [c for c in eleven if c != puzzle.answer]
     melded = [sorted(m, key=lambda c: (c.suit, c.rank)) for m in puzzle.melds_after]
     loose = sorted((c for c in kept if not any(c in m for m in puzzle.melds_after)), key=lambda c: c.rank)
     groups = melded + ([loose] if loose else [])
-    cw = 112
+    # The groups shrink to fit above the result line and the footer: at a fixed
+    # 112px, four groups ran the result line into the logo (safe-zone test).
+    room = (footer_top(k) - 140) - (y + (60 if k.game else 30))
+    cw = max(70, min(112, int((room / len(groups) - 22) / 1.4)))
     gy = y + 30
     lf = k.font("body", 32)
     if k.game:
@@ -925,12 +1036,12 @@ def render_text_slide(kit: Any, s: dict[str, Any], out: pathlib.Path,
             y = _text_block(d, bl, bf, y=y + 40, fill=k.p["text"], gap=1.32)
         return y
 
-    y = _centred(img, k, content, MARGIN + 90, H - MARGIN - (330 if s.get("note") else 170))
+    y = _centred(img, k, content, TOP + 90, k.bottom - (330 if s.get("note") else 170))
     if s.get("note"):
         # A standing disclaimer, verbatim, in a panel so it cannot read as fine print.
         nf, nl = _fit(d, s["note"], k, "body", 34, W - 2 * MARGIN - 80, 3)
         nh = _block_height(nl, nf, 1.3)
-        top = max(y + 40, H - MARGIN - 190 - nh - 60)
+        top = max(y + 40, k.bottom - 190 - nh - 60)
         _panel(img, k, (MARGIN, top, W - MARGIN, top + nh + 50), "panel", radius=28)
         _text_block(d, nl, nf, y=top + 25, fill=k.p["panel_text"], gap=1.3)
     cta_drawn = _footer(img, k, cta=s.get("cta"))
@@ -962,6 +1073,7 @@ def _icon(img: Image.Image, k: _Kit, *, cx: int, cy: int, size: int) -> None:
     d.rounded_rectangle([cx - size // 2 - pad, cy - size // 2 - pad, cx + size // 2 + pad, cy + size // 2 + pad],
                         radius=int(size * 0.22) + pad, fill=k.p["accent"])
     img.paste(icon, (cx - size // 2, cy - size // 2), icon)
+    safe_zone.mark(img, "art", "icon", (cx - size // 2, cy - size // 2, cx + size // 2, cy + size // 2))
 
 
 def _compose(img: Image.Image, k: _Kit, content, top: int, bottom: int) -> int:
@@ -1030,7 +1142,7 @@ def render_statement(kit: Any, s: dict[str, Any], out: pathlib.Path,
                 y += ph + 16
         return y
 
-    _compose(img, k, content, MARGIN + 40 + (40 if page else 0), H - MARGIN - 180)
+    _compose(img, k, content, TOP + 40 + (PAGE_ROOM if page else 0), k.bottom - 180)
     cta_drawn = _footer(img, k, cta=s.get("cta"))
     _page(img, k, page, pages, cue=not cta_drawn)
     return _save(img, out)
@@ -1058,7 +1170,7 @@ def render_straight_answer(kit: Any, s: dict[str, Any], out: pathlib.Path,
             y = _text_block(d, bl, bf, y=y + 30, fill=k.p["text"], gap=1.3)
         return y
 
-    _compose(img, k, content, MARGIN + 40 + (40 if page else 0), H - MARGIN - 180)
+    _compose(img, k, content, TOP + 40 + (PAGE_ROOM if page else 0), k.bottom - 180)
     cta_drawn = _footer(img, k, cta=s.get("cta"))
     _page(img, k, page, pages, cue=not cta_drawn)
     return _save(img, out)
@@ -1095,12 +1207,12 @@ def render_step_card(kit: Any, s: dict[str, Any], out: pathlib.Path,
             y = _text_block(d, bl, bf, y=y + 30, fill=k.p["text"], gap=1.3)
         return y
 
-    bottom = H - MARGIN - 180 - (note_h + 30 if note_h else 0)
-    _compose(img, k, content, MARGIN + 40 + (40 if page else 0), bottom)
+    bottom = k.bottom - 180 - (note_h + 30 if note_h else 0)
+    _compose(img, k, content, TOP + 40 + (PAGE_ROOM if page else 0), bottom)
     if s.get("note"):
         # A standing disclaimer, verbatim, in a panel so it cannot read as fine print.
         d = ImageDraw.Draw(img)
-        top = H - MARGIN - 180 - note_h
+        top = k.bottom - 180 - note_h
         d.rounded_rectangle([MARGIN, top, W - MARGIN, top + note_h], radius=28, fill=k.p["panel"])
         _text_block(d, nl, nf2, y=top + 25, fill=k.p["panel_text"], gap=1.3)
     cta_drawn = _footer(img, k, cta=s.get("cta"))
@@ -1306,7 +1418,7 @@ def _gingham(img: Image.Image, box: tuple[int, int, int, int]) -> None:
     img.paste(cloth.convert("RGB"), (x0 + inset, y0 + inset), _rounded_mask((cw, chh), 32))
 
 
-def _game_button(img: Image.Image, k: _Kit, label: str, *, right: int, top: int) -> None:
+def _game_button(img: Image.Image, k: _Kit, label: str, *, right: int, top: int, clear: int = MARGIN + 176) -> None:
     """The game's round yellow button, its label in the deep blue."""
     d = ImageDraw.Draw(img)
     x1 = right
@@ -1315,7 +1427,7 @@ def _game_button(img: Image.Image, k: _Kit, label: str, *, right: int, top: int)
     while True:
         font = k.font("head", size)
         tw = d.textlength(label, font=font)
-        if x1 - tw - 80 >= MARGIN + 200 or size <= 26:
+        if x1 - tw - 80 >= clear + 24 or size <= 26:
             break
         size -= 2
     x0 = int(x1 - tw - 80)
@@ -1326,6 +1438,7 @@ def _game_button(img: Image.Image, k: _Kit, label: str, *, right: int, top: int)
     img.paste(Image.new("RGB", (x1 - x0, h), rim), (x0, top), _rounded_mask((x1 - x0, h), h // 2))
     body = _vgrad((x1 - x0 - 8, h - 10), top_col, k.p["cta"])
     img.paste(body, (x0 + 4, top + 3), _rounded_mask(body.size, (h - 10) // 2))
+    safe_zone.mark(img, "cta", label, (x0, top, x1, top + h))
     bb = d.textbbox((0, 0), label, font=font)
     d.text((x0 + 40, top + 3 + (h - 10) / 2 - (bb[1] + bb[3]) / 2), label, font=font, fill=k.p["cta_text"])
 
@@ -1342,6 +1455,7 @@ def _fan(img: Image.Image, k: _Kit, letters: str, *, size: int, cx: int, top: in
         x = int(cx + off * step - tile.width / 2)
         y = int(top + off * off * arc)
         img.paste(tile, (x, y), tile)
+        safe_zone.mark(img, "art", f"letter {ch}", (x, y, x + tile.width, y + tile.height))
         lo, hi = min(lo, y), max(hi, y + tile.height)
     return lo, hi
 
@@ -1382,13 +1496,13 @@ def render_word_puzzle(kit: Any, out: pathlib.Path, *, letters: str, headline: s
     img = _ground(k)
     d = ImageDraw.Draw(img)
     font, lines = _fit(d, headline, k, "head", 92, W - 2 * MARGIN, 3)
-    y = _text_block(d, lines, font, y=MARGIN + 6, fill=k.p["text"])
+    y = _text_block(d, lines, font, y=TOP + 6, fill=k.p["text"])
     n = len(letters)
     size = min(170, int((W - 2 * MARGIN - 40) / (n * 0.84 + 0.3)))
     tiles_h = size + int(((n - 1) / 2) ** 2 * 5) + 30
     slots_h = (_slot_size(slots, W - 2 * MARGIN) + 52 + 40) if slots else 0
     table_h = 70 + tiles_h + slots_h + 50
-    free_top, free_bottom = y + 30, H - MARGIN - 150
+    free_top, free_bottom = y + 30, k.bottom - 150
     top = free_top + max(0, (free_bottom - free_top - table_h) // 2)
     table = (MARGIN - 20, top, W - MARGIN + 20, top + table_h)
     _felt(img, table, k)
@@ -1396,7 +1510,7 @@ def render_word_puzzle(kit: Any, out: pathlib.Path, *, letters: str, headline: s
     if slots:
         _slots(img, k, slots, cx=W // 2, top=fan_bottom + 30, max_w=W - 2 * MARGIN)
     _footer(img, k, cta=cta)
-    band = (0, MARGIN, W, table[3])
+    band = (0, TOP, W, table[3])
     if story:
         tmp = out.with_name(out.stem + "-feed" + out.suffix)
         _save(img, tmp)
@@ -1434,6 +1548,7 @@ def _card_fan(img: Image.Image, k: _Kit, hand: str, *, cx: int, top: int, w: int
         x = int(cx + off * w * spread - face.width / 2)
         y = int(top + abs(off) * w * 0.06)
         img.paste(face, (x, y), face)
+        safe_zone.mark(img, "art", f"card {card.label}{card.suit}", (x, y, x + face.width, y + face.height))
         bottom = max(bottom, y + face.height)
     return bottom
 
@@ -1444,14 +1559,18 @@ def render_list_card(kit: Any, e: dict[str, Any], out: pathlib.Path) -> pathlib.
     img = _ground(k)
     d = ImageDraw.Draw(img)
     font, lines = _fit(d, e["title"], k, "head", 96, W - 2 * MARGIN, 2)
-    y = _text_block(d, lines, font, y=MARGIN + 6, fill=k.p["text"])
+    y = _text_block(d, lines, font, y=TOP + 6, fill=k.p["text"])
     items = list(e["items"])
     inner = W - 2 * MARGIN - 150
-    item_font = k.font("body", 44)
-    wrapped = [_wrap(d, it, item_font, inner) for it in items]
-    lh = int(sum(item_font.getmetrics()) * 1.2)
-    block = sum(len(w) * lh + 34 for w in wrapped) + 50
-    top = y + 40 + max(0, ((H - MARGIN - 170) - (y + 40) - block) // 2)
+    # The items shrink (44 down to 32) until the panel clears the footer.
+    for fs in range(44, 30, -2):
+        item_font = k.font("body", fs)
+        wrapped = [_wrap(d, it, item_font, inner) for it in items]
+        lh = int(sum(item_font.getmetrics()) * 1.2)
+        block = sum(len(w) * lh + 34 for w in wrapped) + 50
+        if y + 40 + block <= footer_top(k) - 24:
+            break
+    top = y + 40 + max(0, ((k.bottom - 170) - (y + 40) - block) // 2)
     _panel(img, k, (MARGIN - 16, top, W - MARGIN + 16, top + block), "panel", radius=44)
     d = ImageDraw.Draw(img)
     iy = top + 40
@@ -1487,7 +1606,7 @@ def render_quote(kit: Any, e: dict[str, Any], out: pathlib.Path) -> pathlib.Path
             y = _text_block(d, sl, sf, y=y + 30, fill=k.p["text"], gap=1.25)
         return y
 
-    _centred(img, k, content, MARGIN + 30, H - MARGIN - 170)
+    _centred(img, k, content, TOP + 30, k.bottom - 170)
     _footer(img, k, cta=e.get("cta", "Tell us why"))
     return _save(img, out)
 
@@ -1498,8 +1617,8 @@ def render_expect_reality(kit: Any, e: dict[str, Any], out: pathlib.Path) -> pat
     img = _ground(k)
     d = ImageDraw.Draw(img)
     font, lines = _fit(d, e.get("title", "Expectation vs reality"), k, "head", 84, W - 2 * MARGIN, 2)
-    y = _text_block(d, lines, font, y=MARGIN + 6, fill=k.p["text"])
-    avail = (H - MARGIN - 160) - (y + 30)
+    y = _text_block(d, lines, font, y=TOP + 6, fill=k.p["text"])
+    avail = (footer_top(k) - 24) - (y + 30)
     ph = (avail - 30) // 2
     for i, (label, hand, note) in enumerate(((e.get("left_label", "EXPECTATION"), e["expect"], e.get("expect_note", "")),
                                              (e.get("right_label", "REALITY"), e["reality"], e.get("reality_note", "")))):
@@ -1513,7 +1632,8 @@ def render_expect_reality(kit: Any, e: dict[str, Any], out: pathlib.Path) -> pat
             nf = k.font("body", 34)
             d.text((W - MARGIN - 20 - d.textlength(note, font=nf), top + 34), note, font=nf, fill=k.p[f"{role}_text"])
         if k.motif == "cards":
-            cw = min(150, int((ph - 110) / 1.45))
+            # 1.6, not 1.45: the outer cards are rotated, which makes them taller.
+            cw = min(150, int((ph - 110) / 1.6))
             _card_fan(img, k, hand, cx=W // 2, top=top + 96, w=cw)
         else:
             size = min(120, int((W - 2 * MARGIN - 60) / (len(hand) * 1.14)))
@@ -1650,18 +1770,19 @@ def render_chess_puzzle(kit: Any, out: pathlib.Path, *, fen: str, kicker: str, h
     img = _ground(k)
     d = ImageDraw.Draw(img)
     kf = k.font("body", 34)
-    d.text(((W - d.textlength(kicker, font=kf)) / 2, MARGIN + 8), kicker, font=kf, fill=k.p["accent"])
+    d.text(((W - d.textlength(kicker, font=kf)) / 2, TOP + 8), kicker, font=kf, fill=k.p["accent"])
     font, lines = _fit(d, headline, k, "head", 76, W - 2 * MARGIN, 2)
-    y = _text_block(d, lines, font, y=MARGIN + 60, fill=k.p["text"])
+    y = _text_block(d, lines, font, y=TOP + 60, fill=k.p["text"])
     if sub:
         sf, sl = _fit(d, sub, k, "body", 36, W - 2 * MARGIN, 2)
         y = _text_block(d, sl, sf, y=y + 6, fill=k.p["muted"], gap=1.2)
-    size = min(W - 2 * MARGIN + 40, (H - MARGIN - 150) - (y + 24))
+    size = min(SAFE[2] - SAFE[0], (k.bottom - 150) - (y + 24))
     white_bottom = chess.Board(fen).turn == chess.WHITE
     board = _board_image(k, fen, size, white_bottom=white_bottom, last_move=last_move, arrows=arrows)
     bx, by = (W - board.width) // 2, y + 24
     _shadow(img, (bx, by, bx + board.width, by + board.height), 12, offset=10, blur=16, alpha=120)
     img.paste(board, (bx, by), board)
+    safe_zone.mark(img, "art", "board", (bx, by, bx + board.width, by + board.height))
     cta_drawn = _footer(img, k, cta=cta)
     _page(img, k, page, pages, cue=not cta_drawn)
     box = (bx, by, bx + board.width, by + board.height)

@@ -2301,6 +2301,15 @@ def _build_template_item(
         outcome["undirected"].append(
             {"content_item_id": item["id"], "why": f"{type(exc).__name__}: {exc}"}
         )
+        from generation.safe_zone import UnsafeLayout
+
+        if isinstance(exc, UnsafeLayout):
+            # A drawn post that a feed crop would cut (operator 2026-12-01):
+            # never published, and named so the bank entry can be shortened.
+            log_event(
+                conn, "generation.unsafe_layout", content_item_id=item["id"],
+                asset_slug=asset_slug, error=str(exc)[:500],
+            )
         return True
 
     platform = "instagram"

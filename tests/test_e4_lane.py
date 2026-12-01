@@ -148,6 +148,7 @@ def test_only_e4_carries_the_sunglasses_knight_avatar(tmp_path):
                 key=str(L._bank(L.config(SLUG), "rule_card")[0]["key"]),
                 content_format="single_image", work=tmp_path / "r")
     img = Image.open(b.slides[0]).convert("RGB")
-    cy = T.H - T.MARGIN - 110 + 48
+    # The footer row sits on the feed safe zone's bottom edge (2026-12-01).
+    cy = T._footer_rows(e4, T._footer_logo(e4))[0] + 48
     ring = img.getpixel((T.MARGIN + 2, cy))
     assert all(abs(a - c) < 40 for a, c in zip(ring, e4.p["accent"])), ring

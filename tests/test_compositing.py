@@ -318,7 +318,16 @@ def test_a_single_unbreakable_word_wider_than_the_canvas_is_not_dropped(
     a hyphen inserted at an arbitrary index is a typographic error we chose.
     """
     word = "Supercalifragilisticexpialidociousginrummytournament"
-    with_word = rendered(tmp_path, background, kit, "feed", headline=word)
+    # 2026-12-01: still never dropped or hyphenated -- and a word that runs off
+    # the canvas is now REFUSED by the feed safe-zone check rather than
+    # published cut, which is the "operator should see it" outcome this test
+    # was written for (`generation.safe_zone`).
+    from generation import safe_zone
+
+    with pytest.raises(safe_zone.UnsafeLayout, match="Supercalifragilistic"):
+        rendered(tmp_path, background, kit, "feed", headline=word)
+    fits = "Supercalifragilistic"
+    with_word = rendered(tmp_path, background, kit, "feed", headline=fits)
     without = rendered(tmp_path, background, kit, "feed", headline="")
     spec = LAYOUTS["feed"]
     margin = int(min(spec.size) * spec.safe_margin_ratio)
