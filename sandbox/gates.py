@@ -486,6 +486,9 @@ def _default_judge(
         model=SANDBOX_MODEL,
         max_budget_usd=SANDBOX_MAX_BUDGET_USD,
         on_cost=on_cost,
+        # D-0119: the same INC-0008 read hook broke this gate the way it broke
+        # generation/qa_gates.py; grant Read of exactly this one image.
+        readable_images=(str(pathlib.Path(rendered_path).resolve()),),
     )
 
 

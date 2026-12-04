@@ -373,6 +373,29 @@ def acquire_suite_lock(
         ) from exc
 
 
+def pytest_sessionstart(session):
+    """
+    D-0119 offline mode, armed BEFORE collection so an import-time secret read
+    or connection is caught too. See tests/_offline_guard.py for what it blocks.
+
+        MEDIA_TESTS_OFFLINE=1 python -B -m pytest -p no:cacheprovider -q \
+            tests/test_path_confinement.py tests/test_reply_outbound_check.py \
+            tests/test_maintenance_guard.py tests/test_offline_guard.py
+    """
+    from tests import _offline_guard
+
+    if not _offline_guard.enabled():
+        return
+    factory = getattr(session.config, "_tmp_path_factory", None)
+    if factory is not None:
+        root = factory.getbasetemp()
+    else:  # pragma: no cover -- the tmp_path plugin is always loaded
+        import tempfile
+
+        root = pathlib.Path(tempfile.mkdtemp(prefix="media-offline-"))
+    _offline_guard.install(root)
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _migrated_database():
     """
@@ -478,6 +501,19 @@ def _migrated_database():
             "Find the import-time database call and defer it to call time.",
             returncode=1,
         )
+
+    # D-0119 offline mode: no secret read, no DSN comparison, no lock, no
+    # migration -- nothing below runs. The G-02-1 refusal below is unchanged
+    # for every non-offline run; offline it has nothing to guard, because the
+    # guard armed in `pytest_sessionstart` makes any secret read or database
+    # connection raise. A test that needs the database fails loudly here.
+    from tests import _offline_guard
+
+    if _offline_guard.enabled():
+        if not _offline_guard._state["armed"]:
+            pytest.exit("MEDIA_TESTS_OFFLINE=1 but the offline guard is not armed", returncode=1)
+        yield
+        return
 
     _os.environ.setdefault(DB_SECRET_ENTRY_ENV, TEST_DB_SECRET_ENTRY)
     entry = _os.environ[DB_SECRET_ENTRY_ENV]

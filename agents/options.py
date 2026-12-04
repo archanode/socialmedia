@@ -53,7 +53,7 @@ from config import settings
 from ops.cli_path import resolve_cli_path
 from tools.hooks.gates import gate_privileged_tools, is_gated
 from tools.hooks.invariants_guard import INVARIANTS_PATH, protect_invariants
-from tools.hooks.path_confinement import confine_read_paths
+from tools.hooks.path_confinement import make_read_confinement
 
 # REQ-010. Named as a constant so the static tripwire can assert this is the
 # only permission-mode literal in production code.
@@ -113,7 +113,11 @@ DELEGATION_TOOLS: frozenset[str] = frozenset({"task", "agent", "subagent"})
 INVARIANTS_MATCHER = "Write|Edit|MultiEdit|NotebookEdit"
 
 # INC-0008: the read tools in READ_ONLY_TOOLS, path-confined by a hook.
-READ_MATCHER = "Read|Grep|Glob"
+# D-0119: the hook is registered with matcher=None (every tool) and decides by
+# tool name AND input inside `path_confinement._classify`, so a file-reading
+# tool cannot escape because a matcher string did not spell its name. This
+# constant is kept only as documentation of the tools that are allowlisted.
+READ_MATCHER = None
 
 _TOOL_NAME_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_.-]*)")
 
@@ -200,9 +204,17 @@ def build_agent_options(
     cwd: str | None = None,
     system_prompt: str | None = None,
     model: str | None = None,
+    readable_images: Iterable[str] = (),
 ) -> ClaudeAgentOptions:
     """
     Build the one legal shape of `ClaudeAgentOptions` for this system.
+
+    `readable_images` (D-0119): absolute paths of image files THIS call's Read
+    may open in addition to the project allowlist -- the vision QA gates hand
+    the model one image, often a resized copy in a fresh temp folder. Exact
+    files only, Read only; `make_read_confinement` refuses anything that is not
+    an existing image at construction. Every other caller (the maintainer, the
+    reply agent, the cascade) passes nothing and gets the plain hook.
 
     Deliberately absent parameters: `permission_mode`, `hooks`, `resume`,
     `continue_conversation`, `fork_session`, `can_use_tool`. Each of those is a
@@ -264,7 +276,10 @@ def build_agent_options(
                 # INC-0008 / D-0117: Read/Grep/Glob are allowlisted (auto-
                 # approved), so WHERE they read is confined here, in code, to
                 # non-secret project files. See tools/hooks/path_confinement.py.
-                HookMatcher(matcher=READ_MATCHER, hooks=[confine_read_paths]),
+                HookMatcher(
+                    matcher=READ_MATCHER,
+                    hooks=[make_read_confinement(tuple(readable_images))],
+                ),
                 # matcher=None -> every tool. The gate cannot enumerate names
                 # that do not exist yet; filtering lives in `is_gated`.
                 HookMatcher(matcher=None, hooks=[gate_privileged_tools]),

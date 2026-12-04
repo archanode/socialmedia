@@ -970,6 +970,10 @@ def _default_classifier(
         system_prompt=prompt,
         model=GATE_MODEL,
         max_budget_usd=GATE_MAX_BUDGET_USD,
+        # D-0119: INC-0008's read hook refuses images and every path outside
+        # the project, which is where `inspection_copy`/`text_inspection_copy`
+        # put the copy. This grants Read of exactly this one file, this call.
+        readable_images=(str(pathlib.Path(image_path).resolve()),),
         # Reconciles the reservation `run_gates` wrote before this call with
         # what the SDK actually measured. See `_cost_sink`.
         on_cost=on_cost,

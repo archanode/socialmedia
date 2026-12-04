@@ -392,6 +392,7 @@ def run_structured_call(
     query_fn: Callable[..., Any] | None = None,
     on_cost: Callable[[float | None], None] | None = None,
     timeout_s: float = STRUCTURED_CALL_TIMEOUT_S,
+    readable_images: tuple[str, ...] = (),
 ) -> BaseModel:
     """
     One bounded, schema-constrained model call. No stage, no dead letter, no run.
@@ -460,6 +461,8 @@ def run_structured_call(
         max_budget_usd=max_budget_usd,
         system_prompt=system_prompt,
         model=model,
+        # D-0119: the vision gates name the one image this call may Read.
+        readable_images=readable_images,
     )
 
     async def _drive() -> BaseModel:
