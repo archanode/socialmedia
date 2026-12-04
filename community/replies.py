@@ -81,6 +81,7 @@ from typing import Annotated, Any, Callable
 from pydantic import Field, StringConstraints, TypeAdapter
 
 from agents.schemas import StageOutput
+from community.outbound_check import OutboundReplyLeak, check_outbound_reply
 from connectors.ports import ReplyPort
 from db.client import log_event
 from research.digest import DelimiterForgery, SingleLine, refuse_delimiter_forgery
@@ -386,6 +387,23 @@ def reply_to_comment_on_own_post(
         # draft WOULD have said. The spend already happened; drafting is what
         # the dry-run review reads.
         return draft
+
+    # INC-0008 / D-0117: the last thing before the port. A draft carrying a
+    # file path, file contents or a secret-like string is refused here, in
+    # code, whatever the model was talked into. The matched text is NOT logged.
+    try:
+        check_outbound_reply(draft.reply_text)
+    except OutboundReplyLeak as exc:
+        log_event(
+            conn,
+            "community.reply_refused_leak",
+            publication_id=publication_id,
+            channel_id=channel_id,
+            asset_id=asset_id,
+            platform_comment_id=platform_comment_id,
+            reason=exc.reason,
+        )
+        raise ReplyRefused(str(exc), reason=f"outbound_leak:{exc.reason}") from None
 
     port.reply_to_comment_on_own_post(
         publication_id=publication_id,

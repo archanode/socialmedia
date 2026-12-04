@@ -121,7 +121,7 @@ def report_autofix(notifier: Any, result: Any) -> None:
     """
     lines: list[str] = []
     if result.applied:
-        lines += ["CODE FIXED AND COMMITTED (no review, per your instruction):"]
+        lines += ["CODE FIXED AND COMMITTED (human-approved patch, INC-0008):"]
         lines += [f"• {a}" for a in result.applied]
         lines += ["Undo any one: git revert <sha>, then restart the service.", ""]
     if result.restart_needed:
@@ -138,6 +138,11 @@ def report_autofix(notifier: Any, result: Any) -> None:
     if result.declined:
         lines += ["Fixes attempted and NOT applied (proof failed or reverted):"]
         lines += [f"• {d}" for d in result.declined]
+    awaiting = getattr(result, "awaiting_approval", None) or []
+    if awaiting:
+        lines += ["", "Patches WAITING FOR YOUR APPROVAL (nothing was run or written):"]
+        lines += [f"• {w}" for w in awaiting]
+        lines += ["Details: events 'maintainer.patch_awaiting_approval'."]
     notifier.page(
         title="Maintainer: automatic fixes",
         body="\n".join(lines).strip(),

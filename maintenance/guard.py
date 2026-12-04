@@ -38,6 +38,7 @@ from __future__ import annotations
 import pathlib
 
 __all__ = [
+    "ALLOWED_PREFIXES",
     "DENIED_PREFIXES",
     "EditRefused",
     "REPO_ROOT",
@@ -93,6 +94,24 @@ DENIED_PREFIXES: tuple[str, ...] = (
     "tests/test_qa_gates_vision.py",
 )
 
+#: INC-0008 / D-0117: THE WRITE SURFACE IS AN ALLOWLIST. A path must start
+#: with one of these AND clear DENIED_PREFIXES above. Deliberately absent:
+#: agents/ (agent options and the roster), tools/hooks/ (the guards),
+#: maintenance/ (this guard), config/ (invariants and settings), publish/,
+#: connectors/, community/ (the reply agent and its outbound check), ops/
+#: (secrets, child env, service control), orchestrator/ (where options are
+#: built and stages launched), db/ (spend guard), notify/, sandbox/,
+#: worker_scraper/. Code under any of those is a human's to change.
+ALLOWED_PREFIXES: tuple[str, ...] = (
+    "generation/",
+    "learning/",
+    "metrics/",
+    "research/",
+    "strategy/",
+    "dashboard/",
+    "tests/",
+)
+
 #: Suffixes the maintainer may write at all. A patch is source and tests; a
 #: maintainer editing YAML, SQL migrations or shell scripts is doing something
 #: nobody asked for, and an allowlist says so more clearly than a denylist can.
@@ -145,6 +164,14 @@ def check_edit_path(path: str) -> pathlib.Path:
                 f"{prefix!r}. See maintenance/guard.py for why this specific "
                 f"path is on the list."
             )
+
+    if not any(posix.startswith(prefix) for prefix in ALLOWED_PREFIXES):
+        raise EditRefused(
+            f"{posix} is outside the maintainer's write allowlist "
+            f"({', '.join(ALLOWED_PREFIXES)}). Agent options, hooks, guards, "
+            f"invariant settings, publishing, connectors and community code are "
+            f"a human's to change (INC-0008)."
+        )
 
     if resolved.suffix not in ALLOWED_SUFFIXES:
         raise EditRefused(

@@ -53,6 +53,7 @@ from config import settings
 from ops.cli_path import resolve_cli_path
 from tools.hooks.gates import gate_privileged_tools, is_gated
 from tools.hooks.invariants_guard import INVARIANTS_PATH, protect_invariants
+from tools.hooks.path_confinement import confine_read_paths
 
 # REQ-010. Named as a constant so the static tripwire can assert this is the
 # only permission-mode literal in production code.
@@ -110,6 +111,9 @@ DELEGATION_TOOLS: frozenset[str] = frozenset({"task", "agent", "subagent"})
 # names, because MultiEdit and NotebookEdit reach the same file through the same
 # `file_path`/`notebook_path` keys.
 INVARIANTS_MATCHER = "Write|Edit|MultiEdit|NotebookEdit"
+
+# INC-0008: the read tools in READ_ONLY_TOOLS, path-confined by a hook.
+READ_MATCHER = "Read|Grep|Glob"
 
 _TOOL_NAME_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_.-]*)")
 
@@ -257,6 +261,10 @@ def build_agent_options(
         hooks={
             "PreToolUse": [
                 HookMatcher(matcher=INVARIANTS_MATCHER, hooks=[protect_invariants]),
+                # INC-0008 / D-0117: Read/Grep/Glob are allowlisted (auto-
+                # approved), so WHERE they read is confined here, in code, to
+                # non-secret project files. See tools/hooks/path_confinement.py.
+                HookMatcher(matcher=READ_MATCHER, hooks=[confine_read_paths]),
                 # matcher=None -> every tool. The gate cannot enumerate names
                 # that do not exist yet; filtering lives in `is_gated`.
                 HookMatcher(matcher=None, hooks=[gate_privileged_tools]),

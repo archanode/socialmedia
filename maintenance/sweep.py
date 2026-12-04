@@ -144,6 +144,7 @@ def run_maintainer_sweep(
                 restart_needed=fixed.restart_needed,
                 applied=fixed.applied,
                 declined=fixed.declined,
+                awaiting_approval=fixed.awaiting_approval,
             )
             if fixed.any():
                 report_autofix(notifier, fixed)

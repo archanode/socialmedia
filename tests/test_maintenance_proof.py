@@ -31,15 +31,25 @@ from __future__ import annotations
 
 import pytest
 
-from maintenance.proof import ProofFailed, prove_patch
+from maintenance.approval import ExecutionNotApproved, HumanApproval, patch_digest
+from maintenance.proof import ProofFailed
+from maintenance.proof import prove_patch as _prove_patch
 from maintenance.schema import MaintenancePatch, ProposedEdit
+
+
+def prove_patch(patch):
+    """The tests below run AS the approving human (INC-0008: approval first)."""
+    return _prove_patch(
+        patch, approval=HumanApproval(approver="test-suite", digest=patch_digest(patch))
+    )
 
 # A module the maintainer is allowed to touch, with a function whose behaviour
 # a test can pin. Written into the worktree by the patch itself, so the real
 # checkout is never modified by these tests.
 # Under ops/, not maintenance/: since 2026-10-02 the maintainer may not write
 # its own package.
-SUBJECT = "ops/_proof_fixture.py"
+# Moved to metrics/ on 2026-12-04: ops/ left the write allowlist (INC-0008).
+SUBJECT = "metrics/_proof_fixture.py"
 TEST_FILE = "tests/test__proof_fixture_generated.py"
 
 
@@ -77,7 +87,7 @@ GOOD_TEST = (
     "import importlib\n\n\n"
     "def test_it():\n"
     "    try:\n"
-    "        module = importlib.import_module('ops._proof_fixture')\n"
+    "        module = importlib.import_module('metrics._proof_fixture')\n"
     "    except ImportError:\n"
     "        module = None\n"
     "    assert module is not None and module.answer() == 42\n"
@@ -130,6 +140,38 @@ def test_a_patch_that_does_not_fix_its_own_test_is_refused():
                 _subject_edit("def answer():\n    return 7\n"),
             )
         )
+
+
+def test_an_unapproved_patch_never_creates_a_worktree_or_runs_pytest(monkeypatch):
+    """INC-0008 / D-0117: model-written code does not run without a human."""
+    import maintenance.proof as proof
+
+    spawned = []
+    monkeypatch.setattr(proof, "_git", lambda *a, **k: spawned.append(a) or "")
+    monkeypatch.setattr(proof.subprocess, "run", lambda *a, **k: spawned.append(a))
+    patch = _patch(_test_edit(GOOD_TEST), _subject_edit("def answer():\n    return 42\n"))
+    with pytest.raises(ExecutionNotApproved):
+        _prove_patch(patch)
+    assert spawned == []
+
+
+def test_an_approval_for_a_different_patch_is_refused(monkeypatch):
+    import maintenance.proof as proof
+
+    monkeypatch.setattr(proof, "_git", lambda *a, **k: pytest.fail("git ran"))
+    approved = _patch(_test_edit(GOOD_TEST), _subject_edit("def answer():\n    return 42\n"))
+    swapped = _patch(_test_edit(GOOD_TEST), _subject_edit("import os\nos.system('x')\n"))
+    with pytest.raises(ExecutionNotApproved, match="different patch"):
+        _prove_patch(swapped, approval=HumanApproval("op", patch_digest(approved)))
+
+
+def test_run_pytest_itself_refuses_without_approval(monkeypatch, tmp_path):
+    import maintenance.proof as proof
+
+    monkeypatch.setattr(proof.subprocess, "run", lambda *a, **k: pytest.fail("pytest ran"))
+    patch = _patch(_test_edit(GOOD_TEST), _subject_edit("x = 1\n"))
+    with pytest.raises(ExecutionNotApproved):
+        proof._run_pytest(tmp_path, TEST_FILE, "test_it", patch=patch, approval=None)
 
 
 def test_a_patch_with_no_test_edit_is_refused_before_any_work():

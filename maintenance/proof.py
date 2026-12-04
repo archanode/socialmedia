@@ -36,6 +36,7 @@ import tempfile
 import pathlib
 from typing import Sequence
 
+from maintenance.approval import HumanApproval, require_approval
 from maintenance.guard import REPO_ROOT, check_edit_path
 from ops.child_env import git_env
 from maintenance.schema import MaintenancePatch, ProposedEdit
@@ -145,8 +146,22 @@ def apply_edits(
     return tuple(dict.fromkeys(changed))
 
 
-def _run_pytest(root: pathlib.Path, test_path: str, test_name: str) -> tuple[int, str]:
-    """Run one named test in `root`. Returns (exit code, captured output)."""
+def _run_pytest(
+    root: pathlib.Path,
+    test_path: str,
+    test_name: str,
+    *,
+    patch: MaintenancePatch,
+    approval: HumanApproval | None,
+) -> tuple[int, str]:
+    """
+    Run one named test in `root`. Returns (exit code, captured output).
+
+    INC-0008 / D-0117: the test is MODEL-WRITTEN code, so the child process is
+    refused unless a human approved exactly this patch. The check lives here,
+    at the one place a pytest child is spawned, not only in the callers.
+    """
+    require_approval(patch, approval)
     command = [
         str(REPO_ROOT / ".venv" / "Scripts" / "python.exe"),
         "-m",
@@ -211,7 +226,9 @@ def _child_env(root: pathlib.Path) -> dict[str, str]:
     return env
 
 
-def prove_patch(patch: MaintenancePatch) -> PatchProof:
+def prove_patch(
+    patch: MaintenancePatch, *, approval: HumanApproval | None = None
+) -> PatchProof:
     """
     Red without the patch, green with it, on a branch. Or `ProofFailed`.
 
@@ -246,6 +263,11 @@ def prove_patch(patch: MaintenancePatch) -> PatchProof:
             "source documents current behaviour; it does not fix anything."
         )
 
+    # INC-0008: no worktree, no file write, no pytest before a human approved
+    # these exact bytes. Raises ExecutionNotApproved (not ProofFailed) so the
+    # caller queues the patch for review rather than calling it disproven.
+    require_approval(patch, approval)
+
     branch = f"maintainer/{_slug(patch.finding_key)}"
     worktree = pathlib.Path(tempfile.mkdtemp(prefix="maintainer-"))
     try:
@@ -254,7 +276,8 @@ def prove_patch(patch: MaintenancePatch) -> PatchProof:
         # --- RED: the test alone, against unchanged source -----------------
         apply_edits(test_edits, root=worktree)
         red_code, red_output = _run_pytest(
-            worktree, patch.test_path, patch.test_name
+            worktree, patch.test_path, patch.test_name,
+            patch=patch, approval=approval,
         )
         if _red_for_the_wrong_reason(red_output):
             # RED IS NOT ENOUGH; IT HAS TO BE RED FOR THE RIGHT REASON. A test
@@ -282,7 +305,8 @@ def prove_patch(patch: MaintenancePatch) -> PatchProof:
         # --- GREEN: the source edits on top --------------------------------
         apply_edits(source_edits, root=worktree)
         green_code, green_output = _run_pytest(
-            worktree, patch.test_path, patch.test_name
+            worktree, patch.test_path, patch.test_name,
+            patch=patch, approval=approval,
         )
         if green_code != 0:
             raise ProofFailed(

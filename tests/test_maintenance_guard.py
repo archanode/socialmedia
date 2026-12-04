@@ -89,11 +89,26 @@ def test_ordinary_source_and_tests_are_allowed():
     # began applying WITHOUT review: an agent that can edit its own proof gate
     # or guard has neither. `maintenance/` is now on the denylist.
     for path in (
-        "ops/health.py",
+        "metrics/collector.py",
         "generation/gameplay.py",
         "tests/test_gameplay.py",
     ):
         assert check_edit_path(path).is_absolute()
+
+
+@pytest.mark.parametrize("path", [
+    "agents/options.py", "agents/roster.py", "tools/hooks/gates.py",
+    "tools/hooks/path_confinement.py", "maintenance/guard.py",
+    "maintenance/approval.py", "config/settings.py", "publish/orchestrator.py",
+    "connectors/ports.py", "community/replies.py", "community/outbound_check.py",
+    "ops/secrets.py", "ops/health.py", "orchestrator/agent_stage.py",
+    "db/client.py", "notify/telegram.py", "generation/../agents/options.py",
+    "tests/../connectors/x.py", "setup.py",
+])
+def test_inc0008_writes_outside_the_allowlist_are_refused(path):
+    """INC-0008 / D-0117: the write surface is an allowlist, not a denylist."""
+    with pytest.raises(EditRefused):
+        check_edit_path(path)
 
 
 def test_an_empty_path_is_refused():
