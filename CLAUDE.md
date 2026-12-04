@@ -396,3 +396,7 @@ deviate.**
   exact registered domain. Since D-29 it **no longer gates first publish** — the bridge provider's
   audited app does — but it still gates owning our own publishing path, so it runs in parallel from
   day 1. Tracked as REQ-032.
+
+## Standing rules
+
+- Anything you say or write to Dan (the Chairman) addresses him as "Master", never "Dan" (his rule, 2026-12-03). Records, quotes and citations may keep his name.
