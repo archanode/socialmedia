@@ -33,9 +33,27 @@ py -3.14 -m venv .venv
 
 The nodriver 3.14 encoding patch re-applies itself (`worker_scraper/nodriver_patch.py`).
 
-## 3. Files that are NOT in git (copy with RustDesk / network share)
+## 3. Files that are NOT in git (download from the GitHub release)
 
-From the MobileDesk project folder into the same relative place on desk3:
+Everything below is in the PRIVATE release `migration-2026-12-05` on `archanode/socialmedia`, as
+standalone tar volumes plus `manifest.json` (file, group, `restore_to`, sha256 for each):
+
+```powershell
+gh release download migration-2026-12-05 -R archanode/socialmedia -D $env:USERPROFILE\media-migration
+```
+
+Check every sha256 against the manifest, then extract each volume into its `restore_to`:
+`project-*.tar` → repo root; `programdata-*.tar` → `C:\ProgramData\media-system` (elevated);
+`nssm-1.tar` → `C:\`; `claude-memory-1.tar` → `%USERPROFILE%\.claude\projects\<key for the new
+repo path>\` (it holds `memory\`). Use `tar -xf <vol> -C <dir>`. Windows' bsdtar handles these PAX tars.
+
+**Deliberately NOT in the release:**
+- `backups/` holds unencrypted dumps of the live DB. They stay on MobileDesk; desk3's service starts its own.
+- `rejected-variants\` (967 MB) is an archive only. It stays on MobileDesk.
+- `ffmpeg\`: reinstall with `python -m ops.install_ffmpeg`.
+- `site/.env.local` holds a Vercel OIDC token that expires within hours. Run `vercel link` / `vercel env pull` if the site is deployed from desk3.
+
+For reference, here is what the volumes contain (MobileDesk paths):
 
 | Path | Size | Why it matters |
 |---|---|---|
@@ -59,12 +77,13 @@ Optional, for continuity of Claude Code memory: copy
 ## 4. Secrets and C2PA key
 
 `secrets.dat` is DPAPI machine-scoped and will NOT decrypt on desk3. The old machine exported it:
-`media-secrets.bundle` + `media-secrets.passphrase.txt` (MobileDesk Desktop, `media-migration\`).
-Copy both over, then from an **elevated** shell in the repo:
+`media-secrets.bundle` is in the release (AES-GCM encrypted). Its PASSPHRASE IS NOT: the operator
+holds it and types it at a hidden prompt. An agent must never ask for it in chat. Have the operator
+run this in an **elevated** shell in the repo:
 
 ```powershell
 $env:PYTHONPATH = (Get-Location).Path
-.\.venv\Scripts\python.exe -m ops.migrate_secrets import <path>\media-secrets.bundle --passphrase-file <path>\media-secrets.passphrase.txt
+.\.venv\Scripts\python.exe -m ops.migrate_secrets import $env:USERPROFILE\media-migration\media-secrets.bundle
 .\.venv\Scripts\python.exe -m ops.store_secret --list
 ```
 
